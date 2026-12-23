@@ -12,11 +12,12 @@ Manifest entries covered:
 |---|---|---|
 | `contextMenus` | `permissions` | yes |
 | `nativeMessaging` | `permissions` | yes |
+| `scripting` | `permissions` | yes |
 | `storage` | `permissions` | yes |
 | `http://*/*`, `https://*/*` | `host_permissions` | yes (one field in the form) |
 | `http://*/*`, `https://*/*` | `content_scripts.matches` | same field as the host permissions |
 
-The extension asks for nothing else: no `tabs`, `activeTab`, `scripting`,
+The extension asks for nothing else: no `tabs`, `activeTab`,
 `cookies`, `history`, `webRequest` or `<all_urls>`.
 
 ## contextMenus
@@ -29,6 +30,12 @@ Adds two items to the right-click menu when text is selected: "Add to My words",
 
 ```text
 Connects the extension to the user's own gloss for Mac app (host name li.gloss.desktop), if it is installed on the same computer. The app then runs the AI checks with the user's own provider key. Over this channel the extension receives the local address and session of the app and tells the app that the extension is checking text in this browser, so the app does not check the same fields. No page address, page content or typed text is sent over it, and no other native program is contacted.
+```
+
+## scripting
+
+```text
+Starts the extension's own packaged content scripts, the same files the manifest lists, in the HTTP and HTTPS tabs that were already open when the extension was installed or updated. Without it those tabs would have no writing checks until the user reloads them. Only files from the package are used; no code is built from strings or downloaded.
 ```
 
 ## storage

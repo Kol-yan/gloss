@@ -113,11 +113,11 @@ describe("extension manifest", () => {
 
   it("grants web access at installation without per-site prompts", () => {
     expect(manifest.manifest_version).toBe(3);
-    expect([...manifest.permissions].sort()).toEqual(["alarms", "contextMenus", "nativeMessaging", "storage"]);
+    expect([...manifest.permissions].sort()).toEqual(["alarms", "contextMenus", "nativeMessaging", "scripting", "storage"]);
     // Checks run on HTTP(S) sites by default, with a per-site opt-out.
     expect([...manifest.host_permissions].sort()).toEqual(["http://*/*", "https://*/*"]);
     expect(manifest).not.toHaveProperty("optional_host_permissions");
-    for (const forbidden of ["history", "cookies", "webRequest", "scripting", "<all_urls>"]) {
+    for (const forbidden of ["history", "cookies", "webRequest", "<all_urls>"]) {
       expect(JSON.stringify(manifest.permissions)).not.toContain(forbidden);
     }
   });
@@ -148,6 +148,9 @@ describe("extension background wiring", () => {
   type Tab = { id: number; url?: string };
   let clicked: (info: MenuInfo, tab?: Tab) => void;
   let installed: () => Promise<void>;
+  let startInOpenTabs: () => void;
+  const queryTabs = vi.fn();
+  const executeScript = vi.fn();
   let onMessage: (message: unknown, sender: unknown, respond: (value: unknown) => void) => boolean;
   const get = vi.fn();
   const createTab = vi.fn();
@@ -171,13 +174,18 @@ describe("extension background wiring", () => {
     contains.mockReset().mockResolvedValue(true);
     setBadgeText.mockReset().mockResolvedValue(undefined);
     fetchMock.mockReset();
+    queryTabs.mockReset().mockResolvedValue([]);
+    executeScript.mockReset().mockResolvedValue([]);
+    let menusAdded = false;
     vi.stubGlobal("fetch", fetchMock);
     vi.stubGlobal("chrome", {
       runtime: {
         id: "gloss-extension",
         lastError: undefined,
         openOptionsPage: openOptions,
-        onInstalled: { addListener: (fn: typeof installed) => { installed = fn; } },
+        getManifest: () => ({ content_scripts: [{ js: ["content/words.js", "content/main.js"] }] }),
+        // The menus register first, the open tabs second.
+        onInstalled: { addListener: (fn: typeof installed) => { if (menusAdded) startInOpenTabs = fn; else { installed = fn; menusAdded = true; } } },
         onStartup: { addListener: () => undefined },
         onMessage: { addListener: (fn: typeof onMessage) => { onMessage = fn; } },
       },
@@ -188,7 +196,8 @@ describe("extension background wiring", () => {
       },
       storage: { local: { get }, onChanged: { addListener: () => undefined } },
       permissions: { contains },
-      tabs: { create: createTab, sendMessage: sendToTab },
+      tabs: { create: createTab, sendMessage: sendToTab, query: queryTabs },
+      scripting: { executeScript },
       action: {
         setBadgeText,
         setBadgeBackgroundColor: vi.fn().mockResolvedValue(undefined),
@@ -206,6 +215,19 @@ describe("extension background wiring", () => {
       { id: ADD_MENU_ID, title: "Add to My words", contexts: ["selection"] },
       { id: MENU_ID, title: "Check with gloss", contexts: ["selection"] },
     ]);
+  });
+
+  it("starts in tabs that were open before the installation, and only once in each", async () => {
+    queryTabs.mockResolvedValue([{ id: 1 }, { id: 2 }, { id: 3, discarded: true }, { id: 4 }]);
+    // Tab 2 already runs the scripts; the browser protects tab 4.
+    sendToTab.mockImplementation(async (id: number) => { if (id === 2) return { ok: true }; throw new Error("no receiver"); });
+    executeScript.mockImplementation(async ({ target }) => { if (target.tabId === 4) throw new Error("protected"); return []; });
+    startInOpenTabs();
+    await vi.waitFor(() => expect(executeScript).toHaveBeenCalledTimes(2));
+    expect(queryTabs).toHaveBeenCalledWith({ url: ["http://*/*", "https://*/*"] });
+    expect(executeScript.mock.calls.map(([call]) => call)).toEqual([1, 4].map((tabId) => ({
+      target: { tabId, allFrames: true }, files: ["content/words.js", "content/main.js"],
+    })));
   });
 
   it("opens only the encoded selection for Check with gloss", async () => {

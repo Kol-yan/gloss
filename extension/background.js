@@ -463,7 +463,26 @@ async function writeSettings(message, sender) {
   return result;
 }
 
+// The browser adds content scripts only to pages opened after the
+// installation. Tabs that are already open get the same packaged scripts here;
+// without them nothing would check those pages until a reload, because the Mac
+// app leaves this browser to the extension.
+async function startInOpenTabs() {
+  const files = ext.runtime.getManifest?.().content_scripts?.[0]?.js;
+  if (!files || !ext.scripting) return;
+  const tabs = await ext.tabs.query({ url: ["http://*/*", "https://*/*"] });
+  await Promise.all(tabs.map(async (tab) => {
+    if (!Number.isSafeInteger(tab.id) || tab.discarded) return;
+    // A page that answers has the scripts (Firefox adds them by itself).
+    const present = await ext.tabs.sendMessage(tab.id, { type: "page-state" }, { frameId: 0 }).then(Boolean, () => false);
+    if (present) return;
+    // Pages the browser protects, such as its store, refuse; they stay as they are.
+    await ext.scripting.executeScript({ target: { tabId: tab.id, allFrames: true }, files }).catch(() => undefined);
+  }));
+}
+
 ext.runtime.onInstalled.addListener(createMenus);
+ext.runtime.onInstalled.addListener(() => void startInOpenTabs().catch(() => undefined));
 ext.runtime.onStartup?.addListener(createMenus);
 ext.contextMenus.onClicked.addListener((info, tab) => {
   if (info.menuItemId === ADD_MENU_ID) void addSelection(info, tab).catch(() => undefined);
