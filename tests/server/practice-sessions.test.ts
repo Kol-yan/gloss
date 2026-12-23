@@ -2446,3 +2446,207 @@ describe("a round starts softly", () => {
     expect(["define_in_own_words", "use_in_sentence"]).not.toContain(first.task_type);
   });
 });
+
+describe("a saved word chosen from My words", () => {
+  type ChosenItem = { expression_id: string; word_text: string; task_type: string };
+  const chosenItems = (learnerId: string, sessionId: string) => db().prepare(
+    "SELECT expression_id, word_text, task_type FROM practice_session_items WHERE learner_id = ? AND session_id = ? ORDER BY ordinal",
+  ).all(learnerId, sessionId) as ChosenItem[];
+  const sessionCount = (learnerId: string) => Number((db().prepare(
+    "SELECT COUNT(*) AS n FROM practice_sessions WHERE learner_id = ?",
+  ).get(learnerId) as { n: number }).n);
+  function seedDueWord(learnerId: string, text: string) {
+    const { expressionId } = seedExpression(learnerId, { text, meaning: `meaning of ${text}` });
+    seedEngineWord(learnerId, expressionId, text, "ready", 3);
+    db().prepare("UPDATE word_progress SET answers = 1, correct_answers = 1 WHERE learner_id = ? AND expression_id = ?")
+      .run(learnerId, expressionId);
+    return expressionId;
+  }
+  // A finished earlier round holding just this word, for the show-limit
+  // tests: the engine's daily/consecutive counters read these rows.
+  function seedFinishedRound(learnerId: string, expressionId: string, text: string, createdAt: string) {
+    const sessionId = newId();
+    db().prepare(`INSERT INTO practice_sessions (id, learner_id, request_id, status, requested_size, total, created_at)
+      VALUES (?, ?, ?, 'finished', 1, 1, ?)`).run(sessionId, learnerId, newId(), createdAt);
+    db().prepare(`INSERT INTO practice_session_items
+      (id, learner_id, session_id, ordinal, expression_id, word_text, meaning, ipa, slot, word_status, start_rung, frequency, why, status, task_type, exercise_json)
+      VALUES (?, ?, ?, 0, ?, ?, ?, NULL, 'keep', 'ready', 3, 'core', 'an earlier round', 'answered', 'cloze', NULL)`)
+      .run(newId(), learnerId, sessionId, expressionId, text, `meaning of ${text}`);
+  }
+  async function openRoundWith(text: string) {
+    const learner = login();
+    const firstId = seedDueWord(learner.learner.id, text);
+    const session = preparePracticeSession(learner.learner, { requestId: crypto.randomUUID(), size: 1 });
+    await continuePracticePreparation(learner.learner.id, session.sessionId, { provider: "meta" });
+    return { learner, session, firstId };
+  }
+
+  it("puts the chosen word first in a new round without growing it", () => {
+    const learner = login();
+    seedDueWord(learner.learner.id, "resolve");
+    seedDueWord(learner.learner.id, "harbour");
+    const chosenId = seedDueWord(learner.learner.id, "lantern");
+    const session = preparePracticeSession(learner.learner, { requestId: crypto.randomUUID(), size: 2, expressionId: chosenId });
+    const items = chosenItems(learner.learner.id, session.sessionId);
+    expect(session.total).toBe(2);
+    expect(items).toHaveLength(2);
+    expect(items[0].expression_id).toBe(chosenId);
+    expect(items.filter((item) => item.expression_id === chosenId)).toHaveLength(1);
+  });
+
+  it("keeps the chosen word once when the engine already picked it", () => {
+    const learner = login();
+    const firstId = seedDueWord(learner.learner.id, "resolve");
+    seedDueWord(learner.learner.id, "harbour");
+    seedDueWord(learner.learner.id, "lantern");
+    const session = preparePracticeSession(learner.learner, { requestId: crypto.randomUUID(), size: 3, expressionId: firstId });
+    const items = chosenItems(learner.learner.id, session.sessionId);
+    expect(session.total).toBe(3);
+    expect(items[0].expression_id).toBe(firstId);
+    expect(items.filter((item) => item.expression_id === firstId)).toHaveLength(1);
+  });
+
+  it("replays the same prepare request with the chosen word instead of starting another round", () => {
+    const learner = login();
+    seedDueWord(learner.learner.id, "resolve");
+    const chosenId = seedDueWord(learner.learner.id, "lantern");
+    const requestId = crypto.randomUUID();
+    const first = preparePracticeSession(learner.learner, { requestId, size: 2, expressionId: chosenId });
+    const replay = preparePracticeSession(learner.learner, { requestId, size: 2, expressionId: chosenId });
+    expect(replay.sessionId).toBe(first.sessionId);
+    expect(sessionCount(learner.learner.id)).toBe(1);
+  });
+
+  it("adds the chosen word to an open round with room, and a reload adds nothing twice", async () => {
+    const { learner, session } = await openRoundWith("resolve");
+    const chosenId = seedDueWord(learner.learner.id, "lantern");
+    const joined = preparePracticeSession(learner.learner, { requestId: crypto.randomUUID(), size: 8, expressionId: chosenId });
+    expect(joined.sessionId).toBe(session.sessionId);
+    expect(joined.total).toBe(2);
+    expect(chosenItems(learner.learner.id, session.sessionId).map((item) => item.word_text))
+      .toEqual(["resolve", "lantern"]);
+
+    // A page reload re-offers the same word: the round continues unchanged.
+    const reloaded = preparePracticeSession(learner.learner, { requestId: crypto.randomUUID(), size: 8, expressionId: chosenId });
+    expect(reloaded.sessionId).toBe(session.sessionId);
+    expect(reloaded.total).toBe(2);
+    expect(sessionCount(learner.learner.id)).toBe(1);
+    expect(chosenItems(learner.learner.id, session.sessionId)
+      .filter((item) => item.expression_id === chosenId)).toHaveLength(1);
+  });
+
+  it("continues a full open round without the chosen word and without a second round", async () => {
+    const { learner, session } = await openRoundWith("resolve");
+    db().prepare("UPDATE practice_sessions SET total = 8 WHERE id = ?").run(session.sessionId);
+    const chosenId = seedDueWord(learner.learner.id, "lantern");
+    const continued = preparePracticeSession(learner.learner, { requestId: crypto.randomUUID(), size: 8, expressionId: chosenId });
+    expect(continued.sessionId).toBe(session.sessionId);
+    expect(sessionCount(learner.learner.id)).toBe(1);
+    expect(chosenItems(learner.learner.id, session.sessionId)
+      .some((item) => item.expression_id === chosenId)).toBe(false);
+  });
+
+  it("prepares an ordinary round for a foreign, unknown or hidden word id", () => {
+    const learner = login();
+    const ownId = seedDueWord(learner.learner.id, "resolve");
+    const other = login();
+    const foreignId = seedDueWord(other.learner.id, "lantern");
+
+    const foreign = preparePracticeSession(learner.learner, { requestId: crypto.randomUUID(), size: 1, expressionId: foreignId });
+    expect(chosenItems(learner.learner.id, foreign.sessionId)
+      .some((item) => item.expression_id === foreignId)).toBe(false);
+    expect(chosenItems(learner.learner.id, foreign.sessionId)
+      .some((item) => item.expression_id === ownId)).toBe(true);
+
+    const unknownLearner = login();
+    const ownWordId = seedDueWord(unknownLearner.learner.id, "harbour");
+    const unknownId = crypto.randomUUID();
+    const unknown = preparePracticeSession(unknownLearner.learner, { requestId: crypto.randomUUID(), size: 1, expressionId: unknownId });
+    expect(chosenItems(unknownLearner.learner.id, unknown.sessionId)
+      .some((item) => item.expression_id === unknownId)).toBe(false);
+    expect(chosenItems(unknownLearner.learner.id, unknown.sessionId)
+      .some((item) => item.expression_id === ownWordId)).toBe(true);
+
+    const hiddenLearner = login();
+    const hiddenId = seedDueWord(hiddenLearner.learner.id, "lantern");
+    db().prepare("UPDATE word_progress SET status = 'hidden' WHERE learner_id = ? AND expression_id = ?")
+      .run(hiddenLearner.learner.id, hiddenId);
+    const hidden = preparePracticeSession(hiddenLearner.learner, { requestId: crypto.randomUUID(), size: 1, expressionId: hiddenId });
+    expect(chosenItems(hiddenLearner.learner.id, hidden.sessionId)
+      .some((item) => item.expression_id === hiddenId)).toBe(false);
+  });
+
+  it("does not substitute a chosen word that has no meaning yet", () => {
+    const learner = login();
+    const ownId = seedDueWord(learner.learner.id, "resolve");
+    const { expressionId: emptyId } = seedExpression(learner.learner.id, { text: "quizzical", meaning: "" });
+    seedEngineWord(learner.learner.id, emptyId, "quizzical", "ready", 3);
+    db().prepare("UPDATE word_progress SET answers = 1, correct_answers = 1 WHERE learner_id = ? AND expression_id = ?")
+      .run(learner.learner.id, emptyId);
+    const session = preparePracticeSession(learner.learner, { requestId: crypto.randomUUID(), size: 1, expressionId: emptyId });
+    const items = chosenItems(learner.learner.id, session.sessionId);
+    expect(items.some((item) => item.expression_id === emptyId)).toBe(false);
+    expect(items.some((item) => item.expression_id === ownId)).toBe(true);
+    expect(items.some((item) => item.word_text === "quizzical")).toBe(false);
+  });
+
+  it("includes the chosen word in a new round even after two shows today", () => {
+    const learner = login();
+    seedDueWord(learner.learner.id, "resolve");
+    const chosenId = seedDueWord(learner.learner.id, "lantern");
+    const now = new Date().toISOString();
+    seedFinishedRound(learner.learner.id, chosenId, "lantern", now);
+    seedFinishedRound(learner.learner.id, chosenId, "lantern", now);
+    const session = preparePracticeSession(learner.learner, { requestId: crypto.randomUUID(), size: 2, expressionId: chosenId });
+    const items = chosenItems(learner.learner.id, session.sessionId);
+    expect(items).toHaveLength(2);
+    expect(items[0].expression_id).toBe(chosenId);
+    expect(items.filter((item) => item.expression_id === chosenId)).toHaveLength(1);
+  });
+
+  it("includes the chosen word in a new round even after the three last rounds", () => {
+    const learner = login();
+    seedDueWord(learner.learner.id, "resolve");
+    const chosenId = seedDueWord(learner.learner.id, "lantern");
+    for (let daysAgo = 1; daysAgo <= 3; daysAgo += 1) {
+      const createdAt = new Date(Date.now() - daysAgo * 86_400_000).toISOString();
+      seedFinishedRound(learner.learner.id, chosenId, "lantern", createdAt);
+    }
+    const session = preparePracticeSession(learner.learner, { requestId: crypto.randomUUID(), size: 2, expressionId: chosenId });
+    const items = chosenItems(learner.learner.id, session.sessionId);
+    expect(items).toHaveLength(2);
+    expect(items[0].expression_id).toBe(chosenId);
+    expect(items.filter((item) => item.expression_id === chosenId)).toHaveLength(1);
+  });
+
+  it("continues the open round on a reload after the last answer, before the summary", async () => {
+    const { learner, session } = await openRoundWith("resolve");
+    db().prepare("UPDATE practice_session_items SET status = 'answered' WHERE learner_id = ? AND session_id = ?")
+      .run(learner.learner.id, session.sessionId);
+    const chosenId = seedDueWord(learner.learner.id, "lantern");
+    const reloaded = preparePracticeSession(learner.learner, { requestId: crypto.randomUUID(), size: 8, expressionId: chosenId });
+    expect(reloaded.sessionId).toBe(session.sessionId);
+    expect(sessionCount(learner.learner.id)).toBe(1);
+    expect(chosenItems(learner.learner.id, session.sessionId)
+      .some((item) => item.expression_id === chosenId)).toBe(false);
+    const status = (db().prepare("SELECT status FROM practice_sessions WHERE id = ?")
+      .get(session.sessionId) as { status: string }).status;
+    expect(["preparing", "ready"]).toContain(status);
+  });
+
+  it("lets the soft opening outrank the chosen word when its task would open cold", () => {
+    const learner = login();
+    const { expressionId } = seedExpression(learner.learner.id, { text: "resolve", meaning: "find a solution to a problem" });
+    seedEngineWord(learner.learner.id, expressionId, "resolve", "ready", 3);
+    db().prepare("UPDATE word_progress SET answers = 5, correct_answers = 0 WHERE learner_id = ? AND expression_id = ?")
+      .run(learner.learner.id, expressionId);
+    db().prepare(`INSERT INTO practice_word_familiarity (learner_id, expression_id, rating, first_seen_at, updated_at)
+      VALUES (?, ?, 'know_not_using', ?, ?)`)
+      .run(learner.learner.id, expressionId, new Date().toISOString(), new Date().toISOString());
+    seedDueWord(learner.learner.id, "harbour");
+    const session = preparePracticeSession(learner.learner, { requestId: crypto.randomUUID(), size: 2, expressionId });
+    const items = chosenItems(learner.learner.id, session.sessionId);
+    expect(items.some((item) => item.expression_id === expressionId)).toBe(true);
+    expect(["define_in_own_words", "use_in_sentence"]).not.toContain(items[0].task_type);
+  });
+});

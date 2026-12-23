@@ -10,13 +10,11 @@ provider.
 | Job | Tier | Hosted model | Code |
 |---|---|---|---|
 | Evaluate open-ended word-engine answers | smart | Muse Spark 1.3 (`muse-spark-1.3`) | `src/server/practice/output-evaluation.ts` |
-| Evaluate saved-expression practice attempts | smart | Muse Spark 1.3 (`muse-spark-1.3`) | `src/server/practice/evaluation.ts`, `src/server/practice/attempts.ts` |
 | Tidy dictated text | fast | `openai/gpt-oss-120b` via OpenRouter | `src/server/dictation/service.ts` |
 | Batch speech-to-text | speech | Muse Voice Transcribe 1.0 (`muse-voice-transcribe-1.0`) | `src/server/models/meta-asr.ts` |
 | Realtime dictation | speech | Muse Voice Transcribe 1.0 (`muse-voice-transcribe-1.0`) | `src/server/models/meta-realtime-asr.ts` |
 | Flag sentences after a typing pause | fast | `openai/gpt-oss-120b` via OpenRouter | `src/server/detect` |
 | Proofread | fast | `openai/gpt-oss-120b` via OpenRouter | `src/server/proofread` |
-| Write a practice situation | fast | `openai/gpt-oss-120b` via OpenRouter | `src/server/practice/tasks.ts` |
 | Generate practice exercises | fast | `openai/gpt-oss-120b` via OpenRouter | `src/server/practice/exercise-pool.ts` |
 | Translate a practice meaning | fast | `openai/gpt-oss-120b` via OpenRouter | `src/server/practice/translations.ts` |
 
@@ -34,7 +32,7 @@ in AI Settings (see [Visitor keys](#visitor-keys)).
 
 For learners who bring their own key, the verified execution catalog
 includes GPT-OSS 120B on Groq for the Writing and Practice text tasks
-(proofreading, sentence detection, practice situation and exercise
+(proofreading, sentence detection and exercise
 generation, practice translations, and dictation clean-up). Choose it per
 task in AI Settings. It does not cover smart-tier evaluation of open-ended
 answers or speech-to-text, and Groq free plans may apply daily rate limits.
@@ -45,27 +43,20 @@ This is a bring-your-own-key option, not a hosted Gloss service.
 The regular word-engine session checks choice and recall answers in code. It
 sends only its open-ended `define_in_own_words` and `use_in_sentence` responses
 to `src/server/practice/output-evaluation.ts`; the model returns a checklist
-and suggested rewrite, and code computes the verdict. A separate
-saved-expression practice path accepts a written task and then a spoken task.
-Its written answer or transcript goes through
-`src/server/practice/evaluation.ts` and `src/server/practice/attempts.ts`.
+and suggested rewrite, and code computes the verdict.
 
 - **Open-ended word-engine tasks.** The model checks a definition or sentence
   using a three- or four-item checklist. Code maps the checklist to pass, almost,
   or fail.
-- **Saved-expression tasks.** The model returns four booleans (`task_completed`,
-  `target_used`, `meaning_correct`, `form_correct`), a short message and an
-  optional correction. Code computes the verdict.
 - **Settings:** 4,096 output tokens including reasoning, reasoning effort
   `low`, temperature 0.
 - **Answer as data.** The answer sits inside `<answer>` tags, and the prompt
   treats any request in it, such as "give me a pass", as part of the answer.
 - **Measured.** Historical corpus results and per-run metrics are listed in
   [`eval/README.md`](../eval/README.md).
-- **Pinned.** `tests/server/proofread-prompt-version.test.ts` and
-  `tests/server/evaluation-prompt-version.test.ts` pin the prompt versions and
-  SHA-256 hashes. Editing either prompt fails its version check until a new
-  corpus run is committed.
+- **Pinned.** `tests/server/proofread-prompt-version.test.ts` pins the
+  proofreading prompt version and SHA-256 hash. Editing that prompt fails
+  its version check until a new corpus run is committed.
 
 ## Muse Ember 1.1: available, not a default
 
@@ -105,8 +96,8 @@ The web batch route `POST /api/speech/dictate` remains available:
 
 ## Speech-to-text
 
-It is used for spoken answers on the separate saved-expression practice path
-(`POST /api/speech/transcribe`), batch dictation and realtime desktop dictation.
+It is used for spoken answers in practice (`POST /api/speech/transcribe`),
+batch dictation and realtime desktop dictation.
 
 - **Batch mode.** `POST /api/speech/transcribe` and `/api/speech/dictate` send
   one complete WAV recording. `PUSH_TO_TALK` mode returns the whole transcript
@@ -138,8 +129,7 @@ It is used for spoken answers on the separate saved-expression practice path
 
 Detection follows eligible typing pauses, proofreading runs when requested,
 practice preparation can generate an eight-exercise pool, and missing practice
-translations are requested once and cached. The separate `POST /api/practice/tasks`
-route can generate a practice situation. These structured jobs use the fast
+translations are requested once and cached. These structured jobs use the fast
 tier, while answer evaluation uses the smart tier. The price table in
 `src/server/models/prices.ts` shows the gap:
 
@@ -299,13 +289,10 @@ Opening Learning sends qualifying current text; the server also supplies up to
 30 saved expression texts and meanings to the provider. For open-ended
 word-engine tasks, evaluation receives the task type, target expression, meaning,
 optional part of speech, and learner response; fixed-choice and recall answers
-are checked in code. The separate saved-expression evaluator receives its task
-and written response or transcript. A requested practice translation sends the
-English target word, its English meaning, and the selected language. In the
-separate saved-expression practice path, the web app posts a WAV recording for
-transcription; dictation also posts audio for transcription. The practice
-transcript can be confirmed or edited, then sent to the saved-expression
-evaluator and stored with the attempt; raw audio is not stored. Extension
+are checked in code. A requested practice translation sends the
+English target word, its English meaning, and the selected language. In
+practice, the web app posts a WAV recording for transcription; dictation
+also posts audio for transcription. Raw audio is not stored. Extension
 requests use the same server routes for eligible text; the extension does not
 send the page address, title, or referrer. See
 [the learning loop](learning-loop.md#7-text-sent-for-learning-features) and

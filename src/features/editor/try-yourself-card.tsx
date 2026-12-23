@@ -3,7 +3,7 @@
 import { useId, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { VocabularyPronunciation } from "@/components/vocabulary-pronunciation";
-import { FAMILIARITY_OPTIONS, type Familiarity, type PracticeOffer } from "./types";
+import { FAMILIARITY_OPTIONS, type Familiarity, type PracticeOffer } from "./practice-offer";
 
 // Shown after an accepted suggestion. Accepting a fix is help, not knowledge,
 // so the learner is invited to produce the expression themselves.

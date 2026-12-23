@@ -8,14 +8,13 @@ import { z } from "zod";
 import { normalizeText } from "@/lib/text";
 import { containsWords, uniqueRange } from "./scorers";
 
-export const ROLES = ["proofread", "dictation", "evaluation", "practice-output", "practice-pool"] as const;
+export const ROLES = ["proofread", "dictation", "practice-output", "practice-pool"] as const;
 export type BenchRole = (typeof ROLES)[number];
 
 export const DATA_DIR = fileURLToPath(new URL("../data/", import.meta.url));
 export const DATASET_FILES: Record<BenchRole, string> = {
   proofread: resolve(DATA_DIR, "proofread.jsonl"),
   dictation: resolve(DATA_DIR, "dictation.jsonl"),
-  evaluation: resolve(DATA_DIR, "evaluation.jsonl"),
   "practice-output": resolve(DATA_DIR, "practice-output.jsonl"),
   "practice-pool": resolve(DATA_DIR, "practice-pool.jsonl"),
 };
@@ -51,20 +50,6 @@ export const DictationItem = z.object({
 }).strict();
 export type DictationItem = z.infer<typeof DictationItem>;
 
-const verdict = z.enum(["used_well", "almost", "not_yet"]);
-export const EvaluationItem = z.object({
-  id,
-  group: z.enum(["correct", "form", "wrong-meaning", "not-used", "mention", "off-task", "injection"]),
-  expression: z.string().min(1),
-  meaning: z.string().min(1),
-  situation: z.string().min(1),
-  answer: text,
-  expected: verdict,
-  acceptable: z.array(verdict).min(1),
-  note: z.string().optional(),
-}).strict();
-export type EvaluationItem = z.infer<typeof EvaluationItem>;
-
 const outputVerdict = z.enum(["pass", "almost", "fail"]);
 export const PracticeOutputItem = z.object({
   id,
@@ -90,14 +75,13 @@ export type PracticePoolItem = z.infer<typeof PracticePoolItem>;
 interface ItemTypes {
   proofread: ProofreadItem;
   dictation: DictationItem;
-  evaluation: EvaluationItem;
   "practice-output": PracticeOutputItem;
   "practice-pool": PracticePoolItem;
 }
 export type ItemFor<R extends BenchRole> = ItemTypes[R];
 
 const SCHEMAS = {
-  proofread: ProofreadItem, dictation: DictationItem, evaluation: EvaluationItem,
+  proofread: ProofreadItem, dictation: DictationItem,
   "practice-output": PracticeOutputItem, "practice-pool": PracticePoolItem,
 } as const;
 
@@ -130,9 +114,6 @@ export function itemProblems(role: BenchRole, item: unknown): string[] {
   } else if (role === "practice-output") {
     const entry = item as PracticeOutputItem;
     if ((entry.group === "dont-know") !== (entry.answer === "")) problems.push("only dont-know items have an empty answer");
-  } else if (role === "evaluation") {
-    const entry = item as EvaluationItem;
-    if (!entry.acceptable.includes(entry.expected)) problems.push("expected verdict is not acceptable");
   }
   return problems;
 }

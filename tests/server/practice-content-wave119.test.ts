@@ -57,12 +57,6 @@ describe("curated My words path senses (wave119 L attempt 3)", () => {
     expect(otherSensesFor("focus", "concentrate on something")).toBeUndefined();
     expect(contextualMeaning("focus", "concentrate on something")).toBe("concentrate on something");
   });
-  it("Evaluation contract carries optional otherSenses for the curated path", async () => {
-    const { Evaluation } = await import("@/shared/contracts");
-    const base = { attemptId: "a", target: "go off", verdict: "used_well", message: "ok", correction: null, targetUsed: true, transcriptEdited: false, nextPracticeLabel: null, retryAttemptId: null };
-    expect(Evaluation.parse({ ...base, otherSenses: ["explode"] }).otherSenses).toEqual(["explode"]);
-    expect(Evaluation.parse(base).otherSenses).toBeUndefined();
-  });
 });
 
 describe("example safety (wave119 L)", () => {

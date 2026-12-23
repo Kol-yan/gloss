@@ -34,7 +34,7 @@ import { useLoad } from "@/features/api/use-load";
 import { useAccess } from "@/features/api/use-access";
 import { SELECTION_NOTICE } from "@/features/capture/selection";
 import { getSelectionSnapshot, getServerSelectionSnapshot, subscribeSelection } from "@/features/capture/selection-store";
-import type { Familiarity, PracticeOffer } from "@/features/practice/types";
+import type { Familiarity, PracticeOffer } from "./practice-offer";
 import { hashText } from "@/lib/text";
 import type { GrammarNotice, Suggestion } from "@/shared/contracts";
 import type { WritingRange } from "@/lib/expression-matches";

@@ -966,11 +966,16 @@ export function PracticeAnswerDetails({ answer }: { answer: PracticeSessionAnswe
 export interface PracticeSessionProps {
   client?: PracticeSessionClient;
   initialFixture?: PracticeFixtureName;
+  // The saved word chosen from My words (?expression=ID). It is offered to
+  // the server once, at the start of the first round in this mount.
+  expressionId?: string;
 }
+
+const EXPRESSION_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export function PracticeSession(props: PracticeSessionProps) {
   if (props.initialFixture || props.client) return <PracticeSessionBody {...props} />;
-  return <PracticeSessionAccess />;
+  return <PracticeSessionAccess expressionId={props.expressionId} />;
 }
 
 type PracticeProgress = { total: number; done: number; current: number | null };
@@ -1045,7 +1050,7 @@ function renderSentence(sentence: string, range: PracticeSessionExercise["marked
 // Errors come first: they are what the learner should look at.
 const VERDICT_ORDER = { missed: 0, almost: 1 } as const;
 
-function PracticeSessionAccess() {
+function PracticeSessionAccess({ expressionId }: { expressionId?: string }) {
   const access = useAccess();
   const { result, reload } = useLoad(getMe);
 
@@ -1073,12 +1078,12 @@ function PracticeSessionAccess() {
       {!result.data.aiEnabled && result.data.accessMode === "hosted" ? (
         <div className="absolute left-4 right-24 top-2 z-[80]"><DemoSpentNotice className="mx-auto max-w-xl" /></div>
       ) : null}
-      <PracticeSessionBody key={identity} client={livePracticeSessionClient} />
+      <PracticeSessionBody key={identity} client={livePracticeSessionClient} expressionId={expressionId} />
     </div>
   );
 }
 
-function PracticeSessionBody({ client, initialFixture }: PracticeSessionProps) {
+function PracticeSessionBody({ client, initialFixture, expressionId }: PracticeSessionProps) {
   const access = useAccess();
   const start = useMemo(() => initialState(initialFixture), [initialFixture]);
   const sessionClient = useMemo(
@@ -1122,6 +1127,13 @@ function PracticeSessionBody({ client, initialFixture }: PracticeSessionProps) {
   const activeRunRef = useRef<ActiveRun | null>(null);
   const generationRef = useRef(0);
   const firstStartRef = useRef(false);
+  // A malformed ?expression= value is ignored entirely; a well-formed one
+  // is applied once per mount, so a reload cannot add the word twice or
+  // start a second round (the server also deduplicates within a round).
+  const requestedExpressionId = !initialFixture && expressionId && EXPRESSION_UUID.test(expressionId)
+    ? expressionId
+    : undefined;
+  const expressionAppliedRef = useRef(false);
   const pollTimedOutRef = useRef(false);
   const choiceRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const focusedExerciseRef = useRef<string | null>(null);
@@ -1318,6 +1330,9 @@ function PracticeSessionBody({ client, initialFixture }: PracticeSessionProps) {
       setHintPending(false);
       setReactionsOpen(false);
       setSavedFeedback([]); setReviewMenuOpen(false); setReactionsOpen(false);
+      const wantedExpressionId = !startAnotherRound && requestedExpressionId && !expressionAppliedRef.current
+        ? requestedExpressionId
+        : undefined;
       const active = startAnotherRound
         ? null
         : await sessionClient.active({ signal: run.controller.signal });
@@ -1327,7 +1342,22 @@ function PracticeSessionBody({ client, initialFixture }: PracticeSessionProps) {
         return;
       }
       if (active && !isApiFailure(active) && active.data.session) {
-        const resumed = active.data.session;
+        let resumed = active.data.session;
+        if (wantedExpressionId) {
+          // Offer the chosen word to the open round first; the server adds
+          // it when there is room and otherwise just continues the round.
+          const joined = await sessionClient.prepare(
+            { requestId: newRequestId(), size: 8, expressionId: wantedExpressionId },
+            { signal: run.controller.signal },
+          );
+          if (!isCurrentRun(run)) return;
+          if (isApiFailure(joined)) {
+            setFailure(joined, "prepare");
+            return;
+          }
+          expressionAppliedRef.current = true;
+          resumed = joined.data;
+        }
         setReadiness(resumed);
         setSessionId(resumed.sessionId);
         setCompleted(Math.min(resumed.answered ?? 0, Math.max(0, resumed.total - 1)));
@@ -1343,7 +1373,7 @@ function PracticeSessionBody({ client, initialFixture }: PracticeSessionProps) {
         return;
       }
       const result = await sessionClient.prepare(
-        { requestId: newRequestId(), size: 8 },
+        { requestId: newRequestId(), size: 8, ...(wantedExpressionId ? { expressionId: wantedExpressionId } : {}) },
         { signal: run.controller.signal },
       );
       if (!isCurrentRun(run)) return;
@@ -1351,6 +1381,7 @@ function PracticeSessionBody({ client, initialFixture }: PracticeSessionProps) {
         setFailure(result, "prepare");
         return;
       }
+      if (wantedExpressionId) expressionAppliedRef.current = true;
       const prepared = result.data;
       setReadiness(prepared);
       setSessionId(prepared.sessionId);

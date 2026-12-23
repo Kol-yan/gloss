@@ -1,10 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
-import { ApiError, Evaluation, PracticeTask, ProofreadResponse, TranscribeResponse } from "@/shared/contracts";
+import { ApiError, ProofreadResponse, TranscribeResponse } from "@/shared/contracts";
 
 vi.mock("next/headers", async () => (await import("./helpers/app")).nextHeadersMock);
 
-import { POST as taskRoute } from "@/app/api/practice/tasks/route";
-import { POST as attemptRoute } from "@/app/api/practice/attempts/[attemptId]/route";
 import { POST as proofreadRoute } from "@/app/api/proofread/route";
 import { POST as speechRoute } from "@/app/api/speech/transcribe/route";
 import { createByokSession } from "@/server/auth/byok";
@@ -35,11 +33,8 @@ import {
 installApp();
 
 const OPENROUTER_CHAT = "https://openrouter.ai/api/v1/chat/completions";
-const META_CHAT = "https://meta.test/v1/chat/completions";
 const PRESET = "@preset/gpt-oss-120b-balanced";
 const visitorKey = "sk-or-v1-" + "visitor".repeat(8);
-const SITUATION = "A colleague asks whether the deadline can move. Explain your view in one sentence.";
-const FACTS = { task_completed: true, target_used: true, meaning_correct: true, form_correct: true, message: "Good.", correction: "" };
 
 const json = (route: (r: Request) => Promise<Response>, path: string, body: unknown, headers: Record<string, string> = {}) =>
   route(new Request(`http://localhost${path}`, { method: "POST", body: JSON.stringify(body), headers }));
@@ -64,16 +59,6 @@ function setup(profile: "pilot" | "judge" | "owner" = "judge") {
   return { learner, expressionId };
 }
 
-function evaluate(attemptId: string) {
-  return attemptRoute(
-    new Request("http://localhost/api/practice/attempts/x", {
-      method: "POST",
-      body: JSON.stringify({ answer: "That is unlikely to happen.", hintUsed: false }),
-    }),
-    { params: Promise.resolve({ attemptId }) },
-  );
-}
-
 async function upload(attemptId: string) {
   const form = new FormData();
   form.set("attemptId", attemptId);
@@ -85,18 +70,11 @@ async function upload(attemptId: string) {
 }
 
 describe("routing of operator-funded jobs", () => {
-  it("sends proofreading and practice situations to OpenRouter, evaluation and speech to Meta", async () => {
+  it("sends proofreading to OpenRouter and speech to Meta", async () => {
     const { learner, expressionId } = setup();
 
     fetchMock.mockResolvedValueOnce(proofreadReply([]));
     expect((await check()).status).toBe(200);
-
-    fetchMock.mockResolvedValueOnce(chatReply({ situation: SITUATION }));
-    const created = await json(taskRoute, "/api/practice/tasks", { requestId: requestId(), expressionId, kind: "written" });
-    const task = PracticeTask.parse(await created.json());
-
-    fetchMock.mockResolvedValueOnce(chatReply(FACTS));
-    expect(Evaluation.parse(await (await evaluate(task.attemptId)).json()).verdict).toBe("used_well");
 
     const voice = seedTask(learner.id, expressionId, { kind: "voice" });
     fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ transcript: "hello", audioDurationMs: 2000 })));
@@ -105,16 +83,9 @@ describe("routing of operator-funded jobs", () => {
     const calls = fetchMock.mock.calls.map(([url, init]) => [url, (init.headers as Headers).get("authorization")]);
     expect(calls).toEqual([
       [OPENROUTER_CHAT, `Bearer ${OWNER_OPENROUTER_KEY}`],
-      [OPENROUTER_CHAT, `Bearer ${OWNER_OPENROUTER_KEY}`],
-      [META_CHAT, "Bearer test-key"],
       ["https://meta.test/v1/asr/transcribe", "Bearer test-key"],
     ]);
 
-    // Meta keeps its own request shape: no OpenRouter fields.
-    expect(sentBody(2)).toMatchObject({ model: "muse-spark-1.3", reasoning_effort: "low", max_tokens: 4096 });
-    for (const field of ["reasoning", "usage", "provider"]) expect(sentBody(2)).not.toHaveProperty(field);
-    expect(db().prepare("SELECT model FROM evaluations WHERE learner_id = ?").get(current)).toEqual({ model: "muse-spark-1.3" });
-    expect(db().prepare("SELECT model FROM practice_tasks WHERE id = ?").get(task.id)).toEqual({ model: "openai/gpt-oss-120b" });
   });
 
   it("asks OpenRouter for strict structured output with reasoning enabled", async () => {
@@ -287,30 +258,19 @@ describe("settling the cost of a fast call", () => {
     expect(reservation.actual_cost_micros).toBe(reservation.max_cost_micros);
   });
 
-  it("settles a practice situation at the reported cost too", async () => {
-    const { expressionId } = setup();
-    fetchMock.mockResolvedValueOnce(chatReply({ situation: SITUATION }, { prompt_tokens: 900, completion_tokens: 100, cost: 0.000042 }));
-    const id = requestId();
-    expect((await json(taskRoute, "/api/practice/tasks", { requestId: id, expressionId, kind: "written" })).status).toBe(200);
-    expect(db().prepare("SELECT actual_cost_micros FROM usage_reservations WHERE request_id LIKE ?").get(`${id}%`)).toEqual({
-      actual_cost_micros: 42,
-    });
-  });
 });
 
 describe("a missing key or tier is refused, never replaced", () => {
   it("answers ai_disabled for fast jobs without an OpenRouter key, and never calls Meta instead", async () => {
-    const { expressionId } = setup();
+    setup();
     vi.spyOn(console, "error").mockImplementation(() => {});
     delete process.env.OPENROUTER_API_KEY;
-    const body = { requestId: requestId(), expressionId, kind: "written" };
-    for (const response of [await check(), await json(taskRoute, "/api/practice/tasks", body)]) {
+    for (const response of [await check()]) {
       expect(response.status).toBe(503);
       expect(ApiError.parse(await response.json()).error.code).toBe("provider_key_missing");
     }
     expect(fetchMock).not.toHaveBeenCalled();
     expect(count("usage_reservations")).toEqual({ n: 0 });
-    expect(count("practice_task_requests")).toEqual({ n: 0 });
     vi.restoreAllMocks();
   });
 
@@ -319,35 +279,6 @@ describe("a missing key or tier is refused, never replaced", () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     process.env.OPENROUTER_API_KEY = "not-a-key";
     expect(ApiError.parse(await (await check()).json()).error.code).toBe("provider_key_missing");
-    expect(fetchMock).not.toHaveBeenCalled();
-    expect(count("usage_reservations")).toEqual({ n: 0 });
-    vi.restoreAllMocks();
-  });
-
-  it("keeps evaluation on Meta when the OpenRouter key is missing, and fails it without a Meta key", async () => {
-    const { learner, expressionId } = setup();
-    vi.spyOn(console, "error").mockImplementation(() => {});
-    delete process.env.OPENROUTER_API_KEY;
-    const first = seedTask(learner.id, expressionId);
-    fetchMock.mockResolvedValueOnce(chatReply(FACTS));
-    expect((await evaluate(first.attemptId)).status).toBe(200);
-    expect(fetchMock.mock.calls[0][0]).toBe(META_CHAT);
-
-    process.env.OPENROUTER_API_KEY = OWNER_OPENROUTER_KEY;
-    delete process.env.META_API_KEY;
-    const second = seedTask(learner.id, expressionId);
-    const response = await evaluate(second.attemptId);
-    expect(ApiError.parse(await response.json()).error.code).toBe("provider_key_missing");
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    vi.restoreAllMocks();
-  });
-
-  it("refuses an evaluation model without a price", async () => {
-    const { learner, expressionId } = setup();
-    vi.spyOn(console, "error").mockImplementation(() => {});
-    process.env.META_TEXT_MODEL = "unpriced-model-9";
-    const { attemptId } = seedTask(learner.id, expressionId);
-    expect(ApiError.parse(await (await evaluate(attemptId)).json()).error.code).toBe("model_not_selected");
     expect(fetchMock).not.toHaveBeenCalled();
     expect(count("usage_reservations")).toEqual({ n: 0 });
     vi.restoreAllMocks();
@@ -394,38 +325,21 @@ describe("routing of visitor-funded (BYOK) jobs", () => {
   // A request header must never replace the provider key stored for this learner.
   const key = { [PROVIDER_KEY_HEADER]: OWNER_OPENROUTER_KEY };
 
-  it("uses gpt-oss-120b for the fast tier and Muse Spark for evaluation, with the visitor's key only", async () => {
+  it("uses gpt-oss-120b for the fast tier, with the visitor's key only", async () => {
     const learner = visitor();
-    const { expressionId } = seedExpression(learner.id, { text: "unlikely to happen", meaning: "not likely to happen" });
+    seedExpression(learner.id, { text: "unlikely to happen", meaning: "not likely to happen" });
     // The operator's settings must not leak into visitor routing.
     process.env.OPENROUTER_FAST_MODEL = PRESET;
 
     fetchMock.mockResolvedValueOnce(proofreadReply([]));
     expect(ProofreadResponse.parse(await (await check("A short sentence.", key)).json()).suggestions).toEqual([]);
-    fetchMock.mockResolvedValueOnce(chatReply({ situation: SITUATION }));
-    const task = PracticeTask.parse(await (await json(taskRoute, "/api/practice/tasks",
-      { requestId: requestId(), expressionId, kind: "written" }, key)).json());
-    fetchMock.mockResolvedValueOnce(chatReply(FACTS));
-    const response = await attemptRoute(
-      new Request("http://localhost/api/practice/attempts/x", { method: "POST", headers: key,
-        body: JSON.stringify({ answer: "That is unlikely to happen.", hintUsed: false }) }),
-      { params: Promise.resolve({ attemptId: task.attemptId }) },
-    );
-    expect(response.status).toBe(200);
-
     expect(fetchMock.mock.calls.map(([url, init]) => [url, (init.headers as Headers).get("authorization")])).toEqual([
-      [OPENROUTER_CHAT, `Bearer ${visitorKey}`],
-      [OPENROUTER_CHAT, `Bearer ${visitorKey}`],
       [OPENROUTER_CHAT, `Bearer ${visitorKey}`],
     ]);
     expect(sentBody(0)).toMatchObject({ model: "openai/gpt-oss-120b", reasoning: { enabled: true },
       provider: { require_parameters: true } });
     expect(sentBody(0)).not.toHaveProperty("usage");
-    expect(sentBody(1)).toMatchObject({ model: "openai/gpt-oss-120b", reasoning: { enabled: true } });
-    expect(sentBody(2)).toMatchObject({ model: "meta/muse-spark-1.3", reasoning: { enabled: true },
-      provider: { require_parameters: true } });
     expect(sentBody(0).provider).toEqual({ require_parameters: true });
-    expect(sentBody(2).provider).toEqual({ require_parameters: true });
     expect(JSON.stringify(fetchMock.mock.calls)).not.toContain(OWNER_OPENROUTER_KEY);
   });
 

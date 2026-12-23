@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest";
-import { computeVerdict, parseEvaluation, tidyMessage } from "@/server/practice/evaluation";
 import { dayLabel, nextPracticeLabel } from "@/server/practice/labels";
 import {
   buildHint,
@@ -195,35 +194,6 @@ describe("transcript editing", () => {
   it("treats typing over an empty transcript as an edit", () => {
     expect(isTranscriptEdited("", "I typed everything myself", target)).toBe(true);
     expect(isTranscriptEdited("", "", target)).toBe(false);
-  });
-});
-
-describe("evaluation helpers", () => {
-  it("maps the three target facts to a verdict", () => {
-    const verdict = (target_used: boolean, meaning_correct: boolean, form_correct: boolean) =>
-      computeVerdict({ target_used, meaning_correct, form_correct });
-    expect(verdict(true, true, true)).toBe("used_well");
-    expect(verdict(true, true, false)).toBe("almost");
-    expect(verdict(true, false, true)).toBe("not_yet");
-    expect(verdict(true, false, false)).toBe("not_yet");
-    // A fluent answer that avoids the target never scores.
-    expect(verdict(false, true, true)).toBe("not_yet");
-    expect(verdict(false, false, false)).toBe("not_yet");
-  });
-
-  it("parses evaluation output strictly for booleans and leniently for text", () => {
-    const ok = { task_completed: true, target_used: true, meaning_correct: true, form_correct: true };
-    expect(parseEvaluation(JSON.stringify({ ...ok, message: "Nice.", correction: "" }))).toMatchObject(ok);
-    expect(parseEvaluation(JSON.stringify(ok))).toMatchObject({ message: "", correction: "" });
-    expect(parseEvaluation(JSON.stringify({ ...ok, target_used: "yes" }))).toBeNull();
-    expect(parseEvaluation(JSON.stringify({ target_used: true }))).toBeNull();
-    expect(parseEvaluation("nope")).toBeNull();
-  });
-
-  it("limits the message to 200 characters and supplies a default", () => {
-    expect(tidyMessage("word ".repeat(100), "almost").length).toBeLessThanOrEqual(200);
-    expect(tidyMessage("", "used_well")).toMatch(/Well done/);
-    expect(tidyMessage("  Short   and  kind. ", "almost")).toBe("Short and kind.");
   });
 });
 

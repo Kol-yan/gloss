@@ -68,12 +68,12 @@ describe("embedded (Mac app) local mode never asks the browser for a key", () =>
   });
 
   it("practice setup error offers both Retry and a Settings path", () => {
-    const source = readFileSync(new URL("../src/features/practice/practice-session.tsx", import.meta.url), "utf8");
-    expect(source).toContain("Open Settings");
+    const source = readFileSync(new URL("../src/components/practice-session.tsx", import.meta.url), "utf8");
     expect(source).toContain("Try again");
-    expect(source).toContain('href="/settings"');
-    const written = readFileSync(new URL("../src/features/practice/written-practice.tsx", import.meta.url), "utf8");
-    expect(written).toContain('href="/settings"');
+    expect(source).toContain('href: "/settings"');
+    const voice = readFileSync(new URL("../src/components/voice-answer-field.tsx", import.meta.url), "utf8");
+    expect(voice).toContain("Open Settings");
+    expect(voice).toContain('href="/settings"');
   });
 
   it("provider readiness survives /me parsing and drives embedded availability (W117 regression)", () => {

@@ -316,32 +316,6 @@ export type CreateExpressionRequest = z.infer<typeof CreateExpressionRequest>;
 export const CreateExpressionResponse = z.object({ expression: Expression });
 export type CreateExpressionResponse = z.infer<typeof CreateExpressionResponse>;
 
-// POST /api/practice/tasks
-export const CreateTaskRequest = z.object({
-  requestId: z.uuid(),
-  expressionId: z.string(),
-  kind: PracticeKind,
-});
-export type CreateTaskRequest = z.infer<typeof CreateTaskRequest>;
-
-export const PracticeTask = z.object({
-  id: z.string(),
-  expressionId: z.string(),
-  kind: PracticeKind,
-  cue: CueLevel,
-  // Null when the cue is hidden.
-  expression: z.string().nullable(),
-  // Null while the target is hidden, even when the stored expression has IPA.
-  ipa: z.string().max(MAX_IPA_LENGTH).nullable().optional(),
-  meaning: z.string(),
-  situation: z.string(),
-  // Shown only on request for hidden tasks; using it is recorded.
-  hint: z.string(),
-  // Server-issued id for the learner's answer to this task.
-  attemptId: z.string(),
-});
-export type PracticeTask = z.infer<typeof PracticeTask>;
-
 // POST /api/speech/transcribe — multipart form with fields `attemptId` and
 // `audio` (RIFF/WAVE, mono, 16-bit PCM, 16 or 24 kHz, at most 60 seconds).
 // Empty text means nothing was heard.
@@ -450,37 +424,6 @@ export type SpeechStreamStopRequest = z.infer<typeof SpeechStreamStopRequest>;
 export const SpeechStreamControlResponse = z.object({ status: z.enum(["stopping", "cancelled"]) });
 export type SpeechStreamControlResponse = z.infer<typeof SpeechStreamControlResponse>;
 
-// POST /api/practice/attempts/{attemptId}. For voice tasks `answer` is the
-// transcript as confirmed by the learner; the server compares it with the
-// raw transcript it stored and records substantial edits.
-export const SubmitAttemptRequest = z.object({
-  answer: z.string().trim().min(1).max(1000),
-  hintUsed: z.boolean(),
-});
-export type SubmitAttemptRequest = z.infer<typeof SubmitAttemptRequest>;
-
-export const Evaluation = z.object({
-  attemptId: z.string(),
-  // Revealed by a scored verdict; empty for unavailable hidden-cue feedback.
-  target: z.string(),
-  ipa: z.string().max(MAX_IPA_LENGTH).nullable().optional(),
-  verdict: Verdict,
-  // Short feedback for the learner.
-  message: z.string(),
-  // A corrected version of the learner's sentence, when one helps.
-  correction: z.string().nullable(),
-  targetUsed: z.boolean(),
-  transcriptEdited: z.boolean(),
-  // Human label such as "Tomorrow" or "In 3 days"; null if nothing scheduled.
-  nextPracticeLabel: z.string().nullable(),
-  // Id for another try at the same task; null when no retry is offered.
-  retryAttemptId: z.string().nullable(),
-  // Other senses of a polysemous expression besides the shown one (curated
-  // My words path mirrors the main session). Absent for monosemous/old cards.
-  otherSenses: z.array(z.string().max(160)).max(6).optional(),
-});
-export type Evaluation = z.infer<typeof Evaluation>;
-
 // GET /api/expressions
 export const HistoryEntryKind = z.enum([
   "assisted_use",
@@ -518,6 +461,11 @@ export type ExpressionsResponse = z.infer<typeof ExpressionsResponse>;
 export const PracticeSessionPrepareRequest = z.object({
   requestId: z.uuid(),
   size: z.number().int().min(1).max(8).optional(),
+  // The saved word the learner chose to practise now (My words button). It
+  // joins an open round when there is room, or takes the place of the last
+  // engine-picked word in a new round. A foreign, hidden or unknown id is
+  // ignored: an ordinary round is prepared.
+  expressionId: z.uuid().optional(),
 }).strict();
 export type PracticeSessionPrepareRequest = z.infer<typeof PracticeSessionPrepareRequest>;
 

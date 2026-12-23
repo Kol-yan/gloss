@@ -13,9 +13,9 @@ the [model bench](bench/README.md).
 |---|---|---:|---:|---:|---:|---:|---:|
 | [evaluation-v4](results/2026-11-03-evaluation-v4.md), 2026-11-03 | Muse Spark 1.3 | 48 | 48/48 | 0/18 | 0/24 pairs | 4.949 / 8.570 s | $0.184535 |
 
-This run measured the older saved-expression evaluator. `run-evaluation.ts` now
-runs the bench role `practice-output`, which measures the evaluator that
-Practice uses; the older one is still covered by the bench role `evaluation`.
+This run measured the older saved-expression evaluator, which has since been
+removed. `run-evaluation.ts` now runs the bench role `practice-output`, which
+measures the evaluator that Practice uses.
 
 ## Proofreading
 

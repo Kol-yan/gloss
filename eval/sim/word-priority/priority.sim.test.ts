@@ -554,7 +554,6 @@ const MANIFEST_SOURCES = [
   "src/server/practice/word-source.ts",
   "src/server/practice/checking.ts",
   "src/server/practice/exercise-pool.ts",
-  "src/server/practice/attempts.ts",
   "src/server/practice/output-evaluation.ts",
   "src/server/models/mock-provider.ts",
   "src/server/models/reserved-chat.ts",

@@ -10,7 +10,6 @@ import {
   CreateExpressionResponse,
   DetectResponse,
   DictationResponse,
-  Evaluation,
   EdgeWordsResponse,
   ExpressionsResponse,
   ForgetTextsResponse,
@@ -22,7 +21,6 @@ import {
   LearningResponse,
   WritingEvidenceResponse,
   MeResponse,
-  PracticeTask,
   ProofreadResponse,
   SuggestionDecisionResponse,
   TranscribeResponse,
@@ -33,9 +31,7 @@ import {
   type ApiErrorCode,
   type CreateExpressionRequest,
   type DetectSentenceRequest,
-  type PracticeKind,
   type RecordMistakeRequest,
-  type SubmitAttemptRequest,
   type SuggestionDecision,
   type WritingEvidenceRequest,
 } from "@/shared/contracts";
@@ -477,10 +473,6 @@ export function recordWritingEvidence(input: WritingEvidenceRequest) {
   return call("/api/expressions/writing", postJson(input), WritingEvidenceResponse);
 }
 
-export function createTask(expressionId: string, kind: PracticeKind, requestId: string = newRequestId()) {
-  return paidCall("/api/practice/tasks", postJson({ requestId, expressionId, kind }), PracticeTask);
-}
-
 // `audio` must be RIFF/WAVE mono 16-bit PCM (see src/features/speech/wav.ts).
 export function transcribe(attemptId: string, audio: Blob, signal?: AbortSignal) {
   const form = new FormData();
@@ -494,10 +486,6 @@ export function dictate(audio: Blob, signal?: AbortSignal) {
   const form = new FormData();
   form.set("audio", audio, "dictation.wav");
   return paidCall("/api/speech/dictate", { method: "POST", body: form, signal }, DictationResponse);
-}
-
-export function submitAttempt(attemptId: string, request: SubmitAttemptRequest) {
-  return paidCall(`/api/practice/attempts/${encodeURIComponent(attemptId)}`, postJson(request), Evaluation);
 }
 
 export function isUnauthorized(failure: ApiFailure): boolean {

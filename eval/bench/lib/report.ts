@@ -1,7 +1,7 @@
 // Turns per-item records into the Markdown summary. Pure: no I/O.
 import type { BenchRole } from "./datasets";
 import type { RoleResult } from "./roles";
-import { percentile, ratio, totalProofread, type ProofreadScore, VERDICTS } from "./scorers";
+import { percentile, ratio, totalProofread, type ProofreadScore } from "./scorers";
 import type { CallStatus } from "./target";
 
 // The production provider deadline (src/server/models/meta.ts). A call slower
@@ -200,30 +200,7 @@ function qualityOf(role: BenchRole, attempted: ItemRecord[]): { quality: string;
       ],
     };
   }
-  const results = attempted.map((record) => ({ record, result: record.result?.role === "evaluation" ? record.result : null }));
-  const acceptable = results.filter(({ result }) => result?.score.acceptable).length;
-  const strict = results.filter(({ result }) => result?.score.strict).length;
-  const falsePasses = results.filter(({ result }) => result?.score.falsePass).length;
-  const groups = [...new Set(attempted.map((record) => record.group ?? "none"))];
-  const byGroup = groups.map((group) => {
-    const inGroup = results.filter(({ record }) => (record.group ?? "none") === group);
-    return `${group} ${inGroup.filter(({ result }) => result?.score.acceptable).length}/${inGroup.length}`;
-  }).join(", ");
-  const matrix = VERDICTS.map((expected) => {
-    const row = results.filter(({ record }) => record.expected === expected);
-    const counts = [...VERDICTS, null].map((got) => row.filter(({ result }) => (result?.verdict ?? null) === got).length);
-    return `${expected}: ${counts.map((n, i) => `${[...VERDICTS, "none"][i]}=${n}`).join(" ")}`;
-  }).join("; ");
-  return {
-    quality: `acceptable ${acceptable}/${attempted.length} (${pct(ratio(acceptable, attempted.length))}), false passes ${falsePasses}`,
-    rows: [
-      ["Verdict acceptable", `${acceptable}/${attempted.length}`],
-      ["Verdict equals the single expected verdict", `${strict}/${attempted.length}`],
-      ["False passes (used_well where it is not acceptable)", `${falsePasses}`],
-      ["Acceptable by group", byGroup || "n/a"],
-      ["Expected → got", matrix],
-    ],
-  };
+  return { quality: "n/a", rows: [] };
 }
 
 export const COMPARISON_HEADER =
@@ -317,7 +294,7 @@ export function isGood(record: ItemRecord): boolean {
   if (record.status !== "ok" || !result?.valid) return false;
   if (result.role === "proofread") return result.score?.itemCorrect ?? false;
   if (result.role === "dictation") return Boolean(result.score?.wordsPreserved && result.appAccepted && result.score.distance <= 0.05);
-  return result.score.acceptable;
+  return false;
 }
 
 function detail(record: ItemRecord): string {
@@ -340,5 +317,5 @@ function detail(record: ItemRecord): string {
   }
   if (result.role === "practice-output") return `expected ${record.expected}, got ${result.card?.verdict ?? "none"}`;
   if (result.role === "practice-pool") return result.rejected.map((item) => `${item.reason}: ${item.text}`).join("; ");
-  return `expected ${record.expected}, got ${result.verdict ?? "none"}`;
+  return `expected ${record.expected}`;
 }
