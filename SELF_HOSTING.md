@@ -28,6 +28,7 @@ cp .env.example .env.production
 | `TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET_KEY` | Cloudflare Turnstile widget keys. They matter only with `GLOSS_DEMO_ROUTES=true`, like the budget variables below. Both are required for guest enrollment in production; optional `TURNSTILE_ACTION` and `TURNSTILE_HOSTNAME` narrow the check. |
 | `GLOSS_DEMO_ROUTES` | Leave unset on a public site: `/onboarding`, `/editor`, `/practice`, `/words`, `/expressions`, `/settings` and `/join` redirect to `/` and guest enrollment is refused. Set `true` to bring the hosted demo back. A loopback server with `GLOSS_LOCAL_GUEST_ACCESS` and the desktop engine do not need it. API routes are not affected. |
 | `GLOSS_LOCAL_GUEST_ACCESS` | Leave unset by default. Set `true` only for your own computer when `GLOSSY_PUBLIC_URL` is a loopback address and neither Turnstile key is set. Never enable it when the server can be reached from another computer or through a proxy or tunnel. |
+| `GLOSS_LOCAL_MODEL_ADDRESSES` | Leave unset on a shared server. Comma-separated addresses of [local model](docs/models.md#local-models) servers this server may call, for example `http://127.0.0.1:11434/v1`. People can connect to these exact addresses only and never type their own, so nobody can point the server at your network. Everyone who can sign in can use the listed models. Cloud metadata and link-local addresses are refused. |
 | `BYOK_TRUST_PROXY_HEADERS` | Set `true` only behind a proxy that overwrites `CF-Connecting-IP`; otherwise all guests share one enrollment bucket (three per day, or 50 on a server with `GLOSS_LOCAL_GUEST_ACCESS`). |
 | `DAILY_BUDGET_USD` | Hard hosted spending ceiling for the whole instance per UTC day (default `$5`). |
 | `PERIOD_BUDGET_USD` | Hard hosted spending ceiling for the whole period (default `$25`). |
@@ -56,6 +57,19 @@ curl http://127.0.0.1:3200/api/meta     # the server version and the clients it 
 The container listens on `127.0.0.1:3200` only. Point your proxy or tunnel at `http://127.0.0.1:3200` and keep the original `Host` header (or send `X-Forwarded-Host` and `X-Forwarded-Proto`). Do not strip `Content-Length` from requests: audio uploads need it.
 
 Logs: `docker-compose logs -f gloss`. To update, fetch the new source and run `docker-compose up -d --build` again; database migrations are applied automatically. Back up first (section 5): the server makes no copy itself. All new migrations are applied together, so a failed update leaves the database as it was. A server that is older than its database refuses to start, changes nothing and says so in the log.
+
+### A local model beside the container
+
+Inside the container `127.0.0.1` is the container itself. With Docker Desktop, put
+`GLOSS_LOCAL_MODEL_ADDRESSES=http://host.docker.internal:11434/v1` in
+`.env.production`; on Linux use the host's address in the Docker network. The model
+server must also accept calls from outside its own computer: start Ollama with
+`OLLAMA_HOST=0.0.0.0:11434`, or LM Studio with `lms server start --bind 0.0.0.0`. It has
+no password by default, so keep its port closed to other networks.
+
+Then open **Settings → More: use a local model**. Connecting it moves you from
+the server's keys to your own models for good: after **Remove**, add your own key in
+Settings.
 
 ## 3. Invite people
 
