@@ -8,7 +8,7 @@
   const ATTRIBUTE_FILTER = [
     "class", "type", "contenteditable", "readonly", "disabled", "hidden", "spellcheck",
     "autocomplete", "data-gloss", "data-gramm", "data-enable-grammarly",
-    "name", "id", "aria-label", "placeholder",
+    "name", "id", "aria-label", "aria-labelledby", "for", "placeholder",
   ];
   const OBSERVER_OPTIONS = Object.freeze({
     attributes: true, childList: true, subtree: true, attributeFilter: ATTRIBUTE_FILTER,

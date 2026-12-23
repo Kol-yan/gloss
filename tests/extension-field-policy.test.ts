@@ -28,4 +28,32 @@ describe("writing field eligibility", () => {
     ]) expect(policy.fieldKind(field(over)), JSON.stringify(over)).toBeNull();
     expect(policy.fieldKind(null)).toBeNull();
   });
+
+  const textarea = (over: Record<string, unknown>) => policy.fieldKind({ tag: "TEXTAREA", attributes: {}, ...over });
+
+  it("refuses secrets named in the field itself", () => {
+    for (const name of ["seed", "seed_phrase", "seedPhrase", "mnemonic", "wallet-mnemonic", "recoveryPhrase", "recovery_code",
+      "private_key", "privateKey", "private-key", "pass", "user_pass", "userPass", "wifipass", "pass1", "passwd", "password", "passphrase",
+      "accesstoken", "client_secret", "apiKey", "ssh_key[key]", "pin_code", "cardnumber"]) {
+      expect(textarea({ attributes: { name } }), name).toBeNull();
+    }
+    expect(textarea({ attributes: { placeholder: "Begins with 'ssh-rsa' or 'ssh-ed25519'" } })).toBeNull();
+    expect(textarea({ attributes: { "aria-label": "Enter your 12-word recovery phrase" } })).toBeNull();
+  });
+
+  it("refuses secrets named only by a label", () => {
+    for (const label of ["Password", "Seed phrase", "Secret recovery phrase", "Mnemonic", "Private key:", "Your API key",
+      "Personal access token", "PIN", "Card number", "One-time code", "Recovery codes"]) {
+      expect(textarea({ labels: ["", label] }), label).toBeNull();
+    }
+  });
+
+  it("keeps ordinary writing that only looks like a secret", () => {
+    for (const name of ["passage", "reading_passage", "passagetext", "passenger_note", "bypass", "compass_story"]) {
+      expect(textarea({ attributes: { name } }), name).toBe("textarea");
+    }
+    for (const label of ["Passage", "Reading passage", "Passion project", "Carbon footprint", "Card description", "Postcard text", "Your opinion", "Message"]) {
+      expect(textarea({ labels: [label] }), label).toBe("textarea");
+    }
+  });
 });
