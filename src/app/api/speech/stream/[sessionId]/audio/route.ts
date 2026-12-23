@@ -5,7 +5,6 @@ import {
   acceptSpeechStreamAudio,
   beginSpeechStreamAudio,
   releaseSpeechStreamAudio,
-  requestHasAllowedOrigin,
   sessionFingerprintFromRequest,
   speechStreamErrorResponse,
   SPEECH_STREAM_MAX_AUDIO_FRAME_BYTES,
@@ -15,7 +14,6 @@ export async function POST(
   request: Request,
   context: { params: Promise<{ sessionId: string }> },
 ): Promise<Response> {
-  if (!requestHasAllowedOrigin(request)) return jsonError("invalid_request", 403);
   const declared = request.headers.get("content-length");
   if (!declared || !/^\d+$/.test(declared)) return jsonError("invalid_request");
   if (Number(declared) < 1 || Number(declared) > SPEECH_STREAM_MAX_AUDIO_FRAME_BYTES) {

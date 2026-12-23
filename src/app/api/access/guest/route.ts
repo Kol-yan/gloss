@@ -2,7 +2,6 @@ import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
 import { createGuestSession, guestClientIpHash } from "@/server/auth/guest";
 import { parseGuestAccessBody } from "@/server/auth/access-body";
-import { isSameOriginPost } from "@/server/auth/origin";
 import {
   findLearnerBySessionToken,
   getSessionCookieName,
@@ -28,7 +27,6 @@ export async function GET() {
 
 export async function POST(request: Request) {
   try {
-    if (!isSameOriginPost(request)) return jsonError("invalid_request", 403);
     const { turnstileToken } = await parseGuestAccessBody(request);
     const config = getConfig();
     if (isEmbeddedLocalModeActive(config)) {

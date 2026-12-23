@@ -1,7 +1,6 @@
 import { NextResponse } from "next/server";
 import { requireEmptyAccessBody } from "@/server/auth/access-body";
 import { createGuestSession, guestClientIpHash } from "@/server/auth/guest";
-import { isSameOriginPost } from "@/server/auth/origin";
 import { sessionCookie } from "@/server/auth/sessions";
 import { learnerStatus } from "@/server/auth/status";
 import { guestAccessAvailability } from "@/server/auth/turnstile";
@@ -17,7 +16,6 @@ import { GUEST_LIMIT_ADD_KEY, GUEST_UNAVAILABLE_ADD_KEY } from "@/shared/provide
 
 export async function POST(request: Request) {
   try {
-    if (!isSameOriginPost(request)) return jsonError("invalid_request", 403);
     await requireEmptyAccessBody(request);
     const config = getConfig();
     if (isEmbeddedLocalModeActive(config)) {
