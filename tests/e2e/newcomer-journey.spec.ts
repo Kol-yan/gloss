@@ -93,7 +93,8 @@ async function assertControlsFit(page: Page): Promise<void> {
     if (!(await control.first().isVisible().catch(() => false))) continue;
     // The round end lists every word, so its actions can sit below the first screen of a phone:
     // each one must be reachable by scrolling and then fit the screen.
-    await control.first().scrollIntoViewIfNeeded();
+    // The page may replace the control while it takes over the server's markup.
+    await expect(() => control.first().scrollIntoViewIfNeeded({ timeout: 1_000 })).toPass({ timeout: 10_000 });
     const box = await settledBox(control.first(), String(name));
     expect(box, String(name)).toBeTruthy();
     if (!box) continue;
@@ -682,7 +683,15 @@ for (const viewport of VIEWPORTS) {
       await expect(matchedRow).toHaveAttribute("aria-expanded", "true");
       await expect(page.getByRole("heading", { name: "Definition" })).toBeVisible();
       await expect(page.getByRole("heading", { name: "Translation" })).toBeVisible();
-      await expect(page.getByRole("heading", { name: "Example" })).toBeVisible();
+      // The first word of the check varies. An example with another form of it
+      // ("met" for "meet") is left out on purpose.
+      const example = await page.evaluate(async (word) => {
+        const list = await (await fetch(`/api/words?search=${encodeURIComponent(word)}`)).json() as { words: { expression: { text: string }; example?: string | null }[] };
+        return list.words.find((item) => item.expression.text === word)?.example ?? "";
+      }, firstCheckedWord);
+      expect(example).not.toBe("");
+      const showsWord = ` ${example.toLowerCase().replace(/[^a-z0-9]+/g, " ")} `.includes(` ${firstCheckedWord.toLowerCase()} `);
+      await expect(page.getByRole("heading", { name: "Example" })).toHaveCount(showsWord ? 1 : 0);
       await expect(page.getByText(/Used on your own:/).first()).toBeVisible();
       await shot(page, "my-words-expanded");
 
@@ -743,6 +752,7 @@ for (const viewport of VIEWPORTS) {
         response.url().endsWith("/api/access/guest") && response.request().method() === "POST");
       await page.getByRole("button", { name: "Start over as a guest" }).click();
       expect((await initialGuest).status()).toBe(200);
+      await waitForOnboardingHydration(page);
       await expect(page.getByRole("heading", { name: "Nice to meet you." })).toBeVisible();
       await page.getByRole("button", { name: "Get started" }).click();
       await page.getByRole("radio", { name: /Intermediate/ }).check();
@@ -765,6 +775,7 @@ for (const viewport of VIEWPORTS) {
         response.url().endsWith("/api/access/guest") && response.request().method() === "POST");
       await page.getByRole("button", { name: "Start over as a guest" }).click();
       expect((await firstRestart).status()).toBe(200);
+      await waitForOnboardingHydration(page);
       await expect(page.getByRole("heading", { name: "Nice to meet you." })).toBeVisible();
       await page.getByRole("button", { name: "Get started" }).click();
       await page.getByRole("radio", { name: /Intermediate/ }).check();

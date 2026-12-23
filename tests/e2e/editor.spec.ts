@@ -1,30 +1,39 @@
 import { SAMPLE_TEXT, expect, test } from "./fixtures";
 
-test("flags a sentence after a typing pause and shows its suggestion", async ({ editor }) => {
+// The spelling mistake is found on this device and by the cloud checker. The
+// editor shows such a fix once, as the device's own, whichever answers first;
+// so these tests wait for both before they look at a card.
+test("checks the text after a typing pause and shows each fix once", async ({ editor }) => {
   await editor.write(SAMPLE_TEXT);
 
-  // The detector flags the misspelled sentence on its own; opening the AI tab
-  // asks the checker to analyse it.
   await editor.openAiTab();
-  const card = editor.aiCard("recieve");
-  await expect(card).toBeVisible();
-  await expect(card).toContainText("Error");
-  await expect(card).toContainText("“Receive” is spelled with “ei” after “c”.");
+  const expression = editor.aiCard("fix");
+  await expect(expression).toContainText("Expression");
+  await expect(expression).toContainText("sounds more precise when you talk about problems at work.");
+
+  await editor.page.getByRole("tab", { name: /^Checks/ }).click();
+  const spelling = editor.aiCard("recieve");
+  await expect(spelling).toHaveCount(1);
+  await expect(spelling).toContainText("Error");
+  await editor.openAiTab();
+  await expect(expression).toBeVisible();
+  await expect(spelling).toHaveCount(0);
 });
 
 test("applies one suggestion and dismisses another", async ({ editor }) => {
   await editor.write(SAMPLE_TEXT);
   await editor.openAiTab();
-  const fix = editor.aiCard("recieve");
   const expression = editor.aiCard("fix");
-  await expect(fix).toBeVisible();
-  await expect(expression).toContainText("Expression");
+  await expect(expression).toBeVisible();
 
-  await fix.getByRole("button", { name: /^Apply: / }).click();
+  await editor.page.getByRole("tab", { name: /^Checks/ }).click();
+  const fix = editor.aiCard("recieve");
+  await fix.getByRole("button", { name: "Apply: recieve to receive" }).first().click();
   await expect(editor.text).toHaveValue("I will receive the report tomorrow. We need to fix the problem soon.");
   await expect(fix).toHaveCount(0);
   await expect(editor.rail.getByText("Applied: receive")).toBeVisible();
 
+  await editor.openAiTab();
   await expression.getByRole("button", { name: /^Dismiss: / }).click();
   await expect(expression).toHaveCount(0);
   await expect(editor.rail.getByText("Dismissed.")).toBeVisible();
