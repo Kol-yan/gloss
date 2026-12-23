@@ -1070,11 +1070,49 @@ describe("active writing controller", () => {
     expect(refused.panel.model?.statusLine?.action?.label).toBe("Try again");
     expect(refused.panel.model?.flags ?? []).toEqual([]);
     expect(refused.panel.model?.empty).toBe("");
-    // Typing on sends the next batch, which is the way back from a failed check.
+    // The page asks once more by itself; typing on sends the next batch.
     refused.panel.tab("checks");
     refused.change(field, "A typed sentence changed.");
     await refused.advance(2500);
-    expect(refused.messages.filter((message) => message.type === "check")).toHaveLength(2);
+    expect(refused.messages.filter((message) => message.type === "check").map((message) => message.text))
+      .toEqual(["A typed sentence.", "A typed sentence.", "A typed sentence changed."]);
+  });
+
+  it("finishes a failed check by itself after the app on this computer restarts", async () => {
+    let origin = "http://127.0.0.1:41001";
+    let up = true;
+    const h = harness({ identity: { learnerId: "learner-a", origin }, handler: (message) => {
+      if (message.type === "status") return up
+        ? { ok: true, learnerId: "learner-a", origin, identity: { learnerId: "learner-a", origin } }
+        : { ok: false, error: "app_closed" };
+      if (message.type === "check" && message.memoryOnly !== true) return up && message.expectedIdentity.origin === origin
+        ? { ok: true, identity: { learnerId: "learner-a", origin }, suggestions: [], textHash: "hash" }
+        : { ok: false, error: "settings" };
+      return undefined;
+    } });
+    const field = h.field("");
+    await h.flush();
+    h.panel.openRail();
+    await h.flush();
+    up = false;
+    h.change(field, "A typed sentence.");
+    await h.advance(2500);
+    await h.advance(16);
+    expect(h.panel.model?.statusLine?.text).toBe("Check didn't finish");
+    await h.advance(3500);
+    await h.advance(16);
+    expect(h.panel.model?.statusLine?.text).toBe("Offline");
+    expect(h.panel.model?.statusLine?.reason).toMatch(/gloss for Mac is not open/u);
+
+    up = true;
+    origin = "http://127.0.0.1:52002";
+    for (let second = 0; second < 15; second += 1) await h.advance(1000);
+    const checks = h.messages.filter((message) => message.type === "check" && message.memoryOnly !== true);
+    expect(checks.at(-1)).toMatchObject({ text: "A typed sentence.", expectedIdentity: { origin } });
+    expect(h.panel.model?.statusLine ?? null).toBeNull();
+    const settled = checks.length;
+    for (let second = 0; second < 60; second += 1) await h.advance(1000);
+    expect(h.messages.filter((message) => message.type === "check" && message.memoryOnly !== true)).toHaveLength(settled);
   });
 
   it("caps local Learning matches at two after typing, a local rerun, and reopening the tab", async () => {

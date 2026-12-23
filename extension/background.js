@@ -166,13 +166,22 @@ async function resolveOrigin(expectedOrigin) {
   }
 }
 
-const api = createApi({
+// Without an account on the saved server, the next step is not to sign in there
+// but to open the app that is installed here.
+async function whoIsAsking(context) {
+  const answer = await serverApi.me(context);
+  return !answer?.ok && ["signed_out", "unavailable"].includes(answer?.error) && macLink.waitingForApp()
+    ? { ...answer, error: "app_closed" } : answer;
+}
+
+const serverApi = createApi({
   fetch: (...args) => globalThis.fetch(...args),
   resolveOrigin,
   randomId: () => crypto.randomUUID(),
   version: extensionVersion(ext.runtime.getManifest?.()),
   platform: ext.runtime.getURL?.("")?.startsWith("moz-extension:") ? "firefox" : "chrome",
 });
+const api = { ...serverApi, me: whoIsAsking };
 // A one-shot alarm at the shortened pause end: it survives this service
 // worker stopping (about 30 s idle) and wakes the worker to nudge open
 // pages, whose own timers may be throttled. The page timer remains the

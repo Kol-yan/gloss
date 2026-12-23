@@ -46,7 +46,12 @@
   // Codes of lib/api.mjs: the extension and its server no longer fit together.
   const UPDATE_NEEDED = new Set(["update_extension", "update_app", "update_server"]);
   // Problems the panel names for what they are; others read as "Offline".
-  const NAMED_PROBLEMS = new Set([...UPDATE_NEEDED, "mac_unlinked"]);
+  const NAMED_PROBLEMS = new Set([...UPDATE_NEEDED, "mac_unlinked", "app_closed"]);
+  // The answer did not come because the server is away or came back at another
+  // address. The page looks for it again by itself.
+  const CONNECTION_ERRORS = new Set(["unavailable", "settings", "stale", "app_closed"]);
+  const RECONNECT_FIRST_MS = 3_000;
+  const RECONNECT_MAX_MS = 60_000;
   const SETUP_ERROR_MESSAGES = Object.freeze({
     provider_key_missing: "Add the provider key in gloss Settings, Providers.",
     model_not_selected: "Choose a model in gloss Settings, Models.",
@@ -387,6 +392,8 @@
       explicitCheck: false,
       // The failed check was a check of the whole text: "Try again" repeats that.
       wholeCheckFailed: false,
+      reconnectUsed: false,
+      recheckOnConnect: false,
       settledTimers: new Set(),
       composing: null,
       pendingInput: null,
@@ -760,6 +767,7 @@
     }
     const intent = intentFor(explicit ? "explicit" : textEpoch > 0 ? "human-edit" : "automatic");
     checkingField = state;
+    state.recheckOnConnect = false;
     const epoch = batchEpoch;
     const expected = { learnerId: identity.learnerId, origin: identity.origin };
     const currentSession = () => batchEpoch === epoch && sameIdentity(identity, expected);
@@ -794,6 +802,7 @@
         state.checkAnswerMeta.set(suggestion.id, { fieldId: state.fieldId, textHash: answer.textHash, contextToken: answer.contextToken });
       }
       state.checkError = null;
+      state.reconnectUsed = false;
       state.providerPause = null;
       state.aiSetupFailure = null;
       scheduleAutoCheck(active);
@@ -813,6 +822,11 @@
         state.checkSession.fail(batch);
         state.wholeCheckFailed = explicit?.whole === true;
         state.checkError = error;
+        if (CONNECTION_ERRORS.has(error) && !state.reconnectUsed) {
+          state.reconnectUsed = true;
+          state.recheckOnConnect = true;
+          scheduleReconnect();
+        }
         state.aiSetupFailure = setupFailureMessage(error) ? error : null;
         state.aiSetupProvider = typeof answer?.provider === "string" ? answer.provider : null;
         scheduleAutoCheck(active);
@@ -894,6 +908,35 @@
 
   // Sends every sentence that may leave and has no answer yet, without the
   // typing pause. An answered sentence never goes out again.
+  let reconnectTimer = 0;
+  let reconnectDelay = RECONNECT_FIRST_MS;
+
+  function scheduleReconnect() {
+    if (reconnectTimer) return;
+    reconnectTimer = scheduleManaged(() => {
+      reconnectTimer = 0;
+      const state = active;
+      if (!state || !fieldStillValid(state)) return;
+      if (document.visibilityState !== "hidden") {
+        void refreshIdentity(state);
+        return;
+      }
+      scheduleReconnect();
+    }, reconnectDelay);
+    reconnectDelay = Math.min(reconnectDelay * 2, RECONNECT_MAX_MS);
+  }
+
+  // A check that failed only because the server was away runs once more when it
+  // is back. A second failure with the server there waits for the person.
+  function connected(state) {
+    clearManagedTimeout(reconnectTimer);
+    reconnectTimer = 0;
+    reconnectDelay = RECONNECT_FIRST_MS;
+    if (!state.recheckOnConnect) return;
+    state.recheckOnConnect = false;
+    checkOwnSentences(state, state.wholeCheckFailed);
+  }
+
   function checkOwnSentences(state, whole = false) {
     state.checkSession.retryFailed(state.text);
     state.checkError = null;
@@ -1265,13 +1308,21 @@
     return result;
   }
 
+  // The app on this computer may answer on another port after it restarts. It is
+  // still the same person's own app.
+  function sameLocalPerson(left, right) {
+    const local = (value) => /^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/u.test(value.origin);
+    return Boolean(left && right) && left.learnerId === right.learnerId && local(left) && local(right);
+  }
+
   function clearPersonalState(nextIdentity, interrupted = false) {
     // A typed sentence keeps its place in line while the account is unknown:
     // through a failed answer, and into the first account or back to the same
     // one. Signing out or another account drops it.
     const owner = identity ?? interruptedIdentity;
     const keepEdit = interrupted
-      || (nextIdentity !== null && !identityFresh && (owner === null || sameIdentity(owner, nextIdentity)));
+      || (nextIdentity !== null && !identityFresh && (owner === null || sameIdentity(owner, nextIdentity)))
+      || sameLocalPerson(owner, nextIdentity);
     interruptedIdentity = interrupted ? owner : null;
     identityGeneration += 1;
     identity = nextIdentity;
@@ -1342,10 +1393,15 @@
     } else {
       // Without a fresh identity, private caches are hidden until they can be
       // confirmed again. Device-local checks do not depend on this request.
+      if (CONNECTION_ERRORS.has(state.checkError)) state.recheckOnConnect = true;
       if (identity || fields.size) clearPersonalState(null, answer?.error !== "signed_out");
       identityFresh = answer?.error === "signed_out";
       state.personalStatus = answer?.error === "signed_out" || NAMED_PROBLEMS.has(answer?.error)
         ? answer.error : "unavailable";
+      if (CONNECTION_ERRORS.has(state.personalStatus)) {
+        state.reconnectUsed = false;
+        scheduleReconnect();
+      }
       requestRender();
       return null;
     }
@@ -1353,6 +1409,7 @@
     const expectedKey = identityKey(expected);
     const expectedGeneration = identityGeneration;
     applySessionResults(state);
+    connected(state);
     scheduleAutoCheck(state);
     if (state.focusText !== null) {
       const textAtFocus = state.focusText;
@@ -1611,6 +1668,9 @@
     } else if (state.personalStatus === "mac_unlinked") {
       problemLine({ kind: "offline", reason: "This browser can't connect to gloss for Mac. Use Chrome, Edge, Brave, Arc, Dia, Vivaldi or Firefox." });
       retryIdentity = true;
+    } else if (state.personalStatus === "app_closed") {
+      problemLine({ kind: "offline", reason: "gloss for Mac is not open. Only instant checks on this device work now. Open gloss and the AI check comes back by itself." });
+      retryIdentity = true;
     } else if (!identityFresh && state.personalStatus === "unavailable") offline();
     else if (!identityFresh) status = "Checking your account…";
     else if (tab !== "checks" && state.personalStatus === "signed_out") problemLine({ kind: "signed_out" }, null, "sign-in");
@@ -1689,7 +1749,10 @@
     }, {
       onStatusAction: () => {
         // A deliberate retry repeats the check that failed, no more than that.
-        if (retryCheck) checkOwnSentences(state, state.wholeCheckFailed);
+        if (retryCheck && CONNECTION_ERRORS.has(state.checkError)) {
+          state.recheckOnConnect = true;
+          void refreshIdentity(state);
+        } else if (retryCheck) checkOwnSentences(state, state.wholeCheckFailed);
         else if (retryIdentity) void refreshIdentity(state);
         else if (statusActionTarget) void sender({ type: "open", target: statusActionTarget });
       },
