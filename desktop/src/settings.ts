@@ -19,7 +19,6 @@ const dictationShortcut = byId<HTMLSelectElement>("dictation-shortcut");
 const dictationMaxDuration = byId<HTMLSelectElement>("dictation-max-duration");
 const dictationLimit = byId<HTMLParagraphElement>("dictation-limit");
 const dictationError = byId<HTMLParagraphElement>("dictation-error");
-const dictationByokNote = byId<HTMLParagraphElement>("dictation-byok-note");
 const resetShortcuts = byId<HTMLButtonElement>("reset-shortcuts");
 const shortcutError = byId<HTMLParagraphElement>("shortcut-error");
 const checkAsYouType = byId<HTMLInputElement>("check-as-you-type");
@@ -169,7 +168,6 @@ function render(overview: Overview) {
   generalDictationKey.textContent = keys(overview.settings.dictationShortcut);
   dictationMaxDuration.value = String(overview.settings.dictationMaxDurationMinutes);
   dictationLimit.textContent = `Up to ${overview.settings.dictationMaxDurationMinutes} minutes per recording. The server may set a shorter limit.`;
-  dictationByokNote.hidden = overview.account.accessMode !== "byok";
   renderStatus(overview);
   server.value = overview.settings.serverUrl;
   // The whole address shows, never cut: the field is as wide as its text.
