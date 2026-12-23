@@ -7,6 +7,7 @@ import { reserve } from "@/server/budget";
 import { testConfig, createTempDb, insertLearner, type TempDb } from "./helpers/db";
 import { detect } from "@/server/detect/service";
 import { errorResponse } from "@/server/http";
+import { serverMeta } from "@/server/version";
 import { createApi } from "../../extension/lib/api.mjs";
 import { accountLines } from "../../extension/lib/status.mjs";
 
@@ -38,6 +39,7 @@ describe("connection quota", () => {
         const pathname = new URL(url).pathname;
         requestPaths.push(pathname);
         if (pathname === "/api/me") return Response.json(learnerStatus(learner, deps));
+        if (pathname === "/api/meta") return Response.json(serverMeta());
         if (pathname === "/api/detect") {
           try {
             return Response.json(await detect(learner, JSON.parse(String(init?.body)), deps));
@@ -55,7 +57,7 @@ describe("connection quota", () => {
     const check = await api.detect([{ text, hash: await hashText(text) }]);
     const connection = await api.me();
 
-    expect(requestPaths).toEqual(["/api/detect", "/api/me"]);
+    expect(requestPaths).toEqual(["/api/detect", "/api/me", "/api/meta"]);
     expect(check).toEqual({ ok: false, error: "quota" });
     expect(usedUpMessage).toBe(TODAY_FREE_CHECKS_USED_UP);
     expect(connection).toMatchObject({ ok: true, checks: { used: 150, limit: 150 } });

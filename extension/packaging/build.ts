@@ -201,7 +201,10 @@ export async function buildExtensionPackage(options: BuildPackageOptions = {}): 
     build({ ...buildOptions, entryPoints: [path.join(SOURCE_EXTENSION, "packaging/writing-api.ts")], format: "iife", outfile: path.join(outputDirectory, "writing-shared.js") }),
     build({
       ...buildOptions,
-      define: { "globalThis.__GLOSS_TEST_RUNTIME__": options.testRuntime ? "true" : "false" },
+      define: {
+        "globalThis.__GLOSS_TEST_RUNTIME__": options.testRuntime ? "true" : "false",
+        "globalThis.__GLOSS_EXTENSION_VERSION__": JSON.stringify(rawManifest.version_name),
+      },
       plugins: [browserFsGuard, localCheckerAlias],
       entryPoints: [path.join(SOURCE_EXTENSION, "background.js")],
       format: "esm",

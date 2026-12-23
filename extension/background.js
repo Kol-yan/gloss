@@ -10,6 +10,7 @@ import {
   prepareWord,
 } from "./capture.mjs";
 import { createApi, isLoopbackOrigin } from "./lib/api.mjs";
+import { extensionVersion } from "./lib/compat.mjs";
 import {
   discoverLocalEngine,
   MAC_APP_PROVIDERS_URL,
@@ -145,6 +146,8 @@ const api = createApi({
   fetch: (...args) => globalThis.fetch(...args),
   resolveOrigin,
   randomId: () => crypto.randomUUID(),
+  version: extensionVersion(ext.runtime.getManifest?.()),
+  platform: ext.runtime.getURL?.("")?.startsWith("moz-extension:") ? "firefox" : "chrome",
 });
 // A one-shot alarm at the shortened pause end: it survives this service
 // worker stopping (about 30 s idle) and wakes the worker to nudge open

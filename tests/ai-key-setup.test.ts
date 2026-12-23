@@ -130,7 +130,7 @@ describe("AI tab without a key", () => {
     expect(await router("byok", [{ keyAdded: true }]).router.handle({ type: "ai-setup" }, sender)).toEqual({ ok: true, needsKey: false });
     const hosted = router("hosted", []);
     expect(await hosted.router.handle({ type: "ai-setup" }, sender)).toEqual({ ok: true, needsKey: false });
-    expect(hosted.fetch).toHaveBeenCalledTimes(1);
+    expect(hosted.fetch.mock.calls.map(([input]) => new URL(String(input)).pathname)).toEqual(["/api/me", "/api/meta"]);
   });
 
   it("never claims a key is missing when the lookup fails", async () => {

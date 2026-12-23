@@ -39,6 +39,8 @@
   const managedTimers = new Map();
   let enabled = false;
   let listening = false;
+  // Codes of lib/api.mjs: the extension and its server no longer fit together.
+  const UPDATE_NEEDED = new Set(["update_extension", "update_app", "update_server"]);
   const SETUP_ERROR_MESSAGES = Object.freeze({
     provider_key_missing: "Add the provider key in gloss Settings, Providers.",
     model_not_selected: "Choose a model in gloss Settings, Models.",
@@ -1217,7 +1219,8 @@
       // confirmed again. Device-local checks do not depend on this request.
       if (identity || fields.size) clearPersonalState(null);
       identityFresh = answer?.error === "signed_out";
-      state.personalStatus = answer?.error === "signed_out" ? "signed_out" : "unavailable";
+      state.personalStatus = answer?.error === "signed_out" || UPDATE_NEEDED.has(answer?.error)
+        ? answer.error : "unavailable";
       requestRender();
       return null;
     }
@@ -1498,7 +1501,10 @@
     };
     if (tab === "checks" && state.localStatus === "pending") status = "Checking this field on your device…";
     else if (tab === "checks" && state.localStatus === "unavailable") problemLine({ kind: "device_unavailable" });
-    else if (!identityFresh && state.personalStatus === "unavailable") offline();
+    else if (UPDATE_NEEDED.has(state.personalStatus)) {
+      problemLine({ kind: "update", target: state.personalStatus });
+      retryIdentity = true;
+    } else if (!identityFresh && state.personalStatus === "unavailable") offline();
     else if (!identityFresh) status = "Checking your account…";
     else if (tab !== "checks" && state.personalStatus === "signed_out") problemLine({ kind: "signed_out" }, null, "sign-in");
     else if (tab !== "checks" && state.personalStatus === "unavailable") offline();

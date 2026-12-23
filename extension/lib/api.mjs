@@ -3,6 +3,7 @@
 // came from: no page address, title or referrer.
 
 import { prepareCaptureSentence } from "../capture.mjs";
+import { outdatedSide } from "./compat.mjs";
 
 export const MAX_CHECK_LENGTH = 6000;
 // A session token from the Mac app's bridge belongs only to an engine on this
@@ -19,6 +20,12 @@ export function isLoopbackOrigin(origin) {
 const DEFAULT_TIMEOUT_MS = 10_000;
 // A cloud check waits for a model; the editor allows it the same patience.
 const CHECK_TIMEOUT_MS = 45_000;
+// How long one answer of /api/meta counts. An updated app or server is noticed
+// within a minute.
+const META_TTL_MS = 60_000;
+const META_TIMEOUT_MS = 3_000;
+// Failures that say nothing about versions: no request reached a server.
+const NOT_ANSWERED = new Set(["settings", "not_allowed", "unreachable", "stale"]);
 const CATEGORIES = new Set(["error", "style", "expression"]);
 const SOURCES = new Set(["local", "ai"]);
 const FAMILIARITIES = new Set(["new", "known_unused", "used"]);
@@ -31,6 +38,8 @@ const FAMILIARITIES = new Set(["new", "known_unused", "used"]);
 // - signed_out: no gloss session in this browser.
 // - quota: today's allowance for checks is used up.
 // - paused: cloud checks are off or the server's daily budget is spent.
+// - update_extension, update_app, update_server: this extension and the server
+//   no longer fit together; the code names which one to update.
 // - setup error codes: add, choose, or replace the configured model credentials.
 // - rate_limited, invalid, unavailable: try again later, or never for this input.
 export function errorFromResponse(status, body) {
@@ -176,8 +185,28 @@ export function readRevisions(data) {
 }
 
 // `resolveOrigin` answers { origin } or { error }, so a missing setting or
-// permission is reported without a request.
-export function createApi({ fetch, resolveOrigin, randomId }) {
+// permission is reported without a request. `version` and `platform` describe
+// this extension: 0.1.0-alpha.1 and chrome.
+export function createApi({ fetch, resolveOrigin, randomId, version = "", platform = "", now = () => Date.now() }) {
+  const clientLabel = version ? `extension/${version}${platform ? ` (${platform})` : ""}` : "extension";
+  let checkedServer = { origin: null, at: 0, error: null };
+
+  // Runs with the first request of an operation. A server that is too old to
+  // know the route answers "not found" and stays usable.
+  async function updateNeeded(context) {
+    const target = await resolveOrigin(context?.origin);
+    if (!target.origin) return null;
+    if (checkedServer.origin === target.origin && now() - checkedServer.at < META_TTL_MS) return checkedServer.error;
+    const meta = await call("/api/meta", { context, timeoutMs: META_TIMEOUT_MS });
+    if (!meta.ok && NOT_ANSWERED.has(meta.error)) return null;
+    const side = meta.ok ? outdatedSide(meta.data, version) : null;
+    const error = side === "client" ? "update_extension"
+      // The engine on this computer is part of the Mac app.
+      : side === "server" ? (target.sessionToken ? "update_app" : "update_server") : null;
+    checkedServer = { origin: target.origin, at: now(), error };
+    return error;
+  }
+
   async function call(path, { method = "GET", body, timeoutMs = DEFAULT_TIMEOUT_MS, context, learnerBound = false } = {}) {
     // A router operation pins its origin before checking the learner. Later
     // requests in that operation must keep using this origin even if settings
@@ -212,9 +241,10 @@ export function createApi({ fetch, resolveOrigin, randomId }) {
     if (learnerBound && isText(context?.learnerId) && context.learnerId.trim()) {
       headers["X-Gloss-Learner"] = context.learnerId;
     }
-    // Labels model-backed requests for the server's usage log. It is a header
-    // on the existing host access, not a new permission.
-    headers["X-Gloss-Client"] = "extension";
+    // Names this extension, its version and the browser family to the learner's
+    // own server. It is a header on the existing host access, not a new
+    // permission.
+    headers["X-Gloss-Client"] = clientLabel;
     // Only an engine on this computer gets the app's session token. A custom
     // non-loopback server, or a hosted request, must never see it.
     if (isLoopbackOrigin(target.origin) && isText(target.sessionToken) && target.sessionToken) {
@@ -260,6 +290,10 @@ export function createApi({ fetch, resolveOrigin, randomId }) {
   return {
     async me(context) {
       const result = await call("/api/me", { context });
+      if (result.ok || !NOT_ANSWERED.has(result.error)) {
+        const error = await updateNeeded(context);
+        if (error) return { ok: false, error };
+      }
       if (!result.ok) return result;
       const learnerId = result.data.learner?.id;
       if (!isText(learnerId) || !learnerId.trim()) return { ok: false, error: "unavailable" };

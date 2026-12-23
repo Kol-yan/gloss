@@ -1,5 +1,6 @@
 import { DEFAULT_ORIGIN, originPermission, parseAppOrigin } from "./capture.mjs";
 import { DEFAULT_SETTINGS, MAX_OFF_SITES, readSettings } from "./lib/settings.mjs";
+import { displayVersion } from "./lib/compat.mjs";
 import { accountLines } from "./lib/status.mjs";
 import { extensionApi } from "./lib/extension-api.mjs";
 
@@ -211,4 +212,5 @@ checksEnabled.addEventListener("change", async () => {
   }
 });
 
+document.querySelector("#version").textContent = displayVersion(ext.runtime.getManifest());
 void Promise.all([loadSettings(), loadDictionary()]);

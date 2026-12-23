@@ -321,6 +321,7 @@ describe("extension background wiring", () => {
     expect(fetchMock.mock.calls.filter(([url]) => String(url).startsWith("http://127.0.0.1:47931/"))).toHaveLength(1);
     expect(fetchMock.mock.calls.map(([url]) => url).filter((url) => !String(url).startsWith("http://127.0.0.1:47931/"))).toEqual([
       "http://localhost:13320/api/me",
+      "http://localhost:13320/api/meta",
       "http://localhost:13320/api/expressions",
       "http://localhost:13320/api/me",
     ]);

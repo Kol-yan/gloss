@@ -41,6 +41,8 @@ p { margin: 0; }
 .note { margin-top: 3px; color: var(--ink-muted); font-size: 13px; }
 .note:empty { display: none; }
 
+.version { margin-top: 16px; color: var(--ink-muted); font-size: 12px; }
+
 .open-row { margin-top: 12px; }
 .open-row[hidden] { display: none; }
 

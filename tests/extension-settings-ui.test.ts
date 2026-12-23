@@ -48,7 +48,7 @@ async function createOptionsHarness(initialSites: string[] = [], initialWords: s
   const selectors = [
     "#settings", "#controls", "#app-origin", "#status", "#use-default", "#test",
     "#checks-enabled", "#off-sites", "#no-off-sites", "#off-sites-help",
-    "#dictionary-words", "#no-dictionary-words", "#dictionary-status",
+    "#dictionary-words", "#no-dictionary-words", "#dictionary-status", "#version",
   ];
   const elements = new Map(selectors.map((selector) => [selector, new OptionsElement()]));
   let stored = { ...DEFAULT_SETTINGS, checksOffSites: initialSites };
@@ -62,6 +62,7 @@ async function createOptionsHarness(initialSites: string[] = [], initialWords: s
   };
   const extension = {
     runtime: {
+      getManifest: () => ({ version: "0.1.0" }),
       async sendMessage(message: { type: string; patch?: Record<string, unknown>; word?: string }) {
         if (message.type === "settings.write" && message.patch) {
           settingsWrites.push(message);
@@ -98,6 +99,7 @@ async function createOptionsHarness(initialSites: string[] = [], initialWords: s
       querySelector: (selector: string) => elements.get(selector),
       createElement: () => new OptionsElement(),
     },
+    displayVersion: () => "gloss 0.1.0",
     DEFAULT_ORIGIN,
     originPermission,
     parseAppOrigin,
