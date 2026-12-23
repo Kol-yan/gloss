@@ -223,6 +223,40 @@
     return Number.isInteger(normalizedOffset) ? normalizedOffset : null;
   }
 
+  // The person's selection in the field's own offsets, or null when it is
+  // somewhere else on the page.
+  function rawSelection(field, snapshotValue) {
+    if (field.kind !== "editable") {
+      const { selectionStart: start, selectionEnd: end } = field.element;
+      return Number.isInteger(start) && Number.isInteger(end) ? { start, end } : null;
+    }
+    const selection = document.getSelection();
+    if (!selection?.anchorNode || !selection.focusNode || !field.element.contains(selection.anchorNode)) return null;
+    const at = (node, offset) => field.adapter.rawOffsetForPosition?.(snapshotValue, node, offset) ?? null;
+    const anchor = at(selection.anchorNode, selection.anchorOffset);
+    const focus = at(selection.focusNode, selection.focusOffset);
+    return Number.isInteger(anchor) && Number.isInteger(focus)
+      ? { start: Math.min(anchor, focus), end: Math.max(anchor, focus) } : null;
+  }
+
+  // A replacement leaves the caret after the new words. Put it back where the
+  // person was writing, moved by the change in length.
+  function restoreSelection(field, saved, offsets, replacementLength, after) {
+    const delta = replacementLength - (offsets.end - offsets.start);
+    const moved = (at) => at <= offsets.start ? at : at >= offsets.end ? at + delta : offsets.start + replacementLength;
+    const start = moved(saved.start);
+    const end = moved(saved.end);
+    if (field.kind !== "editable") {
+      field.element.setSelectionRange(start, end);
+      return;
+    }
+    const domRange = field.adapter.rangeFor(field.element, after, start, end);
+    const selection = document.getSelection();
+    if (!domRange || !selection) return;
+    selection.removeAllRanges();
+    selection.addRange(domRange);
+  }
+
   async function apply(field, snapshotValue, range) {
     if (!field?.element?.isConnected || !snapshotValue || snapshotValue.element !== field.element
       || snapshotValue.kind !== field.kind || !currentSnapshot(field, snapshotValue)) {
@@ -237,6 +271,20 @@
     const domRange = field.adapter.rangeFor(field.element, snapshotValue, offsets.start, offsets.end);
     if (!domRange) return { ok: false, reason: "boundary" };
 
+    const saved = rawSelection(field, snapshotValue);
+    let restored = !saved;
+    // Only while the caret is still where the replacement left it: a person who
+    // is already typing again keeps their own place.
+    const restore = () => {
+      if (restored) return;
+      const now = snapshot(field);
+      if (now?.text !== expected) return;
+      restored = true;
+      const caret = rawSelection(field, now);
+      if (caret && (caret.start !== caret.end || caret.end !== offsets.start + replacement.length)) return;
+      try { restoreSelection(field, saved, offsets, replacement.length, now); } catch { /* The caret stays after the fix. */ }
+    };
+
     try {
       field.element.focus({ preventScroll: true });
       if (field.kind === "editable") {
@@ -249,6 +297,7 @@
       }
       const command = replacement ? "insertText" : "delete";
       if (document.execCommand(command, false, replacement) !== true) return { ok: false, reason: "rejected" };
+      restore();
     } catch {
       return { ok: false, reason: "rejected" };
     }
@@ -261,7 +310,10 @@
       await settle();
       after = snapshot(field);
       if (!after) return { ok: false, reason: "rejected" };
-      if (after.text === expected) stableExpected += 1;
+      if (after.text === expected) {
+        stableExpected += 1;
+        restore();
+      }
       else if (after.text === snapshotValue.text) stableExpected = 0;
       else return { ok: false, reason: "rejected" };
     }
