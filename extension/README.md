@@ -22,8 +22,14 @@ Run `npm ci` at the repository root before packaging the extension.
 
 **Chrome, Edge and other Chromium browsers**
 
-1. From the repository root, run `npm run extension:package`. The command prints
-   the Chrome and Firefox package folders. It bundles the shared writing code
+1. From the repository root, build into an empty folder of your choice:
+
+   ```bash
+   GLOSS_EXTENSION_PACKAGE_OUT="$HOME/gloss-extension" npm run extension:package
+   ```
+
+   The Firefox package goes beside it, to `gloss-extension-firefox`. Without the
+   variable, the command uses a temporary folder and prints its path. It bundles the shared writing code
    and Harper WebAssembly locally; the extension does not load its checker from
    a CDN.
 2. Open `chrome://extensions` and turn on **Developer mode**.
@@ -31,12 +37,10 @@ Run `npm ci` at the repository root before packaging the extension.
 
 **Firefox (preview, 140 or newer)**
 
-1. Run `npm run extension:package` from the repository root and use the printed
-   Firefox package folder.
+1. Build the package as above.
 2. Open `about:debugging#/runtime/this-firefox`, choose **This Firefox**, then
    choose **Load Temporary Add-on…**.
-3. Select `manifest.json` inside the printed Firefox package folder. For the
-   fixed output, this is `gloss-extension-firefox`, beside `gloss-extension`.
+3. Select `manifest.json` inside `gloss-extension-firefox`.
    The temporary add-on is removed when that Firefox session ends.
 4. Website access can be reviewed in `about:addons` on the add-on's
    **Permissions** tab. If access is turned off there, checks do not run on
@@ -222,7 +226,7 @@ from the repository root:
 npm run extension:package -- --replace-fixed-output
 ```
 
-This command clears and rebuilds the two owner-approved sibling output folders.
+This command clears and rebuilds the two sibling output folders.
 The ordinary package command requires both selected output folders to be empty,
 and the replacement flag refuses every other fixed path. Reload Chrome from
 `chrome://extensions`. In Firefox, open
@@ -270,17 +274,15 @@ are in `store/`.
 
 ## Verification status
 
-**Current local acceptance.** Extension browser tests package the current
+Extension browser tests package the current
 content scripts, use local fixtures and mock server responses, and check field
 geometry, hover cards, mouse Apply, frame behavior and failure handling. Real
-sites still need a separate manual check; see the task report for exact steps.
+sites still need a separate manual check.
 
-**Current evidence.** The current controller has temporary-profile Chromium
-fixtures with loopback API mocks, including the production closed-shadow UI.
 The packaged MV3 worker lifecycle check exercises local Harper on cold start
 and after a worker restart, and records denied external requests. This is
 fixture evidence; it does not verify a live gloss service, real model replies,
-or an owner-installed browser.
+or a browser in daily use.
 
 ## Known limits
 
@@ -296,7 +298,7 @@ or an owner-installed browser.
   automated extension-loading tests still target Chromium only; the Firefox
   check is a manual script run, and the page looks the same in both browsers
   apart from font rendering and the browser's own scrollbar and resize grip.
-- Owner-installed Chrome, Firefox and Edge behavior has not been verified;
+- Automated tests run in Chromium only. Edge has not been checked, and
   automated Chromium coverage does not exercise the real browser context menu.
 - Content scripts run in matching HTTP and HTTPS frames. Site settings follow
   the top-level tab. Fields inside page-owned closed shadow roots, Ace, Monaco,
@@ -308,6 +310,7 @@ or an owner-installed browser.
   evidence request for a field up to 6,000 characters can include the current
   field text.
 - The extension uses the gloss session cookie and stores no provider API key.
-  Visitor BYOK workspaces are not supported by the extension.
+  A workspace that uses a key pasted in the web app is not supported by the
+  extension; use the Mac app or a server with its own key.
 - Host-specific rich editors that do not expose ordinary input events and
   accessibility behavior with assistive technology have not been verified.
