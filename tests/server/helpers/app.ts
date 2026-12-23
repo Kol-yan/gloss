@@ -43,8 +43,8 @@ export async function withKeyAccepted<T>(enroll: () => Promise<T>): Promise<T> {
   return result;
 }
 
-// The operator's OpenRouter key funds the fast tier; the Meta key funds the
-// smart tier and speech-to-text.
+// The operator's OpenRouter key funds the fast tier; the Meta key funds
+// speech-to-text.
 export const OWNER_OPENROUTER_KEY = "sk-or-v1-" + "owner".repeat(8);
 
 export const ENV = {
