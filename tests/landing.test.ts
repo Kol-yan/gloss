@@ -44,8 +44,11 @@ describe("landing", () => {
     expect(html).toContain("Free local grammar checks · Open source · Bring your own AI key for cloud features");
     expect(html).toContain("Turn the words you know into words you use.");
     expect(html).toContain("Short vocabulary practice: write, save the words gloss picks out, then recall them");
-    expect(html).toContain("Practice runs in the local Mac app or a self-hosted");
+    expect(html).toContain("Practice needs your own AI key and runs in the Mac app");
     expect(html).toContain('href="/install"');
+    expect(html).toContain('href="/install#mac"');
+    // True before the first release and after it: no link promises a file or a status.
+    expect(html).not.toMatch(/Download status|>Status</);
     expect(html).toContain('src="/loop/gloss-hero-loop-poster.jpg"');
     expect(html).toContain('width="1280" height="800"');
     // The muted loop is mounted after hydration; the server markup holds the poster only.
@@ -83,11 +86,10 @@ describe("landing", () => {
     expect(html).toContain("Your manager wants to start the project on Monday");
     expect(html).toContain("To move something to a later time.");
     expect(html).toContain("Could we push back the start date until next Thursday?");
-    expect(html).toContain('class="landing-quiet-link"');
     expect(html).not.toMatch(/Meta|Muse|OpenRouter/);
   });
 
-  it("defines every landing-* class the page renders, including the quiet link and practice example", () => {
+  it("defines every landing-* class the page renders, including the practice example", () => {
     const css = readFileSync(path.join(process.cwd(), "src/features/landing/landing.css"), "utf8");
     const html = renderToStaticMarkup(createElement(Landing));
     const classes = new Set(
@@ -95,7 +97,7 @@ describe("landing", () => {
         .flatMap((match) => match[1].split(/\s+/))
         .filter((name) => name.startsWith("landing")),
     );
-    expect([...classes]).toEqual(expect.arrayContaining(["landing-quiet-link", "landing-example", "landing-example-steps"]));
+    expect([...classes]).toEqual(expect.arrayContaining(["landing-example", "landing-example-steps"]));
     for (const name of classes) expect(css, `definition for .${name}`).toContain(`.${name}`);
   });
 

@@ -32,6 +32,11 @@ describe("install page", () => {
     expect(html).toContain("on-device checks only");
   });
 
+  it("says which features need a key and where the web app runs", () => {
+    expect(html).toContain("add a provider key in Settings → Providers");
+    expect(html).toContain('href="https://github.com/Kol-yan/gloss#run-it-locally"');
+  });
+
   it("links nowhere into the hosted demo", () => {
     expect(html).not.toMatch(/href="\/(onboarding|editor|practice|settings)/);
   });

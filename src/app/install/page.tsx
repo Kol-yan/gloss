@@ -55,6 +55,7 @@ export default function InstallPage() {
             Open Anyway.
           </li>
           <li>Open <BrandName /> from Applications.</li>
+          <li>Local checks work at once. For AI suggestions, dictation and practice, add a provider key in Settings → Providers.</li>
         </Steps>
         <p className="font-semibold">Permissions</p>
         <ul className="flex list-disc flex-col gap-1.5 pl-5">
@@ -76,6 +77,13 @@ export default function InstallPage() {
           yourself). Without it the extension does on-device checks only.
         </p>
         <p className="text-ink-muted">Firefox: an unsigned preview you build from source — see the <a href="https://github.com/Kol-yan/gloss/blob/main/extension/README.md#known-limits" className={LINK}>known limits</a>.</p>
+      </Section>
+
+      <Section id="web" title="Web app">
+        <p>
+          The editor and practice also run on your own computer or server. Follow
+          the <a href="https://github.com/Kol-yan/gloss#run-it-locally" className={LINK}>steps on GitHub</a>.
+        </p>
       </Section>
 
       <p className="text-sm text-ink-muted">
