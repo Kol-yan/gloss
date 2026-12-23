@@ -275,7 +275,9 @@ async function run(persona: Persona, scenario = "baseline", mode: "quality" | "f
             ? correct ? `A ${word.text} is a useful expression for this situation.` : "I am not sure yet."
             : correct ? `I used ${word.text} in my work today.` : "I will try again tomorrow."
           : correct ? generated.answer : wrongOption ?? "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz";
-        simulationSentences.push(answer);
+        // The export lists learned words by design, so an answer that is only the
+        // word itself is not a leaked sentence.
+        if (answer !== word.text) simulationSentences.push(answer);
         const outputEvaluation = outputTask
           ? await evaluatePracticeOutput({
             learnerId: learner.id,
@@ -485,7 +487,7 @@ function probes() {
       });
     expect(savedSources.every(word => word.savedFixture)).toBe(true);
     expect(savedSources.find(word => word.word === "set up")).toMatchObject({
-      savedFixture: true, familiarity: "known_unused", band: starterEntry("set up")!.band,
+      savedFixture: true, familiarity: "known_unused", band: "core", // corpus band: saved words do not use the curated one
       curatedBand: starterEntry("set up")!.band,
     });
 
