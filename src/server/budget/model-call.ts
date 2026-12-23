@@ -115,7 +115,7 @@ export function selectTextModelRoute(
   if (route.provider === "meta" && !route.apiKey) {
     return { task: defaultTask, primary: route };
   }
-  if (!route.learnerId || !hasSavedModelPreferences(route.learnerId, db)) {
+  if (!route.learnerId || route.fromBrowser || !hasSavedModelPreferences(route.learnerId, db)) {
     const model = getModelDescriptor(route.provider, route.model);
     if (!model?.verified || !model.tasks.includes(catalogTaskFor(defaultTask))) {
       throw new ModelNotConfiguredError("model_not_selected");
@@ -211,7 +211,7 @@ export function transcribeWithAccess(
 ) {
   const task: ModelTask = "dictation";
   const primary = selectSpeechRoute(input.model, access, task, budget, config);
-  const preferences = access.learnerId && access.apiKey && hasSavedModelPreferences(access.learnerId, budget.db)
+  const preferences = access.learnerId && access.apiKey && !access.fromBrowser && hasSavedModelPreferences(access.learnerId, budget.db)
     ? readModelPreferences(access.learnerId, budget.db)
     : undefined;
   const fallback = preferences?.tasks[task].fallback
@@ -408,7 +408,7 @@ function selectSpeechRoute(
   budget: ModelCallReservationContext,
   config: AppConfig,
 ): SpeechRoute {
-  if (!access.learnerId || !access.apiKey || !hasSavedModelPreferences(access.learnerId, budget.db)) {
+  if (!access.learnerId || !access.apiKey || access.fromBrowser || !hasSavedModelPreferences(access.learnerId, budget.db)) {
     const route = resolveSpeechAccess(access, config);
     return { ...route, model: legacyModel };
   }

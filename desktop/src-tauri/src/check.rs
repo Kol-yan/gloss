@@ -890,7 +890,7 @@ fn run(app: AppHandle, generation: u64, source_app: Option<FocusedApp>) {
             log::info!("[gloss] check: POST /api/proofread failed ({})", error.log_code());
             state::forget_session_if_unauthorized(&app, &error);
             let action = error.is_unauthorized().then_some(PanelAction::OpenSettings);
-            notice(&app, generation, "Couldn't check this text", &error.learner_message(&state.origin()), action);
+            notice(&app, generation, "Couldn't check this text", &state.error_message(&error), action);
         }
     }
 }

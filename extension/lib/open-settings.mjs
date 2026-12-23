@@ -10,9 +10,9 @@ export const MAC_APP_PROVIDERS_URL = "gloss://settings/providers";
 // the Writing tab; other tasks keep their own surfaces.
 export const MAC_APP_WRITING_FALLBACK_URL = "gloss://settings/models-writing-fallback";
 export const MAC_APP_PRESENCE_URL = "http://127.0.0.1:47931/";
-// The app's engine bridge. It answers a browser, and nothing else on the Mac,
-// with the address of the engine it started and a session token. The token is kept in
-// memory only and is never written to storage.
+// The app's engine bridge. It answers this extension in a browser, and nothing
+// else on the Mac, with the address of the engine it started and a session
+// token. The token is kept in memory only and is never written to storage.
 export const MAC_APP_CONNECTION_URL = "http://127.0.0.1:47931/connection";
 // Public page behind the "Get it" link shown when the Mac app is missing.
 // The repository has no dedicated Mac download URL; this reuses the existing
@@ -62,8 +62,12 @@ export async function discoverLocalEngine(fetchImpl = globalThis.fetch, {
 } = {}) {
   try {
     const response = await fetchImpl(MAC_APP_CONNECTION_URL, {
-      // Extension service-worker fetches may omit Origin. The bridge requires
-      // this marker and the exact loopback Host; cross-site pages cannot send it without preflight.
+      // The browser names the calling extension in Origin, but only on a request
+      // that is not a GET. In "cors" mode it does so whatever the referrer
+      // policy is. A web page cannot send the marker
+      // header without a preflight, which the bridge refuses.
+      method: "POST",
+      mode: "cors",
       credentials: "omit",
       cache: "no-store",
       redirect: "error",

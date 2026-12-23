@@ -41,6 +41,10 @@ pub struct AppState {
     /// plus the exact sentences a fresh action authorized at a positive
     /// epoch. Ambient proofreads consult it before every dispatch.
     pub text_epoch: Mutex<crate::text_epoch::EpochGate>,
+    /// The version the connected engine reported.
+    pub engine_version: Mutex<Option<String>>,
+    /// Why the engine cannot use the saved data, while that is so.
+    pub engine_problem: Mutex<Option<&'static str>>,
 }
 
 /// Locks a mutex even if a thread panicked while holding it: the data is
@@ -81,6 +85,10 @@ pub struct Overview {
     /// What the app knows about the permission the key monitor needs.
     pub input_monitoring: crate::push_to_talk::MonitorState,
     pub version: &'static str,
+    /// The release build number; none in a local build.
+    pub build: Option<&'static str>,
+    pub engine_version: Option<String>,
+    pub engine_problem: Option<&'static str>,
 }
 
 impl AppState {
@@ -106,6 +114,8 @@ impl AppState {
             pending_page: Mutex::new(None),
             current_program: Mutex::new(None),
             text_epoch: Mutex::new(crate::text_epoch::EpochGate::default()),
+            engine_version: Mutex::new(None),
+            engine_problem: Mutex::new(None),
         }
     }
 
@@ -184,6 +194,15 @@ impl AppState {
         }
     }
 
+    /// The sentence for a failed request. Without a session the cause may be
+    /// the saved data, and then that is what the person hears.
+    pub fn error_message(&self, error: &ApiError) -> String {
+        match (error, *lock(&self.engine_problem)) {
+            (ApiError::Unauthorized, Some(problem)) => problem.to_owned(),
+            _ => error.learner_message(&self.origin()),
+        }
+    }
+
     /// Runs `change` on the account view and tells the windows, so a live
     /// state (the key being held) reaches the settings window at once.
     pub fn update_account(&self, change: impl FnOnce(&mut AccountView)) {
@@ -202,6 +221,9 @@ impl AppState {
             shortcut_error: lock(&self.shortcuts).error.clone(),
             input_monitoring: crate::push_to_talk::state(),
             version: env!("CARGO_PKG_VERSION"),
+            build: option_env!("GLOSS_BUILD").filter(|build| !build.is_empty()),
+            engine_version: lock(&self.engine_version).clone(),
+            engine_problem: *lock(&self.engine_problem),
         }
     }
 }
@@ -222,7 +244,12 @@ pub async fn refresh_account(app: &AppHandle) {
         return;
     }
     let origin = state.origin();
-    let view = match state.session() {
+    let meta = state.client.meta(&state.server()).await;
+    let update = meta.as_ref().and_then(|meta| crate::compat::update_notice(meta, env!("CARGO_PKG_VERSION")));
+    if let Some(meta) = meta {
+        *lock(&state.engine_version) = Some(meta.server);
+    }
+    let mut view = match state.session() {
         None => AccountView { remembered: state.credentials.is_persistent(), ..AccountView::default() },
         Some(session) => match state.client.me(&session).await {
             Ok(me) => signed_in_view(&me, state.credentials.is_persistent()),
@@ -245,6 +272,10 @@ pub async fn refresh_account(app: &AppHandle) {
             }
         },
     };
+    // A mismatch explains every other problem, so it is the one to show.
+    if let Some(notice) = update {
+        view.notice = Some(notice.into());
+    }
     *lock(&state.account) = view;
     publish(app);
     // Fresh words after the account is ready. The fetch runs on its own

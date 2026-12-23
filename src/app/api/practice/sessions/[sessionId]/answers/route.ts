@@ -1,15 +1,18 @@
-import { modelSetupErrorMessage, PracticeSessionAnswerRequest, PracticeSessionAnswerResponse } from "@/shared/contracts";
+import { PracticeSessionAnswerRequest, PracticeSessionAnswerResponse } from "@/shared/contracts";
 import { readBoundedJson } from "@/server/bounded-body";
 import { requireLearner } from "@/server/auth/request";
 import { errorResponse, jsonError, jsonOk, modelSetupErrorCode, requestBodyErrorResponse } from "@/server/http";
 import {
+  answerNeedsModel,
   claimPracticeOutputEvaluation,
   savePracticeOutputEvaluation,
   submitPracticeAnswer,
 } from "@/server/practice/sessions";
 import { evaluatePracticeOutput, unavailablePracticeOutput } from "@/server/practice/output-evaluation";
-import { providerAccessForLearner } from "@/server/models/access";
+import { providerAccessForRequest, usesBrowserKey, type ProviderAccess } from "@/server/models/access";
+import { setupMessage } from "@/shared/provider-key-copy";
 import { QuotaExceededError } from "@/server/errors";
+import { ModelNotConfiguredError } from "@/server/models/errors";
 import { TODAY_FREE_CHECKS_USED_UP } from "@/shared/quota-messages";
 
 export async function POST(request: Request, context: { params: Promise<{ sessionId: string }> }) {
@@ -22,7 +25,15 @@ export async function POST(request: Request, context: { params: Promise<{ sessio
     } catch (error) {
       return requestBodyErrorResponse(error);
     }
-    const deps = { providerAccess: providerAccessForLearner(learner) };
+    let providerAccess: ProviderAccess | undefined;
+    try {
+      providerAccess = providerAccessForRequest(learner, request);
+    } catch (error) {
+      // Only an answer in the learner's own words needs a model. It is refused
+      // before it is used up, so the learner can add the key and send it again.
+      if (!(error instanceof ModelNotConfiguredError) || answerNeedsModel(learner.id, sessionId, input)) throw error;
+    }
+    const deps = { providerAccess };
     let evaluation;
     const claim = claimPracticeOutputEvaluation(learner.id, sessionId, input);
     if (claim.kind === "busy") return jsonError("model_unavailable", 503);
@@ -41,7 +52,7 @@ export async function POST(request: Request, context: { params: Promise<{ sessio
         result = error instanceof QuotaExceededError
           ? unavailablePracticeOutput(`${TODAY_FREE_CHECKS_USED_UP} Your answer wasn't checked.`)
           : setupCode
-            ? unavailablePracticeOutput(modelSetupErrorMessage(setupCode) ?? "We could not check this response just now.")
+            ? unavailablePracticeOutput(setupMessage(setupCode, usesBrowserKey(learner.id) ? "browser" : "server") ?? "We could not check this response just now.")
             : unavailablePracticeOutput();
       }
       evaluation = savePracticeOutputEvaluation(learner.id, input.exerciseId, claim.requestHash, result);

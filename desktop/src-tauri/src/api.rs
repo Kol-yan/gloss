@@ -10,7 +10,9 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use reqwest::header::{CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_TYPE, COOKIE, SET_COOKIE};
+use reqwest::header::{
+    CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_TYPE, COOKIE, HeaderMap, HeaderName, HeaderValue, SET_COOKIE,
+};
 use reqwest::{Method, RequestBuilder, StatusCode, redirect};
 use serde::{Deserialize, Serialize};
 use url::Url;
@@ -615,9 +617,16 @@ pub struct Client {
 }
 
 const USER_AGENT: &str = concat!("gloss-desktop/", env!("CARGO_PKG_VERSION"));
-/// Identifies this client to the server on model-backed routes (checks,
-/// batch and stream dictation) so spend can be attributed per client.
-pub const GLOSS_CLIENT: &str = "desktop";
+/// Identifies this app, its version and the platform to the gloss server with
+/// every request: `desktop/0.1.0-alpha.1 (macos-arm64)`.
+pub fn client_label() -> String {
+    let arch = match std::env::consts::ARCH {
+        "aarch64" => "arm64",
+        "x86_64" => "x64",
+        other => other,
+    };
+    format!("desktop/{} ({}-{arch})", env!("CARGO_PKG_VERSION"), std::env::consts::OS)
+}
 // Model calls can take a while; the server bounds them itself.
 const MODEL_TIMEOUT: Duration = Duration::from_secs(90);
 const QUICK_TIMEOUT: Duration = Duration::from_secs(15);
@@ -631,8 +640,10 @@ const MAX_STREAM_ERROR_MESSAGE_BYTES: usize = 256;
 
 impl Client {
     pub fn new() -> Self {
+        let label = HeaderValue::from_str(&client_label()).expect("the client label is plain ASCII");
         let http = reqwest::Client::builder()
             .user_agent(USER_AGENT)
+            .default_headers(HeaderMap::from_iter([(HeaderName::from_static("x-gloss-client"), label)]))
             .connect_timeout(Duration::from_secs(10))
             // Redirects are read, not followed: the invite flow answers 303
             // and must not carry the session anywhere else.
@@ -731,6 +742,15 @@ impl Client {
         Ok(handoff.code)
     }
 
+    /// Which server this is and which clients it works with. `None` from a
+    /// server older than the route, or when it does not answer now: neither
+    /// stops the app from connecting.
+    pub async fn meta(&self, server: &Url) -> Option<crate::compat::ServerMeta> {
+        let url = server.join("api/meta").ok()?;
+        let response = self.http.get(url).timeout(QUICK_TIMEOUT).send().await.ok()?;
+        parse(response).await.ok()
+    }
+
     pub async fn me(&self, session: &Session) -> ApiResult<MeResponse> {
         let response = self
             .http
@@ -750,7 +770,6 @@ impl Client {
             .http
             .post(session.url("api/privacy/forget-texts")?)
             .header(COOKIE, session.cookie()?)
-            .header("X-Gloss-Client", GLOSS_CLIENT)
             .timeout(QUICK_TIMEOUT)
             .send()
             .await
@@ -765,7 +784,6 @@ impl Client {
             .http
             .get(session.url(&format!("api/privacy/forget-texts/{operation_id}"))?)
             .header(COOKIE, session.cookie()?)
-            .header("X-Gloss-Client", GLOSS_CLIENT)
             .timeout(QUICK_TIMEOUT)
             .send()
             .await
@@ -780,7 +798,6 @@ impl Client {
             .http
             .get(session.url("api/check-memory/state")?)
             .header(COOKIE, session.cookie()?)
-            .header("X-Gloss-Client", GLOSS_CLIENT)
             .timeout(QUICK_TIMEOUT)
             .send()
             .await
@@ -795,7 +812,6 @@ impl Client {
             .http
             .get(session.url(&format!("api/check-memory/dismissed?since={since}"))?)
             .header(COOKIE, session.cookie()?)
-            .header("X-Gloss-Client", GLOSS_CLIENT)
             .timeout(QUICK_TIMEOUT)
             .send()
             .await
@@ -817,7 +833,6 @@ impl Client {
             .http
             .post(session.url("api/check-memory/dismissed")?)
             .header(COOKIE, session.cookie()?)
-            .header("X-Gloss-Client", GLOSS_CLIENT)
             .json(&body)
             .timeout(QUICK_TIMEOUT)
             .send()
@@ -851,7 +866,6 @@ impl Client {
             .http
             .post(session.url("api/check-memory/applied")?)
             .header(COOKIE, session.cookie()?)
-            .header("X-Gloss-Client", GLOSS_CLIENT)
             .json(&body)
             .timeout(QUICK_TIMEOUT)
             .send()
@@ -1162,7 +1176,6 @@ impl Client {
             .http
             .post(session.url("api/proofread")?)
             .header(COOKIE, session.cookie()?)
-            .header("X-Gloss-Client", GLOSS_CLIENT)
             .json(&body)
             .timeout(MODEL_TIMEOUT);
         // One numeric line per real HTTP attempt, after the pause, session,
@@ -1245,7 +1258,6 @@ impl Client {
             .http
             .post(session.url("api/speech/dictate")?)
             .header(COOKIE, session.cookie()?)
-            .header("X-Gloss-Client", GLOSS_CLIENT)
             .multipart(form)
             .timeout(MODEL_TIMEOUT)
             .send()
@@ -1479,10 +1491,7 @@ fn with_stream_headers(request: RequestBuilder, session: &Session) -> ApiResult<
     if !matches!(session.server.scheme(), "http" | "https") {
         return Err(ApiError::BadResponse);
     }
-    Ok(request
-        .header(COOKIE, cookie)
-        .header("Origin", session.server.origin().ascii_serialization())
-        .header("X-Gloss-Client", GLOSS_CLIENT))
+    Ok(request.header(COOKIE, cookie).header("Origin", session.server.origin().ascii_serialization()))
 }
 
 async fn parse_speech_response<T: for<'de> Deserialize<'de>>(
@@ -2679,7 +2688,7 @@ mod tests {
             let request = read_stub_request(&mut stream);
             assert_eq!(
                 request.headers.get("x-gloss-client").map(String::as_str),
-                Some(GLOSS_CLIENT),
+                Some(client_label().as_str()),
                 "proofread must carry X-Gloss-Client"
             );
             let body = r#"{"textHash":"h","suggestions":[],"quota":{"used":1,"limit":20}}"#;
@@ -2697,7 +2706,44 @@ mod tests {
             client.proofread(&session, "She go home.", test_meta()).await.expect("proofread");
         });
         worker.join().unwrap();
-        assert_eq!(GLOSS_CLIENT, "desktop");
+        assert!(client_label().starts_with(concat!("desktop/", env!("CARGO_PKG_VERSION"), " (")));
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        assert!(client_label().ends_with(" (macos-arm64)"));
+    }
+
+    #[test]
+    fn reads_the_server_version_and_accepts_a_server_without_the_route() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let server = Url::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+        let worker = std::thread::spawn(move || {
+            use std::io::Write;
+            for (status, body) in [
+                (
+                    "200 OK",
+                    r#"{"server":"0.3.0","api":1,"minClient":{"desktop":"0.1.0-alpha.1","extension":"0.1.0"},"later":true}"#,
+                ),
+                ("404 Not Found", "<!doctype html>"),
+                ("200 OK", r#"{"ok":true}"#),
+            ] {
+                let (mut stream, _) = listener.accept().unwrap();
+                read_stub_request(&mut stream);
+                write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\ncontent-type: application/json\r\nconnection: close\r\ncontent-length: {}\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+        });
+        let client = Client::new();
+        tauri::async_runtime::block_on(async {
+            let meta = client.meta(&server).await.expect("a server with the route");
+            assert_eq!((meta.server.as_str(), meta.api), ("0.3.0", 1));
+            assert!(client.meta(&server).await.is_none());
+            assert!(client.meta(&server).await.is_none());
+        });
+        worker.join().unwrap();
+        assert!(tauri::async_runtime::block_on(client.meta(&server)).is_none(), "nothing answers any more");
     }
 
     #[test]

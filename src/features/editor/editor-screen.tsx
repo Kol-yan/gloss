@@ -9,6 +9,7 @@ import { unassistedMatches, type WritingRange } from "@/lib/expression-matches";
 import { TryYourselfCard } from "./try-yourself-card";
 import { offerFromSuggestion, type Familiarity, type PracticeOffer } from "./practice-offer";
 import { CheckBar } from "./check-bar";
+import type { KeyProblem } from "@/shared/provider-key-copy";
 import { DictateButton } from "./dictate-button";
 import { canUndo, createDoc, editorReducer, planSafeFixes, reportApplied } from "./editor-reducer";
 import { InlinePopover } from "./inline-popover";
@@ -65,6 +66,8 @@ export type EditorScreenProps = {
   aiAvailable?: boolean;
   // Keys are managed in the Mac app: the unavailable message points to Settings.
   keysOnServer?: boolean;
+  // The learner's own key is missing or was refused by the provider.
+  keyProblem?: KeyProblem | null;
   initialCheckStatus?: CheckStatus;
   // Cloud check. When missing, the check button reports that AI checking is unavailable.
   checkWithAi?: CheckWithAi;
@@ -74,6 +77,7 @@ export type EditorScreenProps = {
   // Cache-only sender and check-memory hooks, wired by the session owner.
   sendMemory?: AutoCheckSender;
   checkMemory?: CheckMemoryHooks;
+  settingsRevision?: string;
   // In-browser rule checker. Runs shortly after the learner stops typing.
   checkLocal?: CheckLocal;
   localCheckStatus?: LocalCheckStatus;
@@ -116,11 +120,13 @@ export function EditorScreen({
   providerPause = null,
   aiAvailable = true,
   keysOnServer = false,
+  keyProblem = null,
   initialCheckStatus = "idle",
   checkWithAi,
   checkSentences,
   sendMemory,
   checkMemory,
+  settingsRevision,
   checkLocal,
   localCheckStatus,
   onStartPractice,
@@ -750,6 +756,7 @@ export function EditorScreen({
     resolveAllowed,
     sendMemory,
     checkMemory,
+    settingsRevision,
   });
   useEffect(() => { autoCheckRef.current = autoCheck; });
 
@@ -916,7 +923,8 @@ export function EditorScreen({
     }
     if (autoCheckEnabled && !selection) {
       const sent = await autoCheck.checkNow();
-      setStatus("idle");
+      // A failure reported during the check stays on screen.
+      setStatus((current) => current === "pending" ? "idle" : current);
       if (!sent) setCheckedClean(false);
       return;
     }
@@ -927,7 +935,7 @@ export function EditorScreen({
         return;
       }
       await autoCheck.checkSelection(selection.start, selection.end);
-      setStatus("idle");
+      setStatus((current) => current === "pending" ? "idle" : current);
       return;
     }
     if (!checkWithAi) {
@@ -1026,7 +1034,7 @@ export function EditorScreen({
               {sampleNotice}
             </p>
             <div className="flex items-start gap-2">
-              {dictate ? <DictateButton dictate={dictate} disabled={!aiAvailable} onText={insertDictation} /> : null}
+              {dictate ? <DictateButton dictate={dictate} disabled={!aiAvailable} keysOnServer={keysOnServer} onText={insertDictation} /> : null}
               <SamplePicker onSelect={insertSample} hasText={hasContent} />
             </div>
           </div>
@@ -1075,6 +1083,7 @@ export function EditorScreen({
             localCheckStatus={localCheckStatus}
             providerPause={providerPause}
             keysOnServer={keysOnServer}
+            keyProblem={keyProblem}
           />
         </div>
 

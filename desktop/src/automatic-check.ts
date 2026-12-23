@@ -19,6 +19,7 @@ import {
   type CheckSuggestion,
 } from "../../src/shared/writing/check-pipeline";
 import type { SentenceRange } from "../../src/shared/writing/types";
+import { checkLanguagesFromRevision } from "../../src/shared/writing/check-languages";
 import { splitSentences, type Sentence } from "../../src/shared/writing/text";
 import { completeThirdPersonNegativePair, verifyLocalFix } from "../../src/shared/writing/local-fixes";
 
@@ -446,7 +447,7 @@ type Scope = {
 
 /** Starts the Mac check in the settings webview. Returns a handle whose
  * dispose stops the worker and the listeners. */
-export function startAutomaticCheck(deps: AutomaticCheckDeps): { dispose(): void } {
+export function startAutomaticCheck(deps: AutomaticCheckDeps): { dispose(): void; settingsChanged(): void } {
   const timers: CheckTimers = { ...browserTimers, ...deps.timers };
   const gate = createGenerationGate();
   const checker = createLocalChecker(deps.createWorker);
@@ -458,6 +459,8 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): { dispose(): void
   let pausedUntil = 0;
   let scope: Scope | null = null;
   let disposed = false;
+  let settingsReadAt: number | null = null;
+  let settingsReading = false;
 
   const call = <T>(command: string, args: Record<string, unknown>): Promise<T> => {
     try {
@@ -503,8 +506,36 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): { dispose(): void
         target.cacheCounted = false;
       }
       target.settingsRevision = answer.settingsRevision;
+      session.setLanguages(checkLanguagesFromRevision(answer.settingsRevision));
     }
     return settingsChanged;
+  }
+
+  /** Learns the languages to check. Replies carry them, but a sentence that is
+   * left out gets no reply, so a text with such a sentence asks for them; this
+   * also catches a change made in the browser. */
+  async function readSettings(target: Scope, force = false): Promise<void> {
+    if (settingsReading || target.text === null || (!force && !session.leavesOut(target.text))) return;
+    if (!force && settingsReadAt !== null && timers.now() - settingsReadAt < DECISIONS_POLL_MS) return;
+    settingsReading = true;
+    const epoch = target.epoch;
+    try {
+      const state = parseCheckMemoryState(await call("check_memory_state", {}).catch(() => null));
+      if (!state || disposed || scope !== target || target.epoch !== epoch) return;
+      settingsReadAt = timers.now();
+      const before = target.settingsRevision;
+      noteRevisions(target, { settingsRevision: state.settingsRevision });
+      if (target.settingsRevision === before || !target.attached || target.text === null) return;
+      // The added language is read from memory now; a model check still
+      // needs typing, as for any text.
+      memoryLookups.delete(target.token);
+      if (target.dueAt === null) await lookupMemory(target, target.text);
+      if (scope !== target) return;
+      scheduleModel(target);
+      publish(target);
+    } finally {
+      settingsReading = false;
+    }
   }
 
   function showsModelFixes(target: Scope): boolean {
@@ -966,6 +997,7 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): { dispose(): void
       stopTimer(target);
     }
     if (focus) void lookupMemory(target, request.text).catch(() => undefined);
+    void readSettings(target).catch(() => undefined);
     if (target.locals === null) {
       const locals = request.text.trim() === "" ? [] : await checker.check(request.text);
       // A newer request (or a reset) took over while the worker was busy.
@@ -1034,6 +1066,11 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): { dispose(): void
   }
 
   return {
+    /** The languages were just changed in this window. */
+    settingsChanged() {
+      settingsReadAt = null;
+      if (scope) void readSettings(scope, true).catch(() => undefined);
+    },
     dispose() {
       if (disposed) return;
       disposed = true;

@@ -29,6 +29,7 @@ export type StatusProblem =
   | { kind: "microphone" }
   | { kind: "no_model" }
   | { kind: "signed_out" }
+  | { kind: "update"; target: string }
   | { kind: "check_failed" }
   | { kind: "device_unavailable" }
   | { kind: "copy_failed" }
@@ -165,6 +166,15 @@ export function statusLineFor(problem: StatusProblem, nowMs: number = Date.now()
         text: "Signed out",
         action: { id: "open-gloss", label: "Open gloss" },
         reason: "Open gloss in this browser to sign in and use AI checks.",
+        autoHideMs: null,
+      };
+    case "update":
+      return {
+        severity: "warn",
+        text: problem.target === "update_app" ? "Update gloss for Mac"
+          : problem.target === "update_server" ? "Update your gloss server" : "Update the gloss extension",
+        action: { id: "retry", label: "Try again" },
+        reason: "The extension and gloss are too far apart in version to work together.",
         autoHideMs: null,
       };
     case "device_unavailable":

@@ -13,13 +13,13 @@ const HOSTED_ORIGIN = "https://gloss.li";
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
 
 describe("local engine bridge discovery", () => {
-  it("uses the extension bridge marker without setting an Origin header", async () => {
+  it("asks with a POST, for which the browser adds the Origin itself", async () => {
     const fetch = vi.fn().mockResolvedValue(json({ origin: ENGINE_ORIGIN, sessionToken: TOKEN }));
     await expect(discoverLocalEngine(fetch)).resolves.toEqual({ origin: ENGINE_ORIGIN, sessionToken: TOKEN });
     expect(MAC_APP_CONNECTION_URL).toBe("http://127.0.0.1:47931/connection");
     const [url, init] = fetch.mock.calls[0] as [string, RequestInit];
     expect(url).toBe(MAC_APP_CONNECTION_URL);
-    expect(init).toMatchObject({ credentials: "omit", cache: "no-store", redirect: "error", referrerPolicy: "no-referrer" });
+    expect(init).toMatchObject({ method: "POST", mode: "cors", credentials: "omit", cache: "no-store", redirect: "error", referrerPolicy: "no-referrer" });
     const headers = new Headers(init.headers);
     expect(headers.get("X-Gloss-Extension-Client")).toBe("gloss");
     expect(headers.has("Origin")).toBe(false);

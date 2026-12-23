@@ -54,6 +54,27 @@ describe("modelRequestClient", () => {
   });
 });
 
+describe("X-Gloss-Client with a version and a platform", () => {
+  it("reads the product and drops the rest", () => {
+    expect(modelRequestClient("desktop/0.1.0-alpha.1 (macos-arm64)")).toBe("desktop");
+    expect(modelRequestClient("extension/0.1.0-alpha.1 (chrome)")).toBe("extension");
+    expect(modelRequestClient("extension/0.1.0.12")).toBe("extension");
+    for (const bad of ["desktop/", "desktop/latest", "phone/1.0.0", "desktop/1.0.0 (a b)", "desktop/1.0.0 (x) more", "desktop/1.0.0\n", `desktop/${"1".repeat(80)}`]) {
+      expect(modelRequestClient(bad), bad).toBe("unknown");
+    }
+  });
+
+  it("stores only the product with a check", async () => {
+    login();
+    fetchMock.mockResolvedValueOnce(chatReply({ corrections: [], improvements: [] }, usageWithCache(0)));
+    const body = proofreadBody();
+    expect((await send(proofreadRoute, "/api/proofread", body, "desktop/7.7.7-alpha.7 (macos-arm64)")).status).toBe(200);
+    expect(runFor(body.requestId)).toMatchObject({ client: "desktop" });
+    expect(allStoredText()).not.toContain("7.7.7");
+    expect(allStoredText()).not.toContain("macos-arm64");
+  });
+});
+
 describe("X-Gloss-Client on model-backed routes", () => {
   it("logs a hosted quota refusal once without adding a provider attempt", async () => {
     const { learner } = login("pilot");

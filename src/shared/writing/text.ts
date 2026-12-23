@@ -6,6 +6,17 @@ export function normalizeText(text: string): string {
   return text.normalize("NFC").replace(/\r\n?/g, "\n");
 }
 
+const OTHER_SPACES = /[\u00a0\u2000-\u200a\u202f\u205f\u3000]/gu;
+
+/**
+ * The same text with every kind of space written as a plain one. Editors swap
+ * a plain and a no-break space while a person types, which changes nothing a
+ * reader sees. Lengths stay equal, so ranges fit both texts.
+ */
+export function plainSpaces(text: string): string {
+  return text.replace(OTHER_SPACES, " ");
+}
+
 export async function hashText(text: string): Promise<string> {
   const bytes = new TextEncoder().encode(text);
   const digest = await globalThis.crypto.subtle.digest("SHA-256", bytes);
@@ -34,13 +45,45 @@ function* basicSentenceSegments(text: string): Iterable<{ segment: string; index
   if (index < text.length) yield { segment: text.slice(index), index };
 }
 
-// Splits text into sentences with trailing whitespace trimmed from each range.
-export function splitSentences(text: string): Sentence[] {
-  const sentences: Sentence[] = [];
+// The segmenter joins "I went home. then we ate" into one sentence, because the
+// next word has a small letter. A person who types without capitals would then
+// have every finished sentence checked again with the next one, so a period
+// after a normal word ends the sentence here too.
+const SMALL_LETTER_START = /(?<![.\p{Lu}])\.["'\u2019)\]]*(\s+)(?=[^\p{L}\p{N}\s.!?]*\s*\p{Ll})/gu;
+const LAST_WORD = /[\p{L}\p{M}\p{N}.'\u2019-]+$/u;
+const ABBREVIATIONS = new Set(
+  ("etc vs approx dept est fig figs inc ltd co corp vol vols pp ed eds al cf ca min max sec hr hrs jr sr st mr mrs ms dr prof tel ext ave "
+  + "resp incl excl misc avg nr num ch lit refs pg jan feb apr jun jul aug sep sept oct nov dec tue thu fri")
+    .split(" "),
+);
+const MIN_SPLIT_WORDS = 2;
+
+function* splitBeforeSmallLetters(segment: string, index: number): Iterable<{ segment: string; index: number }> {
+  let from = 0;
+  for (const match of segment.matchAll(SMALL_LETTER_START)) {
+    const before = segment.slice(from, match.index);
+    const word = LAST_WORD.exec(before)?.[0] ?? "";
+    // "e.g.", "p.m.", "etc.", "1." and initials do not end a sentence.
+    if (!/^\p{L}[\p{L}\p{M}'\u2019-]+$/u.test(word) || ABBREVIATIONS.has(word.toLowerCase())
+      || before.trim().split(/\s+/u).length < MIN_SPLIT_WORDS) continue;
+    const end = match.index + match[0].length;
+    yield { segment: segment.slice(from, end), index: index + from };
+    from = end;
+  }
+  yield { segment: segment.slice(from), index: index + from };
+}
+
+function* sentenceSegments(text: string): Iterable<{ segment: string; index: number }> {
   if (typeof Intl.Segmenter === "function") sentenceSegmenter ??= new Intl.Segmenter("en", { granularity: "sentence" });
   const segments = typeof Intl.Segmenter === "function" && sentenceSegmenter
     ? sentenceSegmenter.segment(text) : basicSentenceSegments(text);
-  for (const segment of segments) {
+  for (const { segment, index } of segments) yield* splitBeforeSmallLetters(segment, index);
+}
+
+// Splits text into sentences with trailing whitespace trimmed from each range.
+export function splitSentences(text: string): Sentence[] {
+  const sentences: Sentence[] = [];
+  for (const segment of sentenceSegments(text)) {
     const trimmed = segment.segment.trimEnd();
     const leading = trimmed.length - trimmed.trimStart().length;
     const body = trimmed.trimStart();

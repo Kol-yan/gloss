@@ -47,6 +47,12 @@ export interface Overview {
   /** "on" while the right Option monitor runs; "off" otherwise. */
   inputMonitoring: "on" | "off";
   version: string;
+  /** The release build number; none in a local build. */
+  build?: string | null;
+  /** The version the running engine reported; none until it answers. */
+  engineVersion?: string | null;
+  /** Why the engine cannot open the saved data, in one sentence. */
+  engineProblem?: string | null;
 }
 
 export type SuggestionCategory = "error" | "style" | "expression";

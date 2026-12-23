@@ -125,6 +125,7 @@ describe("extension API client", () => {
         learner: { id: "learner-a", displayName: "Ana" }, accessMode: "hosted", aiEnabled: true,
         quotas: { proofread: { used: 0, limit: 20 } },
       }))
+      .mockResolvedValueOnce(json({ server: "1.0.0", api: 1, minClient: { desktop: "0.1.0", extension: "0.1.0" } }))
       .mockResolvedValueOnce(json({ textHash: HASH, suggestions: [] }));
     const api = createApi({
       fetch,
@@ -136,7 +137,7 @@ describe("extension API client", () => {
     await api.check("Some text here.", { learnerId: "learner-a" });
 
     const meInit = fetch.mock.calls[0][1] as RequestInit;
-    const checkInit = fetch.mock.calls[1][1] as RequestInit;
+    const checkInit = fetch.mock.calls[2][1] as RequestInit;
     expect(new Headers(meInit.headers).has("X-Gloss-Learner")).toBe(false);
     expect(new Headers(checkInit.headers).get("X-Gloss-Learner")).toBe("learner-a");
     expect(JSON.parse(String(checkInit.body))).toEqual({ requestId: "request-1", text: "Some text here." });
@@ -558,7 +559,7 @@ describe("extension message router", () => {
       words: [{ text: "alpha", meaning: "" }],
     });
     expect(requests.map(({ path }) => path)).toEqual([
-      "/api/me", "/api/expressions", "/api/me",
+      "/api/me", "/api/meta", "/api/expressions", "/api/me",
     ]);
     expect(requests.find(({ path }) => path === "/api/expressions")?.headers.get("X-Gloss-Learner"))
       .toBe("learner-a");

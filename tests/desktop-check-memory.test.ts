@@ -354,3 +354,49 @@ describe("settings change and write-back derive (T34)", () => {
     h.stop.dispose();
   });
 });
+
+describe("languages to check", () => {
+  const SPANISH = "Ma\u00f1ana voy a la playa con mis amigos.";
+
+  it("leaves a text in another language alone", async () => {
+    const h = harness();
+    h.emit(LOCAL_CHECK_EVENT, request({ text: SPANISH, origin: "focus" }));
+    await h.flush();
+    h.emit(LOCAL_CHECK_EVENT, request({ text: `${SPANISH} ` }));
+    await h.flush();
+    h.advance(60_000);
+    await h.flush();
+    expect(h.proofreads()).toHaveLength(0);
+    expect((h.published().at(-1)?.args as { pending: boolean }).pending).toBe(false);
+    h.stop.dispose();
+  });
+
+  it("checks a language added in another app, once, and English is not sent again", async () => {
+    const h = harness({ fixes: () => [] });
+    const text = `${STANDARD} ${SPANISH}`;
+    h.emit(LOCAL_CHECK_EVENT, request({ text }));
+    await h.flush();
+    h.advance(1500);
+    await h.flush();
+    expect(h.modelProofreads().map(({ args }) => args.sentences)).toEqual([["I has a cat.", "She go to school.", "We was happy."]]);
+    h.setSettings("settings-a+es");
+    h.advance(DECISIONS_POLL_MS);
+    // The engine knows the English sentences; the added one waits for typing.
+    h.emit(LOCAL_CHECK_EVENT, request({ text, origin: "focus" }));
+    await h.flush();
+    const lookup = h.proofreads().filter(({ args }) => args.memoryOnly === true).at(-1);
+    expect(lookup?.args.sentences).toContain(SPANISH);
+    h.stop.dispose();
+  });
+
+  it("checks a text in an added language from the first pause", async () => {
+    const h = harness({ fixes: () => [] });
+    h.setSettings("settings-a+es");
+    h.emit(LOCAL_CHECK_EVENT, request({ text: SPANISH }));
+    await h.flush();
+    h.advance(1500);
+    await h.flush();
+    expect(h.modelProofreads().map(({ args }) => args.sentences)).toEqual([[SPANISH]]);
+    h.stop.dispose();
+  });
+});

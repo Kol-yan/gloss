@@ -102,7 +102,7 @@ describe("extension store package", () => {
       .toContain("firefox-background.js");
   });
 
-  it("adds a stable local ID key only to the fixed-output build", () => {
+  it("gives the permanent ID key to a build that asks for it", () => {
     const storeBuild = packageManifest(manifest, false);
     const fixedBuild = packageManifest(manifest, false, true);
     const repeatedFixedBuild = packageManifest(manifest, false, true);
@@ -278,13 +278,19 @@ describe("extension store package", () => {
   it("ships the bundled Harper checker in the release zip, never the test stub", async () => {
     const parent = await mkdtemp(path.join(tmpdir(), "gloss-package-zip-"));
     const zipPath = path.join(parent, "release.zip");
+    const storePath = path.join(parent, "store.zip");
     vi.stubEnv("GLOSS_EXTENSION_ZIP_OUT", zipPath);
     vi.stubEnv("GLOSS_EXTENSION_PACKAGE_OUT", "");
     vi.stubEnv("GLOSS_BUILD", "12");
     try {
       await writeExtensionZip();
+      vi.stubEnv("GLOSS_EXTENSION_ZIP_OUT", storePath);
+      await writeExtensionZip({ storeListing: true });
       const files = readZip(readFileSync(zipPath));
       expect(JSON.parse(files.get("manifest.json") ?? "")).toMatchObject({ version: `${manifest.version}.12`, version_name: manifest.version_name });
+      const permanentKey = packageManifest(manifest, false, true).key;
+      expect(JSON.parse(files.get("manifest.json") ?? "").key).toBe(permanentKey);
+      expect(JSON.parse(readZip(readFileSync(storePath)).get("manifest.json") ?? "")).not.toHaveProperty("key");
       expect(files.has("writing-local-checker.js")).toBe(false);
       expect(files.has("harper_wasm_bg.wasm")).toBe(true);
       expect(files.has("LICENSE")).toBe(true);

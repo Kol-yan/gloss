@@ -1,7 +1,7 @@
 import { chromium, expect, test, type BrowserContext, type Worker } from "@playwright/test";
 import { execFile, spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -14,8 +14,9 @@ import { promisify } from "node:util";
 // packaged extension, and a program that is not a browser.
 const runFile = promisify(execFile);
 const CRATE = path.resolve("desktop/src-tauri");
+const EXTENSION_ID = "eopbffapghhildghekakcmpejicjnfib";
 const SESSION = "bridge-e2e-session1";
-const CONNECTION_REQUEST = { headers: { Accept: "application/json", "X-Gloss-Extension-Client": "gloss" } };
+const CONNECTION_REQUEST = { method: "POST", headers: { Accept: "application/json", "X-Gloss-Extension-Client": "gloss" } };
 
 function missingTool(): string | null {
   if (process.platform !== "darwin") return "the bridge proves its peer on macOS only";
@@ -55,6 +56,7 @@ test.describe("the Mac app bridge", () => {
   const engineRequests: IncomingMessage[] = [];
   let context: BrowserContext | null = null;
   let worker: Worker;
+  let stranger: Worker;
 
   test.beforeAll(async () => {
     // The first run compiles the app's crate.
@@ -98,12 +100,23 @@ test.describe("the Mac app bridge", () => {
       env: { ...process.env, GLOSS_EXTENSION_PACKAGE_OUT: extension },
     });
     await usePort(extension, port);
+    // Another extension the learner installed, allowed to read every site.
+    const other = path.join(folder, "other-extension");
+    await mkdir(other);
+    await writeFile(path.join(other, "manifest.json"), JSON.stringify({
+      manifest_version: 3, name: "Another extension", version: "1.0",
+      host_permissions: ["http://*/*", "https://*/*"], background: { service_worker: "worker.js" },
+    }));
+    await writeFile(path.join(other, "worker.js"), "");
     context = await chromium.launchPersistentContext(path.join(folder, "profile"), {
       channel: "chromium",
       headless: true,
-      args: [`--disable-extensions-except=${extension}`, `--load-extension=${extension}`],
+      args: [`--disable-extensions-except=${extension},${other}`, `--load-extension=${extension},${other}`],
     });
-    worker = context.serviceWorkers()[0] ?? await context.waitForEvent("serviceworker");
+    await expect.poll(() => context!.serviceWorkers().length).toBe(2);
+    worker = context.serviceWorkers().find((item) => new URL(item.url()).host === EXTENSION_ID)!;
+    stranger = context.serviceWorkers().find((item) => item !== worker)!;
+    expect(worker, "the packaged extension has its permanent ID").toBeTruthy();
   });
 
   test.afterAll(async () => {
@@ -123,28 +136,55 @@ test.describe("the Mac app bridge", () => {
     await popup.close();
   });
 
-  test("a service worker that sends no Origin still gets the session", async () => {
-    const ask = (url: string) => worker.evaluate(async ([target, init]) => {
-      const response = await fetch(target, init);
+  const ask = (from: Worker, url: string, init: RequestInit) => from.evaluate(async ([target, options]) => {
+    try {
+      const response = await fetch(target, options);
       return { status: response.status, text: await response.text() };
-    }, [url, CONNECTION_REQUEST] as const);
+    } catch {
+      return { status: 0, text: "" };
+    }
+  }, [url, init] as const);
 
-    // What Chromium really sends: the same request to a server that shows it.
-    await ask(`${engineOrigin}/headers`);
-    const seen = engineRequests.find((request) => request.url === "/headers");
-    expect(seen?.headers["x-gloss-extension-client"]).toBe("gloss");
-    expect(seen?.headers.origin).toBeUndefined();
+  test("only our extension gets the session, by the Origin Chromium adds to a POST", async () => {
+    const connection = `${bridgeUrl}/connection`;
+    for (const [from, name] of [[worker, "ours"], [stranger, "stranger"]] as const) {
+      await ask(from, `${engineOrigin}/headers-${name}`, CONNECTION_REQUEST);
+      expect(engineRequests.find((request) => request.url === `/headers-${name}` && request.method === "POST")?.headers.origin)
+        .toBe(`chrome-extension://${new URL(from.url()).host}`);
+    }
 
-    const answer = await ask(`${bridgeUrl}/connection`);
-    expect(answer.status).toBe(200);
-    expect(JSON.parse(answer.text)).toEqual({ origin: engineOrigin, sessionToken: SESSION });
+    const ours = await ask(worker, connection, CONNECTION_REQUEST);
+    expect(ours.status).toBe(200);
+    expect(JSON.parse(ours.text)).toEqual({ origin: engineOrigin, sessionToken: SESSION });
+
+    // An extension that forges Origin is out of reach of this check: Chromium
+    // lets extensions rewrite that header.
+    for (const init of [
+      CONNECTION_REQUEST,
+      { ...CONNECTION_REQUEST, referrerPolicy: "no-referrer" as const },
+      { ...CONNECTION_REQUEST, mode: "no-cors" as const },
+    ]) {
+      const answer = await ask(stranger, connection, init);
+      expect(answer.status, JSON.stringify(init)).not.toBe(200);
+      expect(answer.text).not.toContain(SESSION);
+      expect(answer.text).not.toContain(engineOrigin);
+    }
+  });
+
+  test("a GET, which carries no Origin, gives nobody the session", async () => {
+    for (const from of [worker, stranger]) {
+      const answer = await ask(from, `${bridgeUrl}/connection`, { headers: CONNECTION_REQUEST.headers });
+      expect([403, 405]).toContain(answer.status);
+      expect(answer.text).not.toContain(SESSION);
+      expect(answer.text).not.toContain(engineOrigin);
+    }
   });
 
   test("a program that is not a browser gets 403 and no data", async () => {
     // curl can name any Origin, which fetch in Node cannot.
-    const claimed = "chrome-extension://eopbffapghhildghekakcmpejicjnfib";
+    const claimed = `chrome-extension://${EXTENSION_ID}`;
     for (const origin of [[], ["-H", `Origin: ${claimed}`]]) {
-      const { stdout } = await runFile("curl", ["-s", "-i", "-H", "X-Gloss-Extension-Client: gloss", ...origin,
+      const { stdout } = await runFile("curl", ["-s", "-i", "-X", "POST", "-H", "X-Gloss-Extension-Client: gloss", ...origin,
         `${bridgeUrl}/connection`]);
       expect(stdout).toMatch(/^HTTP\/1\.1 403 /u);
       expect(stdout).not.toContain(SESSION);

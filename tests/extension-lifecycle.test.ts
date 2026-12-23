@@ -186,7 +186,7 @@ function createPopupHarness(
   for (const id of [
     "controls-section", "site-buttons", "checks-status", "highlight", "highlight-status",
     "account", "account-note", "open-app-row", "settings", "open-app",
-    "browser-checks", "browser-checks-status",
+    "browser-checks", "browser-checks-status", "version",
   ]) elements.set(id, new PopupElement());
   const createdButtons: PopupButton[] = [];
   let currentChecks = { on: !initiallyOff, offHere: initiallyOff, pausedHere: false, globalOff: false, isApp: false };
@@ -202,6 +202,7 @@ function createPopupHarness(
   const saved: unknown[] = [];
   const extension = {
     runtime: {
+      getManifest: () => ({ version: "0.1.0" }),
       id: "test-extension",
       sendMessage: async (message: { type: string }) => {
         if (message.type === "status") return status;
@@ -247,6 +248,7 @@ function createPopupHarness(
     extensionSwitchLine,
     highlightLine,
     brandFragment: (value: unknown) => value,
+    displayVersion: () => "gloss 0.1.0",
   };
   runInNewContext(source, realm);
   return (async () => {

@@ -1,12 +1,12 @@
 import { PROVIDER_KEY_MESSAGE } from "@/shared/provider-key";
+import { setupMessage } from "@/shared/provider-key-copy";
 // Typed browser requests. Credentials are attached only to explicit cloud calls;
 // shared response schemas keep malformed results out of the interface.
 import { z } from "zod";
-import { forgetProviderKey, getAccessSnapshot, getRequestProviderKey, isProviderKey, saveProviderKey, setCurrentSession } from "./access-store";
+import { forgetProviderKey, getAccessSnapshot, getRequestProviderKey, isProviderKey, noteProviderKeyAnswer, saveProviderKey, setCurrentSession } from "./access-store";
 import { publishTextPrivacy } from "./text-privacy-events";
 import {
   ApiError,
-  modelSetupErrorMessage,
   CreateExpressionResponse,
   DetectResponse,
   DictationResponse,
@@ -24,6 +24,7 @@ import {
   ProofreadResponse,
   SuggestionDecisionResponse,
   TranscribeResponse,
+  CheckLanguagesResponse,
   CheckMemoryState,
   CheckMemoryDismissed,
   WordsResponse,
@@ -121,7 +122,7 @@ async function call<S extends z.ZodType>(path: string, init: RequestInit, schema
       return {
         ok: false,
         code,
-        message: modelSetupErrorMessage(code) ?? message,
+        message: setupMessage(code, getAccessSnapshot().session?.keySource) ?? message,
         ...(retryAt === undefined ? {} : { retryAt }),
         ...(task === undefined ? {} : { task }),
         ...(fallbackConfigured === undefined ? {} : { fallbackConfigured }),
@@ -233,7 +234,10 @@ async function paidCall<S extends z.ZodType>(path: string, init: RequestInit, sc
   const key = getRequestProviderKey();
   const headers = new Headers(init.headers);
   if (key) headers.set(PROVIDER_HEADER, key);
-  return call(path, { ...init, headers }, schema, key);
+  const result = await call(path, { ...init, headers }, schema, key);
+  if (!result.ok && result.code === "provider_key_rejected") noteProviderKeyAnswer(true);
+  else if (result.ok && !path.startsWith("/api/check-memory/")) noteProviderKeyAnswer(false);
+  return result;
 }
 
 export async function enrollByok(value: string): Promise<ApiResult<MeResponse>> {
@@ -327,6 +331,11 @@ export function detectGated(
     }),
     DetectResponse,
   );
+}
+
+/** Saves the languages writing checks cover, for every app of this learner. */
+export function saveCheckLanguages(languages: readonly string[]) {
+  return call("/api/ai-settings/check-languages", { ...postJson({ languages }), method: "PUT" }, CheckLanguagesResponse);
 }
 
 // Check-memory endpoints (wave 4): revisions and dismissal keys travel

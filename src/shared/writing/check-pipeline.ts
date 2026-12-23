@@ -10,7 +10,8 @@
 // Runtime imports are relative on purpose: the desktop Vite build has no "@/"
 // alias. Type-only imports are erased and may use it.
 import type { Suggestion } from "../contracts";
-import { canApply, splitSentences, type Sentence } from "./text";
+import { canApply, plainSpaces, splitSentences, type Sentence } from "./text";
+import { checkedSentenceStarts, DEFAULT_CHECK_LANGUAGES, normalizeCheckLanguages } from "./check-languages";
 import { effectiveEditKey, sortSuggestions } from "./editor-reducer";
 import { correctedText, diffSentenceWords, sameWordsIgnoringPunctuation, whitespaceActionLabel, type WordPart } from "../suggestions/sentence-groups";
 import type { SentenceRange } from "./types";
@@ -111,8 +112,9 @@ const TAB_BY_KIND: Record<SuggestionKind, CheckRowTab> = {
 
 /**
  * Tracks which sentences were sent, which answers arrived and which failed.
- * A sentence is identified by its exact text: an unchanged sentence is never
- * sent again, and two copies of one sentence share one answer.
+ * A sentence is identified by its text, whatever kind of space it uses: an
+ * unchanged sentence is never sent again, and two copies of one sentence share
+ * one answer. Sentences outside the chosen languages are never sent.
  */
 /** One applied edit in `derive`, in coordinates of the `before` text. */
 export type AppliedEdit = { start: number; end: number; replacement: string };
@@ -127,6 +129,23 @@ export class SentenceCheckSession {
   private readonly dismissed = new Set<string>();
   // Batches handed out and not settled yet. Matched by identity: a copy is stale.
   private readonly outstanding = new Map<CheckBatch, { keys: string[]; memoryOnly: boolean }>();
+  private languages: readonly string[] = DEFAULT_CHECK_LANGUAGES;
+
+  /** The languages to check. Answers stay: a language that comes back is not asked again. */
+  setLanguages(languages: readonly string[]): void {
+    this.languages = normalizeCheckLanguages(languages);
+  }
+
+  /** Whether `text` has a sentence that stays unchecked because of its language. */
+  leavesOut(text: string): boolean {
+    const positions = splitSentences(text);
+    return this.covered(positions).size < positions.length;
+  }
+
+  /** Start offsets of the sentences in a chosen language. */
+  private covered(positions: readonly Sentence[]): Set<number> {
+    return checkedSentenceStarts(positions, this.languages);
+  }
 
   /** Reserves the next batch of unchecked sentences, or returns null when none is left.
    * When `isAllowed` is given, sentences it rejects are skipped: they are
@@ -161,27 +180,31 @@ export class SentenceCheckSession {
     const occurrences = new Map<string, number>();
     const maximum = memoryOnly ? CHECK_MEMORY_MAX_SENTENCES : CHECK_BATCH_MAX_SENTENCES;
     const checkable = memoryOnly ? isCheckable : isModelCheckable;
+    const positions = splitSentences(text);
+    const covered = this.covered(positions);
     let length = 0;
-    for (const position of splitSentences(text)) {
+    for (const position of positions) {
       const { text: sentence } = position;
+      const key = sentenceKey(sentence);
       // Count every occurrence, including those the reader cannot send.
       const occurrence = occurrences.get(sentence) ?? 0;
       occurrences.set(sentence, occurrence + 1);
-      if (!checkable(sentence) || seen.has(sentence) || this.busyOrSettled(sentence)) continue;
-      if (memoryOnly && this.reading.has(sentence)) continue;
+      if (!checkable(sentence) || !covered.has(position.start) || seen.has(key) || this.busyOrSettled(key)) continue;
+      if (memoryOnly && this.reading.has(key)) continue;
       if (isAllowed && !isAllowed(sentence, occurrence, position)) continue;
       if (picked.length >= maximum) break;
       const next = length + (picked.length > 0 ? 1 : 0) + sentence.length;
       if (next > CHECK_BATCH_MAX_TEXT_LENGTH) continue;
-      seen.add(sentence);
+      seen.add(key);
       picked.push(sentence);
       length = next;
     }
     if (picked.length === 0) return null;
     const batch: CheckBatch = { text: picked.join(" "), sentences: picked };
-    this.outstanding.set(batch, { keys: picked, memoryOnly });
+    const keys = picked.map(sentenceKey);
+    this.outstanding.set(batch, { keys, memoryOnly });
     const busy = memoryOnly ? this.reading : this.inFlight;
-    for (const sentence of picked) busy.add(sentence);
+    for (const key of keys) busy.add(key);
     return batch;
   }
 
@@ -206,7 +229,7 @@ export class SentenceCheckSession {
     for (const index of unknown) {
       if (Number.isInteger(index) && index >= 0 && index < keys.length) unknownIndices.add(index);
     }
-    const joined = keys.join(" ");
+    const joined = batch.text;
     const offsets = sentenceOffsets(keys);
     const fixes: CachedFix[][] = keys.map(() => []);
     for (const suggestion of suggestions) {
@@ -258,7 +281,7 @@ export class SentenceCheckSession {
   /** A deliberate retry only releases failed answers. Successful and
    * in-flight sentences are still shared by the whole session. */
   retryFailed(text: string): void {
-    for (const sentence of splitSentences(text)) this.failed.delete(sentence.text);
+    for (const sentence of splitSentences(text)) this.failed.delete(sentenceKey(sentence.text));
   }
 
   /** Drops every answer and every outstanding batch, e.g. after an identity, configuration or security change.
@@ -311,7 +334,8 @@ export class SentenceCheckSession {
     let knownAny = false;
     for (const target of afterSentences) {
       if (!isCheckable(target.text)) continue;
-      if (this.answers.has(target.text)) {
+      const targetKey = sentenceKey(target.text);
+      if (this.answers.has(targetKey)) {
         knownAny = true;
         continue;
       }
@@ -319,7 +343,7 @@ export class SentenceCheckSession {
       let textHash: string | undefined;
       let sourced = false;
       for (const source of beforeSentences) {
-        const answer = this.answers.get(source.text);
+        const answer = this.answers.get(sentenceKey(source.text));
         if (!answer) continue;
         const span = mappedSentenceSpan(source, edits);
         if (span.end <= target.start || span.start >= target.end) continue;
@@ -332,10 +356,10 @@ export class SentenceCheckSession {
         }
       }
       if (!sourced) continue;
-      this.answers.set(target.text, { fixes, textHash });
-      this.failed.delete(target.text);
-      this.inFlight.delete(target.text);
-      this.reading.delete(target.text);
+      this.answers.set(targetKey, { fixes, textHash });
+      this.failed.delete(targetKey);
+      this.inFlight.delete(targetKey);
+      this.reading.delete(targetKey);
       derivedAny = true;
       knownAny = true;
     }
@@ -346,10 +370,13 @@ export class SentenceCheckSession {
   cacheSummary(text: string): { hits: number; total: number } {
     let hits = 0;
     const seen = new Set<string>();
-    for (const { text: sentence } of splitSentences(text)) {
-      if (!isCheckable(sentence) || seen.has(sentence)) continue;
-      seen.add(sentence);
-      if (this.answers.has(sentence)) hits += 1;
+    const positions = splitSentences(text);
+    const covered = this.covered(positions);
+    for (const { text: sentence, start } of positions) {
+      const key = sentenceKey(sentence);
+      if (!isCheckable(sentence) || !covered.has(start) || seen.has(key)) continue;
+      seen.add(key);
+      if (this.answers.has(key)) hits += 1;
     }
     return { hits, total: seen.size };
   }
@@ -358,9 +385,12 @@ export class SentenceCheckSession {
   results(text: string, eligible: (sentence: Sentence) => boolean = () => true): CheckResult[] {
     const results: CheckResult[] = [];
     const occurrences = new Map<string, number>();
-    for (const position of splitSentences(text)) {
-      const { text: sentence, start } = position;
-      if (!isCheckable(sentence)) continue;
+    const positions = splitSentences(text);
+    const covered = this.covered(positions);
+    for (const position of positions) {
+      const { start } = position;
+      const sentence = sentenceKey(position.text);
+      if (!isCheckable(sentence) || !covered.has(start)) continue;
       const occurrence = occurrences.get(sentence) ?? 0;
       occurrences.set(sentence, occurrence + 1);
       if (!eligible(position)) continue;
@@ -373,6 +403,8 @@ export class SentenceCheckSession {
           id: occurrenceId(sentence, occurrence, fix.remoteId),
           start: start + fix.suggestion.start,
           end: start + fix.suggestion.end,
+          // The same sentence can hold another kind of space here.
+          original: position.text.slice(fix.suggestion.start, fix.suggestion.end),
         };
         if (!isValidSuggestion(text, suggestion)) continue;
         results.push({ suggestion, remoteId: fix.remoteId, textHash: answer.textHash });
@@ -383,14 +415,17 @@ export class SentenceCheckSession {
 
   /** Sentence ranges of `text` that still wait for an answer: not sent yet, or in flight. */
   pending(text: string, eligible: (sentence: Sentence) => boolean = () => true): SentenceRange[] {
-    return splitSentences(text)
-      .filter(eligible)
-      .filter(({ text: sentence }) => isCheckable(sentence) && !this.answers.has(sentence) && !this.failed.has(sentence))
+    const positions = splitSentences(text);
+    const covered = this.covered(positions);
+    return positions
+      .filter((position) => covered.has(position.start) && eligible(position))
+      .filter(({ text: sentence }) => isCheckable(sentence)
+        && !this.answers.has(sentenceKey(sentence)) && !this.failed.has(sentenceKey(sentence)))
       .map(({ start, end }) => ({ start, end }));
   }
 
-  private busyOrSettled(sentence: string): boolean {
-    return this.answers.has(sentence) || this.inFlight.has(sentence) || this.failed.has(sentence);
+  private busyOrSettled(key: string): boolean {
+    return this.answers.has(key) || this.inFlight.has(key) || this.failed.has(key);
   }
 
   private release(batch: CheckBatch, failed: boolean): void {
@@ -481,6 +516,12 @@ export function buildCheckRows(text: string, suggestions: readonly Suggestion[])
     if (!grouped.has(suggestion)) rows.push(wordRow(text, sentences, suggestion));
   }
   return rows.sort((a, b) => byPosition(a.suggestion, b.suggestion));
+}
+
+// What makes two sentences the same one: their text, with any kind of space
+// written as a plain one.
+function sentenceKey(sentence: string): string {
+  return plainSpaces(sentence);
 }
 
 function isCheckable(sentence: string): boolean {

@@ -8,7 +8,7 @@ export const metadata: Metadata = {
   description: "What the gloss website, browser extension and desktop app send, keep and never do with your text.",
 };
 
-const UPDATED = "16 December 2026";
+const UPDATED = "22 December 2026";
 const ISSUES = "https://github.com/Kol-yan/gloss/issues";
 
 function Section({ id, title, children }: { id: string; title: string; children: ReactNode }) {
@@ -64,6 +64,10 @@ export default function PrivacyPage() {
           <li>Your provider keys are kept in the macOS Keychain, not in files and not on any gloss server.</li>
           <li>Dictation records only while you hold the key or until you stop it. The audio stays in memory, goes to the
             engine on your computer as a WAV file and from there to the speech provider you chose. It is not written to disk.</li>
+          <li>Before an update changes how your data is stored, the app copies it in the same folder and keeps the last
+            three copies. They hold your words, progress and settings, and the short phrases of your grammar rules, but not
+            the text of your checks, the sentences you corrected or your keys. A word you delete stays in the copies made
+            before that.</li>
           <li>To read a selection or paste a fix, the app may use the clipboard for a moment and then puts your previous
             clipboard back.</li>
           <li>It asks for Accessibility (to read the selection, paste the fix and notice the dictation key) and Microphone
@@ -99,8 +103,11 @@ export default function PrivacyPage() {
           themselves what their server keeps.
         </p>
         <List>
-          <li>For each writing check: a hash and the length of the text, the model used, the time and cost, and each
-            suggestion with your choice to apply or dismiss it.</li>
+          <li>For each writing check: a hash and the length of the text, the model used, the time and cost,
+            whether it came from the website, the extension or the Mac app, and each suggestion with your choice to apply
+            or dismiss it.</li>
+          <li>The Mac app and the extension also tell the server their version and the system or browser they run in. The
+            server does not save that.</li>
           <li>The readable text of a suggestion (the original fragment, the replacement and the reason) is erased after 24 hours.</li>
           <li>A separate encrypted cache can reuse sentence check results for up to seven days.
             Expired entries are removed during cleanup.</li>

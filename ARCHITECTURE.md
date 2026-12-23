@@ -69,7 +69,9 @@ health route before creating a session or opening the editor. A normal web
 server keeps the guest enrollment and quota rules above.
 
 `POST /api/access/byok` accepts a transient OpenRouter key header to create or
-upgrade a BYOK learner. That endpoint does not store the key. AI Settings tests
+upgrade a BYOK learner. The key is not stored: the browser sends it again with
+each request that needs a model, and `providerAccessForRequest` accepts it only
+while the learner has no saved keys and never in embedded mode. AI Settings tests
 provider keys before storing them encrypted per learner and provider. Funding
 can move only from hosted to BYOK; request headers cannot move it back to the
 operator's keys. Historic ledger rows retain their original funding source.
@@ -156,6 +158,7 @@ Money is stored in micro-dollars (integers). Dates are UTC ISO strings; "today" 
 | `GET /join/{token}` | Invite page (does not redeem) |
 | `POST /join/{token}/continue` | Redeem invite, start session |
 | `GET /api/health` | Liveness: the database opens and migrations are applied |
+| `GET /api/meta` | Server version, API version and the oldest client versions it works with; no session needed |
 | `GET /api/me` | Learner, quotas, whether cloud features are available |
 | `POST /api/detect` | Classify changed sentences for correction, clarity and word choice |
 | `POST /api/proofread` | Cloud proofreading of the current text |
@@ -171,6 +174,27 @@ Money is stored in micro-dollars (integers). Dates are UTC ISO strings; "today" 
 | `GET /api/grammar`, `POST /api/grammar/{id}/hide` | Grammar points and "Not for me" |
 | `GET /api/practice/sessions/{id}/grammar`, `POST /api/practice/grammar/{id}/answer`, `.../skip` | The session's one rewrite task |
 | `GET /api/words/edge` | Words to try today, for the line under the writing field |
+
+### Versions and updates
+
+The website, the extension and the Mac app are released separately, so any two
+versions can meet. `src/server/version.ts` holds the API version and the oldest
+client versions the server accepts. The Mac app and the extension read
+`GET /api/meta` when they connect, compare it with the range they support
+(`desktop/src-tauri/src/compat.rs`, `extension/lib/compat.mjs`) and name the one
+thing to update. A server without the route counts as compatible.
+
+Both clients send `X-Gloss-Client: desktop/0.1.0-alpha.1 (macos-arm64)` or
+`extension/0.1.0-alpha.1 (chrome)`. The server stores only the product name with
+a check; the version and platform are neither stored nor logged. A header with
+only the product name is still understood.
+
+New migrations are applied in one transaction, so a failure leaves the database
+to the previous version. A database with a migration the build does not know
+belongs to a newer version: the server exits without changing it, and the Mac
+app turns the exit code into a sentence. In embedded local mode an existing
+database is first copied next to itself without the text of writing checks,
+the sentences behind accepted corrections and provider keys; see [docs/restore-a-backup.md](docs/restore-a-backup.md).
 
 Request and response schemas are in `src/shared/contracts.ts`. Errors use `{ error: { code, message } }` with a short learner-safe message.
 
@@ -265,6 +289,31 @@ located as exact fragments of the original and dropped when they overlap an erro
 fix. A "verify" mode (a server option for re-checking corrected text; no API route
 uses it yet) reports errors only: a sentence that comes back unchanged has no
 suggestions.
+
+## Languages to check
+
+A learner chooses which languages writing checks cover. English is always on;
+`CHECK_LANGUAGES` in `src/shared/writing/check-languages.ts` lists the rest. The
+choice is one row field, `learners.check_languages`, read and changed through
+`/api/ai-settings/check-languages` by the website, the extension and the Mac
+app. Clients learn it from `settingsRevision`, which names the added languages
+after a `+`.
+
+The same module decides, sentence by sentence and before any request, whether a
+sentence is in a chosen language: by alphabet for Cyrillic, by common words for
+Latin-script languages, and by the surrounding sentences when a sentence is too
+short to tell. Other sentences get no underline and no request. The server
+repeats the decision for proofreading and detection and answers left-out
+sentences with no fixes. The rule checker on the device and Learning suggestions
+read English sentences only. Dictation and translation do not use this setting.
+
+## What counts as the same sentence
+
+An answer is kept per sentence text, so every client and the server must split
+and compare text the same way. `splitSentences` also ends a sentence at a period
+followed by a small letter (except after abbreviations); otherwise typing the
+next sentence without a capital would send the finished one again. Sentences that
+differ only in the kind of space are the same sentence (`plainSpaces`).
 
 ## Two-stage checking in the editor
 

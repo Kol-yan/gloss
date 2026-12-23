@@ -1,4 +1,5 @@
 import { isProviderKey, PROVIDER_KEY_MESSAGE } from "@/shared/provider-key";
+import { KEY_FORM } from "@/shared/provider-key-copy";
 import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
 import { requireEmptyAccessBody } from "@/server/auth/access-body";
@@ -9,7 +10,7 @@ import { getSessionCookieName, sessionCookie } from "@/server/auth/sessions";
 import { learnerStatus } from "@/server/auth/status";
 import { getConfig, isEmbeddedLocalModeActive } from "@/server/config";
 import { errorResponse, jsonError } from "@/server/http";
-import { PROVIDER_KEY_HEADER } from "@/server/models/access";
+import { isOperatorKey, PROVIDER_KEY_HEADER } from "@/server/models/access";
 
 const limitEnrollments = createEnrollmentLimiter();
 
@@ -27,19 +28,22 @@ export async function POST(request: Request) {
     if (!isProviderKey(request.headers.get(PROVIDER_KEY_HEADER) ?? "")) {
       return jsonError("invalid_request", 400, PROVIDER_KEY_MESSAGE);
     }
+    if (isOperatorKey(request.headers.get(PROVIDER_KEY_HEADER), config)) {
+      return jsonError("invalid_request", 400, KEY_FORM.sameAsServer);
+    }
     const store = await cookies();
     const cookieName = getSessionCookieName(request);
     const currentToken = store.get(cookieName)?.value;
     const current = switchSessionToByok(currentToken);
     if (current && currentToken) {
-      const response = NextResponse.json(learnerStatus(current.learner), { headers: { "Cache-Control": "no-store" } });
+      const response = NextResponse.json(learnerStatus(current.learner, {}, request), { headers: { "Cache-Control": "no-store" } });
       response.cookies.set(sessionCookie(request, currentToken));
       return response;
     }
 
     limitEnrollments(request, config.byokTrustProxyHeaders);
     const { learner, sessionToken } = createByokSession();
-    const response = NextResponse.json(learnerStatus(learner), { headers: { "Cache-Control": "no-store" } });
+    const response = NextResponse.json(learnerStatus(learner, {}, request), { headers: { "Cache-Control": "no-store" } });
     response.cookies.set(sessionCookie(request, sessionToken));
     return response;
   } catch (error) {

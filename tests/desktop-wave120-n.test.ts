@@ -9,7 +9,7 @@ import { prettyName } from "@/server/models/provider-model-list";
 import { readFileSync } from "node:fs";
 import { renderModels, renderUsage } from "../desktop/src/ai-view";
 import { humanModelName, modelTitle } from "../desktop/src/model-picker";
-import { buildChannelLabel } from "../desktop/src/general-view";
+import { versionDetails, versionLine } from "../desktop/src/general-view";
 import { createTempDb } from "./server/helpers/db";
 
 const groq = { provider: "groq", providerName: "Groq", recommended: false, phrase: "", tooltip: "", preview: false, mode: null as null };
@@ -62,10 +62,15 @@ describe("wave120 N: model names and fallback", () => {
 
 describe("wave120 N: build channel", () => {
   it("reads alpha/preview from the version suffix only", () => {
-    expect(buildChannelLabel("1.0.0-alpha.3")).toBe("ALPHA");
-    expect(buildChannelLabel("2.1.0-preview")).toBe("PREVIEW");
-    expect(buildChannelLabel("1.0.0")).toBe("");
-    expect(buildChannelLabel("1.0.0-beta.1")).toBe("BETA");
+    expect(versionLine({ version: "0.1.0-alpha.3", build: "12" })).toBe("gloss 0.1.0 Alpha (build 12)");
+    expect(versionLine({ version: "0.1.0-alpha.3", build: null })).toBe("gloss 0.1.0 Alpha");
+    expect(versionLine({ version: "2.1.0-preview" })).toBe("gloss 2.1.0 Preview");
+    expect(versionLine({ version: "1.0.0-beta.1" })).toBe("gloss 1.0.0 Beta");
+    expect(versionLine({ version: "1.0.0-rc.1" })).toBe("gloss 1.0.0 RC");
+    expect(versionLine({ version: "1.0.0", build: "40" })).toBe("gloss 1.0.0 (build 40)");
+    expect(versionDetails({ version: "0.1.0-alpha.3", build: "12", engineVersion: "0.2.0", os: "macos" }))
+      .toBe("gloss 0.1.0-alpha.3 (build 12), engine 0.2.0, macOS");
+    expect(versionDetails({ version: "0.1.0-alpha.3", os: "macos" })).toBe("gloss 0.1.0-alpha.3, macOS");
   });
 });
 

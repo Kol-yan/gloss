@@ -10,7 +10,9 @@ import {
   type DetectRequest,
   type DetectResponse as DetectResponseType,
 } from "@/shared/contracts";
-import { hashText, normalizeText, splitSentences } from "@/lib/text";
+import { hashText, normalizeText, plainSpaces, splitSentences } from "@/lib/text";
+import { sentencesInLanguages } from "@/shared/writing/check-languages";
+import { readCheckLanguages } from "../proofread/check-languages";
 import type { Learner } from "../auth/sessions";
 import { getQuotaUsage, markUnknown, releaseUndispatchedReservation, reserve, settle, type Reservation } from "../budget";
 import { getConfig, type AppConfig } from "../config";
@@ -45,6 +47,10 @@ interface NormalizedSentence {
   hash: string;
   text: string;
   localRanges: DetectLocalRange[];
+}
+
+function inputKey({ text, localRanges }: NormalizedSentence): string {
+  return JSON.stringify([plainSpaces(text), localRanges]);
 }
 
 export async function detect(
@@ -83,13 +89,17 @@ export async function detect(
   const contexts = sentenceContexts(db, learner.id, "detect", access.apiKey !== undefined, {
     provider: planned.provider, model: planned.model, mode: "detect",
   }, [buildDetectMessages([])[0].content, DETECT_JSON_SCHEMA, planned.baseUrl]);
-  const inputs = new Map(sentences.map((sentence) => [JSON.stringify([sentence.text, sentence.localRanges]), sentence]));
+  // Sentences outside the learner's languages are answered here with zeros.
+  const covered = sentencesInLanguages(sentences.map(({ text }) => text), readCheckLanguages(learner.id, db));
+  const inputs = new Map(sentences.flatMap((sentence, index) => covered[index]
+    ? [[inputKey(sentence), { ...sentence, text: plainSpaces(sentence.text) }] as const] : []));
+  const keys = [...inputs.keys()];
   const reuse = planSentenceResults<Omit<DetectDecision, "sentence_index">>({
     db, learnerId: learner.id, epoch, ...contexts, now: deps.now,
     factAnswer: () => ({ needs_correction: 0, needs_clarity: 0, needs_word_choice: 0 }),
-  }, [...inputs.keys()]);
+  }, keys);
   const sent = reuse.misses.length;
-  const cached = sentences.length - sent;
+  const cached = keys.length - sent;
   const messages = buildDetectMessages(reuse.misses.map((key) => inputs.get(key)!));
   const telemetry: ModelRequestTelemetry = { client: deps.client ?? "unknown", sentences: sent };
   if (reuse.migrated > 0) {
@@ -146,7 +156,9 @@ export async function detect(
       })), sanitizeModelRequestModel(result.answeredBy.provider, result.answeredBy.model));
     }
 
-    const answers = await reuse.results();
+    const found = await reuse.results();
+    const answers = sentences.map((sentence, index) => covered[index]
+      ? found[keys.indexOf(inputKey(sentence))] : { needs_correction: 0, needs_clarity: 0, needs_word_choice: 0 });
     requireTextEpoch(learner.id, epoch, db);
     if (!contexts.stillCurrent() || answers.some((answer) => answer === null)) throw new ConflictError();
     const latencyMs = result?.latencyMs ?? Math.round(performance.now() - started);

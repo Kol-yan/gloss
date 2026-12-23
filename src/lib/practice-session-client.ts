@@ -1,5 +1,5 @@
 import { getMe, type ApiResult } from "@/features/api/client";
-import { getAccessSnapshot, getRequestProviderKey } from "@/features/api/access-store";
+import { getAccessSnapshot, getRequestProviderKey, noteProviderKeyAnswer } from "@/features/api/access-store";
 import {
   ApiError,
   PracticeSessionActiveResponse,
@@ -87,6 +87,7 @@ async function request<S extends z.ZodType>(
 
   if (!response.ok) {
     const failure = ApiError.safeParse(body);
+    if (failure.success && failure.data.error.code === "provider_key_rejected") noteProviderKeyAnswer(true);
     if (failure.success) return { ok: false, code: failure.data.error.code, message: failure.data.error.message };
     return { ok: false, code: "internal", message: SAFE_FAILURE };
   }
@@ -104,8 +105,8 @@ export const livePracticeSessionClient: PracticeSessionClient = {
   active: (options) => request("/api/practice/sessions", { method: "GET" }, PracticeSessionActiveResponse, options, true),
   prepare: (input, options) => request("/api/practice/sessions", postJson(input), PracticeSessionReadiness, options, true),
   readiness: (sessionId, options) => request(`/api/practice/sessions/${encodeURIComponent(sessionId)}`, { method: "GET" }, PracticeSessionReadiness, options, true),
-  next: (sessionId, options) => request(`/api/practice/sessions/${encodeURIComponent(sessionId)}/next`, { method: "GET" }, PracticeSessionNextResponse, options),
-  answer: (sessionId, input, options) => request(`/api/practice/sessions/${encodeURIComponent(sessionId)}/answers`, postJson(input), PracticeSessionAnswerResponse, options),
+  next: (sessionId, options) => request(`/api/practice/sessions/${encodeURIComponent(sessionId)}/next`, { method: "GET" }, PracticeSessionNextResponse, options, true),
+  answer: (sessionId, input, options) => request(`/api/practice/sessions/${encodeURIComponent(sessionId)}/answers`, postJson(input), PracticeSessionAnswerResponse, options, true),
   hint: (sessionId, input, options) => request(`/api/practice/sessions/${encodeURIComponent(sessionId)}/hint`, postJson(input), PracticeSessionHintResponse, options),
   familiarity: (sessionId, input, options) => request(`/api/practice/sessions/${encodeURIComponent(sessionId)}/familiarity`, postJson(input), PracticeSessionFamiliarityResponse, options),
   reaction: (sessionId, input, options) => request(`/api/practice/sessions/${encodeURIComponent(sessionId)}/reactions`, postJson(input), PracticeSessionAnswerResponse, options),

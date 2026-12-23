@@ -284,7 +284,9 @@ describe("api client", () => {
     forgetProviderKey();
     expect(stored.size).toBe(0);
     expect(getRequestProviderKey()).toBe("");
-    expect(getAccessSnapshot()).toMatchObject({ session: before.session, sessionRevision: before.sessionRevision, hasKey: false });
+    expect(getAccessSnapshot()).toMatchObject({
+      session: { ...before.session, aiReady: false, aiTasks: { writing: { reason: "missing_key" }, practice: { reason: "missing_key" } } },
+      sessionRevision: before.sessionRevision, hasKey: false });
     const fetchMock = vi.fn().mockResolvedValue(respond(500, {}));
     vi.stubGlobal("fetch", fetchMock);
     await proofread("An example");
@@ -301,6 +303,30 @@ describe("api client", () => {
     forgetProviderKey();
     expect(getRequestProviderKey()).toBe("");
     expect(getAccessSnapshot().storageNotice).toContain("could not be cleared");
+  });
+
+  it("says whether AI is ready from both halves: the server's switch and this browser's key", async () => {
+    const task = (reason: string | null) => ({ aiReady: reason === null, aiTasks: { writing: { reason }, practice: { reason } } });
+    setCurrentSession({ ...ME, accessMode: "byok", keySource: "browser", aiReady: true });
+    expect(getAccessSnapshot().session).toMatchObject(task("missing_key"));
+    saveProviderKey(VISITOR_KEY);
+    expect(getAccessSnapshot().session).toMatchObject(task(null));
+    setCurrentSession({ ...ME, accessMode: "byok", keySource: "browser", aiEnabled: false });
+    expect(getAccessSnapshot().session).toMatchObject(task("ai_disabled"));
+  });
+
+  it("remembers that the provider refused the key until the key is replaced", async () => {
+    setCurrentSession({ ...ME, accessMode: "byok", keySource: "browser" });
+    saveProviderKey(VISITOR_KEY);
+    vi.stubGlobal("fetch", vi.fn().mockImplementation(async () => respond(503, {
+      error: { code: "provider_key_rejected", message: "Raw." },
+    })));
+    expect(await proofread("An example")).toMatchObject({
+      code: "provider_key_rejected", message: "Your provider key isn't working. Update it in Settings.",
+    });
+    expect(getAccessSnapshot().keyRejected).toBe(true);
+    saveProviderKey(VISITOR_KEY);
+    expect(getAccessSnapshot().keyRejected).toBe(false);
   });
 
   it("observes another tab forgetting the key", () => {

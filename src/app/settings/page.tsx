@@ -1,8 +1,10 @@
 import type { Metadata } from "next";
 import { SettingsPanel } from "@/components/provider-access";
 import { ToolsSection } from "@/features/settings/tools-section";
+import { CheckLanguagesSettings } from "@/features/settings/check-languages";
 import { TranslationLanguageSettings } from "@/features/settings/translation-language";
 import { TextPrivacySettings } from "@/features/settings/text-privacy";
+import { SERVER_VERSION } from "@/server/version";
 import { UsageSettings } from "@/features/settings/usage-section";
 
 export const metadata: Metadata = { title: "Settings" };
@@ -14,9 +16,11 @@ export default function SettingsPage() {
         <ToolsSection />
         <div className="flex min-w-0 flex-col gap-6">
           <SettingsPanel />
+          <CheckLanguagesSettings />
           <TranslationLanguageSettings />
           <UsageSettings />
           <TextPrivacySettings />
+          <p className="mx-auto w-full max-w-xl px-1 text-xs text-ink-muted">Server version {SERVER_VERSION}</p>
         </div>
       </div>
     </div>

@@ -3,6 +3,7 @@
 // parses responses with them, so a mismatch fails loudly instead of silently.
 import { z } from "zod";
 import { MAX_IPA_LENGTH } from "@/lib/pronunciation";
+import { CHECK_LANGUAGES } from "@/shared/writing/check-languages";
 
 export const MAX_TEXT_LENGTH = 6000;
 export const MAX_DETECT_SENTENCES = 8;
@@ -57,6 +58,20 @@ export const CheckMemoryState = z.object({
   settingsRevision: z.string(),
 });
 export type CheckMemoryState = z.infer<typeof CheckMemoryState>;
+
+// Languages to check: one setting for the website, the extension and the Mac
+// app. English is always on. `settingsRevision` carries the added codes too
+// (see src/shared/writing/check-languages.ts).
+const CheckLanguageCode = z.enum(CHECK_LANGUAGES.map(({ code }) => code));
+export const CheckLanguagesRequest = z.object({
+  languages: z.array(CheckLanguageCode).max(CHECK_LANGUAGES.length),
+}).strict();
+export const CheckLanguagesResponse = CheckMemoryState.extend({
+  languages: z.array(CheckLanguageCode),
+  // What a person can choose from; the extension has no list of its own.
+  available: z.array(z.object({ code: CheckLanguageCode, label: z.string() })),
+});
+export type CheckLanguagesResponse = z.infer<typeof CheckLanguagesResponse>;
 
 export const CheckMemoryDismissed = CheckMemoryState.pick({ textEpoch: true, decisionsRevision: true }).extend({
   keys: z.array(DecisionKey),
@@ -249,8 +264,9 @@ export const MeResponse = z.object({
   // "the extension is not installed": only a positive record is a signal.
   extensionUsed: z.boolean().optional(),
   // Server-owned provider readiness for this learner. Hosted mirrors aiEnabled;
-  // BYOK requires the kill switch on and a usable saved provider key. The
-  // browser's own key is never part of this value.
+  // BYOK requires the kill switch on and a usable provider key: a saved one, or
+  // for keySource "browser" the one this very request brought. The website adds
+  // what it knows about its own key (src/features/api/access-store.ts).
   aiReady: z.boolean().optional(),
   // Per-task model readiness (separate from the aggregate aiReady flag):
   // a Groq key can make Practice ready while writing has no usable model,
@@ -1232,6 +1248,18 @@ export type TranslationLanguageResponse = z.infer<typeof TranslationLanguageResp
 
 export const OnboardingCompletionRequest = z.object({}).strict();
 export const OnboardingCompletionResponse = z.object({ completed: z.literal(true) }).strict();
+
+// GET /api/meta: which server this is and which clients it works with. Loose
+// on purpose: a newer server may add fields that an older client ignores.
+export const MetaResponse = z.object({
+  server: z.string().min(1).max(64),
+  api: z.number().int().positive(),
+  minClient: z.object({
+    desktop: z.string().min(1).max(64),
+    extension: z.string().min(1).max(64),
+  }),
+});
+export type MetaResponse = z.infer<typeof MetaResponse>;
 
 // ---------------------------------------------------------------------------
 

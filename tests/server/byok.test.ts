@@ -144,14 +144,14 @@ describe("public BYOK access", () => {
     expect(MeResponse.parse(await (await meRoute(meRequest())).json()).aiEnabled).toBe(false);
     fetchMock.mockResolvedValueOnce(proofreadReply([]));
     const response = await proofreadRoute(request("/api/proofread", { requestId: requestId(), text: "A short sentence." }));
-    expect(ApiError.parse(await response.json()).error.code).toBe("provider_key_missing");
+    expect(ApiError.parse(await response.json()).error.code).toBe("ai_disabled");
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it("never substitutes the operator key for missing or invalid visitor credentials", async () => {
     const body = await enroll();
     const operatorSpendBefore = getBudgetStatus().spentMicros;
-    for (const key of [null, "invalid", visitorKey]) {
+    for (const key of [null, "invalid"]) {
       const response = await proofreadRoute(request("/api/proofread", { requestId: requestId(), text: "A short sentence." }, key));
       expect(ApiError.parse(await response.json()).error.code).toBe("provider_key_missing");
     }
@@ -166,7 +166,7 @@ describe("public BYOK access", () => {
     const body = await enroll();
     seedExpression(body.learner.id);
     const operatorSpendBefore = getBudgetStatus().spentMicros;
-    for (const key of [null, "invalid", visitorKey]) {
+    for (const key of [null, "invalid"]) {
       const response = await prepareRoute(request("/api/practice/sessions", { requestId: requestId(), size: 4 }, key));
       expect(ApiError.parse(await response.json()).error.code).toBe("provider_key_missing");
     }

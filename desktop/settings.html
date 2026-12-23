@@ -19,8 +19,9 @@
         <div class="side-foot">
           <img class="brand-tile" src="/brand/logo.svg" alt="" width="20" height="20" />
           <div>
-            <strong>gloss</strong>
-            <span id="version"></span> <span id="build-channel" class="build-channel" hidden></span>
+            <span id="version">gloss</span>
+            <span id="engine-version"></span>
+            <button id="copy-version" type="button" class="link-button">Copy version</button>
           </div>
         </div>
       </nav>
@@ -71,6 +72,14 @@
             </label>
           </div>
         </div>
+        <div class="setting-row">
+          <div class="setting-title">
+            <span class="setting-name">Languages to check</span>
+            <span class="q" tabindex="0" role="note" aria-label="Languages other than English are checked by AI only.">?<span class="tb" role="tooltip">Languages other than English are checked by AI only.</span></span>
+          </div>
+          <div id="check-languages" class="setting-side languages"></div>
+        </div>
+        <p id="check-languages-error" class="row-error" role="alert"></p>
         <div class="setting-row">
           <div class="setting-title">
             <span class="setting-name">Check selected text</span>

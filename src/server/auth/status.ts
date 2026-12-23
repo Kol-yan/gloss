@@ -1,7 +1,7 @@
 import { MeResponse } from "@/shared/contracts";
 import { getBudgetStatus, getQuotaUsage, isAiEnabled, type BudgetDeps } from "../budget";
 import { getConfig, isEmbeddedLocalModeActive } from "../config";
-import { fundingSource, providerAccessForLearner, providerKey } from "../models/access";
+import { fundingSource, providerAccessForLearner, providerAccessForRequest, providerKey, usesBrowserKey } from "../models/access";
 import type { KeyStoreOptions } from "../models/key-store";
 import type { Learner } from "./sessions";
 import { checkMemoryState } from "../sentence-cache/proofread-memory";
@@ -9,7 +9,9 @@ import { buildSettingsView } from "../models/screen";
 import { listStoredKeys, readProviderKey } from "../models/key-store";
 import { getDb } from "../db/connection";
 
-export function learnerStatus(learner: Learner, deps: BudgetDeps = {}): MeResponse {
+// `request` is given where the browser may bring its own key, so that readiness
+// is true for exactly this request.
+export function learnerStatus(learner: Learner, deps: BudgetDeps = {}, request?: Request): MeResponse {
   const accessMode = fundingSource(learner.id, deps.db);
   const config = deps.config ?? getConfig();
   const localDesktop = isEmbeddedLocalModeActive(config);
@@ -21,10 +23,12 @@ export function learnerStatus(learner: Learner, deps: BudgetDeps = {}): MeRespon
   // In embedded mode the app, not the browser, owns the provider keys. A BYOK
   // learner is ready only when the kill switch is on and a saved key resolves;
   // missing or unreadable keys are simply "not ready", never an error here.
-  const aiReady = accessMode === "byok"
+  const source = keySource(learner, accessMode, localDesktop, deps.db);
+  const browserKeyReady = source === "browser" && request !== undefined && bringsKey(learner, request, deps.db);
+  const aiReady = accessMode === "byok" && source !== "browser"
     ? aiEnabled && hasSavedProviderKey(learner, { db: deps.db, embeddedLocalMode: localDesktop })
-    : aiEnabled;
-  const aiTasks = taskReadiness(learner, accessMode, aiEnabled, aiReady, { db: deps.db, embeddedLocalMode: localDesktop });
+    : aiEnabled && (source !== "browser" || browserKeyReady);
+  const aiTasks = source === "browser" ? browserTasks(aiEnabled, browserKeyReady) : taskReadiness(learner, accessMode, aiEnabled, aiReady, { db: deps.db, embeddedLocalMode: localDesktop });
   return MeResponse.parse({
     learner: {
       id: learner.id,
@@ -32,7 +36,7 @@ export function learnerStatus(learner: Learner, deps: BudgetDeps = {}): MeRespon
       translationLanguage: learner.translationLanguage ?? null,
     },
     accessMode,
-    keySource: keySource(learner, accessMode, localDesktop, deps.db),
+    keySource: source,
     ...checkMemoryState(learner, statusDeps),
     aiEnabled,
     aiReady,
@@ -44,12 +48,25 @@ export function learnerStatus(learner: Learner, deps: BudgetDeps = {}): MeRespon
   });
 }
 
-// A saved key counts even when it cannot be read or was rejected: it is still
-// managed where it was saved, and a second one in the browser would not help.
 function keySource(learner: Learner, accessMode: string, localDesktop: boolean, db: BudgetDeps["db"]): MeResponse["keySource"] {
   if (accessMode !== "byok") return "hosted";
-  if (localDesktop) return "server";
-  return listStoredKeys(learner.id, { db }).length > 0 ? "server" : "browser";
+  return usesBrowserKey(learner.id, { db, embeddedLocalMode: localDesktop }) ? "browser" : "server";
+}
+
+function bringsKey(learner: Learner, request: Request, db: BudgetDeps["db"]): boolean {
+  try {
+    providerAccessForRequest(learner, request, { db, embeddedLocalMode: false });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function browserTasks(aiEnabled: boolean, hasKey: boolean): NonNullable<MeResponse["aiTasks"]> {
+  const ready = aiEnabled && hasKey;
+  const task: TaskReadiness = { ready, provider: hasKey ? "openrouter" : null, model: null,
+    reason: ready ? null : aiEnabled ? "missing_key" : "ai_disabled" };
+  return { writing: task, practice: { ...task } };
 }
 
 type TaskReadiness = { ready: boolean; provider: string | null; model: string | null; reason: "missing_key" | "model_not_selected" | "ai_disabled" | null };

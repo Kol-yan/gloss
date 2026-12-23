@@ -68,10 +68,22 @@ export function tipShift(box: { left: number; right: number; width: number }, wi
   return 0;
 }
 
-// The channel comes from the build's own version (CARGO_PKG_VERSION via the
-// overview): a prerelease suffix such as -alpha or -preview marks the build.
-// No suffix, no badge — nothing to edit by hand in a release manifest.
-export function buildChannelLabel(versionText: string): string {
-  const suffix = /-(alpha|preview|beta|rc)(?:\.|-|$)/i.exec(versionText.trim());
-  return suffix ? suffix[1].toUpperCase() : "";
+// The version line of the sidebar: "gloss 0.1.0 Alpha (build 12)". The channel
+// comes from the build's own version (CARGO_PKG_VERSION via the overview), so
+// nothing is edited by hand for a release. A local build has no build number.
+export function versionLine(overview: Pick<Overview, "version" | "build">): string {
+  const numbers = overview.version.trim().split("-")[0];
+  const channel = /-(alpha|preview|beta|rc)(?:\.|-|$)/i.exec(overview.version.trim())?.[1].toLowerCase();
+  const name = channel === "rc" ? " RC" : channel ? ` ${channel[0].toUpperCase()}${channel.slice(1)}` : "";
+  return `gloss ${numbers}${name}${overview.build ? ` (build ${overview.build})` : ""}`;
+}
+
+// What "Copy version" puts on the clipboard for a bug report: the exact
+// versions, on one line.
+export function versionDetails(overview: Pick<Overview, "version" | "build" | "engineVersion" | "os">): string {
+  return [
+    `gloss ${overview.version}${overview.build ? ` (build ${overview.build})` : ""}`,
+    ...(overview.engineVersion ? [`engine ${overview.engineVersion}`] : []),
+    overview.os === "macos" ? "macOS" : overview.os,
+  ].join(", ");
 }

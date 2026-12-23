@@ -34,6 +34,17 @@ pub const MAX_AUTOMATIC_RESTARTS: u32 = 2;
 pub const ENGINE_UNAVAILABLE_NOTICE: &str =
     "The local gloss engine could not start. Restart gloss; if it still will not start, reinstall the app.";
 
+/// The database was changed by a newer gloss. Reinstalling the same version
+/// cannot help, so the sentence names the one thing that does.
+pub const NEWER_DATABASE_NOTICE: &str =
+    "A newer version of gloss created your saved data. Install the latest gloss to open it. Nothing was changed.";
+pub const BACKUP_FAILED_NOTICE: &str =
+    "gloss could not back up your data before an update. Free up some disk space, then restart gloss.";
+
+// How the server says why it stopped before it was ready (src/server/start.ts).
+const NEWER_DATABASE_EXIT_CODE: i32 = 78;
+const BACKUP_FAILED_EXIT_CODE: i32 = 74;
+
 const HEALTH_PATH: &str = "/api/health";
 const HEALTH_POLL_INTERVAL: Duration = Duration::from_millis(75);
 const HEALTH_REQUEST_TIMEOUT: Duration = Duration::from_millis(500);
@@ -84,6 +95,10 @@ pub enum EngineError {
     Exited(ExitStatus),
     Timeout(Duration),
     Port(io::Error),
+    /// The database belongs to a newer version; the server left it alone.
+    NewerDatabase,
+    /// The server could not copy the database, so it did not update it.
+    BackupFailed,
     RestartLimit,
 }
 
@@ -98,7 +113,28 @@ impl fmt::Display for EngineError {
                 write!(formatter, "the embedded server did not become ready within {} seconds", timeout.as_secs())
             }
             Self::Port(error) => write!(formatter, "could not choose a loopback port: {error}"),
+            Self::NewerDatabase => formatter.write_str("the database was created by a newer version"),
+            Self::BackupFailed => formatter.write_str("the database could not be copied before an update"),
             Self::RestartLimit => formatter.write_str("the embedded server reached its automatic restart limit"),
+        }
+    }
+}
+
+impl EngineError {
+    fn from_exit(status: ExitStatus) -> Self {
+        match status.code() {
+            Some(NEWER_DATABASE_EXIT_CODE) => Self::NewerDatabase,
+            Some(BACKUP_FAILED_EXIT_CODE) => Self::BackupFailed,
+            _ => Self::Exited(status),
+        }
+    }
+
+    /// The sentence for a failure the person can fix, if this is one.
+    fn data_notice(&self) -> Option<&'static str> {
+        match self {
+            Self::NewerDatabase => Some(NEWER_DATABASE_NOTICE),
+            Self::BackupFailed => Some(BACKUP_FAILED_NOTICE),
+            _ => None,
         }
     }
 }
@@ -107,7 +143,7 @@ impl std::error::Error for EngineError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::AppData(error) | Self::Log(error) | Self::Spawn(error) | Self::Port(error) => Some(error),
-            Self::Exited(_) | Self::Timeout(_) | Self::RestartLimit => None,
+            Self::Exited(_) | Self::Timeout(_) | Self::NewerDatabase | Self::BackupFailed | Self::RestartLimit => None,
         }
     }
 }
@@ -124,6 +160,8 @@ pub struct EmbeddedEngine {
     launch_attempts: u32,
     local_secret: String,
     output_log: Option<EngineOutputLog>,
+    /// Why the last launch could not use the saved data.
+    data_notice: Option<&'static str>,
 }
 
 impl EmbeddedEngine {
@@ -137,6 +175,7 @@ impl EmbeddedEngine {
             launch_attempts: 0,
             local_secret: new_local_secret(),
             output_log: None,
+            data_notice: None,
         }
     }
 
@@ -155,11 +194,26 @@ impl EmbeddedEngine {
         if self.is_running() {
             return Ok(());
         }
+        // A newer database stays newer: another launch would only repeat it.
+        if self.data_notice == Some(NEWER_DATABASE_NOTICE) {
+            return Err(EngineError::NewerDatabase);
+        }
         if self.restarts_used >= MAX_AUTOMATIC_RESTARTS {
             return Err(EngineError::RestartLimit);
         }
         self.restarts_used += 1;
         self.launch().map(|_| ())
+    }
+
+    /// What to tell the person while the engine is down. It stays plain and
+    /// never includes a path or a process error.
+    pub fn notice(&self) -> &'static str {
+        self.data_notice.unwrap_or(ENGINE_UNAVAILABLE_NOTICE)
+    }
+
+    /// The part of [`Self::notice`] that is about the saved data.
+    pub fn data_notice(&self) -> Option<&'static str> {
+        self.data_notice
     }
 
     /// The actual `http://127.0.0.1:<port>` the server was last ready on.
@@ -229,8 +283,10 @@ impl EmbeddedEngine {
         if let Err(error) = wait_until_healthy(&mut child, &origin, &self.local_secret, self.options.startup_timeout) {
             let _ = child.kill();
             let _ = child.wait();
+            self.data_notice = error.data_notice();
             return Err(error);
         }
+        self.data_notice = None;
         self.child = Some(child);
         self.origin = Some(origin.clone());
         Ok(origin)
@@ -349,7 +405,7 @@ fn wait_until_healthy(child: &mut Child, origin: &str, secret: &str, timeout: Du
     let health_path = format!("{HEALTH_PATH}?challenge={challenge}");
     loop {
         if let Ok(Some(status)) = child.try_wait() {
-            return Err(EngineError::Exited(status));
+            return Err(EngineError::from_exit(status));
         }
         if let Ok(response) = http_request(origin, "GET", &health_path, None, HEALTH_REQUEST_TIMEOUT) {
             if response.status == 200 && health_proof_matches(&response.body, &challenge, secret) {
@@ -474,11 +530,6 @@ fn invalid_input(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
 
-/// User-facing guidance stays plain and never includes a path or process error.
-pub fn learner_notice() -> &'static str {
-    ENGINE_UNAVAILABLE_NOTICE
-}
-
 /// What one monitor iteration observed. The app's monitor loop and the
 /// regression tests share this function, so the tested path is the shipped one.
 pub enum MonitorOutcome {
@@ -502,7 +553,7 @@ pub fn monitor_once(engine: &mut EmbeddedEngine, notify: &mut dyn FnMut(&str)) -
     match engine.ensure_running() {
         Ok(()) => MonitorOutcome::Recovered(engine.origin().unwrap_or_default().to_owned()),
         Err(_) => {
-            notify(learner_notice());
+            notify(engine.notice());
             MonitorOutcome::NoticeDelivered
         }
     }
@@ -779,9 +830,8 @@ mod tests {
         let notice_branch = monitor.split("Ok(_)=>").nth(1).expect("the published notice branch");
         let notice_branch = notice_branch.split("Err(error)=>").next().expect("the end of the notice branch");
         assert!(
-            notice_branch.contains("account.notice=Some(engine::learner_notice().into())")
-                && notice_branch.contains("state::publish(&app)"),
-            "the exhausted-retry notice is published to the app state"
+            notice_branch.contains("state::publish(&app)"),
+            "the notice stored by the callback is published to the app state"
         );
         let exit = lib
             .split("ExitRequested{code:Some(_),..}|RunEvent::Exit=>")
@@ -828,12 +878,44 @@ mod tests {
 
     #[test]
     fn startup_failures_have_plain_recovery_guidance() {
-        let notice = learner_notice();
+        let notice = ENGINE_UNAVAILABLE_NOTICE;
         assert!(notice.starts_with("The local gloss engine could not start."));
         assert!(notice.contains("Restart gloss"));
         assert!(notice.contains("reinstall the app"));
         assert!(!notice.contains("localhost:"));
         assert_eq!(MAX_AUTOMATIC_RESTARTS, 2);
+    }
+
+    #[test]
+    fn a_newer_database_is_explained_at_once_and_never_retried() {
+        let (mut engine, root) = test_engine("failing_server_stub", &[(FAIL_ENV, "78")], 0);
+        let started = Instant::now();
+        assert!(matches!(engine.start(), Err(EngineError::NewerDatabase)));
+        assert!(started.elapsed() < engine.options.startup_timeout, "no waiting for the startup timeout");
+        assert_eq!(engine.notice(), NEWER_DATABASE_NOTICE);
+        let mut notices: Vec<String> = Vec::new();
+        for _ in 0..3 {
+            assert!(matches!(
+                monitor_once(&mut engine, &mut |notice| notices.push(notice.to_owned())),
+                MonitorOutcome::NoticeDelivered
+            ));
+        }
+        assert_eq!(notices, vec![NEWER_DATABASE_NOTICE.to_owned(); 3]);
+        assert_eq!(engine.launch_attempts(), 1);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_failed_backup_keeps_its_own_notice_after_the_retries() {
+        let (mut engine, root) = test_engine("failing_server_stub", &[(FAIL_ENV, "74")], 0);
+        assert!(matches!(engine.start(), Err(EngineError::BackupFailed)));
+        let mut notices: Vec<String> = Vec::new();
+        for _ in 0..=MAX_AUTOMATIC_RESTARTS {
+            monitor_once(&mut engine, &mut |notice| notices.push(notice.to_owned()));
+        }
+        assert_eq!(notices.last().map(String::as_str), Some(BACKUP_FAILED_NOTICE));
+        assert_eq!(engine.launch_attempts(), 1 + MAX_AUTOMATIC_RESTARTS);
+        let _ = fs::remove_dir_all(root);
     }
 
     /// Serves the endpoints the supervisor and the app exercise. It runs only
@@ -846,12 +928,12 @@ mod tests {
         serve_stub();
     }
 
-    /// Exits immediately so the supervisor sees a failed launch. It runs only
-    /// when a test spawns this binary with `FAIL_ENV` set.
+    /// Exits immediately with the code in `FAIL_ENV`, so the supervisor sees a
+    /// failed launch. It runs only when a test spawns this binary with it set.
     #[test]
     fn failing_server_stub() {
-        if env::var_os(FAIL_ENV).is_some() {
-            process::exit(1);
+        if let Ok(code) = env::var(FAIL_ENV) {
+            process::exit(code.parse().expect("a numeric exit code"));
         }
     }
 
@@ -1691,6 +1773,28 @@ mod production_path_tests {
         // Reap whatever the monitor left behind; the exit path is shared.
         shutdown_for_exit(&mut engine);
         assert!(!engine.is_running(), "the exit path reaps the child");
+        let _ = fs::remove_dir_all(root);
+    }
+
+    /// The whole path of a downgrade: the real server meets a database with a
+    /// migration it does not know.
+    #[test]
+    fn production_server_refuses_a_newer_database_and_says_so() {
+        let Some((node, server_dir)) = production_layout() else { return };
+        let (mut engine, root) = production_engine(&node, &server_dir, "newer");
+        engine.start().expect("the real standalone server becomes ready");
+        engine.stop();
+        let database = root.join("data").join("glossy.db");
+        let changed = std::process::Command::new(&node)
+            .args(["-e", "const { DatabaseSync } = require('node:sqlite'); const db = new DatabaseSync(process.argv[1]); db.exec(\"INSERT INTO schema_migrations VALUES ('9001_future.sql', 'now')\"); db.close();"])
+            .arg(&database)
+            .status()
+            .expect("run Node");
+        assert!(changed.success());
+        let before = fs::read(&database).expect("read the database");
+        assert!(matches!(engine.start(), Err(EngineError::NewerDatabase)));
+        assert_eq!(engine.notice(), super::NEWER_DATABASE_NOTICE);
+        assert!(fs::read(&database).expect("read the database again") == before, "the database is untouched");
         let _ = fs::remove_dir_all(root);
     }
 

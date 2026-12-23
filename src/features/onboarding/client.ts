@@ -1,7 +1,8 @@
 import { z } from "zod";
-import { ApiError, CefrLevel, modelSetupErrorMessage, OnboardingCompletionResponse, WordCheckAnswersResponse, WordCheckResponse, type OnboardingLevelGroup, type WordCheckAnswerInput } from "@/shared/contracts";
+import { ApiError, CefrLevel, OnboardingCompletionResponse, WordCheckAnswersResponse, WordCheckResponse, type OnboardingLevelGroup, type WordCheckAnswerInput } from "@/shared/contracts";
 import type { ApiResult } from "@/features/api/client";
-import { getRequestProviderKey } from "@/features/api/access-store";
+import { setupMessage } from "@/shared/provider-key-copy";
+import { getAccessSnapshot, getRequestProviderKey } from "@/features/api/access-store";
 import { livePracticeSessionClient } from "@/lib/practice-session-client";
 import type { PracticeSessionPrepareRequest } from "@/shared/contracts";
 
@@ -26,7 +27,7 @@ async function request<S extends z.ZodType>(path: string, schema: S, body?: unkn
       const failure = ApiError.safeParse(content);
       if (failure.success) {
         const { code, message } = failure.data.error;
-        return { ok: false, code, message: modelSetupErrorMessage(code) ?? (code === "internal" ? "We couldn't save that. Please try again." : message) };
+        return { ok: false, code, message: setupMessage(code, getAccessSnapshot().session?.keySource) ?? (code === "internal" ? "We couldn't save that. Please try again." : message) };
       }
       return { ok: false, code: response.status === 401 ? "unauthorized" : "bad_response", message: "We couldn't save that. Please try again." };
     }

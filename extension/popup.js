@@ -1,6 +1,7 @@
 import { MAX_OFF_SITES, displaySite } from "./lib/settings.mjs";
 import { accountLines, checksLine, extensionSwitchLine, highlightLine } from "./lib/status.mjs";
 import { brandFragment } from "./lib/brand.mjs";
+import { displayVersion } from "./lib/compat.mjs";
 import { extensionApi } from "./lib/extension-api.mjs";
 
 const ext = extensionApi.api;
@@ -212,4 +213,5 @@ $("open-app").addEventListener("click", async () => {
   window.close();
 });
 
+$("version").textContent = displayVersion(ext.runtime.getManifest());
 void init();

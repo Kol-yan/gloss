@@ -271,7 +271,7 @@ describe("live practice session client", () => {
 
     const calls = fetchMock.mock.calls as unknown as Array<[string, RequestInit]>;
     expect(calls.map(([, init]) => new Headers(init.headers).get("X-Gloss-Provider-Key"))).toEqual([
-      VISITOR_KEY, VISITOR_KEY, null, null, null, null, null,
+      VISITOR_KEY, VISITOR_KEY, VISITOR_KEY, VISITOR_KEY, null, null, null,
     ]);
     for (const [path, init] of calls) {
       expect(String(init.body)).not.toContain(VISITOR_KEY);

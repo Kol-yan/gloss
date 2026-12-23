@@ -70,7 +70,9 @@ The versions and changelogs are already in the files.
 2. Merge it. The workflow tags the products that changed, builds the downloads
    and waits.
 3. Test the drafts, then approve the run.
-4. Upload the extension zip to the Chrome Web Store when there is a listing.
+4. When there is a Chrome Web Store listing, upload the
+   [store package](#the-extension-id-and-the-chrome-web-store), not the zip from
+   the release.
 
 Any `feat` or `fix` turns `alpha.1` into `alpha.2`. To choose a version
 yourself, end a commit message with a `Release-As` footer:
@@ -83,6 +85,28 @@ Release-As: 0.2.0-beta.1
 
 It applies to every product whose files the commit changes. After a stable
 version, the next release is an alpha of the following patch version.
+
+## The extension ID and the Chrome Web Store
+
+The Mac app connects only to extension IDs it knows: the list `EXTENSION_IDS` in
+`desktop/src-tauri/src/windows.rs`. The zip on GitHub holds a public `key`, so
+Chrome gives it the same permanent ID in every folder, and that ID is in the
+list. The store refuses a package with a `key` and assigns its own ID. Build its
+package from the released tag, with the build number of that release:
+
+```bash
+GLOSS_BUILD=12 npm run extension:zip -- --store
+```
+
+Before the extension is published in the store:
+
+1. Upload the package as a draft and copy the ID the store shows.
+2. Add this ID to `EXTENSION_IDS` and release the Mac app.
+3. Publish the listing only when that version of the app is out. An older app
+   refuses the store version of the extension.
+
+Firefox makes up a new ID for every installation, so the app checks only its
+form.
 
 ## Check before you publish
 
@@ -97,6 +121,19 @@ On a Mac with Apple silicon, download the files from the draft release.
 6. Load the unzipped extension in `chrome://extensions`. It shows the new
    version, underlines a mistake and connects to the running Mac app.
 
+## When a change breaks older apps
+
+Installed apps and self-hosted servers are updated at different times. New
+fields and new endpoints are always fine. When a change breaks an endpoint that
+the Mac app or the extension uses, edit `src/server/version.ts`:
+
+- raise `MIN_CLIENT_VERSIONS` when the server no longer works with older apps;
+- raise `GLOSS_API_VERSION` when the contract itself changes, and the supported
+  range in `extension/lib/compat.mjs` and `desktop/src-tauri/src/compat.rs` in
+  the clients that understand it.
+
+Older apps then say what to update.
+
 ## Take back a bad release
 
 Hide it first. The download pages return to the previous version within about
@@ -108,7 +145,9 @@ gh release edit desktop-v0.1.0-alpha.2 --draft
 
 Then fix the problem and release the next number. Do not move or reuse a tag,
 and do not ask people to install an older Mac app over a newer one: the
-database is only ever migrated forward. The Chrome Web Store also accepts only
+database is only ever migrated forward, and an older app refuses to open it. The
+copy made before the update is the only way back; see
+[Restore a backup on a Mac](restore-a-backup.md). The Chrome Web Store also accepts only
 a higher version, and the next build number provides that.
 
 If a release has the right version but a broken or missing file, run the

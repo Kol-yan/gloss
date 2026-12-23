@@ -59,6 +59,41 @@
   gap: 12px;
 }
 
+.settings main[data-page="general"] .languages {
+  gap: 6px;
+}
+
+.settings main[data-page="general"] .language-chip {
+  display: inline-flex;
+  align-items: center;
+  min-height: 26px;
+  padding: 0 10px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.settings main[data-page="general"] button.language-remove {
+  margin: 0 -8px 0 2px;
+  padding: 0;
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: 999px;
+  background: none;
+  color: inherit;
+  font-size: 15px;
+  line-height: 1;
+}
+
+.settings main[data-page="general"] select.language-add {
+  width: auto;
+  padding: 4px 8px;
+  font-size: 13px;
+}
+
 .settings main[data-page="general"] .icon-tile {
   width: 30px;
   height: 30px;
@@ -198,15 +233,14 @@
   height: 20px;
 }
 
-.settings .side-foot strong {
+.settings .side-foot #version,
+.settings .side-foot #engine-version {
   display: block;
-  color: var(--ink);
-  font-size: 13px;
-  font-weight: 600;
 }
 
-.settings .side-foot #version {
-  display: block;
+.settings .side-foot .link-button {
+  font-size: 12px;
+  font-weight: 500;
 }
 
 @media (max-width: 760px) {

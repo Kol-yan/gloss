@@ -85,7 +85,7 @@ pub(crate) const PRESENCE_HOST: &str = "127.0.0.1:47931";
 const PRESENCE_HEADER_LIMIT: usize = 8_192;
 
 /// Extension IDs whose `Origin` may ask for the engine session. The ID follows
-/// from the public key the packager writes into the unpacked build
+/// from the public key the packager writes into every build but the store's
 /// (`extension/packaging/build.ts`); a test keeps the two in step. A store
 /// listing gets its own ID: add it here before that build is published.
 const EXTENSION_IDS: [&str; 1] = ["eopbffapghhildghekakcmpejicjnfib"];
@@ -98,8 +98,10 @@ static CONNECTION_REQUESTS: std::sync::atomic::AtomicUsize = std::sync::atomic::
 /// Answers the extension's local presence check and hands it the running
 /// engine session. The session goes only to a browser: the kernel names the
 /// process on the other end of the socket, and no header can stand in for
-/// that. Extension workers may omit Origin; a supplied one must be this
-/// extension's. The bridge never enables credentialed CORS.
+/// that. Within the browser only this extension gets it: the request is a POST
+/// because browsers then name the caller in Origin, which they leave out of an
+/// extension's GET. Origin is no proof against another extension that rewrites
+/// its own headers; only pairing or native messaging would be. The bridge never enables credentialed CORS.
 pub fn start_presence_listener(app: AppHandle) {
     let listener = match bind_presence_listener(PRESENCE_PORT) {
         Ok(listener) => listener,
@@ -155,7 +157,7 @@ fn serve_presence(
     let wants_session = request
         .as_deref()
         .and_then(parse_presence_request)
-        .is_some_and(|request| request.method == "GET" && request.target == "/connection");
+        .is_some_and(|request| request.method == "POST" && request.target == "/connection");
     if !wants_session {
         let _ = stream.write_all(&presence_response(request.as_deref(), host, || false, || None));
         return;
@@ -248,11 +250,9 @@ fn presence_response(
 
     match (request.method.as_str(), request.target.as_str()) {
         ("GET", "/") => http_response(200, "text/plain", b"gloss", extension_origin),
-        ("OPTIONS", "/connection") => forbidden(),
-        ("GET", "/connection") => {
-            let foreign_origin =
-                request.origin_count > 1 || request.origin.as_deref().is_some_and(|origin| !is_gloss_extension(origin));
-            if foreign_origin || !request.extension_client {
+        ("POST", "/connection") => {
+            // A repeated Origin is no Origin here (see `parse_presence_request`).
+            if !request.origin.as_deref().is_some_and(is_gloss_extension) || !request.extension_client {
                 log::warn!("refused the engine session: the request is not from the gloss extension");
                 return forbidden();
             }
@@ -266,6 +266,7 @@ fn presence_response(
             let body = serde_json::json!({ "origin": engine_origin, "sessionToken": session_token }).to_string();
             http_response(200, "application/json", body.as_bytes(), extension_origin)
         }
+        (_, "/connection") => forbidden(),
         _ => http_response(404, "text/plain", b"not found", extension_origin),
     }
 }
@@ -274,8 +275,8 @@ struct PresenceRequest {
     method: String,
     target: String,
     host: Option<String>,
+    /// The only `Origin`; none when the header is missing or repeated.
     origin: Option<String>,
-    origin_count: usize,
     extension_client: bool,
     forwarded_host: bool,
 }
@@ -306,13 +307,11 @@ fn parse_presence_request(raw: &[u8]) -> Option<PresenceRequest> {
             _ => {}
         }
     }
-    let origin_count = origins.len();
     Some(PresenceRequest {
         method,
         target,
         host: (hosts.len() == 1).then(|| hosts.remove(0)),
-        origin: (origin_count == 1).then(|| origins.remove(0)),
-        origin_count,
+        origin: (origins.len() == 1).then(|| origins.remove(0)),
         extension_client: extension_clients.len() == 1 && extension_clients[0] == "gloss",
         forwarded_host,
     })
@@ -2126,7 +2125,8 @@ mod presence_tests {
     }
 
     fn request(path: &str, host: &str, origin: Option<&str>, forwarded: Option<&str>, client: Option<&str>) -> Vec<u8> {
-        let mut headers = format!("GET {path} HTTP/1.1\r\nHost: {host}\r\n");
+        let method = if path == "/connection" { "POST" } else { "GET" };
+        let mut headers = format!("{method} {path} HTTP/1.1\r\nHost: {host}\r\n");
         if let Some(origin) = origin {
             headers.push_str(&format!("Origin: {origin}\r\n"));
         }
@@ -2154,21 +2154,13 @@ mod presence_tests {
     }
 
     #[test]
-    fn bridge_allows_an_originless_extension_worker_without_granting_cors() {
-        let raw = request("/connection", "127.0.0.1:47931", None, None, Some("gloss"));
-        let response = browser_response(&raw);
-        assert!(response.starts_with("HTTP/1.1 200 OK"));
-        assert!(response.contains("\"sessionToken\":\"session-value\""));
-        assert!(!response.contains("Access-Control-Allow-Origin"));
-        assert!(!response.contains("Access-Control-Allow-Credentials"));
-    }
-
-    #[test]
-    fn bridge_requires_its_extension_marker_without_origin() {
+    fn bridge_requires_the_origin_and_the_extension_marker() {
         for raw in [
-            request("/connection", "127.0.0.1:47931", None, None, None),
-            request("/connection", "127.0.0.1:47931", None, None, Some("other")),
-            b"GET /connection HTTP/1.1\r\nHost: 127.0.0.1:47931\r\nX-Gloss-Extension-Client: gloss\r\nX-Gloss-Extension-Client: gloss\r\n\r\n".to_vec(),
+            request("/connection", PRESENCE_HOST, None, None, Some("gloss")),
+            request("/connection", PRESENCE_HOST, Some(EXTENSION), None, None),
+            request("/connection", PRESENCE_HOST, Some(EXTENSION), None, Some("other")),
+            format!("POST /connection HTTP/1.1\r\nHost: {PRESENCE_HOST}\r\nOrigin: {EXTENSION}\r\nX-Gloss-Extension-Client: gloss\r\nX-Gloss-Extension-Client: gloss\r\n\r\n").into_bytes(),
+            format!("POST /connection HTTP/1.1\r\nHost: {PRESENCE_HOST}\r\nOrigin: {EXTENSION}\r\nOrigin: {EXTENSION}\r\nX-Gloss-Extension-Client: gloss\r\n\r\n").into_bytes(),
         ] {
             let response = browser_response(&raw);
             assert!(response.starts_with("HTTP/1.1 403 Forbidden"));
@@ -2176,9 +2168,22 @@ mod presence_tests {
         }
     }
 
+    /// Browsers leave Origin out of an extension's GET, so a GET cannot say
+    /// which extension is asking.
+    #[test]
+    fn only_a_post_gets_the_session() {
+        for method in ["GET", "HEAD", "PUT", "OPTIONS"] {
+            let raw = request("/connection", PRESENCE_HOST, Some(EXTENSION), None, Some("gloss"));
+            let raw = String::from_utf8(raw).expect("text request").replacen("POST", method, 1);
+            let response =
+                presence_response(Some(raw.as_bytes()), PRESENCE_HOST, || true, || panic!("the session was read"));
+            assert!(response.starts_with(b"HTTP/1.1 403 Forbidden"), "{method}");
+        }
+    }
+
     #[test]
     fn bridge_rejects_web_preflight_for_the_extension_marker() {
-        let raw = b"OPTIONS /connection HTTP/1.1\r\nHost: 127.0.0.1:47931\r\nOrigin: https://evil.example\r\nAccess-Control-Request-Method: GET\r\nAccess-Control-Request-Headers: x-gloss-extension-client\r\n\r\n";
+        let raw = b"OPTIONS /connection HTTP/1.1\r\nHost: 127.0.0.1:47931\r\nOrigin: https://evil.example\r\nAccess-Control-Request-Method: POST\r\nAccess-Control-Request-Headers: x-gloss-extension-client\r\n\r\n";
         let response = browser_response(raw);
         assert!(response.starts_with("HTTP/1.1 403 Forbidden"));
         assert!(!response.contains("session-value"));
@@ -2191,10 +2196,8 @@ mod presence_tests {
             request("/connection", "127.0.0.1:47931", Some("https://evil.example"), None, Some("gloss")),
             request("/connection", "127.0.0.1:47931", Some(EXTENSION), Some("evil.example"), Some("gloss")),
             request("/connection", "evil.example", Some(EXTENSION), None, Some("gloss")),
-            request("/connection", "evil.example", None, None, Some("gloss")),
-            request("/connection", "127.0.0.1:47931", None, Some("evil.example"), Some("gloss")),
             request("/connection", "127.0.0.1:47932", Some(EXTENSION), None, Some("gloss")),
-            b"GET /connection HTTP/1.1\r\nHost: 127.0.0.1:47931\r\nOrigin: chrome-extension://eopbffapghhildghekakcmpejicjnfib\r\nOrigin: https://evil.example\r\nX-Gloss-Extension-Client: gloss\r\n\r\n".to_vec(),
+            b"POST /connection HTTP/1.1\r\nHost: 127.0.0.1:47931\r\nOrigin: chrome-extension://eopbffapghhildghekakcmpejicjnfib\r\nOrigin: https://evil.example\r\nX-Gloss-Extension-Client: gloss\r\n\r\n".to_vec(),
         ] {
             let response = browser_response(&raw);
             assert!(response.starts_with("HTTP/1.1 403 Forbidden"));
@@ -2212,8 +2215,8 @@ mod presence_tests {
 
     #[test]
     fn a_program_that_is_not_a_browser_gets_no_session_and_the_session_is_not_read() {
-        for origin in [None, Some(EXTENSION)] {
-            let raw = request("/connection", PRESENCE_HOST, origin, None, Some("gloss"));
+        for origin in [EXTENSION, "moz-extension://3f8a1c52-6f0e-4b7e-9d55-0c1f2a3b4d5e"] {
+            let raw = request("/connection", PRESENCE_HOST, Some(origin), None, Some("gloss"));
             let read = Cell::new(false);
             let response = presence_response(
                 Some(&raw),
@@ -2232,7 +2235,7 @@ mod presence_tests {
     }
 
     #[test]
-    fn a_supplied_origin_must_be_the_gloss_extension() {
+    fn the_origin_must_be_the_gloss_extension() {
         for (origin, allowed) in [
             (EXTENSION, true),
             ("moz-extension://3f8a1c52-6f0e-4b7e-9d55-0c1f2a3b4d5e", true),
@@ -2249,7 +2252,7 @@ mod presence_tests {
 
     #[test]
     fn a_browser_hears_not_ready_while_the_engine_starts() {
-        let raw = request("/connection", PRESENCE_HOST, None, None, Some("gloss"));
+        let raw = request("/connection", PRESENCE_HOST, Some(EXTENSION), None, Some("gloss"));
         let response = presence_response(Some(&raw), PRESENCE_HOST, || true, || None);
         assert!(response.starts_with(b"HTTP/1.1 503 Service Unavailable"));
     }

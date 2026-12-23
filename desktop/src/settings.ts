@@ -1,4 +1,6 @@
 import { byId, errorMessage, invoke, listen } from "./bridge";
+import { aiApi } from "./ai-api";
+import { renderCheckLanguages } from "./check-languages";
 import { startAutomaticCheck, type CheckWorker } from "./automatic-check";
 import { renderDisabledPrograms } from "./disabled-programs";
 import {
@@ -7,7 +9,7 @@ import {
   learningJournalImportFailureMessage,
   learningJournalImportMessage,
 } from "./learning-journal";
-import { buildChannelLabel, checkAsYouTypeNote, generalStatus, permissionView, tipShift } from "./general-view";
+import { checkAsYouTypeNote, generalStatus, permissionView, tipShift, versionDetails, versionLine } from "./general-view";
 import type { Overview } from "./types";
 import type { ForgetTextsResponse } from "../../src/shared/contracts";
 
@@ -44,8 +46,9 @@ const keyLive = byId<HTMLParagraphElement>("key-live");
 const status = byId<HTMLParagraphElement>("status");
 const server = byId<HTMLInputElement>("server");
 const copyServer = byId<HTMLButtonElement>("copy-server");
-const version = byId<HTMLSpanElement>("version");
-const buildChannel = byId<HTMLSpanElement>("build-channel");
+const version = byId<HTMLElement>("version");
+const engineVersion = byId<HTMLSpanElement>("engine-version");
+const copyVersion = byId<HTMLButtonElement>("copy-version");
 const dictationUnavailableNote = byId<HTMLParagraphElement>("dictation-unavailable-note");
 const checkUnavailableNote = byId<HTMLParagraphElement>("check-unavailable-note");
 
@@ -139,6 +142,8 @@ function renderStatus(overview: Overview) {
 
 function render(overview: Overview) {
   latestOverview = overview;
+  // The engine can answer later than this window opens.
+  if (savedLanguages === null) void syncCheckLanguages();
   os = overview.os;
   checkKey.dataset.value = overview.settings.checkShortcut;
   const isPhysicalKey = ["RightCommand", "RightOption", "RightControl"].includes(overview.settings.dictationShortcut);
@@ -212,22 +217,56 @@ function render(overview: Overview) {
     },
   });
   checkAsYouType.closest(".setting-row")?.toggleAttribute("hidden", !mac);
-  version.textContent = `Version ${overview.version}`;
-  const channel = buildChannelLabel(overview.version);
-  buildChannel.hidden = channel === "";
-  buildChannel.textContent = channel;
+  version.textContent = versionLine(overview);
+  engineVersion.textContent = overview.engineVersion ? `Engine ${overview.engineVersion}` : "";
   dictationUnavailableNote.hidden = mac;
   checkUnavailableNote.hidden = !mac || permission.accessibility === "allowed";
 }
 
 // The Mac checks: Harper runs in a worker of this webview, the shared check
 // pipeline decides what is published, and Rust keeps capture, positions and drawing.
-startAutomaticCheck({
+const automaticCheck = startAutomaticCheck({
   invoke,
   listen,
   createWorker: () =>
     new Worker(new URL("./local-checker.worker.ts", import.meta.url), { type: "module" }) as unknown as CheckWorker,
 });
+
+// Languages to check. The server keeps them, so a change made in the browser
+// shows up here the next time this window is in front.
+const checkLanguages = byId<HTMLElement>("check-languages");
+const checkLanguagesError = byId<HTMLParagraphElement>("check-languages-error");
+let savedLanguages: string[] | null = null;
+let languagesBusy = false;
+
+function showCheckLanguages() {
+  renderCheckLanguages(checkLanguages, savedLanguages ?? [], languagesBusy || savedLanguages === null, (next) => {
+    void syncCheckLanguages(next);
+  });
+}
+
+async function syncCheckLanguages(next?: string[]) {
+  if (languagesBusy) return;
+  languagesBusy = true;
+  if (next) {
+    checkLanguagesError.textContent = "";
+    showCheckLanguages();
+  }
+  try {
+    savedLanguages = (await (next ? aiApi.saveCheckLanguages(next) : aiApi.checkLanguages())).languages;
+    checkLanguagesError.textContent = "";
+    if (next) automaticCheck.settingsChanged();
+  } catch {
+    // Starting up is not an error: the list is read again when the app answers.
+    if (next) checkLanguagesError.textContent = "Couldn't save the languages. Try again.";
+  } finally {
+    languagesBusy = false;
+    showCheckLanguages();
+  }
+}
+
+showCheckLanguages();
+window.addEventListener("focus", () => void syncCheckLanguages());
 
 function selectedDictationShortcut(): string | null {
   if (dictationShortcut.value === "custom") {
@@ -338,6 +377,18 @@ async function copyServerAddress() {
   }, 1500);
 }
 copyServer.addEventListener("click", () => void copyServerAddress());
+
+let versionCopiedTimer: number | undefined;
+copyVersion.addEventListener("click", () => {
+  if (!latestOverview) return;
+  void navigator.clipboard.writeText(versionDetails(latestOverview)).then(() => "Copied", () => "Could not copy").then((label) => {
+    copyVersion.textContent = label;
+    window.clearTimeout(versionCopiedTimer);
+    versionCopiedTimer = window.setTimeout(() => {
+      copyVersion.textContent = "Copy version";
+    }, 1500);
+  });
+});
 
 // Escape hides the "?" tooltip that is focused or hovered (WCAG 1.4.13);
 // leaving the mark, or leaving its focus, shows it again.

@@ -1,6 +1,9 @@
 // Short, learner-facing status lines for the toolbar popup.
 
+import { UPDATE_MESSAGES } from "./compat.mjs";
+
 const ACCOUNT_ERRORS = {
+  ...UPDATE_MESSAGES,
   settings: "Set your gloss server address in Settings.",
   not_allowed: "Allow gloss to reach your server in Settings.",
   unreachable: "Your gloss server is not answering. Check that it is running.",
@@ -40,6 +43,7 @@ export function accountLines(status) {
 }
 
 const HIGHLIGHT_ERRORS = {
+  ...UPDATE_MESSAGES,
   unsupported: "This browser cannot highlight words yet.",
   signed_out: "Open gloss in this browser to see My words here.",
   settings: "Set your gloss server address in Settings.",

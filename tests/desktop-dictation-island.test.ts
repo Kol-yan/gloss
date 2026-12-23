@@ -740,8 +740,9 @@ describe("dictation settings", () => {
       "learning-journal-status", "learning-import-confirmation", "learning-import-confirm", "learning-import-cancel",
       "forget-texts", "forget-texts-confirmation", "forget-texts-confirm", "forget-texts-cancel", "open-editor",
       "version", "accessibility-error", "check-as-you-type-note", "open-practice",
-      "build-channel", "dictation-unavailable-note", "check-unavailable-note",
       "copy-signin-link", "practice-status", "signin-link-error",
+      "engine-version", "copy-version", "dictation-unavailable-note", "check-unavailable-note",
+      "check-languages", "check-languages-error",
     ];
     const elements = new Map(ids.map((id) => [id, mockElement()]));
     elements.get("dictation-shortcut")!.options = ["rightCommand", "rightOption", "rightControl", "custom"].map((value) => ({
@@ -769,6 +770,8 @@ describe("dictation settings", () => {
       .replace(/^import .* from "\.\/bridge";\n/m, "")
       .replace(/^import .* from "\.\/automatic-check";\n/m, "")
       .replace(/^import \{ renderDisabledPrograms \} from "\.\/disabled-programs";\n/m, "")
+      .replace(/^import \{ aiApi \} from "\.\/ai-api";\n/m, "")
+      .replace(/^import \{ renderCheckLanguages \} from "\.\/check-languages";\n/m, "")
       .replace(/^import \{\n[\s\S]*?\} from "\.\/learning-journal";\n/m, "")
       .replace(/^import \{[^}]*\} from "\.\/general-view";\n/m, "")
       .replace(/^import type \{ Overview \} from "\.\/types";\n/m, "")
@@ -777,12 +780,14 @@ describe("dictation settings", () => {
     runInNewContext(ts.transpile(source, { target: ts.ScriptTarget.ES2022 }), {
       byId: (id: string) => elements.get(id),
       startAutomaticCheck: () => undefined,
-      buildChannelLabel: () => "",
       generalStatus,
       checkAsYouTypeNote: () => "",
       permissionView,
       tipShift,
+      versionLine: () => "", versionDetails: () => "",
       renderDisabledPrograms: () => undefined,
+      renderCheckLanguages: () => undefined,
+      aiApi: { checkLanguages: async () => ({ languages: ["en"] }) },
       learningJournalExportFailureMessage: () => "Export failed.",
       learningJournalExportMessage: () => "Saved.",
       learningJournalImportFailureMessage: () => "Import failed.",

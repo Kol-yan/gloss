@@ -5,6 +5,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { KeyHint } from "@/components/key-hint";
 import { SettingsPanel } from "@/components/provider-access";
+import { CheckBar } from "@/features/editor/check-bar";
+import { keyProblem } from "@/features/editor/cloud-access";
 import * as access from "@/features/api/use-access";
 import * as copy from "@/shared/provider-key-copy";
 import type { MeResponse } from "@/shared/contracts";
@@ -21,7 +23,7 @@ function session(keySource: MeResponse["keySource"]): MeResponse {
 
 function render(component: ComponentType, keySource: MeResponse["keySource"]): string {
   vi.spyOn(access, "useAccess").mockReturnValue({
-    session: session(keySource), checked: true, hasKey: false, storageNotice: null, sessionRevision: 0, learnerRevision: 0,
+    session: session(keySource), checked: true, hasKey: false, keyRejected: false, storageNotice: null, sessionRevision: 0, learnerRevision: 0,
   });
   return renderToStaticMarkup(createElement(component));
 }
@@ -39,6 +41,19 @@ describe("what the website says about provider keys", () => {
   it("never tells a learner with keys on the server to add one", () => {
     expect(render(KeyHint, "browser")).toContain("Add your own provider key");
     expect(render(KeyHint, "server")).toBe(copy.SERVER_KEY_HINT);
+  });
+
+  it("names the key, not a general failure, under the editor", () => {
+    const bar = (keyProblem: copy.KeyProblem | null, status: "failed" | "unavailable", keysOnServer = false) =>
+      renderToStaticMarkup(createElement(CheckBar, { keyProblem, status, keysOnServer, checksLeft: null, textIsEmpty: false,
+        length: 5, suggestionCount: 0, onCheck: () => {}, onOpenSheet: () => {} })).replaceAll("&#x27;", "'");
+    expect(bar("provider_key_missing", "unavailable")).toContain("AI checking needs your provider key.");
+    expect(bar("provider_key_rejected", "failed")).toContain("Your provider key isn't working.");
+    expect(bar("provider_key_rejected", "failed", true)).not.toContain("Update key");
+    expect(bar(null, "failed")).toContain("We couldn't check your text just now.");
+    expect(keyProblem({ ...session("browser"), aiEnabled: false }, { hasKey: false, keyRejected: false })).toBeNull();
+    expect(keyProblem(session("browser"), { hasKey: false, keyRejected: false })).toBe("provider_key_missing");
+    expect(keyProblem(session("server"), { hasKey: false, keyRejected: false })).toBeNull();
   });
 
   it("keeps the sentences in one module and does not promise OpenRouter only", () => {

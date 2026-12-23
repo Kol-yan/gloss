@@ -2,6 +2,7 @@ import { MAX_CHECK_LENGTH, readUnknown } from "./api.mjs";
 import {
   EXTENSION_DECISIONS_READ_MS, WATCH_EXPIRY_MS, WATCH_SESSION_KEY, nextReadAtFor,
 } from "./check-memory-watch.mjs";
+import { UPDATE_MESSAGES } from "./compat.mjs";
 import { pageChecks } from "./settings.mjs";
 
 // Messages from this extension's content scripts and pages, answered by the
@@ -30,6 +31,9 @@ const PAUSE_MS = {
   unreachable: 30_000,
   rate_limited: 60_000,
   paused: 10 * 60_000,
+  update_extension: 60_000,
+  update_app: 60_000,
+  update_server: 60_000,
 };
 // The server's retry time after a provider limit is only an upper bound. The
 // extension asks again sooner (the server answers from its own pause record
@@ -89,6 +93,7 @@ const CHECK_NOTICES = {
   paused: "Cloud writing checks are paused right now.",
   not_allowed: "Allow gloss to reach your server in the extension settings.",
   texts_forgotten: "Writing checks were cleared. Check your text again to refresh them.",
+  ...UPDATE_MESSAGES,
 };
 
 export function createRouter({
@@ -1446,6 +1451,26 @@ export function createRouter({
     return { ok: true, operationId: result.operationId, epoch: epochFor(identity), status: result.status };
   }
 
+  // The settings page reads and changes the shared languages. A change arrives
+  // in open pages with the next settings revision they read.
+  async function checkLanguages(message, sender) {
+    const { languages } = message;
+    if (pageContext(sender) || (languages !== undefined && (!Array.isArray(languages) || languages.length > 20
+      || !languages.every((code) => typeof code === "string" && /^[a-z]{2}$/.test(code))))) return { ok: false, error: "invalid" };
+    const identity = await currentIdentity(null, sender, false);
+    if (!identity.ok) return identity;
+    let result;
+    try {
+      result = await api.checkLanguages(languages, requestContext(identity, sender, false));
+    } catch {
+      result = { ok: false, error: "unavailable" };
+    }
+    if (!isCurrent(identity)) return { ok: false, error: "stale" };
+    if (!result?.ok) return { ok: false, error: result?.error ?? "unavailable" };
+    observeRevisions(identity, result);
+    return { ok: true, languages: result.languages, available: result.available };
+  }
+
   // Check saved provider setup without turning a failed lookup into a missing-key warning.
   async function aiSetup(sender) {
     const identity = await currentIdentity(null, sender, false);
@@ -1622,6 +1647,8 @@ export function createRouter({
       }
       case "status":
         return currentIdentity(null, sender, false);
+      case "check-languages":
+        return checkLanguages(message, sender);
       case "ai-setup":
         return aiSetup(sender);
       case "page": {

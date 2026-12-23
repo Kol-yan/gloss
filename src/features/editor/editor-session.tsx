@@ -38,7 +38,7 @@ import type { Familiarity, PracticeOffer } from "./practice-offer";
 import { hashText } from "@/lib/text";
 import type { GrammarNotice, Suggestion } from "@/shared/contracts";
 import type { WritingRange } from "@/lib/expression-matches";
-import { cloudAiAvailable } from "./cloud-access";
+import { cloudAiAvailable, keyProblem } from "./cloud-access";
 import { EditorScreen } from "./editor-screen";
 import type { AutoCheckSender, CheckMemoryHooks } from "./use-auto-check";
 import { mistakeContext } from "./mistake-context";
@@ -288,6 +288,7 @@ export function EditorSession({ recheckSentences = NO_RECHECK }: { recheckSenten
     if (isUnauthorized(result)) void getMe();
     if (isQuota(result)) return { ok: false, reason: "quota" };
     if (isAiOff(result)) return { ok: false, reason: "unavailable" };
+    if (result.code === "provider_key_rejected") return { ok: false, reason: "key_rejected" };
     return { ok: false, reason: "failed" };
   }, []);
 
@@ -441,11 +442,13 @@ export function EditorSession({ recheckSentences = NO_RECHECK }: { recheckSenten
           unlimitedChecks={quota?.unlimited}
           providerPause={providerPause}
           aiAvailable={me?.ok ? cloudAiAvailable(me.data, access.hasKey, "writing") : false}
+          keyProblem={me?.ok ? keyProblem(me.data, access) : null}
           keysOnServer={me?.ok ? me.data.keySource === "server" : false}
           checkWithAi={checkWithAi}
           checkSentences={checkSentences}
           sendMemory={checkSentencesMemory}
           checkMemory={checkMemory}
+          settingsRevision={me?.ok ? me.data.settingsRevision : undefined}
           dictate={dictateSpeech}
           detectSentences={detectSentences}
           textIntent={intentGate}

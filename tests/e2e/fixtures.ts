@@ -42,7 +42,7 @@ export async function waitForOnboardingHydration(page: Page): Promise<void> {
 
 // Editor and expression tests start after onboarding; onboarding itself has a
 // separate browser suite that follows every learner-facing step.
-async function finishOnboardingSetup(page: Page): Promise<void> {
+export async function finishOnboardingSetup(page: Page): Promise<void> {
   await page.evaluate(async () => {
     const roundResponse = await fetch("/api/onboarding/word-check");
     if (!roundResponse.ok) throw new Error("Could not prepare onboarding");

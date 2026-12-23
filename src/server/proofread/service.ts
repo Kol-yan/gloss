@@ -2,7 +2,8 @@
 // call and bookkeeping. The model call happens outside any database
 // transaction; the reservation and the final write are each atomic.
 import type { DatabaseSync } from "node:sqlite";
-import { hashText, normalizeText, splitSentences, type Sentence } from "@/lib/text";
+import { hashText, normalizeText, plainSpaces, splitSentences, type Sentence } from "@/lib/text";
+import { sentencesInLanguages } from "@/shared/writing/check-languages";
 import { sanitizeIpa } from "@/lib/pronunciation";
 import {
   MAX_TEXT_LENGTH,
@@ -34,6 +35,7 @@ import { filterDismissedFixes } from "../sentence-cache/decisions";
 import { checkMemoryState, memoryRevisions } from "../sentence-cache/proofread-memory";
 import { missMessages, readProofreadMisses, resolveSentenceAnswers } from "./sentence-results";
 import { buildProofreadMessages, PROOFREAD_PROMPT_VERSION } from "./prompt";
+import { readCheckLanguages } from "./check-languages";
 import { resolveProofread, type ProofreadMode } from "./edits";
 import { PROOFREAD_JSON_SCHEMA, parseProofreadOutput, type ProofreadOutput } from "./schema";
 
@@ -55,6 +57,29 @@ function sentenceMemory(sentences: readonly Sentence[], answers: readonly (Proof
     if (answers[index]?.rebased) return [{ index, source: "derived" as const }];
     return [];
   });
+}
+
+// What this request may ask about: the sentences in the learner's languages,
+// with plain spaces. The clients decide the same on the device; this keeps an
+// older client from sending the rest to a model. `merge` puts an empty answer
+// in place of every sentence left out.
+function coveredSentences(db: DatabaseSync, learnerId: string, sentences: readonly Sentence[]) {
+  const plain = sentences.map((sentence) => ({ ...sentence, text: plainSpaces(sentence.text) }));
+  const covered = sentencesInLanguages(plain.map(({ text }) => text), readCheckLanguages(learnerId, db));
+  return {
+    plain,
+    inputs: plain.filter((_, index) => covered[index]).map(({ text }) => text),
+    merge(answers: readonly (ProofreadOutput | null)[]): (ProofreadOutput | null)[] {
+      let next = 0;
+      return covered.map((asked) => asked ? answers[next++] : emptyProofreadAnswer());
+    },
+  };
+}
+
+// Fixes are found in the text with plain spaces; the client compares them with
+// the text it holds. Both have the same length.
+function fromText(text: string, suggestions: Suggestion[]): Suggestion[] {
+  return suggestions.map((fix) => ({ ...fix, original: text.slice(fix.start, fix.end) }));
 }
 
 export async function proofread(
@@ -147,20 +172,22 @@ async function memoryOnlyProofread(
   }
 
   const started = performance.now();
+  const covered = coveredSentences(db, learner.id, sentences);
   const reuse = contexts && planSentenceResults<ProofreadOutput>({
     db, learnerId: learner.id, epoch, ...contexts, now, readOnly: true, factAnswer: emptyProofreadAnswer,
-  }, sentences.map((sentence) => sentence.text));
-  const results = reuse ? await reuse.results() : sentences.map(() => null);
+  }, covered.inputs);
+  const found = reuse ? await reuse.results() : covered.inputs.map(() => null);
+  const results = covered.merge(found);
   requireTextEpoch(learner.id, epoch, db);
   if (contexts && !contexts.stillCurrent()) throw new ConflictError();
 
-  const cached = results.filter((answer) => answer !== null).length;
+  const cached = found.filter((answer) => answer !== null).length;
   const unknown = results.flatMap((answer, index) => (answer === null ? [index] : []));
-  const resolved = resolveSentenceAnswers(
-    sentences,
+  const resolved = fromText(text, resolveSentenceAnswers(
+    covered.plain,
     results.map((answer) => answer ?? emptyProofreadAnswer()),
     mode,
-  );
+  ));
   const runId = newId();
   const latencyMs = Math.round(performance.now() - started);
   const client = deps.client ?? "unknown";
@@ -188,7 +215,7 @@ async function memoryOnlyProofread(
   console.info(`[gloss] sentence reuse role=proofread client=${client} cached=${cached} sent=0`);
   return {
     checkRunId: runId, textHash, unknown, ...reply,
-    sentenceMemory: sentenceMemory(sentences, results, reuse ? reuse.facts : undefined),
+    sentenceMemory: sentenceMemory(covered.plain, results, reuse ? reuse.facts : undefined),
     quota: getQuotaUsage(learner, { db, now }).proofread,
   };
 }
@@ -275,11 +302,12 @@ export async function runCheckJob(
     model: planned.model,
     mode: job.reuse.mode,
   }, [job.purpose, PROOFREAD_PROMPT_VERSION, job.jsonSchema, planned.baseUrl]);
-  const reuse = job.reuse && contexts && planSentenceResults<ProofreadOutput>({
+  const covered = job.reuse && coveredSentences(db, learner.id, job.reuse.sentences);
+  const reuse = covered && contexts && planSentenceResults<ProofreadOutput>({
     db, learnerId: learner.id, epoch, ...contexts, forceFresh: input.fresh, now: deps.now, factAnswer: emptyProofreadAnswer,
-  }, job.reuse.sentences.map((sentence) => sentence.text));
+  }, covered.inputs);
   const sent = reuse ? reuse.misses.length : job.sentenceCount ?? sentences.length;
-  const cached = (job.sentenceCount ?? sentences.length) - sent;
+  const cached = (covered?.inputs.length ?? job.sentenceCount ?? sentences.length) - sent;
   const messages = reuse && job.reuse ? missMessages(reuse.misses, job.reuse.mode) : job.messages;
   const runId = newId();
   const telemetry: ModelRequestTelemetry = { client: deps.client ?? "unknown", sentences: sent };
@@ -347,12 +375,12 @@ export async function runCheckJob(
     }
 
     let memory: ReturnType<typeof sentenceMemory> | undefined;
-    if (reuse && job.reuse) {
-      const answers = await reuse.results();
+    if (reuse && covered && job.reuse) {
+      const answers = covered.merge(await reuse.results());
       requireTextEpoch(learner.id, epoch, db);
       if (!contexts?.stillCurrent() || answers.some((answer) => answer === null)) throw new ConflictError();
-      parsed = resolveSentenceAnswers(job.reuse.sentences, answers as ProofreadOutput[], job.reuse.mode);
-      memory = sentenceMemory(job.reuse.sentences, answers, reuse.facts);
+      parsed = fromText(text, resolveSentenceAnswers(covered.plain, answers as ProofreadOutput[], job.reuse.mode));
+      memory = sentenceMemory(covered.plain, answers, reuse.facts);
     }
 
     const latencyMs = result?.latencyMs ?? Math.round(performance.now() - started);
