@@ -2,9 +2,8 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
-// Every Tauri window must be covered by a capability that grants the
-// frontend event IPC (`core:event:default`, i.e. listen/unlisten/emit):
-// the Mac card window was missing from capabilities/default.json, so its
+// Every Tauri window must be covered by a capability that lets it listen for
+// events: the Mac card window was once missing from the capabilities, so its
 // `listen("card-view")` was denied, every Rust `emit_to(CARD, "card-view")`
 // was lost and `show_card` showed an empty window (GLOSS-145).
 describe("every Tauri window can use frontend event IPC", () => {

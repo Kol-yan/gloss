@@ -2309,7 +2309,7 @@ mod floating_capability_tests {
     use tauri::Manager;
     /// The card window's event listener goes through the real Tauri IPC
     /// dispatch with the real generated ACL (`generate_context!` embeds
-    /// `capabilities/default.json`). The card label is covered, so
+    /// `capabilities/card.json`). The card label is covered, so
     /// `plugin:event|listen` for `card-view` succeeds; a label outside every
     /// capability is rejected. Native mock only: no window is ever shown.
     /// `test = true` keeps the real generated ACL and config but skips the
@@ -2350,6 +2350,114 @@ mod floating_capability_tests {
     #[test]
     fn uncovered_window_labels_cannot_listen() {
         assert!(listen_response("intruder").is_err(), "an uncovered label must not pass the event ACL");
+    }
+}
+
+/// Every window against every command, through the real Tauri IPC dispatch and
+/// the access lists the build generated. No command runs: the mock app has no
+/// handler, so an allowed call ends in "not found" and a refused one is
+/// stopped earlier, by the access list.
+#[cfg(test)]
+mod window_permission_tests {
+    use std::collections::BTreeSet;
+    use tauri::Manager;
+
+    include!("../app_commands.rs");
+
+    const CAPABILITIES: [(&str, &str); 5] = [
+        ("settings", include_str!("../capabilities/settings.json")),
+        ("panel", include_str!("../capabilities/panel.json")),
+        ("card", include_str!("../capabilities/card.json")),
+        ("badge", include_str!("../capabilities/badge.json")),
+        ("dictation", include_str!("../capabilities/dictation.json")),
+    ];
+
+    /// Keys, learning data and preferences: the settings window's alone.
+    const SETTINGS_ONLY: [&str; 17] = [
+        "ai_settings_request",
+        "open_key_page",
+        "forget_texts",
+        "export_learning_journal",
+        "choose_learning_journal",
+        "import_learning_journal",
+        "get_overview",
+        "refresh_account",
+        "save_shortcuts",
+        "save_dictation_settings",
+        "save_disabled_programs",
+        "set_check_as_you_type",
+        "suspend_shortcuts",
+        "resume_shortcuts",
+        "proofread_auto_check",
+        "complete_auto_check",
+        "copy_practice_signin_link",
+    ];
+
+    fn mock_app() -> tauri::App<tauri::test::MockRuntime> {
+        tauri::test::mock_builder().build(tauri::generate_context!(test = true)).unwrap()
+    }
+
+    fn passes(app: &tauri::App<tauri::test::MockRuntime>, label: &str, command: &str) -> bool {
+        let webview = app
+            .get_webview_window(label)
+            .unwrap_or_else(|| tauri::WebviewWindowBuilder::new(app, label, Default::default()).build().unwrap());
+        #[cfg(target_os = "macos")]
+        let url = "tauri://localhost";
+        #[cfg(not(target_os = "macos"))]
+        let url = "http://tauri.localhost";
+        let error = tauri::test::get_ipc_response(
+            &webview,
+            tauri::webview::InvokeRequest {
+                cmd: command.into(),
+                callback: tauri::ipc::CallbackFn(0),
+                error: tauri::ipc::CallbackFn(1),
+                url: url.parse().unwrap(),
+                body: tauri::ipc::InvokeBody::default(),
+                headers: Default::default(),
+                invoke_key: tauri::test::INVOKE_KEY.to_string(),
+            },
+        )
+        .expect_err("no command is registered in this app");
+        let message = error.as_str().expect("Tauri refuses with a sentence").to_owned();
+        if message.contains("not allowed") {
+            return false;
+        }
+        assert_eq!(message, format!("Command {command} not found"));
+        true
+    }
+
+    #[test]
+    fn keys_data_and_preferences_are_refused_outside_the_settings_window() {
+        let app = mock_app();
+        for command in SETTINGS_ONLY {
+            assert!(APP_COMMANDS.contains(&command), "{command} is not a command any more");
+            assert!(passes(&app, "settings", command), "the settings window lost {command}");
+            for label in ["panel", "card", "badge", "dictation", "intruder"] {
+                assert!(!passes(&app, label, command), "the {label} window may call {command}");
+            }
+        }
+    }
+
+    #[test]
+    fn every_window_passes_only_the_commands_on_its_own_list() {
+        let app = mock_app();
+        for (label, capability) in CAPABILITIES {
+            let capability: serde_json::Value = serde_json::from_str(capability).unwrap();
+            let listed: BTreeSet<String> = capability["permissions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|permission| permission.as_str()?.strip_prefix("allow-"))
+                .map(|name| name.replace('-', "_"))
+                .collect();
+            let passed: BTreeSet<String> = APP_COMMANDS
+                .iter()
+                .filter(|command| passes(&app, label, command))
+                .map(|command| command.to_string())
+                .collect();
+            assert_eq!(passed, listed, "the {label} window");
+        }
+        assert!(!passes(&app, "settings", "a_command_nobody_declared"));
     }
 }
 

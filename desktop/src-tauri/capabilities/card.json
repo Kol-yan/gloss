@@ -1,0 +1,21 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "card",
+  "description": "The card under a marked word.",
+  "windows": [
+    "card"
+  ],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "allow-card-accept",
+    "allow-card-dismiss",
+    "allow-card-escape",
+    "allow-card-fit",
+    "allow-card-hover-enter",
+    "allow-card-hover-leave",
+    "allow-card-see-more",
+    "allow-open-settings-page",
+    "allow-status-retry"
+  ]
+}

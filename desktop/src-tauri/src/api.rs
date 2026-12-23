@@ -40,8 +40,13 @@ pub struct LearningJournalImportResult {
 #[serde(rename_all = "lowercase")]
 pub enum SuggestionCategory {
     Error,
-    Style,
     Expression,
+    /// Also any category a newer server adds: one unknown word must not cost
+    /// the learner the whole answer. An optional improvement is the safe
+    /// reading, because it is never preselected and never counted as the
+    /// learner's mistake.
+    #[serde(other)]
+    Style,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2400,6 +2405,34 @@ mod tests {
         let parsed: MeResponse = serde_json::from_str(me).unwrap();
         assert_eq!(parsed.learner.display_name, "Judges 1");
         assert_eq!(parsed.quotas["asrSeconds"].used, 12.5);
+    }
+
+    #[test]
+    fn a_newer_server_answer_keeps_every_suggestion() {
+        let newer = r#"{"checkRunId":"r1","textHash":"h","quota":{"used":1,"limit":20,"window":"day"},
+          "serverNotes":{"level":"new"},
+          "suggestions":[
+            {"id":"s1","source":"ai","category":"error","start":3,"end":5,"original":"go",
+             "replacement":"went","reason":"Past tense.","meaningChange":false,"meaning":null},
+            {"id":"s2","source":"ai","category":"punctuation","start":6,"end":8,"original":"to",
+             "replacement":"to,","reason":"A pause.","meaningChange":false,"meaning":null,
+             "confidence":"unheard-of","evidence":[{"rule":7}]},
+            {"id":"s3","source":"ai","category":"style","start":9,"end":11,"original":"so",
+             "replacement":"very","reason":"Plainer.","meaningChange":false,"meaning":null}]}"#;
+        let parsed: ProofreadResponse =
+            serde_json::from_str(newer).expect("one unknown value must not lose the answer");
+        let categories: Vec<_> = parsed.suggestions.iter().map(|suggestion| suggestion.category).collect();
+        assert_eq!(categories, [SuggestionCategory::Error, SuggestionCategory::Style, SuggestionCategory::Style]);
+        assert_eq!(parsed.suggestions[1].replacement, "to,");
+
+        // The windows know only the three contract words, so that is what they get.
+        let shown = serde_json::to_value(&parsed.suggestions).unwrap();
+        assert_eq!(shown[1]["category"], "style");
+        assert_eq!(serde_json::to_value(SuggestionCategory::Expression).unwrap(), "expression");
+        assert_eq!(
+            serde_json::from_str::<SuggestionCategory>(r#""expression""#).unwrap(),
+            SuggestionCategory::Expression
+        );
     }
 
     #[test]

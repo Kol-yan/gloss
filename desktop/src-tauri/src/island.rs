@@ -223,13 +223,6 @@ impl IslandStore {
         self.current.clone()
     }
 
-    fn can_copy(&self, recording_id: u64) -> Option<&str> {
-        self.current
-            .as_ref()
-            .filter(|state| state.recording_id == recording_id && state.phase == IslandPhase::Copied)
-            .map(|state| state.text.as_str())
-    }
-
     fn invalidate(&mut self, recording_id: u64) -> bool {
         if recording_id == 0 || recording_id < self.highest_recording_id {
             return false;
@@ -374,21 +367,6 @@ pub fn view(app: &AppHandle) -> Option<IslandState> {
     let words = crate::daily_words::current_snapshot(app);
     snapshot.today_words = if words.is_empty() { None } else { Some(words) };
     Some(snapshot)
-}
-
-/// Explicitly copies the ready transcript without pasting or activating an app.
-pub fn copy_text(app: &AppHandle, recording_id: u64) -> Result<(), String> {
-    let text = {
-        let store = lock(shared_store());
-        store
-            .can_copy(recording_id)
-            .filter(|text| !text.trim().is_empty())
-            .ok_or_else(|| "That dictation is no longer ready to copy.".to_string())?
-            .to_owned()
-    };
-    let state = app.state::<AppState>();
-    let mut clipboard = state.platform.clipboard().map_err(|_| "The clipboard is not available.".to_string())?;
-    if clipboard.write_text(&text, false) { Ok(()) } else { Err("The clipboard is not available.".into()) }
 }
 
 /// Closes only the island for the matching generation. The high-water mark is
@@ -556,17 +534,6 @@ mod tests {
         assert!(store.publish(state(22, IslandPhase::Starting, "")).accepted);
         assert!(!store.window_hide_pending);
         assert!(!store.invalidate(21));
-    }
-
-    #[test]
-    fn copy_requires_the_exact_current_copied_generation() {
-        let mut store = IslandStore::default();
-        assert!(store.publish(state(4, IslandPhase::Copied, "copied text")).accepted);
-        assert_eq!(store.can_copy(3), None);
-        assert_eq!(store.can_copy(4), Some("copied text"));
-        assert!(store.publish(state(5, IslandPhase::Error, "network error")).accepted);
-        assert_eq!(store.can_copy(4), None);
-        assert_eq!(store.can_copy(5), None);
     }
 
     #[test]

@@ -1,5 +1,10 @@
+include!("app_commands.rs");
+
 fn main() {
-    tauri_build::build();
+    println!("cargo:rerun-if-changed=app_commands.rs");
+    let manifest = tauri_build::AppManifest::new().commands(APP_COMMANDS);
+    tauri_build::try_build(tauri_build::Attributes::new().app_manifest(manifest))
+        .expect("the Tauri build step failed; check capabilities/ and app_commands.rs");
     compile_browser_peer_shim();
 }
 
