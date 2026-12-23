@@ -1,0 +1,29 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "panel",
+  "description": "The check result panel and the compact suggestion window it turns into.",
+  "windows": [
+    "panel"
+  ],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "core:window:allow-start-dragging",
+    "allow-card-accept",
+    "allow-card-copy-fix",
+    "allow-card-dismiss",
+    "allow-card-fix-all",
+    "allow-card-undo",
+    "allow-compact-fit",
+    "allow-compact-preview",
+    "allow-open-settings-page",
+    "allow-panel-action",
+    "allow-panel-apply",
+    "allow-panel-copy",
+    "allow-panel-dismiss",
+    "allow-panel-fit",
+    "allow-panel-preview",
+    "allow-panel-state",
+    "allow-status-retry"
+  ]
+}

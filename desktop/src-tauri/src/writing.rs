@@ -1034,7 +1034,14 @@ mod tests {
 
     #[test]
     fn capabilities_and_plist_do_not_request_input_monitoring() {
-        let capabilities = include_str!("../capabilities/default.json").to_ascii_lowercase();
+        let capabilities = concat!(
+            include_str!("../capabilities/settings.json"),
+            include_str!("../capabilities/panel.json"),
+            include_str!("../capabilities/card.json"),
+            include_str!("../capabilities/badge.json"),
+            include_str!("../capabilities/dictation.json"),
+        )
+        .to_ascii_lowercase();
         let plist = include_str!("../Info.plist").to_ascii_lowercase();
         assert!(!capabilities.contains("input-monitor"));
         assert!(!capabilities.contains("keyboard"));

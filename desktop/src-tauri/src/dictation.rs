@@ -178,7 +178,7 @@ impl runtime::StreamTransport for HttpStreamTransport {
     }
 }
 
-pub fn status(state: &AppState) -> DictationStatus {
+fn status(state: &AppState) -> DictationStatus {
     lock(&state.dictation).machine.status(Instant::now())
 }
 

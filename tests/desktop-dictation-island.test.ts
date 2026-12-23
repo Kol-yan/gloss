@@ -882,7 +882,7 @@ it("configures the island as non-focusing, scoped, bundled, and resizable to rea
   expect(island).not.toHaveProperty("minHeight");
   expect(readFileSync("desktop/src-tauri/Cargo.toml", "utf8")).not.toContain("macos-private-api");
 
-  const capability = JSON.parse(readFileSync("desktop/src-tauri/capabilities/default.json", "utf8"));
+  const capability = JSON.parse(readFileSync("desktop/src-tauri/capabilities/dictation.json", "utf8"));
   expect(capability.windows).toContain("dictation");
   expect(readFileSync("desktop/vite.config.js", "utf8")).toContain('dictation: page("dictation")');
   const islandHtml = readFileSync("desktop/dictation.html", "utf8");

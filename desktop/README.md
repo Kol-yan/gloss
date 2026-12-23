@@ -168,7 +168,8 @@ desktop/
 └── src-tauri/
     ├── tauri.conf.json           windows, bundle, CSP
     ├── Info.plist                microphone purpose, no Dock icon
-    ├── capabilities/             what the windows may call
+    ├── app_commands.rs           every command the windows can call
+    ├── capabilities/             what each window may call, one file per window
     └── src/
         ├── lib.rs                plugins, tray, shortcuts, window events
         ├── api.rs                gloss API client (mirrors src/shared/contracts.ts)
@@ -201,6 +202,13 @@ desktop/
   the practice route: it needs a practice attempt and returns the raw
   transcript.) Silence is caught before upload; macOS delivers silence while
   microphone access is denied.
+- **Window permissions.** A window can call only the commands its file in
+  `capabilities/` allows; Tauri refuses everything else. Provider keys,
+  learning data and preferences belong to the settings window alone. A new
+  command is added to `app_commands.rs`, to `generate_handler!` in `lib.rs`
+  and to the file of each window that calls it.
+  `tests/desktop-window-commands.test.ts` fails when these lists and the
+  window code differ.
 - **Platforms.** `Platform` covers focus tracking, reading the selection,
   sending Copy and Paste, the clipboard and permissions. macOS implements all
   of it natively. Windows and Linux use the portable fallback (clipboard copy
@@ -244,6 +252,6 @@ contains `test-hook.json` with a `token` field containing a freshly generated
 32-byte random token as 64 hexadecimal digits. Generate it locally with a
 cryptographic random generator. Send the token in the `X-Gloss-Test-Token`
 header for each request to `127.0.0.1:4211`. Requests with an `Origin`
-header are refused, including requests with a valid token. The helper and
-its simulation IPC commands are excluded from release builds. Remove the
-marker when finished.
+header are refused, including requests with a valid token. The helper is
+excluded from release builds, and no window can call its simulations. Remove
+the marker when finished.

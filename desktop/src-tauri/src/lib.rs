@@ -594,20 +594,18 @@ pub fn run() {
             WindowEvent::Focused(false) if window.label() == "panel" => check::on_blur(window.app_handle()),
             _ => {}
         })
+        // Every command here is declared in `app_commands.rs` and granted per
+        // window in `capabilities/`.
         .invoke_handler(tauri::generate_handler![
             commands::get_overview,
             commands::refresh_account,
             commands::save_shortcuts,
             commands::save_dictation_settings,
-            commands::dictation_status,
             commands::stop_dictation,
-            commands::cancel_dictation,
             commands::dictation_island_state,
-            commands::copy_dictation_text,
             commands::dismiss_dictation_island,
             commands::retry_dictation,
             commands::suspend_shortcuts,
-            commands::shortcut_pressed,
             commands::set_check_as_you_type,
             commands::save_disabled_programs,
             #[cfg(target_os = "macos")]
@@ -646,12 +644,6 @@ pub fn run() {
             commands::badge_tip,
             commands::card_fit,
             commands::compact_fit,
-            #[cfg(debug_assertions)]
-            commands::simulate_typing,
-            #[cfg(debug_assertions)]
-            commands::open_last_field,
-            #[cfg(debug_assertions)]
-            commands::apply_last_fixes,
             commands::resume_shortcuts,
             commands::open_accessibility_settings,
             commands::open_microphone_settings,

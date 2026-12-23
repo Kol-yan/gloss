@@ -1,0 +1,17 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "badge",
+  "description": "The checking badge.",
+  "windows": [
+    "badge"
+  ],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "allow-badge-click",
+    "allow-badge-drag-begin",
+    "allow-badge-drag-finish",
+    "allow-badge-drag-release",
+    "allow-badge-tip"
+  ]
+}
