@@ -346,7 +346,7 @@ test.describe("sentence suggestions through the Mac app connection path", () => 
         res.end("gloss");
         return;
       }
-      if (pathname === "/connection" && req.method === "GET") {
+      if (pathname === "/connection" && req.method === "POST") {
         res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
         res.end(JSON.stringify({ origin: engineOrigin, sessionToken: SESSION_TOKEN }));
         return;
