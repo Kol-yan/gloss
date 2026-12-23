@@ -4907,6 +4907,7 @@ pub async fn proofread_auto_check(
                 value
             };
             if memory_only {
+                crate::problem::clear_offline();
                 let Some(unknown) = response.unknown.as_ref() else {
                     log::info!("[gloss] as-you-type: memory lookup answer missing unknown");
                     return serde_json::json!({ "status": "failed" });
@@ -4934,10 +4935,21 @@ pub async fn proofread_auto_check(
         Err(crate::api::ApiError::ProviderPaused { retry_at_ms, .. }) => {
             serde_json::json!({ "status": "deferred", "retryAtMs": retry_at_ms })
         }
-        Err(crate::api::ApiError::Server { code, .. }) if code == "writing_paused" => deferred(),
+        Err(crate::api::ApiError::Server { code, .. }) if code == "writing_paused" => {
+            // Held because the server never told its text epoch: it did not
+            // answer, and the window must not call this text good.
+            if state.session().is_some_and(|session| crate::text_epoch::unreachable(state, &session)) {
+                crate::problem::note(&crate::api::ApiError::Network);
+            }
+            deferred()
+        }
         Err(error) => {
             if memory_only {
                 log::info!("[gloss] as-you-type: memory lookup unavailable");
+                // The lookup asks no provider, so only the connection counts.
+                if matches!(error, crate::api::ApiError::Network | crate::api::ApiError::Unauthorized) {
+                    crate::problem::note(&error);
+                }
             } else {
                 log::info!("[gloss] as-you-type: model proofread unavailable");
                 crate::problem::note(&error);

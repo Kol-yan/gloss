@@ -270,6 +270,26 @@ describe("Accept and Dismiss keep the Mac rules", () => {
   it("says All good for an empty window and keeps the gate for any entry", () => {
     const { host } = mount(model({ items: [], total: 0 }));
     expect(host.queryAll(".gs-allgood")[0].textContent).toBe("All good");
+    for (const [problem, says] of [
+      [{ kind: "offline" }, "Offline"],
+      [{ kind: "check_failed" }, "Check didn't finish"],
+      [{ kind: "quota" }, "Checks used up"],
+      [{ kind: "no_model" }, "No model chosen"],
+      [{ kind: "key_rejected", provider: "Groq" }, "Groq key not working"],
+      [{ kind: "update", target: "update_server" }, "Update your gloss server"],
+      [{ kind: "update", target: "update_app" }, "Update gloss for Mac"],
+    ] as const) {
+      const failed = mount(model({ items: [], total: 0, problem }));
+      expect(failed.host.queryAll(".gs-allgood"), problem.kind).toHaveLength(0);
+      expect(failed.host.textContent).toContain(says);
+      expect(failed.host.queryAll(".gs-empty-note")[0].textContent.length).toBeGreaterThan(10);
+    }
+    const paused = mount(model({ items: [], total: 0, providerPauseUntil: Date.now() + 60_000 }));
+    expect(paused.host.queryAll(".gs-allgood")).toHaveLength(0);
+    expect(paused.host.textContent).toContain("AI paused");
+    const choose = mount(model({ items: [], total: 0, problem: { kind: "no_model" } }));
+    byText(choose.host, "button", "Choose")?.fire("click");
+    expect(choose.sent).toContainEqual(["open_settings_page", { page: "models" }]);
     expect(mayAccept(entry("a", 0))).toBe(true);
     expect(mayAccept(entry("a", 0, { checking: true }))).toBe(false);
     expect(mayAccept(null)).toBe(false);

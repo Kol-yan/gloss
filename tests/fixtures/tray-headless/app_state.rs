@@ -21,6 +21,7 @@ pub struct AccountView {
 pub struct AppState {
     pub settings: Mutex<Settings>,
     pub account: Mutex<AccountView>,
+    pub engine_problem: Mutex<Option<&'static str>>,
     pub current_program: Mutex<Option<String>>,
     pub tray: Mutex<Option<TrayHandles>>,
     pub store: SettingsStore,
@@ -33,6 +34,7 @@ impl AppState {
         Self {
             settings: Mutex::new(Settings::default()),
             account: Mutex::new(AccountView::default()),
+            engine_problem: Mutex::new(None),
             current_program: Mutex::new(None),
             tray: Mutex::new(None),
             store: SettingsStore,

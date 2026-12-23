@@ -35,10 +35,6 @@ function proofreadRequests(instance: Harness): ApiRequest[] {
   return instance.apiRequests.filter((request) => request.path === "/api/proofread");
 }
 
-function memoryOnlyRequests(instance: Harness): ApiRequest[] {
-  return proofreadRequests(instance).filter((request) => bodyOf(request).memoryOnly === true);
-}
-
 function modelRequests(instance: Harness): ApiRequest[] {
   return proofreadRequests(instance).filter((request) => bodyOf(request).memoryOnly !== true);
 }
@@ -71,7 +67,7 @@ test.describe("extension check timing on the virtual clock", () => {
     instance = null;
   });
 
-  test("T9: cold focus sends one memory-only lookup for 12 unknown sentences and no model check", async () => {
+  test("T9: cold focus sends nothing from a filled-in field, and an edit sends its sentences once", async () => {
     test.setTimeout(60_000);
     const words = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"];
     const sentences = words.map((word) => `Alpha ${word} bravo charlie delta.`);
@@ -87,19 +83,17 @@ test.describe("extension check timing on the virtual clock", () => {
     const field = page.locator("#field");
     await field.focus();
 
-    await expect.poll(() => memoryOnlyRequests(instance!).length, { timeout: 15_000 }).toBe(1);
-    const lookup = memoryOnlyRequests(instance!)[0];
-    // The memory-only wire omits text; the sentences are the whole request.
-    expect(bodyOf(lookup).text).toBeUndefined();
-    expect(bodyOf(lookup).sentences).toEqual(sentences);
+    // The words request follows the account answer and the focus lookup, so
+    // by then a lookup would have been sent.
+    await expect.poll(() => instance!.apiRequests.some((request) => request.path === "/api/words/today"), { timeout: 15_000 })
+      .toBe(true);
     // Install the virtual clock only now: freezing timers before the first
     // navigation would stall the extension's own identity refresh.
     await page.clock.pauseAt(new Date(CLOCK_TIME));
 
     // Ten virtual seconds of focus alone: still no model check.
     await page.clock.runFor(10_000);
-    expect(modelRequests(instance!).length).toBe(0);
-    expect(memoryOnlyRequests(instance!).length).toBe(1);
+    expect(proofreadRequests(instance!)).toEqual([]);
 
     // A trusted edit at the end of sentence 12 ("delta" -> "deltas", the
     // sentence still ends with its period) arms the dispatch pause.

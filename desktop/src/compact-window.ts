@@ -3,7 +3,7 @@
 // list), fed by the Rust "compact-view" model. It owns only the selected
 // row, the view and the quiet Fixed / Dismissed line; whether and when the
 // window opens or closes stays with the Rust side.
-import { appendWindowStatus } from "./status-view";
+import { appendWindowStatus, windowStatus } from "./status-view";
 import {
   renderFixAllSection,
   renderSuggestionWindow,
@@ -175,6 +175,7 @@ export function createCompactWindow(env: CompactEnv): CompactWindow {
       status,
       checking: model.checking || items.some((item) => item.checking === true),
       failedId: model.failed ?? undefined,
+      notChecked: windowStatus(model, true)?.reason,
     }, undoable ? handlers : { ...handlers, onUndo: undefined });
     appendWindowStatus(env.host, model, true, env.send);
     env.fit();

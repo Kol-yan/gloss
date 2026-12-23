@@ -1,7 +1,7 @@
 import { byId, errorMessage, invoke, listen } from "./bridge";
 import { aiApi } from "./ai-api";
 import { renderCheckLanguages } from "./check-languages";
-import { startAutomaticCheck, type CheckWorker } from "./automatic-check";
+import { automaticCheck } from "./checker";
 import { renderDisabledPrograms } from "./disabled-programs";
 import {
   learningJournalExportFailureMessage,
@@ -222,15 +222,6 @@ function render(overview: Overview) {
   dictationUnavailableNote.hidden = mac;
   checkUnavailableNote.hidden = !mac || permission.accessibility === "allowed";
 }
-
-// The Mac checks: Harper runs in a worker of this webview, the shared check
-// pipeline decides what is published, and Rust keeps capture, positions and drawing.
-const automaticCheck = startAutomaticCheck({
-  invoke,
-  listen,
-  createWorker: () =>
-    new Worker(new URL("./local-checker.worker.ts", import.meta.url), { type: "module" }) as unknown as CheckWorker,
-});
 
 // Languages to check. The server keeps them, so a change made in the browser
 // shows up here the next time this window is in front.

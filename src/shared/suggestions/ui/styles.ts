@@ -146,6 +146,7 @@ export const SUGGESTION_UI_CSS = [
   ".gs-notice { font-size: 12px; font-weight: 600; color: var(--gs-del); }",
   ".gs-empty { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 12px 0 8px; text-align: center; }",
   ".gs-empty .gs-allgood-ic { width: 28px; height: 28px; color: var(--gs-brand); }",
+  ".gs-empty .gs-notchecked-ic { width: 24px; height: 24px; color: var(--gs-muted); }",
   ".gs-empty .gs-spin { width: 20px; height: 20px; color: var(--gs-brand); }",
   ".gs-allgood { font-size: 15px; font-weight: 700; }",
   ".gs-empty-note { font-size: 13px; color: var(--gs-muted); }",

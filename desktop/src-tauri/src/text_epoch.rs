@@ -126,6 +126,13 @@ pub fn known_epoch(state: &AppState, session: &Session) -> u64 {
     gate.epoch.unwrap_or(0)
 }
 
+/// True when ambient sends wait because the server has not answered yet, not
+/// because the person asked to forget their texts.
+pub fn unreachable(state: &AppState, session: &Session) -> bool {
+    let gate = lock(&state.text_epoch);
+    bound(&gate, session) && gate.epoch.is_none() && !gate.forgetting
+}
+
 /// Sync the epoch for this session through `/api/me`, at most one HTTP call
 /// per session: the token or origin change resets first, so a new learner
 /// always re-syncs and re-binds. Returns the synced epoch, or `None` when

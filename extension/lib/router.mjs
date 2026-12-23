@@ -1105,6 +1105,9 @@ export function createRouter({
       answers.set(key, cached);
       return mintBinding(cached, key, identity, page, message.fieldId, memoryOnly, message.sentences);
     }
+    // Focus may ask for an answer this browser already holds; that question
+    // carries text the person did not change, so it never leaves the browser.
+    if (message.cacheOnly === true) return { ok: false, error: "not_cached" };
     // A partial memory-only entry does not satisfy a paid check and is not
     // poison: it stays for later memory-only lookups while this check pays.
     const finishFromEntry = async () => {
@@ -1601,6 +1604,9 @@ export function createRouter({
         }
         const memoryOnly = message.memoryOnly === true;
         if (memoryOnly && message.type !== "check") return { ok: false, error: "invalid" };
+        if (message.cacheOnly !== undefined && (typeof message.cacheOnly !== "boolean" || !memoryOnly)) {
+          return { ok: false, error: "invalid" };
+        }
         if (message.sentences !== undefined) {
           if (!Array.isArray(message.sentences) || message.sentences.length < 1
             || message.sentences.length > (memoryOnly ? MAX_MEMORY_SENTENCES : MAX_DETECT_SENTENCES)

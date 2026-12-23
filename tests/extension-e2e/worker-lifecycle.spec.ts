@@ -19,7 +19,7 @@ type DomNode = { nodeName?: string; attributes?: string[]; children?: DomNode[];
 function isBlockedLocalDiscovery(request: { url: string; method: string; serviceWorker: boolean }): boolean {
   try {
     const url = new URL(request.url);
-    return request.serviceWorker && request.method === "GET"
+    return request.serviceWorker && (request.method === "GET" || request.method === "POST")
       && url.hostname === "127.0.0.1" && (url.pathname === "/connection" || url.pathname === "/");
   } catch {
     return false;
@@ -28,15 +28,6 @@ function isBlockedLocalDiscovery(request: { url: string; method: string; service
 
 function expectDeniedOnlyLocalDiscovery(harness: Harness): void {
   expect(harness.deniedRequests.filter((request) => !isBlockedLocalDiscovery(request))).toEqual([]);
-}
-
-// A cold focus may dispatch one memory-only proofread lookup (sentences only,
-// no text) against the engine's warm memory. It never reaches a model, so it
-// is not a paid call; every non-memory-only proofread still fails below.
-function isMemoryOnlyProofread(request: Harness["apiRequests"][number]): boolean {
-  const body = request.body as { memoryOnly?: unknown; text?: unknown; sentences?: unknown } | null;
-  return request.path === "/api/proofread" && body?.memoryOnly === true
-    && body.text === undefined && Array.isArray(body.sentences);
 }
 
 async function writingPanelButtonIsVisible(cdp: CDPSession): Promise<boolean> {
@@ -158,7 +149,7 @@ test.describe("packaged MV3 local checker lifecycle", () => {
       const pageLocalCheck = await sendLocalCheck(harness.page, "many-fields-after-restart", "He are late.");
       expect(pageLocalCheck).toMatchObject({ ok: true, initializationCount: 1 });
       expect((pageLocalCheck as { suggestions: unknown[] }).suggestions.length).toBeGreaterThan(0);
-      expect(harness.apiRequests.filter((request) => ["/api/detect", "/api/proofread", "/api/learning", "/api/expressions/writing"].includes(request.path) && !isMemoryOnlyProofread(request)))
+      expect(harness.apiRequests.filter((request) => ["/api/detect", "/api/proofread", "/api/learning", "/api/expressions/writing"].includes(request.path)))
         .toEqual([]);
       expectDeniedOnlyLocalDiscovery(harness);
     } finally {

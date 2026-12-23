@@ -91,8 +91,18 @@ function closeDialog() {
 // The local learner session is created at the same moment as the first launch, so
 // the first answers may fail; ask again a few times before giving up.
 let linked = false;
+let stepAsking = false;
 async function startStep() {
-  if (stepSeen()) return;
+  if (stepSeen() || stepAsking) return;
+  stepAsking = true;
+  try {
+    await askForStep();
+  } finally {
+    stepAsking = false;
+  }
+}
+
+async function askForStep() {
   for (let attempt = 0; attempt < 8 && !onboarding && !linked; attempt++) {
     try {
       view = await aiApi.load();
@@ -810,6 +820,12 @@ function openLinkedPage(name: string | null) {
   }
 }
 void invoke<string | null>("take_pending_settings_page").then(openLinkedPage).catch(() => {});
+// The window can be open before the server answers: load what is on screen.
+void listen<null>("engine-ready", () => {
+  void startStep();
+  if (page === "models" || page === "providers") void refresh();
+  else if (page === "usage") void refreshUsage();
+}).catch(() => {});
 void listen<string>("settings-page", (name) => {
   openLinkedPage(name);
   void invoke("take_pending_settings_page").catch(() => {});

@@ -12,6 +12,8 @@
     [".cm-editor", "CodeMirror"],
     [".CodeMirror", "CodeMirror"],
   ];
+  // A label is a few words; a longer one is a page of instructions.
+  const MAX_LABEL_LENGTH = 200;
   const NORMALIZE = (text) => text.normalize("NFC").replace(/\r\n?/g, "\n");
   const graphemes = typeof Intl.Segmenter === "function"
     ? new Intl.Segmenter(undefined, { granularity: "grapheme" })
@@ -55,6 +57,34 @@
     return attributes;
   }
 
+  // The text of one label without the text of the fields inside it: a label
+  // often wraps its own field, whose value is never read for this.
+  function labelText(node) {
+    let text = "";
+    const visit = (parent) => {
+      for (const child of parent.childNodes) {
+        if (text.length >= MAX_LABEL_LENGTH) return;
+        if (child.nodeType === 3) text += child.data;
+        else if (child.nodeType === 1 && !child.isContentEditable
+          && !child.matches("input, textarea, select, script, style")) {
+          text += " ";
+          visit(child);
+          text += " ";
+        }
+      }
+    };
+    if (node && !node.isContentEditable) visit(node);
+    return text.slice(0, MAX_LABEL_LENGTH);
+  }
+
+  // Everything that names the field: <label for>, a wrapping <label> and the
+  // elements of aria-labelledby.
+  function labelsFor(element) {
+    const named = (element.getAttribute("aria-labelledby") ?? "").split(/\s+/).filter(Boolean)
+      .map((id) => element.getRootNode?.().getElementById?.(id));
+    return [...(element.labels ?? []), ...named].filter(Boolean).map(labelText);
+  }
+
   function kindFor(element) {
     const inSeparateEditor = unsupportedEditorIn(element) !== null;
     const kind = globalThis.glossFieldPolicy?.fieldKind({
@@ -65,6 +95,7 @@
       isContentEditable: element.isContentEditable,
       inSeparateEditor,
       attributes: attributesFor(element),
+      labels: labelsFor(element),
     });
     return adapters.find((adapter) => adapter.kind === kind && adapter.matches(element)) ?? null;
   }

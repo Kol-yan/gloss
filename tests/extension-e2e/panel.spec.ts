@@ -272,7 +272,7 @@ async function revealPanelFinding(page: Page, buttonName: string): Promise<void>
 
 function isBlockedLocalDiscovery(request: { url: string; method: string; serviceWorker: boolean }): boolean {
   const url = new URL(request.url);
-  return request.serviceWorker && request.method === "GET"
+  return request.serviceWorker && (request.method === "GET" || request.method === "POST")
     && url.hostname === "127.0.0.1" && (url.pathname === "/connection" || url.pathname === "/");
 }
 
@@ -3092,7 +3092,7 @@ test("hides an engine-dismissed fix in an open field through the packaged worker
   let revision = 4;
   const instance = await startHarness({
     extensionPath: productionPackage,
-    fixtureHtml: `<!doctype html><textarea aria-label="Draft" style="width: 560px; height: 96px">${text}</textarea>`,
+    fixtureHtml: `<!doctype html><textarea aria-label="Draft" style="width: 560px; height: 96px"></textarea>`,
     onApiRequest(request) {
       if (request.path === "/api/me") {
         const response = defaultPanelApi(request);
@@ -3124,6 +3124,9 @@ test("hides an engine-dismissed fix in an open field through the packaged worker
   try {
     const field = instance.page.getByRole("textbox", { name: "Draft" });
     await field.focus();
+    await expect.poll(() => instance.apiRequests.some((request) => request.path === "/api/words/today"), { timeout: 12_000 })
+      .toBe(true);
+    await field.pressSequentially(text);
     const badgeShows = (count: number) => expect.poll(async () => (await accessibilityNodes(cdp)).some((node) =>
       node.role?.value === "button" && node.name?.value === `Open gloss writing suggestions, ${count} open`),
     { timeout: 12_000 }).toBe(true);
@@ -3133,7 +3136,7 @@ test("hides an engine-dismissed fix in an open field through the packaged worker
     expect(instance.apiRequests.filter((request) => request.path === "/api/check-memory/dismissed")).toHaveLength(1);
     const checks = instance.apiRequests.filter((request) => request.path === "/api/proofread");
     expect(checks).toHaveLength(1);
-    expect(checks[0].body).toMatchObject({ memoryOnly: true });
+    expect(checks[0].body).toMatchObject({ text });
     await expect(field).toHaveValue(text);
   } finally {
     await cdp.detach();
