@@ -93,7 +93,7 @@ export async function runReservedChat<T>(args: ReservedChatArgs<T>): Promise<{
   const value = parse(result.content);
   if (value === null) {
     closeUnusable(result.usage);
-    throw new ModelOutputError("invalid_output", result.usage, result.latencyMs);
+    throw new ModelOutputError("invalid_output", result.usage, result.latencyMs, undefined, result.answeredBy.provider);
   }
   if (args.settleUsageCost) closeUsage(result.usage);
   else close(billed(result.usage));

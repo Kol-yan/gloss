@@ -263,7 +263,7 @@ export async function evaluatePracticeOutput(input: {
       temperature: PRACTICE_OUTPUT_ROLE.temperature,
       timeoutMs: PRACTICE_OUTPUT_TIMEOUT_MS,
       // Also bounds a learner's fallback model, which starts after the first one failed.
-      signal: AbortSignal.timeout(PRACTICE_OUTPUT_TIMEOUT_MS),
+      totalTimeoutMs: PRACTICE_OUTPUT_TIMEOUT_MS,
     },
     parse: (content) => parsePracticeOutput(content, input.taskType),
   });

@@ -306,7 +306,7 @@ describe("provider catalog and custom transport", () => {
           [...(inGroups.has("Dictation") ? ["dictation"] : []), ...(inGroups.has("Text") ? ["writing", "practice"] : [])];
         for (const task of tasks) {
           const view = await handleGetSettings(learner, options).json() as AiSettingsView;
-          const rows = view.tasks[task as keyof AiSettingsView["tasks"]].models;
+          const rows = view.tasks[task as keyof AiSettingsView["tasks"]]!.models;
           const primary = rows.find((m) => m.provider === id);
           const backup = rows.find((m) => m.provider === "groq");
           expect(primary, `${id} ${task}`).toBeDefined();
@@ -315,8 +315,8 @@ describe("provider catalog and custom transport", () => {
           }), learner, options);
           expect(saved.status, `${id} ${task}`).toBe(200);
           const back = (await handleGetSettings(learner, options).json() as AiSettingsView).tasks[task as keyof AiSettingsView["tasks"]];
-          expect(back.selected).toEqual({ provider: id, model: primary!.model });
-          expect(back.backup).toEqual({ provider: "groq", model: backup!.model });
+          expect(back?.selected).toEqual({ provider: id, model: primary!.model });
+          expect(back?.backup).toEqual({ provider: "groq", model: backup!.model });
         }
         handleRemoveKey(learner, id, options);
         const after = await handleGetSettings(learner, options).json() as AiSettingsView;

@@ -2,7 +2,7 @@
 // that tests can call it with a learner and a temporary database.
 import { z } from "zod";
 import { isScreenProvider } from "./screen-providers";
-import type { AiKeyResult, AiTask } from "@/shared/ai-settings";
+import { LOCAL_NO_KEY, LOCAL_PROVIDER, type AiKeyResult, type AiTask } from "@/shared/ai-settings";
 import { isConnectionKey } from "@/shared/provider-key";
 import type { Learner } from "../auth/sessions";
 import { markUnknown, reserve, settle } from "../budget";
@@ -20,7 +20,9 @@ import { transcribeWithRoute } from "./dispatch";
 import { fundingSource, resolveByokTextRoute, type ByokProvider, type CustomProviderRoute } from "./access";
 import { getModelDescriptor, getProviderDescriptor, MODEL_CATALOG, type ProviderId } from "./catalog";
 import { keyFingerprint, MODEL_ID_PATTERN } from "./provider-model-list";
-import { readModelPreferences } from "./settings";
+import { ALL_MODEL_TASKS, choiceForTask, readModelPreferences } from "./settings";
+import { allowedLocalAddress, isLocalKey, LOCAL_TEST_MESSAGES, localModelsAllowed, localRoute, testLocalServer } from "./local-model";
+import { validateLocalAddress } from "./local-address";
 import { openSonioxRealtimeSession, SONIOX_REALTIME_MODEL } from "./soniox-realtime-asr";
 import { openVercelRealtimeSession, VERCEL_REALTIME_MODEL } from "./vercel-realtime-asr";
 import type {
@@ -45,6 +47,8 @@ import { elevenLabsTranscribe } from "./elevenlabs-asr";
 import { openElevenLabsRealtimeSession } from "./elevenlabs-realtime-asr";
 import { vercelTranscribe } from "./vercel-asr";
 import { ModelHttpError, ModelOutputError, ModelTimeoutError } from "./errors";
+import { LOCAL_PROBLEM_MESSAGES } from "@/shared/local-model-copy";
+import { LOCAL_MODEL_TIMEOUT_MS, localProblemOf } from "./local-model";
 import type { MetaTranscribeInput } from "./meta-asr";
 
 export interface HandlerOptions extends KeyStoreOptions {
@@ -57,12 +61,12 @@ export interface HandlerOptions extends KeyStoreOptions {
 
 const Choice = z.object({ provider: z.string().max(32), model: z.string().regex(MODEL_ID_PATTERN) }).strict();
 const ChoiceRequest = z.object({
-  task: z.enum(["dictation", "writing", "practice"]),
+  task: z.enum(ALL_MODEL_TASKS),
   primary: Choice,
   backup: Choice.nullable(),
 }).strict();
 const CheckRequest = z.object({
-  task: z.enum(["writing", "practice", "dictation"]),
+  task: z.enum(ALL_MODEL_TASKS),
   provider: z.string().max(32),
   model: z.string().max(160),
 }).strict();
@@ -70,17 +74,20 @@ const KeyRequest = z.object({
   key: z.string().max(600),
   name: z.string().trim().max(40).optional(),
   address: z.string().max(200).optional(),
+  // A local model typed by hand.
+  model: z.string().trim().max(160).optional(),
 }).strict();
 
 function isKnownProvider(provider: string): boolean {
-  return provider === CUSTOM_PROVIDER || isScreenProvider(provider);
+  return provider === CUSTOM_PROVIDER || isScreenProvider(provider) ||
+    (provider === LOCAL_PROVIDER && localModelsAllowed(getConfig()));
 }
 
 export function handleGetSettings(learner: Learner, options: HandlerOptions = {}): Response {
   return jsonOk(buildSettingsView(learner.id, options));
 }
 
-const SETTINGS_TASKS = new Set<AiTask>(["dictation", "writing", "practice"]);
+const SETTINGS_TASKS = new Set<AiTask>(ALL_MODEL_TASKS);
 
 // The settings page load: the same sync view plus the async full model list
 // per task, refreshed from each connected provider's own list.
@@ -133,14 +140,14 @@ export async function handleCheckModel(
   if (fundingSource(learner.id, db) !== "byok") {
     return jsonOk<AiKeyResult>({ ok: false, message: KEY_BYOK_REQUIRED_MESSAGE });
   }
-  const saved = readModelPreferences(learner.id, db).tasks[body.task];
-  const matches = [saved?.primary, saved?.fallback].some((choice) =>
+  const saved = choiceForTask(readModelPreferences(learner.id, db), body.task);
+  const matches = [saved.primary, saved.fallback].some((choice) =>
     choice?.provider === body.provider && choice.model === body.model);
   if (!matches || !isKnownProvider(body.provider)) {
     return jsonError("invalid_request", 400, "Probe the task's saved model.");
   }
   const entry = getModelDescriptor(body.provider, body.model);
-  const catalogued = entry?.verified === true && entry.tasks.includes(body.task === "writing" ? "Writing" : body.task === "practice" ? "Practice" : "Dictation");
+  const catalogued = entry?.verified === true && entry.tasks.includes(body.task === "writing" ? "Writing" : body.task === "dictation" ? "Dictation" : "Practice");
   const key = readProviderKey(learner.id, body.provider, options);
   if (!key) return jsonError("not_found");
   // Checked models of a connected provider are never probed again: no
@@ -207,7 +214,8 @@ async function probeUncheckedModel(
   try {
     const route = {
       ...resolveByokTextRoute(provider as ByokProvider, model, "fast", key, undefined, learnerId,
-        customRouteForProbe(learnerId, provider, model, options)),
+        provider === LOCAL_PROVIDER ? localRoute(listStoredKeys(learnerId, { db }), config)
+          : customRouteForProbe(learnerId, provider, model, options)),
       // The probe pins a single upstream so one answer proves the model;
       // normal requests never override the person's presets.
       ...(provider === "openrouter" ? { singleUpstream: true } : {}),
@@ -229,6 +237,7 @@ async function probeUncheckedModel(
       },
       maxTokens: 2048,
       temperature: 0,
+      ...(provider === LOCAL_PROVIDER ? { timeoutMs: LOCAL_MODEL_TIMEOUT_MS } : {}),
     };
     const providerCall: ProviderCallPolicy = {
       provider: route.provider,
@@ -252,10 +261,13 @@ async function probeUncheckedModel(
       const parsed: unknown = JSON.parse(result.content);
       if (isProbeAnswer(parsed)) return { ok: true, message: "Works" };
     } catch { /* Falls through to the format verdict below. */ }
+    if (provider === LOCAL_PROVIDER) return { ok: false, message: LOCAL_PROBLEM_MESSAGES.format };
     return { ok: false, message: "Did not answer in the format gloss needs" };
   } catch (error) {
     if (error instanceof ModelTimeoutError) markUnknown(reservation.id, reservationDeps);
     else settle(reservation.id, 0, reservationDeps);
+    const local = provider === LOCAL_PROVIDER ? localProblemOf(error) : null;
+    if (local) return { ok: false, message: LOCAL_PROBLEM_MESSAGES[local] };
     // 400 from the provider means the shape was refused: a format mismatch,
     // not an access verdict. Only explicit 401/403 blame the key.
     if (error instanceof ModelOutputError ||
@@ -579,6 +591,7 @@ export async function handleAddKey(
   if (!isKnownProvider(provider)) return jsonError("not_found");
   let body: z.infer<typeof KeyRequest>;
   try { body = KeyRequest.parse(await readBoundedJson(request)); } catch (error) { return requestBodyErrorResponse(error); }
+  if (provider === LOCAL_PROVIDER) return addLocalModel(body, learner, options);
   const key = body.key.trim();
   let address: string | undefined;
   if (provider === CUSTOM_PROVIDER) {
@@ -631,6 +644,38 @@ export async function handleAddKey(
   return jsonOk<AiKeyResult>({ ok: true });
 }
 
+// A local server is asked for its model list only: loading a model can take a
+// minute, and the chosen one is tried right after it is picked.
+async function addLocalModel(
+  body: z.infer<typeof KeyRequest>, learner: Learner, options: HandlerOptions,
+): Promise<Response> {
+  const refuse = (message: string) => jsonOk<AiKeyResult>({ ok: false, message });
+  if (!validateLocalAddress(body.address ?? "")) return refuse(LOCAL_TEST_MESSAGES.invalid);
+  const address = allowedLocalAddress(body.address, getConfig());
+  if (!address) return refuse(LOCAL_TEST_MESSAGES.notAllowed);
+  const key = body.key.trim() || LOCAL_NO_KEY;
+  if (!isLocalKey(key)) return refuse(LOCAL_TEST_MESSAGES.key);
+  const model = body.model || undefined;
+  if (model && !MODEL_ID_PATTERN.test(model)) return refuse(LOCAL_TEST_MESSAGES.model);
+  const result = await testLocalServer(address, key, model, options);
+  if (!result.ok) return refuse(result.message ?? LOCAL_TEST_MESSAGES.offline);
+  clearCheckResults(learner.id, LOCAL_PROVIDER);
+  if (options.embeddedLocalMode ?? isEmbeddedLocalModeActive(getConfig())) {
+    const storedKey = {
+      provider: LOCAL_PROVIDER, label: null, address, models: result.models ?? [],
+      addedAt: (options.now ?? new Date()).toISOString(),
+    };
+    settleChoices(learner.id, options, storedKey);
+    return jsonOk<AiKeyResult>({ ok: true, storedKey });
+  }
+  const db = options.db ?? getDb();
+  saveProviderKey(learner.id, LOCAL_PROVIDER, key, { address, models: result.models }, options);
+  // From here on the learner uses their own models, never the operator's keys.
+  db.prepare("UPDATE learners SET funding_source = 'byok' WHERE id = ? AND funding_source = 'hosted'").run(learner.id);
+  settleChoices(learner.id, options);
+  return jsonOk<AiKeyResult>({ ok: true });
+}
+
 export async function handleTestKey(
   learner: Learner, provider: string, options: HandlerOptions = {}, selectedModel?: string,
 ): Promise<Response> {
@@ -641,6 +686,12 @@ export async function handleTestKey(
   const key = readProviderKey(learner.id, provider, options);
   if (!key) return jsonError("not_found");
   const stored = listStoredKeys(learner.id, options).find((item) => item.provider === provider);
+  if (provider === LOCAL_PROVIDER) {
+    const local = localRoute(stored ? [stored] : [], getConfig());
+    if (!local) return jsonOk<AiKeyResult>({ ok: false, message: LOCAL_TEST_MESSAGES.notAllowed });
+    const result = await testLocalServer(local.baseUrl, key, undefined, options);
+    return jsonOk<AiKeyResult>(result.ok ? { ok: true } : { ok: false, message: result.message ?? LOCAL_TEST_MESSAGES.offline });
+  }
   const address = stored?.address;
   const result = await checkProviderWithGloss(learner, provider, key, options,
     address ? { address, models: stored?.models ?? [] } : undefined, selectedModel);

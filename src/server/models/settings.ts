@@ -1,10 +1,13 @@
 import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { getDb, immediate } from "../db";
-import { defaultTaskForRole } from "./roles";
+import { defaultTaskForRole, type ModelTask } from "./roles";
 
+// Every learner has a choice for these. "answers" follows "practice" until it
+// gets its own.
 export const MODEL_TASKS = ["dictation", "writing", "practice"] as const;
-export type ModelTask = (typeof MODEL_TASKS)[number];
+export const ALL_MODEL_TASKS = [...MODEL_TASKS, "answers"] as const satisfies readonly ModelTask[];
+export type { ModelTask };
 
 export interface ModelChoice {
   provider: string;
@@ -17,7 +20,7 @@ export interface TaskModelChoice {
 }
 
 export interface LearnerModelPreferences {
-  tasks: Record<ModelTask, TaskModelChoice>;
+  tasks: Record<(typeof MODEL_TASKS)[number], TaskModelChoice> & { answers?: TaskModelChoice };
   // One optional role override, matching the single override control in settings.
   roleOverride?: { role: string; task: ModelTask };
 }
@@ -29,6 +32,10 @@ const EMPTY_PREFERENCES: LearnerModelPreferences = Object.freeze({
     practice: { primary: { provider: "openrouter", model: "meta/muse-spark-1.3" } },
   },
 });
+
+export function choiceForTask(preferences: LearnerModelPreferences, task: ModelTask): TaskModelChoice {
+  return task === "answers" ? preferences.tasks.answers ?? preferences.tasks.practice : preferences.tasks[task];
+}
 
 export function defaultModelPreferences(): LearnerModelPreferences {
   return structuredClone(EMPTY_PREFERENCES);
@@ -62,7 +69,7 @@ export function taskSettingsSnapshot(preferencesJson: string | null, role: strin
     (preferencesJson === null ? null : defaultModelPreferences());
   const override = preferences?.roleOverride;
   const task = override?.role === role ? override.task : defaultTaskForRole(role);
-  const choice = preferences?.tasks[task];
+  const choice = preferences ? choiceForTask(preferences, task) : undefined;
   return createHash("sha256")
     .update(JSON.stringify([task, choice?.primary ?? null, choice?.fallback ?? null]))
     .digest("hex");
@@ -109,16 +116,16 @@ function parsePreferences(value: unknown): LearnerModelPreferences {
     throw new TypeError("Model preferences may not contain provider credentials");
   }
   const taskKeys = Object.keys(tasksValue);
-  if (taskKeys.length !== MODEL_TASKS.length || MODEL_TASKS.some((task) => !Object.hasOwn(tasksValue, task))) {
+  if (taskKeys.some((key) => !(ALL_MODEL_TASKS as readonly string[]).includes(key)) || MODEL_TASKS.some((task) => !Object.hasOwn(tasksValue, task))) {
     throw new TypeError("All model tasks are required");
   }
-  const tasks = Object.fromEntries(MODEL_TASKS.map((task) => [task, parseTaskChoice(tasksValue[task])])) as
-    Record<ModelTask, TaskModelChoice>;
+  const tasks = Object.fromEntries(ALL_MODEL_TASKS.filter((task) => tasksValue[task] !== undefined)
+    .map((task) => [task, parseTaskChoice(tasksValue[task])])) as LearnerModelPreferences["tasks"];
   let roleOverride: LearnerModelPreferences["roleOverride"];
   if (value.roleOverride !== undefined) {
     if (!isRecord(value.roleOverride) || typeof value.roleOverride.role !== "string" ||
       !/^[a-z][a-z0-9_]{0,63}$/.test(value.roleOverride.role) ||
-      typeof value.roleOverride.task !== "string" || !MODEL_TASKS.includes(value.roleOverride.task as ModelTask) ||
+      typeof value.roleOverride.task !== "string" || !ALL_MODEL_TASKS.includes(value.roleOverride.task as ModelTask) ||
       Object.keys(value.roleOverride).some((key) => key !== "role" && key !== "task")) {
       throw new TypeError("Invalid role override");
     }

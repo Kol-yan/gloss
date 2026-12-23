@@ -12,7 +12,8 @@ import { evaluatePracticeOutput, unavailablePracticeOutput } from "@/server/prac
 import { fundingSource, providerAccessForRequest, usesBrowserKey, type ProviderAccess } from "@/server/models/access";
 import { setupMessage } from "@/shared/provider-key-copy";
 import { QuotaExceededError } from "@/server/errors";
-import { ModelNotConfiguredError } from "@/server/models/errors";
+import { localModelProblem, ModelNotConfiguredError } from "@/server/models/errors";
+import { LOCAL_PROBLEM_MESSAGES } from "@/shared/local-model-copy";
 import { TODAY_FREE_CHECKS_USED_UP } from "@/shared/quota-messages";
 
 export async function POST(request: Request, context: { params: Promise<{ sessionId: string }> }) {
@@ -49,11 +50,12 @@ export async function POST(request: Request, context: { params: Promise<{ sessio
         }, deps);
       } catch (error) {
         const setupCode = modelSetupErrorCode(error);
+        const localProblem = localModelProblem(error);
         result = error instanceof QuotaExceededError
           ? unavailablePracticeOutput(`${TODAY_FREE_CHECKS_USED_UP} Your answer wasn't checked.`)
           : setupCode
             ? unavailablePracticeOutput(setupMessage(setupCode, fundingSource(learner.id) !== "byok" ? "hosted" : usesBrowserKey(learner.id) ? "browser" : "server") ?? "We could not check this response just now.")
-            : unavailablePracticeOutput();
+            : unavailablePracticeOutput(localProblem ? LOCAL_PROBLEM_MESSAGES[localProblem] : undefined);
       }
       evaluation = savePracticeOutputEvaluation(learner.id, input.exerciseId, claim.requestHash, result);
     }

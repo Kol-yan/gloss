@@ -36,11 +36,14 @@
 // - ElevenLabs /v1/models: a bare array with can_do_text_to_speech style
 //   flags and NO documented speech-to-text flag, so speech stays on the
 //   catalog list (documented limitation).
+// - Local (Ollama, LM Studio): the same list from the saved address, without
+//   the embedding models both programs mix in.
 // - Custom: the saved public address's own { data: [{ id }] } list.
 import { createHash } from "node:crypto";
 import { getProviderDescriptor, type ModelTask } from "./catalog";
 import { getConfig } from "../config";
 import { createPinnedCustomFetcher, validateCustomAddress } from "./key-test";
+import { allowedLocalAddress, createLocalFetcher, isLocalTextModel, LOCAL_PROVIDER, localAuthorization } from "./local-model";
 
 export type ProviderModelFetcher = (url: string, init: RequestInit) => Promise<Response>;
 export type HostResolver = (host: string) => Promise<string[]>;
@@ -70,6 +73,8 @@ export interface DiscoveryOptions {
 }
 
 const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+// A person downloads a local model and looks for it at once.
+const LOCAL_CACHE_TTL_MS = 15_000;
 const MAX_ENTRIES = 64;
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
 const MAX_ROWS = 10000;
@@ -301,6 +306,12 @@ function readCustomEntry(raw: unknown): DiscoveredModel | null {
   return { id, name: boundedName(id, raw.name), speechExplicit: false, textExplicit: true };
 }
 
+function readLocalEntry(raw: unknown): DiscoveredModel | null {
+  if (!isRecord(raw) || !isLocalTextModel(raw.id)) return null;
+  // The id is the name people know from "ollama pull" and LM Studio.
+  return { id: raw.id, name: raw.id.slice(0, MAX_NAME_CHARS), speechExplicit: false, textExplicit: true };
+}
+
 const READERS: Readonly<Record<string, (raw: unknown) => DiscoveredModel | null>> = {
   openrouter: readOpenRouterEntry,
   groq: readGenericEntry,
@@ -314,6 +325,7 @@ const READERS: Readonly<Record<string, (raw: unknown) => DiscoveredModel | null>
   soniox: readSonioxEntry,
   "gemini-compatible": readGeminiNativeEntry,
   custom: readCustomEntry,
+  [LOCAL_PROVIDER]: readLocalEntry,
 };
 
 function readEntry(provider: string, raw: unknown): DiscoveredModel | null {
@@ -327,6 +339,7 @@ function readFallbackEntry(provider: string, raw: unknown): DiscoveredModel | nu
 
 function discoveryHeaders(provider: string, apiKey: string): Record<string, string> {
   if (provider === "elevenlabs") return { "xi-api-key": apiKey, Accept: "application/json" };
+  if (provider === LOCAL_PROVIDER) return { Accept: "application/json", ...localAuthorization(apiKey) };
   if (provider === "gemini-compatible") {
     return { Authorization: `Bearer ${apiKey}`, "x-goog-api-key": apiKey, Accept: "application/json" };
   }
@@ -341,6 +354,10 @@ function discoveryUrl(provider: string, baseUrl: string, pageToken?: string): st
     const nativeBase = baseUrl.replace(/\/openai\/?$/, "");
     if (!nativeBase || nativeBase === baseUrl) return null;
     return pageToken ? `${nativeBase}/models?pageToken=${encodeURIComponent(pageToken)}` : `${nativeBase}/models`;
+  }
+  if (provider === LOCAL_PROVIDER) {
+    const address = allowedLocalAddress(baseUrl, getConfig());
+    return address && address === baseUrl ? `${address}/models` : null;
   }
   if (provider === "custom") {
     const address = validateCustomAddress(baseUrl);
@@ -386,6 +403,10 @@ async function readBoundedJson(response: Response): Promise<unknown | null> {
   }
 }
 
+function hasOwnAddress(provider: string): boolean {
+  return provider === "custom" || provider === LOCAL_PROVIDER;
+}
+
 // Lists the provider's own models through its models endpoint. Every
 // transport failure answers with the stale cache or an empty list; provider
 // error text is never surfaced.
@@ -394,16 +415,17 @@ async function loadProviderModels(
   apiKey: string,
   options: DiscoveryOptions = {},
 ): Promise<ProviderModelDiscovery> {
-  const dbBase = provider === "custom"
+  const ownAddress = hasOwnAddress(provider);
+  const dbBase = ownAddress
     ? options.customBaseUrl
     : getProviderDescriptor(provider)?.baseUrl;
-  const descriptor = provider === "custom" ? undefined : getProviderDescriptor(provider);
-  if (provider !== "custom" && (!descriptor?.enabled || !descriptor.verified)) {
+  const descriptor = ownAddress ? undefined : getProviderDescriptor(provider);
+  if (!ownAddress && (!descriptor?.enabled || !descriptor.verified)) {
     return { models: [], status: "failed" };
   }
   if (!dbBase || !apiKey) return { models: [], status: "failed" };
   const learnerId = options.learnerId ?? "";
-  const key = cacheKey(learnerId, provider, apiKey, provider === "custom" ? dbBase : "");
+  const key = cacheKey(learnerId, provider, apiKey, ownAddress ? dbBase : "");
   const now = options.nowMs ?? Date.now();
   const hit = cache.get(key);
   if (hit && now - hit.at < (hit.ttlMs ?? CACHE_TTL_MS)) {
@@ -415,7 +437,7 @@ async function loadProviderModels(
   if (!fetcher && getConfig().modelMock) return { models: hit?.models ?? [], status: "loaded" };
   const send = fetcher ?? (provider === "custom"
     ? createPinnedCustomFetcher(options.resolver)
-    : fetch);
+    : provider === LOCAL_PROVIDER ? createLocalFetcher(options.resolver) : fetch);
   const seen = new Set<string>();
   const models: DiscoveredModel[] = [];
   const deadline = AbortSignal.timeout(FETCH_TIMEOUT_MS);
@@ -465,7 +487,7 @@ async function loadProviderModels(
     const oldest = cache.keys().next().value;
     if (oldest !== undefined) cache.delete(oldest);
   }
-  cache.set(key, { at: now, models, status: "loaded" });
+  cache.set(key, { at: now, models, status: "loaded", ...(provider === LOCAL_PROVIDER ? { ttlMs: LOCAL_CACHE_TTL_MS } : {}) });
   return { models, status: "loaded" };
 }
 
@@ -474,7 +496,7 @@ export async function discoverProviderModelsWithStatus(
   provider: string, apiKey: string, options: DiscoveryOptions = {},
 ): Promise<ProviderModelDiscovery> {
   const key = cacheKey(options.learnerId ?? "", provider, apiKey,
-    provider === "custom" ? options.customBaseUrl ?? "" : "");
+    hasOwnAddress(provider) ? options.customBaseUrl ?? "" : "");
   const pending = inFlight.get(key);
   if (pending) return pending;
   if (inFlight.size >= MAX_ENTRIES) {
@@ -511,7 +533,7 @@ export function hasCachedProviderModelForTask(
   options: Pick<DiscoveryOptions, "customBaseUrl" | "nowMs"> = {},
 ): boolean {
   const key = cacheKey(learnerId, provider, apiKey,
-    provider === "custom" ? options.customBaseUrl ?? "" : "");
+    hasOwnAddress(provider) ? options.customBaseUrl ?? "" : "");
   const entry = cache.get(key);
   const now = options.nowMs ?? Date.now();
   if (!entry || now - entry.at >= (entry.ttlMs ?? CACHE_TTL_MS)) return false;
@@ -525,7 +547,7 @@ export function hasCachedProviderModelList(
   options: Pick<DiscoveryOptions, "customBaseUrl" | "nowMs"> = {},
 ): boolean {
   const key = cacheKey(learnerId, provider, apiKey,
-    provider === "custom" ? options.customBaseUrl ?? "" : "");
+    hasOwnAddress(provider) ? options.customBaseUrl ?? "" : "");
   const entry = cache.get(key);
   const now = options.nowMs ?? Date.now();
   return Boolean(entry && now - entry.at < (entry.ttlMs ?? CACHE_TTL_MS) &&
