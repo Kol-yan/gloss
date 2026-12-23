@@ -11,8 +11,15 @@ export function cloudAiAvailable(session: MeResponse, hasBrowserKey: boolean, ta
   return session.aiEnabled && (session.keySource !== "browser" || hasBrowserKey);
 }
 
+/** A server started without a provider key, as in a first local run. Nothing was
+ * used up there: AI waits for a key. */
+export function serverHasNoKey(session: MeResponse): boolean {
+  return session.keySource === "hosted" && session.aiTasks?.writing.reason === "missing_key";
+}
+
 /** What is wrong with the learner's key, when that is why AI cannot answer. */
 export function keyProblem(session: MeResponse, access: { hasKey: boolean; keyRejected: boolean }): KeyProblem | null {
+  if (serverHasNoKey(session)) return "provider_key_missing";
   if (session.keySource === "hosted" || !session.aiEnabled) return null;
   if (session.keySource === "browser" && !access.hasKey) return "provider_key_missing";
   return access.keyRejected ? "provider_key_rejected" : null;

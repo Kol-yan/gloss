@@ -132,7 +132,8 @@ src/server       Server only: auth, budget, db, models, proofread, detect, pract
 src/shared       Request and response contracts (Zod), used by client and server
 src/lib          Shared helpers: text normalization, pronunciation
 db/migrations    SQLite schema
-extension        Optional browser extension (unpacked)
+extension        Browser extension
+desktop          Mac app (Rust and Tauri)
 eval             Model-quality corpora, runners and results
 tests            Vitest suite
 ```

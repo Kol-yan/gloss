@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { KeyHint } from "@/components/key-hint";
 import { SettingsPanel } from "@/components/provider-access";
 import { CheckBar } from "@/features/editor/check-bar";
-import { keyProblem } from "@/features/editor/cloud-access";
+import { keyProblem, serverHasNoKey } from "@/features/editor/cloud-access";
 import * as access from "@/features/api/use-access";
 import * as copy from "@/shared/provider-key-copy";
 import type { MeResponse } from "@/shared/contracts";
@@ -54,6 +54,21 @@ describe("what the website says about provider keys", () => {
     expect(keyProblem({ ...session("browser"), aiEnabled: false }, { hasKey: false, keyRejected: false })).toBeNull();
     expect(keyProblem(session("browser"), { hasKey: false, keyRejected: false })).toBe("provider_key_missing");
     expect(keyProblem(session("server"), { hasKey: false, keyRejected: false })).toBeNull();
+  });
+
+  it("asks for a key on a server without one instead of calling a demo used up", () => {
+    const task = { ready: false, provider: null, model: null, reason: "missing_key" as const };
+    const noKey = { ...session("hosted"), aiEnabled: false, aiTasks: { writing: task, practice: task } };
+    expect(serverHasNoKey(noKey)).toBe(true);
+    expect(keyProblem(noKey, { hasKey: false, keyRejected: false })).toBe("provider_key_missing");
+    const paused = { ...task, reason: "ai_disabled" as const };
+    expect(serverHasNoKey({ ...noKey, aiTasks: { writing: paused, practice: paused } })).toBe(false);
+    vi.spyOn(access, "useAccess").mockReturnValue({
+      session: noKey, checked: true, hasKey: false, keyRejected: false, storageNotice: null, sessionRevision: 0, learnerRevision: 0,
+    });
+    const settings = renderToStaticMarkup(createElement(SettingsPanel));
+    expect(settings).toContain(copy.SERVER_HAS_NO_KEY);
+    expect(settings).not.toContain("demo");
   });
 
   it("keeps the sentences in one module and does not promise OpenRouter only", () => {

@@ -25,6 +25,14 @@ describe("loadConfig", () => {
     expect(loadConfig({ OWNER_FUNDED_UNTIL: "" }).ownerFundedUntil).toBeUndefined();
   });
 
+  it("lets a private loopback server sign in more guests, and no other server", () => {
+    const local = { GLOSS_LOCAL_GUEST_ACCESS: "true", GLOSSY_PUBLIC_URL: "http://127.0.0.1:3000" };
+    expect(loadConfig(local).guestDailyIpLimit).toBe(50);
+    expect(loadConfig({ ...local, GUEST_DAILY_IP_LIMIT: "2" }).guestDailyIpLimit).toBe(2);
+    expect(loadConfig({ ...local, GLOSSY_PUBLIC_URL: "https://gloss.example" }).guestDailyIpLimit).toBe(3);
+    expect(loadConfig({ ...local, TURNSTILE_SITE_KEY: "site" }).guestDailyIpLimit).toBe(3);
+  });
+
   it("treats blank values as unset", () => {
     const config = loadConfig({ META_API_KEY: "", AI_ENABLED: "", DAILY_BUDGET_USD: " " });
     expect(config.meta.apiKey).toBeUndefined();

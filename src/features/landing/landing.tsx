@@ -18,7 +18,7 @@ const GITHUB = "https://github.com/Kol-yan/gloss";
 
 // Each tile shows a real gloss screen with the whole sentence inside it, never cut at an edge.
 const BLOCKS = [
-  { title: "Check as you write", text: "Grammar and punctuation, in the Gloss editor, the Mac app and supported text fields.", image: "/landing/tile-check.png", width: 721, height: 324 },
+  { title: "Check as you write", text: "Grammar and punctuation, in the gloss editor, the Mac app and supported text fields.", image: "/landing/tile-check.png", width: 721, height: 324 },
   { title: "Dictate", text: "Hold a key, speak, and clean text lands where you were typing.", image: "/landing/tile-dictate.png", width: 502, height: 193 },
   { title: "Keep your words", text: "Save words and phrases. gloss marks them again when you write.", image: "/landing/tile-words.png", width: 721, height: 335 },
 ] as const;
@@ -27,18 +27,18 @@ const TOOLS = [
   {
     icon: "laptop",
     title: "Mac app",
-    line: "alpha for Apple silicon — dictate and check in supported apps",
+    line: "alpha for Apple silicon — check and dictate in other apps",
     href: "/download/mac",
-    label: "Mac app download status and source build",
-    action: "Status",
+    label: "Get the Mac app",
+    action: "Get",
   },
   {
     icon: "browser",
     title: "Chrome extension",
     line: "alpha — checks supported text fields as you type",
     href: "/download/extension",
-    label: "Chrome extension download status and source build",
-    action: "Status",
+    label: "Get the Chrome extension",
+    action: "Get",
   },
   {
     icon: "highlighter",
@@ -63,19 +63,17 @@ export function Landing({ demo = false }: { demo?: boolean }) {
           </Link>
           <h1 id="landing-headline">Write it right. Then make the words your own.</h1>
           <p className="landing-lede">
-            <BrandedText text="gloss checks your English as you type in the editor and the extension, and turns words from your own writing into practice." />
+            <BrandedText text="gloss checks your English as you type, in the browser and on your Mac, and turns words from your own writing into practice." />
           </p>
           <div className="landing-actions">
-            <a href="#tools" className={buttonClasses("primary", "md")}>Get gloss for Mac</a>
-            <a href="/download/mac" className="landing-quiet-link">Download status</a>
+            <Link href="/install#mac" className={buttonClasses("primary", "md")}>Get gloss for Mac</Link>
             <a href="#tools" className={buttonClasses("quiet", "md", "landing-scroll")}>All downloads</a>
           </div>
           <p className="landing-quiet">Free local grammar checks · Open source · Bring your own AI key for cloud features</p>
           <p className="landing-practice">
             Short vocabulary practice: write, save the words gloss picks out, then recall them
-            from memory in quick rounds. Practice runs in the local Mac app or a self-hosted
-            copy — <a href="/install">see how to run gloss yourself</a>; this page is only the
-            front door.
+            from memory in quick rounds. Practice needs your own AI key and runs in the Mac app
+            or on <a href={`${GITHUB}#run-it-locally`}>your own computer or server</a>.
           </p>
         </div>
         <HeroLoop />
@@ -102,7 +100,7 @@ export function Landing({ demo = false }: { demo?: boolean }) {
       <section aria-labelledby="landing-learn-title" className="landing-learn">
         <div className="landing-inner">
           <h2 id="landing-learn-title">Turn the words you know into words you use.</h2>
-          <p className="landing-practice">A word you save from your own English writing comes back here: first recognise it, then recall it from a situation and use it in a sentence of your own.</p>
+          <p className="landing-practice">A word you save from your own English writing comes back here: first recognize it, then recall it from a situation and use it in a sentence of your own.</p>
           <figure className="landing-example">
             <figcaption>One practice round, from a sample example</figcaption>
             <ol className="landing-example-steps">

@@ -1,0 +1,49 @@
+name: Bug report
+description: Something in gloss does not work as it should
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Issues are public. Please leave out private text and API keys.
+        For a security problem, use the [private form](https://github.com/Kol-yan/gloss/security/advisories/new) instead.
+  - type: dropdown
+    id: product
+    attributes:
+      label: Where does it happen?
+      multiple: true
+      options:
+        - Mac app
+        - Browser extension
+        - Web app or my own server
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: |
+        **Mac app:** open Settings and choose **Copy version**.
+        **Extension:** copy the line at the bottom of its popup or settings.
+        **Web app:** the release tag, or the output of `git rev-parse --short HEAD`.
+      placeholder: gloss 0.1.0-alpha.1 (build 12), engine 0.1.0-alpha.1, macOS
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: What did you do, and what happened?
+      description: List the steps, then the result. A made-up sentence that shows the problem helps a lot.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect?
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: System, browser and site or app
+      placeholder: macOS 15.2, Chrome 143, a comment field on github.com

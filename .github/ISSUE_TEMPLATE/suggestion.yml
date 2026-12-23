@@ -1,0 +1,18 @@
+name: Suggestion
+description: An idea that would make gloss more useful
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: The [roadmap](https://github.com/Kol-yan/gloss/blob/main/ROADMAP.md) shows what is already planned.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+      description: Describe the situation and what gets in the way today.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would help?

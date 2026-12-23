@@ -1,6 +1,6 @@
 # gloss desktop
 
-Status: macOS alpha for Apple silicon; microphone dictation still needs a manual check.
+Status: alpha for Macs with Apple silicon (M1 or newer). Windows and Linux are not released.
 
 A menu-bar app (tray icon on Windows and Linux) that brings gloss to every app
 on your computer:
@@ -44,8 +44,11 @@ You need macOS 11 or later, the Xcode command line tools
 2. **Start the desktop app** in development mode:
 
    ```bash
-   npm run tauri dev
+   APPLE_SIGNING_IDENTITY="-" npm run tauri dev
    ```
+
+   The `-` signs the build for this Mac only. Leave it out if you sign with your
+   own certificate.
 
    Tauri builds today's standalone server, stages a matching official Node
    runtime, verifies its published SHA-256 checksum, strips macOS debug symbols
@@ -79,7 +82,7 @@ app for model-backed features. macOS Keychain stores provider keys.
 
 ```bash
 cd desktop
-npm run tauri build -- --bundles app,dmg
+APPLE_SIGNING_IDENTITY="-" npm run tauri build -- --bundles app,dmg
 ```
 
 The app and disk image are in `src-tauri/target/<native-target>/release/bundle/`.
@@ -104,8 +107,10 @@ xattr -dr com.apple.quarantine /Applications/gloss.app
 ```
 
 GitHub's unsigned artifact is ad-hoc signed; after installing a new build,
-turn gloss off and on again in the Accessibility list. The local Tauri config
-uses the `Gloss Local Signing` identity created on the owner's Mac. To sign and
+turn gloss off and on again in the Accessibility list. Without
+`APPLE_SIGNING_IDENTITY`, a local build looks for a certificate named
+`Gloss Local Signing`; create one in Keychain Access to keep the Accessibility
+permission between builds. To sign and
 notarize public releases instead, add the
 repository secrets `APPLE_CERTIFICATE` (base64 `.p12`),
 `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`, `APPLE_ID`,

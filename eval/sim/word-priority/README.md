@@ -7,7 +7,7 @@ Run from the repository root, with the installed dependencies:
 ```
 
 No server, browser, credentials or paid calls are needed. Each run opens an
-in-memory SQLite database with the real migrations. Model roles use the
+in-memory SQLite database with the real migrations and takes about 25 seconds. Model roles use the
 repository's deterministic mock provider; `fetch` is blocked and the harness
 checks that mock reservations occur without network attempts. All learner data
 is synthetic.
@@ -24,9 +24,8 @@ quality.
 
 Six personas start at A2, B1, B2, B2, C1 and C1. They include regular practice
 with and without personal saves, plus an irregular saver whose 30 sessions span
-gaps of different lengths. The original four personas remain unchanged for
-comparison with the Nov 6 output. A real 24-entry Word check round gets
-synthetic answers. The four original personas each receive eight saved
+gaps of different lengths. A real 24-entry Word check round gets
+synthetic answers. Four personas each receive eight saved
 expression fixtures through valid suggestion/expressions rows: six familiar
 but unused and two new. The irregular saver receives three; the advanced
 no-saves persona receives none. Saved fixture metadata stays separate from the
@@ -34,10 +33,9 @@ engine source and curated frequency band. Production code materializes these
 fixtures as words.
 Word bands first consult the generated Google Books Ngram table
 (`src/server/learning/priority/frequency-bands-data.ts`: 159812 words,
-1483383 bytes); a curated band still wins at every call site, and the old
-rule-based estimate is only the fallback for table misses. In this run the
-baseline engineer band mix and first-session order match the committed HEAD
-outputs, so the new table did not displace any curated band.
+1483383 bytes); the rule-based estimate is only the fallback for table misses.
+A saved expression takes its band from this table even when a curated starter
+entry has the same text; starter words keep their curated band.
 No ongoing saves are simulated. One extra engineer run keeps the same practice
 pattern and adds a deterministic English dictation fixture. It calls the
 production `recordSpeechEvidence` journal before the day's session with a
@@ -101,7 +99,30 @@ calendar-day wait from save to first selected task, same-day repeats, and the
 independent-use journal evidence for each Active word. A profile with no saves
 reports the saved-word wait as not applicable.
 
-Outputs:
+## Last recorded run
+
+Run on 2026-12-22 with seed 20261105: 24 runs, 720 sessions, 5563 answers, no
+network attempts. The normal ("baseline") runs:
+
+| Persona | Level | Saved | Words at start / end | New / Ready / review tasks | Correct | Longest wait for a saved word |
+|---|---|---:|---:|---|---:|---:|
+| engineer | B2 | 8 | 23 / 49 | 32 / 172 / 36 | 166 of 240 | 2 days |
+| marketing | B2 | 8 | 23 / 49 | 32 / 162 / 46 | 157 of 240 | 2 days |
+| researcher | C1 | 8 | 28 / 57 | 30 / 183 / 27 | 177 of 240 | 2 days |
+| beginner | B1 | 8 | 24 / 48 | 30 / 187 / 23 | 183 of 240 | 2 days |
+| advanced_no_saves | C1 | 0 | 17 / 52 | 30 / 189 / 21 | 182 of 240 | none saved |
+| irregular_saver | A2 | 3 | 23 / 49 | 30 / 174 / 36 | 177 of 240 | 1 day |
+
+- No word came back before its return date, and none appeared in more than three
+  sessions in a row.
+- Practice alone never made a word Active. In the dictation run one word did,
+  after independent use on two separate days.
+
+These are results of the rules with synthetic answers, not of human learning.
+
+## Output files
+
+The run writes about 25 MB to `results/`, which Git ignores:
 
 - `results/simulation.json`: inputs, diagnostics and all runs.
 - `results/answers.csv`: every selected word, answer, probability, state and return time.
@@ -111,8 +132,8 @@ Outputs:
 - `results/MEASUREMENTS.md`: compact diagnostics, transitions and coverage statistics.
 - `results/reproducibility.json`: canonical result hash, replay check, mock
   provider reservations and blocked network attempts.
-- `results/manifest.json`: git revision and SHA-256 for every source and output.
+- `results/manifest.json`: git revision and SHA-256 of the listed sources and outputs.
 
 The baseline engineer run is repeated internally and compared in full. Repeating
-the command produces identical result artifacts. Assertions protect experiment
+the command on the same revision produces identical files. Assertions protect experiment
 boundaries and diagnostic observations; no production rules are reimplemented.

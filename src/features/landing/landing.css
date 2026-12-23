@@ -73,28 +73,6 @@
   padding-bottom: 4px;
 }
 
-.landing-quiet-link {
-  display: inline-flex;
-  min-height: 38px;
-  align-items: center;
-  justify-content: center;
-  padding: 6px 2px;
-  background: transparent;
-  color: var(--color-ink-muted);
-  font: inherit;
-  font-size: 14px;
-  font-weight: 600;
-  text-decoration: none;
-  white-space: nowrap;
-}
-
-.landing-quiet-link:hover,
-.landing-quiet-link:focus-visible {
-  color: var(--color-ink);
-  text-decoration: underline;
-  text-underline-offset: 3px;
-}
-
 .landing-example {
   margin: 20px 0 0;
   max-width: 52ch;

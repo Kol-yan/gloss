@@ -17,9 +17,10 @@ export function learnerStatus(learner: Learner, deps: BudgetDeps = {}, request?:
   const localDesktop = isEmbeddedLocalModeActive(config);
   const statusDeps = { ...deps, config };
   const quotas = getQuotaUsage(learner, statusDeps);
+  const hostedKey = hasValidHostedKey(config.openRouter.apiKey);
   const aiEnabled = accessMode === "byok"
     ? isAiEnabled(statusDeps)
-    : getBudgetStatus(statusDeps).aiAvailable && hasValidHostedKey(config.openRouter.apiKey);
+    : getBudgetStatus(statusDeps).aiAvailable && hostedKey;
   // In embedded mode the app, not the browser, owns the provider keys. A BYOK
   // learner is ready only when the kill switch is on and a saved key resolves;
   // missing or unreadable keys are simply "not ready", never an error here.
@@ -28,7 +29,7 @@ export function learnerStatus(learner: Learner, deps: BudgetDeps = {}, request?:
   const aiReady = accessMode === "byok" && source !== "browser"
     ? aiEnabled && hasSavedProviderKey(learner, { db: deps.db, embeddedLocalMode: localDesktop })
     : aiEnabled && (source !== "browser" || browserKeyReady);
-  const aiTasks = source === "browser" ? browserTasks(aiEnabled, browserKeyReady) : taskReadiness(learner, accessMode, aiEnabled, aiReady, { db: deps.db, embeddedLocalMode: localDesktop });
+  const aiTasks = source === "browser" ? browserTasks(aiEnabled, browserKeyReady) : taskReadiness(learner, accessMode, aiEnabled, aiReady, !hostedKey && isAiEnabled(statusDeps), { db: deps.db, embeddedLocalMode: localDesktop });
   return MeResponse.parse({
     learner: {
       id: learner.id,
@@ -79,12 +80,14 @@ function taskReadiness(
   accessMode: string,
   aiEnabled: boolean,
   aiReady: boolean,
+  needsHostedKey: boolean,
   options: KeyStoreOptions,
 ): NonNullable<MeResponse["aiTasks"]> {
   const task = (ready: boolean, provider: string | null, model: string | null, reason: TaskReadiness["reason"]): TaskReadiness =>
     ({ ready, provider, model, reason: ready ? null : reason });
   if (accessMode !== "byok") {
-    const reason = aiEnabled ? "missing_key" : "ai_disabled";
+    // A server that never had a key is not a paused or used-up demo.
+    const reason = needsHostedKey ? "missing_key" : "ai_disabled";
     return { writing: task(aiReady, null, null, reason), practice: task(aiReady, null, null, reason) };
   }
   if (!aiEnabled) {

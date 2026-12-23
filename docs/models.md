@@ -26,7 +26,8 @@ supported `openai/gpt-oss-120b:floor` and
 refused. If price overrides are configured, each can raise but not lower the
 listed model's table price; a price override does not enable an unknown model.
 Visitors who bring their own keys can choose a provider and model for each task
-in AI Settings (see [Visitor keys](#visitor-keys)).
+in the Mac app (see [Visitor keys](#visitor-keys)). In the web app a visitor
+adds an OpenRouter key and gloss uses its default models.
 
 ### A verified BYOK starting point: GPT-OSS 120B on Groq
 
@@ -36,7 +37,6 @@ includes GPT-OSS 120B on Groq for the Writing and Practice text tasks
 generation, practice translations, and dictation clean-up). Choose it per
 task in AI Settings. It does not cover smart-tier evaluation of open-ended
 answers or speech-to-text, and Groq free plans may apply daily rate limits.
-This is a bring-your-own-key option, not a hosted Gloss service.
 
 ## The smart tier: evaluating practice responses
 
@@ -172,10 +172,10 @@ as a timeout, stays counted at its worst case.
 The operator's hosted fast model must be a priced table entry or one of the
 supported `gpt-oss-120b` routes using the table bound; configured price
 overrides may only raise that bound. BYOK text calls may use a verified catalog
-model without a local price entry. For these calls Gloss sends no OpenRouter
+model without a local price entry. For these calls gloss sends no OpenRouter
 `max_price` and has no local per-call money bound. BYOK still observes the
 global AI switch, request-size and role limits, and the cap of two active calls
-per learner and provider connection; Gloss has no per-minute BYOK reservation
+per learner and provider connection; gloss has no per-minute BYOK reservation
 cap. BYOK bypasses hosted daily quotas and hosted spending ceilings.
 
 Adapters do not retry ordinary failures. A recognized provider credits or
@@ -279,10 +279,10 @@ the verified execution catalog. Testing a custom endpoint only checks its
 OpenRouter requests ask it to prefer providers that deny data collection. This
 is a routing preference, not verified zero retention.
 
-BYOK calls have no Gloss daily quotas or operator daily/period spending
+BYOK calls have no gloss daily quotas or operator daily/period spending
 ceilings. They still pass the global AI switch and request-size and role limits,
-with at most two active calls per learner/provider connection and no Gloss
-per-minute reservation cap. Unpriced BYOK models have no Gloss per-call money
+with at most two active calls per learner/provider connection and no gloss
+per-minute reservation cap. Unpriced BYOK models have no gloss per-call money
 bound. BYOK usage does not count against hosted budgets. A missing or failing
 visitor key never falls back to the operator's credentials.
 
