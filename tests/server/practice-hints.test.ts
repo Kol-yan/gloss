@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildPracticeHintSteps, buildStuckPracticeNote, practiceHintLeaks, type PracticeHintData } from "@/server/practice/hints";
+import { buildPracticeHintSteps, buildStuckPracticeNote, hintStepLeaks, practiceHintLeaks, type PracticeHintData } from "@/server/practice/hints";
 import { starterEntry } from "@/server/learning/starter";
 
 function starterHintData(word: string, answerIsMeaning = false): PracticeHintData {
@@ -225,5 +225,28 @@ describe("staged practice hints", () => {
     const hints = buildPracticeHintSteps(data);
     expect(hints.length).toBeGreaterThan(0);
     expect(hints.every((hint) => !practiceHintLeaks(hint, data))).toBe(true);
+  });
+
+  it("leads with the exercise's clue about meaning, not with grammar", () => {
+    const data: PracticeHintData = { ...starterHintData("rule out"), clue: "Think of a doctor who is sure you do not have a cold." };
+    const hints = buildPracticeHintSteps(data);
+    expect(hints[0]).toBe("Think of a doctor who is sure you do not have a cold.");
+    expect(hints.join(" ")).not.toContain("Word structure");
+  });
+
+  it("refuses a clue that gives the word or a secret meaning away, or is one label", () => {
+    const base = { ...starterHintData("rule out"), collocations: [], morphology: null, meaningIsSecret: true };
+    for (const clue of ["phrase", "You rule out a choice when it cannot work.", "You decide that something is impossible or not an option.", "It means that a choice cannot work here."]) {
+      expect(buildPracticeHintSteps({ ...base, clue }), clue).toEqual([]);
+    }
+  });
+
+  it("shows the word in a sentence when the task already shows the word and has no clue", () => {
+    const base = { ...starterHintData("rule out"), collocations: [], meaningIsSecret: true, contextExample: "We cannot rule out a delay." };
+    const hints = buildPracticeHintSteps(base);
+    expect(hints).toEqual(["In a sentence: We cannot rule out a delay."]);
+    expect(hintStepLeaks(hints[0], base)).toBe(false);
+    // Not when the task itself quotes the same sentence.
+    expect(buildPracticeHintSteps({ ...base, question: "Explain it. We cannot rule out a delay." }).join(" ")).not.toContain("In a sentence");
   });
 });

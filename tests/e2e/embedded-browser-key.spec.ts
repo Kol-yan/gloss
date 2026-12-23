@@ -163,14 +163,14 @@ test("embedded Mac handoff with synced Groq: practice, My words, Learning, Check
   } else {
     await sessionRegion.getByRole("textbox").fill(answer);
   }
-  await page.getByRole("button", { name: "Check", exact: true }).click();
+  await page.getByRole("button", { name: /^Check/ }).click();
   // Breakdown of the answered card is visible before moving on.
   await expect(sessionRegion).toContainText("Correct");
   await expect(sessionRegion).toContainText(item.meaning);
   await page.getByRole("button", { name: "Continue" }).click();
-  const familiarity = page.getByRole("radio", { name: /^New to me/ });
-  const checkAnswer = page.getByRole("button", { name: "Check", exact: true });
-  const summary = page.getByRole("heading", { name: /\d+ of \d+ answers correct/ });
+  const familiarity = page.getByRole("radio", { name: /New to me/ });
+  const checkAnswer = page.getByRole("button", { name: /^Check/ });
+  const summary = page.getByRole("heading", { name: /\d+ of \d+ correct/ });
   await expect(familiarity.or(checkAnswer)).toBeVisible();
   if (await familiarity.isVisible()) await familiarity.click();
   // The next card is presented (a fresh answer control), not the summary.

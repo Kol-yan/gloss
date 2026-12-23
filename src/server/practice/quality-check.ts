@@ -97,7 +97,7 @@ export async function practiceExercisePassesQuality(input: {
   const requestId = `practice-quality:${newId()}`;
   const reservation = immediate((tx) => reserve({
     learnerId: input.learnerId,
-    kind: "detect",
+    kind: "practice",
     role: "practice_quality",
     requestId,
     units: 1,

@@ -21,14 +21,14 @@ import type { PracticeSessionClient } from "./practice-session-client";
 export const practiceFixtureTranslation = "\u0430\u0434\u0430\u043f\u0442\u0438\u0440\u043e\u0432\u0430\u0442\u044c\u0441\u044f \u043a \u043d\u043e\u0432\u043e\u0439 \u0441\u0438\u0442\u0443\u0430\u0446\u0438\u0438";
 
 export const practiceFixtureSummaryWords: NonNullable<PracticeSessionFinishResponse["words"]> = [
-  { word: "adapt", beforeStatus: "learning", status: "ready", comesBackText: "in 2 days", checked: true },
-  { word: "concise", beforeStatus: "ready", status: "ready", comesBackText: "tomorrow", checked: true },
-  { word: "bottleneck", beforeStatus: "learning", status: "ready", comesBackText: "in 2 days", checked: true },
-  { word: "steady", beforeStatus: "learning", status: "learning", comesBackText: "tomorrow", checked: true },
-  { word: "align", beforeStatus: "learning", status: "ready", comesBackText: "in 2 days", checked: true },
-  { word: "resolve", beforeStatus: "ready", status: "ready", comesBackText: "tomorrow", checked: true },
-  { word: "reluctant", beforeStatus: "learning", status: "learning", comesBackText: "tomorrow", checked: true },
-  { word: "thorough", beforeStatus: "ready", status: "ready", comesBackText: "in 2 days", checked: true },
+  { word: "adapt", beforeStatus: "learning", status: "ready", comesBackText: "in 2 days", checked: true, outcome: "correct" },
+  { word: "concise", beforeStatus: "ready", status: "ready", comesBackText: "tomorrow", checked: true, outcome: "correct" },
+  { word: "bottleneck", beforeStatus: "learning", status: "ready", comesBackText: "in 2 days", checked: true, outcome: "correct" },
+  { word: "steady", beforeStatus: "learning", status: "learning", comesBackText: "tomorrow", checked: true, outcome: "correct" },
+  { word: "align", beforeStatus: "learning", status: "ready", comesBackText: "in 2 days", checked: true, outcome: "correct" },
+  { word: "resolve", beforeStatus: "ready", status: "ready", comesBackText: "tomorrow", checked: true, outcome: "correct" },
+  { word: "reluctant", beforeStatus: "learning", status: "learning", comesBackText: "tomorrow", checked: true, outcome: "correct" },
+  { word: "thorough", beforeStatus: "ready", status: "ready", comesBackText: "in 2 days", checked: true, outcome: "correct" },
 ];
 
 // A round with one right answer, one miss and one skip, to prove each word says how it went.
@@ -42,10 +42,26 @@ export const practiceFixtureMixedWords: NonNullable<PracticeSessionFinishRespons
 // end screen is proven to keep every row and every key.
 export const practiceFixtureLongSummaryWords: NonNullable<PracticeSessionFinishResponse["words"]> = [
   ...practiceFixtureSummaryWords,
-  { word: "take into account", beforeStatus: "learning", status: "ready", comesBackText: "in 2 days", checked: true },
-  { word: "adapt", beforeStatus: "ready", status: "ready", comesBackText: "in 4 days", checked: true },
-  { word: "carry out", beforeStatus: "learning", status: "learning", comesBackText: "No schedule change", checked: false },
-  { word: "keep track of", beforeStatus: "learning", status: "ready", comesBackText: "tomorrow", checked: true },
+  { word: "take into account", beforeStatus: "learning", status: "ready", comesBackText: "in 2 days", checked: true, outcome: "correct" },
+  { word: "adapt", beforeStatus: "ready", status: "ready", comesBackText: "in 4 days", checked: true, outcome: "correct" },
+  { word: "carry out", beforeStatus: "learning", status: "learning", comesBackText: "No schedule change", checked: false, outcome: "unchecked" },
+  { word: "keep track of", beforeStatus: "learning", status: "ready", comesBackText: "tomorrow", checked: true, outcome: "correct" },
+];
+
+// A finished round with misses, an almost and rows that open.
+export const practiceFixtureErrorSummaryWords: NonNullable<PracticeSessionFinishResponse["words"]> = [
+  { word: "lodging", beforeStatus: "learning", status: "learning", comesBackText: "tomorrow", checked: true, outcome: "correct",
+    meaning: "a place to stay for a short time", example: "The conference provided lodging for speakers." },
+  { word: "go on", beforeStatus: "learning", status: "learning", comesBackText: "tomorrow", checked: true, outcome: "almost",
+    meaning: "continue doing something", example: "She went on talking after the bell." },
+  { word: "in the meantime", beforeStatus: "learning", status: "learning", comesBackText: "later today", checked: true, outcome: "missed",
+    meaning: "while you wait for something you expect", example: "The new laptop arrives on Friday. In the meantime, I’m using my old one." },
+  { word: "go off", beforeStatus: "learning", status: "learning", comesBackText: "tomorrow", checked: true, outcome: "correct",
+    meaning: "of an alarm: start ringing", example: "My alarm didn’t go off, so I missed the train." },
+  { word: "rule out", beforeStatus: "learning", status: "learning", comesBackText: "later today", checked: true, outcome: "missed",
+    meaning: "decide that something is not possible", example: "The doctor ruled out a broken bone." },
+  { word: "take in", beforeStatus: "learning", status: "learning", comesBackText: "in 3 days", checked: true, outcome: "correct",
+    meaning: "understand something fully", example: "There was too much news to take in." },
 ];
 
 export type PracticeFixtureName =
@@ -61,6 +77,10 @@ export type PracticeFixtureName =
   | "end-long"
   | "end-wait"
   | "end-mixed"
+  | "end-errors"
+  | "end-clean"
+  | "define-context"
+  | "wrong-choice"
   | "end-unchecked"
   | "end-partly-unchecked"
   | "short-round"
@@ -198,7 +218,7 @@ const fixtureExerciseSeeds: readonly FixtureExerciseSeed[] = [
     exerciseId: "22222222-2222-4222-8222-222222222225",
     rung: 4,
     sentence: "A point that slows a process down.",
-    prompt: "Explain this expression in your own words.",
+    prompt: "What does it mean? Use your own words.",
     options: null,
     answer: "A bottleneck slows the work down",
     word: "bottleneck",
@@ -212,7 +232,7 @@ const fixtureExerciseSeeds: readonly FixtureExerciseSeed[] = [
     exerciseId: "22222222-2222-4222-8222-222222222226",
     rung: 4,
     sentence: "Use an expression in a natural sentence.",
-    prompt: "Write a sentence using the expression.",
+    prompt: "Write one sentence with this expression.",
     options: null,
     answer: "The bottleneck delayed the project",
     word: "bottleneck",

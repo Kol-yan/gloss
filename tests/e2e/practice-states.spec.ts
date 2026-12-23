@@ -80,8 +80,8 @@ const STATE_TEXT: Record<(typeof FIXTURES)[number], string> = {
   "meaning-to-word": "Recall the expression",
   "context-recall": "Recall from context",
   "example-completion": "Complete the example",
-  "define-in-own-words": "Explain the expression",
-  "use-in-sentence": "Use the expression",
+  "define-in-own-words": "Explain in your own words",
+  "use-in-sentence": "Use it in a sentence",
   "hint-1": "Word structure",
   "hint-2": "Common phrases",
   "hint-3": "Compare with",
@@ -96,13 +96,13 @@ const STATE_TEXT: Record<(typeof FIXTURES)[number], string> = {
   "reactions-open": "Correct",
   familiarity: "How well did you know it before today?",
   "model-feedback": "Your explanation captures the main idea.",
-  loading: "Opening your next exercise.",
+  loading: "Getting your next word…",
   "first-ready": "Meaning in context",
-  end: "6 of 8 answers correct",
+  end: "6 of 8 correct",
   "word-of-day": "Word of the day",
   "quota-answer": "Not checked",
-  waiting: "Your next exercise is getting ready.",
-  "round-wait": "Practice complete",
+  waiting: "Getting your next word…",
+  "round-wait": "6 of 8 correct",
 };
 
 // Waits for the document, web fonts and two paint frames, so a screenshot never
@@ -136,12 +136,10 @@ test.describe("practice screen states", () => {
         await waitForSettled(page);
         const stateText = session.getByText(STATE_TEXT[name], { exact: name !== "model-feedback" });
         await expect(name === "quota-answer" ? stateText.first() : stateText).toBeVisible();
-        if (name !== "loading" && name !== "end" && name !== "waiting" && name !== "round-wait") {
-          await expect(page.getByRole("link", { name: "Exit practice" })).toHaveAttribute("href", "/");
-        }
+        await expect(page.getByRole("link", { name: "Exit practice" })).toHaveAttribute("href", "/editor");
         if (name === "word-of-day") {
           await expect(session.getByText("At work, describe a delay in one sentence.", { exact: true })).toBeVisible();
-          await expect(session.getByRole("textbox", { name: "Write a sentence using the expression." })).toBeVisible();
+          await expect(session.getByRole("textbox", { name: "Write one sentence with this expression." })).toBeVisible();
         }
         if (name === "quota-answer") {
           await expect(session.getByText("Not checked", { exact: true }).first()).toBeVisible();
@@ -202,12 +200,11 @@ test.describe("practice screen states", () => {
 test("starting another round shows the waiting state while its first task prepares", async ({ practicePage: page }) => {
   const session = page.getByRole("region", { name: "Practice session" });
   await page.goto(appUrl("/practice?fixture=round-wait"));
-  await expect(session.getByRole("heading", { name: "6 of 8 answers correct" })).toBeVisible();
+  await expect(session.getByRole("heading", { name: "6 of 8 correct" })).toBeVisible();
 
   await page.getByRole("button", { name: "Start another round" }).click();
 
-  await expect(session.getByRole("progressbar", { name: "0 of 8 exercises ready" })).toBeVisible();
-  await expect(session.getByText("Your next exercise is getting ready.", { exact: true })).toBeVisible();
+  await expect(session.getByText("Getting your next word…", { exact: true })).toBeVisible();
 });
 
 test("does not reuse untrusted browser hints after loading the resumed exercise", async ({ practicePage: page }) => {
@@ -241,11 +238,11 @@ test("does not reuse untrusted browser hints after loading the resumed exercise"
   await expect(session).not.toContainText("a ___ summary; ___ writing");
 });
 
-test("Exit practice returns home and leaves the session unfinished", async ({ practicePage: page }) => {
+test("Exit practice goes to the editor and leaves the session unfinished", async ({ practicePage: page }) => {
   await page.goto(appUrl("/practice?fixture=meaning-recognition"));
   await waitForSettled(page);
   await page.getByRole("link", { name: "Exit practice" }).click();
-  await expect(page).toHaveURL(/\/$/);
+  await expect(page).toHaveURL(/\/editor$/);
 });
 
 test("practice keyboard shortcuts select, check, continue, hint and submit free answers", async ({ practicePage: page }) => {
@@ -271,10 +268,9 @@ test("practice keyboard shortcuts select, check, continue, hint and submit free 
   await waitForSettled(page);
   await page.keyboard.press("h");
   await expect(session.getByText("Word structure", { exact: true })).toBeVisible();
+  await expect(session.getByRole("button", { name: "Hint" })).toHaveCount(0);
   await page.keyboard.press("?");
-  await expect(session.getByText("Common phrases", { exact: true })).toBeVisible();
-  await page.keyboard.press("h");
-  await expect(session.getByText("Compare with", { exact: true })).toBeVisible();
+  await expect(session.getByText("Common phrases", { exact: true })).toHaveCount(0);
 
   await page.goto(appUrl("/practice?fixture=correct"));
   await waitForSettled(page);
@@ -283,15 +279,15 @@ test("practice keyboard shortcuts select, check, continue, hint and submit free 
 
   await page.goto(appUrl("/practice?fixture=define-in-own-words"));
   await waitForSettled(page);
-  await session.getByRole("textbox", { name: "Explain this expression in your own words." }).fill("A bottleneck slows the work down");
+  await session.getByRole("textbox", { name: "What does it mean? Use your own words." }).fill("A bottleneck slows the work down");
   await page.keyboard.press("Shift+Enter");
-  await expect(session.getByRole("textbox", { name: "Explain this expression in your own words." })).toHaveValue(/A bottleneck slows the work down\n/);
+  await expect(session.getByRole("textbox", { name: "What does it mean? Use your own words." })).toHaveValue(/A bottleneck slows the work down\n/);
   await page.keyboard.press("Enter");
   await expect(session.getByText("Correct", { exact: true })).toBeVisible();
 
   await page.goto(appUrl("/practice?fixture=define-in-own-words"));
   await waitForSettled(page);
-  await session.getByRole("textbox", { name: "Explain this expression in your own words." }).fill("A bottleneck slows the work down");
+  await session.getByRole("textbox", { name: "What does it mean? Use your own words." }).fill("A bottleneck slows the work down");
   await page.keyboard.press("Meta+Enter");
   await expect(session.getByText("Correct", { exact: true })).toBeVisible();
 

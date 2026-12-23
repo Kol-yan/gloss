@@ -40,7 +40,7 @@ describe("learner status: identity separate from AI capability", () => {
     // Missing keys must not throw; the learner still exists and can write.
     const status = learnerStatus(learner, deps);
     expect(status).toMatchObject({ accessMode: "byok", localDesktop: true, keySource: "server", aiEnabled: true, aiReady: false });
-    expect(status.quotas.proofread.unlimited).toBe(true);
+    expect(status.quotas.proofread?.unlimited).toBe(true);
   });
 
   it("says where the key lives: hosted, in this browser, or saved on the server", () => {

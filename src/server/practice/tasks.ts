@@ -36,6 +36,7 @@ import {
   SITUATION_JSON_SCHEMA,
   templateSituation,
 } from "./situation";
+import { logPracticeFailure } from "./log";
 
 // An expression is practised with the expression hidden once the learner has
 // last saw evaluated feedback at least this long ago (a later session, so it
@@ -125,6 +126,7 @@ export async function createTask(
       attemptId,
     };
   } catch (error) {
+    logPracticeFailure("build_task", error);
     // Keep every reservation intact. A caller may explicitly retry a failed
     // generation, but a stale worker must never release its replacement's claim.
     db.prepare(
@@ -276,6 +278,7 @@ async function writeSituation(a: SituationArgs): Promise<{ situation: string; mo
         return reserved;
       }, a.db);
     } catch (error) {
+      logPracticeFailure("reserve_situation", error);
       // Out of allowance for the second try: the template still works.
       const spent =
         error instanceof QuotaExceededError ||
@@ -303,6 +306,7 @@ async function writeSituation(a: SituationArgs): Promise<{ situation: string; mo
         parse: parseSituation,
       }));
     } catch (error) {
+      logPracticeFailure("write_situation", error);
       // The first call failing is the learner's problem to retry; a failing
       // second call after a leak falls back to the template.
       if (attempt > 0 && isModelFailure(error)) break;

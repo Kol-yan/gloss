@@ -7,7 +7,7 @@ import type { ChatMessage } from "../models/meta";
 
 export const RUBRIC_VERSION = 1;
 // Names the evaluation prompt below. Any edit to EVALUATION_SYSTEM_PROMPT bumps
-// it, needs one corpus run (eval/run-evaluation.ts) and a committed result;
+// it, needs one bench run (eval/bench, role evaluation) and a committed result;
 // tests/server/evaluation-prompt-version.test.ts pins the version and the hash.
 export const EVALUATION_PROMPT_VERSION = "evaluation-v4";
 export const MAX_MESSAGE_LENGTH = 200;

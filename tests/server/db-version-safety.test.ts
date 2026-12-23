@@ -18,6 +18,8 @@ let open: DatabaseSync[] = [];
 
 const track = (db: DatabaseSync) => { open.push(db); return db; };
 const backups = () => readdirSync(dir).filter((name) => name.startsWith("glossy-before-")).sort();
+// The newest migration of this build, so that adding one does not break these tests.
+const latest = () => readdirSync(path.resolve("db/migrations")).filter((name) => name.endsWith(".sql")).sort().at(-1)!;
 const names = (db: DatabaseSync) => db.prepare("SELECT name FROM schema_migrations ORDER BY name").all().map((row) => String(row.name));
 const addMigration = (name: string, sql: string) => writeFileSync(path.join(migrations, name), sql);
 const NOW = "2026-12-22T10:00:00.000Z";
@@ -112,7 +114,7 @@ describe("an update of an existing database", () => {
     expect(names(db)).toContain("0900_next.sql");
     expectLearnerData(db);
 
-    expect(backups()).toEqual(["glossy-before-9.9.9-alpha.1-0043.db"]);
+    expect(backups()).toEqual([`glossy-before-9.9.9-alpha.1-${latest().slice(0, 4)}.db`]);
     const copyPath = path.join(dir, backups()[0]);
     expect(statSync(copyPath).mode & 0o777).toBe(0o600);
     const copy = track(new DatabaseSync(copyPath));
@@ -203,7 +205,7 @@ describe("an update of an existing database", () => {
     seed();
     addMigration("0900_next.sql", "CREATE TABLE next_feature (id TEXT);");
     // A folder in the way of the copy's name stands in for a full disk.
-    mkdirSync(path.join(dir, "glossy-before-9.9.9-alpha.1-0043.db"));
+    mkdirSync(path.join(dir, `glossy-before-9.9.9-alpha.1-${latest().slice(0, 4)}.db`));
     expect(() => openEmbedded()).toThrow(DatabaseBackupError);
     const db = track(new DatabaseSync(file));
     expect(names(db)).not.toContain("0900_next.sql");
@@ -232,7 +234,7 @@ describe("an update that fails half way", () => {
     expect(backups()).toHaveLength(1);
 
     const db = track(openDatabase(file, { migrationsDir: previous }));
-    expect(names(db).at(-1)).toBe("0043_practice_exercise_sense_context.sql");
+    expect(names(db).at(-1)).toBe(latest());
     expect(db.prepare("PRAGMA integrity_check").get()).toEqual({ integrity_check: "ok" });
     expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
     expectLearnerData(db);

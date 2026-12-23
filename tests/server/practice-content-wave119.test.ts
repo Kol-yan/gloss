@@ -117,8 +117,9 @@ describe("general level policy (wave123 L)", () => {
       expect(entry, text).toBeTruthy();
       const w = word({ text, normalized: text, level: entry.level, transparent: entry.transparent ?? false, band: entry.band });
       expect(isBelowLevelTransparentSeed(w, "C1"), text).toBe(true);
-      // One level below and opaque stays eligible (consolidation); the
-      // transparent seed (wait for) is already too basic for B2.
+      // One level below and opaque stays eligible (consolidation); a base
+      // phrase whose meaning needs no teaching is already too basic for B2.
+      if (reported.includes(text)) expect(entry.transparent, text).toBe(true);
       expect(isBelowLevelTransparentSeed(w, "B2"), text).toBe(entry.transparent === true || entry.level === "A2");
       expect(isBelowLevelTransparentSeed(w, entry.level), text).toBe(false);
       expect(isBelowLevelTransparentSeed({ ...w, answers: 1 }, "C1"), text).toBe(false);
@@ -159,14 +160,30 @@ describe("polysemous sense context and hint validation (wave123 L)", () => {
     const happen = go.senses![1].gloss;
     expect(senseContextIsValid("go on", happen, "The meeting will go on for almost two hours.")).toBe(true);
   });
-  it("useless hint types and answer-revealing hints are rejected, substantive hints kept", () => {
+  it("keeps good sentences that share no words with the dictionary wording, in any form of the word", () => {
+    const ring = starterEntry("go off")!.definition;
+    for (const good of ["My phone will go off during the film, I am sure.", "The smoke detector went off at midnight.", "Her watch goes off every hour.", "The kitchen timer will go off in five minutes.", "His phone went off at the station."]) {
+      expect(senseContextIsValid("go off", ring, good), good).toBe(true);
+    }
+    for (const other of ["The milk will go off if you leave it out.", "The bomb went off near the old station.", "All the lights went off during the storm."]) {
+      expect(senseContextIsValid("go off", ring, other), other).toBe(false);
+    }
+    expect(senseContextIsValid("reflect", starterEntry("reflect")!.definition, "He often reflects on his childhood during winter evenings.")).toBe(true);
+    expect(senseContextIsValid("reflect", starterEntry("reflect")!.definition, "The sun reflected in the still water.")).toBe(false);
+    // The practised word in the past tense is not evidence for another sense.
+    for (const sentence of ["After the ceremony, she reflected on the memories.", "He reflected on the mistakes he made during the trip.", "She reflected on the conversation she had yesterday."]) {
+      expect(senseContextIsValid("reflect", starterEntry("reflect")!.definition, sentence), sentence).toBe(true);
+    }
+  });
+  it("useless and answer-revealing hints are dropped without losing the exercise, substantive hints kept", () => {
     expect(hintIsUseless("phrase")).toBe(true);
     expect(hintIsUseless("A phrasal verb")).toBe(true);
     const mk = (hint: string) => {
       const ex = (rung: number) => ({ rung, sentence: rung === 1 ? "She will find out tomorrow." : rung === 2 ? "To learn a fact you did not know" : rung === 3 ? "She will ___ tomorrow." : "He will ___ tomorrow morning.", senseContext: "She will find out tomorrow.", context: rung === 4 ? "A situation where learning a new fact matters here." : "", prompt: "Choose.", options: rung === 1 ? ["learn a fact you did not know", "guess a fact", "forget a fact quickly", "hide a fact away"] : rung === 4 ? null : ["find out", "guess", "ignore", "forget"], acceptedAnswers: rung === 4 ? ["find out"] : null, fillAnswers: rung === 4 ? ["find out"] : null, answer: rung === 1 ? "learn a fact you did not know" : "find out", hint, example: "She will find out tomorrow." });
       return JSON.stringify({ wordData: { origin: "", morphology: "", partOfSpeech: "phrasal verb", collocations: [], confusables: [], translation: "" }, exercises: [ex(1), ex(2), ex(3), ex(4)] });
     };
-    expect(parseBundle(mk("find out"), "find out", "learn a fact you did not know", new Set())).toBeNull();
+    const hintsOf = (hint: string) => parseBundle(mk(hint), "find out", "learn a fact you did not know", new Set())?.exercises.map((e) => e.hint);
+    expect(hintsOf("find out")).toEqual(["", "", "", ""]);
     // Non-string senseContext must drop the item, never throw.
     const badType = mk("Think about discovering something new.").replace('"She will find out tomorrow."', '123');
     expect(() => parseBundle(badType, "find out", "learn a fact you did not know", new Set())).not.toThrow();
@@ -178,7 +195,7 @@ describe("polysemous sense context and hint validation (wave123 L)", () => {
     expect(parseBundle(goMk("The meeting will go on for almost two hours."), "go on", "continue doing something after a pause", new Set())).toBeNull();
     expect(() => parseBundle(goMk(123), "go on", "continue doing something after a pause", new Set())).not.toThrow();
     expect(parseBundle(goMk(123), "go on", "continue doing something after a pause", new Set())).toBeNull();
-    expect(parseBundle(mk("phrase"), "find out", "learn a fact you did not know", new Set())).toBeNull();
+    expect(hintsOf("phrase")).toEqual(["", "", "", ""]);
     const ok = parseBundle(mk("Think about discovering something new."), "find out", "learn a fact you did not know", new Set());
     expect(ok?.exercises.length).toBeGreaterThanOrEqual(4);
     expect(ok?.exercises.every((e) => e.hint === "Think about discovering something new.")).toBe(true);

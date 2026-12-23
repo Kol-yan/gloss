@@ -110,7 +110,7 @@ npm run check:docs
 | Runner | Measures |
 |---|---|
 | `eval/run-proofread.ts` | Planted errors found, false errors, unflagged meaning changes |
-| `eval/run-evaluation.ts` | Verdict accuracy, injection resistance, shown versus hidden cue |
+| `eval/run-evaluation.ts` | Practice answer verdicts and the feedback a learner reads (bench role `practice-output`) |
 | `eval/run-detect-bench.ts` | Sentence-detector precision, recall and latency |
 | `eval/run-languagetool-bakeoff.ts` | LanguageTool and Harper against earlier cloud proofreading results on the same corpus |
 

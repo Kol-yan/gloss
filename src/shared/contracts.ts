@@ -160,7 +160,9 @@ export const DetectRequest = z.object({
 }).strict();
 export type DetectRequest = z.infer<typeof DetectRequest>;
 
-export const QuotaKind = z.enum(["proofread", "detect", "evaluate", "asrSeconds"]);
+// `detect` pays for checking the learner's writing; `practice` for preparing
+// practice (exercises, their checks, translations and word meanings).
+export const QuotaKind = z.enum(["proofread", "detect", "evaluate", "practice", "asrSeconds"]);
 export type QuotaKind = z.infer<typeof QuotaKind>;
 
 export const QuotaState = z.object({
@@ -257,7 +259,8 @@ export const MeResponse = z.object({
     writing: z.object({ ready: z.boolean(), provider: z.string().nullable(), model: z.string().nullable(), reason: z.enum(["missing_key", "model_not_selected", "ai_disabled"]).nullable() }),
     practice: z.object({ ready: z.boolean(), provider: z.string().nullable(), model: z.string().nullable(), reason: z.enum(["missing_key", "model_not_selected", "ai_disabled"]).nullable() }),
   }).optional(),
-  quotas: z.record(QuotaKind, QuotaState),
+  // Partial: a server one release older or newer may count other kinds.
+  quotas: z.partialRecord(QuotaKind, QuotaState),
   // AI checking quota for connection-status UIs; always mirrors the detect quota.
   checkQuota: QuotaState.optional(),
 });
@@ -738,6 +741,10 @@ export const PracticeSessionFinishWord = z.object({
   // Additive: how the answer went, in plain words ("Correct", "Skipped").
   outcome: z.enum(["correct", "hinted", "almost", "missed", "skipped", "unchecked"]).optional(),
   note: z.string().max(60).optional(),
+  // Additive: what the finished screen shows when a row is opened, taken from
+  // the stored answer. Absent for words that were never answered.
+  meaning: z.string().max(500).optional(),
+  example: z.string().max(500).optional(),
 }).strict();
 export type PracticeSessionFinishWord = z.infer<typeof PracticeSessionFinishWord>;
 

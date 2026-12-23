@@ -18,13 +18,15 @@ export function dayLabel(date: Date, now: Date): string {
   return date.getUTCFullYear() === now.getUTCFullYear() ? base : `${base} ${date.getUTCFullYear()}`;
 }
 
+// A return this close is imminent however the calendar date falls: a miss
+// (+10 minutes) or a cap that resets at UTC midnight must never be promised for
+// tomorrow and then be available minutes later.
+export const RETURN_IMMINENT_MS = 60 * 60 * 1000;
+
 // For the next practice: "Now" once due, then "Today", "Tomorrow", "In 3 days".
-// A return within the hour is imminent however the UTC calendar date falls:
-// a miss (+10 minutes) or a UTC-midnight cap reset must never read "Tomorrow"
-// and then be available minutes later (wave123 S; mirrors practiceReturnText).
 export function nextPracticeLabel(date: Date, now: Date): string {
   if (date.getTime() <= now.getTime()) return "Now";
-  if (date.getTime() - now.getTime() <= 60 * 60 * 1000) return "Today";
+  if (date.getTime() - now.getTime() <= RETURN_IMMINENT_MS) return "Today";
   const days = utcDayNumber(date) - utcDayNumber(now);
   if (days === 0) return "Today";
   if (days === 1) return "Tomorrow";

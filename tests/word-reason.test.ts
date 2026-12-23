@@ -84,13 +84,20 @@ describe("word reason", () => {
     expect(opened).toContain("width:256px");
   });
 
-  it("stays off the practice answer card, which follows the session mockup", () => {
-    const html = renderToStaticMarkup(createElement(PracticeSession, {
+  it("is placed next to the word on the practice answer card", () => {
+    const withReason = renderToStaticMarkup(createElement(PracticeSession, {
       client: createFixturePracticeClient("correct"),
       initialFixture: "correct",
     }));
-    expect(html).not.toContain(`aria-label="${WORD_REASON_LABEL}"`);
-    expect(html).not.toContain(practiceFixtureExercises[3].reason);
+    expect(withReason).toContain(`aria-label="${WORD_REASON_LABEL}"`);
+    // Closed on first paint: the control is there, the bubble is not mounted.
+    expect(withReason).not.toContain(practiceFixtureExercises[3].reason);
+
+    const withoutReason = renderToStaticMarkup(createElement(PracticeAnswerDetails, {
+      answer: answerView({ reason: undefined }),
+    }));
+    expect(withoutReason).not.toContain(`aria-label="${WORD_REASON_LABEL}"`);
+    expect(withoutReason).not.toContain("word-reason");
   });
 
   it("shows the sign in a collapsed My words row, with the bubble closed", () => {

@@ -9,6 +9,8 @@ writes a Markdown summary and a JSONL file with one record per item.
 | `proofread` | `data/proofread.jsonl`: 200 short emails, chats and notes (160 with typical non-native mistakes, 40 clean) | Edits against the expected minimal corrections: precision, recall, F1; clean texts that got an edit |
 | `dictation` | `data/dictation.jsonl`: 51 messy spoken transcripts | Normalized edit distance to the expected clean text; word preservation; whether the app accepts the answer |
 | `evaluation` | `data/evaluation.jsonl`: 66 learner answers for target expressions | Verdict accuracy, false passes, including wrong-meaning and prompt-injection answers |
+| `practice-output` | `data/practice-output.jsonl`: 24 learner answers in a Practice round, including "I don't know" | Verdict accuracy and false passes, plus the full feedback text a learner reads |
+| `practice-pool` | `data/practice-pool.jsonl`: 10 words, 7 with several meanings | Words with a usable round, exercises kept and dropped, and the reason for each drop |
 
 ## What it reuses from the app
 
@@ -24,7 +26,8 @@ what the app would actually do with a model:
   budget-owned dispatcher and the Meta/OpenRouter adapters with their
   transport checks (`src/server/budget`, `src/server/models`);
 - the app's own answer parsers (`resolveProofread`, `parseCleanup`,
-  `parseEvaluation` and `computeVerdict`).
+  `parseEvaluation`, `computeVerdict`, `parsePracticeOutput` and the exercise
+  checks of the practice pool).
 
 A request the app would refuse, for example an unpriced model, is refused here
 too. `--dry-run` swaps only the network call for the app's mock provider.
@@ -127,8 +130,8 @@ raise the price bound (never lower it), mirroring
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `--role` | required | `proofread`, `dictation` or `evaluation` |
-| `--provider` | `openrouter`; `meta` for `evaluation` | `openrouter`, `meta` or `openai` (any OpenAI-compatible endpoint). Env `BENCH_PROVIDER` |
+| `--role` | required | `proofread`, `dictation`, `evaluation`, `practice-output` or `practice-pool` |
+| `--provider` | `openrouter`; `meta` for `evaluation` and `practice-output` | `openrouter`, `meta` or `openai` (any OpenAI-compatible endpoint). Env `BENCH_PROVIDER` |
 | `--model` | `@preset/gpt-oss-120b-balanced` / `muse-spark-1.3` | Model id or OpenRouter preset. Env `BENCH_MODEL` |
 | `--base-url` | Meta: `https://api.meta.ai/v1` | Endpoint for `meta` and `openai` (required for `openai`). Env `BENCH_BASE_URL` |
 | `--tier` | role's tier | `fast` or `smart`; changes reasoning and OpenRouter routing settings exactly as in the app |

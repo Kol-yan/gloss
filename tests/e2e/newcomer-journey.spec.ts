@@ -259,16 +259,16 @@ async function answerCorrectly(
   exercise: Awaited<ReturnType<typeof nextExercise>>,
 ): Promise<void> {
   await selectCorrectAnswer(page, tap, session, sessionId, exercise);
-  await tap(session.getByRole("button", { name: /Check answer|^Check$/ }));
+  await tap(session.getByRole("button", { name: /^Check/ }));
 }
 
 async function continuePastAnswer(page: Page, tap: (locator: Locator) => Promise<void>): Promise<void> {
   await tap(page.getByRole("button", { name: "Continue", exact: true }));
-  const familiarity = page.getByRole("button", { name: "New to me" });
-  const nextAnswer = page.getByRole("button", { name: /Check answer|^Check$/ });
+  const familiarity = page.getByRole("radio", { name: /New to me/ });
+  const nextAnswer = page.getByRole("button", { name: /^Check/ });
   // The eighth task of this journey is spoken: its next control is recording, not a typed answer.
   const nextSpoken = page.getByRole("button", { name: "Start recording" });
-  const complete = page.getByRole("heading", { name: /\d+ of \d+ answers correct/ });
+  const complete = page.getByRole("heading", { name: /\d+ of \d+ correct/ });
   await expect(familiarity.or(nextAnswer).or(nextSpoken).or(complete)).toBeVisible();
   if (await familiarity.isVisible().catch(() => false)) {
     await tap(familiarity);
@@ -391,7 +391,7 @@ for (const viewport of VIEWPORTS) {
       await page.goto("/practice");
       await expect(page.getByRole("region", { name: "Practice session" })).toBeVisible();
       // The first task can be a written define task, whose button reads "Check".
-      await expect(page.getByRole("button", { name: /Check answer|^Check$/ })).toBeVisible();
+      await expect(page.getByRole("button", { name: /^Check/ })).toBeVisible();
       await shot(page, "practice-task");
       await expectNoRawErrorText(page);
       expect(errors).toEqual([]);
@@ -482,7 +482,7 @@ for (const viewport of VIEWPORTS) {
       await shot(page, "practice-ready");
       const session = page.getByRole("region", { name: "Practice session" });
       await expect(session).toBeVisible();
-      const checkAnswer = page.getByRole("button", { name: /Check answer|^Check$/ });
+      const checkAnswer = page.getByRole("button", { name: /^Check/ });
       let preparingShot = false;
       const taskReadyWithinTwoSeconds = await Promise.race([
         checkAnswer.waitFor({ state: "visible" }).then(() => true),
@@ -509,7 +509,7 @@ for (const viewport of VIEWPORTS) {
       await expect(session.getByText(exerciseCue(first), { exact: false })).toBeVisible();
       const expectedFirstAnswer = correctAnswerValue(sessionId, first);
       await selectCorrectAnswer(page, tap, session, sessionId, first);
-      const answerButton = session.getByRole("button", { name: /Check answer|^Check$/ });
+      const answerButton = session.getByRole("button", { name: /^Check/ });
       let answerPosts = 0;
       let firstStoredStatus = 0;
       let rateLimitNextAnswer = false;
@@ -557,7 +557,7 @@ for (const viewport of VIEWPORTS) {
       }
       await expect(restoredSession.getByText("Your answer is still here; try again in a moment.")).toBeVisible();
       await shot(page, "answer-draft-restored");
-      const restoredAnswerButton = restoredSession.getByRole("button", { name: /Check answer|^Check$/ });
+      const restoredAnswerButton = restoredSession.getByRole("button", { name: /^Check/ });
       const secondSend = restoredAnswerButton.click();
       counts.total += 1;
       await expect.poll(() => answerPosts).toBe(2);
@@ -629,20 +629,10 @@ for (const viewport of VIEWPORTS) {
       await tap(session.getByRole("button", { name: "Skip" }));
       await continuePastAnswer(page, tap);
       await expect(page).toHaveURL("/practice");
-      await expect(page.getByRole("heading", { name: "6 of 8 answers correct" })).toBeVisible();
-      await expect(page.getByText(/You spent .+ in this round\./)).toBeVisible();
-      await expect(page.getByRole("link", { name: "Back to writing" })).toBeVisible();
+      await expect(page.getByRole("heading", { name: "6 of 8 correct" })).toBeVisible();
+      await expect(page.getByRole("link", { name: "Done" })).toBeVisible();
       await expect(page.getByRole("button", { name: "Start another round" })).toBeVisible();
-      await expect(page.getByRole("link", { name: "Set up your tools" })).toHaveAttribute("href", "/settings#tools");
       await shot(page, "practice-finish");
-      await page.reload();
-      await expect(page.getByRole("heading", { name: "6 of 8 answers correct" })).toBeVisible();
-      await shot(page, "practice-finish-reloaded");
-
-      await tap(page.getByRole("link", { name: "Set up your tools" }));
-      await expect(page).toHaveURL("/settings#tools");
-      await expect(page.getByRole("heading", { name: "Keep gloss close" })).toBeVisible();
-      await shot(page, "tools-after-session");
 
       await page.goto("/words");
       await expect(page).toHaveURL("/words");
@@ -683,9 +673,6 @@ for (const viewport of VIEWPORTS) {
       await expect(page.getByText(/Used on your own:/).first()).toBeVisible();
       await shot(page, "my-words-expanded");
 
-      await page.goto("/practice");
-      await expect(page.getByRole("heading", { name: "6 of 8 answers correct" })).toBeVisible();
-      await shot(page, "practice-finish-returned");
 
       const previousLearnerId = await activeLearnerId(page);
       await context.clearCookies();
@@ -805,7 +792,7 @@ for (const viewport of VIEWPORTS) {
       await prepareGuestForPractice(page);
       await page.goto("/practice");
       const session = page.getByRole("region", { name: "Practice session" });
-      const answerButton = page.getByRole("button", { name: /Check answer|^Check$/ });
+      const answerButton = page.getByRole("button", { name: /^Check/ });
       await expect(answerButton).toBeVisible();
       const learnerBefore = await activeLearnerId(page);
       const sessionId = await activeSessionId(page);
@@ -858,7 +845,7 @@ for (const viewport of VIEWPORTS) {
       const startedAt = Date.now();
       await page.goto("/practice");
       const session = page.getByRole("region", { name: "Practice session" });
-      const checkAnswer = session.getByRole("button", { name: /Check answer|^Check$/ });
+      const checkAnswer = session.getByRole("button", { name: /^Check/ });
       await expect(session).toBeVisible();
       if (isSlowModel) {
         await expect(session.getByRole("status")).toContainText(PREPARING_STATUS);
@@ -905,7 +892,7 @@ for (const viewport of VIEWPORTS) {
       const startedAt = Date.now();
       await page.goto("/practice");
       const session = page.getByRole("region", { name: "Practice session" });
-      const checkAnswer = session.getByRole("button", { name: /Check answer|^Check$/ });
+      const checkAnswer = session.getByRole("button", { name: /^Check/ });
       await expect(session).toBeVisible();
       await expect(checkAnswer).toBeVisible({ timeout: 90_000 });
       const budgetNotice = page.getByRole("status").filter({ hasText: "The free demo is used up" });

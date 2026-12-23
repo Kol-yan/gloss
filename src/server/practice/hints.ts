@@ -12,6 +12,25 @@ export interface PracticeHintData {
   collocations: string[];
   confusables: string[];
   translation: string | null;
+  // The exercise's own hint: one sentence that leads to the meaning.
+  clue?: string | null;
+  // A sentence with the word in use, for tasks that already show the word.
+  contextExample?: string | null;
+  // The learner has to find or explain the meaning, so no hint may state it.
+  meaningIsSecret?: boolean;
+}
+
+// Everyday words inside a meaning ("something", "that") give nothing away.
+const EVERYDAY_WORDS = new Set([
+  "about", "after", "again", "before", "during", "else", "from", "have", "into", "make", "more", "other", "over",
+  "someone", "something", "than", "that", "their", "them", "then", "there", "they", "this", "time", "what", "when",
+  "where", "which", "with", "your",
+]);
+
+function secretWords(value: string, data: PracticeHintData): string[] {
+  const words = value.toLocaleLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  return meaningIsAnswer(data) && normalizeForMatch(value) === normalizeForMatch(data.meaning)
+    ? words.filter((word) => !EVERYDAY_WORDS.has(word)) : words;
 }
 
 function forbiddenPhrases(data: PracticeHintData): string[] {
@@ -20,7 +39,7 @@ function forbiddenPhrases(data: PracticeHintData): string[] {
     data.answer ?? "",
     ...(data.acceptedAnswers ?? []),
     ...[data.expression, data.answer ?? "", ...(data.acceptedAnswers ?? [])]
-      .flatMap((value) => value.split(/\s+/).filter((token) => Array.from(token).length >= 4)),
+      .flatMap((value) => secretWords(value, data).filter((token) => Array.from(token).length >= 4)),
     data.translation ?? "",
   ].map((item) => item.trim()).filter(Boolean))]
     .sort((left, right) => right.length - left.length);
@@ -28,7 +47,7 @@ function forbiddenPhrases(data: PracticeHintData): string[] {
 
 function forbiddenStems(data: PracticeHintData): string[] {
   const words = [data.expression, data.answer ?? "", ...(data.acceptedAnswers ?? [])]
-    .flatMap((value) => value.toLocaleLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean));
+    .flatMap((value) => secretWords(value, data));
   const stems = new Set<string>();
   for (const word of words) {
     const letters = Array.from(word);
@@ -48,7 +67,7 @@ function meaningIsAnswer(data: PracticeHintData): boolean {
 }
 
 function meaningAnswerIsDisclosed(value: string, data: PracticeHintData): boolean {
-  return meaningIsAnswer(data) && /\b(?:meaning|means)\b/i.test(value);
+  return (meaningIsAnswer(data) || data.meaningIsSecret === true) && /\b(?:meaning|means)\b/i.test(value);
 }
 
 function containsForbiddenStem(value: string, data: PracticeHintData): boolean {
@@ -107,8 +126,42 @@ function hasHintContent(hint: string): boolean {
   return /\p{L}{2,}/u.test(meaningful);
 }
 
+const MIN_CLUE_WORDS = 5;
+const CONTEXT_PREFIX = "In a sentence: ";
+
+const contentTokens = (value: string) => value.toLocaleLowerCase().match(/[a-z]{4,}/g) ?? [];
+
+// A clue is one full sentence. One that repeats most of a meaning the learner
+// still has to find would be the answer, so it is not a clue.
+function meaningClue(data: PracticeHintData): string | null {
+  const clue = data.clue?.replace(/\s+/g, " ").trim() ?? "";
+  if (clue.split(" ").length < MIN_CLUE_WORDS) return null;
+  if (data.meaningIsSecret) {
+    const meaning = new Set(contentTokens(data.meaning));
+    const shared = [...new Set(contentTokens(clue))].filter((token) => meaning.has(token)).length;
+    if (meaning.size > 0 && shared / meaning.size >= 0.5) return null;
+  }
+  return clue;
+}
+
+function contextStep(data: PracticeHintData): string | null {
+  const example = data.contextExample?.replace(/\s+/g, " ").trim();
+  if (!example || containsPlaceholder(example)) return null;
+  // The task may already show this very sentence.
+  if ([data.question, data.sentence].some((text) => text && normalizeForMatch(text).includes(normalizeForMatch(example)))) return null;
+  return `${CONTEXT_PREFIX}${example}`;
+}
+
+// The word itself is no secret in a context step, so only the other rules apply.
+export function hintStepLeaks(step: string, data: PracticeHintData): boolean {
+  return step === contextStep(data) ? false : practiceHintLeaks(step, data);
+}
+
+// A hint leads to the meaning: the exercise's own clue, or the word in a
+// sentence, and then phrases. Word structure and origin say little about
+// meaning, so they stay only where there is nothing better.
 export function buildPracticeHintSteps(data: PracticeHintData): string[] {
-  // The first stage is one structural clue: origin and word structure share a
+  // Without a clue the first stage is structural: origin and word structure share a
   // step so the phrase step is not crowded out when both facts exist.
   const structural = [
     data.morphology?.trim() ? `Word structure: ${data.morphology.trim()}` : "",
@@ -122,11 +175,15 @@ export function buildPracticeHintSteps(data: PracticeHintData): string[] {
     const hint = safe(candidate, data);
     if (hint && hasHintContent(hint) && !steps.includes(hint)) steps.push(hint);
   };
-  if (structural) addStep(structural);
+  const clue = meaningClue(data);
+  if (clue) addStep(clue);
+  const context = steps.length === 0 ? contextStep(data) : null;
+  if (context) steps.push(context);
+  if (structural && steps.length === 0) addStep(structural);
   if (phrases.length) addStep(`Common phrases: ${phrases.slice(0, 3).join("; ")}`);
   // Confusables are a fallback only when neither structural nor phrase content
   // is available; the required three stages stay structural, phrases, meaning.
-  if (!structural && !phrases.length && confusables.length) {
+  if (!steps.length && !structural && !phrases.length && confusables.length) {
     addStep(`Compare with: ${confusables.slice(0, 2).join("; ")}`);
   }
   return steps.slice(0, 3);

@@ -35,6 +35,7 @@ import {
 import { nextPracticeLabel } from "./labels";
 import { isTranscriptEdited } from "./text";
 import { HIDDEN_CUE_AFTER_MS } from "./recall";
+import { logPracticeFailure } from "./log";
 
 const UNAVAILABLE_MESSAGE =
   "We could not check this answer just now. It is saved, so you can try again.";
@@ -164,6 +165,7 @@ export async function submitAttempt(
       settleUsageCost: true,
     }));
   } catch (error) {
+    logPracticeFailure("evaluate_attempt", error);
     // Whatever went wrong, the attempt must not stay locked.
     db.prepare(
       "UPDATE attempts SET status = 'failed' WHERE id = ? AND learner_id = ? AND status = 'evaluating'",

@@ -4,6 +4,7 @@ import { PracticeSessionReadiness, WordsResponse } from "@/shared/contracts";
 const harness = vi.hoisted(() => ({
   afterTasks: [] as Array<() => Promise<void>>,
   failGeneration: false,
+  failPoolCall: null as number | null,
   rejectOwnSentenceUniqueness: false,
   generationError: null as Error | null,
   fallbackRung: null as 1 | 2 | 3 | 4 | null,
@@ -50,7 +51,7 @@ vi.mock("@/server/practice/exercise-pool", async () => {
         await harness.waitForGeneration;
       }
       if (harness.generationError) throw harness.generationError;
-      if (harness.failGeneration) throw new Error("RAW_MODEL_FAILURE_DETAIL");
+      if (harness.failGeneration || harness.failPoolCall === harness.poolCalls) throw new Error("RAW_MODEL_FAILURE_DETAIL");
       const db = getDb();
       const saved = db.prepare("SELECT text, meaning FROM expressions WHERE id = ? AND learner_id = ?")
         .get(expressionId, learnerId) as { text: string; meaning: string } | undefined;
@@ -264,6 +265,7 @@ async function prepareOutputExercise(text = "resolve", meaning = "find a solutio
 beforeEach(() => {
   harness.afterTasks = [];
   harness.failGeneration = false;
+  harness.failPoolCall = null;
   harness.rejectOwnSentenceUniqueness = false;
   harness.generationError = null;
   harness.fallbackRung = null;
@@ -668,7 +670,7 @@ describe("practice session API", () => {
     await continuePracticePreparation(learner.learner.id, session.sessionId, { provider: "meta" });
     const exercise = nextPracticeExercise(learner.learner.id, session.sessionId).exercise;
     expect(exercise).toMatchObject({ taskType: "define_in_own_words", answerMode: "output" });
-    expect(exercise?.prompt).toContain("Explain");
+    expect(exercise?.prompt).toBe("What does it mean? Use your own words.");
     expect(harness.qualityInputs).toHaveLength(0);
   });
 
@@ -1738,6 +1740,88 @@ describe("practice session API", () => {
     expect(practiceSessionReadiness(learner.learner.id, prepared.sessionId).status).toBe("preparing");
   });
 
+  it("keeps the rest of the round when one word fails, and logs the failure without learner text", async () => {
+    const learner = login();
+    const texts = ["bright-word", "broken-word", "calm-word"];
+    for (const text of texts) {
+      const { expressionId } = seedExpression(learner.learner.id, { text, meaning: `private meaning of ${text}` });
+      seedEngineWord(learner.learner.id, expressionId, text, "active", 2);
+    }
+    const prepared = preparePracticeSession(learner.learner, { requestId: crypto.randomUUID(), size: 3 });
+    expect(prepared.total).toBe(3);
+    harness.failPoolCall = 2;
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      await continuePracticePreparation(learner.learner.id, prepared.sessionId, { provider: "meta" });
+      const items = db().prepare(`SELECT id, status, exercise_json FROM practice_session_items
+        WHERE learner_id = ? AND session_id = ? ORDER BY ordinal`).all(learner.learner.id, prepared.sessionId) as Array<{
+          id: string; status: string; exercise_json: string;
+        }>;
+      expect(items.map((item) => item.status)).toEqual(["ready", "ready", "ready"]);
+      expect(items.map((item) => (JSON.parse(item.exercise_json) as { isFallback: boolean }).isFallback)).toEqual([false, true, false]);
+      const lines = warn.mock.calls.filter(([label]) => label === "[gloss] practice failure").map(([, body]) => String(body));
+      expect(lines.map((line) => JSON.parse(line) as object)).toEqual([
+        { step: "prepare_candidate", sessionId: prepared.sessionId, itemId: items[1].id, error: "Error" },
+      ]);
+      expect(lines.join(" ")).not.toMatch(/RAW_MODEL_FAILURE_DETAIL|private meaning|-word/);
+    } finally { warn.mockRestore(); }
+  });
+
+  it("marks only the word whose fallback cannot be stored either", async () => {
+    const learner = login();
+    for (const text of ["first-word", "second-word"]) {
+      const { expressionId } = seedExpression(learner.learner.id, { text, meaning: `meaning of ${text}` });
+      seedEngineWord(learner.learner.id, expressionId, text, "active", 2);
+    }
+    const prepared = preparePracticeSession(learner.learner, { requestId: crypto.randomUUID(), size: 2 });
+    const first = db().prepare("SELECT id FROM practice_session_items WHERE learner_id = ? AND session_id = ? ORDER BY ordinal LIMIT 1")
+      .get(learner.learner.id, prepared.sessionId) as { id: string };
+    db().exec(`CREATE TEMP TRIGGER refuse_one BEFORE UPDATE OF exercise_json ON practice_session_items
+      WHEN NEW.id = '${first.id}' BEGIN SELECT RAISE(ABORT, 'refused'); END`);
+    try {
+      await continuePracticePreparation(learner.learner.id, prepared.sessionId, { provider: "meta" });
+    } finally { db().exec("DROP TRIGGER refuse_one"); }
+    expect(db().prepare("SELECT status FROM practice_session_items WHERE learner_id = ? AND session_id = ? ORDER BY ordinal")
+      .all(learner.learner.id, prepared.sessionId)).toEqual([{ status: "failed" }, { status: "ready" }]);
+    expect(practiceSessionReadiness(learner.learner.id, prepared.sessionId)).toMatchObject({ status: "ready", canStart: true });
+    expect(nextPracticeExercise(learner.learner.id, prepared.sessionId).status).toBe("ready");
+  });
+
+  it("shows the right option after a wrong choice, and an example after I don't know on a fallback", async () => {
+    const learner = login();
+    const { expressionId } = seedExpression(learner.learner.id, { text: "rule out", meaning: "decide that something is impossible or not an option" });
+    seedEngineWord(learner.learner.id, expressionId, "rule out", "active", 1);
+    const session = preparePracticeSession(learner.learner, { requestId: crypto.randomUUID(), size: 1 });
+    await continuePracticePreparation(learner.learner.id, session.sessionId, { provider: "meta" });
+    const choice = nextPracticeExercise(learner.learner.id, session.sessionId).exercise!;
+    expect(choice.answerMode).toBe("choice");
+    const wrong = choice.options!.find((option) => option !== "rule out" && !option.startsWith("decide"))!;
+    const missed = submitPracticeAnswer(learner.learner.id, session.sessionId, {
+      exerciseId: choice.exerciseId, answer: wrong, usedHint: false,
+    }).answer;
+    expect(missed.correct).toBe(false);
+    expect(["rule out", "decide that something is impossible or not an option"]).toContain(missed.correctAnswer);
+    expect(missed.example).toMatch(/rule out/i);
+
+    // A failed generation leaves an exercise without any sentence of its own.
+    const other = login();
+    const { expressionId: secondId } = seedExpression(other.learner.id, { text: "go off", meaning: "start ringing suddenly" });
+    seedEngineWord(other.learner.id, secondId, "go off", "active", 1);
+    harness.failGeneration = true;
+    const second = preparePracticeSession(other.learner, { requestId: crypto.randomUUID(), size: 1 });
+    await continuePracticePreparation(other.learner.id, second.sessionId, { provider: "meta" });
+    const explain = nextPracticeExercise(other.learner.id, second.sessionId).exercise!;
+    expect(explain.isFallback).toBe(true);
+    const revealed = submitPracticeAnswer(other.learner.id, second.sessionId, {
+      exerciseId: explain.exerciseId, answer: "", usedHint: false, dontKnow: true,
+    }).answer;
+    expect(revealed.example).toBe("The alarm went off at six this morning.");
+    const replayed = submitPracticeAnswer(other.learner.id, second.sessionId, {
+      exerciseId: explain.exerciseId, answer: "", usedHint: false, dontKnow: true,
+    }).answer;
+    expect(replayed.example).toBe(revealed.example);
+  });
+
   it("keeps learner isolation and never returns provider error text from preparation", async () => {
     const learner = login();
     const { expressionId } = seedExpression(learner.learner.id, { text: "distinct" });
@@ -1761,7 +1845,8 @@ describe("practice session API", () => {
     const failedId = String(body.sessionId);
     const failed = await readinessRoute(new Request("http://localhost"), params(failedId));
     const failedBody = await responseJson<Record<string, unknown>>(failed);
-    expect(failedBody.status).toBe("failed");
+    // The word gets its fallback exercise instead of failing the round.
+    expect(failedBody.status).toBe("ready");
     expect(JSON.stringify(failedBody)).not.toContain("RAW_MODEL_FAILURE_DETAIL");
     expect(nextPracticeExercise(learner.learner.id, prepared.sessionId)).toEqual({
       status: "waiting", exercise: null, pendingFamiliarity: null,

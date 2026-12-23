@@ -1,92 +1,35 @@
+/* One full-window stage: a 72px header and one card. The card's top edge is
+   the same on every screen of a round, so it never jumps. */
 .practice-session-viewport {
-  box-sizing: border-box;
-  display: flex;
-  width: 100%;
-  min-height: 100%;
-  align-items: center;
-  justify-content: center;
-  padding: 16px;
-}
-
-.practice-session-window {
-  box-sizing: border-box;
-  display: flex;
-  width: min(100%, 640px);
-  max-height: calc(100dvh - 32px);
-  flex-direction: column;
-  overflow: auto;
-  border: 1px solid var(--color-line);
-  border-radius: 24px;
-  background: var(--color-card);
-  box-shadow: var(--shadow-card);
+  position: fixed;
+  z-index: 70;
+  inset: 0;
+  overflow-y: auto;
+  background: var(--color-paper);
   color: var(--color-ink);
-  font-size: 14px;
-  line-height: 1.4;
 }
 
-.practice-session-loading-content {
+.practice-session-top-row {
+  position: sticky;
+  z-index: 40;
+  top: 0;
+  box-sizing: border-box;
   display: flex;
-  min-height: 136px;
-  flex-direction: column;
-  justify-content: center;
-  gap: 14px;
-  padding: 26px 28px;
-}
-
-.practice-session-progress-track {
-  position: relative;
   width: 100%;
-  height: 4px;
-  overflow: hidden;
-  border-radius: 999px;
-  background: var(--color-neutral-soft);
+  max-width: 920px;
+  height: 72px;
+  align-items: center;
+  gap: 24px;
+  margin: 0 auto;
+  padding: 0 20px;
+  background: var(--color-paper);
 }
 
-.practice-session-progress-fill,
-.practice-session-progress-indeterminate {
-  display: block;
-  height: 100%;
-  border-radius: inherit;
-  background: linear-gradient(90deg, var(--color-accent), var(--color-accent-strong), var(--color-caution-mark), var(--color-accent));
-  background-size: 220% 100%;
-  animation: barGlow 1.8s ease-in-out infinite;
-}
-
-.practice-session-progress-fill {
-  transition: width 500ms ease-out;
-}
-
-.practice-session-progress-indeterminate {
-  width: 38%;
-  animation-name: barTravel, barGlow;
-  animation-duration: 1.8s, 1.8s;
-  animation-timing-function: ease-in-out, ease-in-out;
-  animation-iteration-count: infinite, infinite;
-}
-
-.practice-session-loading-line {
-  margin: 0;
-  color: var(--color-ink-muted);
-  font-size: 14px;
-}
-
-.practice-session-session-form,
-.practice-session-answer-screen {
+.practice-session-progress-header {
   display: flex;
-  min-height: 0;
-  flex-direction: column;
-}
-
-.practice-session-session-body,
-.practice-session-answer-body {
-  padding: 22px 28px 18px;
-}
-
-.practice-session-segmented-progress {
-  display: flex;
-  gap: 5px;
-  height: 5px;
-  margin-bottom: 20px;
+  height: 6px;
+  flex: 1;
+  gap: 8px;
 }
 
 .practice-session-segment,
@@ -95,7 +38,7 @@
   display: block;
   min-width: 0;
   flex: 1;
-  border-radius: 999px;
+  border-radius: 3px;
   background: var(--color-neutral-soft);
 }
 
@@ -107,984 +50,245 @@
   background: var(--color-ink-muted);
 }
 
-.practice-session-eyebrow {
-  margin: 0 0 8px;
-  color: var(--color-ink-muted);
-  font-size: 12px;
-  font-weight: 700;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
-}
-
-.practice-session-hero {
-  margin: 0;
-  font-size: 24px;
-  font-weight: 600;
-  line-height: 1.22;
-  overflow-wrap: anywhere;
-}
-
-.practice-session-instruction {
-  margin: 10px 0 0;
-  color: var(--color-ink-muted);
-  font-size: 12px;
-  line-height: 1.35;
-}
-
-.practice-session-fallback-note {
-  margin: 4px 0 0;
-  color: var(--color-ink-muted);
-  font-size: 12px;
-  line-height: 1.35;
-}
-
-.practice-session-word-of-day {
-  display: inline-flex;
-  align-items: center;
-  margin: 0 0 8px;
-  padding: 2px 9px;
-  border-radius: 999px;
-  background: var(--color-accent-soft);
-  color: var(--color-accent-strong);
-  font-size: 12px;
-  font-weight: 700;
-}
-
-.practice-session-situation {
-  margin: 8px 0 0;
-  color: var(--color-ink-muted);
-  font-size: 13px;
-  line-height: 1.4;
-}
-
-.practice-session-prompt-disclosure {
-  margin-top: 5px;
-  color: var(--color-ink-muted);
-  font-size: 12px;
-  line-height: 1.35;
-}
-
-.practice-session-prompt-disclosure summary {
-  width: fit-content;
-  cursor: pointer;
-  text-decoration: underline;
-  text-decoration-color: var(--color-line-strong);
-  text-underline-offset: 3px;
-}
-
-.practice-session-prompt-disclosure summary:focus-visible {
-  border-radius: 3px;
-  outline: 2px solid var(--color-accent);
-  outline-offset: 3px;
-}
-
-.practice-session-prompt-disclosure p {
-  margin: 6px 0 0;
-  overflow-wrap: anywhere;
-}
-
-.practice-session-option-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 7px;
-  margin: 17px 0 0;
-  padding: 0;
-  border: 0;
-}
-
-.practice-session-option {
-  box-sizing: border-box;
+.practice-session-session-navigation {
   display: flex;
-  min-height: 48px;
-  align-items: center;
-  gap: 9px;
-  padding: 9px 11px;
-  border-radius: 13px;
-  background: var(--color-surface);
-  cursor: pointer;
-  overflow-wrap: anywhere;
-  transition: background-color 120ms ease;
-}
-
-.practice-session-option:hover,
-.practice-session-option-selected {
-  background: var(--color-accent-soft);
-}
-
-.practice-session-option input {
-  width: 15px;
-  height: 15px;
-  flex: 0 0 auto;
-  margin: 0;
-  accent-color: var(--color-accent-strong);
-}
-
-.practice-session-option-number {
-  flex: 0 0 auto;
-  color: var(--color-ink-muted);
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-}
-
-.practice-session-recall-field {
-  margin-top: 17px;
-}
-
-.practice-session-recall-field input {
-  box-sizing: border-box;
-  width: 100%;
-  min-height: 46px;
-  padding: 9px 12px;
-  border: 1px solid var(--color-line-strong);
-  border-radius: 12px;
-  background: var(--color-surface);
-  color: var(--color-ink);
-  font: inherit;
-}
-
-.practice-session-recall-field input:focus-visible {
-  outline: 2px solid var(--color-accent);
-  outline-offset: 2px;
-}
-
-.practice-session-hint-text,
-.practice-session-notice {
-  margin: 12px 0 0;
-  color: var(--color-info);
-  font-size: 12px;
-  overflow-wrap: anywhere;
-}
-
-.practice-session-notice {
-  color: var(--color-caution);
-}
-
-.practice-session-footer,
-.practice-session-footer-answer {
-  position: sticky;
-  z-index: 1;
-  bottom: 0;
-  display: flex;
-  min-height: 68px;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  margin-top: auto;
-  padding: 12px 28px 16px;
-  background: var(--color-card);
-}
-
-.practice-session-secondary-actions {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-
-.practice-session-quiet-button,
-.practice-session-quiet-link {
-  display: inline-flex;
-  min-height: 38px;
-  align-items: center;
-  justify-content: center;
-  padding: 6px 2px;
-  border: 0;
-  background: transparent;
-  color: var(--color-ink-muted);
-  font: inherit;
-  font-size: 12px;
-  font-weight: 600;
-  text-decoration: none;
-  white-space: nowrap;
-}
-
-.practice-session-quiet-button:hover,
-.practice-session-quiet-link:hover {
-  color: var(--color-ink);
-  text-decoration: underline;
-  text-underline-offset: 3px;
-}
-
-.practice-session-quiet-button:disabled {
-  opacity: 0.58;
-}
-
-/* Hint and I don't know are real buttons: a visible outline and a tap area
-   of at least 44px, so they are easy to hit on a phone. */
-.practice-session-secondary-button {
-  display: inline-flex;
-  min-height: 44px;
-  align-items: center;
-  justify-content: center;
-  padding: 12px 10px;
-  border: 0;
-  border-radius: 12px;
-  background: transparent;
-  color: var(--color-ink-muted);
-  font: inherit;
-  font-size: 15px;
-  font-weight: 600;
-  white-space: nowrap;
-  cursor: pointer;
-}
-
-.practice-session-secondary-button:hover:not(:disabled) {
-  background: var(--color-neutral-soft);
-  color: var(--color-ink);
-}
-
-.practice-session-secondary-button:disabled {
-  opacity: 0.58;
-}
-
-.practice-session-primary-button {
-  display: inline-flex;
-  min-height: 42px;
-  flex: 0 0 auto;
-  align-items: center;
-  justify-content: center;
-  padding: 9px 17px;
-  border: 0;
-  border-radius: 999px;
-  background: var(--color-accent-strong);
-  color: var(--color-on-accent);
-  font: inherit;
-  font-size: 14px;
-  font-weight: 700;
-  text-decoration: none;
-  transition: background-color 120ms ease, transform 120ms ease;
-}
-
-.practice-session-primary-button:hover:not(:disabled) {
-  background: var(--color-accent);
-  transform: translateY(-1px);
-}
-
-.practice-session-primary-button:disabled {
-  opacity: 0.62;
-}
-
-.practice-session-answer-screen {
-  border-radius: inherit;
-}
-
-.practice-session-result-label {
-  margin: 0 0 10px;
-  color: inherit;
-  font-size: 12px;
-  font-weight: 700;
-}
-
-.practice-session-word-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 8px;
-}
-
-.practice-session-word,
-.practice-session-end-title {
-  margin: 0;
-  font-size: 24px;
-  font-weight: 700;
-  line-height: 1.2;
-  overflow-wrap: anywhere;
-}
-
-.practice-session-meaning {
-  margin: 13px 0 0;
-  color: inherit;
-  font-size: 14px;
-  font-weight: 600;
-  overflow-wrap: anywhere;
-}
-
-.practice-session-example {
-  margin: 5px 0 0;
-  color: inherit;
-  font-size: 12px;
-  line-height: 1.35;
-  opacity: 0.88;
-  overflow-wrap: anywhere;
-}
-
-.practice-session-returns {
-  margin: 9px 0 0;
-  color: inherit;
-  font-size: 12px;
-  font-weight: 600;
-}
-
-.practice-session-path-block {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 5px 14px;
-  margin-top: 12px;
-}
-
-.practice-session-path {
-  display: flex;
-  align-items: center;
-  gap: 11px;
-  margin: 0;
-  padding: 0;
-  color: inherit;
-  font-size: 12px;
-  list-style: none;
-  cursor: help;
-}
-
-.practice-session-path li {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.practice-session-path-dot,
-.practice-session-history-dot {
-  width: 6px;
-  height: 6px;
-  flex: 0 0 auto;
-  border-radius: 50%;
-  background: currentColor;
-  opacity: 0.5;
-}
-
-.practice-session-history {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px 8px;
-  font-size: 12px;
-}
-
-.practice-session-history-list {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.practice-session-history-list li {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-}
-
-.practice-session-history-dot {
-  opacity: 0.8;
-}
-
-.practice-session-footer-answer {
-  justify-content: space-between;
-  border-top: 1px solid var(--color-line);
-  background: transparent;
-}
-
-.practice-session-end-screen,
-.practice-session-error-screen,
-.practice-session-access-screen {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  justify-content: center;
-  padding: 28px;
-}
-
-.practice-session-access-screen .text-base {
-  font-size: 14px;
-  line-height: 1.4;
-}
-
-.practice-session-end-line {
-  margin: 11px 0 0;
-  color: var(--color-ink-muted);
-  font-size: 14px;
-}
-
-.practice-session-end-eyebrow {
-  margin: 0 0 10px;
-  color: var(--color-accent-strong);
-  font-size: 12px;
-  font-weight: 700;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
-}
-
-.practice-session-end-actions,
-.practice-session-error-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  margin-top: 23px;
-}
-
-.practice-session-tools-invitation {
-  margin-top: 22px;
-  padding-top: 17px;
-  border-top: 1px solid var(--color-line);
-}
-
-.practice-session-tools-invitation-title {
-  margin: 0;
-  font-size: 16px;
-  font-weight: 700;
-}
-
-.practice-session-tools-invitation-link {
-  display: inline-block;
-  margin-top: 10px;
-  color: var(--color-accent-strong);
-  font-size: 14px;
-  font-weight: 700;
-  text-decoration: underline;
-  text-underline-offset: 3px;
-}
-
-.practice-session-error-screen .practice-session-end-line {
-  margin-top: 8px;
-}
-
-.practice-session-sr-only {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip: rect(0, 0, 0, 0);
-  white-space: nowrap;
-  clip-path: inset(50%);
-}
-
-.practice-session-invite {
-  width: 100%;
-  min-height: 100%;
-}
-
-@keyframes barGlow {
-  to {
-    background-position: -220% 0;
-  }
-}
-
-@keyframes barTravel {
-  from {
-    transform: translateX(-110%);
-  }
-  to {
-    transform: translateX(270%);
-  }
-}
-
-@media (max-width: 480px) {
-  .practice-session-viewport {
-    padding: 16px;
-  }
-
-  .practice-session-window {
-    width: 100%;
-    max-height: calc(100dvh - 32px);
-    border-radius: 22px;
-  }
-
-  .practice-session-session-body,
-  .practice-session-answer-body {
-    padding: 19px 18px 14px;
-  }
-
-  .practice-session-loading-content {
-    min-height: 126px;
-    padding: 22px 20px;
-  }
-
-  .practice-session-footer,
-  .practice-session-footer-answer {
-    padding: 10px 18px 14px;
-  }
-
-  .practice-session-footer {
-    flex-wrap: wrap;
-  }
-
-  .practice-session-secondary-actions {
-    flex-wrap: wrap;
-    gap: 8px;
-  }
-
-  .practice-session-quiet-button {
-    min-height: 42px;
-  }
-
-  .practice-session-primary-button {
-    padding-right: 14px;
-    padding-left: 14px;
-  }
-
-  .practice-session-dense-content .practice-session-session-body {
-    padding: 12px 14px 8px;
-  }
-
-  .practice-session-dense-content .practice-session-segmented-progress {
-    margin-bottom: 12px;
-  }
-
-  .practice-session-dense-content .practice-session-eyebrow {
-    margin-bottom: 5px;
-  }
-
-  .practice-session-dense-content .practice-session-hero {
-    font-size: 18px;
-    line-height: 1.25;
-  }
-
-  .practice-session-dense-content .practice-session-instruction {
-    margin-top: 6px;
-    line-height: 1.25;
-  }
-
-  .practice-session-dense-content .practice-session-prompt-disclosure {
-    margin-top: 4px;
-  }
-
-  .practice-session-dense-content .practice-session-option-grid {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 4px;
-    margin-top: 9px;
-  }
-
-  .practice-session-dense-content .practice-session-option {
-    min-height: 0;
-    gap: 8px;
-    padding: 6px 9px;
-    border-radius: 10px;
-    line-height: 1.25;
-  }
-
-  .practice-session-dense-content .practice-session-hint-text,
-  .practice-session-dense-content .practice-session-notice {
-    margin-top: 7px;
-    line-height: 1.3;
-  }
-
-  .practice-session-dense-content .practice-session-footer {
-    min-height: 60px;
-    gap: 8px;
-    padding: 8px 14px 10px;
-  }
-
-  .practice-session-dense-content .practice-session-secondary-actions {
-    gap: 6px;
-  }
-
-  .practice-session-dense-content .practice-session-primary-button {
-    padding-right: 12px;
-    padding-left: 12px;
-  }
-
-  .practice-session-end-screen,
-  .practice-session-error-screen,
-  .practice-session-access-screen {
-    padding: 24px 20px;
-  }
-}
-
-@media (max-width: 350px) {
-  .practice-session-option-grid {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .practice-session-dense-content .practice-session-footer {
-    align-items: center;
-    flex-direction: row;
-  }
-
-  .practice-session-dense-content .practice-session-secondary-actions {
-    justify-content: flex-start;
-  }
-
-  .practice-session-dense-content .practice-session-primary-button {
-    width: auto;
-  }
-
-  .practice-session-footer {
-    align-items: stretch;
-    flex-direction: column;
-  }
-
-  .practice-session-secondary-actions {
-    justify-content: space-between;
-  }
-
-  .practice-session-primary-button {
-    width: 100%;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .practice-session-progress-fill,
-  .practice-session-progress-indeterminate,
-  .practice-session-option,
-  .practice-session-primary-button {
-    animation: none;
-    transition: none;
-  }
-}
-
-.practice-session-viewport {
-  position: fixed;
-  z-index: 70;
-  inset: 0;
-  display: flex;
-  min-height: 100dvh;
-  align-items: flex-start;
-  justify-content: center;
-  overflow-y: auto;
-  padding: 28px 20px;
-  background: var(--color-paper);
+  flex: none;
 }
 
 .practice-session-shell {
-  width: min(100%, 880px);
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 920px;
   margin: 0 auto;
-}
-
-.practice-session-voice-task {
-  padding-top: 26px;
-}
-
-.practice-session-round-note {
-  margin: -4px 0 10px;
-  color: var(--color-ink-muted);
-  font-size: 13px;
-}
-
-.practice-session-progress-header {
-  display: flex;
-  height: 5px;
-  gap: 5px;
-  margin: 0 0 12px;
+  padding: max(24px, calc((100dvh - 72px - 520px) / 2)) 20px 40px;
 }
 
 .practice-session-window {
   position: relative;
-  width: 100%;
-  max-height: none;
-  overflow: visible;
+  border: 1px solid var(--color-line);
   border-radius: 28px;
   background: var(--color-card);
   box-shadow: var(--shadow-card);
+  font-size: 16px;
+  line-height: 1.5;
 }
 
-.practice-session-session-navigation {
-  display: flex;
-  align-items: center;
-  flex: none;
+.practice-session-loading-content {
+  display: grid;
+  min-height: 520px;
+  place-items: center;
+  padding: 0 22px;
+  text-align: center;
 }
 
-.practice-session-exit-link {
-  display: inline-flex;
-  min-height: 24px;
-  align-items: center;
+.practice-session-loading-line {
+  margin: 0;
   color: var(--color-ink-muted);
-  font-size: 12px;
-  font-weight: 600;
-  text-decoration: none;
-}
-
-.practice-session-exit-link:hover {
-  color: var(--color-ink);
-  text-decoration: underline;
-  text-underline-offset: 3px;
-}
-
-.practice-session-exit-link:focus-visible {
-  border-radius: 3px;
-  outline: 2px solid var(--color-accent);
-  outline-offset: 3px;
+  font-size: 19px;
 }
 
 .practice-session-session-form,
 .practice-session-answer-screen,
 .practice-session-familiarity-screen {
-  min-height: 0;
-}
-
-.practice-session-session-body,
-.practice-session-answer-body {
-  padding: 28px 34px 18px;
-}
-
-.practice-session-eyebrow {
-  margin-bottom: 9px;
-  color: var(--color-accent-strong);
-  font-size: 11px;
-  letter-spacing: 0.1em;
-}
-
-.practice-session-instruction {
-  margin: 0 0 15px;
-  color: var(--color-ink-muted);
-  font-size: 14px;
-  line-height: 1.5;
-}
-
-.practice-session-hero {
-  font-size: clamp(20px, 3vw, 26px);
-  line-height: 1.35;
-}
-
-.practice-session-hero mark {
-  border-radius: 3px;
-  background: var(--color-accent-soft);
-  color: var(--color-ink);
-  box-decoration-break: clone;
-  -webkit-box-decoration-break: clone;
-}
-
-.practice-session-prompt-text {
-  margin: 9px 0 0;
-  color: var(--color-ink-muted);
-  font-size: 14px;
-}
-
-/* The meaning cue is a quiet framed block, the same accent edge as the hints. */
-.practice-session-meaning-cue {
-  margin-top: 12px;
-  padding: 10px 14px 11px;
-  border: 1px solid var(--color-line);
-  border-left: 3px solid var(--color-accent-soft);
-  border-radius: 12px;
-  background: var(--color-surface);
-}
-
-.practice-session-meaning-cue .practice-session-section-label {
-  margin: 0 0 4px;
-}
-
-.practice-session-meaning-cue .practice-session-prompt-text {
-  margin: 0;
-  color: var(--color-ink);
-  font-size: 16px;
-  font-weight: 600;
-}
-
-.practice-session-option-grid {
-  margin-top: 20px;
-}
-
-.practice-session-option {
-  min-height: 52px;
-  border: 1px solid var(--color-line);
-  background: var(--color-surface);
-}
-
-.practice-session-option:hover,
-.practice-session-option-selected {
-  border-color: var(--color-accent);
-  background: var(--color-accent-soft);
-}
-
-.practice-session-recall-field textarea {
-  box-sizing: border-box;
-  width: 100%;
-  min-height: 110px;
-  resize: vertical;
-  padding: 11px 12px;
-  border: 1px solid var(--color-line-strong);
-  border-radius: 12px;
-  background: var(--color-surface);
-  color: var(--color-ink);
-  font: inherit;
-}
-
-.practice-session-recall-field textarea::placeholder,
-.practice-session-recall-field input::placeholder {
-  color: var(--color-ink-muted);
-  opacity: 1;
-}
-
-.practice-session-recall-field textarea:focus-visible {
-  border-color: var(--color-accent);
-  outline: 2px solid var(--color-accent);
-  outline-offset: 0;
-}
-
-.practice-session-hint-list {
-  display: grid;
-  gap: 8px;
-  margin: 17px 0 0;
-  padding: 0;
-  list-style: none;
-}
-
-.practice-session-hint-item {
-  display: grid;
-  gap: 3px;
-  padding-left: 11px;
-  border-left: 2px solid var(--color-accent-soft);
-  color: var(--color-ink-muted);
-  font-size: 13px;
-  line-height: 1.4;
-}
-
-.practice-session-hint-label,
-.practice-session-section-label {
-  color: var(--color-ink-muted);
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-}
-
-.practice-session-footer {
-  border-radius: 0 0 22px 22px;
-  padding: 12px 34px 14px;
-}
-
-.practice-session-secondary-actions {
-  gap: 14px;
-}
-
-.practice-session-keyboard-help {
-  margin: 0;
-  padding: 0 34px 14px;
-  color: var(--color-ink-muted);
-  font-size: 11px;
-  line-height: 1.35;
-}
-
-/* Keyboard shortcuts mean nothing on a touch screen. */
-@media (pointer: coarse) {
-  .practice-session-keyboard-help {
-    display: none;
-  }
-}
-
-.practice-session-session-form > .practice-session-keyboard-help {
-  text-align: right;
-}
-
-.practice-session-answer-screen {
-  border-radius: 22px;
-  background: var(--color-card);
-}
-
-.practice-session-answer-body {
-  padding-top: 26px;
-}
-
-.practice-session-result-label {
-  display: inline-flex;
-  margin-bottom: 12px;
-  color: var(--color-accent-strong);
-  font-size: 13px;
-}
-
-.practice-session-word-row {
-  align-items: center;
-  gap: 8px 10px;
-}
-
-.practice-session-word {
-  font-size: clamp(26px, 4vw, 32px);
-}
-
-.practice-session-exercise-word {
-  margin: 2px 0 0;
-  font-size: 52px;
-  font-weight: 800;
-  line-height: 1.05;
-}
-
-.practice-session-field-label {
-  display: block;
-  margin-top: 14px;
-  color: var(--color-ink-muted);
-  font-size: 19px;
-}
-
-.practice-session-section-label {
-  margin: 17px 0 3px;
-}
-
-.practice-session-meaning {
-  margin-top: 0;
-  font-size: 16px;
-  font-weight: 600;
-}
-
-.practice-session-translation {
-  margin: 4px 0 0;
-  color: var(--color-ink-muted);
-  font-size: 13px;
-}
-
-.practice-session-example {
-  margin-top: 2px;
-  color: var(--color-ink-muted);
-  font-size: 14px;
-  font-style: italic;
-}
-
-.practice-session-returns {
-  margin-top: 14px;
-  color: var(--color-ink-muted);
-  font-weight: 500;
-}
-
-.practice-session-checklist {
-  display: grid;
-  gap: 7px;
-  margin: 12px 0 0;
-  padding: 0;
-  list-style: none;
-}
-
-.practice-session-checklist-item {
-  display: grid;
-  grid-template-columns: 17px minmax(0, 1fr) auto;
-  align-items: start;
-  gap: 7px;
-  color: var(--color-ink-muted);
-  font-size: 12px;
-}
-
-.practice-session-checklist-item > span:first-child {
-  color: var(--color-accent-strong);
-  font-weight: 700;
-}
-
-.practice-session-familiarity-screen {
   display: flex;
   flex-direction: column;
 }
 
-.practice-session-familiarity-screen .practice-session-answer-body {
+.practice-session-session-body {
   display: flex;
   flex-direction: column;
   gap: 22px;
-  padding: 44px 48px 36px;
+  /* The bottom room keeps a focused field's ring clear of the pinned bar. */
+  padding: 44px 48px 8px;
 }
 
+.practice-session-task-head p,
+.practice-session-task-head h1 {
+  margin: 0;
+}
+
+.practice-session-eyebrow {
+  margin: 0;
+  color: var(--color-accent-strong);
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.practice-session-exercise-word,
 .practice-session-familiarity-word {
   margin: 0;
   font-size: 52px;
   font-weight: 800;
   line-height: 1.05;
+  overflow-wrap: anywhere;
 }
 
+.practice-session-instruction {
+  margin: 0;
+  color: var(--color-ink-muted);
+  font-size: 19px;
+}
+
+.practice-session-hero,
+.practice-session-definition {
+  margin: 0;
+  font-size: 30px;
+  font-weight: 700;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+
+.practice-session-definition {
+  font-size: 34px;
+  line-height: 1.25;
+}
+
+.practice-session-hero mark {
+  padding: 0 4px;
+  border-radius: 4px;
+  background: var(--color-accent-soft);
+  color: var(--color-accent-strong);
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+
+/* A gap is a line to fill; its underscores stay readable to assistive tools. */
+.practice-session-blank {
+  display: inline-block;
+  min-width: 110px;
+  border-bottom: 3px solid var(--color-line);
+  color: transparent;
+  line-height: 1;
+}
+
+.practice-session-context {
+  margin: 0;
+  padding: 14px 18px;
+  border-radius: 14px;
+  background: var(--color-paper);
+  font-size: 20px;
+  overflow-wrap: anywhere;
+}
+
+.practice-session-context mark {
+  background: transparent;
+  color: var(--color-accent-strong);
+  font-weight: 700;
+}
+
+.practice-session-word-of-day {
+  display: table;
+  margin: 4px 0 !important;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: var(--color-accent-soft);
+  color: var(--color-accent-strong);
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.practice-session-situation {
+  margin: 0;
+  color: var(--color-ink-muted);
+  font-size: 19px;
+}
+
+.practice-session-field-label {
+  color: var(--color-ink-muted);
+  font-size: 19px;
+  margin-bottom: -12px;
+}
+
+/* The meaning cue is a quiet framed block. */
+.practice-session-meaning-cue {
+  padding: 14px 18px;
+  border: 1px solid var(--color-line);
+  border-radius: 14px;
+  background: var(--color-paper);
+}
+
+.practice-session-meaning-cue p {
+  margin: 0;
+}
+
+.practice-session-prompt-text {
+  font-size: 20px;
+}
+
+.practice-session-recall-field > label {
+  display: block;
+  margin-bottom: 4px;
+  color: var(--color-ink-muted);
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.practice-session-recall-field input,
+.practice-session-recall-field textarea {
+  box-sizing: border-box;
+  display: block;
+  width: 100%;
+  border: 2px solid var(--color-accent);
+  background: var(--color-surface);
+  color: var(--color-ink);
+  font: inherit;
+  font-size: 19px;
+}
+
+.practice-session-recall-field input {
+  padding: 14px 18px;
+  border-radius: 16px;
+}
+
+.practice-session-recall-field textarea {
+  min-height: 128px;
+  resize: vertical;
+  padding: 16px 18px;
+  border-radius: 18px;
+}
+
+.practice-session-window .voice-answer-box textarea {
+  padding-right: 64px;
+}
+
+.practice-session-window .voice-answer-mic {
+  top: 12px;
+  right: 12px;
+  width: 44px;
+  height: 44px;
+}
+
+.practice-session-recall-field input::placeholder,
+.practice-session-recall-field textarea::placeholder {
+  color: var(--color-ink-muted);
+  opacity: 1;
+}
+
+.practice-session-recall-field input:focus-visible,
+.practice-session-recall-field textarea:focus-visible {
+  border-color: var(--color-accent);
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+/* Choice options and the quick question share one row design. */
 .practice-session-familiarity-options {
   display: flex;
   flex-direction: column;
   gap: 10px;
 }
 
-.practice-session-familiarity-option {
+.practice-session-familiarity-options[data-layout="grid"] {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.practice-session-choice {
   display: flex;
+  min-height: 64px;
   align-items: center;
   gap: 14px;
-  min-height: 64px;
   padding: 12px 16px;
   border: 2px solid var(--color-line);
   border-radius: 16px;
@@ -1094,29 +298,30 @@
   font-size: 19px;
   text-align: left;
   cursor: pointer;
+  overflow-wrap: anywhere;
 }
 
-.practice-session-familiarity-option:hover:not(:disabled) {
+.practice-session-choice:hover:not(:disabled) {
   border-color: var(--color-accent);
 }
 
-.practice-session-familiarity-option[aria-checked="true"] {
+.practice-session-choice[aria-checked="true"] {
   border-color: var(--color-accent);
   background: var(--color-accent-soft);
 }
 
-.practice-session-familiarity-option[aria-checked="true"] .practice-session-option-number {
-  background: var(--color-accent-strong);
-  color: var(--color-on-accent);
+.practice-session-choice:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
 }
 
-.practice-session-familiarity-option .practice-session-option-number {
+.practice-session-option-number {
   display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex: none;
   width: 30px;
   height: 30px;
+  flex: none;
+  align-items: center;
+  justify-content: center;
   border-radius: 8px;
   background: var(--color-neutral-soft);
   color: var(--color-ink-muted);
@@ -1124,15 +329,23 @@
   font-weight: 700;
 }
 
-/* Number, short title and short description share one row on desktop. */
-.practice-session-familiarity-text {
-  display: contents;
+.practice-session-choice[aria-checked="true"] .practice-session-option-number {
+  background: var(--color-accent-strong);
+  color: var(--color-on-accent);
 }
 
-.practice-session-familiarity-text > span:first-child {
+.practice-session-choice-text {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: 14px;
+}
+
+.practice-session-choice-text b {
   min-width: 190px;
   font-size: 18px;
-  font-weight: 700;
 }
 
 .practice-session-familiarity-hint {
@@ -1140,131 +353,192 @@
   font-size: 16px;
 }
 
+.practice-session-hint-list {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.practice-session-hint-item {
+  padding: 12px 16px;
+  border-radius: 14px;
+  background: var(--color-paper);
+  color: var(--color-ink-muted);
+  font-size: 17px;
+}
+
+.practice-session-hint-label {
+  margin-right: 6px;
+  color: var(--color-ink);
+  font-weight: 700;
+}
+
+.practice-session-hint-label::after {
+  content: ".";
+}
+
+.practice-session-hint-label ~ .practice-session-hint-label {
+  margin-left: 12px;
+}
+
+.practice-session-notice {
+  margin: 0;
+  color: var(--color-caution);
+  font-size: 16px;
+  overflow-wrap: anywhere;
+}
+
+.practice-session-footer,
 .practice-session-footer-answer {
-  padding: 10px 34px 14px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 22px 48px 36px;
+  border-radius: 0 0 27px 27px;
+  background: var(--color-card);
 }
 
-.practice-session-end-screen,
-.practice-session-error-screen,
-.practice-session-access-screen {
-  min-height: 250px;
-  padding: 34px;
+.practice-session-footer {
+  position: sticky;
+  z-index: 1;
+  bottom: 0;
+  padding-top: 14px;
 }
 
-@media (max-width: 600px) {
-  .practice-session-viewport {
-    align-items: flex-start;
-    padding: 18px 14px;
-  }
-
-  .practice-session-shell {
-    margin: 0;
-  }
-
-  .practice-session-progress-header {
-    margin-bottom: 9px;
-  }
-
-  .practice-session-session-navigation {
-    right: 19px;
-  }
-
-  .practice-session-window,
-  .practice-session-answer-screen {
-    border-radius: 18px;
-  }
-
-  .practice-session-session-body,
-  .practice-session-answer-body {
-    padding: 22px 19px 16px;
-  }
-
-  .practice-session-hero {
-    font-size: 21px;
-  }
-
-  .practice-session-option-grid {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 7px;
-    margin-top: 15px;
-  }
-
-  .practice-session-familiarity-screen .practice-session-answer-body {
-    padding: 22px;
-  }
-
-  .practice-session-familiarity-word {
-    font-size: 40px;
-  }
-
-  .practice-session-familiarity-option {
-    flex-wrap: wrap;
-  }
-
-  .practice-session-familiarity-text > span:first-child {
-    min-width: 0;
-    flex: 1 1 auto;
-  }
-
-  .practice-session-option {
-    min-height: 46px;
-    padding: 8px 10px;
-  }
-
-  .practice-session-footer,
-  .practice-session-footer-answer {
-    min-height: 58px;
-    padding: 10px 19px 12px;
-  }
-
-  .practice-session-secondary-actions {
-    gap: 2px;
-  }
-
-  .practice-session-footer {
-    flex-wrap: nowrap;
-  }
-
-  .practice-session-secondary-button {
-    padding: 12px 6px;
-    font-size: 14px;
-  }
-
-  .practice-session-exercise-word {
-    font-size: 40px;
-  }
-
-  .practice-session-quiet-button {
-    min-height: 42px;
-  }
-
-  .practice-session-primary-button {
-    padding-right: 13px;
-    padding-left: 13px;
-  }
-
-  .practice-session-keyboard-help {
-    padding-right: 19px;
-    padding-left: 19px;
-    text-align: left !important;
-  }
-
-  .practice-session-end-screen,
-  .practice-session-error-screen,
-  .practice-session-access-screen {
-    padding: 27px 21px;
-  }
+.practice-session-footer-answer {
+  margin-top: 28px;
+  padding: 18px 48px 26px;
+  border-top: 1px solid var(--color-line);
 }
 
+.practice-session-secondary-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px;
+}
 
-/* Review verdict band: only the top strip is tinted by the result. */
+.practice-session-secondary-button {
+  display: inline-flex;
+  min-height: 44px;
+  align-items: center;
+  justify-content: center;
+  padding: 10px 14px;
+  border: 0;
+  border-radius: 12px;
+  background: transparent;
+  color: var(--color-ink-muted);
+  font: inherit;
+  font-size: 16px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.practice-session-quiet-button,
+.practice-session-quiet-link,
+.practice-session-exit-link {
+  display: inline-flex;
+  min-height: 44px;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 10px 14px;
+  border: 0;
+  border-radius: 12px;
+  background: transparent;
+  color: var(--color-ink-muted);
+  font: inherit;
+  font-size: 16px;
+  font-weight: 600;
+  text-decoration: none;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.practice-session-secondary-button:hover:not(:disabled),
+.practice-session-quiet-button:hover:not(:disabled),
+.practice-session-quiet-link:hover,
+.practice-session-exit-link:hover {
+  background: var(--color-neutral-soft);
+  color: var(--color-ink);
+}
+
+.practice-session-secondary-button:disabled,
+.practice-session-quiet-button:disabled {
+  opacity: 0.58;
+}
+
+.practice-session-exit-link:focus-visible,
+.practice-session-quiet-link:focus-visible,
+.practice-session-quiet-button:focus-visible,
+.practice-session-secondary-button:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+.practice-session-primary-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  margin-left: auto;
+  padding: 15px 30px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--color-accent-strong);
+  color: var(--color-on-accent);
+  font: inherit;
+  font-size: 19px;
+  font-weight: 700;
+  line-height: 1.5;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.practice-session-primary-button:has(.practice-session-key-cap) {
+  padding-right: 22px;
+}
+
+.practice-session-primary-button:hover:not(:disabled) {
+  background: var(--color-accent);
+}
+
+.practice-session-primary-button:disabled {
+  opacity: 0.62;
+  cursor: default;
+}
+
+.practice-session-primary-button:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+.practice-session-key-cap {
+  padding: 2px 8px;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--color-on-accent) 18%, transparent);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+/* Review: the verdict tints only the top of the card. Its corners follow the
+   card's inner edge, so no light rim shows around them. */
 .practice-session-verdict-band {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  padding: 26px 34px 20px;
+  gap: 14px;
+  padding: 30px 48px 26px;
   border-bottom: 1px solid var(--color-line);
-  border-radius: 28px 28px 0 0;
+  border-radius: 27px 27px 0 0;
+}
+
+.practice-session-verdict-band p {
+  margin: 0;
 }
 
 .practice-session-verdict-correct {
@@ -1283,39 +557,27 @@
   background: var(--color-neutral-soft);
 }
 
-.practice-session-verdict-band .practice-session-result-label {
-  display: inline-flex;
+.practice-session-result-label {
+  display: flex;
   align-items: center;
-  gap: 10px;
-  margin: 0;
-  font-size: 26px;
+  gap: 12px;
+  font-size: 30px;
   font-weight: 800;
   line-height: 1.1;
 }
 
-.practice-session-verdict-correct .practice-session-result-label {
-  color: var(--color-success);
-}
-
-.practice-session-verdict-almost .practice-session-result-label {
-  color: var(--color-caution);
-}
-
-.practice-session-verdict-wrong .practice-session-result-label {
-  color: var(--color-error);
-}
-
-.practice-session-verdict-unknown .practice-session-result-label {
-  color: var(--color-ink-muted);
-}
+.practice-session-verdict-correct .practice-session-result-label { color: var(--color-success); }
+.practice-session-verdict-almost .practice-session-result-label { color: var(--color-caution); }
+.practice-session-verdict-wrong .practice-session-result-label { color: var(--color-error); }
+.practice-session-verdict-unknown .practice-session-result-label { color: var(--color-ink-muted); }
 
 .practice-session-verdict-icon {
   display: inline-flex;
+  width: 36px;
+  height: 36px;
+  flex: none;
   align-items: center;
   justify-content: center;
-  flex: none;
-  width: 32px;
-  height: 32px;
   border-radius: 50%;
   background: currentColor;
 }
@@ -1324,53 +586,110 @@
   color: var(--color-on-accent);
 }
 
-.practice-session-verdict-band .practice-session-feedback-summary {
-  margin: 0;
+.practice-session-feedback-summary {
+  font-size: 20px;
+  overflow-wrap: anywhere;
+}
+
+.practice-session-returns {
+  color: var(--color-ink-muted);
   font-size: 16px;
+  overflow-wrap: anywhere;
 }
 
-.practice-session-verdict-band .practice-session-returns {
+.practice-session-checklist {
+  display: grid;
+  gap: 8px;
   margin: 0;
+  padding: 0;
+  list-style: none;
 }
 
-/* Got it / Fix / Polish lines inside the band. */
-.practice-session-verdict-band .practice-session-checklist {
-  margin: 2px 0 0;
-}
-
-.practice-session-verdict-band .practice-session-checklist-item {
-  grid-template-columns: 72px minmax(0, 1fr);
+.practice-session-checklist-item,
+.practice-session-band-line {
+  display: grid;
+  grid-template-columns: 112px minmax(0, 1fr);
   align-items: baseline;
+  gap: 10px;
+  font-size: 16px;
+  overflow-wrap: anywhere;
 }
 
-.practice-session-verdict-band .practice-session-checklist-item > span:first-child {
-  white-space: nowrap;
-  font-weight: 700;
+.practice-session-band-line > span {
+  color: var(--color-ink);
 }
 
-.practice-session-tag-got-it {
-  color: var(--color-success);
-}
-
-.practice-session-tag-fix {
+.practice-session-verdict-wrong .practice-session-band-line > [data-answer] {
   color: var(--color-error);
 }
 
-.practice-session-tag-polish {
-  color: var(--color-caution);
+.practice-session-checklist-item > span:first-child {
+  font-weight: 700;
+  white-space: nowrap;
 }
 
-/* Word row with quiet pronunciation, known-toggle and menu. */
+.practice-session-checklist-item > .practice-session-tag-got-it { color: var(--color-success); }
+.practice-session-checklist-item > .practice-session-tag-fix { color: var(--color-error); }
+.practice-session-checklist-item > .practice-session-tag-polish { color: var(--color-ink-muted); }
+
+.practice-session-answer-body {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  padding: 28px 48px 0;
+}
+
+.practice-session-answer-body p {
+  margin: 0;
+}
+
+.practice-session-familiarity-screen .practice-session-answer-body {
+  gap: 22px;
+  padding: 44px 48px 36px;
+}
+
 .practice-session-word-row {
+  display: flex;
   flex-wrap: wrap;
+  align-items: center;
+  gap: 14px;
+}
+
+.practice-session-word-name {
+  display: inline-flex;
+  min-width: 0;
+  align-items: center;
+  gap: 4px;
+}
+
+.practice-session-word {
+  min-width: 0;
+  margin: 0;
+  font-size: 40px;
+  font-weight: 800;
+  line-height: 1.05;
+  overflow-wrap: anywhere;
 }
 
 .practice-session-pronunciation-inline {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
   color: var(--color-ink-muted);
-  font-size: 13px;
+}
+
+.practice-session-pronunciation-inline > div {
+  margin: 0;
+  gap: 14px;
+}
+
+.practice-session-pronunciation-inline .practice-pronunciation-listen {
+  order: -1;
+  width: 44px;
+  height: 44px;
+}
+
+.practice-session-pronunciation-inline [aria-label^="US IPA"] {
+  font-size: 15px;
 }
 
 .practice-session-word-row-actions {
@@ -1386,27 +705,27 @@
 
 .practice-session-review-menu {
   position: absolute;
+  z-index: 30;
   top: calc(100% + 4px);
   right: 0;
-  z-index: 30;
   display: grid;
+  min-width: 260px;
   gap: 2px;
-  min-width: 230px;
   padding: 6px;
   border: 1px solid var(--color-line);
-  border-radius: 14px;
+  border-radius: 16px;
   background: var(--color-card);
   box-shadow: var(--shadow-card);
 }
 
 .practice-session-review-menu button {
-  padding: 9px 10px;
+  padding: 12px 14px;
   border: 0;
-  border-radius: 9px;
+  border-radius: 10px;
   background: transparent;
   color: var(--color-ink);
   font: inherit;
-  font-size: 14px;
+  font-size: 16px;
   text-align: left;
   cursor: pointer;
 }
@@ -1420,60 +739,149 @@
   opacity: 0.6;
 }
 
-/* Key cap on primary buttons. */
-.practice-session-key-cap {
-  margin-left: 8px;
-  padding: 1px 7px;
-  border-radius: 6px;
-  background: var(--color-on-accent);
-  color: var(--color-accent-strong);
-  font-size: 13px;
-  font-weight: 700;
-  line-height: 1.4;
-  opacity: 0.85;
-}
-
-/* "Also means" is its own block under Meaning. */
-.practice-session-also-means {
-  margin: 2px 0 0;
+.practice-session-section-label {
+  margin: 0;
   color: var(--color-ink-muted);
   font-size: 14px;
+  font-weight: 700;
+}
+
+.practice-session-meaning {
+  font-size: 21px;
+  font-weight: 600;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.practice-session-translation {
+  color: var(--color-ink-muted);
+  font-size: 16px;
+}
+
+.practice-session-example {
+  color: var(--color-ink);
+  font-size: 19px;
+  overflow-wrap: anywhere;
+}
+
+.practice-session-example strong {
+  color: var(--color-accent-strong);
+}
+
+.practice-session-also-means {
+  font-size: 17px;
+}
+
+.practice-session-next-line {
+  color: var(--color-ink-muted);
+  font-size: 15px;
 }
 
 .practice-session-saved-line {
-  margin-top: 12px;
   color: var(--color-success);
   font-weight: 600;
 }
 
-/* Progress and Exit share one row above the card, as in the mockup. */
-.practice-session-top-row {
+.practice-session-end-screen,
+.practice-session-error-screen {
   display: flex;
-  align-items: center;
-  gap: 16px;
-  margin-bottom: 12px;
+  flex-direction: column;
+  gap: 22px;
+  padding: 44px 48px 36px;
 }
 
-.practice-session-top-row .practice-session-progress-header {
-  flex: 1;
+.practice-session-end-title {
   margin: 0;
+  font-size: 40px;
+  font-weight: 800;
+  line-height: 1.05;
 }
 
-@media (max-width: 600px) {
-  .practice-session-verdict-band {
-    padding: 20px 19px 14px;
-    border-radius: 18px 18px 0 0;
+.practice-session-end-line {
+  margin: 0;
+  color: var(--color-ink-muted);
+  font-size: 19px;
+}
+
+.practice-session-end-actions,
+.practice-session-error-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.practice-session-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+@media (max-width: 640px) {
+  .practice-session-top-row {
+    gap: 14px;
   }
 
-  .practice-session-verdict-band .practice-session-result-label {
-    font-size: 22px;
+  .practice-session-progress-header {
+    gap: 5px;
   }
 
-  .practice-session-word-row-actions {
-    margin-left: 0;
+  .practice-session-session-body {
+    padding: 28px 22px 8px;
   }
 
-  .practice-session-window {
-    border-radius: 18px;
+  /* One row on a phone, so the pinned bar does not cover the answers. There
+     is no Enter key to advertise on a touch screen. */
+  .practice-session-footer {
+    flex-wrap: nowrap;
+    gap: 8px;
+    padding: 12px 12px 16px;
+    border-top: 1px solid var(--color-line);
+  }
+
+  .practice-session-footer .practice-session-secondary-button {
+    padding: 10px 8px;
+  }
+
+  .practice-session-footer .practice-session-primary-button {
+    padding: 11px 20px;
+  }
+
+  .practice-session-footer .practice-session-key-cap {
+    display: none;
+  }
+
+  .practice-session-footer-answer {
+    padding: 18px 22px 26px;
+  }
+
+  .practice-session-verdict-band,
+  .practice-session-answer-body {
+    padding-right: 22px;
+    padding-left: 22px;
+  }
+
+  .practice-session-familiarity-screen .practice-session-answer-body,
+  .practice-session-end-screen,
+  .practice-session-error-screen {
+    padding: 28px 22px;
+  }
+
+  .practice-session-exercise-word,
+  .practice-session-familiarity-word {
+    font-size: 40px;
+  }
+
+  .practice-session-familiarity-options[data-layout="grid"] {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .practice-session-choice-text b {
+    min-width: 0;
   }
 }
