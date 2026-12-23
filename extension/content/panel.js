@@ -692,7 +692,8 @@
       index: compactIndex,
       view: compactView ? "one" : "list",
       status: lastAction(),
-      checking: model.scanning === true,
+      checking: model.scanning === true || model.waiting === true,
+      notChecked: model.notChecked || "",
       emptyText: model.checksNotice || "",
       hasExtras: hasExtras(),
     }, {

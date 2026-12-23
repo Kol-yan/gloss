@@ -96,7 +96,8 @@ a sentence changed by qualifying typing or in qualifying Learning evidence;
 the evidence request marks assisted ranges. AI and Learning work only in
 supported fields in matching HTTP and HTTPS frames; site settings follow the
 top-level tab. Password, read-only, disabled and opted-out fields are
-excluded. The gloss app's own pages use their own checks.
+excluded, and so are fields whose name or label asks for a secret, such as a
+recovery phrase or a private key. The gloss app's own pages use their own checks.
 
 Suggestions appear in the panel and as inline marks. Accepting a suggestion
 uses the field's editing command if the text still matches the check.
@@ -125,6 +126,10 @@ exposed to web pages.
   sends a text window to Harper in the extension's service worker after a short
   pause. It makes no network request. A local checker error stays local and
   never falls back to a cloud request.
+- **Focus alone sends no field text**: a quoted letter or a form the site filled
+  in stays on the page until you edit the field. Coming back to a field asks the
+  server for saved answers only about sentences you changed there. Fixes the
+  extension still holds in its own memory can show for any text.
 - **Sent to your configured gloss server**: identity and word-list requests;
   the word you add and an optional surrounding sentence of up to 200
   characters, eligible sentences for proofreading, learning requests and

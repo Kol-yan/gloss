@@ -992,6 +992,22 @@ describe("extension message router", () => {
     expect(api.check).toHaveBeenCalledTimes(2);
   });
 
+  it("answers a cache-only lookup from its own memory and never asks the server", async () => {
+    const { router, api } = setup();
+    const sentences = ["Thsi is it."];
+    const paid = { ...analyze("field-a", sentences[0]), type: "check", sentences };
+    const held = { ...paid, fieldId: "field-b", memoryOnly: true, cacheOnly: true };
+    expect(await router.handle(held, me)).toEqual({ ok: false, error: "not_cached" });
+    expect(api.check).not.toHaveBeenCalled();
+    expect(await router.handle(paid, me)).toMatchObject({ ok: true });
+    expect(await router.handle(held, page2)).toMatchObject({ ok: true, unknown: [], suggestions: [{ id: "s1" }] });
+    expect(api.check).toHaveBeenCalledTimes(1);
+    for (const wrong of [{ ...held, memoryOnly: false }, { ...paid, cacheOnly: true }, { ...held, cacheOnly: "yes" }]) {
+      expect(await router.handle(wrong, me)).toEqual({ ok: false, error: "invalid" });
+    }
+    expect(api.check).toHaveBeenCalledTimes(1);
+  });
+
   it("rechecks a partial batch from a new field and preserves the first field's bound actions", async () => {
     const { router, api } = setup();
     api.check.mockResolvedValueOnce({ ok: true, textHash: HASH, unknown: [1], suggestions: [suggestion()] });

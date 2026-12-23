@@ -35,6 +35,7 @@
   // How long the window offers one Undo after an Accept, a Dismiss or a whole
   // "Fix all".
   const FIX_ALL_UNDO_MS = 10_000;
+  const UNTOUCHED_NOTE = "Edit this text to check it with AI.";
   const fields = new Map();
   const managedTimers = new Map();
   let enabled = false;
@@ -57,6 +58,8 @@
   let statusRequest = 0;
   let identity = null;
   let identityFresh = false;
+  // The account before a status answer that failed, until the next answer.
+  let interruptedIdentity = null;
   let pointer = null;
   let pointerFrame = 0;
   let renderFrame = 0;
@@ -323,6 +326,9 @@
       doc: G.createDoc(snapshot.text),
       typedRanges: [],
       cloudRanges: [],
+      // Exact sentences the person changed here (typed, deleted or pasted).
+      // Coming back to the field may look up these and nothing else.
+      editedSentences: new Set(),
       suggestionsContext: new Map(),
       dismissedSuggestions: new Map(),
       showDismissed: false,
@@ -404,6 +410,7 @@
     state.text = "";
     state.typedRanges = [];
     state.cloudRanges = [];
+    state.editedSentences.clear();
     state.suggestionsContext.clear();
     state.dismissedSuggestions.clear();
     state.showDismissed = false;
@@ -545,6 +552,7 @@
       const locals = state.doc.suggestions.filter((item) => item.source === "local" && item.origin !== "learning");
       state.typedRanges = [];
       state.cloudRanges = [];
+      state.editedSentences.clear();
       state.suggestionsContext.clear();
       state.dismissedSuggestions.clear();
       state.showDismissed = false;
@@ -635,10 +643,29 @@
     if (textAtFocus !== state.text || readCurrent(state)?.text !== textAtFocus) return;
     const lookupKey = JSON.stringify([identityKey(identity), textEpoch, state.text]);
     if (state.memoryLookupKey === lookupKey) return;
-    const permitted = (sentence) => sentenceAuthorized(state, sentence);
+    state.memoryLookupKey = lookupKey;
+    // Focus alone sends nothing: a quoted letter or a form the site filled in
+    // stays in the browser until the person changes a sentence of it. Answers
+    // the extension already holds may be shown for any sentence.
+    const changed = (sentence) => state.editedSentences.has(sentence.text) && sentenceAuthorized(state, sentence);
+    const untouched = (sentence) => !state.editedSentences.has(sentence.text) && sentenceAuthorized(state, sentence);
+    if (state.checkSession.pending(state.text, untouched).length) {
+      await lookUpAnswers(state, (sentence) => sentenceAuthorized(state, sentence), true);
+      if (state !== active || !fieldStillValid(state) || state.text !== textAtFocus || !identityFresh
+        || !identity || lookupKey !== JSON.stringify([identityKey(identity), textEpoch, state.text])) {
+        // The changed sentences were not asked about: the next focus does it.
+        if (state.memoryLookupKey === lookupKey) state.memoryLookupKey = null;
+        return;
+      }
+    }
+    await lookUpAnswers(state, changed, false);
+  }
+
+  // One lookup of known answers. With `cacheOnly` the extension answers from
+  // its own memory and never asks the server.
+  async function lookUpAnswers(state, permitted, cacheOnly) {
     const batch = state.checkSession.takeMemory(state.text, (_text, _occurrence, sentence) => permitted(sentence));
     if (!batch) return;
-    state.memoryLookupKey = lookupKey;
     const textAtSend = state.text;
     const epoch = batchEpoch;
     const expected = { learnerId: identity.learnerId, origin: identity.origin };
@@ -647,6 +674,7 @@
     try {
       answer = await sender({
         type: "check", fieldId: state.fieldId, sentences: batch.sentences, memoryOnly: true,
+        ...(cacheOnly ? { cacheOnly: true } : {}),
         expectedIdentity: expected,
         intent: intentFor(textEpoch > 0 ? "human-edit" : "automatic"),
       });
@@ -957,6 +985,16 @@
     return fieldStillValid(state) && identityKey(identity) === key && state.personalKey === key;
   }
 
+  // Keeps the changed sentences that are still in the text and adds the ones
+  // this edit touched. Text the page or gloss wrote never counts as changed.
+  function rememberEditedSentences(state, text, touched) {
+    const present = new Set(G.splitSentences(text).map((sentence) => sentence.text));
+    for (const sentence of state.editedSentences) {
+      if (!present.has(sentence)) state.editedSentences.delete(sentence);
+    }
+    for (const { start, end } of touched) state.editedSentences.add(text.slice(start, end));
+  }
+
   function rememberEdit(state, snapshot, trusted, authorized = null, modelEdit = trusted) {
     const before = state.text;
     const after = snapshot.text;
@@ -968,6 +1006,7 @@
     state.explicitCheck = false;
     state.intentRanges = authorized ? [authorized] : [];
     const touched = sentencesTouched(after, change);
+    rememberEditedSentences(state, after, modelEdit ? touched : []);
     state.typedRanges = moveUntouched(state.typedRanges, change);
     state.cloudRanges = moveUntouched(state.cloudRanges, change);
 
@@ -1155,8 +1194,14 @@
     return result;
   }
 
-  function clearPersonalState(nextIdentity) {
-    const firstIdentity = identity === null && !identityFresh && nextIdentity !== null;
+  function clearPersonalState(nextIdentity, interrupted = false) {
+    // A typed sentence keeps its place in line while the account is unknown:
+    // through a failed answer, and into the first account or back to the same
+    // one. Signing out or another account drops it.
+    const owner = identity ?? interruptedIdentity;
+    const keepEdit = interrupted
+      || (nextIdentity !== null && !identityFresh && (owner === null || sameIdentity(owner, nextIdentity)));
+    interruptedIdentity = interrupted ? owner : null;
     identityGeneration += 1;
     identity = nextIdentity;
     identityFresh = false;
@@ -1164,7 +1209,7 @@
     todayWords = null;
     todayWordsKey = null;
     closeCard();
-    dropCheckSessions(firstIdentity);
+    dropCheckSessions(keepEdit);
     const key = identityKey(nextIdentity);
     for (const state of fields.values()) {
       state.marks = [];
@@ -1173,6 +1218,7 @@
       const locals = state.doc.suggestions.filter((item) => item.source === "local" && item.origin !== "learning");
       state.cloudRanges = [];
       state.typedRanges = [];
+      if (!keepEdit) state.editedSentences.clear();
       state.suggestionsContext.clear();
       state.dismissedSuggestions.clear();
       state.showDismissed = false;
@@ -1225,7 +1271,7 @@
     } else {
       // Without a fresh identity, private caches are hidden until they can be
       // confirmed again. Device-local checks do not depend on this request.
-      if (identity || fields.size) clearPersonalState(null);
+      if (identity || fields.size) clearPersonalState(null, answer?.error !== "signed_out");
       identityFresh = answer?.error === "signed_out";
       state.personalStatus = answer?.error === "signed_out" || UPDATE_NEEDED.has(answer?.error)
         ? answer.error : "unavailable";
@@ -1560,6 +1606,7 @@
     const lastAction = !identityFresh ? null : state.fixAllUndo ? { kind: "fixed", count: state.fixAllUndo.count }
       : state.dismissUndo ? { kind: "dismissed", count: state.dismissUndo.count } : null;
     const checksNotice = "";
+    const unanswered = unansweredByAi(state);
     panel.render({
       tab,
       counts,
@@ -1571,6 +1618,9 @@
       showDismissed: identityFresh && state.showDismissed,
       scanning: state.localStatus === "pending" || (identityFresh && checkingField === state && state.checkSession.pending(state.text, (sentence) => sentenceAuthorized(state, sentence)).length > 0),
       lastAction,
+      waiting: unanswered === "waiting" && !statusLine,
+      notChecked: statusLine?.reason ?? (unanswered === "signed_out" ? G.statusLineFor?.({ kind: "signed_out" })?.reason
+        : unanswered === "untouched" ? UNTOUCHED_NOTE : ""),
       checksNotice,
       todayWords: identityFresh ? todayFor(identity)?.words ?? [] : [],
       todayStatus: identityFresh && todayFor(identity) ? "ready" : "unavailable",
@@ -1637,6 +1687,19 @@
       onFixAll: (ids) => void fixAll(state, ids),
       onUndoFixAll: () => void undoFixAll(state),
     });
+  }
+
+  // Why an empty window may not claim that all is good although nothing went
+  // wrong: the answer is still on its way, there is no account to ask, or the
+  // text was in the field before the person changed anything.
+  function unansweredByAi(state) {
+    if (state.localStatus === "pending") return "waiting";
+    if (!identityFresh) return UPDATE_NEEDED.has(state.personalStatus) || state.personalStatus === "unavailable" ? null : "waiting";
+    if (!identity) return "signed_out";
+    if (state.checkError === "ai_disabled") return null;
+    const open = state.checkSession.pending(state.text, (sentence) => sentenceReady(sentence, null, 0));
+    if (!open.length) return null;
+    return state.checkDue !== undefined || checkingField === state ? "waiting" : "untouched";
   }
 
   // Sentences whose AI check is running right now: a dashed grey underline
@@ -2525,7 +2588,8 @@
     }
     if (local) scheduleLocal(state);
     // Activation never arms the model: it asks memory once for unanswered
-    // sentences; only a text change or an explicit action sends a model check.
+    // sentences the person changed; only a text change or an explicit action
+    // sends a model check.
   }
 
   function onFocus(event) {
@@ -2702,7 +2766,7 @@
     mutationObserver = typeof MutationObserver === "function" ? new MutationObserver(onMutations) : null;
     mutationObserver?.observe(document.documentElement, {
       attributes: true, childList: true, subtree: true,
-      attributeFilter: ["type", "data-gloss", "data-gramm", "data-enable-grammarly", "spellcheck", "autocomplete", "readonly", "disabled", "contenteditable", "hidden", "class", "style"],
+      attributeFilter: ["type", "data-gloss", "data-gramm", "data-enable-grammarly", "spellcheck", "autocomplete", "name", "id", "aria-label", "aria-labelledby", "placeholder", "readonly", "disabled", "contenteditable", "hidden", "class", "style"],
     });
   }
 
@@ -2733,6 +2797,7 @@
     statusRequest += 1;
     identityGeneration += 1;
     identity = null;
+    interruptedIdentity = null;
     identityFresh = false;
     dropCheckSessions();
     stopListeners();
