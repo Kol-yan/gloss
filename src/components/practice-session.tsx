@@ -1137,7 +1137,6 @@ function PracticeSessionBody({ client, initialFixture, expressionId }: PracticeS
     ? expressionId
     : undefined;
   const expressionAppliedRef = useRef(false);
-  const pollTimedOutRef = useRef(false);
   const choiceRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const focusedExerciseRef = useRef<string | null>(null);
   const endPrimaryRef = useRef<HTMLButtonElement & HTMLAnchorElement>(null);
@@ -1250,16 +1249,8 @@ function PracticeSessionBody({ client, initialFixture, expressionId }: PracticeS
       setScreen({ name: "exercise" });
     } else if (result.data.status === "waiting") {
       setExercise(null);
-      if (pollTimedOutRef.current || readinessRef.current.status === "failed") {
-        setScreen({
-          name: "error",
-          title: "More exercises aren't ready.",
-          detail: "Try a fresh round in a moment.",
-          retry: "prepare",
-        });
-      } else {
-        setScreen({ name: "waiting" });
-      }
+      // The server is still working on this round, so the round stays open.
+      setScreen({ name: "waiting" });
     } else {
       setExercise(null);
       // A short round may end before the second exercise: ask once more here.
@@ -1317,7 +1308,6 @@ function PracticeSessionBody({ client, initialFixture, expressionId }: PracticeS
         generation: ++generationRef.current,
       };
       activeRunRef.current = run;
-      pollTimedOutRef.current = false;
       setScreen({ name: "boot" });
       setSessionId(null);
       setExercise(null);
@@ -1633,12 +1623,9 @@ function PracticeSessionBody({ client, initialFixture, expressionId }: PracticeS
       if (!mountedRef.current || controller.signal.aborted || !shouldKeepPolling()) return;
       if (attempts >= 60) {
         const name = stageRef.current.name;
+        // Behind an open task nothing is wrong: the next request asks again.
         if (name === "preparing" || name === "waiting") {
-          pollTimedOutRef.current = true;
-          setScreen({ name: "error", title: "Practice is taking too long.", detail: "Try a fresh round in a moment.", retry: "prepare" });
-        } else {
-          pollTimedOutRef.current = true;
-          setNotice("More exercises are still preparing. Your answers are saved.");
+          setScreen({ name: "error", title: "Practice is taking too long.", detail: "Your answers are saved. Try again in a moment.", retry: "prepare" });
         }
         return;
       }
@@ -1667,7 +1654,6 @@ function PracticeSessionBody({ client, initialFixture, expressionId }: PracticeS
             setScreen({ name: "error", title: "We couldn't prepare this round.", detail: "Start a fresh round in a moment.", retry: "prepare" });
             return;
           }
-          pollTimedOutRef.current = true;
           setNotice("Some exercises couldn't be prepared. Your current answer is safe.");
         }
         if (result.data.canStart && stageRef.current.name === "preparing") {

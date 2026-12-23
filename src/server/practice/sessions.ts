@@ -32,10 +32,11 @@ import type { StarterEntry } from "../learning/starter/entries";
 import { MAX_EXTRA_SAVED_WORDS_PER_ROUND, SESSION_MAX_SIZE, SESSION_SIZE } from "../learning/priority/settings";
 import { OPEN_ROUND_EXTRA_REASON, pickSavedWordForOpenRound } from "../learning/priority/engine";
 import { roundSizeNote } from "./round-size";
-import type { ProviderAccess } from "../models/access";
+import { fundingSource, type ProviderAccess } from "../models/access";
 import { ModelOutputError } from "../models/errors";
 import { checkPracticeAnswer, normalizePracticeAnswer } from "./checking";
-import { sentenceHash, takePoolExercise, type PoolExercise } from "./exercise-pool";
+import { gapHasContext, givesMeaningAway } from "./content-rules";
+import { sentenceHash, shuffleChoiceOptions, takePoolExercise, type PoolExercise } from "./exercise-pool";
 import { practiceExercisePassesQuality } from "@/server/practice/quality-check";
 import { ensurePracticeTranslation, getCachedPracticeTranslation, learnerTranslationLanguage } from "@/server/practice/translations";
 import { buildPracticeHintSteps, buildStuckPracticeNote, hintStepLeaks } from "./hints";
@@ -52,6 +53,7 @@ import { HIDDEN_CUE_AFTER_MS } from "./recall";
 import { containsPhrase, normalizeForMatch } from "./text";
 import { matchExpressions } from "@/shared/suggestions/expression-matches";
 import { leaksExpression, templateSituation } from "./situation";
+import { standInTasks } from "./stand-in";
 import {
   pickSessionWords,
   previewNextRound,
@@ -62,6 +64,15 @@ import {
 } from "./word-source";
 
 const START_READY_COUNT = 1;
+// How many words of one round are prepared at the same time. A learner's own
+// provider connection takes two requests at once (see the budget dispatcher);
+// one stays free for checking the answer the learner has just sent.
+const PREPARATION_LANES = { hosted: 3, byok: 1 } as const;
+// How long the learner waits for a prepared task before a stand-in task built
+// without a model takes its place: from the start of a round, and later on.
+export const FIRST_TASK_WAIT_MS = 6_000;
+export const NEXT_TASK_WAIT_MS = 2_000;
+const NEXT_TASK_CHECK_MS = 150;
 const STALE_ITEM_LEASE_MS = 2 * 60 * 1000;
 const OUTPUT_CLAIM_RECOVERY_MS = 5 * 60 * 1000;
 const ALLOWED_REACTIONS: PracticeReaction[] = ["already_know", "too_easy", "not_relevant", "too_hard"];
@@ -578,11 +589,20 @@ export async function continuePracticePreparation(
   deps: PracticeSessionDeps = {},
 ): Promise<void> {
   const db = deps.db ?? getDb();
+  const lanes = PREPARATION_LANES[fundingSource(learnerId, db)];
+  await Promise.all(Array.from({ length: lanes }, () =>
+    runPreparationLane(db, learnerId, sessionId, lanes, providerAccess, deps)));
+}
+
+async function runPreparationLane(
+  db: DatabaseSync, learnerId: string, sessionId: string, lanes: number,
+  providerAccess: ProviderAccess, deps: PracticeSessionDeps,
+): Promise<void> {
   while (true) {
     const now = deps.now ?? new Date();
     let claim: ItemRow | undefined;
     try {
-      claim = claimNextItem(db, learnerId, sessionId, now);
+      claim = claimNextItem(db, learnerId, sessionId, now, lanes);
     } catch (error) {
       logPracticeFailure("claim_word", error, { sessionId });
       // Nothing was claimed, so every word keeps its state for the next poll.
@@ -609,31 +629,13 @@ async function prepareClaimedWord(
   const meaning = String(claim.meaning);
   const expressionId = String(claim.expression_id);
   try {
-    const planned = readPlannedExercise(claim.exercise_json, ids);
-    const requestedTaskType = planned.taskType ?? (isPracticeTaskType(claim.task_type) ? claim.task_type : "meaning_recognition");
-    const taskChoice = readTaskChoice(db, learnerId, expressionId, ids);
-    const common = {
-      isWordOfDay: planned.isWordOfDay,
-      word: target,
-      meaning,
-      reason: String(claim.why),
-      familiarityQuestion: taskChoice.familiarityQuestion,
-      stuck: choosePracticeTask(taskChoice).stuck,
-    };
+    const { requestedTaskType, common } = readItemPlan(db, learnerId, claim, ids);
     const generated = await generateCheckedExercise({
       db, learnerId, expressionId, target, meaning, taskType: requestedTaskType, now, providerAccess, deps, ids, common,
     });
-    const taskType = generated.exercise ? requestedTaskType : fallbackTaskType(requestedTaskType);
     // Existing deterministic content keeps a learner moving whatever stopped
     // the generated exercise.
-    const stored = generated.exercise ?? validateAndStoreExercise({
-      ...common,
-      exercise: fallbackExercise(expressionId, target, meaning, taskType),
-      taskType,
-      isFallback: true,
-      suppressDerivedHints: generated.rejected,
-      data: readPracticeWordData(db, learnerId, expressionId, target, meaning, ids),
-    });
+    const stored = generated.exercise ?? buildStandIn(db, learnerId, claim, ids, generated.rejected);
     immediate((tx) => {
       const current = tx.prepare(
         `SELECT status FROM practice_sessions WHERE id = ? AND learner_id = ?`,
@@ -644,7 +646,7 @@ async function prepareClaimedWord(
            generation_started_at = NULL
          WHERE id = ? AND learner_id = ? AND session_id = ?
            AND status = 'generating' AND generation_id = ?`,
-      ).run(JSON.stringify(stored), taskTypeForStorage(taskType), String(claim.id), learnerId, sessionId, String(claim.generation_id));
+      ).run(JSON.stringify(stored), taskTypeForStorage(stored.taskType), String(claim.id), learnerId, sessionId, String(claim.generation_id));
       if (Number(updated.changes) > 0) refreshSessionStatus(tx, learnerId, sessionId);
     }, db);
     return true;
@@ -656,6 +658,107 @@ async function prepareClaimedWord(
     }
     return failWord(db, learnerId, sessionId, claim);
   }
+}
+
+function readItemPlan(db: DatabaseSync, learnerId: string, item: ItemRow, ids: PracticeFailureIds) {
+  const planned = readPlannedExercise(item.exercise_json, ids);
+  const taskChoice = readTaskChoice(db, learnerId, String(item.expression_id), ids);
+  return {
+    requestedTaskType: planned.taskType ?? (isPracticeTaskType(item.task_type) ? item.task_type : "meaning_recognition" as const),
+    common: {
+      isWordOfDay: planned.isWordOfDay,
+      word: String(item.word_text),
+      meaning: String(item.meaning),
+      reason: String(item.why),
+      familiarityQuestion: taskChoice.familiarityQuestion,
+      stuck: choosePracticeTask(taskChoice).stuck,
+    },
+  };
+}
+
+// The first stand-in task that keeps every rule of its kind. The last one asks
+// for the learner's own words and always fits.
+function buildStandIn(
+  db: DatabaseSync, learnerId: string, item: ItemRow, ids: PracticeFailureIds, suppressDerivedHints: boolean,
+): StoredExercise {
+  const { requestedTaskType, common } = readItemPlan(db, learnerId, item, ids);
+  const expressionId = String(item.expression_id);
+  const data = readPracticeWordData(db, learnerId, expressionId, common.word, common.meaning, ids);
+  const tasks = standInTasks({ expressionId, target: common.word, meaning: common.meaning, taskType: requestedTaskType });
+  for (const [index, { taskType, exercise }] of tasks.entries()) {
+    try {
+      return validateAndStoreExercise({
+        ...common, exercise: shuffleChoiceOptions(exercise), taskType, isFallback: true, suppressDerivedHints, data,
+      });
+    } catch (error) {
+      logPracticeFailure("stand_in_candidate", error, ids);
+      if (!(error instanceof UnusableExerciseError) || index === tasks.length - 1) throw error;
+    }
+  }
+  throw new UnusableExerciseError("no stand-in task");
+}
+
+// Gives the learner's next word a stand-in task now. The worker that still
+// prepares the word finds its lease gone and changes nothing; what it wrote to
+// the pool serves a later round.
+function issueStandIn(learnerId: string, sessionId: string, deps: ServerDeps = {}): void {
+  const db = deps.db ?? getDb();
+  immediate((tx) => {
+    const session = getSession(tx, learnerId, sessionId);
+    if (session.status !== "preparing" && session.status !== "ready") return;
+    const item = tx.prepare(`SELECT * FROM practice_session_items WHERE learner_id = ? AND session_id = ?
+      AND status IN ('issued', 'ready', 'pending', 'generating')
+      ORDER BY CASE status WHEN 'issued' THEN 0 ELSE 1 END, ordinal LIMIT 1`).get(learnerId, sessionId) as ItemRow | undefined;
+    if (!item || (item.status !== "pending" && item.status !== "generating")) return;
+    const ids = { sessionId, itemId: String(item.id) };
+    let stored: StoredExercise | null = null;
+    try {
+      stored = buildStandIn(tx, learnerId, item, ids, false);
+    } catch (error) {
+      logPracticeFailure("stand_in", error, ids);
+      if (isDatabaseError(error)) throw error;
+    }
+    tx.prepare(`UPDATE practice_session_items SET status = ?, exercise_json = COALESCE(?, exercise_json),
+        task_type = COALESCE(?, task_type), generation_id = NULL, generation_started_at = NULL
+      WHERE id = ? AND learner_id = ? AND session_id = ? AND status IN ('pending', 'generating')`)
+      .run(stored ? "ready" : "failed", stored ? JSON.stringify(stored) : null,
+        stored ? taskTypeForStorage(stored.taskType) : null, String(item.id), learnerId, sessionId);
+    refreshSessionStatus(tx, learnerId, sessionId);
+  }, db);
+}
+
+// The start screen polls readiness. When the first task is late, it gets a
+// stand-in, so a round starts whatever the provider does.
+export function startOverdueRound(learnerId: string, sessionId: string, deps: ServerDeps = {}): void {
+  const db = deps.db ?? getDb();
+  const session = getSession(db, learnerId, sessionId);
+  if (session.status !== "preparing") return;
+  if ((deps.now ?? new Date()).getTime() - Date.parse(String(session.created_at)) < FIRST_TASK_WAIT_MS) return;
+  issueStandIn(learnerId, sessionId, { ...deps, db });
+}
+
+// The learner's next task: the prepared one when it is ready in time, else a
+// stand-in. `preparing` is false when nothing works on the round (no key came
+// with the request), so there is nothing to wait for.
+export async function waitForPracticeExercise(
+  learnerId: string, sessionId: string, options: { preparing: boolean; signal?: AbortSignal }, deps: ServerDeps = {},
+) {
+  const db = deps.db ?? getDb();
+  const started = Date.now();
+  let next = nextPracticeExercise(learnerId, sessionId, { ...deps, db });
+  if (next.status !== "waiting") return next;
+  const answered = countItems(db, learnerId, sessionId, "status = 'answered'");
+  const deadline = !options.preparing ? started : answered > 0 ? started + NEXT_TASK_WAIT_MS
+    : Date.parse(String(getSession(db, learnerId, sessionId).created_at)) + FIRST_TASK_WAIT_MS;
+  while (next.status === "waiting" && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, NEXT_TASK_CHECK_MS));
+    // The learner left: the task stays with the worker that prepares it.
+    if (options.signal?.aborted) return next;
+    next = nextPracticeExercise(learnerId, sessionId, { ...deps, db });
+  }
+  if (next.status !== "waiting") return next;
+  issueStandIn(learnerId, sessionId, { ...deps, db });
+  return nextPracticeExercise(learnerId, sessionId, { ...deps, db });
 }
 
 // Up to three candidates are tried. Only an unusable candidate leads to the
@@ -727,25 +830,17 @@ export function nextPracticeExercise(learnerId: string, sessionId: string, deps:
       if (session.status === "finished" || session.status === "empty" || session.status === "failed") {
         return { status: "complete" as const, exercise: null, pendingFamiliarity };
       }
-      const readyCount = countItems(tx, learnerId, sessionId, "status IN ('ready', 'issued', 'answered')");
-      if (Number(session.total) === 0 || readyCount < Math.min(START_READY_COUNT, Number(session.total))) {
-        return { status: "waiting" as const, exercise: null, pendingFamiliarity };
-      }
-
-      // The task already on screen first, then the next one in order.
+      // The task already on screen first, then the next one in order. A later
+      // task never overtakes one that is still being prepared: the lesson's
+      // order (own sentences apart and last) is part of its plan.
       const item = tx.prepare(
         `SELECT * FROM practice_session_items
-         WHERE learner_id = ? AND session_id = ? AND status IN ('issued', 'ready')
+         WHERE learner_id = ? AND session_id = ? AND status IN ('issued', 'ready', 'pending', 'generating')
          ORDER BY CASE status WHEN 'issued' THEN 0 ELSE 1 END, ordinal LIMIT 1`,
       ).get(learnerId, sessionId) as ItemRow | undefined;
-      if (!item) {
-        const remaining = tx.prepare(
-          `SELECT 1 FROM practice_session_items WHERE learner_id = ? AND session_id = ?
-             AND status IN ('pending', 'generating') LIMIT 1`,
-        ).get(learnerId, sessionId);
-        return remaining
-          ? { status: "waiting" as const, exercise: null, pendingFamiliarity }
-          : { status: "complete" as const, exercise: null, pendingFamiliarity };
+      if (!item) return { status: "complete" as const, exercise: null, pendingFamiliarity };
+      if (item.status === "pending" || item.status === "generating") {
+        return { status: "waiting" as const, exercise: null, pendingFamiliarity };
       }
 
       let exercise: ReturnType<typeof publicExercise>;
@@ -1537,7 +1632,7 @@ export function finishPracticeSession(
   }, db);
 }
 
-function claimNextItem(db: DatabaseSync, learnerId: string, sessionId: string, now: Date): ItemRow | undefined {
+function claimNextItem(db: DatabaseSync, learnerId: string, sessionId: string, now: Date, lanes: number): ItemRow | undefined {
   return immediate((tx) => {
     const session = getSession(tx, learnerId, sessionId);
     if (session.status === "finished" || session.status === "empty" || session.status === "failed") return undefined;
@@ -1548,11 +1643,8 @@ function claimNextItem(db: DatabaseSync, learnerId: string, sessionId: string, n
        WHERE learner_id = ? AND session_id = ? AND status = 'generating'
          AND generation_started_at < ?`,
     ).run(learnerId, sessionId, staleBefore);
-    const active = tx.prepare(
-      `SELECT 1 FROM practice_session_items WHERE learner_id = ? AND session_id = ?
-         AND status = 'generating' LIMIT 1`,
-    ).get(learnerId, sessionId);
-    if (active) return undefined;
+    // Every poll may start another worker, so the limit is kept here.
+    if (countItems(tx, learnerId, sessionId, "status = 'generating'") >= lanes) return undefined;
     const item = tx.prepare(
       `SELECT * FROM practice_session_items WHERE learner_id = ? AND session_id = ?
          AND status = 'pending' ORDER BY ordinal LIMIT 1`,
@@ -1666,21 +1758,6 @@ function hasValidatedAnswerList(values: readonly string[] | null, expected: stri
   const normalized = values.map(normalizeForMatch);
   return normalized.every(Boolean) && new Set(normalized).size === normalized.length &&
     normalized.includes(normalizeForMatch(expected));
-}
-
-function fallbackExercise(expressionId: string, target: string, meaning: string, taskType: PracticeTaskType): PoolExercise {
-  return {
-    id: newId(),
-    expressionId,
-    rung: 4,
-    sentence: "",
-    prompt: taskType === "define_in_own_words" ? taskInstruction(taskType, target) : meaning,
-    options: null,
-    acceptedAnswers: null,
-    answer: target,
-    hint: "",
-    example: "",
-  };
 }
 
 export function isDefinitionalExample(example: string, target: string): boolean {
@@ -1862,12 +1939,18 @@ function validateAndStoreExercise(input: {
   } else if (taskType === "use_in_sentence") {
     prompt = taskInstruction(taskType, word);
     answer = word;
-    situation = safePracticeSituation(exercise.situation ?? exercise.sentence, word);
+    // The fill-in sentence of the same exercise is a gap, not a situation.
+    situation = safePracticeSituation(exercise.situation ?? exercise.context ?? "", word);
     sentence = "";
   }
   if (taskType === "meaning_recognition" && pointsToAnotherSense(word, meaning, sentence)) {
     throw new UnusableExerciseError("sentence shows another sense");
   }
+  // Also holds for tasks stored in the pool before these rules existed.
+  if ((taskType === "meaning_recognition" || sentence.includes("___")) && givesMeaningAway(sentence, word, meaning)) {
+    throw new UnusableExerciseError("sentence gives the meaning away");
+  }
+  if (sentence.includes("___") && !gapHasContext(sentence)) throw new UnusableExerciseError("gap has no context");
   if (taskAnswerMode(taskType) === "choice" && (!options || options.length !== 4)) {
     throw new UnusableExerciseError("choice task needs four options");
   }

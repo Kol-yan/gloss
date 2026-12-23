@@ -213,7 +213,7 @@ describe("situation helpers", () => {
   });
 
   it("never returns a template that contains the expression", () => {
-    for (const expression of ["reply in one or two sentences", "a colleague asks", "hello", "x"]) {
+    for (const expression of ["tell a friend", "a real moment", "what could you say", "life", "hello", "x"]) {
       expect(leaksExpression(templateSituation(expression), expression)).toBe(false);
     }
   });
