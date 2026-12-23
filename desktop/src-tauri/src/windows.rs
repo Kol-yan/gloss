@@ -79,30 +79,17 @@ pub fn open_settings_link(app: &AppHandle, link: &str) {
     show_settings(app);
 }
 
-/// The port the extension asks on this Mac to find out the app is installed.
+/// The port the extension asks on this Mac to find out the app is running. It
+/// gives nobody access: that goes only through [`crate::browser_link`].
 pub const PRESENCE_PORT: u16 = 47931;
 pub(crate) const PRESENCE_HOST: &str = "127.0.0.1:47931";
 const PRESENCE_HEADER_LIMIT: usize = 8_192;
 
-/// Extension IDs whose `Origin` may ask for the engine session. The ID follows
-/// from the public key the packager writes into every build but the store's
-/// (`extension/packaging/build.ts`); a test keeps the two in step. A store
-/// listing gets its own ID: add it here before that build is published.
-const EXTENSION_IDS: [&str; 1] = ["eopbffapghhildghekakcmpejicjnfib"];
-
-/// Most `/connection` requests answered at once. Each one looks its peer up in
-/// the process table, so a flood must not start unbounded threads.
-const MAX_CONNECTION_REQUESTS: usize = 8;
-static CONNECTION_REQUESTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-
-/// Answers the extension's local presence check and hands it the running
-/// engine session. The session goes only to a browser: the kernel names the
-/// process on the other end of the socket, and no header can stand in for
-/// that. Within the browser only this extension gets it: the request is a POST
-/// because browsers then name the caller in Origin, which they leave out of an
-/// extension's GET. Origin is no proof against another extension that rewrites
-/// its own headers; only pairing or native messaging would be. The bridge never enables credentialed CORS.
-pub fn start_presence_listener(app: AppHandle) {
+/// Answers three questions on loopback: whether the app runs (the extension
+/// asks before it follows a `gloss://` link), whether it knows the browser link,
+/// and, to an extension from before that link, that it must be updated. No
+/// answer holds a secret, so nobody has to prove who they are.
+pub fn start_presence_listener() {
     let listener = match bind_presence_listener(PRESENCE_PORT) {
         Ok(listener) => listener,
         Err(problem) => {
@@ -110,77 +97,38 @@ pub fn start_presence_listener(app: AppHandle) {
             return;
         }
     };
-    // Ownership transitions reach the checker on the main owner path:
-    // first registered session hides an owned explicit panel, last dropped
-    // hands the browser back. Heartbeats never signal. macOS only, like
-    // the checker entry point itself.
-    #[cfg(target_os = "macos")]
-    {
-        crate::browser_ownership::listener_started();
-        let changed_app = app.clone();
-        crate::browser_ownership::set_change_callback(Some(std::sync::Arc::new(move |pid| {
-            crate::check::browser_ownership_changed(&changed_app, pid);
-        })));
-    }
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
-            let app = app.clone();
-            serve_presence(stream, PRESENCE_HOST, move || app_connection(&app));
+            serve_presence(stream, PRESENCE_HOST);
         }
     });
 }
 
-/// Without this port the extension cannot find the app, so a refused bind
-/// (usually another program, or a second copy of the app) comes back as a line
-/// for the log.
+/// A refused bind (usually another program, or a second copy of the app) comes
+/// back as a line for the log. The extension still connects without the port.
 fn bind_presence_listener(port: u16) -> Result<std::net::TcpListener, String> {
     std::net::TcpListener::bind(("127.0.0.1", port))
-        .map_err(|error| format!("browser extension bridge is off: 127.0.0.1:{port} could not be opened: {error}"))
+        .map_err(|error| format!("the presence check is off: 127.0.0.1:{port} could not be opened: {error}"))
 }
 
-/// Reads one request and answers it. Requests that need the peer lookup leave
-/// the accept loop: the lookup walks the process table and can take a while.
-fn serve_presence(
-    mut stream: std::net::TcpStream,
-    host: &'static str,
-    connection: impl FnOnce() -> Option<(String, String)> + Send + 'static,
-) {
+fn serve_presence(mut stream: std::net::TcpStream, host: &str) {
     use std::io::Write;
     let request = read_presence_request(&mut stream);
-    // The ownership upgrade owns its socket for the whole session, so
-    // it runs on its own thread and never blocks the accept loop.
-    #[cfg(target_os = "macos")]
-    if request.as_deref().is_some_and(is_ownership_upgrade) {
-        crate::browser_ownership::start_connection(stream, request.expect("upgrade has request bytes"));
-        return;
-    }
-    let wants_session = request
-        .as_deref()
-        .and_then(parse_presence_request)
-        .is_some_and(|request| request.method == "POST" && request.target == "/connection");
-    if !wants_session {
-        let _ = stream.write_all(&presence_response(request.as_deref(), host, || false, || None));
-        return;
-    }
-    let Some(slot) = crate::slots::Slot::acquire(&CONNECTION_REQUESTS, MAX_CONNECTION_REQUESTS) else { return };
-    let _ = std::thread::Builder::new().name("gloss-extension-bridge".into()).spawn(move || {
-        let _slot = slot;
-        let response = presence_response(request.as_deref(), host, || peer_is_browser(&stream), connection);
-        let _ = stream.write_all(&response);
+    let _ = stream.set_write_timeout(Some(std::time::Duration::from_secs(1)));
+    let _ = stream.write_all(&presence_response(request.as_deref(), host));
+}
+
+/// The presence check on a free port, for the extension E2E suite.
+#[cfg(test)]
+pub(crate) fn serve_presence_for_e2e() -> u16 {
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("bind loopback");
+    let port = listener.local_addr().expect("address").port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            serve_presence(stream, &format!("127.0.0.1:{port}"));
+        }
     });
-}
-
-/// The same proof `/browser-ownership` asks for.
-#[cfg(target_os = "macos")]
-fn peer_is_browser(stream: &std::net::TcpStream) -> bool {
-    crate::browser_ownership::global_registry().resolve_browser_process(stream).is_some()
-}
-
-/// Only macOS can name the peer process so far. Without that proof nobody
-/// gets the session.
-#[cfg(not(target_os = "macos"))]
-fn peer_is_browser(_stream: &std::net::TcpStream) -> bool {
-    false
+    port
 }
 
 fn read_presence_request(stream: &mut std::net::TcpStream) -> Option<Vec<u8>> {
@@ -208,16 +156,10 @@ fn read_presence_request(stream: &mut std::net::TcpStream) -> Option<Vec<u8>> {
     None
 }
 
-/// True for the exact ownership upgrade target only. The full handshake
-/// validation lives in `crate::browser_ownership`; `/` and `/connection`
-/// never reach it.
+/// The engine's address and session for the browser link, or `None` while the
+/// engine starts.
 #[cfg(target_os = "macos")]
-fn is_ownership_upgrade(raw: &[u8]) -> bool {
-    parse_presence_request(raw)
-        .is_some_and(|request| request.method == "GET" && request.target == crate::browser_ownership::OWNERSHIP_TARGET)
-}
-
-fn app_connection(app: &AppHandle) -> Option<(String, String)> {
+pub(crate) fn engine_connection(app: &AppHandle) -> Option<(String, String)> {
     let state = app.state::<crate::state::AppState>();
     if !state.engine_ready.load(std::sync::atomic::Ordering::Acquire) {
         return None;
@@ -230,15 +172,14 @@ fn app_connection(app: &AppHandle) -> Option<(String, String)> {
     Some((crate::settings::origin_string(&session.server), session.token))
 }
 
-/// The answer to one request. `peer_is_browser` runs only for a request whose
-/// headers are already acceptable, and `connection` (which reads the session)
-/// only after the peer proved to be a browser.
-fn presence_response(
-    request: Option<&[u8]>,
-    host: &str,
-    peer_is_browser: impl FnOnce() -> bool,
-    connection: impl FnOnce() -> Option<(String, String)>,
-) -> Vec<u8> {
+/// What an extension from before the browser link gets instead of a session:
+/// this listener as its engine, with a value that opens nothing. The listener
+/// then names a contract version that extension does not know, and the
+/// extension tells the person to update it.
+const OUTDATED_CLIENT_MARK: &str = "update-the-gloss-extension";
+const OUTDATED_CLIENT_API: u32 = 1_000_000;
+
+fn presence_response(request: Option<&[u8]>, host: &str) -> Vec<u8> {
     let forbidden = || http_response(403, "application/json", br#"{"error":"forbidden"}"#, None);
     let Some(request) = request.and_then(parse_presence_request) else {
         return http_response(400, "text/plain", b"bad request", None);
@@ -247,26 +188,23 @@ fn presence_response(
         return http_response(403, "text/plain", b"forbidden", None);
     }
     let extension_origin = request.origin.as_deref().filter(|origin| is_extension_origin(origin));
+    let json = |status: u16, body: serde_json::Value| {
+        http_response(status, "application/json", body.to_string().as_bytes(), extension_origin)
+    };
 
     match (request.method.as_str(), request.target.as_str()) {
         ("GET", "/") => http_response(200, "text/plain", b"gloss", extension_origin),
-        ("POST", "/connection") => {
-            // A repeated Origin is no Origin here (see `parse_presence_request`).
-            if !request.origin.as_deref().is_some_and(is_gloss_extension) || !request.extension_client {
-                log::warn!("refused the engine session: the request is not from the gloss extension");
-                return forbidden();
-            }
-            if !peer_is_browser() {
-                log::warn!("refused the engine session to a program that is not a browser");
-                return forbidden();
-            }
-            let Some((engine_origin, session_token)) = connection() else {
-                return http_response(503, "application/json", br#"{"error":"not_ready"}"#, extension_origin);
-            };
-            let body = serde_json::json!({ "origin": engine_origin, "sessionToken": session_token }).to_string();
-            http_response(200, "application/json", body.as_bytes(), extension_origin)
+        // An app from before the link answers "not found" here.
+        ("GET", "/browser-link") => http_response(200, "text/plain", b"1", extension_origin),
+        ("POST", "/connection") if extension_origin.is_some() && request.extension_client => {
+            log::warn!("an older browser extension asked for a connection; it must be updated");
+            json(200, serde_json::json!({ "origin": format!("http://{host}"), "sessionToken": OUTDATED_CLIENT_MARK }))
         }
         (_, "/connection") => forbidden(),
+        ("GET", "/api/meta") => json(200, serde_json::json!({ "api": OUTDATED_CLIENT_API, "minClient": {} })),
+        (_, target) if target.starts_with("/api/") => {
+            json(426, serde_json::json!({ "error": { "code": "client_outdated" } }))
+        }
         _ => http_response(404, "text/plain", b"not found", extension_origin),
     }
 }
@@ -317,23 +255,7 @@ fn parse_presence_request(raw: &[u8]) -> Option<PresenceRequest> {
     })
 }
 
-/// Whether an `Origin` names this extension. Chromium puts the extension ID
-/// there. Firefox puts a random UUID it makes up for every installation, so
-/// for Firefox only the shape can be checked.
-fn is_gloss_extension(origin: &str) -> bool {
-    if !is_extension_origin(origin) {
-        return false;
-    }
-    let Ok(url) = url::Url::parse(origin) else { return false };
-    let Some(host) = url.host_str() else { return false };
-    match url.scheme() {
-        "chrome-extension" => EXTENSION_IDS.contains(&host),
-        "moz-extension" => host.len() == 36 && uuid::Uuid::parse_str(host).is_ok(),
-        _ => false,
-    }
-}
-
-pub(crate) fn is_extension_origin(origin: &str) -> bool {
+fn is_extension_origin(origin: &str) -> bool {
     let Ok(url) = url::Url::parse(origin) else { return false };
     matches!(url.scheme(), "chrome-extension" | "moz-extension")
         && url.host_str().is_some_and(|host| !host.is_empty())
@@ -350,7 +272,7 @@ fn http_response(status: u16, content_type: &str, body: &[u8], origin: Option<&s
         400 => "Bad Request",
         403 => "Forbidden",
         404 => "Not Found",
-        503 => "Service Unavailable",
+        426 => "Upgrade Required",
         _ => "Error",
     };
     let mut headers = format!(
@@ -2108,169 +2030,83 @@ mod link_tests {
 
 #[cfg(test)]
 mod presence_tests {
-    use std::cell::Cell;
-    use std::io::{Read, Write};
-
-    use super::{PRESENCE_HOST, bind_presence_listener, parse_presence_request, presence_response, serve_presence};
+    use super::{PRESENCE_HOST, bind_presence_listener, presence_response, serve_presence};
 
     const EXTENSION: &str = "chrome-extension://eopbffapghhildghekakcmpejicjnfib";
 
-    fn session() -> Option<(String, String)> {
-        Some(("http://127.0.0.1:43180".to_owned(), "session-value".to_owned()))
-    }
-
-    /// The answer to a browser while the engine runs.
-    fn browser_response(raw: &[u8]) -> String {
-        String::from_utf8(presence_response(Some(raw), PRESENCE_HOST, || true, session)).expect("text response")
-    }
-
-    fn request(path: &str, host: &str, origin: Option<&str>, forwarded: Option<&str>, client: Option<&str>) -> Vec<u8> {
-        let method = if path == "/connection" { "POST" } else { "GET" };
-        let mut headers = format!("{method} {path} HTTP/1.1\r\nHost: {host}\r\n");
-        if let Some(origin) = origin {
-            headers.push_str(&format!("Origin: {origin}\r\n"));
+    fn ask(method: &str, path: &str, host: &str, headers: &[(&str, &str)]) -> String {
+        let mut request = format!("{method} {path} HTTP/1.1\r\nHost: {host}\r\n");
+        for (name, value) in headers {
+            request.push_str(&format!("{name}: {value}\r\n"));
         }
-        if let Some(forwarded) = forwarded {
-            headers.push_str(&format!("X-Forwarded-Host: {forwarded}\r\n"));
-        }
-        if let Some(client) = client {
-            headers.push_str(&format!("X-Gloss-Extension-Client: {client}\r\n"));
-        }
-        headers.push_str("Connection: close\r\n\r\n");
-        headers.into_bytes()
+        request.push_str("Connection: close\r\n\r\n");
+        String::from_utf8(presence_response(Some(request.as_bytes()), host)).expect("text response")
     }
 
-    #[test]
-    fn bridge_hands_the_engine_session_to_extension_clients() {
-        let raw = request("/connection", "127.0.0.1:47931", Some(EXTENSION), None, Some("gloss"));
-        let parsed = parse_presence_request(&raw).expect("valid extension request");
-        let response = browser_response(&raw);
-        assert!(response.starts_with("HTTP/1.1 200 OK"));
-        assert!(response.contains("Access-Control-Allow-Origin: chrome-extension://eopbffapghhildghekakcmpejicjnfib"));
-        assert!(response.contains("\"origin\":\"http://127.0.0.1:43180\""));
-        assert!(response.contains("\"sessionToken\":\"session-value\""));
-        assert!(!response.contains("Access-Control-Allow-Credentials"));
-        assert_eq!(parsed.host.as_deref(), Some("127.0.0.1:47931"));
-    }
-
-    #[test]
-    fn bridge_requires_the_origin_and_the_extension_marker() {
-        for raw in [
-            request("/connection", PRESENCE_HOST, None, None, Some("gloss")),
-            request("/connection", PRESENCE_HOST, Some(EXTENSION), None, None),
-            request("/connection", PRESENCE_HOST, Some(EXTENSION), None, Some("other")),
-            format!("POST /connection HTTP/1.1\r\nHost: {PRESENCE_HOST}\r\nOrigin: {EXTENSION}\r\nX-Gloss-Extension-Client: gloss\r\nX-Gloss-Extension-Client: gloss\r\n\r\n").into_bytes(),
-            format!("POST /connection HTTP/1.1\r\nHost: {PRESENCE_HOST}\r\nOrigin: {EXTENSION}\r\nOrigin: {EXTENSION}\r\nX-Gloss-Extension-Client: gloss\r\n\r\n").into_bytes(),
-        ] {
-            let response = browser_response(&raw);
-            assert!(response.starts_with("HTTP/1.1 403 Forbidden"));
-            assert!(!response.contains("session-value"));
-        }
-    }
-
-    /// Browsers leave Origin out of an extension's GET, so a GET cannot say
-    /// which extension is asking.
-    #[test]
-    fn only_a_post_gets_the_session() {
-        for method in ["GET", "HEAD", "PUT", "OPTIONS"] {
-            let raw = request("/connection", PRESENCE_HOST, Some(EXTENSION), None, Some("gloss"));
-            let raw = String::from_utf8(raw).expect("text request").replacen("POST", method, 1);
-            let response =
-                presence_response(Some(raw.as_bytes()), PRESENCE_HOST, || true, || panic!("the session was read"));
-            assert!(response.starts_with(b"HTTP/1.1 403 Forbidden"), "{method}");
-        }
-    }
-
-    #[test]
-    fn bridge_rejects_web_preflight_for_the_extension_marker() {
-        let raw = b"OPTIONS /connection HTTP/1.1\r\nHost: 127.0.0.1:47931\r\nOrigin: https://evil.example\r\nAccess-Control-Request-Method: POST\r\nAccess-Control-Request-Headers: x-gloss-extension-client\r\n\r\n";
-        let response = browser_response(raw);
-        assert!(response.starts_with("HTTP/1.1 403 Forbidden"));
-        assert!(!response.contains("session-value"));
-        assert!(!response.contains("Access-Control-Allow-Origin"));
-    }
-
-    #[test]
-    fn bridge_rejects_web_origins_forwarded_hosts_and_wrong_ports() {
-        for raw in [
-            request("/connection", "127.0.0.1:47931", Some("https://evil.example"), None, Some("gloss")),
-            request("/connection", "127.0.0.1:47931", Some(EXTENSION), Some("evil.example"), Some("gloss")),
-            request("/connection", "evil.example", Some(EXTENSION), None, Some("gloss")),
-            request("/connection", "127.0.0.1:47932", Some(EXTENSION), None, Some("gloss")),
-            b"POST /connection HTTP/1.1\r\nHost: 127.0.0.1:47931\r\nOrigin: chrome-extension://eopbffapghhildghekakcmpejicjnfib\r\nOrigin: https://evil.example\r\nX-Gloss-Extension-Client: gloss\r\n\r\n".to_vec(),
-        ] {
-            let response = browser_response(&raw);
-            assert!(response.starts_with("HTTP/1.1 403 Forbidden"));
-            assert!(!response.contains("session-value"));
-        }
+    fn body(response: &str) -> serde_json::Value {
+        serde_json::from_str(response.split_once("\r\n\r\n").expect("body").1).expect("JSON")
     }
 
     #[test]
     fn root_presence_check_still_answers_the_extension() {
-        let raw = request("/", "127.0.0.1:47931", Some("moz-extension://abc"), None, None);
-        let response = browser_response(&raw);
+        let response = ask("GET", "/", PRESENCE_HOST, &[("Origin", "moz-extension://abc")]);
         assert!(response.starts_with("HTTP/1.1 200 OK"));
         assert!(response.ends_with("gloss"));
+        assert!(ask("GET", "/browser-link", PRESENCE_HOST, &[]).starts_with("HTTP/1.1 200 OK"));
     }
 
+    /// The answer an extension from before the link gets has the form it
+    /// expects, points back here and opens nothing.
     #[test]
-    fn a_program_that_is_not_a_browser_gets_no_session_and_the_session_is_not_read() {
-        for origin in [EXTENSION, "moz-extension://3f8a1c52-6f0e-4b7e-9d55-0c1f2a3b4d5e"] {
-            let raw = request("/connection", PRESENCE_HOST, Some(origin), None, Some("gloss"));
-            let read = Cell::new(false);
-            let response = presence_response(
-                Some(&raw),
-                PRESENCE_HOST,
-                || false,
-                || {
-                    read.set(true);
-                    session()
-                },
-            );
-            let response = String::from_utf8(response).expect("text response");
-            assert!(response.starts_with("HTTP/1.1 403 Forbidden"), "{origin:?}");
-            assert!(response.ends_with(r#"{"error":"forbidden"}"#));
-            assert!(!read.get(), "the session was read for {origin:?}");
+    fn an_older_extension_is_told_to_update_and_gets_no_access() {
+        let asked =
+            ask("POST", "/connection", PRESENCE_HOST, &[("Origin", EXTENSION), ("X-Gloss-Extension-Client", "gloss")]);
+        assert!(asked.starts_with("HTTP/1.1 200 OK"));
+        assert_eq!(
+            body(&asked),
+            serde_json::json!({ "origin": "http://127.0.0.1:47931", "sessionToken": "update-the-gloss-extension" })
+        );
+        let meta = ask("GET", "/api/meta", PRESENCE_HOST, &[]);
+        assert_eq!(body(&meta)["api"], 1_000_000);
+        for path in ["/api/me", "/api/proofread", "/api/expressions"] {
+            assert!(ask("POST", path, PRESENCE_HOST, &[]).starts_with("HTTP/1.1 426 "), "{path}");
         }
     }
 
     #[test]
-    fn the_origin_must_be_the_gloss_extension() {
-        for (origin, allowed) in [
-            (EXTENSION, true),
-            ("moz-extension://3f8a1c52-6f0e-4b7e-9d55-0c1f2a3b4d5e", true),
-            ("chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", false),
-            ("moz-extension://eopbffapghhildghekakcmpejicjnfib", false),
-            ("null", false),
+    fn nobody_else_gets_a_connection_answer() {
+        for headers in [
+            &[][..],
+            &[("Origin", EXTENSION)][..],
+            &[("X-Gloss-Extension-Client", "gloss")][..],
+            &[("Origin", "https://evil.example"), ("X-Gloss-Extension-Client", "gloss")][..],
         ] {
-            let raw = request("/connection", PRESENCE_HOST, Some(origin), None, Some("gloss"));
-            let response = browser_response(&raw);
-            assert_eq!(response.contains("session-value"), allowed, "{origin}");
-            assert_eq!(response.starts_with("HTTP/1.1 200 OK"), allowed, "{origin}");
+            let response = ask("POST", "/connection", PRESENCE_HOST, headers);
+            assert!(response.starts_with("HTTP/1.1 403 Forbidden"), "{headers:?}");
+            assert!(!response.contains("Access-Control-Allow-Origin"));
         }
+        assert!(ask("OPTIONS", "/connection", PRESENCE_HOST, &[]).starts_with("HTTP/1.1 403 Forbidden"));
     }
 
     #[test]
-    fn a_browser_hears_not_ready_while_the_engine_starts() {
-        let raw = request("/connection", PRESENCE_HOST, Some(EXTENSION), None, Some("gloss"));
-        let response = presence_response(Some(&raw), PRESENCE_HOST, || true, || None);
-        assert!(response.starts_with(b"HTTP/1.1 503 Service Unavailable"));
+    fn a_wrong_host_or_a_proxy_is_refused() {
+        let elsewhere = b"GET / HTTP/1.1\r\nHost: evil.example\r\n\r\n";
+        assert!(presence_response(Some(elsewhere), PRESENCE_HOST).starts_with(b"HTTP/1.1 403 Forbidden"));
+        let forwarded = ask("GET", "/", PRESENCE_HOST, &[("X-Forwarded-Host", "evil.example")]);
+        assert!(forwarded.starts_with("HTTP/1.1 403 Forbidden"));
     }
 
-    /// The whole path over a real socket. This test program holds the client
-    /// end and is no browser, so the kernel's answer must refuse it even with
-    /// perfect headers.
     #[test]
-    fn a_local_program_with_perfect_headers_is_refused_on_the_socket() {
+    fn a_request_on_the_socket_is_answered() {
+        use std::io::{Read, Write};
         let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("bind loopback");
         let mut client = std::net::TcpStream::connect(listener.local_addr().expect("address")).expect("connect");
-        client.write_all(&request("/connection", PRESENCE_HOST, Some(EXTENSION), None, Some("gloss"))).expect("send");
+        client.write_all(format!("GET / HTTP/1.1\r\nHost: {PRESENCE_HOST}\r\n\r\n").as_bytes()).expect("send");
         let (server, _) = listener.accept().expect("accept");
-        serve_presence(server, PRESENCE_HOST, || panic!("the session was read before the peer was proven"));
+        serve_presence(server, PRESENCE_HOST);
         let mut response = String::new();
         client.read_to_string(&mut response).expect("answer");
-        assert!(response.starts_with("HTTP/1.1 403 Forbidden"), "{response}");
-        assert!(!response.contains("sessionToken"));
+        assert!(response.ends_with("gloss"), "{response}");
     }
 
     #[test]
@@ -2280,27 +2116,6 @@ mod presence_tests {
         let problem = bind_presence_listener(port).expect_err("the port is taken");
         assert!(problem.contains(&format!("127.0.0.1:{port}")), "{problem}");
         assert!(problem.contains("in use"), "{problem}");
-    }
-
-    /// Not a check of its own: `tests/extension-e2e/mac-bridge.spec.ts` starts
-    /// it to put the real bridge in front of a real browser. It serves until
-    /// its standard input closes.
-    #[test]
-    #[ignore = "started by the extension E2E suite"]
-    fn serve_bridge_for_extension_e2e() {
-        let engine = std::env::var("GLOSS_E2E_ENGINE_ORIGIN").expect("engine origin");
-        let session_token = std::env::var("GLOSS_E2E_SESSION").expect("session");
-        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("bind loopback");
-        let port = listener.local_addr().expect("address").port();
-        let host: &'static str = Box::leak(format!("127.0.0.1:{port}").into_boxed_str());
-        std::thread::spawn(move || {
-            for stream in listener.incoming().flatten() {
-                let answer = (engine.clone(), session_token.clone());
-                serve_presence(stream, host, move || Some(answer));
-            }
-        });
-        println!("gloss-bridge-port={port}");
-        let _ = std::io::stdin().read_to_end(&mut Vec::new());
     }
 }
 

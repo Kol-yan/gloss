@@ -6,6 +6,9 @@ license = "AGPL-3.0-only"
 edition = "2024"
 rust-version = "1.85"
 publish = false
+# The package has a second program, the browser helper in `src/bin/`. Tauri
+# puts both into the app bundle and needs to know which one is the app.
+default-run = "gloss-desktop"
 
 [lib]
 # The `_lib` suffix keeps the library name distinct from the binary on Windows.
@@ -39,7 +42,6 @@ url = "2.5"
 uuid = { version = "1", features = ["v4"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-tungstenite = { version = "0.29", default-features = false, features = ["handshake"] }
 keyring = { version = "3.6.3", default-features = false, features = ["apple-native"] }
 security-framework = "3.7"
 objc2 = "0.6"
