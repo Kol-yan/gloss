@@ -36,7 +36,11 @@ on:
   workflow_call:
     inputs:
       release_tag:
-        description: Desktop release tag to build and publish, such as desktop-v1.2.3
+        description: Desktop release tag to build and publish, such as desktop-v0.1.0-alpha.1
+        type: string
+        required: true
+      build:
+        description: Build number of the release, written to CFBundleVersion
         type: string
         required: true
 
@@ -57,6 +61,7 @@ jobs:
     timeout-minutes: 60
     env:
       APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+      GLOSS_BUILD: ${{ inputs.build }}
     defaults:
       run:
         working-directory: desktop
@@ -127,21 +132,36 @@ jobs:
           cargo clippy --all-targets
           cargo test
 
+      - name: Set the bundle's version fields
+        run: node scripts/bundle-version.mjs > "$RUNNER_TEMP/bundle-version.json"
+
       - name: Build the bundle (ad-hoc signed)
         if: env.APPLE_CERTIFICATE == ''
-        run: npm run tauri -- build --ci --target "${{ steps.target.outputs.rust_target }}" --bundles app,dmg
+        run: npm run tauri -- build --ci --target "${{ steps.target.outputs.rust_target }}" --bundles app,dmg --config "$RUNNER_TEMP/bundle-version.json"
         env:
           APPLE_SIGNING_IDENTITY: "-"
 
       - name: Build the bundle (Developer ID, notarized)
         if: env.APPLE_CERTIFICATE != ''
-        run: npm run tauri -- build --ci --target "${{ steps.target.outputs.rust_target }}" --bundles app,dmg
+        run: npm run tauri -- build --ci --target "${{ steps.target.outputs.rust_target }}" --bundles app,dmg --config "$RUNNER_TEMP/bundle-version.json"
         env:
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+
+      - name: Check the version fields of the built app
+        env:
+          BUNDLE_DIR: src-tauri/target/${{ steps.target.outputs.rust_target }}/release/bundle
+        run: |
+          plist="$BUNDLE_DIR/macos/gloss.app/Contents/Info.plist"
+          short=$(plutil -extract CFBundleShortVersionString raw "$plist")
+          build=$(plutil -extract CFBundleVersion raw "$plist")
+          version=$(jq -r .version src-tauri/tauri.conf.json)
+          echo "$version is $short ($build) in Info.plist"
+          test "$short" = "${version%%-*}"
+          test "$build" = "${GLOSS_BUILD:-$short}"
 
       # A zip made with ditto keeps the bundle's permissions and signature.
       - name: Package the app

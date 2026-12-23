@@ -1,6 +1,8 @@
-import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 const root = path.resolve(import.meta.dirname, "..");
 const read = (file: string) => readFileSync(path.join(root, file), "utf8");
@@ -47,5 +49,153 @@ describe("release workflows", () => {
   it("lints the commits of a push without the published history", () => {
     expect(ci).toContain("scripts/commitlint-push.sh");
     expect(ci).toContain("npm run check:docs");
+  });
+});
+
+// Runs the shell steps of the workflows as they are written, with `gh`, `git` and
+// `npm` replaced by programs that only write their arguments to a log. Nothing
+// leaves the machine: the log is the list of commands a release would run.
+describe("release dry run", () => {
+  let dir = "";
+  beforeEach(() => {
+    dir = mkdtempSync(path.join(tmpdir(), "gloss-release-"));
+    mkdirSync(path.join(dir, "bin"));
+    const fake = (name: string, body: string) => {
+      writeFileSync(path.join(dir, "bin", name), `#!/bin/bash\necho "${name} $*" >> "$DRY_LOG"\n${body}\n`);
+      chmodSync(path.join(dir, "bin", name), 0o755);
+    };
+    fake("gh", 'if [ "$1 $2" = "release view" ]; then exit "${RELEASE_EXISTS:-1}"; fi');
+    fake("git", 'if [ "$1" = ls-remote ]; then exit 2; fi');
+    fake("sha256sum", "true");
+    for (const file of ["package.json", "CHANGELOG.md", "extension/manifest.json", "extension/CHANGELOG.md", "desktop/package.json", "desktop/CHANGELOG.md"]) {
+      cpSync(path.join(root, file), path.join(dir, file), { recursive: true });
+    }
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  // The `run: |` block that follows a marker, without its indentation.
+  function script(workflow: string, marker: string): string {
+    const source = read(`.github/workflows/${workflow}`);
+    const at = source.indexOf(marker);
+    expect(at, marker).toBeGreaterThan(-1);
+    const [, indent, body] = /^( *)run: \|\n([\s\S]*)/m.exec(source.slice(at)) ?? [];
+    const lines: string[] = [];
+    for (const line of body.split("\n")) {
+      if (line.trim() && !line.startsWith(`${indent}  `)) break;
+      lines.push(line.slice(indent.length + 2));
+    }
+    return lines.join("\n");
+  }
+
+  function run(body: string, env: Record<string, string>) {
+    const log = path.join(dir, "log");
+    const output = path.join(dir, "output");
+    for (const file of [log, output]) writeFileSync(file, "");
+    // GitHub runs a step with `bash -e`.
+    const result = spawnSync("bash", ["-e", "-c", body], {
+      cwd: dir,
+      encoding: "utf8",
+      env: { ...process.env, PATH: `${dir}/bin:${process.env.PATH}`, DRY_LOG: log, GITHUB_OUTPUT: output, GITHUB_SHA: "abc123", GITHUB_REF_NAME: "main", ...env },
+    });
+    return { status: result.status, text: result.stdout + result.stderr, commands: readFileSync(log, "utf8").trim().split("\n"), output: readFileSync(output, "utf8") };
+  }
+
+  const manual = (tag: string, env = {}) => run(script("release.yml", "- id: manual"), { TAG: tag, ...env });
+  const versions = JSON.parse(read(".release-please-manifest.json")) as Record<string, string>;
+
+  it("starts a draft for each product with the notes of its own version", () => {
+    for (const [component, key] of [["web", "."], ["extension", "extension"], ["desktop", "desktop"]]) {
+      const tag = `${component}-v${versions[key]}`;
+      const result = manual(tag);
+      expect(result.status, result.text).toBe(0);
+      expect(result.commands).toEqual([
+        `gh release view ${tag}`,
+        `git ls-remote --exit-code --tags origin refs/tags/${tag}`,
+        `git tag ${tag} abc123`,
+        `git push origin refs/tags/${tag}`,
+        `gh release create ${tag} --draft --verify-tag --title ${tag} --notes-file notes.md`,
+      ]);
+      expect(result.output).toBe(`released=true\n${component}_tag=${tag}\n`);
+      const notes = readFileSync(path.join(dir, "notes.md"), "utf8");
+      expect(notes).toContain("### ");
+      expect(notes).not.toMatch(/^## /m);
+    }
+  });
+
+  it("takes only the section of the exact version", () => {
+    writeFileSync(path.join(dir, "package.json"), JSON.stringify({ version: "0.1.0" }));
+    writeFileSync(path.join(dir, "CHANGELOG.md"), "# Changelog\n\n## [0.1.0-alpha.1](x) (2026-12-22)\n\nalpha\n\n## [0.1.0](x) (2026-12-23)\n\nstable\n\n## 0.1.01\n\nother\n");
+    expect(manual("web-v0.1.0").status).toBe(0);
+    expect(readFileSync(path.join(dir, "notes.md"), "utf8").trim()).toBe("stable");
+    writeFileSync(path.join(dir, "CHANGELOG.md"), "# Changelog\n\n## 0.1.0\n\n## 0.0.9\n\nold\n");
+    const empty = manual("web-v0.1.0");
+    expect(empty.status).toBe(1);
+    expect(empty.text).toContain("has no entry for 0.1.0");
+    expect(empty.commands).toEqual(["gh release view web-v0.1.0"]);
+  });
+
+  it("refuses other tags and versions without touching GitHub", () => {
+    for (const tag of ["v0.1.0", "mobile-v0.1.0", "web-v0.1", "web-v0.1.0-alpha", "web-v0.1.0-gamma.1", "web-v0.1.0-alpha.1.2", "web-v0.1.0-alpha.1; echo x", "submission-2026-11-04"]) {
+      const result = manual(tag);
+      expect(result.status, tag).toBe(1);
+      expect(result.commands, tag).toEqual([""]);
+    }
+    expect(manual("extension-v9.9.9-rc.1").text).toContain("extension/manifest.json on main does not say 9.9.9-rc.1");
+  });
+
+  it("only attaches files again when the release exists", () => {
+    const result = manual("desktop-v0.0.1-beta.2", { RELEASE_EXISTS: "0" });
+    expect(result.status).toBe(0);
+    expect(result.commands).toEqual(["gh release view desktop-v0.0.1-beta.2"]);
+  });
+
+  it("publishes a version with a suffix as a pre-release, after approval", () => {
+    const result = run(script("release.yml", "- name: Publish the releases"), { TAGS: "web-v0.1.0-alpha.1  desktop-v0.2.0" });
+    expect(result.status, result.text).toBe(0);
+    expect(result.commands).toEqual([
+      "gh release edit web-v0.1.0-alpha.1 --draft=false --latest=false --prerelease=true",
+      "gh release edit desktop-v0.2.0 --draft=false --latest=false --prerelease=false",
+    ]);
+    expect(read(".github/workflows/release.yml")).toMatch(/\n {2}publish:\n(?: {4}.*\n)*? {4}environment: release\n/);
+  });
+
+  it("asks for approval only when something was released and no job failed", () => {
+    const condition = /\n {2}publish:\n[\s\S]*?\n {4}if: (.*)/.exec(read(".github/workflows/release.yml"))?.[1] ?? "";
+    expect(condition).toContain("needs.plan.outputs.released == 'true'");
+    expect(condition).toContain("!contains(needs.*.result, 'failure')");
+    expect(condition).toContain("!contains(needs.*.result, 'cancelled')");
+  });
+
+  it("names the Mac files after the full version", () => {
+    mkdirSync(path.join(dir, "bundle/dmg"), { recursive: true });
+    writeFileSync(path.join(dir, "bundle/dmg/gloss_0.1.0_aarch64.dmg"), "");
+    writeFileSync(path.join(dir, "bundle/gloss-macos-arm64.app.zip"), "");
+    const body = script("desktop-macos.yml", "- name: Name the files after the release").replaceAll("${{ needs.bundle.outputs.mac_arch }}", "arm64");
+    const result = run(body, { TAG: "desktop-v0.1.0-alpha.1" });
+    expect(result.status, result.text).toBe(0);
+    for (const file of ["gloss-0.1.0-alpha.1-macos-arm64.dmg", "gloss-0.1.0-alpha.1-macos-arm64.app.zip"]) {
+      expect(existsSync(path.join(dir, "release", file)), file).toBe(true);
+    }
+  });
+});
+
+describe("version settings", () => {
+  const release = read(".github/workflows/release.yml");
+  const desktop = read(".github/workflows/desktop-macos.yml");
+  const config = JSON.parse(read("release-please-config.json"));
+
+  it("counts alphas up and keeps breaking changes below 1.0", () => {
+    // "alpha.1", not "alpha": it is the suffix that follows a stable version,
+    // and the workflow accepts only numbered ones.
+    expect(config).toMatchObject({ versioning: "prerelease", prerelease: true, "prerelease-type": "alpha.1", "bump-minor-pre-major": true, "bump-patch-for-minor-pre-major": true });
+    expect(config.packages.extension["extra-files"]).toEqual([{ type: "json", path: "manifest.json", jsonpath: "$.version_name" }]);
+    expect(release).toContain("node scripts/sync-extension-version.mjs");
+  });
+
+  it("uses one build number for every download", () => {
+    expect(release).toContain("build: ${{ github.run_number }}");
+    expect(release).toContain("GLOSS_BUILD: ${{ github.run_number }}");
+    expect(desktop).toContain("GLOSS_BUILD: ${{ inputs.build }}");
+    expect(desktop.match(/tauri -- build .*--config "\$RUNNER_TEMP\/bundle-version\.json"/g)).toHaveLength(2);
   });
 });
