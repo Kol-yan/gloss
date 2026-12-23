@@ -768,7 +768,7 @@ describe("dictation settings", () => {
     const calls: Array<{ command: string; args?: Record<string, unknown> }> = [];
     const source = readFileSync("desktop/src/settings.ts", "utf8")
       .replace(/^import .* from "\.\/bridge";\n/m, "")
-      .replace(/^import .* from "\.\/automatic-check";\n/m, "")
+      .replace(/^import .* from "\.\/checker";\n/m, "")
       .replace(/^import \{ renderDisabledPrograms \} from "\.\/disabled-programs";\n/m, "")
       .replace(/^import \{ aiApi \} from "\.\/ai-api";\n/m, "")
       .replace(/^import \{ renderCheckLanguages \} from "\.\/check-languages";\n/m, "")
@@ -779,7 +779,7 @@ describe("dictation settings", () => {
       .replaceAll("import.meta.url", '"http://localhost"');
     runInNewContext(ts.transpile(source, { target: ts.ScriptTarget.ES2022 }), {
       byId: (id: string) => elements.get(id),
-      startAutomaticCheck: () => undefined,
+      automaticCheck: undefined,
       generalStatus,
       checkAsYouTypeNote: () => "",
       permissionView,
