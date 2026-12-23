@@ -376,6 +376,10 @@ async function main(): Promise<void> {
         if (command === "ai_settings_request") {
           if (fix.newerData) throw fix.newerData;
           const method = a.method, reqPath = a.path, body = a.body ? JSON.parse(a.body) : null;
+          if (reqPath === "/api/ai-settings/check-languages") {
+            if (method === "PUT") fix.languages = body.languages;
+            return JSON.stringify({ languages: fix.languages || ["en"] });
+          }
           if (method === "GET" && reqPath === "/api/ai-settings") return JSON.stringify({ providers: data.providers, tasks: data.tasks });
           if (method === "GET" && reqPath === "/api/ai-settings/usage") return JSON.stringify({ month: "2026-12",
             rows: [{ provider: "groq", providerName: "Groq", costMicros: 40000, requests: 24, priceUnknown: true, unpricedRequests: 2 },
@@ -416,7 +420,7 @@ async function main(): Promise<void> {
       "picker-open", "picker-scrolled", "picker-search", "picker-search-empty", "picker-long-name",
       "picker-loading", "picker-failed", "picker-preset-row", "picker-preset-field", "picker-preset-error",
       "picker-dictation", "fallback-set", "fallback-open", "fallback-tip", "fallback-needs-provider", "models-empty",
-      "general", "general-accessibility-off", "general-microphone-off", "general-microphone-not-asked", "general-advanced", "general-advanced-tip", "general-tip",
+      "general", "general-languages", "general-languages-all", "general-languages-tip", "general-accessibility-off", "general-microphone-off", "general-microphone-not-asked", "general-advanced", "general-advanced-tip", "general-tip",
       "general-newer-data", "models-newer-data",
       "usage", "usage-tip", "usage-ops-partial", "usage-ops-none", "usage-ops-tip", "usage-ops-none-tip",
       "usage-ops-measured-tip", "usage-ops-reasoning-tip", "providers",
@@ -429,6 +433,8 @@ async function main(): Promise<void> {
     for (const vp of viewports) {
       for (const state of states) {
         const fix: Record<string, unknown> = {};
+        if (state === "general-languages") fix.languages = ["en", "de", "es"];
+        if (state === "general-languages-all") fix.languages = ["en", "fr", "de", "it", "pt", "ru", "es"];
         if (state === "general-accessibility-off") fix.accessibility = "missing";
         if (state === "general-microphone-off") fix.microphone = "missing";
         if (state === "general-microphone-not-asked") fix.microphone = "notAsked";
@@ -634,6 +640,8 @@ async function interact(page: import("playwright").Page, state: string): Promise
       await page.locator("#ai-model-card").waitFor();
       break;
     case "general":
+    case "general-languages":
+    case "general-languages-all":
       await page.locator('[data-nav="general"]').click();
       await page.locator("main[data-page=\"general\"]").waitFor();
       break;
@@ -660,6 +668,10 @@ async function interact(page: import("playwright").Page, state: string): Promise
       await page.locator("#advanced[open]").waitFor();
       await page.locator("#advanced .q").first().focus();
       break;
+    case "general-languages-tip":
+      await page.locator('[data-nav="general"]').click();
+      await page.locator(".setting-row", { hasText: "Languages to check" }).locator(".q").hover();
+      return;
     case "general-tip":
       await page.locator('[data-nav="general"]').click();
       await page.evaluate(() => {
