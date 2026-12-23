@@ -218,7 +218,9 @@ describe("AI pages of the settings window", () => {
 
   it("builds Models with tabs, one question mark, radio rows and a Fallback section", () => {
     const dictation = renderModels(view, "dictation");
-    expect(TASKS.map((task) => task.label)).toEqual(["Dictation", "Writing", "Practice"]);
+    expect(TASKS.map((task) => task.label)).toEqual(["Dictation", "Writing", "Practice", "Answers"]);
+    // A server without the Answers choice shows no such tab.
+    expect(dictation).not.toContain(">Answers<");
     expect(dictation).toContain("models-head");
     expect(dictation).toContain("Dictation turns your voice into text.");
     expect(dictation).not.toContain("<p class=\"sub\">");
@@ -411,6 +413,7 @@ describe("AI pages of the settings window", () => {
       "elevenlabs": { kind: "tile", glyph: "E", small: false },
       "gemini-compatible": { kind: "logo", variant: "color", file: "gemini-color.svg" },
       "groq": { kind: "logo", variant: "monochrome", file: "groq.svg" },
+      "local": { kind: "tile", glyph: "L", small: false },
       "meta": { kind: "logo", variant: "color", file: "meta-color.svg" },
       "mistral": { kind: "logo", variant: "color", file: "mistral-color.svg" },
       "openai": { kind: "logo", variant: "monochrome", file: "openai.svg" },
@@ -419,7 +422,7 @@ describe("AI pages of the settings window", () => {
       "vercel": { kind: "logo", variant: "monochrome", file: "vercel.svg" },
     };
     const css = readFileSync("desktop/src/styles.css", "utf8");
-    const providerIds = [...SCREEN_PROVIDERS.map((provider) => provider.id), "custom"].sort();
+    const providerIds = [...SCREEN_PROVIDERS.map((provider) => provider.id), "custom", "local"].sort();
     expect(Object.keys(PROVIDER_ICONS).sort()).toEqual(providerIds);
     for (const id of providerIds) {
       const icon = PROVIDER_ICONS[id]!;
@@ -448,7 +451,8 @@ describe("AI pages of the settings window", () => {
     const html = renderProviders(view, { menu: null, notes: { groq: "Key works" } });
     expect(html).toContain("Key works");
     const settings = readFileSync("desktop/src/ai-settings.ts", "utf8");
-    expect(settings).toMatch(/notes\[provider\] = "Key works"/);
+    expect(settings).toContain("notes[provider] = works(provider);");
+    expect(settings).toContain('provider === LOCAL_PROVIDER ? "Works" : "Key works"');
   });
 
   it("keeps General and Shortcuts under a six-item sidebar backed by settings scripts", () => {

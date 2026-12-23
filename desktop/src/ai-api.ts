@@ -39,7 +39,7 @@ export const aiApi = {
   usage: () => call<AiUsageView>("GET", "/api/ai-settings/usage"),
   choose: (task: AiTask, primary: { provider: string; model: string }, backup: { provider: string; model: string } | null) =>
     call<AiSettingsView>("PUT", "/api/ai-settings/choice", { task, primary, backup }),
-  addKey: (provider: string, fields: { key: string; name?: string; address?: string }) =>
+  addKey: (provider: string, fields: { key: string; name?: string; address?: string; model?: string }) =>
     call<AiKeyResult>("PUT", `/api/ai-settings/keys/${provider}`, fields),
   testKey: (provider: string, model?: string) => {
     const body: AiTestKeyRequest | undefined = model ? { model } : undefined;
