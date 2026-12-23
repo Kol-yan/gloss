@@ -191,7 +191,7 @@ export function createApi({ fetch, resolveOrigin, randomId, version = "", platfo
   const clientLabel = version ? `extension/${version}${platform ? ` (${platform})` : ""}` : "extension";
   let checkedServer = { origin: null, at: 0, error: null };
 
-  // Runs with the first request of an operation. A server that is too old to
+  // Runs beside the first request of an operation. A server that is too old to
   // know the route answers "not found" and stays usable.
   async function updateNeeded(context) {
     const target = await resolveOrigin(context?.origin);
@@ -207,7 +207,7 @@ export function createApi({ fetch, resolveOrigin, randomId, version = "", platfo
     return error;
   }
 
-  async function call(path, { method = "GET", body, timeoutMs = DEFAULT_TIMEOUT_MS, context, learnerBound = false } = {}) {
+  async function call(path, { method = "GET", body, timeoutMs = DEFAULT_TIMEOUT_MS, context, learnerBound = false, onDispatch } = {}) {
     // A router operation pins its origin before checking the learner. Later
     // requests in that operation must keep using this origin even if settings
     // change while an earlier request is pending.
@@ -251,6 +251,7 @@ export function createApi({ fetch, resolveOrigin, randomId, version = "", platfo
       headers["X-Gloss-Session"] = target.sessionToken;
     }
 
+    onDispatch?.();
     let response;
     try {
       response = await fetch(`${target.origin}${path}`, {
@@ -289,11 +290,15 @@ export function createApi({ fetch, resolveOrigin, randomId, version = "", platfo
 
   return {
     async me(context) {
-      const result = await call("/api/me", { context });
-      if (result.ok || !NOT_ANSWERED.has(result.error)) {
-        const error = await updateNeeded(context);
-        if (error) return { ok: false, error };
-      }
+      // The version check leaves together with this request, once the access
+      // checks have passed, so it does not delay the answer.
+      let versionCheck = null;
+      const result = await call("/api/me", {
+        context,
+        onDispatch: () => { versionCheck = updateNeeded(context).catch(() => null); },
+      });
+      const outdated = await versionCheck;
+      if (outdated && (result.ok || !NOT_ANSWERED.has(result.error))) return { ok: false, error: outdated };
       if (!result.ok) return result;
       const learnerId = result.data.learner?.id;
       if (!isText(learnerId) || !learnerId.trim()) return { ok: false, error: "unavailable" };

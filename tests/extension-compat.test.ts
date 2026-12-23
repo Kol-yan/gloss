@@ -13,7 +13,7 @@ const meta = (over: Record<string, unknown> = {}) => ({ server: "0.2.0", api: 1,
 const json = (body: unknown, status = 200) => Response.json(body, { status });
 const ME = { learner: { id: "learner-1" }, accessMode: "byok", aiEnabled: true, quotas: {} };
 
-function setup(answerMeta: () => Response | Promise<Response>, target: Record<string, unknown> = { origin: "https://gloss.example" }, answerMe = () => json(ME)) {
+function setup(answerMeta: () => Response | Promise<Response>, target: Record<string, unknown> = { origin: "https://gloss.example" }, answerMe: () => Response | Promise<Response> = () => json(ME)) {
   let time = 1_000_000;
   const fetch = vi.fn(async (url: string, _init?: RequestInit) => (url.endsWith("/api/meta") ? answerMeta() : answerMe()));
   const api = createApi({ fetch: fetch as never, resolveOrigin: async () => target as never, randomId: () => "request-1", version: VERSION, platform: "chrome", now: () => time });
@@ -87,6 +87,16 @@ describe("connecting", () => {
       await expect(api.me()).resolves.toMatchObject({ ok: true });
       expect(asked()).toBe(1);
     }
+  });
+
+  it("asks for the version beside the account, not after it", async () => {
+    let answerAccount = (_: Response) => {};
+    const account = new Promise<Response>((resolve) => { answerAccount = resolve; });
+    const { api, asked } = setup(() => json(meta()), undefined, () => account);
+    const pending = api.me();
+    await vi.waitFor(() => expect(asked()).toBe(1));
+    answerAccount(json({ learner: { id: "learner-a" } }));
+    await expect(pending).resolves.toMatchObject({ ok: true });
   });
 
   it("does not let a lost version answer break the connection, and asks again", async () => {
