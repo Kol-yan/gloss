@@ -388,15 +388,14 @@ describe("practice session UI", () => {
       const failure = { ok: false as const, code, message: "raw provider error" };
       const page = friendlyFailure(failure, "prepare", { keySource: "server" });
       expect(page.action).toEqual({ label: "Providers help", href: "/settings" });
-      expect(`${page.title} ${noticeForAnswerFailure(failure, "server")}`).toContain("Gloss app");
-      expect(noticeForAnswerFailure(failure, "server")).toContain("in the Gloss app");
+      expect(`${page.title} ${noticeForAnswerFailure(failure, "server")}`).toContain("gloss app");
+      expect(noticeForAnswerFailure(failure, "server")).toContain("in the gloss app");
     }
   });
 
   it("names the missing setup step in plain words with one action to fix it", () => {
     const cases = [
       ["setup-key-missing", "provider_key_missing", "Practice needs your provider key.", "Add your provider key in Settings.", "Add key"],
-      ["setup-model-unselected", "model_not_selected", "Choose a model for practice.", "Choose a model in Settings.", "Choose model"],
       ["setup-key-rejected", "provider_key_rejected", "Your provider key isn't working.", "Update your provider key in Settings.", "Update key"],
     ] as const;
     for (const [fixture, code, title, notice, action] of cases) {
@@ -417,6 +416,16 @@ describe("practice session UI", () => {
       expect(page).not.toContain("Raw provider text");
       expect(page).not.toContain("Cloud checking is switched off");
     }
+  });
+
+  it("does not send anyone to Settings for a model the website cannot choose", () => {
+    const raw = { ok: false as const, code: "model_not_selected" as const, message: "raw provider error" };
+    expect(noticeForAnswerFailure(raw)).toBe("This server has no AI model set up. Your answer wasn't checked.");
+    expect(friendlyFailure(raw, "prepare")).toEqual({ title: "This server has no AI model set up.", detail: null });
+    const page = renderFixture("setup-model-unselected");
+    expect(page).toContain("Try again");
+    expect(page).not.toContain("Models");
+    expect(page).not.toContain("Raw provider text");
   });
 
   it("does not label a generated fallback exercise as an ungraded answer", () => {

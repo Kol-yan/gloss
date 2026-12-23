@@ -39,7 +39,7 @@ describe("onboarding requests", () => {
     expect(result).toEqual({
       ok: false,
       code: "provider_key_missing",
-      message: "Add the provider key in gloss Settings, Providers.",
+      message: "Add your provider key in Settings.",
     });
     expect(JSON.stringify(result)).not.toContain("internal provider detail");
   });

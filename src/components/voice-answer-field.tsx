@@ -253,7 +253,7 @@ export function VoiceAnswerField({
       {error ? (
         <p id={errorId} className="voice-answer-error" role="alert">
           {voiceFieldError(error, keySource)}
-          {VOICE_SETUP_REASONS.has(error) ? <> <Link href="/settings">Open Settings</Link></> : null}
+          {VOICE_SETUP_REASONS.has(error) && (error !== "model_not_selected" || keySource === "server") ? <> <Link href="/settings">Open Settings</Link></> : null}
         </p>
       ) : null}
     </div>

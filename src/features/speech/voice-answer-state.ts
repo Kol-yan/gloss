@@ -82,7 +82,7 @@ export const VOICE_FIELD_ERRORS: Record<VoiceErrorReason, string> = {
   limit_reached: "Today's speaking time is used up. Type your answer instead.",
   service_off: "Speech is paused today. Type your answer instead.",
   provider_key_missing: speechKeyCopy("provider_key_missing").short,
-  model_not_selected: "Choose a speech model in Settings, or type.",
+  model_not_selected: "This server has no speech model. Type your answer instead.",
   provider_key_rejected: speechKeyCopy("provider_key_rejected").short,
 };
 
@@ -90,7 +90,7 @@ export const VOICE_FIELD_ERRORS: Record<VoiceErrorReason, string> = {
 export function voiceFieldError(reason: VoiceErrorReason, keySource?: KeySource): string {
   if (keySource !== "server") return VOICE_FIELD_ERRORS[reason];
   if (reason === "provider_key_missing" || reason === "provider_key_rejected") return speechKeyCopy(reason, keySource).short;
-  return reason === "model_not_selected" ? "Choose a speech model in the Gloss app, or type." : VOICE_FIELD_ERRORS[reason];
+  return reason === "model_not_selected" ? "Choose a speech model in the gloss app, or type." : VOICE_FIELD_ERRORS[reason];
 }
 
 export const VOICE_SETUP_REASONS: ReadonlySet<VoiceErrorReason> = new Set([

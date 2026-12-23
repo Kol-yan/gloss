@@ -37,7 +37,7 @@ describe("embedded (Mac app) local mode never asks the browser for a key", () =>
       localStorage: { getItem: () => null, setItem: () => undefined, removeItem: () => undefined },
     }));
     const html = renderToStaticMarkup(createElement(ServerKeysPanel, { aiTasks: READY_TASKS }));
-    expect(html).toContain("in the Gloss app, under Settings → Providers");
+    expect(html).toContain("in the gloss app, under Settings → Providers");
     expect(html).toContain('href="gloss://settings/providers"');
     expect(html).toContain("ready");
     expect(html).not.toContain("Provider key</label>");
@@ -95,7 +95,7 @@ describe("embedded (Mac app) local mode never asks the browser for a key", () =>
     expect(cloudAiAvailable(practiceOnly, false, "writing")).toBe(false);
     expect(cloudAiAvailable(practiceOnly, false, "practice")).toBe(true);
     const html = renderToStaticMarkup(createElement(ServerKeysPanel, { aiTasks: practiceOnly.aiTasks }));
-    expect(html).toContain("Check with AI:</strong> add a key in the Gloss app");
+    expect(html).toContain("Check with AI:</strong> add a key in the gloss app");
     expect(html).toContain("Practice:</strong> ready");
   });
 

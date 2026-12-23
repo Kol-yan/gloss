@@ -29,7 +29,7 @@ import type { GrammarRewriteAnswerResponse, GrammarRewriteTask } from "@/shared/
 import type { VoiceFieldState } from "@/features/speech/voice-answer-state";
 import { setupVoiceReason, type Transcribe } from "@/features/speech/types";
 import { useAccess } from "@/features/api/use-access";
-import { DEMO_USED_UP, practiceKeyCopy, SERVER_KEY_PLACE, type KeySource } from "@/shared/provider-key-copy";
+import { DEMO_USED_UP, NO_SERVER_MODEL, practiceKeyCopy, SERVER_KEY_PLACE, type KeySource } from "@/shared/provider-key-copy";
 import { KeyHint } from "./key-hint";
 import { useLoad } from "@/features/api/use-load";
 import {
@@ -734,12 +734,12 @@ function initialState(fixture?: PracticeFixtureName): InitialState {
 // Practice names the missing step in the learner's words and offers the one
 // action that fixes it; the engine's own sentence (which names Settings tabs)
 // stays for the Mac app and the extension.
-function setupCopy(code: string, keySource?: KeySource): { title: string; notice: string; action: string } | null {
+function setupCopy(code: string, keySource?: KeySource): { title: string; notice: string; action?: string } | null {
   if (code === "provider_key_missing" || code === "provider_key_rejected") return practiceKeyCopy(code, keySource);
   if (code !== "model_not_selected") return null;
   return keySource === "server"
-    ? { title: "Choose a practice model in the Gloss app.", notice: "Choose a model in the Gloss app.", action: "Providers help" }
-    : { title: "Choose a model for practice.", notice: "Choose a model in Settings.", action: "Choose model" };
+    ? { title: "Choose a practice model in the gloss app.", notice: "Choose a model in the gloss app.", action: "Providers help" }
+    : { title: NO_SERVER_MODEL, notice: NO_SERVER_MODEL };
 }
 
 /** The waiting screen must keep asking for the next exercise even when every planned item is ready. */
@@ -758,11 +758,11 @@ export function friendlyFailure(failure: ApiFailure, action: RetryAction, option
     // Settings here is the recovery page (steps + Retry).
     return {
       title: setup.title,
-      detail: <>Open <strong>{SERVER_KEY_PLACE}</strong> in the Gloss app, then try again.</>,
-      action: { label: setup.action, href: "/settings" },
+      detail: <>Open <strong>{SERVER_KEY_PLACE}</strong> in the gloss app, then try again.</>,
+      ...(setup.action ? { action: { label: setup.action, href: "/settings" } } : {}),
     };
   }
-  if (setup) return { title: setup.title, detail: null, action: { label: setup.action, href: "/settings" } };
+  if (setup) return { title: setup.title, detail: null, ...(setup.action ? { action: { label: setup.action, href: "/settings" } } : {}) };
   if (isQuota(failure)) {
     return {
       title: TODAY_FREE_CHECKS_USED_UP,

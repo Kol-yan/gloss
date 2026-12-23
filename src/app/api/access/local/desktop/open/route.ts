@@ -14,7 +14,7 @@ export async function GET(request: Request) {
   try {
     const config = getConfig();
     if (!isEmbeddedLocalModeActive(config)) {
-      return jsonError("ai_disabled", 503, "The local Gloss engine is not available. Restart the app and try again.");
+      return jsonError("ai_disabled", 503, "The local gloss engine is not available. Restart the app and try again.");
     }
     if (!isEmbeddedLocalRequestAllowed(request, config)) return jsonError("invalid_request", 403);
     const url = new URL(request.url);
