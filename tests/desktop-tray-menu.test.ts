@@ -42,6 +42,7 @@ function buildHarness(dir: string): string {
   copy("fake_tauri.rs", "fake_tauri.rs");
   copy("app_settings.rs", "settings.rs");
   copy("app_state.rs", "state.rs");
+  copy("app_engine.rs", "engine.rs");
   copy("app_check.rs", "check.rs");
   copy("app_dictation.rs", "dictation.rs");
   copy("app_shortcuts.rs", "shortcuts.rs");
@@ -84,6 +85,14 @@ describe("tray menu stays attached through dictation refreshes", () => {
     expect(initial["set_menu_calls"]).toBe("0");
     expect(initial["backing_rows"]).toBe("19");
     expect(initial["builder_matches_root"]).toBe("1");
+  });
+
+  it("says it is starting until the server answers", { timeout: 180_000 }, () => {
+    const start = facts(binary, "starting");
+    expect(start["while_starting"]).toContain("Starting\u2026");
+    expect(start["while_starting"]).not.toContain("Not signed in");
+    expect(start["when_ready"]).toContain("Signed in");
+    expect(start["when_ready"]).not.toContain("Starting");
   });
 
   it("keeps the first click open across a queued dictation paste refresh", { timeout: 180_000 }, () => {

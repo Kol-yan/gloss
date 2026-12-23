@@ -149,7 +149,13 @@ fn attach_tray(app: &AppHandle, content: &MenuContent) -> tauri::Result<TrayHand
     let tray = builder.build(app)?;
     log::info!(
         "[gloss] menu: tray icon attached ({})",
-        if full { "full menu" } else if root.is_some() { "minimal menu" } else { "icon only" }
+        if full {
+            "full menu"
+        } else if root.is_some() {
+            "minimal menu"
+        } else {
+            "icon only"
+        }
     );
 
     Ok(TrayHandles { tray, root, full })
@@ -294,9 +300,11 @@ fn menu_content(app: &AppHandle) -> MenuContent {
     let front = lock(&state.current_program).clone();
 
     let words = crate::daily_words::current_snapshot(app);
+    let starting = *lock(&state.engine_problem) == Some(crate::engine::STARTING_NOTICE);
     let status_text = match (account.signed_in, account.display_name.clone()) {
         (true, Some(name)) => format!("Signed in as {name}"),
         (true, None) => "Signed in".to_string(),
+        (false, _) if starting => "Starting\u{2026}".to_string(),
         (false, _) => "Not signed in".to_string(),
     };
     let dictate_text = if recording {
