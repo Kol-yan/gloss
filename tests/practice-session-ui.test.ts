@@ -69,10 +69,10 @@ function renderHintButton(hintLevel: number, hintStepCount: number): string {
 describe("practice session UI", () => {
   it("puts a microphone in the corner of the answer field of an own-sentence task", () => {
     const html = renderFixture("voice-final");
-    expect(html).toContain("Use the expression");
+    expect(html).toContain("Use it in a sentence");
     expect(html).toContain("bottleneck");
     expect(html).toContain('aria-label="Record your answer"');
-    expect(html).toContain('placeholder="Write your sentence in English"');
+    expect(html).toContain('placeholder="Type your answer in English"');
     expect(html).not.toContain("Tap to record");
     expect(html).not.toContain("Use this");
   });
@@ -96,8 +96,8 @@ describe("practice session UI", () => {
       ["definition-match", "Match the definition", "Choose the expression that matches the meaning."],
       ["collocation-fill", "Complete the phrase", "Complete the phrase with the expression that fits."],
       ["meaning-to-word", "Recall the expression", "Write the expression that matches the meaning."],
-      ["define-in-own-words", "Explain the expression", "Explain this expression in your own words."],
-      ["use-in-sentence", "Use the expression", "Write a sentence using the expression."],
+      ["define-in-own-words", "Explain in your own words", "What does it mean? Use your own words."],
+      ["use-in-sentence", "Use it in a sentence", "Write one sentence with this expression."],
     ] as const;
 
     for (const [fixture, caption, instruction] of cases) {
@@ -129,7 +129,8 @@ describe("practice session UI", () => {
     for (const [index, fixture] of (["hint-1", "hint-2", "hint-3"] as const).entries()) {
       const html = renderFixture(fixture);
       for (const label of labels.slice(0, index + 1)) expect(html).toContain(`>${label}</span>`);
-      expect(html).toContain(index === 0 ? ">Another hint</button>" : ">Last hint</button>");
+      // One clue per question: once a hint is shown the button is gone.
+      expect(html).not.toMatch(/>(Hint|Another hint|Last hint)<\/button>/);
       expect(html).toContain("Hints shown");
     }
     const thirdHint = practiceFixtureHintSteps[2].toLocaleLowerCase();
@@ -172,11 +173,11 @@ describe("practice session UI", () => {
     expect(shouldKeepPollingReadiness({ status: "preparing", ready: 1, total: 9 }, "exercise")).toBe(true);
   });
 
-  it("keeps a labeled exit link in every active practice state", () => {
-    for (const fixture of ["cloze", "correct", "familiarity"] as const) {
+  it("keeps the exit link to the editor on every screen of a round", () => {
+    for (const fixture of ["cloze", "correct", "familiarity", "loading", "end"] as const) {
       const html = renderFixture(fixture);
       expect(html).toContain('aria-label="Practice session actions"');
-      expect(html).toMatch(/<a[^>]+href="\/"[^>]*>Exit practice<\/a>/);
+      expect(html).toMatch(/<a class="practice-session-exit-link" aria-label="Exit practice" href="\/editor">/);
     }
   });
 
@@ -193,7 +194,7 @@ describe("practice session UI", () => {
     expect(html).toContain("Meaning");
     expect(html).toContain(`Translation: ${practiceFixtureTranslation}`);
     expect(html).toContain("Example");
-    expect(html).toContain("Next review: in 2 days.");
+    expect(html).toContain("Next review in 2 days");
     expect(html).not.toMatch(/20\d\d-\d\d-\d\d/);
     expect(html).not.toContain("This session · correct");
   });
@@ -241,14 +242,12 @@ describe("practice session UI", () => {
     expect(complete).toContain("Example");
   });
 
-  it("hides the hint button at zero steps and labels it from the real step count", () => {
+  it("offers one hint and takes the button away once it is shown", () => {
     expect(renderHintButton(0, 0)).toBe("");
     expect(renderHintButton(0, 1)).toContain(">Hint</button>");
-    expect(renderHintButton(0, 2)).toContain(">Hint</button>");
-    expect(renderHintButton(1, 2)).toContain(">Last hint</button>");
     expect(renderHintButton(0, 3)).toContain(">Hint</button>");
-    expect(renderHintButton(1, 3)).toContain(">Another hint</button>");
-    expect(renderHintButton(2, 3)).toContain(">Last hint</button>");
+    expect(renderHintButton(1, 2)).toBe("");
+    expect(renderHintButton(1, 3)).toBe("");
   });
 
   it("uses text labels for reactions and renders the expanded reaction list", () => {
@@ -288,15 +287,48 @@ describe("practice session UI", () => {
   it("renders loading and end states from local fixtures", () => {
     const loading = renderFixture("loading");
     const end = renderFixture("end");
-    expect(loading).toContain("Opening your next exercise.");
+    expect(loading).toContain("Getting your next word");
     expect(loading).toContain('role="status"');
-    expect(renderFixture("waiting")).toContain("Your next exercise is getting ready.");
-    expect(end).toContain("6 of 8 answers correct");
-    expect(end).toContain("You spent 6 minutes in this round.");
-    expect(end).toContain("Back to writing");
+    expect(renderFixture("waiting")).toContain("Getting your next word");
+    expect(end).toContain("6 of 8 correct");
     expect(end).toContain("Start another round");
-    expect(end).toContain("Set up your tools");
-    expect(end).not.toContain("See my words");
+    expect(end).toContain('href="/editor">Done</a>');
+    for (const gone of ["You spent", "Back to writing", "Set up your tools", "My words", "Practice complete</p>"]) {
+      expect(end).not.toContain(gone);
+    }
+  });
+
+  it("lists errors first with a verdict icon, due time and the meaning behind each row", () => {
+    const html = renderFixture("end-errors");
+    expect(html).toContain("3 of 6 correct");
+    expect(html.indexOf(">in the meantime<")).toBeLessThan(html.indexOf(">go on<"));
+    expect(html.indexOf(">rule out<")).toBeLessThan(html.indexOf(">go on<"));
+    expect(html.indexOf(">go on<")).toBeLessThan(html.indexOf(">lodging<"));
+    expect(html).toContain('aria-label="Almost"');
+    expect(html).toContain('aria-label="Not quite"');
+    expect(html).toContain("later today");
+    expect(html).toContain("in 3 days");
+    expect(html).toContain("decide that something is not possible");
+    expect(html).toContain("<strong>ruled out</strong>");
+  });
+
+  it("makes Done the main action when there is nothing to repeat", () => {
+    const html = renderFixture("end-wait");
+    expect(html).not.toContain("Start another round");
+    expect(html).toMatch(/<a class="practice-session-primary-button[^"]*" href="\/editor">Done/);
+  });
+
+  it("shows the question short with its context in a separate block", () => {
+    const html = renderFixture("define-context");
+    expect(html).toContain('class="practice-session-context"');
+    expect(html).toContain("<mark>went off</mark>");
+    expect(html).toContain("What does \u201Cwent off\u201D mean in this sentence?");
+  });
+
+  it("shows the right option of a missed choice inside the verdict band", () => {
+    const html = renderFixture("wrong-choice");
+    expect(html).toContain("<strong>Your answer</strong><span>");
+    expect(html).toContain('<strong data-answer="">Answer</strong>');
   });
 
   it("keeps all fixture states local without calling fetch", () => {
@@ -427,7 +459,7 @@ describe("practice session UI", () => {
     const src = readFileSync(path.join(process.cwd(), "src/components/practice-session.tsx"), "utf8");
     expect(src).toContain("Here’s the answer");
     expect(src).toContain("answerRevealed");
-    expect(src).toContain("continueButtonRef.current?.focus()");
+    expect(src).toContain("continueButtonRef.current?.focus({ preventScroll: true })");
     expect(src).not.toContain("Get feedback");
   });
 
@@ -481,37 +513,28 @@ describe("practice session UI", () => {
     }
   });
 
-  it("frames the meaning cue as a quiet block and hides keyboard hints on touch screens", () => {
+  it("frames the meaning cue as a quiet block", () => {
     const css = readFileSync(path.join(process.cwd(), "src/components/practice-session.css"), "utf8");
     const cue = css.match(/\.practice-session-meaning-cue \{[^}]*\}/)?.[0] ?? "";
     expect(cue).toMatch(/border:\s*1px solid/);
     expect(cue).toMatch(/border-radius/);
     expect(cue).toMatch(/background:/);
-    const touch = css.match(/@media \(pointer: coarse\) \{[^@]*?\n\}/)?.[0] ?? "";
-    expect(touch).toContain(".practice-session-keyboard-help");
-    expect(touch).toMatch(/display:\s*none/);
-    // Desktop keeps the line: the base rule never hides it.
-    const base = css.match(/\n\.practice-session-keyboard-help \{[^}]*\}/)?.[0] ?? "";
-    expect(base).not.toMatch(/display:\s*none/);
   });
 });
 
 describe("round summary and round size on screen", () => {
-  it("says how each word went, counts skips apart from answers and names the next round", () => {
+  it("counts correct answers only and names no next round size", () => {
     const html = renderFixture("end-mixed");
-    expect(html).toContain("1 of 2 answers correct, 1 skipped");
-    expect(html).toContain("Correct · Learning → Ready to use");
-    expect(html).toContain("back in 3 days");
-    expect(html).toContain("Missed · Learning");
-    expect(html).toContain("back later today");
-    expect(html).toContain(">Skipped<");
-    expect(html).toContain("Next round: 3 words. New words come 3 a day.");
+    expect(html).toContain("1 of 2 correct");
+    expect(html).toContain('aria-label="Not counted"');
+    expect(html).toContain("next round");
+    expect(html).not.toContain("New words come");
   });
 
   it("never calls a round complete when the model checked nothing, and offers Try again", () => {
     const html = renderFixture("end-unchecked");
     expect(html).not.toContain("Practice complete");
-    expect(html).not.toContain("answers correct");
+    expect(html).not.toContain("of 0 correct");
     expect(html).toContain("Not checked");
     expect(html).toContain("Try again");
     expect(html).toContain("These words come back next round.");
@@ -524,7 +547,7 @@ describe("round summary and round size on screen", () => {
     expect(html).not.toContain("Practice complete");
     expect(html).toContain("Not checked");
     expect(html).toContain("Try again");
-    expect(html).toContain("1 of 1 answers correct");
+    expect(html).toContain("1 of 1 correct");
   });
 
   it("gives a phrase on the answer card its transcription and audio like a single word", () => {
@@ -536,10 +559,8 @@ describe("round summary and round size on screen", () => {
     expect(renderFixture("sparse-answer")).toContain("Pronounce ");
   });
 
-  it("explains a short round on its first task", () => {
-    const html = renderFixture("short-round");
-    expect(html).toContain("3 words. The rest are not due yet.");
-    expect(renderFixture("gap")).not.toContain("are not due yet");
+  it("adds no round size line to a short round", () => {
+    expect(renderFixture("short-round")).not.toContain("are not due yet");
   });
   it("puts verdict feedback and already-known action before meaning, next review by Continue", () => {
     const html = renderFixture("model-feedback");
@@ -550,7 +571,7 @@ describe("round summary and round size on screen", () => {
     expect(meaningAt).toBeGreaterThan(feedbackAt);
     expect(alreadyAt).toBeGreaterThan(-1);
     expect(alreadyAt).toBeLessThan(meaningAt);
-    expect(html).toContain("Next review:");
+    expect(html).toContain("Next review ");
     expect(html).not.toContain("Spelling:");
   });
 

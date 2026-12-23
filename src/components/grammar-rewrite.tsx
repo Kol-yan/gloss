@@ -85,6 +85,7 @@ export function GrammarRewrite({
           <label className="practice-session-sr-only" htmlFor={fieldId}>Your rewrite</label>
           <textarea
             id={fieldId}
+            autoFocus
             rows={3}
             autoComplete="off"
             spellCheck={false}

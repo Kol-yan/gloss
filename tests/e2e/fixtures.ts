@@ -109,7 +109,7 @@ export async function saveExpression(editor: Editor): Promise<void> {
   await editor.page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Practice" }).click();
   await expect(editor.page).toHaveURL("/practice");
   await expect(editor.page.getByRole("region", { name: "Practice session" })).toBeVisible();
-  await expect(editor.page.getByRole("button", { name: "Check answer" })).toBeVisible();
+  await expect(editor.page.getByRole("button", { name: /^Check/ })).toBeVisible();
 }
 
 // What a provider might send back when it breaks. None of it may reach the page.
