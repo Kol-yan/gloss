@@ -1,7 +1,7 @@
 import { chromium } from "@playwright/test";
 import { expect, test, type CDPSession, type Page } from "@playwright/test";
 import { execFile } from "node:child_process";
-import { mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -11,7 +11,7 @@ const runFile = promisify(execFile);
 
 // The owner types this text on the real Mac app engine and sees only instant
 // underlines: no count, no sentence card. The regression was the engine
-// address: the background re-discovers it through the Mac app bridge, but the
+// address: the background asks the Mac app for it again and again, but the
 // router's view of the server went stale a few seconds after typing started,
 // so every sentence check failed with "settings".
 const SAMPLE_TEXT =
@@ -207,17 +207,9 @@ test.describe("sentence suggestions through the Mac app connection path", () => 
   let profileParent = "";
   let engine: Server | null = null;
   let fixture: Server | null = null;
-  let bridge: Server | null = null;
   const apiRequests: ApiRequest[] = [];
 
   test.beforeAll(async () => {
-    // A free bridge port: the owner's Mac app already answers on 47931 and
-    // must never be disturbed, so the packaged test copy points at its own
-    // fixture bridge instead. Only files in the temp package are rewritten.
-    const portProbe = createServer();
-    await listen(portProbe, 0, "127.0.0.1");
-    const bridgePort = (portProbe.address() as { port: number }).port;
-    await closeServer(portProbe);
     packageParent = await mkdtemp(path.join(tmpdir(), "gloss-engine-connection-package-"));
     const output = path.join(packageParent, "extension");
     await runFile(path.resolve("node_modules/.bin/tsx"), ["extension/packaging/build.ts"], {
@@ -228,20 +220,6 @@ test.describe("sentence suggestions through the Mac app connection path", () => 
         GLOSS_EXTENSION_PACKAGE_OUT: output,
       },
     });
-    const rewritePort = async (dir: string): Promise<void> => {
-      for (const entry of await readdir(dir)) {
-        const full = path.join(dir, entry);
-        if ((await stat(full)).isDirectory()) {
-          await rewritePort(full);
-        } else if (/\.(m?js|json)$/.test(entry)) {
-          const text = await readFile(full, "utf8");
-          if (text.includes("47931")) await writeFile(full, text.split("47931").join(String(bridgePort)));
-        }
-      }
-    };
-    await rewritePort(output);
-    await readFile(path.join(output, "manifest.json"), "utf8");
-
     engine = createServer(async (req, res) => {
       const origin = typeof req.headers.origin === "string" ? req.headers.origin : "";
       if (req.method === "OPTIONS") {
@@ -336,25 +314,36 @@ test.describe("sentence suggestions through the Mac app connection path", () => 
     await listen(fixture, 0, "127.0.0.1");
     const fixturePort = (fixture.address() as { port: number }).port;
 
-    // The Mac app bridge: the only way the extension learns the engine
+    // The link to the Mac app: the only way the extension learns the engine
     // address. The stored settings keep the default hosted server, exactly
-    // like on the owner's machine.
-    bridge = createServer((req, res) => {
-      const pathname = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
-      if (pathname === "/" && req.method === "GET") {
-        res.writeHead(200, { "Content-Type": "text/plain; charset=utf-8" });
-        res.end("gloss");
-        return;
-      }
-      if (pathname === "/connection" && req.method === "POST") {
-        res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
-        res.end(JSON.stringify({ origin: engineOrigin, sessionToken: SESSION_TOKEN }));
-        return;
-      }
-      res.writeHead(404);
-      res.end();
-    });
-    await listen(bridge, bridgePort, "127.0.0.1");
+    // like on the owner's machine. This host answers as the app's helper does.
+    profileParent = await mkdtemp(path.join(tmpdir(), "gloss-engine-connection-profile-"));
+    const helper = path.join(profileParent, "helper.mjs");
+    await writeFile(helper, `#!${process.execPath}
+      const say = (message) => {
+        const body = Buffer.from(JSON.stringify(message));
+        const length = Buffer.alloc(4);
+        length.writeUInt32LE(body.length);
+        process.stdout.write(Buffer.concat([length, body]));
+      };
+      say({ type: "app", running: true });
+      let input = Buffer.alloc(0);
+      process.stdin.on("data", (chunk) => {
+        input = Buffer.concat([input, chunk]);
+        while (input.length >= 4 && input.length >= 4 + input.readUInt32LE()) {
+          const end = 4 + input.readUInt32LE();
+          const message = JSON.parse(input.subarray(4, end).toString());
+          input = input.subarray(end);
+          if (message.type === "engine") say(${JSON.stringify({ type: "engine", ready: true, origin: engineOrigin, sessionToken: SESSION_TOKEN })});
+        }
+      }).on("end", () => process.exit(0));
+    `, { mode: 0o755 });
+    const hosts = path.join(profileParent, "profile/NativeMessagingHosts");
+    await mkdir(hosts, { recursive: true });
+    await writeFile(path.join(hosts, "li.gloss.desktop.json"), JSON.stringify({
+      name: "li.gloss.desktop", description: "Test host", path: helper, type: "stdio",
+      allowed_origins: ["chrome-extension://eopbffapghhildghekakcmpejicjnfib/"],
+    }));
     (globalThis as { __glossEngineOrigins?: { engine: string; fixture: string } }).__glossEngineOrigins = {
       engine: engineOrigin,
       fixture: `http://127.0.0.1:${fixturePort}`,
@@ -364,17 +353,15 @@ test.describe("sentence suggestions through the Mac app connection path", () => 
   test.afterAll(async () => {
     if (engine) await closeServer(engine);
     if (fixture) await closeServer(fixture);
-    if (bridge) await closeServer(bridge);
-    engine = fixture = bridge = null;
+    engine = fixture = null;
     if (packageParent) await rm(packageParent, { recursive: true, force: true });
     if (profileParent) await rm(profileParent, { recursive: true, force: true });
   });
 
-  test("typing reaches the engine through the bridge and shows the badge with a sentence card", async () => {
+  test("typing reaches the engine through the link to the Mac app and shows the badge with a sentence card", async () => {
     test.setTimeout(180_000);
     const origins = (globalThis as { __glossEngineOrigins?: { engine: string; fixture: string } }).__glossEngineOrigins;
     if (!origins) throw new Error("Engine fixture did not start");
-    profileParent = await mkdtemp(path.join(tmpdir(), "gloss-engine-connection-profile-"));
     const extensionPath = path.join(packageParent, "extension");
     const context = await chromium.launchPersistentContext(path.join(profileParent, "profile"), {
       channel: "chromium",
@@ -396,7 +383,7 @@ test.describe("sentence suggestions through the Mac app connection path", () => 
       const cdp = await context.newCDPSession(page);
       await cdp.send("DOM.enable");
       // The sentence check must reach the engine on its own: opening the
-      // panel first would re-probe the bridge through an unrelated request
+      // panel first would ask the app through an unrelated request
       // and hide the stale-cache failure this test guards against.
       // A flagged sentence is proofread without opening anything: typing
       // alone must reach /api/proofread, light the badge and offer the card.
@@ -458,7 +445,7 @@ test.describe("sentence suggestions through the Mac app connection path", () => 
       const detectCalls = apiRequests.filter((request) => request.path === "/api/detect");
       const proofreadCalls = apiRequests.filter((request) => request.path === "/api/proofread");
       expect(proofreadCalls.length).toBeGreaterThan(0);
-      // Every engine request carried the bridge session token: the answers
+      // Every engine request carried the session token of the link: the answers
       // came through the Mac app connection path, not a stubbed API.
       for (const request of [...detectCalls, ...proofreadCalls]) {
         expect(request.session).toBe(SESSION_TOKEN);

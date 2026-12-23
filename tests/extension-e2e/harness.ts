@@ -40,6 +40,11 @@ export type HarnessOptions = {
   loadExtensionWithCdp?: boolean;
 };
 
+// The extension asks the Mac app's port as soon as the browser starts, before
+// a test can close its network. For test browsers that port does not exist, so
+// an app that runs on this Mac cannot change a result.
+export const NO_MAC_APP = "--host-resolver-rules=MAP 127.0.0.1:47931 ~NOTFOUND";
+
 const FIXTURE_HTML = `<!doctype html>
 <html lang="en">
 <head>
@@ -336,6 +341,7 @@ export async function startHarness(options: HarnessOptions = {}): Promise<Harnes
       ...(options.deviceScaleFactor ? { deviceScaleFactor: options.deviceScaleFactor } : {}),
       ...(options.hasTouch ? { hasTouch: true } : {}),
       args: [
+        NO_MAC_APP,
         ...(cdpLoad
           ? ["--enable-unsafe-extension-debugging"]
           : [`--disable-extensions-except=${packagePath}`, `--load-extension=${packagePath}`]),

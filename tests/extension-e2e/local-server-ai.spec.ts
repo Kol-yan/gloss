@@ -16,6 +16,7 @@ import { createServer as createNetServer } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
+import { NO_MAC_APP } from "./harness";
 
 const runFile = promisify(execFile);
 
@@ -221,6 +222,7 @@ async function launchBrowser(profilePath: string): Promise<BrowserContext> {
     headless: true,
     viewport: { width: 1200, height: 900 },
     args: [
+      NO_MAC_APP,
       `--disable-extensions-except=${extensionPath}`,
       `--load-extension=${extensionPath}`,
     ],
@@ -505,6 +507,9 @@ test("persists the local server address and applies a server AI suggestion with 
     await options.getByRole("button", { name: "Save address" }).click();
     await expect(options.locator("#status")).toHaveText("Server address saved.");
     await expect(options.locator("#app-origin")).toHaveValue(appOrigin);
+    // Until then the extension could only ask the default server who this is.
+    expect(blockedRequests.filter((url) => !/^https:\/\/gloss\.li\/api\/(?:me|meta)$/u.test(url))).toEqual([]);
+    blockedRequests.length = 0;
     await options.reload({ waitUntil: "domcontentloaded" });
     await expect(options.locator("#app-origin")).toHaveValue(appOrigin);
     await options.close();

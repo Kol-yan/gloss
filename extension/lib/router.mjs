@@ -34,6 +34,7 @@ const PAUSE_MS = {
   update_extension: 60_000,
   update_app: 60_000,
   update_server: 60_000,
+  mac_unlinked: 30_000,
 };
 // The server's retry time after a provider limit is only an upper bound. The
 // extension asks again sooner (the server answers from its own pause record
@@ -97,7 +98,7 @@ const CHECK_NOTICES = {
 };
 
 export function createRouter({
-  api, extensionId, getSettings, now = () => Date.now(), randomToken,
+  api, extensionId, getSettings, getKnownSettings = getSettings, now = () => Date.now(), randomToken,
   epochStorage = /** @type {{ get(key: string): Promise<Record<string, unknown>>, set(values: Record<string, number>): Promise<void> } | undefined} */ (undefined),
   sessionStorage = /** @type {{ get(key: string): Promise<Record<string, unknown>>, set(values: Record<string, unknown>): Promise<void> } | undefined} */ (undefined),
   sendToTab = /** @type {((tabId: number, frameId: number, message: Record<string, unknown>) => Promise<unknown>) | undefined} */ (undefined),
@@ -245,18 +246,18 @@ export function createRouter({
     };
   }
 
-  async function safeSettings() {
+  async function safeSettings(read = getSettings) {
     try {
-      return await getSettings();
+      return await read();
     } catch {
       return null;
     }
   }
 
-  async function authorizePage(sender, expectedOrigin, expectedIdentity) {
+  async function authorizePage(sender, expectedOrigin, expectedIdentity, read) {
     const page = pageContext(sender);
     if (!page) return { ok: false, error: "not_allowed" };
-    const settings = await safeSettings();
+    const settings = await safeSettings(read);
     if (!settings) return { ok: false, error: "settings", page };
     if (expectedOrigin && settings.appOrigin !== expectedOrigin) {
       invalidateExpected(expectedIdentity);
@@ -1680,7 +1681,7 @@ export function createRouter({
   return {
     handle,
     async authorizeLocal(sender) {
-      const access = await authorizePage(sender);
+      const access = await authorizePage(sender, undefined, undefined, getKnownSettings);
       return access.ok ? { ok: true, page: access.page } : { ok: false, error: access.error };
     },
     // A saved word must show up the next time a page asks for the list.

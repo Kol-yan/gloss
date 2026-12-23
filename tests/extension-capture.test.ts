@@ -113,7 +113,7 @@ describe("extension manifest", () => {
 
   it("grants web access at installation without per-site prompts", () => {
     expect(manifest.manifest_version).toBe(3);
-    expect([...manifest.permissions].sort()).toEqual(["alarms", "contextMenus", "storage"]);
+    expect([...manifest.permissions].sort()).toEqual(["alarms", "contextMenus", "nativeMessaging", "storage"]);
     // Checks run on HTTP(S) sites by default, with a per-site opt-out.
     expect([...manifest.host_permissions].sort()).toEqual(["http://*/*", "https://*/*"]);
     expect(manifest).not.toHaveProperty("optional_host_permissions");
@@ -209,17 +209,14 @@ describe("extension background wiring", () => {
   });
 
   it("opens only the encoded selection for Check with gloss", async () => {
-    fetchMock.mockRejectedValue(new Error("no app"));
     clicked({ menuItemId: MENU_ID, selectionText: "A sample", pageUrl: tab.url }, tab);
     await vi.waitFor(() => expect(createTab).toHaveBeenCalledOnce());
     expect(createTab.mock.calls[0][0]).toEqual({ url: "http://localhost:13320/#text=A+sample" });
-    expect(fetchMock.mock.calls.map(([url]) => String(url)).filter((url) => !url.startsWith("http://127.0.0.1:47931/"))).toEqual([]);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it("saves a selected word with its sentence from the same frame, then shows a toast", async () => {
-    fetchMock.mockImplementation(async (input: string) => String(input).startsWith("http://127.0.0.1:47931/")
-      ? Promise.reject(new Error("no app"))
-      : json({ expression: { id: "e1", text: "serendipity", meaning: "", familiarity: "new" }, created: true }));
+    fetchMock.mockImplementation(async () => json({ expression: { id: "e1", text: "serendipity", meaning: "", familiarity: "new" }, created: true }));
     sendToTab.mockResolvedValueOnce({ sentence: "The selected word belongs here." });
     clicked({ menuItemId: ADD_MENU_ID, selectionText: " serendipity, ", pageUrl: tab.url, frameId: 4 }, tab);
     await vi.waitFor(() => expect(sendToTab).toHaveBeenCalledTimes(2));
@@ -272,9 +269,7 @@ describe("extension background wiring", () => {
   });
 
   it("falls back to a toolbar badge where the page has no content script", async () => {
-    fetchMock.mockImplementation(async (input: string) => String(input).startsWith("http://127.0.0.1:47931/")
-      ? Promise.reject(new Error("no app"))
-      : json({ expression: { id: "e1", text: "word", meaning: "m", familiarity: "new" }, created: false }));
+    fetchMock.mockImplementation(async () => json({ expression: { id: "e1", text: "word", meaning: "m", familiarity: "new" }, created: false }));
     sendToTab.mockRejectedValue(new Error("Receiving end does not exist."));
     clicked({ menuItemId: ADD_MENU_ID, selectionText: "word" }, tab);
     await vi.waitFor(() => expect(setBadgeText).toHaveBeenCalledWith({ tabId: 7, text: "✓" }));
@@ -302,7 +297,6 @@ describe("extension background wiring", () => {
 
   it("answers messages asynchronously and only from this extension", async () => {
     fetchMock.mockImplementation(async (input: string) => {
-      if (input.startsWith("http://127.0.0.1:47931/")) throw new Error("no app");
       return input.endsWith("/api/me")
         ? json({ learner: { id: "learner-1", displayName: "Ana" }, accessMode: "hosted", aiEnabled: true })
         : json({ expressions: [{ expression: { id: "e1", text: "ubiquitous", meaning: "everywhere" } }] });
@@ -318,8 +312,7 @@ describe("extension background wiring", () => {
     const stranger = vi.fn();
     onMessage({ type: "words" }, { id: "another-extension" }, stranger);
     await vi.waitFor(() => expect(stranger).toHaveBeenCalledWith({ ok: false, error: "invalid" }));
-    expect(fetchMock.mock.calls.filter(([url]) => String(url).startsWith("http://127.0.0.1:47931/"))).toHaveLength(1);
-    expect(fetchMock.mock.calls.map(([url]) => url).filter((url) => !String(url).startsWith("http://127.0.0.1:47931/"))).toEqual([
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
       "http://localhost:13320/api/me",
       "http://localhost:13320/api/meta",
       "http://localhost:13320/api/expressions",

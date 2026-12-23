@@ -6,7 +6,7 @@ import { prepareCaptureSentence } from "../capture.mjs";
 import { outdatedSide } from "./compat.mjs";
 
 export const MAX_CHECK_LENGTH = 6000;
-// A session token from the Mac app's bridge belongs only to an engine on this
+// A session token from the Mac app belongs only to an engine on this
 // computer. It is a header, never a cookie or a stored setting.
 export function isLoopbackOrigin(origin) {
   try {
@@ -40,6 +40,7 @@ const FAMILIARITIES = new Set(["new", "known_unused", "used"]);
 // - paused: cloud checks are off or the server's daily budget is spent.
 // - update_extension, update_app, update_server: this extension and the server
 //   no longer fit together; the code names which one to update.
+// - mac_unlinked: gloss for Mac runs, but this browser cannot connect to it.
 // - setup error codes: add, choose, or replace the configured model credentials.
 // - rate_limited, invalid, unavailable: try again later, or never for this input.
 export function errorFromResponse(status, body) {

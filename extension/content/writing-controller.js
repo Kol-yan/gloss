@@ -45,6 +45,8 @@
   let listening = false;
   // Codes of lib/api.mjs: the extension and its server no longer fit together.
   const UPDATE_NEEDED = new Set(["update_extension", "update_app", "update_server"]);
+  // Problems the panel names for what they are; others read as "Offline".
+  const NAMED_PROBLEMS = new Set([...UPDATE_NEEDED, "mac_unlinked"]);
   const SETUP_ERROR_MESSAGES = Object.freeze({
     provider_key_missing: "Add the provider key in gloss Settings, Providers.",
     model_not_selected: "Choose a model in gloss Settings, Models.",
@@ -1342,7 +1344,7 @@
       // confirmed again. Device-local checks do not depend on this request.
       if (identity || fields.size) clearPersonalState(null, answer?.error !== "signed_out");
       identityFresh = answer?.error === "signed_out";
-      state.personalStatus = answer?.error === "signed_out" || UPDATE_NEEDED.has(answer?.error)
+      state.personalStatus = answer?.error === "signed_out" || NAMED_PROBLEMS.has(answer?.error)
         ? answer.error : "unavailable";
       requestRender();
       return null;
@@ -1606,6 +1608,9 @@
     else if (UPDATE_NEEDED.has(state.personalStatus)) {
       problemLine({ kind: "update", target: state.personalStatus });
       retryIdentity = true;
+    } else if (state.personalStatus === "mac_unlinked") {
+      problemLine({ kind: "offline", reason: "This browser can't connect to gloss for Mac. Use Chrome, Edge, Brave, Arc, Dia, Vivaldi or Firefox." });
+      retryIdentity = true;
     } else if (!identityFresh && state.personalStatus === "unavailable") offline();
     else if (!identityFresh) status = "Checking your account…";
     else if (tab !== "checks" && state.personalStatus === "signed_out") problemLine({ kind: "signed_out" }, null, "sign-in");
@@ -1734,7 +1739,7 @@
   // of the text was in the field before the person changed anything.
   function unansweredByAi(state) {
     if (state.localStatus === "pending") return "waiting";
-    if (!identityFresh) return UPDATE_NEEDED.has(state.personalStatus) || state.personalStatus === "unavailable" ? null : "waiting";
+    if (!identityFresh) return NAMED_PROBLEMS.has(state.personalStatus) || state.personalStatus === "unavailable" ? null : "waiting";
     if (!identity) return "signed_out";
     if (state.checkError === "ai_disabled") return null;
     const open = state.checkSession.pending(state.text, (sentence) => sentenceReady(sentence, null, 0));
