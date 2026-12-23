@@ -36,6 +36,7 @@ export function CheckBar({
   localCheckStatus,
   detectStatus = "idle",
   providerPause = null,
+  localModelNote = null,
   keysOnServer = false,
   keyProblem = null,
   languageNote = null,
@@ -53,6 +54,9 @@ export function CheckBar({
   // and "quota" (it stopped for today) say anything.
   detectStatus?: DetectorStatus;
   providerPause?: ProviderPause | null;
+  // Why the model on the person's own computer did not answer. Automatic
+  // checks report it too, so it does not wait for the button.
+  localModelNote?: string | null;
   // Keys are managed in the Mac app: Settings says what is missing instead of
   // implying a browser key. Local checks keep working either way.
   keysOnServer?: boolean;
@@ -78,7 +82,8 @@ export function CheckBar({
           See what&apos;s missing
         </Link>
       </>
-    ) : MESSAGES[status];
+    ) : localModelNote && (status === "failed" || status === "idle") ? `${localModelNote} Checks on this device still work.`
+    : MESSAGES[status];
   const blocked = status === "quota" || status === "unavailable";
   const pending = status === "pending";
   const nearLimit = length >= MAX_TEXT_LENGTH * 0.8;
