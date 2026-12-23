@@ -1726,6 +1726,7 @@ pub(crate) fn show_badge(app: &AppHandle, fixes: usize, show: WindowShow) {
     }
     let Some(window) = app.get_webview_window(BADGE) else { return };
     if !place_badge(app, &window) {
+        log::info!("[gloss] window-show-refused surface=badge reason=placement-unavailable");
         hide_badge_with(app, "placement-unavailable");
         return;
     }
@@ -1742,6 +1743,7 @@ pub(crate) fn show_unavailable_badge(app: &AppHandle, show: WindowShow) {
     use tauri::Emitter;
     let Some(window) = app.get_webview_window(BADGE) else { return };
     if !place_badge(app, &window) {
+        log::info!("[gloss] window-show-refused surface=badge reason=placement-unavailable");
         hide_badge_with(app, "placement-unavailable");
         return;
     }
