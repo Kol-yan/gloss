@@ -15,7 +15,7 @@ export async function GET(request: Request) {
     const token = extensionToken ?? store?.get(cookieName)?.value;
     const expiresAt = renewSessionExpiry(token);
     const learner = requireLearnerFromToken(token);
-    const response = NextResponse.json(learnerStatus(learner), {
+    const response = NextResponse.json(learnerStatus(learner, {}, request), {
       headers: { "Cache-Control": "no-store" },
     });
     if (expiresAt && token && !extensionToken) {

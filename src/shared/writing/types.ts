@@ -40,5 +40,5 @@ export const NO_RECHECK: RecheckSentences = () => {};
 // `audio` is a RIFF/WAVE recording; `text` is ready to insert.
 export type DictationOutcome =
   | { ok: true; text: string }
-  | { ok: false; reason: "quota" | "unavailable" | "failed" };
+  | { ok: false; reason: "quota" | "unavailable" | "failed" | "key_rejected" };
 export type Dictate = (audio: Blob, signal?: AbortSignal) => Promise<DictationOutcome>;

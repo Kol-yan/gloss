@@ -837,6 +837,19 @@ export type PracticeOutputClaim =
 // The unique learner/item row is committed before any paid evaluation request.
 // An expired claim becomes a neutral result, but its budget reservation is never
 // cleared because the provider may have received the original request.
+/** Whether checking this answer would send it to a model. */
+export function answerNeedsModel(
+  learnerId: string,
+  sessionId: string,
+  input: PracticeSessionAnswerRequest,
+  deps: ServerDeps = {},
+): boolean {
+  const db = deps.db ?? getDb();
+  const item = getItem(db, learnerId, sessionId, input.exerciseId);
+  return item.status === "issued" && !input.skipped && !input.dontKnow
+    && parseStoredExercise(item, db).answerMode === "output";
+}
+
 export function claimPracticeOutputEvaluation(
   learnerId: string,
   sessionId: string,

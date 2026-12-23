@@ -2,7 +2,7 @@
 // on where the key lives (`MeResponse.keySource`): a key kept in this browser
 // is added in Settings, a key kept on the server is managed in the Mac app, and
 // this website must then never ask for one.
-import type { MeResponse } from "./contracts";
+import { modelSetupErrorMessage, type MeResponse } from "./contracts";
 
 export type KeySource = MeResponse["keySource"];
 
@@ -37,10 +37,12 @@ export const KEY_FORM = {
   label: "Provider key",
   placeholder: "Paste your OpenRouter key",
   ready: "Your key is ready.",
+  sameAsServer: "This server already uses this key for its own requests. Paste a different one.",
   notSaved: "Your shared demo workspace is already active. Your key was not saved.",
 } as const;
 
 export const BROWSER_KEY_READY = "Your provider key is ready in this browser.";
+export const BROWSER_KEY_REJECTED = "Your provider key isn't working. Paste a new one.";
 export const BROWSER_KEY_MISSING = "Add your provider key to continue this workspace.";
 
 // Where a server-kept key is managed: the app's own window and page names.
@@ -54,7 +56,31 @@ export const SERVER_TASK_COPY = {
 } as const;
 export const SERVER_KEY_HINT = `Your provider keys are in the Gloss app, under ${SERVER_KEY_PLACE}.`;
 
-type KeyProblem = "provider_key_missing" | "provider_key_rejected";
+export type KeyProblem = "provider_key_missing" | "provider_key_rejected";
+
+// One plain line for places without their own wording. The contract's sentence
+// names a page of the Mac app, which a key kept in this browser does not have.
+const BROWSER_SETUP_COPY: Record<KeyProblem, string> = {
+  provider_key_missing: "Add your provider key in Settings.",
+  provider_key_rejected: "Your provider key isn't working. Update it in Settings.",
+};
+
+export function setupMessage(code: string, source?: KeySource): string | undefined {
+  if (source === "browser" && (code === "provider_key_missing" || code === "provider_key_rejected")) {
+    return BROWSER_SETUP_COPY[code];
+  }
+  return modelSetupErrorMessage(code);
+}
+
+// Under the editor, next to a link to Settings.
+const CHECK_KEY_COPY: Record<KeyProblem, { text: string; action: string }> = {
+  provider_key_missing: { text: "AI checking needs your provider key.", action: "Add key" },
+  provider_key_rejected: { text: "Your provider key isn't working.", action: "Update key" },
+};
+
+export function checkKeyCopy(problem: KeyProblem, source?: KeySource) {
+  return source === "server" ? { ...CHECK_KEY_COPY[problem], action: "See what to do" } : CHECK_KEY_COPY[problem];
+}
 
 const PRACTICE_KEY_COPY: Record<KeyProblem, { title: string; notice: string; action: string }> = {
   provider_key_missing: {

@@ -69,7 +69,9 @@ health route before creating a session or opening the editor. A normal web
 server keeps the guest enrollment and quota rules above.
 
 `POST /api/access/byok` accepts a transient OpenRouter key header to create or
-upgrade a BYOK learner. That endpoint does not store the key. AI Settings tests
+upgrade a BYOK learner. The key is not stored: the browser sends it again with
+each request that needs a model, and `providerAccessForRequest` accepts it only
+while the learner has no saved keys and never in embedded mode. AI Settings tests
 provider keys before storing them encrypted per learner and provider. Funding
 can move only from hosted to BYOK; request headers cannot move it back to the
 operator's keys. Historic ledger rows retain their original funding source.

@@ -257,8 +257,16 @@ learners use the operator's configured Meta and OpenRouter routes.
 A visitor without an invite can start a separate BYOK workspace with an
 OpenRouter key (`POST /api/access/byok`). The access request checks the key's
 format in the transient `X-Gloss-Provider-Key` header but does not test or store
-it. To use OpenRouter after creating the workspace, add its key in AI Settings.
-Keys added there are tested first, then stored per learner and provider,
+it. The key stays in the browser, which sends the same header with each request
+that needs a model: writing checks, suggestions, practice and speech. The server
+uses it for that request and for the work the request starts, such as preparing
+the rest of a practice round, and never stores or logs it. If the server stops
+halfway, the next request brings the key again and preparation goes on.
+
+The header counts only for a BYOK learner without keys saved in AI Settings, and
+never in the Mac app's engine. It always uses the default OpenRouter models.
+
+Keys added in AI Settings are tested first, then stored per learner and provider,
 encrypted with AES-256-GCM. The server sends each plaintext key only to its
 matching provider; keys are not returned in API responses, logs or journal
 exports. The encryption secret is `GLOSSY_KEY_SECRET` or a generated file

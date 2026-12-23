@@ -264,8 +264,9 @@ export const MeResponse = z.object({
   // "the extension is not installed": only a positive record is a signal.
   extensionUsed: z.boolean().optional(),
   // Server-owned provider readiness for this learner. Hosted mirrors aiEnabled;
-  // BYOK requires the kill switch on and a usable saved provider key. The
-  // browser's own key is never part of this value.
+  // BYOK requires the kill switch on and a usable provider key: a saved one, or
+  // for keySource "browser" the one this very request brought. The website adds
+  // what it knows about its own key (src/features/api/access-store.ts).
   aiReady: z.boolean().optional(),
   // Per-task model readiness (separate from the aggregate aiReady flag):
   // a Groq key can make Practice ready while writing has no usable model,

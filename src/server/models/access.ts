@@ -2,7 +2,7 @@ import { isConnectionKey, isProviderKey } from "@/shared/provider-key";
 import { getModelDescriptor, getProviderDescriptor, MODEL_CATALOG, type ProviderId } from "./catalog";
 import type { DatabaseSync } from "node:sqlite";
 import type { Learner } from "../auth/sessions";
-import type { AppConfig } from "../config";
+import { getConfig, isEmbeddedLocalModeActive, type AppConfig } from "../config";
 import { getDb } from "../db";
 import { AiDisabledError, UnauthorizedError } from "../errors";
 import { ModelNotConfiguredError, UnknownModelError } from "./errors";
@@ -27,9 +27,12 @@ export interface CustomProviderRoute {
 }
 export type ProviderAccess =
   | { provider: "meta"; learnerId?: string; apiKey?: string; connections?: Partial<Record<ByokProvider, string>>;
-      custom?: CustomProviderRoute }
+      custom?: CustomProviderRoute; fromBrowser?: boolean }
   | { provider: ByokProvider; apiKey: string; connections?: Partial<Record<ByokProvider, string>>;
-      learnerId?: string; custom?: CustomProviderRoute };
+      learnerId?: string; custom?: CustomProviderRoute;
+      // The key came with this request (see providerAccessForRequest). Model
+      // choices left over from removed saved keys do not apply to it.
+      fromBrowser?: boolean };
 
 export const PROVIDER_KEY_HEADER = "X-Gloss-Provider-Key";
 // BYOK models. A visitor's fast tier is the default fast model; the operator's
@@ -78,15 +81,59 @@ export function resolveProviderAccess(
   const customKey = supplied.provider === "custom" ? apiKey : supplied.connections?.custom;
   if (customKey && !storedCustom) throw new ModelNotConfiguredError("model_not_selected");
   if (customKey && storedCustom) connections.custom = providerKey(customKey, "custom");
-  return { provider: supplied.provider, apiKey, connections, learnerId, ...(storedCustom ? { custom: storedCustom } : {}) };
+  return { provider: supplied.provider, apiKey, connections, learnerId, ...(storedCustom ? { custom: storedCustom } : {}),
+    ...(supplied.fromBrowser ? { fromBrowser: true } : {}) };
+}
+
+// Whether this learner's key stays in the browser and comes with each request.
+// A saved key counts even when it cannot be read or was rejected: it is still
+// managed where it was saved. The Mac app's engine never takes a browser key.
+export function usesBrowserKey(learnerId: string, options: KeyStoreOptions = {}): boolean {
+  const db = options.db ?? getDb();
+  return fundingSource(learnerId, db) === "byok" &&
+    !(options.embeddedLocalMode ?? isEmbeddedLocalModeActive(getConfig())) &&
+    listStoredKeys(learnerId, { db }).length === 0;
+}
+
+// The access for one request. A key from the browser lives in this returned
+// value only: callers pass it to the work they do for the same learner, and it
+// is never written to the database, a cache or a log. The header changes
+// nothing for a learner whose key does not come from the browser.
+export function providerAccessForRequest(
+  learner: Learner,
+  request: Request,
+  options: KeyStoreOptions = {},
+): ProviderAccess {
+  const db = options.db ?? getDb();
+  if (!usesBrowserKey(learner.id, { ...options, db })) return providerAccessForLearner(learner, options);
+  const key = request.headers.get(PROVIDER_KEY_HEADER);
+  if (isOperatorKey(key, getConfig())) throw new ModelNotConfiguredError("missing_key");
+  return browserKeyAccess(learner.id, key, db);
+}
+
+// The budget guard refuses to send the operator's key for a BYOK learner, so
+// such a key could never work here, even when its owner typed it.
+export function isOperatorKey(key: string | null, config: AppConfig): boolean {
+  const value = key?.trim();
+  return Boolean(value) && (value === config.openRouter.apiKey || value === config.meta.apiKey);
+}
+
+function browserKeyAccess(learnerId: string, key: string | null, db: DatabaseSync): ProviderAccess {
+  return resolveProviderAccess(learnerId, { provider: "openrouter", apiKey: providerKey(key), fromBrowser: true }, db);
+}
+
+// The same route without a key, for work that only needs to know which model
+// would answer. No request may be sent with it.
+export function browserKeyRouteAccess(learnerId: string, db: DatabaseSync = getDb()): ProviderAccess {
+  return browserKeyAccess(learnerId, `sk-or-v1-${"0".repeat(16)}`, db);
 }
 
 export function providerAccessForLearner(
   learner: Learner,
   options: KeyStoreOptions = {},
 ): ProviderAccess {
-  // BYOK connections come only from sealed keys belonging to this learner;
-  // request headers cannot provide or replace a model-provider key.
+  // Only sealed keys belonging to this learner; a key that comes with the
+  // request is handled by providerAccessForRequest.
   const db = options.db ?? getDb();
   if (fundingSource(learner.id, db) === "hosted") return { provider: "meta", learnerId: learner.id };
 
@@ -163,10 +210,10 @@ export type ModelTier = "fast" | "smart";
 export type TextRoute =
   | { tier: ModelTier; provider: "meta"; model: string; price: TextPrice; priceKnown?: boolean;
       apiKey?: string; connections?: Partial<Record<ByokProvider, string>>; learnerId?: string;
-      custom?: CustomProviderRoute; baseUrl?: string; singleUpstream?: boolean }
+      custom?: CustomProviderRoute; baseUrl?: string; singleUpstream?: boolean; fromBrowser?: boolean }
   | { tier: ModelTier; provider: ByokProvider; model: string; price: TextPrice; priceKnown?: boolean;
       apiKey: string; connections?: Partial<Record<ByokProvider, string>>; learnerId?: string;
-      custom?: CustomProviderRoute; baseUrl?: string; singleUpstream?: boolean };
+      custom?: CustomProviderRoute; baseUrl?: string; singleUpstream?: boolean; fromBrowser?: boolean };
 
 function savedPrimaryRoute(
   access: ProviderAccess,
@@ -174,7 +221,7 @@ function savedPrimaryRoute(
   db?: DatabaseSync,
 ): TextRoute | undefined {
   const learnerId = access.learnerId;
-  if (!learnerId || !access.apiKey) return undefined;
+  if (!learnerId || !access.apiKey || access.fromBrowser) return undefined;
   try {
     const store = db ?? getDb();
     if (!hasSavedModelPreferences(learnerId, store)) return undefined;
@@ -272,6 +319,7 @@ export function resolveTextRoute(
         apiKey,
         connections: access.connections,
         learnerId: access.learnerId,
+        ...(access.fromBrowser ? { fromBrowser: true } : {}),
       };
     }
     throw new ModelNotConfiguredError();
@@ -340,7 +388,7 @@ export function hostedFastRoute(config: AppConfig): { model: string; price: Text
 }
 
 export function speechModel(access: ProviderAccess, config: AppConfig, db: DatabaseSync = getDb()): string {
-  if (access.learnerId && access.apiKey && hasSavedModelPreferences(access.learnerId, db)) {
+  if (access.learnerId && access.apiKey && !access.fromBrowser && hasSavedModelPreferences(access.learnerId, db)) {
     const choice = readModelPreferences(access.learnerId, db).tasks.dictation.primary;
     const provider = choice.provider;
     const descriptor = getProviderDescriptor(provider);

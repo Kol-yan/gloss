@@ -4,10 +4,10 @@ import { applyCheckMemoryEdits, rebaseCheckMemoryFix } from "../../shared/writin
 import { withCheckLanguages } from "../../shared/writing/check-languages";
 import { normalizeText, plainSpaces, splitSentences } from "../../shared/writing/text";
 import type { Learner } from "../auth/sessions";
-import { getConfig, type AppConfig } from "../config";
+import { getConfig, isEmbeddedLocalModeActive, type AppConfig } from "../config";
 import { getDb } from "../db";
 import { ConflictError, InvalidRequestError } from "../errors";
-import { providerAccessForLearner, resolveProviderAccess, resolveTextRoute, type ProviderAccess } from "../models/access";
+import { browserKeyRouteAccess, providerAccessForLearner, resolveProviderAccess, resolveTextRoute, usesBrowserKey, type ProviderAccess } from "../models/access";
 import { selectTextModelRoute } from "../models/dispatch";
 import { ModelNotConfiguredError, UnknownModelError } from "../models/errors";
 import { PROOFREAD_ROLE } from "../models/roles";
@@ -26,7 +26,10 @@ export function proofreadMemoryContext(learner: Learner, deps: ContextDeps = {})
   const db = deps.db ?? getDb();
   const config = deps.config ?? getConfig();
   try {
-    const supplied = deps.providerAccess ?? providerAccessForLearner(learner, { db });
+    // The context names the model, not the key, so it is the same whether or
+    // not this request brought the browser's key.
+    const supplied = deps.providerAccess ?? (usesBrowserKey(learner.id, { db, embeddedLocalMode: isEmbeddedLocalModeActive(config) })
+      ? browserKeyRouteAccess(learner.id, db) : providerAccessForLearner(learner, { db }));
     const access = resolveProviderAccess(learner.id, supplied, db);
     const route = resolveTextRoute(access, config, PROOFREAD_ROLE.tier, db);
     const byok = access.apiKey !== undefined;

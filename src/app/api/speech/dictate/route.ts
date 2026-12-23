@@ -5,7 +5,7 @@ import { BodyTooLargeError, readBoundedBody } from "@/server/bounded-body";
 import { dictate } from "@/server/dictation/service";
 import { recordDictationWordUses, recordSpeechEvidence } from "@/server/learning/service";
 import { errorResponse, jsonError, jsonOk } from "@/server/http";
-import { providerAccessForLearner } from "@/server/models/access";
+import { providerAccessForRequest } from "@/server/models/access";
 import { modelRequestClient } from "@/server/usage/request-telemetry";
 import { MAX_WAV_BYTES } from "@/server/practice/wav";
 
@@ -40,7 +40,7 @@ export async function POST(request: Request) {
     }
 
     const result = await dictate(learner, audio, {
-      providerAccess: providerAccessForLearner(learner),
+      providerAccess: providerAccessForRequest(learner, request),
       client: modelRequestClient(request.headers.get("x-gloss-client")),
     });
     // Validate the public shape before registering deferred work, so an

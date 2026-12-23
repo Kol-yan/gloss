@@ -4,7 +4,7 @@ import { readBoundedText } from "@/server/bounded-body";
 import { requireLearner } from "@/server/auth/request";
 import { errorResponse, jsonError, jsonOk, requestBodyErrorResponse } from "@/server/http";
 import { proofread } from "@/server/proofread/service";
-import { providerAccessForLearner } from "@/server/models/access";
+import { providerAccessForRequest } from "@/server/models/access";
 import { ModelNotConfiguredError } from "@/server/models/errors";
 import { modelRequestClient } from "@/server/usage/request-telemetry";
 
@@ -30,17 +30,17 @@ export async function POST(request: Request) {
     if (client === "web" && input.fresh) input = { ...input, fresh: undefined };
 
     requireTextEpoch(learner.id, input.knownEpoch);
-    let providerAccess: ReturnType<typeof providerAccessForLearner> | undefined;
+    let providerAccess: ReturnType<typeof providerAccessForRequest> | undefined;
     if (input.memoryOnly) {
       // A memory-only lookup does not need a model route; missing provider
       // credentials make it an empty lookup, not a failed request.
       try {
-        providerAccess = providerAccessForLearner(learner);
+        providerAccess = providerAccessForRequest(learner, request);
       } catch (error) {
         if (!(error instanceof ModelNotConfiguredError)) throw error;
       }
     } else {
-      providerAccess = providerAccessForLearner(learner);
+      providerAccess = providerAccessForRequest(learner, request);
     }
 
     return jsonOk(ProofreadResponse.parse(await proofread(learner, input, {
