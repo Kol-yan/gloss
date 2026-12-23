@@ -10,8 +10,8 @@ export const MAC_APP_PROVIDERS_URL = "gloss://settings/providers";
 // the Writing tab; other tasks keep their own surfaces.
 export const MAC_APP_WRITING_FALLBACK_URL = "gloss://settings/models-writing-fallback";
 export const MAC_APP_PRESENCE_URL = "http://127.0.0.1:47931/";
-// The app's engine bridge. It answers only this extension with the address of
-// the engine it started and a short-lived session token. The token is kept in
+// The app's engine bridge. It answers a browser, and nothing else on the Mac,
+// with the address of the engine it started and a session token. The token is kept in
 // memory only and is never written to storage.
 export const MAC_APP_CONNECTION_URL = "http://127.0.0.1:47931/connection";
 // Public page behind the "Get it" link shown when the Mac app is missing.
@@ -20,7 +20,9 @@ export const MAC_APP_CONNECTION_URL = "http://127.0.0.1:47931/connection";
 export const MAC_APP_DOWNLOAD_URL = "https://gloss.li";
 
 const MAC_APP_PRESENCE_TIMEOUT_MS = 800;
-const MAC_APP_CONNECTION_TIMEOUT_MS = 800;
+// The app first asks the kernel which program is calling, and on a busy Mac that
+// lookup takes longer than a plain answer. A stopped app still fails at once.
+const MAC_APP_CONNECTION_TIMEOUT_MS = 2_500;
 const STARTUP_PROBE_TIMEOUT_MS = 250;
 const STARTUP_POLL_INTERVAL_MS = 250;
 const STARTUP_POLL_ATTEMPTS = 20;

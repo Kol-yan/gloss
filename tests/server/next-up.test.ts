@@ -159,9 +159,9 @@ describe("next up: reason labels", () => {
 
   it("labels a very common new word 'common', and a less common one 'useful'", () => {
     const [common] = ranked([candidate("oscar", { band: "core" })]);
-    expect(common).toMatchObject({ label: "common", reason: "Very common, and new to you.", brandNew: true });
+    expect(common).toMatchObject({ label: "common", reason: "Very common, so it pays to know it.", brandNew: true });
     const [useful] = ranked([candidate("papa", { band: "uncommon" })]);
-    expect(useful).toMatchObject({ label: "useful", reason: "Worth knowing, and new to you." });
+    expect(useful).toMatchObject({ label: "useful", reason: "Worth knowing." });
   });
 
   it("never shows a number or a signal name in a reason", () => {

@@ -28,6 +28,7 @@ describe("landing", () => {
     expect(html).toContain('class="word-line word-line-welcome"');
     expect(html).toContain('id="tools"');
     expect(html).toContain("Mac app");
+    expect(html).toContain("alpha for Apple silicon");
     expect(html).toContain("Chrome extension");
     expect(html).toContain("Source code");
     expect(html).toContain('href="/download/mac"');

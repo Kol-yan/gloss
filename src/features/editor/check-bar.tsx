@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import type { ReactNode } from "react";
+import { KeyHint } from "@/components/key-hint";
 import { Button } from "@/components/ui/button";
 import { AlertIcon, SparkIcon } from "@/components/ui/icons";
 import { MAX_TEXT_LENGTH } from "@/shared/contracts";
@@ -17,11 +18,7 @@ const MESSAGES: Partial<Record<CheckStatus, ReactNode>> = {
   failed: "We couldn't check your text just now. Your text is safe. Try again.",
   quota: (
     <>
-      {TODAY_FREE_CHECKS_USED_UP} Add your own OpenRouter key in{" "}
-      <Link href="/settings" className="font-semibold text-accent underline underline-offset-2">
-        Settings
-      </Link>
-      {" "}to keep going.
+      {TODAY_FREE_CHECKS_USED_UP} <KeyHint linkClassName="font-semibold text-accent underline underline-offset-2" />
     </>
   ),
   unavailable: "AI checking isn't available today. Checks on this device still work.",
@@ -38,7 +35,7 @@ export function CheckBar({
   localCheckStatus,
   detectStatus = "idle",
   providerPause = null,
-  localDesktop = false,
+  keysOnServer = false,
 }: {
   status: CheckStatus;
   // null when the number is unknown; the slot is then hidden.
@@ -53,19 +50,18 @@ export function CheckBar({
   // and "quota" (it stopped for today) say anything.
   detectStatus?: DetectorStatus;
   providerPause?: ProviderPause | null;
-  // Embedded Mac mode: point at Mac → Providers via Settings instead of
+  // Keys are managed in the Mac app: Settings says what is missing instead of
   // implying a browser key. Local checks keep working either way.
-  localDesktop?: boolean;
+  keysOnServer?: boolean;
 }) {
   // An empty editor explains itself; the "unavailable" note only matters once there is text to check.
   const message = status === "unavailable" && textIsEmpty ? undefined
-    : status === "unavailable" && localDesktop ? (
+    : status === "unavailable" && keysOnServer ? (
       <>
-        AI checking isn&apos;t available today — no writing model is ready in the app. Checks on this device still work.{" "}
+        AI checking isn&apos;t ready. Checks on this device still work.{" "}
         <Link href="/settings" className="font-semibold text-accent underline underline-offset-2">
-          Open Settings → Mac → Providers
-        </Link>{" "}
-        to reconnect your provider, then Retry.
+          See what&apos;s missing
+        </Link>
       </>
     ) : MESSAGES[status];
   const blocked = status === "quota" || status === "unavailable";

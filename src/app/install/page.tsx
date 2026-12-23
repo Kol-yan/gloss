@@ -5,7 +5,7 @@ import { BrandName } from "@/components/brand";
 
 export const metadata: Metadata = {
   title: "Install",
-  description: "Install gloss from source, or check whether a downloadable Mac and extension preview is published yet.",
+  description: "Download the gloss Mac app and browser extension, or build them from source.",
 };
 
 const LINK = "font-semibold text-accent-strong underline underline-offset-3";
@@ -23,7 +23,7 @@ function Steps({ children }: { children: ReactNode }) {
   return <ol className="flex list-decimal flex-col gap-2 pl-5">{children}</ol>;
 }
 
-// The Mac beta is not signed with an Apple Developer ID yet, so macOS asks for one extra
+// The Mac alpha is not signed with an Apple Developer ID yet, so macOS asks for one extra
 // step on first launch. The app name and permissions match desktop/README.md and
 // desktop/src-tauri/Info.plist.
 export default function InstallPage() {
@@ -33,18 +33,18 @@ export default function InstallPage() {
         <p className="eyebrow">Install</p>
         <h1 className="text-3xl font-semibold tracking-tight">Get <BrandName /></h1>
         <p>
-          No downloadable preview is published yet for either surface below. The verified
-          route today is building from source; the download buttons show the current status
-          and will link to a preview as soon as one is published.
+          The download links below give you the newest version. If a part has no published
+          version yet, its link says so, and you can build that part from source.
         </p>
       </header>
 
-      <Section id="mac" title="Mac app (beta)">
+      <Section id="mac" title="Mac app (alpha)">
         <p>
-          The beta is not signed with an Apple Developer ID yet, so macOS blocks the first launch. One extra step opens it.
+          You need a Mac with Apple silicon (M1 or newer); there is no Intel build. The alpha is not signed with an
+          Apple Developer ID yet, so macOS blocks the first launch. One extra step opens it.
         </p>
         <Steps>
-          <li><a href="/download/mac" className={LINK}>Check Mac download status</a>. When a preview is published, open the <code>.dmg</code> file. Until then, build from source: <a href="https://github.com/Kol-yan/gloss/blob/main/desktop/README.md" className={LINK}>Mac build guide</a>.</li>
+          <li><a href="/download/mac" className={LINK}>Download the Mac app</a> and open the <code>.dmg</code> file. To build it from source instead, follow the <a href="https://github.com/Kol-yan/gloss/blob/main/desktop/README.md" className={LINK}>Mac build guide</a>.</li>
           <li>Drag <BrandName /> into Applications.</li>
           <li>
             Open Terminal and run this once:
@@ -63,10 +63,10 @@ export default function InstallPage() {
         </ul>
       </Section>
 
-      <Section id="extension" title="Chrome extension (beta)">
+      <Section id="extension" title="Chrome extension (alpha)">
         <p>Until the extension is in the Chrome Web Store, you load it by hand.</p>
         <Steps>
-          <li><a href="/download/extension" className={LINK}>Check extension download status</a>. When a preview zip is published, unzip it. Until then, build it from source: <a href="https://github.com/Kol-yan/gloss#browser-extension" className={LINK}>extension build steps</a>.</li>
+          <li><a href="/download/extension" className={LINK}>Download the extension</a> and unzip it. To build it from source instead, follow the <a href="https://github.com/Kol-yan/gloss#browser-extension" className={LINK}>extension build steps</a>.</li>
           <li>Open <code>chrome://extensions</code>.</li>
           <li>Turn on Developer mode.</li>
           <li>Choose Load unpacked and select the unzipped folder.</li>

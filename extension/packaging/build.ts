@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { build, type Plugin } from "esbuild";
-import { checkVersion, firefoxManifest, referencedFiles, storeManifest } from "../../scripts/extension-package";
+import { buildVersion, firefoxManifest, referencedFiles, storeManifest } from "../../scripts/extension-package";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const SOURCE_EXTENSION = path.join(ROOT, "extension");
@@ -165,7 +165,7 @@ export async function buildExtensionPackage(options: BuildPackageOptions = {}): 
     options.replaceFixedOutput === true,
     browser,
   );
-  manifest.version = checkVersion(manifest.version);
+  manifest.version = buildVersion(rawManifest);
   await writeFile(path.join(outputDirectory, "manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`);
 
   const buildOptions = {

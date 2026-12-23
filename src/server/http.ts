@@ -1,7 +1,8 @@
 // Response helpers for route handlers. Messages are short and safe to show to
 // a learner; provider details and stack traces never reach them.
 import { unstable_rethrow } from "next/navigation";
-import { modelSetupErrorMessage, type ApiError, type ApiErrorCode } from "@/shared/contracts";
+import { MODEL_SETUP_ERROR_MESSAGES, modelSetupErrorMessage, type ApiError, type ApiErrorCode } from "@/shared/contracts";
+import { DEMO_USED_UP_ADD_KEY } from "@/shared/provider-key-copy";
 import { TODAY_FREE_CHECKS_USED_UP } from "@/shared/quota-messages";
 import { BodyTooLargeError } from "./bounded-body";
 import { getProviderDescriptor } from "./models/catalog";
@@ -52,11 +53,9 @@ const MESSAGES: Record<ApiErrorCode, string> = {
   texts_forgotten: "Writing checks were cleared. Choose text to check again.",
   quota_exceeded: TODAY_FREE_CHECKS_USED_UP,
   rate_limited: "Please wait a moment before trying again.",
-  budget_exhausted: "The free demo is used up. Add your own OpenRouter key in Settings to keep going.",
+  budget_exhausted: DEMO_USED_UP_ADD_KEY,
   ai_disabled: "Cloud checking is switched off right now. Local checking still works.",
-  provider_key_missing: "Add the provider key in gloss Settings, Providers.",
-  model_not_selected: "Choose a model in gloss Settings, Models.",
-  provider_key_rejected: "Check the provider key in gloss Settings, Providers.",
+  ...MODEL_SETUP_ERROR_MESSAGES,
   model_unavailable: "The cloud checker is not available right now. Please try again.",
   internal: "Something went wrong on our side. Please try again.",
 };

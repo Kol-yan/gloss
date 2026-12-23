@@ -4,6 +4,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { Button } from "@/components/ui/button";
+import { KeyHint } from "@/components/key-hint";
+import { DEMO_USED_UP, GUEST_UNAVAILABLE_OPEN_SETTINGS, NO_WORKSPACE_ADD_KEY } from "@/shared/provider-key-copy";
 import { LocalDesktopPanel } from "@/features/api/access-gate";
 import { bootstrapGuestAccess, createGuestSession } from "@/features/api/client";
 import { useAccess } from "@/features/api/use-access";
@@ -62,7 +64,7 @@ export function AccessBootstrap() {
       // In embedded local mode a bare browser has no session to bootstrap; the
       // page's own LocalDesktopPanel explains how the app signs this browser in.
       if (active && (result.kind === "ready" || result.kind === "local_desktop")) setMessage(null);
-      if (active && result.kind === "unavailable") setMessage(result.message ?? "Free guest access is unavailable. Open Settings to use your own OpenRouter key.");
+      if (active && result.kind === "unavailable") setMessage(result.message ?? GUEST_UNAVAILABLE_OPEN_SETTINGS);
       if (active && result.kind === "turnstile") {
         setRequestedTurnstile({
           pathname,
@@ -205,7 +207,7 @@ export function AccessUnavailable() {
     <section role="status" className="mx-auto mt-6 max-w-lg rounded-tile border border-line bg-card p-5 text-center shadow-card">
       <h1 className="text-xl font-semibold">Your workspace is not ready yet.</h1>
       <p className="mt-2 text-sm leading-relaxed text-ink-muted">
-        You can keep writing and using on-device checks. Open Settings to add your own OpenRouter key for cloud features.
+        {NO_WORKSPACE_ADD_KEY}
       </p>
       <Link href="/settings" className="mt-4 inline-flex rounded-full bg-accent px-4 py-2 text-sm font-semibold text-white hover:bg-accent-strong">
         Settings
@@ -217,8 +219,7 @@ export function AccessUnavailable() {
 export function DemoSpentNotice({ className = "" }: { className?: string }) {
   return (
     <p role="status" className={`rounded-chip bg-caution-soft px-3 py-2 text-sm leading-snug text-caution ${className}`}>
-      The free demo is used up. Add your own OpenRouter key in{" "}
-      <Link href="/settings" className="font-semibold underline underline-offset-2">Settings</Link> to keep going.
+      {DEMO_USED_UP} <KeyHint />
     </p>
   );
 }

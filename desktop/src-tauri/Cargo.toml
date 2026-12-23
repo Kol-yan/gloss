@@ -1,6 +1,6 @@
 [package]
 name = "gloss-desktop"
-version = "1.0.0"
+version = "0.1.0-alpha.1"
 description = "gloss for the desktop: check selected text and dictate in any app"
 license = "AGPL-3.0-only"
 edition = "2024"
@@ -48,7 +48,7 @@ block2 = "0.6"
 objc2-application-services = { version = "0.3", default-features = false, features = ["std", "AXError", "AXUIElement", "AXValue", "HIServices", "UniversalAccess", "libc"] }
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFBase", "CFDictionary", "CFNumber", "CFRunLoop", "CFString"] }
 objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGDirectDisplay", "CGError", "CGEvent", "CGEventSource", "CGEventTypes", "CGRemoteOperation"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "NSArray", "NSBundle", "NSData", "NSNotification", "NSOperation", "NSRange", "NSString", "NSURL"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "NSArray", "NSBundle", "NSData", "NSDictionary", "NSNotification", "NSOperation", "NSRange", "NSString", "NSURL"] }
 
 # Windows and Linux use the portable clipboard and keystroke crates until they
 # get native selection access of their own.

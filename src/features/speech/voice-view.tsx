@@ -3,6 +3,9 @@
 import { useState, type ReactNode } from "react";
 import Link from "next/link";
 import { BrandName } from "@/components/brand";
+import { KeyHint } from "@/components/key-hint";
+import { useAccess } from "@/features/api/use-access";
+import { DEMO_USED_UP, speechKeyCopy, type KeySource } from "@/shared/provider-key-copy";
 import { Button, buttonClasses } from "@/components/ui/button";
 import { AlertIcon, MicIcon, StopIcon } from "@/components/ui/icons";
 import { FeedbackPanel } from "@/features/practice/feedback-panel";
@@ -26,7 +29,14 @@ export type VoiceHandlers = {
   onSkip: () => void;
 };
 
-const ERROR_COPY: Record<VoiceErrorReason, { title: string; body: ReactNode }> = {
+const SERVER_MODEL_COPY = {
+  title: "Choose a model for speech",
+  body: "Pick one in the Gloss app, or type your answer instead. Nothing was counted.",
+  action: "Providers help",
+};
+
+const ERROR_COPY: Record<Exclude<VoiceErrorReason, "provider_key_missing" | "provider_key_rejected">,
+  { title: string; body: ReactNode; action?: string }> = {
   mic_blocked: {
     title: "Your browser is blocking the microphone",
     body: "Allow microphone access for this site in the address bar, then try again. Or type your answer instead.",
@@ -49,32 +59,25 @@ const ERROR_COPY: Record<VoiceErrorReason, { title: string; body: ReactNode }> =
   },
   limit_reached: {
     title: "You've used today's speaking time",
-    body: <>The free demo is used up. Add your own OpenRouter key in <Link href="/settings" className="font-semibold underline underline-offset-2">Settings</Link> to keep going, or type your answer instead.</>,
+    body: <>{DEMO_USED_UP} <KeyHint /> Or type your answer instead.</>,
   },
   service_off: {
     title: "Speech isn't available today",
-    body: <>Speech is paused. Add your own OpenRouter key in <Link href="/settings" className="font-semibold underline underline-offset-2">Settings</Link> to keep going, or type your answer instead.</>,
-  },
-  provider_key_missing: {
-    title: "Speech needs your AI key",
-    body: "Add it in Settings, or type your answer instead. Nothing was counted.",
+    body: <>Speech is paused. <KeyHint /> Or type your answer instead.</>,
   },
   model_not_selected: {
     title: "Choose a model for speech",
     body: "Pick one in Settings, or type your answer instead. Nothing was counted.",
-  },
-  provider_key_rejected: {
-    title: "Your AI key isn't working",
-    body: "Update it in Settings, or type your answer instead. Nothing was counted.",
+    action: "Choose model",
   },
 };
 
-// The one step that fixes a setup problem; the rail links to it.
-const SETUP_ACTION: Partial<Record<VoiceErrorReason, string>> = {
-  provider_key_missing: "Add key",
-  model_not_selected: "Choose model",
-  provider_key_rejected: "Update key",
-};
+// `action` is the one step that fixes a setup problem; the rail links to it.
+function errorCopy(reason: VoiceErrorReason, keySource?: KeySource): { title: string; body: ReactNode; action?: string } {
+  if (reason === "provider_key_missing" || reason === "provider_key_rejected") return speechKeyCopy(reason, keySource);
+  if (reason === "model_not_selected" && keySource === "server") return SERVER_MODEL_COPY;
+  return ERROR_COPY[reason];
+}
 
 function formatTime(ms: number): string {
   const total = Math.floor(ms / 1000);
@@ -122,6 +125,7 @@ function VoiceCard({
   onStart: () => void;
   onStop: () => void;
 }) {
+  const keySource = useAccess().session?.keySource;
   switch (view.kind) {
     case "idle":
       return (
@@ -220,7 +224,7 @@ function VoiceCard({
       );
 
     case "error": {
-      const copy = ERROR_COPY[view.reason];
+      const copy = errorCopy(view.reason, keySource);
       return (
         <CardFrame>
           <span className="grid size-10 place-items-center rounded-full bg-neutral-soft text-neutral">
@@ -253,6 +257,7 @@ function VoiceTaskInner({
   hintShown,
   ...handlers
 }: { task: PracticeTask; view: VoiceView; hintShown: boolean } & VoiceHandlers) {
+  const keySource = useAccess().session?.keySource;
   const [draft, setDraft] = useState(view.kind === "confirm" ? view.transcript : "");
 
   let rail: ReactNode;
@@ -311,7 +316,7 @@ function VoiceTaskInner({
         view.reason === "provider_key_missing" ||
         view.reason === "model_not_selected" ||
         view.reason === "provider_key_rejected";
-      const setupAction = SETUP_ACTION[view.reason];
+      const setupAction = errorCopy(view.reason, keySource).action;
       rail = setupAction ? (
         <>
           <Button variant="quiet" onClick={handlers.onTypeInstead}>

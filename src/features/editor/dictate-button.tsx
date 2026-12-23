@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import Link from "next/link";
+import { KeyHint } from "@/components/key-hint";
 import type { ReactNode } from "react";
 import { buttonClasses } from "@/components/ui/button";
 import { startRecording, type RecordingSession } from "@/features/speech/recorder";
@@ -60,9 +60,9 @@ export function DictateButton({
       if (!result.ok) {
         const message =
           result.reason === "quota"
-            ? <>The free demo voice minutes are used up. Add your own OpenRouter key in <Link href="/settings" className="font-semibold underline underline-offset-2">Settings</Link> to keep going.</>
+            ? <>The free demo voice minutes are used up. <KeyHint /></>
             : result.reason === "unavailable"
-              ? <>Voice input is paused. Add your own OpenRouter key in <Link href="/settings" className="font-semibold underline underline-offset-2">Settings</Link> to keep going.</>
+              ? <>Voice input is paused. <KeyHint /></>
               : "Could not turn your speech into text. Try again.";
         setView({ kind: "idle", message });
         return;

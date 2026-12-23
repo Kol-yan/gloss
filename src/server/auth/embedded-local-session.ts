@@ -2,8 +2,7 @@ import type { AppConfig } from "../config";
 import type { ServerDeps } from "../deps";
 import { getDb, immediate } from "../db";
 import { newId } from "../ids";
-import { NextResponse } from "next/server";
-import { getSessionCookieName, SESSION_TTL_MS, SESSION_TTL_SECONDS, type Learner } from "./sessions";
+import { SESSION_TTL_MS, type Learner } from "./sessions";
 import { EMBEDDED_LOCAL_LEARNER_SETTING } from "./embedded-local-state";
 import { generateToken, hashToken } from "./tokens";
 
@@ -58,21 +57,6 @@ export function createEmbeddedLocalSession(
     tx.prepare("DELETE FROM sessions WHERE expires_at <= ?").run(nowIso);
     return { learner, sessionToken, sessionExpiresAt: expiresAt };
   }, db);
-}
-
-// The one cookie shape for an embedded local session, shared by the desktop
-// session route and the browser handoff so both sign the browser in the
-// same way. The token itself never leaves this response.
-export function setEmbeddedLocalSessionCookie(response: NextResponse, request: Request, sessionToken: string): void {
-  response.cookies.set({
-    name: getSessionCookieName(request),
-    value: sessionToken,
-    httpOnly: true,
-    sameSite: "lax",
-    secure: process.env.NODE_ENV === "production",
-    path: "/",
-    maxAge: SESSION_TTL_SECONDS,
-  });
 }
 
 function isLoopbackUrl(value: string): boolean {

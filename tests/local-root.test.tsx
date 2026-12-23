@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
@@ -15,6 +16,12 @@ describe("local engine root", () => {
     expect(html).toContain("Practice");
     expect(html).toContain("My words");
     expect(html).toContain("Settings");
+    expect(html).not.toContain("Download");
+  });
+
+  it("is what the root page serves on the learner's own computer, not the download page", () => {
+    const page = readFileSync("src/app/page.tsx", "utf8");
+    expect(page).toContain("if (isEmbeddedLocalModeActive(config)) return <LocalRoot />;");
   });
 
   it("is embedded local mode only for a loopback public URL", () => {

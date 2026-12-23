@@ -46,9 +46,9 @@ describe("practice voice transcription keeps setup guidance", () => {
       compilerOptions: { target: ts.ScriptTarget.ES2022 },
     }).outputText;
     for (const [code, message, action] of [
-      ["provider_key_missing", "Speech needs your AI key", "Add key"],
+      ["provider_key_missing", "Speech needs your provider key", "Add key"],
       ["model_not_selected", "Choose a model for speech", "Choose model"],
-      ["provider_key_rejected", "Your AI key isn&#x27;t working", "Update key"],
+      ["provider_key_rejected", "Your provider key isn&#x27;t working", "Update key"],
     ] as const) {
       const rawMessage = `raw provider wording for ${code}`;
       const fn = new Function(

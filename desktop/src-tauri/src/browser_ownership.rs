@@ -19,6 +19,7 @@ use std::sync::{LazyLock, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::browser_peer::BrowserProcess;
+use crate::slots::Slot;
 
 /// The exact WebSocket subprotocol the extension offers.
 pub(crate) const OWNERSHIP_SUBPROTOCOL: &str = "gloss.browser-ownership.v1";
@@ -148,7 +149,8 @@ impl Registry {
         }
     }
 
-    fn resolve_browser_process(&self, stream: &TcpStream) -> Option<BrowserProcess> {
+    /// The proven browser on the other end of `stream`, or `None`.
+    pub(crate) fn resolve_browser_process(&self, stream: &TcpStream) -> Option<BrowserProcess> {
         let candidate = (self.peer_browser)(stream)?;
         if candidate.pid <= 0 {
             return None;
@@ -316,28 +318,9 @@ fn ws_config() -> tungstenite::protocol::WebSocketConfig {
 
 static ACTIVE: AtomicUsize = AtomicUsize::new(0);
 
-struct ActiveSlot;
-
-impl ActiveSlot {
-    fn acquire() -> Option<Self> {
-        if ACTIVE.fetch_add(1, Ordering::Relaxed) < MAX_CONNECTIONS {
-            Some(Self)
-        } else {
-            ACTIVE.fetch_sub(1, Ordering::Relaxed);
-            None
-        }
-    }
-}
-
-impl Drop for ActiveSlot {
-    fn drop(&mut self) {
-        ACTIVE.fetch_sub(1, Ordering::Relaxed);
-    }
-}
-
 /// Serves one ownership socket on the production registry.
 pub(crate) fn start_connection(stream: TcpStream, raw: Vec<u8>) {
-    let Some(slot) = ActiveSlot::acquire() else { return };
+    let Some(slot) = Slot::acquire(&ACTIVE, MAX_CONNECTIONS) else { return };
     let _ = std::thread::Builder::new().name("gloss-browser-ownership".into()).spawn(move || {
         let _slot = slot;
         serve_on(global_registry(), stream, raw);

@@ -1,6 +1,6 @@
 # gloss desktop
 
-Status: macOS beta; microphone dictation still needs a manual check.
+Status: macOS alpha for Apple silicon; microphone dictation still needs a manual check.
 
 A menu-bar app (tray icon on Windows and Linux) that brings gloss to every app
 on your computer:
@@ -83,17 +83,19 @@ npm run tauri build -- --bundles app,dmg
 The app and disk image are in `src-tauri/target/<native-target>/release/bundle/`.
 Build on the target architecture. The bundled Node runtime and native server
 modules match that architecture; a universal macOS app is not produced.
+Published releases are built for Apple silicon (M1 or newer) only.
 
 ### Use the build from GitHub Actions
 
 The **Desktop app (macOS)** workflow (`.github/workflows/desktop-macos.yml`)
-builds for the runner's native architecture and can be started by hand.
-Download `gloss-macos-arm64` or `gloss-macos-x64` from the run, unzip it
+builds for Apple silicon and can be started by hand.
+Download `gloss-macos-arm64` from the run, unzip it
 and move `gloss.app` to **Applications**.
 
 Without signing secrets the app is only ad-hoc signed, so macOS refuses to
-open it at first. Either Control-click it and choose **Open**, or remove the
-download quarantine:
+open it at first. Either try to open it once and then choose **Open
+Anyway** in **System Settings → Privacy & Security**, or remove the download
+quarantine:
 
 ```bash
 xattr -dr com.apple.quarantine /Applications/gloss.app

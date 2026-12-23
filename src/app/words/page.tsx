@@ -5,6 +5,7 @@ import { LoadingState } from "@/components/load-states";
 import { AccessFallback } from "@/features/api/access-gate";
 import { ExpressionsSession } from "@/features/expressions/expressions-session";
 import { requireLearner } from "@/server/auth/request";
+import { guestUnavailableLede, OWN_KEY_HEADING } from "@/shared/provider-key-copy";
 import { UnauthorizedError } from "@/server/errors";
 
 export const metadata: Metadata = { title: "My words" };
@@ -25,8 +26,8 @@ async function WordsContent() {
   if (!learner) {
     return (
       <AccessFallback
-        heading="Continue with your own OpenRouter key"
-        lede="Free guest access is unavailable right now. Add your own OpenRouter key to see your words."
+        heading={OWN_KEY_HEADING}
+        lede={guestUnavailableLede("see your words")}
         loadingLabel="Getting your workspace ready."
       />
     );

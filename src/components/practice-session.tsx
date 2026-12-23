@@ -28,6 +28,8 @@ import type { GrammarRewriteAnswerResponse, GrammarRewriteTask } from "@/shared/
 import type { VoiceFieldState } from "@/features/speech/voice-answer-state";
 import { setupVoiceReason, type Transcribe } from "@/features/speech/types";
 import { useAccess } from "@/features/api/use-access";
+import { DEMO_USED_UP, practiceKeyCopy, SERVER_KEY_PLACE, type KeySource } from "@/shared/provider-key-copy";
+import { KeyHint } from "./key-hint";
 import { useLoad } from "@/features/api/use-load";
 import {
   type PracticeSessionAnswerView,
@@ -731,11 +733,13 @@ function initialState(fixture?: PracticeFixtureName): InitialState {
 // Practice names the missing step in the learner's words and offers the one
 // action that fixes it; the engine's own sentence (which names Settings tabs)
 // stays for the Mac app and the extension.
-const SETUP_COPY: Record<string, { title: string; notice: string; action: string }> = {
-  provider_key_missing: { title: "Practice needs your AI key.", notice: "Add your AI key in Settings.", action: "Add key" },
-  model_not_selected: { title: "Choose a model for practice.", notice: "Choose a model in Settings.", action: "Choose model" },
-  provider_key_rejected: { title: "Your AI key isn't working.", notice: "Update your AI key in Settings.", action: "Update key" },
-};
+function setupCopy(code: string, keySource?: KeySource): { title: string; notice: string; action: string } | null {
+  if (code === "provider_key_missing" || code === "provider_key_rejected") return practiceKeyCopy(code, keySource);
+  if (code !== "model_not_selected") return null;
+  return keySource === "server"
+    ? { title: "Choose a practice model in the Gloss app.", notice: "Choose a model in the Gloss app.", action: "Providers help" }
+    : { title: "Choose a model for practice.", notice: "Choose a model in Settings.", action: "Choose model" };
+}
 
 /** The waiting screen must keep asking for the next exercise even when every planned item is ready. */
 export function shouldKeepPollingReadiness(
@@ -746,28 +750,28 @@ export function shouldKeepPollingReadiness(
   return latest.status === "preparing" || latest.ready < latest.total || stage === "waiting";
 }
 
-export function friendlyFailure(failure: ApiFailure, action: RetryAction, options?: { localDesktop?: boolean }): { title: ReactNode; detail: ReactNode; action?: FailureAction } {
-  const setup = SETUP_COPY[failure.code];
-  if (setup && options?.localDesktop) {
-    // Embedded (Mac app) mode: keys/models live in Mac → Providers, never in
-    // this browser. Settings here is the recovery page (steps + Retry).
+export function friendlyFailure(failure: ApiFailure, action: RetryAction, options?: { keySource?: KeySource }): { title: ReactNode; detail: ReactNode; action?: FailureAction } {
+  const setup = setupCopy(failure.code, options?.keySource);
+  if (setup && options?.keySource === "server") {
+    // Keys and models are managed in the Mac app, never in this browser.
+    // Settings here is the recovery page (steps + Retry).
     return {
-      title: failure.code === "model_not_selected" ? "Choose a practice model in the Gloss app." : "Practice needs a provider from the Gloss app.",
-      detail: <>Open <strong>Mac → Providers</strong> in the Gloss app, add a key or choose a model, then retry — <Link href="/settings" className="font-semibold underline underline-offset-2">see recovery steps in Settings</Link>.</>,
-      action: { label: "Providers help", href: "/settings" },
+      title: setup.title,
+      detail: <>Open <strong>{SERVER_KEY_PLACE}</strong> in the Gloss app, then try again.</>,
+      action: { label: setup.action, href: "/settings" },
     };
   }
   if (setup) return { title: setup.title, detail: null, action: { label: setup.action, href: "/settings" } };
   if (isQuota(failure)) {
     return {
       title: TODAY_FREE_CHECKS_USED_UP,
-      detail: <>Add your own OpenRouter key in <Link href="/settings" className="font-semibold underline underline-offset-2">Settings</Link> to keep going.</>,
+      detail: <KeyHint />,
     };
   }
   if (failure.code === "budget_exhausted") {
     return {
-      title: "The free demo is used up.",
-      detail: <>Add your own OpenRouter key in <Link href="/settings" className="font-semibold underline underline-offset-2">Settings</Link> to keep going.</>,
+      title: DEMO_USED_UP,
+      detail: <KeyHint />,
     };
   }
   if (isAiOff(failure)) return { title: "Practice is paused right now.", detail: "Please come back later." };
@@ -779,8 +783,8 @@ export function friendlyFailure(failure: ApiFailure, action: RetryAction, option
   return { title: "We couldn't prepare practice.", detail: "Try again in a moment." };
 }
 
-export function noticeForAnswerFailure(failure: ApiFailure): string {
-  const setup = SETUP_COPY[failure.code];
+export function noticeForAnswerFailure(failure: ApiFailure, keySource?: KeySource): string {
+  const setup = setupCopy(failure.code, keySource);
   if (setup) return `${setup.notice} Your answer wasn't checked.`;
   if (isQuota(failure)) return `${TODAY_FREE_CHECKS_USED_UP} Your answer wasn't checked.`;
   if (isAiOff(failure)) return "Checking isn't available today. Your answer wasn't checked.";
@@ -1163,7 +1167,7 @@ function PracticeSessionBody({ client, initialFixture }: PracticeSessionProps) {
       markSessionLost();
       return;
     }
-    const copy = friendlyFailure(failure, action, { localDesktop: access.session?.localDesktop ?? false });
+    const copy = friendlyFailure(failure, action, { keySource: access.session?.keySource });
     setScreen({ name: "error", ...copy, retry: action });
   };
 
@@ -1394,7 +1398,7 @@ function PracticeSessionBody({ client, initialFixture }: PracticeSessionProps) {
       if (!isCurrentRun(run)) return;
       if (isApiFailure(result)) {
         if (isUnauthorized(result)) markSessionLost();
-        else setNotice(noticeForAnswerFailure(result));
+        else setNotice(noticeForAnswerFailure(result, access.session?.keySource));
         return;
       }
       if (!initialFixture) clearPendingPracticeAnswer(sessionId);

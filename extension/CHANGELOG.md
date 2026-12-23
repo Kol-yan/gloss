@@ -2,26 +2,28 @@
 
 Changes to the gloss browser extension.
 
-## Unreleased
+## 0.1.0-alpha.1
+
+The first alpha. It is not in the Chrome Web Store yet: unzip the download and
+load the folder at `chrome://extensions` with **Developer mode** on.
 
 ### Features
 
+* **Writing checks in text fields.** Mistakes are underlined as you type, on
+  your device and without a key. Open one to accept the fix or dismiss it.
+* **AI suggestions.** With the gloss Mac app running, or your own server
+  connected, sentences you change can also be checked by your AI model.
 * **Add to My words.** Select a word or a short phrase on any site,
-  right-click and choose **Add to My words**. A small notice confirms it and
-  lets you add a meaning in your own words.
-* **Highlight My words.** A switch in the toolbar popup marks the words from
-  My words on the current page. Hover a marked word to see its meaning.
-* **Writing checks in any text field.** After you pause typing, mistakes are
-  underlined: corrections in red, style notes in blue. **Apply** fixes the
-  text so that Ctrl+Z still undoes it; **Dismiss** hides the suggestion.
-* **Per-site control.** Turn checks off for one site in the popup, or for all
-  sites in the settings. Password fields, fields for names, emails, card
-  numbers and one-time codes, and fields that opt out are never checked.
-* **Check with gloss.** Open the selected text in the gloss editor.
-* **No sign-in.** The extension uses the gloss workspace of this browser; the
-  popup offers **Open gloss** when there is none yet.
-* **Your own server.** Works with gloss.li by default; a self-hosted server can
-  be set in the settings, with **Check connection** to confirm it works.
-* Supports Chrome, Edge and other Chromium browsers. Firefox 140 or newer is
-  in preview: it loads as an unsigned temporary add-on from the Firefox
-  package folder, and the known limits are listed in the extension guide.
+  right-click and choose **Add to My words**. You can add a meaning in your own
+  words.
+* **Highlight My words.** A switch in the toolbar popup marks your saved words
+  on the current page. Hover a marked word to see its meaning.
+* **Personal dictionary.** Choose **Add to dictionary** and a word is no longer
+  marked as a mistake.
+* **Per-site control.** Turn gloss off on one site, or on a site for an hour,
+  in the popup; turn checks off everywhere in the settings. Password, card and
+  one-time code fields are skipped.
+* **Connects to the Mac app by itself.** To use your own server instead, set its
+  address under **Advanced**.
+* Works in Chrome, Edge and other Chromium browsers. Firefox 140 or newer is a
+  preview that you build from source.

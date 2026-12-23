@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { EmbeddedSettingsPanel, SettingsPanel } from "@/components/provider-access";
+import { ServerKeysPanel, SettingsPanel } from "@/components/provider-access";
 import { setCurrentSession } from "@/features/api/access-store";
 import { learnerStatus } from "@/server/auth/status";
 import { MeResponse, type MeResponse as MeResponseT } from "@/shared/contracts";
@@ -12,30 +12,35 @@ import { isEmbeddedLocalModeActive } from "@/server/config";
 const ME_EMBEDDED: MeResponseT = {
   learner: { id: "embedded-learner", displayName: "Owner" },
   accessMode: "byok",
+  keySource: "server",
   localDesktop: true,
   aiEnabled: true,
   aiReady: true,
   quotas: { proofread: { used: 0, limit: 0, unlimited: true }, detect: { used: 0, limit: 0, unlimited: true }, evaluate: { used: 0, limit: 0, unlimited: true }, asrSeconds: { used: 0, limit: 0, unlimited: true } },
 };
 
+const READY_TASK = { ready: true, provider: "groq", model: "openai/gpt-oss-120b", reason: null };
+const READY_TASKS = { writing: READY_TASK, practice: READY_TASK };
+
 const ME_HOSTED_BYOK: MeResponse = {
   ...ME_EMBEDDED,
   learner: { id: "hosted-learner", displayName: "Guest" },
   localDesktop: undefined,
+  keySource: "browser",
 };
 
 describe("embedded (Mac app) local mode never asks the browser for a key", () => {
   afterEach(() => { vi.unstubAllGlobals(); setCurrentSession(null); });
 
-  it("SettingsPanel in embedded mode points to Mac → Providers and offers no key form", () => {
+  it("SettingsPanel in embedded mode points to the app and offers no key form", () => {
     vi.stubGlobal("window", Object.assign(new EventTarget(), {
       localStorage: { getItem: () => null, setItem: () => undefined, removeItem: () => undefined },
     }));
-    const html = renderToStaticMarkup(createElement(EmbeddedSettingsPanel, { aiEnabled: true }));
-    expect(html).toContain("A configured provider is ready");
-    expect(html).toContain("Mac → Providers");
-    expect(html).toContain("no key needs to be entered in this browser");
-    expect(html).not.toContain("OpenRouter key</label>");
+    const html = renderToStaticMarkup(createElement(ServerKeysPanel, { aiTasks: READY_TASKS }));
+    expect(html).toContain("in the Gloss app, under Settings → Providers");
+    expect(html).toContain('href="gloss://settings/providers"');
+    expect(html).toContain("ready");
+    expect(html).not.toContain("Provider key</label>");
     expect(html).not.toContain("Paste your OpenRouter key");
     expect(html).not.toContain("Start with my key");
   });
@@ -54,10 +59,10 @@ describe("embedded (Mac app) local mode never asks the browser for a key", () =>
     expect(source).toContain('cloudAiAvailable(me.data, access.hasKey, "writing")');
   });
 
-  it("editor unavailable state in embedded mode points to Settings → Mac → Providers, without a browser key ask", () => {
+  it("editor unavailable state in embedded mode points to Settings, without a browser key ask", () => {
     const source = readFileSync(new URL("../src/features/editor/check-bar.tsx", import.meta.url), "utf8");
-    expect(source).toContain("localDesktop");
-    expect(source).toContain("Mac → Providers");
+    expect(source).toContain("keysOnServer");
+    expect(source).toContain("See what&apos;s missing");
     expect(source).toContain('href="/settings"');
     expect(source).toContain("Checks on this device still work");
   });
@@ -89,9 +94,9 @@ describe("embedded (Mac app) local mode never asks the browser for a key", () =>
       practice: { ready: true, provider: "groq", model: "openai/gpt-oss-120b", reason: null } } });
     expect(cloudAiAvailable(practiceOnly, false, "writing")).toBe(false);
     expect(cloudAiAvailable(practiceOnly, false, "practice")).toBe(true);
-    const html = renderToStaticMarkup(createElement(EmbeddedSettingsPanel, { aiEnabled: notReady.aiReady ?? notReady.aiEnabled }));
-    expect(html).toContain("No usable provider is synced yet");
-    expect(html).not.toContain("A configured provider is ready");
+    const html = renderToStaticMarkup(createElement(ServerKeysPanel, { aiTasks: practiceOnly.aiTasks }));
+    expect(html).toContain("Check with AI:</strong> add a key in the Gloss app");
+    expect(html).toContain("Practice:</strong> ready");
   });
 
   it("server /me status flags embedded local mode only when the engine is embedded", () => {

@@ -24,6 +24,7 @@ const VISITOR_KEY = "example-openrouter-visitor-key";
 const ME: MeResponse = {
   learner: { id: "learner-1", displayName: "Alex" },
   accessMode: "hosted",
+  keySource: "hosted",
   aiEnabled: true,
   quotas: {
     proofread: { used: 0, limit: 20 },
@@ -254,7 +255,7 @@ describe("live practice session client", () => {
   });
 
   it("sends BYOK only in the request header for practice preparation", async () => {
-    setCurrentSession({ ...ME, accessMode: "byok" });
+    setCurrentSession({ ...ME, accessMode: "byok", keySource: "browser" });
     saveProviderKey(VISITOR_KEY);
     const bodies: unknown[] = [readiness, readiness, nextResponse, answerResponse, hintResponse, answerResponse, finishResponse];
     const fetchMock = vi.fn().mockImplementation(async () => jsonResponse(bodies.shift()));
@@ -290,7 +291,7 @@ describe("live practice session client", () => {
   });
 
   it("does not echo a BYOK credential reflected in a response", async () => {
-    setCurrentSession({ ...ME, accessMode: "byok" });
+    setCurrentSession({ ...ME, accessMode: "byok", keySource: "browser" });
     saveProviderKey(VISITOR_KEY);
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(jsonResponse({ ...readiness, unexpected: VISITOR_KEY })));
 

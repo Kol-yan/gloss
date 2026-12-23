@@ -1,12 +1,14 @@
 "use client";
 
 import { PROVIDER_KEY_MESSAGE } from "@/shared/provider-key";
+import { BROWSER_KEY_MISSING, BROWSER_KEY_READY, KEY_FORM, SERVER_KEY_HINT, SERVER_KEY_LINK, SERVER_TASK_COPY } from "@/shared/provider-key-copy";
 import { useId, useState, type FormEvent } from "react";
 import { enrollByok } from "@/features/api/client";
 import { forgetProviderKey, isProviderKey } from "@/features/api/access-store";
 import { useAccess } from "@/features/api/use-access";
 import { BrandName, BrandedText } from "./brand";
-import { Button } from "./ui/button";
+import { Button, buttonClasses } from "./ui/button";
+import type { MeResponse } from "@/shared/contracts";
 
 export function ProviderKeyForm({ onReady, compact = false }: { onReady?: () => void; compact?: boolean }) {
   const inputId = useId();
@@ -16,7 +18,7 @@ export function ProviderKeyForm({ onReady, compact = false }: { onReady?: () => 
   const [message, setMessage] = useState<string | null>(null);
   const access = useAccess();
 
-  const visibleMessage = message === "Your key is ready." && !access.hasKey ? null : message;
+  const visibleMessage = message === KEY_FORM.ready && !access.hasKey ? null : message;
 
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -31,19 +33,19 @@ export function ProviderKeyForm({ onReady, compact = false }: { onReady?: () => 
       return;
     }
     setDraft("");
-    setMessage(result.data.accessMode === "byok" ? "Your key is ready." : "Your shared demo workspace is already active. Your key was not saved.");
+    setMessage(result.data.accessMode === "byok" ? KEY_FORM.ready : KEY_FORM.notSaved);
     onReady?.();
   };
 
   return (
     <form onSubmit={(event) => void submit(event)} className="flex flex-col gap-3 text-left">
-      {!compact ? <h2 className="text-xl font-semibold">Use your own OpenRouter key</h2> : null}
+      {!compact ? <h2 className="text-xl font-semibold">{KEY_FORM.title}</h2> : null}
       <p id={descriptionId} className="text-sm leading-snug text-ink-muted">
         Your key is stored only in this browser. For cloud requests, it passes temporarily through <BrandName /> to OpenRouter.
         The <BrandName /> server never saves it. OpenRouter charges your account for model use.
       </p>
       <div className="flex flex-col gap-1.5">
-        <label htmlFor={inputId} className="text-sm font-semibold">OpenRouter key</label>
+        <label htmlFor={inputId} className="text-sm font-semibold">{KEY_FORM.label}</label>
         <input
           id={inputId}
           aria-describedby={descriptionId}
@@ -54,7 +56,7 @@ export function ProviderKeyForm({ onReady, compact = false }: { onReady?: () => 
           value={draft}
           onChange={(event) => setDraft(event.target.value)}
           maxLength={521}
-          placeholder="Paste your OpenRouter key"
+          placeholder={KEY_FORM.placeholder}
           className="w-full min-w-0 rounded-field border border-line-strong bg-card px-3 py-2 text-base text-ink outline-none placeholder:text-ink-muted focus:border-accent focus:ring-4 focus:ring-accent/15"
         />
       </div>
@@ -67,50 +69,29 @@ export function ProviderKeyForm({ onReady, compact = false }: { onReady?: () => 
   );
 }
 
-export function EmbeddedSettingsPanel({ aiEnabled, aiTasks }: { aiEnabled: boolean; aiTasks?: { writing: { ready: boolean; provider: string | null; model: string | null; reason: string | null }; practice: { ready: boolean; provider: string | null; model: string | null; reason: string | null } } }) {
+/** Settings for a learner whose keys are managed in the Mac app: where the keys
+ * are, what each task still needs, and a link that opens the right page. */
+export function ServerKeysPanel({ aiTasks }: { aiTasks?: MeResponse["aiTasks"] }) {
   return (
     <section aria-labelledby="settings-title" className="mx-auto flex w-full max-w-xl flex-col gap-4 rounded-card border border-line bg-card p-5 shadow-card sm:p-7">
       <div>
         <p className="eyebrow">Settings</p>
         <h1 id="settings-title" className="mt-1 text-2xl font-semibold tracking-tight">Cloud access</h1>
       </div>
-      <p className="text-sm leading-relaxed text-ink-muted">
-        Provider keys are managed in the Gloss app: open <strong>Mac → Providers</strong> there to
-        add a key or choose a model. Gloss syncs them to this local workspace automatically —
-        no key needs to be entered in this browser.
-      </p>
-      <p className="text-sm text-ink-muted">
-        {aiEnabled
-          ? "A configured provider is ready. Practice, My words and Check with AI use it now."
-          : "No usable provider is synced yet. Add one in the Gloss app (Mac → Providers), then retry here — your words and local checking keep working meanwhile."}
-      </p>
+      <p className="text-sm leading-relaxed text-ink-muted">{SERVER_KEY_HINT}</p>
       {aiTasks ? (
         <ul className="flex flex-col gap-1 text-sm text-ink-muted" aria-label="AI readiness by task">
-          {(["writing", "practice"] as const).map((name) => {
-            const t = aiTasks[name];
-            return (
-              <li key={name}>
-                <strong className="text-ink">{name === "writing" ? "Check with AI" : "Practice"}:</strong>{" "}
-                {t.ready
-                  ? `ready (${t.provider ?? ""} ${t.model ?? ""})`.trim()
-                  : t.reason === "model_not_selected"
-                    ? "no model chosen — pick one in Mac → Providers → Models"
-                    : t.reason === "ai_disabled"
-                      ? "paused in the Gloss app"
-                      : "no provider key synced — add one in Mac → Providers"}
-              </li>
-            );
-          })}
+          {([["Check with AI", aiTasks.writing], ["Practice", aiTasks.practice]] as const).map(([name, task]) => (
+            <li key={name}>
+              <strong className="text-ink">{name}:</strong> {SERVER_TASK_COPY[task.ready ? "ready" : task.reason ?? "missing_key"]}
+            </li>
+          ))}
         </ul>
       ) : null}
-      {!aiEnabled ? (
-        <p className="text-sm text-ink-muted">
-          To restore access: 1) in the Gloss app open Providers and add a key or choose a model
-          for the task above; 2) wait for sync to finish; 3) press Retry here. If sync keeps
-          failing, reopen the page from the Gloss app (Open Practice / tray) to re-run the Mac handoff.
-        </p>
-      ) : null}
-      <Button variant="secondary" size="sm" onClick={() => window.location.reload()}>Retry</Button>
+      <div className="flex flex-wrap gap-3">
+        <a href={SERVER_KEY_LINK} className={buttonClasses("primary", "sm")}>Open Gloss</a>
+        <Button variant="secondary" size="sm" onClick={() => window.location.reload()}>Check again</Button>
+      </div>
     </section>
   );
 }
@@ -118,9 +99,9 @@ export function EmbeddedSettingsPanel({ aiEnabled, aiTasks }: { aiEnabled: boole
 export function SettingsPanel() {
   const access = useAccess();
   const byok = access.session?.accessMode === "byok";
-  // Embedded local (Mac app) mode: keys live in the app, synced to the local
-  // engine. This browser panel must never offer to enter an OpenRouter key.
-  if (access.session?.localDesktop) return <EmbeddedSettingsPanel aiEnabled={access.session.aiReady ?? access.session.aiEnabled} aiTasks={access.session.aiTasks} />;
+  // Keys saved on the server are managed in the Mac app, so this panel must
+  // never offer to enter one here.
+  if (access.session?.keySource === "server") return <ServerKeysPanel aiTasks={access.session.aiTasks} />;
 
   return (
     <section aria-labelledby="settings-title" className="mx-auto flex w-full max-w-xl flex-col gap-4 rounded-card border border-line bg-card p-5 shadow-card sm:p-7">
@@ -131,7 +112,7 @@ export function SettingsPanel() {
       {access.session ? (
         <p className="text-sm text-ink-muted">
           {byok
-            ? access.hasKey ? "Your OpenRouter key is ready in this browser." : "Add your OpenRouter key to continue this workspace."
+            ? access.hasKey ? BROWSER_KEY_READY : BROWSER_KEY_MISSING
             : access.session.aiEnabled ? "The shared demo is active for this workspace." : "The shared demo is paused for this workspace."}
         </p>
       ) : null}

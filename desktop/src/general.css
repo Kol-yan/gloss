@@ -26,6 +26,18 @@
   border-top: 1px solid var(--line-soft);
 }
 
+/* A failed action says so under its own row, on the row's left edge. */
+.settings main[data-page="general"] .row-error {
+  margin: -6px 0 0;
+  padding: 0 16px 13px;
+  font-size: 13px;
+  color: var(--error);
+}
+
+.settings main[data-page="general"] .row-error:empty {
+  display: none;
+}
+
 .settings main[data-page="general"] .setting-title {
   display: flex;
   align-items: center;

@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { requireEmptyAccessBody } from "@/server/auth/access-body";
 import { createGuestSession, guestClientIpHash } from "@/server/auth/guest";
 import { isSameOriginPost } from "@/server/auth/origin";
-import { getSessionCookieName, SESSION_TTL_SECONDS } from "@/server/auth/sessions";
+import { sessionCookie } from "@/server/auth/sessions";
 import { learnerStatus } from "@/server/auth/status";
 import { guestAccessAvailability } from "@/server/auth/turnstile";
 import { notifyGuestCreation } from "@/server/budget/alerts";
@@ -10,11 +10,10 @@ import { getConfig, isEmbeddedLocalModeActive } from "@/server/config";
 import { getDb } from "@/server/db";
 import { RateLimitedError } from "@/server/errors";
 import { errorResponse, jsonError } from "@/server/http";
+import { GUEST_LIMIT_ADD_KEY, GUEST_UNAVAILABLE_ADD_KEY } from "@/shared/provider-key-copy";
 
 // Legacy guest enrollment endpoint for desktop clients. The embedded app uses
 // /api/access/local/desktop and never enrolls as a guest.
-
-const UNAVAILABLE_MESSAGE = "Free guest access is unavailable right now. Add your own OpenRouter key in Settings to keep going.";
 
 export async function POST(request: Request) {
   try {
@@ -24,10 +23,9 @@ export async function POST(request: Request) {
     if (isEmbeddedLocalModeActive(config)) {
       return jsonError("ai_disabled", 503, "Use the local session route provided by the app.");
     }
-    const cookieName = getSessionCookieName(request);
     const turnstileConfigured = Boolean(config.turnstile.siteKey || config.turnstile.secretKey);
     if (turnstileConfigured || !guestAccessAvailability(config).available) {
-      return jsonError("ai_disabled", 503, UNAVAILABLE_MESSAGE);
+      return jsonError("ai_disabled", 503, GUEST_UNAVAILABLE_ADD_KEY);
     }
 
     const now = new Date();
@@ -37,7 +35,7 @@ export async function POST(request: Request) {
       redemption = createGuestSession(ipHash, { config, now, desktop: true });
     } catch (error) {
       if (error instanceof RateLimitedError) {
-        const response = jsonError("rate_limited", 429, "Free guest access is busy or limited today. Please try later, or add your own OpenRouter key in Settings.");
+        const response = jsonError("rate_limited", 429, GUEST_LIMIT_ADD_KEY);
         response.headers.set("Retry-After", String(Math.ceil(error.retryAfterMs / 1000)));
         return response;
       }
@@ -45,15 +43,14 @@ export async function POST(request: Request) {
     }
 
     notifyGuestCreation(getDb(), now, config);
-    return setSessionCookie(learnerStatus(redemption.learner), redemption.sessionToken, cookieName);
+    return signedIn(request, learnerStatus(redemption.learner), redemption.sessionToken);
   } catch (error) {
     return errorResponse(error);
   }
 }
 
-function setSessionCookie(body: unknown, token: string, name: string): NextResponse {
+function signedIn(request: Request, body: unknown, token: string): NextResponse {
   const response = NextResponse.json(body, { headers: { "Cache-Control": "no-store" } });
-  response.cookies.set({ name, value: token, httpOnly: true, sameSite: "lax",
-    secure: process.env.NODE_ENV === "production", path: "/", maxAge: SESSION_TTL_SECONDS });
+  response.cookies.set(sessionCookie(request, token));
   return response;
 }

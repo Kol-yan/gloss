@@ -258,7 +258,7 @@ export async function enrollByok(value: string): Promise<ApiResult<MeResponse>> 
     if (result.ok) {
       sessionEpoch += 1;
       meRequest = null;
-      if (result.data.accessMode === "byok") saveProviderKey(key);
+      if (result.data.keySource === "browser") saveProviderKey(key);
       setCurrentSession(result.data);
     }
     return result;

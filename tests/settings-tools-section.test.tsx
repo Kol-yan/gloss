@@ -10,6 +10,7 @@ vi.mock("@/features/api/use-access", () => ({ useAccess: () => ({ session: state
 const base = {
   learner: { id: "l1", displayName: "You", translationLanguage: null },
   accessMode: "byok",
+  keySource: "server",
   aiEnabled: true,
   quotas: {},
 } as unknown as MeResponse;

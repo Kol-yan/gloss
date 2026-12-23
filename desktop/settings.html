@@ -51,15 +51,13 @@
         <div class="setting-row">
           <div class="setting-title">
             <span class="setting-name">Practice</span>
-            <span class="q" tabindex="0" role="note" aria-label="Open Practice in your default browser. Each browser signs in separately.">?<span class="tb" role="tooltip">Opens your default browser and signs it in. Each browser signs in separately; repeat for another browser.</span></span>
+            <span class="q" tabindex="0" role="note" aria-label="Opens your default browser and signs it in.">?<span class="tb" role="tooltip">Opens your default browser and signs it in.</span></span>
           </div>
           <div class="setting-side">
             <button id="open-practice" type="button" class="link-button">Open Practice</button>
-            <button id="open-practice-chrome" type="button" class="link-button">Open Practice in Chrome</button>
-            <button id="copy-signin-link" type="button" class="link-button">Copy sign-in link</button>
           </div>
         </div>
-        <p id="practice-status" class="status" role="status" aria-live="polite"></p>
+        <p id="practice-status" class="row-error" role="alert"></p>
         <div class="setting-row">
           <div class="setting-title">
             <span class="setting-name">Check as I type</span>
@@ -131,6 +129,16 @@
         <summary>Advanced</summary>
         <div class="advanced-body">
           <section class="card">
+            <div class="setting-row">
+              <div class="setting-title">
+                <span class="setting-name">Practice in another browser</span>
+                <span class="q" tabindex="0" role="note" aria-label="Paste the link into that browser. It works once.">?<span class="tb" role="tooltip">Paste the link into that browser. It works once.</span></span>
+              </div>
+              <div class="setting-side">
+                <button id="copy-signin-link" type="button" class="link-button">Copy sign-in link</button>
+              </div>
+            </div>
+            <p id="signin-link-error" class="row-error" role="alert"></p>
             <div class="setting-row">
               <div class="setting-title">
                 <label class="setting-name" for="server">Engine address</label>

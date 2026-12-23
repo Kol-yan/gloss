@@ -159,6 +159,10 @@ const TEXT_IN_PROGRESS: NextUpText = {
   label: "in_progress",
   reason: "You used it on your own once. One more time makes it active.",
 };
+// A word that has not turned up in gloss may still be one the person knows
+// well, so these sentences speak about the word, never about the person.
+const TEXT_COMMON: NextUpText = { label: "common", reason: "Very common, so it pays to know it." };
+const TEXT_USEFUL: NextUpText = { label: "useful", reason: "Worth knowing." };
 const TEXT_NOT_USED: NextUpText = { label: "not_used_yet", reason: "You understand it. Time to use it." };
 
 // Every label that is true for this word, most specific first. A label is only
@@ -175,20 +179,17 @@ function orderedLabels(signals: NextUpSignals, word: StoredWord, facts?: NextUpF
   else if (signals.fit > 0) out.push(TEXT_YOUR_WRITING_NEAR);
   if (signals.progress >= NEXT_UP_PROGRESS_LEAD && (facts?.acceptedUses ?? word.realUseCount) > 0) out.push(TEXT_IN_PROGRESS);
   if (word.band === "core" || word.band === "common") {
-    out.push({
-      label: "common",
-      reason: isBrandNewWord(word) ? "Very common, and new to you." : "Very common, so it pays to know it.",
-    });
+    out.push(TEXT_COMMON);
   }
   if (signals.edge > 0) out.push(TEXT_NOT_USED);
   if (!(word.band === "core" || word.band === "common")) {
-    out.push({ label: "useful", reason: "Worth knowing, and new to you." });
+    out.push(TEXT_USEFUL);
   }
   return out;
 }
 
 export function nextUpLabel(_signal: NextUpSignal, signals: NextUpSignals, word: StoredWord): NextUpText {
-  return trueNextUpLabels(signals, word)[0] ?? { label: "useful", reason: "Worth knowing, and new to you." };
+  return trueNextUpLabels(signals, word)[0] ?? TEXT_USEFUL;
 }
 
 // The ordered Next up list, at most `size` words. Order: higher combined
@@ -225,7 +226,7 @@ export function rankNextUp(
     const shown = new Set(picks.map((pick) => pick.label));
     // A word the person reached for in their own writing always says so.
     const { label, reason } = (entry.signals.reachedFor ? options[0] : options.find((option) => !shown.has(option.label))) ?? options[0]
-      ?? { label: "useful" as NextUpLabel, reason: "Worth knowing, and new to you." };
+      ?? TEXT_USEFUL;
     picks.push({ word, label, reason, signal, brandNew: isBrandNewWord(word) });
   }
   return picks;

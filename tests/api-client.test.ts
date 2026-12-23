@@ -6,6 +6,7 @@ import type { MeResponse } from "@/shared/contracts";
 const ME: MeResponse = {
   learner: { id: "l1", displayName: "Alex" },
   accessMode: "hosted",
+  keySource: "hosted",
   aiEnabled: true,
   quotas: { proofread: { used: 1, limit: 20 }, detect: { used: 0, limit: 20 }, evaluate: { used: 0, limit: 30 }, asrSeconds: { used: 0, limit: 600 } },
 };
@@ -100,7 +101,7 @@ describe("api client", () => {
         markGuestStarted();
         return guestResponse;
       }
-      if (path === "/api/access/byok") return respond(200, { ...ME, accessMode: "byok" });
+      if (path === "/api/access/byok") return respond(200, { ...ME, accessMode: "byok", keySource: "browser" });
       throw new Error(`Unexpected request: ${path}`);
     });
     vi.stubGlobal("fetch", fetchMock);
@@ -148,7 +149,7 @@ describe("api client", () => {
   });
 
   it("posts hashed sentences to the detector, parses probabilities and keeps the BYOK key in the header only", async () => {
-    setCurrentSession({ ...ME, accessMode: "byok" });
+    setCurrentSession({ ...ME, accessMode: "byok", keySource: "browser" });
     saveProviderKey(VISITOR_KEY);
     const hash = "a".repeat(64);
     const answer = {
@@ -200,7 +201,7 @@ describe("api client", () => {
   });
 
   it("attaches a browser key to each paid endpoint only", async () => {
-    setCurrentSession({ ...ME, accessMode: "byok" });
+    setCurrentSession({ ...ME, accessMode: "byok", keySource: "browser" });
     saveProviderKey(VISITOR_KEY);
     const fetchMock = vi.fn().mockImplementation(async () => respond(500, {}));
     vi.stubGlobal("fetch", fetchMock);
@@ -219,7 +220,7 @@ describe("api client", () => {
   });
 
   it("keeps keys off history, decisions, expression saves and session reads", async () => {
-    setCurrentSession({ ...ME, accessMode: "byok" });
+    setCurrentSession({ ...ME, accessMode: "byok", keySource: "browser" });
     saveProviderKey(VISITOR_KEY);
     const fetchMock = vi.fn().mockImplementation(async () => respond(500, {}));
     vi.stubGlobal("fetch", fetchMock);
@@ -245,7 +246,7 @@ describe("api client", () => {
     saveProviderKey(VISITOR_KEY);
     setCurrentSession(null);
     const fetchMock = vi.fn().mockImplementation(async (path: string) => path === "/api/me"
-      ? respond(200, { ...ME, accessMode: "byok" }) : respond(500, {}));
+      ? respond(200, { ...ME, accessMode: "byok", keySource: "browser" }) : respond(500, {}));
     vi.stubGlobal("fetch", fetchMock);
     await proofread("An example");
     expect(fetchMock.mock.calls.map(([path]) => path)).toEqual(["/api/me", "/api/proofread"]);
@@ -253,7 +254,7 @@ describe("api client", () => {
   });
 
   it("enrolls with a header and stores the key only in browser storage", async () => {
-    const fetchMock = vi.fn().mockResolvedValue(respond(200, { ...ME, accessMode: "byok" }));
+    const fetchMock = vi.fn().mockResolvedValue(respond(200, { ...ME, accessMode: "byok", keySource: "browser" }));
     vi.stubGlobal("fetch", fetchMock);
     const result = await enrollByok(VISITOR_KEY);
     expect(result.ok).toBe(true);
@@ -268,7 +269,7 @@ describe("api client", () => {
 
   it("allows key enrollment when no guest session exists yet", async () => {
     setCurrentSession(null);
-    const fetchMock = vi.fn().mockResolvedValue(respond(200, { ...ME, accessMode: "byok" }));
+    const fetchMock = vi.fn().mockResolvedValue(respond(200, { ...ME, accessMode: "byok", keySource: "browser" }));
     vi.stubGlobal("fetch", fetchMock);
 
     expect(await enrollByok(VISITOR_KEY)).toMatchObject({ ok: true, data: { accessMode: "byok" } });
@@ -286,7 +287,7 @@ describe("api client", () => {
   });
 
   it("forgets a key without changing the learner session or history scope", async () => {
-    setCurrentSession({ ...ME, accessMode: "byok" });
+    setCurrentSession({ ...ME, accessMode: "byok", keySource: "browser" });
     saveProviderKey(VISITOR_KEY);
     const before = getAccessSnapshot();
     forgetProviderKey();
@@ -300,7 +301,7 @@ describe("api client", () => {
   });
 
   it("continues in memory with an explicit warning when browser storage is blocked", async () => {
-    setCurrentSession({ ...ME, accessMode: "byok" });
+    setCurrentSession({ ...ME, accessMode: "byok", keySource: "browser" });
     browser.localStorage.setItem.mockImplementation(() => { throw new Error("blocked"); });
     saveProviderKey(VISITOR_KEY);
     expect(getAccessSnapshot().storageNotice).toContain("this tab only");
@@ -312,7 +313,7 @@ describe("api client", () => {
   });
 
   it("observes another tab forgetting the key", () => {
-    setCurrentSession({ ...ME, accessMode: "byok" });
+    setCurrentSession({ ...ME, accessMode: "byok", keySource: "browser" });
     saveProviderKey(VISITOR_KEY);
     const listener = vi.fn();
     const unsubscribe = subscribeAccess(listener);
@@ -327,7 +328,7 @@ describe("api client", () => {
   });
 
   it("does not echo a provider key returned in an error body", async () => {
-    setCurrentSession({ ...ME, accessMode: "byok" });
+    setCurrentSession({ ...ME, accessMode: "byok", keySource: "browser" });
     saveProviderKey(VISITOR_KEY);
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(respond(502, {
       error: { code: "model_unavailable", message: `Provider refused ${VISITOR_KEY}` },
@@ -335,8 +336,16 @@ describe("api client", () => {
     expect(await proofread("An example")).toEqual({ ok: false, code: "bad_response", message: "Something went wrong. Please try again." });
   });
 
+  it("never attaches a leftover browser key when the keys live on the server", () => {
+    saveProviderKey(VISITOR_KEY);
+    setCurrentSession({ ...ME, accessMode: "byok", keySource: "browser" });
+    expect(getRequestProviderKey()).toBe(VISITOR_KEY);
+    setCurrentSession({ ...ME, accessMode: "byok", keySource: "server" });
+    expect(getRequestProviderKey()).toBe("");
+  });
+
   it("signs out without attaching a provider key and clears browser credentials", async () => {
-    setCurrentSession({ ...ME, accessMode: "byok" });
+    setCurrentSession({ ...ME, accessMode: "byok", keySource: "browser" });
     saveProviderKey(VISITOR_KEY);
     const fetchMock = vi.fn().mockResolvedValue(respond(200, { ok: true }));
     vi.stubGlobal("fetch", fetchMock);

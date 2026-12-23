@@ -44,7 +44,7 @@ describe("errorResponse", () => {
 
   it("shows a safe in-place continuation for spent demo allowances", async () => {
     const budgetMessage = (await errorResponse(new BudgetExhaustedError()).json()).error.message;
-    expect(budgetMessage).toContain("OpenRouter key in Settings");
+    expect(budgetMessage).toContain("provider key in Settings");
     expect(budgetMessage).not.toContain("30/30");
 
     const quotaMessage = (await errorResponse(new QuotaExceededError("proofread", 30, 30)).json()).error.message;

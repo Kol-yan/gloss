@@ -3,7 +3,7 @@ import { createByokSession } from "@/server/auth/byok";
 import { createEmbeddedLocalSession } from "@/server/auth/embedded-local-session";
 import { learnerStatus } from "@/server/auth/status";
 import { setAiEnabled } from "@/server/budget";
-import { replaceEmbeddedProviderKeys } from "@/server/models/key-store";
+import { removeProviderKey, replaceEmbeddedProviderKeys, saveProviderKey } from "@/server/models/key-store";
 import { saveTaskChoice } from "@/server/models/screen";
 import type { AppConfig } from "@/server/config";
 import type { Learner } from "@/server/auth/sessions";
@@ -39,8 +39,21 @@ describe("learner status: identity separate from AI capability", () => {
 
     // Missing keys must not throw; the learner still exists and can write.
     const status = learnerStatus(learner, deps);
-    expect(status).toMatchObject({ accessMode: "byok", localDesktop: true, aiEnabled: true, aiReady: false });
+    expect(status).toMatchObject({ accessMode: "byok", localDesktop: true, keySource: "server", aiEnabled: true, aiReady: false });
     expect(status.quotas.proofread?.unlimited).toBe(true);
+  });
+
+  it("says where the key lives: hosted, in this browser, or saved on the server", () => {
+    const deps = { db: temp.db, config: testConfig() };
+    expect(learnerStatus(hostedLearner(), deps).keySource).toBe("hosted");
+
+    const { learner } = createByokSession({ db: temp.db });
+    expect(learnerStatus(learner, deps)).toMatchObject({ accessMode: "byok", keySource: "browser" });
+    const store = { db: temp.db, secret: Buffer.alloc(32, 7) };
+    saveProviderKey(learner.id, "groq", "gsk_" + "k".repeat(24), {}, store);
+    expect(learnerStatus(learner, deps)).toMatchObject({ accessMode: "byok", keySource: "server" });
+    removeProviderKey(learner.id, "groq", store);
+    expect(learnerStatus(learner, deps).keySource).toBe("browser");
   });
 
   it("reports server-owned key readiness in embedded mode and honors the kill switch", () => {

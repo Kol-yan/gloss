@@ -84,13 +84,30 @@ pub const PRESENCE_PORT: u16 = 47931;
 pub(crate) const PRESENCE_HOST: &str = "127.0.0.1:47931";
 const PRESENCE_HEADER_LIMIT: usize = 8_192;
 
+/// Extension IDs whose `Origin` may ask for the engine session. The ID follows
+/// from the public key the packager writes into the unpacked build
+/// (`extension/packaging/build.ts`); a test keeps the two in step. A store
+/// listing gets its own ID: add it here before that build is published.
+const EXTENSION_IDS: [&str; 1] = ["eopbffapghhildghekakcmpejicjnfib"];
+
+/// Most `/connection` requests answered at once. Each one looks its peer up in
+/// the process table, so a flood must not start unbounded threads.
+const MAX_CONNECTION_REQUESTS: usize = 8;
+static CONNECTION_REQUESTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 /// Answers the extension's local presence check and hands it the running
-/// engine session. Extension workers may omit Origin; a supplied origin must
-/// be an extension origin, and the connection request must carry the extension
-/// marker. The bridge never enables credentialed CORS.
+/// engine session. The session goes only to a browser: the kernel names the
+/// process on the other end of the socket, and no header can stand in for
+/// that. Extension workers may omit Origin; a supplied one must be this
+/// extension's. The bridge never enables credentialed CORS.
 pub fn start_presence_listener(app: AppHandle) {
-    use std::io::Write;
-    let Ok(listener) = std::net::TcpListener::bind(("127.0.0.1", PRESENCE_PORT)) else { return };
+    let listener = match bind_presence_listener(PRESENCE_PORT) {
+        Ok(listener) => listener,
+        Err(problem) => {
+            log::error!("{problem}");
+            return;
+        }
+    };
     // Ownership transitions reach the checker on the main owner path:
     // first registered session hides an owned explicit panel, last dropped
     // hands the browser back. Heartbeats never signal. macOS only, like
@@ -105,23 +122,63 @@ pub fn start_presence_listener(app: AppHandle) {
     }
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
-            let mut stream = stream;
-            let request = read_presence_request(&mut stream);
-            // The ownership upgrade owns its socket for the whole session, so
-            // it runs on its own thread and never blocks this loop.
-            #[cfg(target_os = "macos")]
-            if request.as_deref().is_some_and(is_ownership_upgrade) {
-                crate::browser_ownership::start_connection(stream, request.expect("upgrade has request bytes"));
-                continue;
-            }
-            let connection = app_connection(&app);
-            let response = presence_response(
-                request.as_deref(),
-                connection.as_ref().map(|(origin, token)| (origin.as_str(), token.as_str())),
-            );
-            let _ = stream.write_all(&response);
+            let app = app.clone();
+            serve_presence(stream, PRESENCE_HOST, move || app_connection(&app));
         }
     });
+}
+
+/// Without this port the extension cannot find the app, so a refused bind
+/// (usually another program, or a second copy of the app) comes back as a line
+/// for the log.
+fn bind_presence_listener(port: u16) -> Result<std::net::TcpListener, String> {
+    std::net::TcpListener::bind(("127.0.0.1", port))
+        .map_err(|error| format!("browser extension bridge is off: 127.0.0.1:{port} could not be opened: {error}"))
+}
+
+/// Reads one request and answers it. Requests that need the peer lookup leave
+/// the accept loop: the lookup walks the process table and can take a while.
+fn serve_presence(
+    mut stream: std::net::TcpStream,
+    host: &'static str,
+    connection: impl FnOnce() -> Option<(String, String)> + Send + 'static,
+) {
+    use std::io::Write;
+    let request = read_presence_request(&mut stream);
+    // The ownership upgrade owns its socket for the whole session, so
+    // it runs on its own thread and never blocks the accept loop.
+    #[cfg(target_os = "macos")]
+    if request.as_deref().is_some_and(is_ownership_upgrade) {
+        crate::browser_ownership::start_connection(stream, request.expect("upgrade has request bytes"));
+        return;
+    }
+    let wants_session = request
+        .as_deref()
+        .and_then(parse_presence_request)
+        .is_some_and(|request| request.method == "GET" && request.target == "/connection");
+    if !wants_session {
+        let _ = stream.write_all(&presence_response(request.as_deref(), host, || false, || None));
+        return;
+    }
+    let Some(slot) = crate::slots::Slot::acquire(&CONNECTION_REQUESTS, MAX_CONNECTION_REQUESTS) else { return };
+    let _ = std::thread::Builder::new().name("gloss-extension-bridge".into()).spawn(move || {
+        let _slot = slot;
+        let response = presence_response(request.as_deref(), host, || peer_is_browser(&stream), connection);
+        let _ = stream.write_all(&response);
+    });
+}
+
+/// The same proof `/browser-ownership` asks for.
+#[cfg(target_os = "macos")]
+fn peer_is_browser(stream: &std::net::TcpStream) -> bool {
+    crate::browser_ownership::global_registry().resolve_browser_process(stream).is_some()
+}
+
+/// Only macOS can name the peer process so far. Without that proof nobody
+/// gets the session.
+#[cfg(not(target_os = "macos"))]
+fn peer_is_browser(_stream: &std::net::TcpStream) -> bool {
+    false
 }
 
 fn read_presence_request(stream: &mut std::net::TcpStream) -> Option<Vec<u8>> {
@@ -171,25 +228,39 @@ fn app_connection(app: &AppHandle) -> Option<(String, String)> {
     Some((crate::settings::origin_string(&session.server), session.token))
 }
 
-fn presence_response(request: Option<&[u8]>, connection: Option<(&str, &str)>) -> Vec<u8> {
+/// The answer to one request. `peer_is_browser` runs only for a request whose
+/// headers are already acceptable, and `connection` (which reads the session)
+/// only after the peer proved to be a browser.
+fn presence_response(
+    request: Option<&[u8]>,
+    host: &str,
+    peer_is_browser: impl FnOnce() -> bool,
+    connection: impl FnOnce() -> Option<(String, String)>,
+) -> Vec<u8> {
+    let forbidden = || http_response(403, "application/json", br#"{"error":"forbidden"}"#, None);
     let Some(request) = request.and_then(parse_presence_request) else {
         return http_response(400, "text/plain", b"bad request", None);
     };
-    if request.host.as_deref() != Some(PRESENCE_HOST) || request.forwarded_host {
+    if request.host.as_deref() != Some(host) || request.forwarded_host {
         return http_response(403, "text/plain", b"forbidden", None);
     }
     let extension_origin = request.origin.as_deref().filter(|origin| is_extension_origin(origin));
-    let invalid_origin =
-        request.origin_count > 1 || request.origin.as_deref().is_some_and(|origin| !is_extension_origin(origin));
 
     match (request.method.as_str(), request.target.as_str()) {
         ("GET", "/") => http_response(200, "text/plain", b"gloss", extension_origin),
-        ("OPTIONS", "/connection") => http_response(403, "application/json", br#"{"error":"forbidden"}"#, None),
+        ("OPTIONS", "/connection") => forbidden(),
         ("GET", "/connection") => {
-            if invalid_origin || !request.extension_client {
-                return http_response(403, "application/json", br#"{"error":"forbidden"}"#, None);
+            let foreign_origin =
+                request.origin_count > 1 || request.origin.as_deref().is_some_and(|origin| !is_gloss_extension(origin));
+            if foreign_origin || !request.extension_client {
+                log::warn!("refused the engine session: the request is not from the gloss extension");
+                return forbidden();
             }
-            let Some((engine_origin, session_token)) = connection else {
+            if !peer_is_browser() {
+                log::warn!("refused the engine session to a program that is not a browser");
+                return forbidden();
+            }
+            let Some((engine_origin, session_token)) = connection() else {
                 return http_response(503, "application/json", br#"{"error":"not_ready"}"#, extension_origin);
             };
             let body = serde_json::json!({ "origin": engine_origin, "sessionToken": session_token }).to_string();
@@ -247,6 +318,22 @@ fn parse_presence_request(raw: &[u8]) -> Option<PresenceRequest> {
     })
 }
 
+/// Whether an `Origin` names this extension. Chromium puts the extension ID
+/// there. Firefox puts a random UUID it makes up for every installation, so
+/// for Firefox only the shape can be checked.
+fn is_gloss_extension(origin: &str) -> bool {
+    if !is_extension_origin(origin) {
+        return false;
+    }
+    let Ok(url) = url::Url::parse(origin) else { return false };
+    let Some(host) = url.host_str() else { return false };
+    match url.scheme() {
+        "chrome-extension" => EXTENSION_IDS.contains(&host),
+        "moz-extension" => host.len() == 36 && uuid::Uuid::parse_str(host).is_ok(),
+        _ => false,
+    }
+}
+
 pub(crate) fn is_extension_origin(origin: &str) -> bool {
     let Ok(url) = url::Url::parse(origin) else { return false };
     matches!(url.scheme(), "chrome-extension" | "moz-extension")
@@ -298,56 +385,15 @@ pub fn show_settings<R: Runtime>(app: &AppHandle<R>) {
     let _ = window.set_focus();
 }
 
-/// Opens one of the engine's local pages in the system browser. The
-/// embedded engine's learner lives behind its session cookie, which the
-/// browser does not have, so with the launch secret the app mints a
-/// one-time handoff code and opens that instead: the browser lands signed
-/// in as the same local learner. Without an embedded secret (public or
-/// self-hosted server) the plain page URL is unchanged.
-pub(crate) const CHROME_BUNDLE_ID: &str = "com.google.Chrome";
-pub(crate) const PRACTICE_HANDOFF_UNAVAILABLE: &str = "This Mac has no local sign-in link to copy. Open Practice, then try again.";
-pub(crate) const CHROME_UNAVAILABLE: &str = "Google Chrome was not found on this Mac. Nothing was opened in another browser — try Copy sign-in link instead.";
-pub(crate) const CHROME_OPEN_FAILED: &str = "Chrome could not be opened. Nothing was opened in another browser — try Copy sign-in link instead.";
+pub(crate) const PRACTICE_HANDOFF_UNAVAILABLE: &str =
+    "This Mac has no local sign-in link to copy. Open Practice, then try again.";
+pub(crate) const PRACTICE_OPEN_FAILED: &str = "Practice could not be opened. Try again.";
 pub(crate) const CLIPBOARD_UNAVAILABLE: &str = "The clipboard is not available. Try again.";
-
-/// System opener seam: resolving Chrome by bundle ID and asking
-/// LaunchServices to open a URL in it. Production uses NSWorkspace;
-/// tests substitute a fake that records bundle/app/URL and can fail,
-/// so bundle choice and error propagation are checked by behaviour,
-/// not by searching the source text.
-pub(crate) trait ChromeOpener: Sync {
-    fn app_url_for_bundle(&self, bundle_id: &str) -> Option<String>;
-    fn open_at_app<'a>(
-        &'a self,
-        app_url: &'a str,
-        url: &'a str,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>>;
-}
-
-/// Opens `url` in Chrome addressed by `CHROME_BUNDLE_ID`. A missing
-/// Chrome or a failed launch is returned as-is — this never falls back
-/// to the default browser.
-pub(crate) async fn open_url_in_chrome_with(
-    opener: &(dyn ChromeOpener + Sync),
-    url: &str,
-) -> Result<(), String> {
-    let app_url = opener
-        .app_url_for_bundle(CHROME_BUNDLE_ID)
-        .ok_or_else(|| CHROME_UNAVAILABLE.to_string())?;
-    opener.open_at_app(&app_url, url).await
-}
 
 /// Copies a freshly minted sign-in URL to the clipboard (transient, so
 /// clipboard-history tools skip it). A failed write is a visible error.
-pub(crate) fn copy_signin_url(
-    board: &mut dyn crate::platform::Clipboard,
-    url: &str,
-) -> Result<(), String> {
-    if board.write_text(url, true) {
-        Ok(())
-    } else {
-        Err(CLIPBOARD_UNAVAILABLE.to_string())
-    }
+pub(crate) fn copy_signin_url(board: &mut dyn crate::platform::Clipboard, url: &str) -> Result<(), String> {
+    if board.write_text(url, true) { Ok(()) } else { Err(CLIPBOARD_UNAVAILABLE.to_string()) }
 }
 
 pub(crate) fn copy_signin_url_with_board(
@@ -372,118 +418,12 @@ pub(crate) async fn mint_practice_handoff_url(app: &AppHandle, path: &str) -> Re
         .clone()
         .filter(|secret| crate::api::is_embedded_local_server(&server) && (16..=512).contains(&secret.len()))
         .ok_or_else(|| PRACTICE_HANDOFF_UNAVAILABLE.to_string())?;
-    let code = state.client.create_browser_handoff(&server, &secret, path).await
+    let code = state
+        .client
+        .create_browser_handoff(&server, &secret, path)
+        .await
         .map_err(|_| PRACTICE_HANDOFF_UNAVAILABLE.to_string())?;
     Ok(format!("{}/api/access/local/desktop/open?code={code}&to={path}", origin.trim_end_matches('/')))
-}
-
-/// Opens a URL in Chrome, addressed by bundle ID through NSWorkspace —
-/// never the open command's -a flag (which matches by app name) and never the default
-/// browser: a missing Chrome is a visible error, never a silent Dia open.
-/// The opener plugin is deliberately not used here: its `with` argument
-/// shells out to the open command with -a <program>.
-#[cfg(target_os = "macos")]
-pub(crate) struct MacChromeOpener;
-
-#[cfg(target_os = "macos")]
-impl ChromeOpener for MacChromeOpener {
-    fn app_url_for_bundle(&self, bundle_id: &str) -> Option<String> {
-        use objc2::rc::DefaultRetained;
-        use objc2_app_kit::NSWorkspace;
-        use objc2_foundation::NSString;
-        let workspace = NSWorkspace::sharedWorkspace();
-        workspace
-            .URLForApplicationWithBundleIdentifier(&NSString::from_str(bundle_id))?
-            .absoluteString()
-            .map(|value| value.to_string())
-    }
-
-    fn open_at_app<'a>(
-        &'a self,
-        app_url: &'a str,
-        url: &'a str,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>> {
-        Box::pin(async move { open_url_in_app(app_url, url).await })
-    }
-}
-
-#[cfg(target_os = "macos")]
-async fn open_url_in_app(app_url: &str, url: &str) -> Result<(), String> {
-    use block2::RcBlock;
-    use objc2::rc::DefaultRetained;
-    use objc2_app_kit::{NSRunningApplication, NSWorkspace, NSWorkspaceOpenConfiguration};
-    use objc2_foundation::{NSArray, NSError, NSString, NSURL};
-    let receiver = {
-        let workspace = NSWorkspace::sharedWorkspace();
-        let app_url = NSURL::URLWithString(&NSString::from_str(app_url))
-            .ok_or_else(|| CHROME_UNAVAILABLE.to_string())?;
-        let target = NSURL::URLWithString(&NSString::from_str(url))
-            .ok_or_else(|| CHROME_UNAVAILABLE.to_string())?;
-        let urls = NSArray::from_retained_slice(&[target]);
-        let configuration = NSWorkspaceOpenConfiguration::default_retained();
-        // LaunchServices is asynchronous: wait for its completion handler so a
-        // failed launch is a visible error instead of a false "opened".
-        let (sender, receiver) = std::sync::mpsc::sync_channel::<Result<(), String>>(1);
-        let completion =
-            RcBlock::new(move |app: *mut NSRunningApplication, error: *mut NSError| {
-                let failed = !error.is_null() || app.is_null();
-                let _ = sender.send(if failed {
-                    Err(CHROME_OPEN_FAILED.to_string())
-                } else {
-                    Ok(())
-                });
-            });
-        workspace.openURLs_withApplicationAtURL_configuration_completionHandler(
-            &urls,
-            &app_url,
-            &configuration,
-            Some(&completion),
-        );
-        drop((urls, app_url, configuration, workspace));
-        receiver
-    };
-    tauri::async_runtime::spawn_blocking(move || {
-        match receiver.recv_timeout(std::time::Duration::from_secs(15)) {
-            Ok(result) => result,
-            Err(_) => Err(CHROME_OPEN_FAILED.to_string()),
-        }
-    })
-    .await
-    .unwrap_or_else(|_| Err(CHROME_OPEN_FAILED.to_string()))
-}
-
-#[cfg(not(target_os = "macos"))]
-pub(crate) struct MacChromeOpener;
-
-#[cfg(not(target_os = "macos"))]
-impl ChromeOpener for MacChromeOpener {
-    fn app_url_for_bundle(&self, _bundle_id: &str) -> Option<String> {
-        None
-    }
-    fn open_at_app<'a>(
-        &'a self,
-        _app_url: &'a str,
-        _url: &'a str,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>> {
-        Box::pin(async { Err(CHROME_OPEN_FAILED.to_string()) })
-    }
-}
-
-#[cfg(target_os = "macos")]
-pub(crate) async fn open_url_in_chrome(url: &str) -> Result<(), String> {
-    open_url_in_chrome_with(&MacChromeOpener, url).await
-}
-
-#[cfg(not(target_os = "macos"))]
-pub(crate) async fn open_url_in_chrome(url: &str) -> Result<(), String> {
-    open_url_in_chrome_with(&MacChromeOpener, url).await
-}
-
-/// Opens Practice in Chrome by bundle ID. No fallback to the default
-/// browser: a missing Chrome is a visible error, never a silent Dia open.
-pub(crate) async fn open_practice_in_chrome(app: &AppHandle) -> Result<(), String> {
-    let url = mint_practice_handoff_url(app, crate::tray::PRACTICE_PATH).await?;
-    open_url_in_chrome(&url).await
 }
 
 /// Copies a fresh one-time sign-in link, made only for this click.
@@ -493,44 +433,64 @@ pub(crate) async fn copy_practice_signin_link(app: &AppHandle) -> Result<(), Str
     copy_signin_url_with_board(state.platform.clipboard(), &url)
 }
 
+/// Opens one of the engine's local pages in the system browser. The
+/// embedded engine's learner lives behind its session cookie, which the
+/// browser does not have, so with the launch secret the app mints a
+/// one-time handoff code and opens that instead: the browser lands signed
+/// in as the same local learner. Without an embedded secret (public or
+/// self-hosted server) the plain page URL is unchanged.
 pub fn open_local_page(app: &AppHandle, path: &str) {
     use tauri_plugin_opener::OpenerExt;
 
+    let app = app.clone();
+    let path = path.to_owned();
+    tauri::async_runtime::spawn(async move {
+        match local_page_target(&app, &path).await {
+            Ok(url) => {
+                if app.opener().open_url(url, None::<&str>).is_err() {
+                    log::warn!("could not open {path} in the browser");
+                }
+            }
+            // A bare page URL has no session and would land in the
+            // signed-out fallback. Bring the app forward instead so the
+            // user can retry the one-time handoff from General/tray.
+            Err(error) => {
+                log::warn!("could not create browser handoff for {path}: {}", error.log_code());
+                show_settings(&app);
+            }
+        }
+    });
+}
+
+/// The address to open for a local page: a one-time sign-in link when this
+/// Mac runs the embedded engine, the plain page address otherwise.
+async fn local_page_target(app: &AppHandle, path: &str) -> Result<String, crate::api::ApiError> {
     let state = app.state::<crate::state::AppState>();
     let origin = state.origin();
     let server = state.server();
     let secret = crate::state::lock(&state.embedded_local_secret)
         .clone()
         .filter(|secret| crate::api::is_embedded_local_server(&server) && (16..=512).contains(&secret.len()));
-    if let Some(secret) = secret {
-        let app = app.clone();
-        let target = path.to_owned();
-        tauri::async_runtime::spawn(async move {
-            let state = app.state::<crate::state::AppState>();
-            let url = match state.client.create_browser_handoff(&server, &secret, &target).await {
-                Ok(code) => format!(
-                    "{}/api/access/local/desktop/open?code={code}&to={target}",
-                    origin.trim_end_matches('/')
-                ),
-                // A bare page URL has no session and would land in the
-                // signed-out fallback. Bring the app forward instead so the
-                // user can retry the one-time handoff from General/tray.
-                Err(error) => {
-                    log::warn!("could not create browser handoff for {target}: {}", error.log_code());
-                    show_settings(&app);
-                    return;
-                }
-            };
-            if app.opener().open_url(url, None::<&str>).is_err() {
-                log::warn!("could not open {target} in the browser");
-            }
-        });
-        return;
+    let origin = origin.trim_end_matches('/');
+    match secret {
+        Some(secret) => {
+            let code = state.client.create_browser_handoff(&server, &secret, path).await?;
+            Ok(format!("{origin}/api/access/local/desktop/open?code={code}&to={path}"))
+        }
+        None => Ok(format!("{origin}{path}")),
     }
-    let url = format!("{}{path}", origin.trim_end_matches('/'));
-    if app.opener().open_url(url, None::<&str>).is_err() {
-        log::warn!("could not open {path} in the browser");
-    }
+}
+
+/// Open Practice from Settings: the same link as the tray, in the default
+/// browser, with a failure returned so the row can show it.
+pub(crate) async fn open_practice(app: &AppHandle) -> Result<(), String> {
+    use tauri_plugin_opener::OpenerExt;
+
+    let url = local_page_target(app, crate::tray::PRACTICE_PATH).await.map_err(|error| {
+        log::warn!("could not create browser handoff for Practice: {}", error.log_code());
+        PRACTICE_OPEN_FAILED.to_string()
+    })?;
+    app.opener().open_url(url, None::<&str>).map_err(|_| PRACTICE_OPEN_FAILED.to_string())
 }
 
 pub fn panel_visible(app: &AppHandle) -> bool {
@@ -2149,7 +2109,21 @@ mod link_tests {
 
 #[cfg(test)]
 mod presence_tests {
-    use super::{parse_presence_request, presence_response};
+    use std::cell::Cell;
+    use std::io::{Read, Write};
+
+    use super::{PRESENCE_HOST, bind_presence_listener, parse_presence_request, presence_response, serve_presence};
+
+    const EXTENSION: &str = "chrome-extension://eopbffapghhildghekakcmpejicjnfib";
+
+    fn session() -> Option<(String, String)> {
+        Some(("http://127.0.0.1:43180".to_owned(), "session-value".to_owned()))
+    }
+
+    /// The answer to a browser while the engine runs.
+    fn browser_response(raw: &[u8]) -> String {
+        String::from_utf8(presence_response(Some(raw), PRESENCE_HOST, || true, session)).expect("text response")
+    }
 
     fn request(path: &str, host: &str, origin: Option<&str>, forwarded: Option<&str>, client: Option<&str>) -> Vec<u8> {
         let mut headers = format!("GET {path} HTTP/1.1\r\nHost: {host}\r\n");
@@ -2168,12 +2142,11 @@ mod presence_tests {
 
     #[test]
     fn bridge_hands_the_engine_session_to_extension_clients() {
-        let raw = request("/connection", "127.0.0.1:47931", Some("chrome-extension://abc"), None, Some("gloss"));
+        let raw = request("/connection", "127.0.0.1:47931", Some(EXTENSION), None, Some("gloss"));
         let parsed = parse_presence_request(&raw).expect("valid extension request");
-        let response = presence_response(Some(&raw), Some(("http://127.0.0.1:43180", "session-value")));
-        let response = String::from_utf8(response).expect("text response");
+        let response = browser_response(&raw);
         assert!(response.starts_with("HTTP/1.1 200 OK"));
-        assert!(response.contains("Access-Control-Allow-Origin: chrome-extension://abc"));
+        assert!(response.contains("Access-Control-Allow-Origin: chrome-extension://eopbffapghhildghekakcmpejicjnfib"));
         assert!(response.contains("\"origin\":\"http://127.0.0.1:43180\""));
         assert!(response.contains("\"sessionToken\":\"session-value\""));
         assert!(!response.contains("Access-Control-Allow-Credentials"));
@@ -2183,9 +2156,7 @@ mod presence_tests {
     #[test]
     fn bridge_allows_an_originless_extension_worker_without_granting_cors() {
         let raw = request("/connection", "127.0.0.1:47931", None, None, Some("gloss"));
-        let response =
-            String::from_utf8(presence_response(Some(&raw), Some(("http://127.0.0.1:43180", "session-value"))))
-                .expect("text response");
+        let response = browser_response(&raw);
         assert!(response.starts_with("HTTP/1.1 200 OK"));
         assert!(response.contains("\"sessionToken\":\"session-value\""));
         assert!(!response.contains("Access-Control-Allow-Origin"));
@@ -2199,9 +2170,7 @@ mod presence_tests {
             request("/connection", "127.0.0.1:47931", None, None, Some("other")),
             b"GET /connection HTTP/1.1\r\nHost: 127.0.0.1:47931\r\nX-Gloss-Extension-Client: gloss\r\nX-Gloss-Extension-Client: gloss\r\n\r\n".to_vec(),
         ] {
-            let response =
-                String::from_utf8(presence_response(Some(&raw), Some(("http://127.0.0.1:43180", "session-value"))))
-                    .expect("text response");
+            let response = browser_response(&raw);
             assert!(response.starts_with("HTTP/1.1 403 Forbidden"));
             assert!(!response.contains("session-value"));
         }
@@ -2210,9 +2179,7 @@ mod presence_tests {
     #[test]
     fn bridge_rejects_web_preflight_for_the_extension_marker() {
         let raw = b"OPTIONS /connection HTTP/1.1\r\nHost: 127.0.0.1:47931\r\nOrigin: https://evil.example\r\nAccess-Control-Request-Method: GET\r\nAccess-Control-Request-Headers: x-gloss-extension-client\r\n\r\n";
-        let response =
-            String::from_utf8(presence_response(Some(raw), Some(("http://127.0.0.1:43180", "session-value"))))
-                .expect("text response");
+        let response = browser_response(raw);
         assert!(response.starts_with("HTTP/1.1 403 Forbidden"));
         assert!(!response.contains("session-value"));
         assert!(!response.contains("Access-Control-Allow-Origin"));
@@ -2222,16 +2189,14 @@ mod presence_tests {
     fn bridge_rejects_web_origins_forwarded_hosts_and_wrong_ports() {
         for raw in [
             request("/connection", "127.0.0.1:47931", Some("https://evil.example"), None, Some("gloss")),
-            request("/connection", "127.0.0.1:47931", Some("chrome-extension://abc"), Some("evil.example"), Some("gloss")),
-            request("/connection", "evil.example", Some("chrome-extension://abc"), None, Some("gloss")),
+            request("/connection", "127.0.0.1:47931", Some(EXTENSION), Some("evil.example"), Some("gloss")),
+            request("/connection", "evil.example", Some(EXTENSION), None, Some("gloss")),
             request("/connection", "evil.example", None, None, Some("gloss")),
             request("/connection", "127.0.0.1:47931", None, Some("evil.example"), Some("gloss")),
-            request("/connection", "127.0.0.1:47932", Some("chrome-extension://abc"), None, Some("gloss")),
-            b"GET /connection HTTP/1.1\r\nHost: 127.0.0.1:47931\r\nOrigin: chrome-extension://abc\r\nOrigin: https://evil.example\r\nX-Gloss-Extension-Client: gloss\r\n\r\n".to_vec(),
+            request("/connection", "127.0.0.1:47932", Some(EXTENSION), None, Some("gloss")),
+            b"GET /connection HTTP/1.1\r\nHost: 127.0.0.1:47931\r\nOrigin: chrome-extension://eopbffapghhildghekakcmpejicjnfib\r\nOrigin: https://evil.example\r\nX-Gloss-Extension-Client: gloss\r\n\r\n".to_vec(),
         ] {
-            let response =
-                String::from_utf8(presence_response(Some(&raw), Some(("http://127.0.0.1:43180", "session-value"))))
-                    .expect("text response");
+            let response = browser_response(&raw);
             assert!(response.starts_with("HTTP/1.1 403 Forbidden"));
             assert!(!response.contains("session-value"));
         }
@@ -2240,9 +2205,99 @@ mod presence_tests {
     #[test]
     fn root_presence_check_still_answers_the_extension() {
         let raw = request("/", "127.0.0.1:47931", Some("moz-extension://abc"), None, None);
-        let response = String::from_utf8(presence_response(Some(&raw), None)).expect("text response");
+        let response = browser_response(&raw);
         assert!(response.starts_with("HTTP/1.1 200 OK"));
         assert!(response.ends_with("gloss"));
+    }
+
+    #[test]
+    fn a_program_that_is_not_a_browser_gets_no_session_and_the_session_is_not_read() {
+        for origin in [None, Some(EXTENSION)] {
+            let raw = request("/connection", PRESENCE_HOST, origin, None, Some("gloss"));
+            let read = Cell::new(false);
+            let response = presence_response(
+                Some(&raw),
+                PRESENCE_HOST,
+                || false,
+                || {
+                    read.set(true);
+                    session()
+                },
+            );
+            let response = String::from_utf8(response).expect("text response");
+            assert!(response.starts_with("HTTP/1.1 403 Forbidden"), "{origin:?}");
+            assert!(response.ends_with(r#"{"error":"forbidden"}"#));
+            assert!(!read.get(), "the session was read for {origin:?}");
+        }
+    }
+
+    #[test]
+    fn a_supplied_origin_must_be_the_gloss_extension() {
+        for (origin, allowed) in [
+            (EXTENSION, true),
+            ("moz-extension://3f8a1c52-6f0e-4b7e-9d55-0c1f2a3b4d5e", true),
+            ("chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", false),
+            ("moz-extension://eopbffapghhildghekakcmpejicjnfib", false),
+            ("null", false),
+        ] {
+            let raw = request("/connection", PRESENCE_HOST, Some(origin), None, Some("gloss"));
+            let response = browser_response(&raw);
+            assert_eq!(response.contains("session-value"), allowed, "{origin}");
+            assert_eq!(response.starts_with("HTTP/1.1 200 OK"), allowed, "{origin}");
+        }
+    }
+
+    #[test]
+    fn a_browser_hears_not_ready_while_the_engine_starts() {
+        let raw = request("/connection", PRESENCE_HOST, None, None, Some("gloss"));
+        let response = presence_response(Some(&raw), PRESENCE_HOST, || true, || None);
+        assert!(response.starts_with(b"HTTP/1.1 503 Service Unavailable"));
+    }
+
+    /// The whole path over a real socket. This test program holds the client
+    /// end and is no browser, so the kernel's answer must refuse it even with
+    /// perfect headers.
+    #[test]
+    fn a_local_program_with_perfect_headers_is_refused_on_the_socket() {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("bind loopback");
+        let mut client = std::net::TcpStream::connect(listener.local_addr().expect("address")).expect("connect");
+        client.write_all(&request("/connection", PRESENCE_HOST, Some(EXTENSION), None, Some("gloss"))).expect("send");
+        let (server, _) = listener.accept().expect("accept");
+        serve_presence(server, PRESENCE_HOST, || panic!("the session was read before the peer was proven"));
+        let mut response = String::new();
+        client.read_to_string(&mut response).expect("answer");
+        assert!(response.starts_with("HTTP/1.1 403 Forbidden"), "{response}");
+        assert!(!response.contains("sessionToken"));
+    }
+
+    #[test]
+    fn a_taken_port_gives_a_line_for_the_log() {
+        let taken = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("bind loopback");
+        let port = taken.local_addr().expect("address").port();
+        let problem = bind_presence_listener(port).expect_err("the port is taken");
+        assert!(problem.contains(&format!("127.0.0.1:{port}")), "{problem}");
+        assert!(problem.contains("in use"), "{problem}");
+    }
+
+    /// Not a check of its own: `tests/extension-e2e/mac-bridge.spec.ts` starts
+    /// it to put the real bridge in front of a real browser. It serves until
+    /// its standard input closes.
+    #[test]
+    #[ignore = "started by the extension E2E suite"]
+    fn serve_bridge_for_extension_e2e() {
+        let engine = std::env::var("GLOSS_E2E_ENGINE_ORIGIN").expect("engine origin");
+        let session_token = std::env::var("GLOSS_E2E_SESSION").expect("session");
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("bind loopback");
+        let port = listener.local_addr().expect("address").port();
+        let host: &'static str = Box::leak(format!("127.0.0.1:{port}").into_boxed_str());
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let answer = (engine.clone(), session_token.clone());
+                serve_presence(stream, host, move || Some(answer));
+            }
+        });
+        println!("gloss-bridge-port={port}");
+        let _ = std::io::stdin().read_to_end(&mut Vec::new());
     }
 }
 
@@ -2347,57 +2402,9 @@ mod floating_sequence_tests {
 
 #[cfg(test)]
 mod practice_browser_tests {
-    use super::{
-        copy_signin_url, copy_signin_url_with_board, open_url_in_chrome_with, ChromeOpener,
-        CHROME_OPEN_FAILED, CHROME_UNAVAILABLE, CLIPBOARD_UNAVAILABLE,
-    };
-
-    /// Independently known Chrome bundle ID (verified against the real
-    /// installed app's Info.plist). Deliberately NOT derived from the
-    /// production constant, so a wrong production value fails here.
-    const EXPECTED_CHROME_BUNDLE_ID: &str = "com.google.Chrome";
+    use super::{CLIPBOARD_UNAVAILABLE, copy_signin_url, copy_signin_url_with_board};
     use crate::platform::{ClipItem, ClipSnapshot, Clipboard, PlatformError};
     use std::sync::Mutex;
-    use std::future::Future;
-    use std::pin::Pin;
-
-    /// Records the bundle actually asked for and every open call, the way
-    /// `order_floating`'s fake records configure/order steps. `found`
-    /// models LaunchServices resolving (or not resolving) the bundle;
-    /// `open_result` models the completion handler's verdict.
-    struct FakeOpener {
-        found: Option<String>,
-        open_result: Result<(), String>,
-        asked: Mutex<Vec<String>>,
-        opened: Mutex<Vec<(String, String)>>,
-    }
-
-    impl FakeOpener {
-        fn new(found: Option<String>, open_result: Result<(), String>) -> Self {
-            Self { found, open_result, asked: Mutex::new(Vec::new()), opened: Mutex::new(Vec::new()) }
-        }
-    }
-
-    impl ChromeOpener for FakeOpener {
-        fn app_url_for_bundle(&self, bundle_id: &str) -> Option<String> {
-            self.asked.lock().unwrap().push(bundle_id.to_string());
-            // Like LaunchServices: only the real Chrome bundle resolves.
-            if bundle_id == EXPECTED_CHROME_BUNDLE_ID {
-                self.found.clone()
-            } else {
-                None
-            }
-        }
-        fn open_at_app<'a>(
-            &'a self,
-            app_url: &'a str,
-            url: &'a str,
-        ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'a>> {
-            self.opened.lock().unwrap().push((app_url.to_string(), url.to_string()));
-            let result = self.open_result.clone();
-            Box::pin(async move { result })
-        }
-    }
 
     struct FakeClipboard {
         writable: bool,
@@ -2420,36 +2427,6 @@ mod practice_browser_tests {
         fn change_count(&mut self) -> Option<i64> {
             None
         }
-    }
-
-    const APP_URL: &str = "file:///Applications/Google%20Chrome.app/";
-
-    #[test]
-    fn chrome_is_addressed_by_bundle_id_and_opened_at_its_app_url() {
-        let opener = FakeOpener::new(Some(APP_URL.to_string()), Ok(()));
-        let result = tauri::async_runtime::block_on(open_url_in_chrome_with(&opener, "local://practice"));
-        assert_eq!(result, Ok(()));
-        assert_eq!(opener.asked.into_inner().unwrap(), [EXPECTED_CHROME_BUNDLE_ID.to_string()]);
-        assert_eq!(opener.opened.into_inner().unwrap(), [(APP_URL.to_string(), "local://practice".to_string())]);
-    }
-
-    #[test]
-    fn missing_chrome_is_a_visible_error_and_opens_nothing() {
-        // No fallback: when the bundle does not resolve, the default
-        // browser must never be asked to open the URL instead.
-        let opener = FakeOpener::new(None, Ok(()));
-        let result = tauri::async_runtime::block_on(open_url_in_chrome_with(&opener, "local://practice"));
-        assert_eq!(result, Err(CHROME_UNAVAILABLE.to_string()));
-        assert!(opener.opened.into_inner().unwrap().is_empty());
-    }
-
-    #[test]
-    fn failed_chrome_launch_propagates_without_retry_or_fallback() {
-        let opener = FakeOpener::new(Some(APP_URL.to_string()), Err(CHROME_OPEN_FAILED.to_string()));
-        let result = tauri::async_runtime::block_on(open_url_in_chrome_with(&opener, "local://practice"));
-        assert_eq!(result, Err(CHROME_OPEN_FAILED.to_string()));
-        // Exactly one open attempt: no retry, no second opener.
-        assert_eq!(opener.opened.into_inner().unwrap().len(), 1);
     }
 
     #[test]

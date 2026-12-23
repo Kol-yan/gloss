@@ -684,34 +684,12 @@
 
 .practice-session-pronunciation-inline .practice-pronunciation-listen {
   order: -1;
+  width: 44px;
+  height: 44px;
 }
 
 .practice-session-pronunciation-inline [aria-label^="US IPA"] {
   font-size: 15px;
-}
-
-.practice-pronunciation-listen {
-  display: inline-grid;
-  width: 44px;
-  height: 44px;
-  flex: none;
-  place-items: center;
-  padding: 0;
-  border: 1px solid var(--color-line);
-  border-radius: 50%;
-  background: var(--color-card);
-  color: var(--color-accent-strong);
-  cursor: pointer;
-}
-
-.practice-pronunciation-listen:hover:not(:disabled) {
-  border-color: var(--color-accent);
-  background: var(--color-accent-soft);
-}
-
-.practice-pronunciation-listen:disabled {
-  opacity: 0.62;
-  cursor: default;
 }
 
 .practice-session-word-row-actions {

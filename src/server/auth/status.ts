@@ -32,6 +32,7 @@ export function learnerStatus(learner: Learner, deps: BudgetDeps = {}): MeRespon
       translationLanguage: learner.translationLanguage ?? null,
     },
     accessMode,
+    keySource: keySource(learner, accessMode, localDesktop, deps.db),
     ...checkMemoryState(learner, statusDeps),
     aiEnabled,
     aiReady,
@@ -41,6 +42,14 @@ export function learnerStatus(learner: Learner, deps: BudgetDeps = {}): MeRespon
     quotas,
     checkQuota: quotas.detect,
   });
+}
+
+// A saved key counts even when it cannot be read or was rejected: it is still
+// managed where it was saved, and a second one in the browser would not help.
+function keySource(learner: Learner, accessMode: string, localDesktop: boolean, db: BudgetDeps["db"]): MeResponse["keySource"] {
+  if (accessMode !== "byok") return "hosted";
+  if (localDesktop) return "server";
+  return listStoredKeys(learner.id, { db }).length > 0 ? "server" : "browser";
 }
 
 type TaskReadiness = { ready: boolean; provider: string | null; model: string | null; reason: "missing_key" | "model_not_selected" | "ai_disabled" | null };

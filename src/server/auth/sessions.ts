@@ -21,6 +21,28 @@ export function getSessionCookieName(request?: Request, hostHeader?: string): st
   return `${SESSION_COOKIE}_${port}`;
 }
 
+// The one shape of the session cookie. `Secure` follows the address people open,
+// not the build: the Mac app serves a production build over plain http on
+// 127.0.0.1, and Safari drops a Secure cookie there, which would leave the
+// one-time sign-in link without a session.
+export function sessionCookie(request: Request, value: string, maxAge = SESSION_TTL_SECONDS) {
+  return {
+    name: getSessionCookieName(request),
+    value,
+    httpOnly: true,
+    sameSite: "lax" as const,
+    secure: isServedOverHttps(request),
+    path: "/",
+    maxAge,
+  };
+}
+
+function isServedOverHttps(request: Request): boolean {
+  if (getConfig().publicUrl.toLowerCase().startsWith("https:")) return true;
+  const forwarded = request.headers.get("x-forwarded-proto")?.split(",")[0]?.trim().toLowerCase();
+  return (forwarded ?? new URL(request.url).protocol.replace(":", "")) === "https";
+}
+
 export interface Learner {
   id: string;
   displayName: string;

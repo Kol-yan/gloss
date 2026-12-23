@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server";
 import { redeemEmbeddedBrowserHandoff } from "@/server/auth/embedded-browser-handoff";
-import { createEmbeddedLocalSession, setEmbeddedLocalSessionCookie } from "@/server/auth/embedded-local-session";
+import { createEmbeddedLocalSession } from "@/server/auth/embedded-local-session";
 import { isEmbeddedLocalRequestAllowed } from "@/server/auth/origin";
+import { sessionCookie } from "@/server/auth/sessions";
 import { getConfig, isEmbeddedLocalModeActive } from "@/server/config";
 import { errorResponse, jsonError } from "@/server/http";
 
@@ -23,7 +24,7 @@ export async function GET(request: Request) {
     const origin = `http://${request.headers.get("host")}`;
     const response = NextResponse.redirect(new URL(target, origin), 303);
     response.headers.set("Cache-Control", "no-store");
-    setEmbeddedLocalSessionCookie(response, request, redemption.sessionToken);
+    response.cookies.set(sessionCookie(request, redemption.sessionToken));
     return response;
   } catch (error) {
     return errorResponse(error);

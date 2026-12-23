@@ -441,7 +441,7 @@ export function EditorSession({ recheckSentences = NO_RECHECK }: { recheckSenten
           unlimitedChecks={quota?.unlimited}
           providerPause={providerPause}
           aiAvailable={me?.ok ? cloudAiAvailable(me.data, access.hasKey, "writing") : false}
-          localDesktop={me?.ok ? me.data.localDesktop === true : false}
+          keysOnServer={me?.ok ? me.data.keySource === "server" : false}
           checkWithAi={checkWithAi}
           checkSentences={checkSentences}
           sendMemory={checkSentencesMemory}

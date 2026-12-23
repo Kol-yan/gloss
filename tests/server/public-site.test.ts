@@ -6,7 +6,7 @@ import { isHiddenDemoPath } from "@/server/public-site";
 import { guestAccessAvailability } from "@/server/auth/turnstile";
 import { GET as downloadMac } from "@/app/download/mac/route";
 import { GET as downloadExtension } from "@/app/download/extension/route";
-import { latestDownloadUrl, resetReleaseCache } from "@/server/releases/latest";
+import { findDownload, latestDownloadUrl, resetReleaseCache } from "@/server/releases/latest";
 
 const BASE = "https://github.com/Kol-yan/gloss/releases/download";
 const DEMO_ENV = ["GLOSS_DEMO_ROUTES", "GLOSS_LOCAL_GUEST_ACCESS", "GLOSSY_EMBEDDED_LOCAL_MODE", "GLOSSY_PUBLIC_URL"];
@@ -100,6 +100,27 @@ describe("download routes", () => {
     expect(extension.headers.get("location")).toBe(`${BASE}/extension-v0.3.0/gloss-extension-0.3.0.zip`);
   });
 
+  it("serves the newest pre-release of a product until it has a stable version", async () => {
+    const zip = (version: string) => release(`extension-v${version}`, [`gloss-extension-${version}.zip`], { prerelease: version.includes("-") });
+    // GitHub's order follows commit dates, so the newest version is not always first.
+    const alphas = [release("web-v0.3.0-alpha.1", []), zip("0.1.0-alpha.2"), zip("0.1.0-alpha.10"), zip("0.1.0-alpha.9")];
+    mockGithub(alphas);
+    expect((await downloadExtension()).headers.get("location")).toBe(`${BASE}/extension-v0.1.0-alpha.10/gloss-extension-0.1.0-alpha.10.zip`);
+    expect(await findDownload("mac")).toEqual({ status: "none" });
+
+    resetReleaseCache();
+    mockGithub([...alphas, zip("0.1.0-beta.1")]);
+    expect(await findDownload("extension")).toMatchObject({ status: "ready", version: "0.1.0-beta.1" });
+
+    resetReleaseCache();
+    mockGithub([zip("0.2.0-alpha.1"), zip("0.1.0"), ...alphas, zip("oops")]);
+    expect(await findDownload("extension")).toMatchObject({ status: "ready", version: "0.1.0" });
+
+    resetReleaseCache();
+    mockGithub({ message: "rate limited" }, 403);
+    expect(await findDownload("extension")).toEqual({ status: "unknown" });
+  });
+
   it("opens the short page when the product has no release yet", async () => {
     mockGithub([release("extension-v0.3.0", ["gloss-extension-0.3.0.zip"]), release("desktop-v0.1.0", [], { draft: true })]);
     const mac = await downloadMac();
@@ -132,7 +153,7 @@ describe("download routes", () => {
     await downloadMac();
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
-    expect(url).toBe("https://api.github.com/repos/Kol-yan/gloss/releases?per_page=30");
+    expect(url).toBe("https://api.github.com/repos/Kol-yan/gloss/releases?per_page=100");
     expect(Object.keys(init.headers as Record<string, string>)).not.toContain("Authorization");
     expect(init.signal).toBeInstanceOf(AbortSignal);
     await latestDownloadUrl("mac", Date.now() + 6 * 60_000);
