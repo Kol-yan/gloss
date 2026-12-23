@@ -21,7 +21,8 @@
         "minWidth": 640,
         "minHeight": 520,
         "center": true,
-        "visible": false
+        "visible": false,
+        "backgroundThrottling": "disabled"
       },
       {
         "label": "badge",
