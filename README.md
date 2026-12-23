@@ -68,7 +68,7 @@ GLOSSY_MODEL_MOCK=true GLOSSY_MODEL_MOCK_CLEAN=true META_API_KEY=simulated OPENR
 ```
 
 Open <http://127.0.0.1:3000/practice>, answer the short word check and start.
-Simulated exercises repeat and simulated reviews are generic. This setup reviews three
+Simulated exercises repeat and simulated reviews are generic. This setup reviews forty
 open answers a day; with your own key in Settings there is no such limit.
 
 ### Use your own key
@@ -78,10 +78,11 @@ charges you for use.
 
 - **Web app:** paste an [OpenRouter](https://openrouter.ai/settings/keys) key in
   **Settings**. It stays in your browser and passes through your server with each
-  request.
+  request. This one key covers a whole practice round, including answers in your own
+  words.
 - **Mac app:** add a key in **Settings → Providers**. It is kept in the macOS
   Keychain.
-- **A server for several people:** set the keys once in its environment, with a
+- **A server for several people:** set the key once in its environment, with a
   daily spending limit. See [SELF_HOSTING.md](SELF_HOSTING.md).
 
 [docs/models.md](docs/models.md) says which model does which job.

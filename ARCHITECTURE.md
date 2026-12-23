@@ -7,7 +7,7 @@ Browser                                   Server (Next.js route handlers)
 ├─ Editor + rule checker (WASM worker)    ├─ Session and invites
 │   local suggestions, never uploaded     ├─ Budget: quotas + daily spend ceiling
 ├─ Practice: writing and voice            ├─ Proofread, practice situations (fast tier)
-└─ History                                ├─ Evaluation of answers (smart tier); dictation clean-up (fast tier: gpt-oss-120b)
+└─ History                                ├─ Evaluation of answers; dictation clean-up (fast tier: gpt-oss-120b)
                                           ├─ Speech-to-text (speech tier)
                                           └─ SQLite
 ```

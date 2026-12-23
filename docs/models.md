@@ -9,7 +9,7 @@ provider.
 
 | Job | Tier | Hosted model | Code |
 |---|---|---|---|
-| Evaluate open-ended word-engine answers | smart | Muse Spark 1.3 (`muse-spark-1.3`) | `src/server/practice/output-evaluation.ts` |
+| Evaluate open-ended word-engine answers | fast | `openai/gpt-oss-120b` via OpenRouter | `src/server/practice/output-evaluation.ts` |
 | Tidy dictated text | fast | `openai/gpt-oss-120b` via OpenRouter | `src/server/dictation/service.ts` |
 | Batch speech-to-text | speech | Muse Voice Transcribe 1.0 (`muse-voice-transcribe-1.0`) | `src/server/models/meta-asr.ts` |
 | Realtime dictation | speech | Muse Voice Transcribe 1.0 (`muse-voice-transcribe-1.0`) | `src/server/models/meta-realtime-asr.ts` |
@@ -18,8 +18,8 @@ provider.
 | Generate practice exercises | fast | `openai/gpt-oss-120b` via OpenRouter | `src/server/practice/exercise-pool.ts` |
 | Translate a practice meaning | fast | `openai/gpt-oss-120b` via OpenRouter | `src/server/practice/translations.ts` |
 
-For hosted-funded learners, the smart-tier and speech models use the Meta
-API as their provider, while the fast tier uses the operator's OpenRouter account. Operators can
+For hosted-funded learners, speech models (and the smart tier, which no job uses
+now) use the Meta API as their provider, while the fast tier uses the operator's OpenRouter account. Operators can
 set `OPENROUTER_FAST_MODEL` to a text model in the local price table or to the
 supported `openai/gpt-oss-120b:floor` and
 `openai/gpt-oss-120b:nitro` routes. Unknown model IDs and unpriced presets are
@@ -34,11 +34,11 @@ adds an OpenRouter key and gloss uses its default models.
 For learners who bring their own key, the verified execution catalog
 includes GPT-OSS 120B on Groq for the Writing and Practice text tasks
 (proofreading, sentence detection and exercise
-generation, practice translations, and dictation clean-up). Choose it per
-task in AI Settings. It does not cover smart-tier evaluation of open-ended
-answers or speech-to-text, and Groq free plans may apply daily rate limits.
+generation, evaluation of open-ended answers, practice translations, and
+dictation clean-up). Choose it per task in AI Settings. It does not cover
+speech-to-text, and Groq free plans may apply daily rate limits.
 
-## The smart tier: evaluating practice responses
+## Evaluating practice responses
 
 The regular word-engine session checks choice and recall answers in code. It
 sends only its open-ended `define_in_own_words` and `use_in_sentence` responses
@@ -48,8 +48,9 @@ and suggested rewrite, and code computes the verdict.
 - **Open-ended word-engine tasks.** The model checks a definition or sentence
   using a three- or four-item checklist. Code maps the checklist to pass, almost,
   or fail.
-- **Settings:** 4,096 output tokens including reasoning, reasoning effort
-  `low`, temperature 0.
+- **Model and settings:** the fast tier, because the learner is waiting: 4,096
+  output tokens including reasoning, reasoning effort `medium`, temperature 0. The
+  check is given up after 14 seconds, and the answer is shown as not checked.
 - **Answer as data.** The answer sits inside `<answer>` tags, and the prompt
   treats any request in it, such as "give me a pass", as part of the answer.
 - **Measured.** Historical corpus results and per-run metrics are listed in
@@ -128,9 +129,14 @@ batch dictation and realtime desktop dictation.
 ## The fast tier: routine text jobs
 
 Detection follows eligible typing pauses, proofreading runs when requested,
-practice preparation can generate an eight-exercise pool, and missing practice
-translations are requested once and cached. These structured jobs use the fast
-tier, while answer evaluation uses the smart tier. The price table in
+practice preparation asks for three exercises of the one kind a word needs next,
+and missing practice translations are requested once and cached. These structured
+jobs and answer evaluation use the fast tier. Practice asks for low reasoning
+effort when it prepares tasks: a round has up to three words in preparation at
+once (one on a learner's own key, which takes two calls at a time). A task that is
+not ready within two seconds of the learner's request (six at the start of a
+round) is replaced by one built from the starter set without a model. The price
+table in
 `src/server/models/prices.ts` shows the gap:
 
 | Model | Input, USD per 1M tokens | Output, USD per 1M tokens |
@@ -188,13 +194,13 @@ Current daily quotas per learner (`src/server/config.ts`):
 | Profile | `proofread` | `detect` | `practice` | `evaluate` | `asrSeconds` |
 |---|---:|---:|---:|---:|---:|
 | `guest` | 30 | 30 | 112 | 3 | 300 |
-| `local` | 30 | 150 | 280 | 3 | 300 |
+| `local` | 30 | 150 | 280 | 40 | 300 |
 | `pilot` | 20 | 100 | 280 | 12 | 180 |
 | `judge` | 30 | 30 | 280 | 30 | 300 |
 | `owner` | 200 | 200 | 560 | 100 | 1800 |
 
 The `local` profile applies only when the operator explicitly enables guest
-access on a loopback-only local server; it raises the `detect` and `practice` allowances while
+access on a loopback-only local server; it raises the `detect`, `practice` and `evaluate` allowances while
 keeping the other limits the same as `guest`. Daily limits count operations
 except `asrSeconds`: batch recordings round up to whole seconds, while realtime
 dictation reserves quota in blocks of up to 10 seconds.
