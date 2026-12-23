@@ -1,8 +1,6 @@
 // Where "Open Settings" in the AI tab leads. The extension tries the Mac app
 // link even when its process is stopped, then checks the local listener before
 // falling back to its own settings page. No install flag is stored.
-import { isLoopbackOrigin } from "./api.mjs";
-import { parseAppOrigin } from "../capture.mjs";
 
 export const MAC_APP_PROVIDERS_URL = "gloss://settings/providers";
 // The "Set a fallback" pause action lands on the task's Fallback field, not on
@@ -10,26 +8,17 @@ export const MAC_APP_PROVIDERS_URL = "gloss://settings/providers";
 // the Writing tab; other tasks keep their own surfaces.
 export const MAC_APP_WRITING_FALLBACK_URL = "gloss://settings/models-writing-fallback";
 export const MAC_APP_PRESENCE_URL = "http://127.0.0.1:47931/";
-// The app's engine bridge. It answers this extension in a browser, and nothing
-// else on the Mac, with the address of the engine it started and a session
-// token. The token is kept in memory only and is never written to storage.
-export const MAC_APP_CONNECTION_URL = "http://127.0.0.1:47931/connection";
+// Answers only in an app that has the link in lib/native-link.mjs.
+const MAC_APP_LINK_URL = "http://127.0.0.1:47931/browser-link";
 // Public page behind the "Get it" link shown when the Mac app is missing.
 // The repository has no dedicated Mac download URL; this reuses the existing
 // public homepage so the link is never invented. Confirm the final address.
 export const MAC_APP_DOWNLOAD_URL = "https://gloss.li";
 
 const MAC_APP_PRESENCE_TIMEOUT_MS = 800;
-// The app first asks the kernel which program is calling, and on a busy Mac that
-// lookup takes longer than a plain answer. A stopped app still fails at once.
-const MAC_APP_CONNECTION_TIMEOUT_MS = 2_500;
 const STARTUP_PROBE_TIMEOUT_MS = 250;
 const STARTUP_POLL_INTERVAL_MS = 250;
 const STARTUP_POLL_ATTEMPTS = 20;
-// A bridge token is opaque; it only has to be a printable, bounded header
-// value. Anything longer or with spaces could not be a real token.
-const SESSION_TOKEN = /^[\x21-\x7e]{16,512}$/;
-
 async function macAppPresence(fetchImpl, timeoutMs) {
   try {
     const response = await fetchImpl(MAC_APP_PRESENCE_URL, { signal: AbortSignal.timeout(timeoutMs), cache: "no-store" });
@@ -43,41 +32,16 @@ export function macAppResponding(fetchImpl = globalThis.fetch) {
   return macAppPresence(fetchImpl, MAC_APP_PRESENCE_TIMEOUT_MS);
 }
 
-// Reads the app's bridge answer. Only a loopback engine is accepted: a local
-// listener must never be able to point the extension at another machine.
-export function parseEngineConnection(value) {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
-  const origin = parseAppOrigin(value.origin);
-  if (!origin || !isLoopbackOrigin(origin)) return null;
-  const sessionToken = value.sessionToken;
-  if (typeof sessionToken !== "string" || !SESSION_TOKEN.test(sessionToken)) return null;
-  return { origin, sessionToken };
-}
-
-// The app starts its engine and publishes its address here. Any failure -
-// app absent, bridge stopped, malformed or hosted answer - means "no engine"
-// so the caller falls back to the configured server.
-export async function discoverLocalEngine(fetchImpl = globalThis.fetch, {
-  timeoutMs = MAC_APP_CONNECTION_TIMEOUT_MS,
-} = {}) {
+// Which Mac app runs when the link to it could not be opened: "current" knows
+// the link, "old" is from before it, null is none. No answer gives access.
+export async function macAppWithoutLink(fetchImpl = globalThis.fetch) {
+  if (!await macAppResponding(fetchImpl)) return null;
   try {
-    const response = await fetchImpl(MAC_APP_CONNECTION_URL, {
-      // The browser names the calling extension in Origin, but only on a request
-      // that is not a GET. In "cors" mode it does so whatever the referrer
-      // policy is. A web page cannot send the marker
-      // header without a preflight, which the bridge refuses.
-      method: "POST",
-      mode: "cors",
-      credentials: "omit",
-      cache: "no-store",
-      redirect: "error",
-      referrerPolicy: "no-referrer",
-      headers: { Accept: "application/json", "X-Gloss-Extension-Client": "gloss" },
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-    if (!response?.ok) return null;
-    return parseEngineConnection(await response.json());
+    const signal = AbortSignal.timeout(MAC_APP_PRESENCE_TIMEOUT_MS);
+    const response = await fetchImpl(MAC_APP_LINK_URL, { signal, cache: "no-store" });
+    return response.ok ? "current" : "old";
   } catch {
+    // It quit in between.
     return null;
   }
 }

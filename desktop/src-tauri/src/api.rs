@@ -4,7 +4,7 @@
 //!
 //! There is no guest sign-in. On first launch the app creates one stable
 //! local learner through `POST /api/access/local/desktop`; the app keeps its
-//! cookie and the extension receives the session through the loopback bridge.
+//! cookie and the extension receives the session through the browser link.
 //! The invite helpers below are kept for the offline round-trip test only.
 
 use std::collections::HashMap;

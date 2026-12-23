@@ -77,11 +77,11 @@ describe("extension store package", () => {
     expect(chrome.background).toEqual({ service_worker: "background.js", type: "module" });
     expect(chrome).not.toHaveProperty("browser_specific_settings");
     expect(fixedChrome.key).toBeTruthy();
-    // The Mac app hands its session to this extension ID only. Chromium derives
+    // Browsers start the Mac app's helper for this extension ID only. Chromium derives
     // the ID from the key: the first 32 hex digits of its hash, written a to p.
     const id = createHash("sha256").update(Buffer.from(String(fixedChrome.key), "base64")).digest("hex").slice(0, 32)
       .replace(/./gu, (digit: string) => String.fromCharCode(97 + Number.parseInt(digit, 16)));
-    expect(readFileSync("desktop/src-tauri/src/windows.rs", "utf8")).toMatch(new RegExp(`EXTENSION_IDS[^;]+; \\d+\\] = \\[[^\\]]*"${id}"`, "u"));
+    expect(readFileSync("desktop/src-tauri/src/browser_link/hosts.rs", "utf8")).toMatch(new RegExp(`EXTENSION_IDS[^;]+; \\d+\\] = \\[[^\\]]*"${id}"`, "u"));
 
     expect(firefox.background).toEqual({ type: "module", scripts: ["background.js"] });
     expect(firefox.background).not.toHaveProperty("service_worker");

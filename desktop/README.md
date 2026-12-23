@@ -57,8 +57,10 @@ You need macOS 11 or later, the Xcode command line tools
    window opens after the engine answers its health check.
 
 3. **Connect the extension on this computer.** With its default server
-   setting, the extension looks for the running Mac app automatically.
-   See the [extension setup guide](../extension/README.md#set-up).
+   setting, the extension connects to the installed Mac app automatically. A
+   development build started with `tauri dev` does not run from an app bundle,
+   so it leaves the browsers alone; use a [bundle](#build-a-bundle) to try the
+   connection. See the [extension setup guide](../extension/README.md#set-up).
 
 4. **Allow Accessibility.** Allow gloss to control your computer for checks
    and the dictation key. The settings window opens the right place; the
@@ -136,6 +138,39 @@ Assets the app needs from macOS settings:
   notice the dictation key.
 - **Microphone**: dictation.
 
+### Browser extension
+
+While it runs, the app keeps one small file for each browser it finds: Chrome,
+Chromium, Edge, Brave, Arc, Dia, Vivaldi and Firefox. The file names the helper
+`gloss-browser-link` inside the app and the ID of the gloss extension, and the
+browser starts the helper for no other extension
+([native messaging](https://developer.chrome.com/docs/extensions/develop/concepts/native-messaging)).
+The app corrects the file when it was moved, needs no password and touches no
+other file there. The helper passes messages between the extension and the app
+over a socket in the app's folder that only your user can open; the app also
+checks that a browser started its own helper. It keeps nothing on disk, does
+not start the app or keep it running, and ends with the browser.
+
+Port 47931 on this computer answers only that the app runs, and tells an older
+extension that it must be updated. It gives no access.
+
+To remove the files after you delete the app, delete
+`li.gloss.desktop.json` from these folders in `~/Library/Application Support`
+and leave everything else there:
+
+| Browser | Folder |
+|---|---|
+| Chrome | `Google/Chrome/NativeMessagingHosts` |
+| Chromium | `Chromium/NativeMessagingHosts` |
+| Edge | `Microsoft Edge/NativeMessagingHosts` |
+| Brave | `BraveSoftware/Brave-Browser/NativeMessagingHosts` |
+| Arc | `Arc/User Data/NativeMessagingHosts` |
+| Dia | `Dia/User Data/NativeMessagingHosts` |
+| Vivaldi | `Vivaldi/NativeMessagingHosts` |
+| Firefox | `Mozilla/NativeMessagingHosts` |
+
+A file that stays behind does nothing: the browser finds no program to start.
+
 The local engine accepts only loopback traffic. Provider keys are not bundled
 or inherited, and the desktop app does not yet send browser-held keys.
 
@@ -146,6 +181,9 @@ or inherited, and the desktop app does not yet send browser-held keys.
   macOS attempts one silent migration of each old Keychain session, skipping
   anything that requires a prompt. Provider keys are stored separately in Keychain.
   If the file cannot be saved, the workspace lasts only until the app quits.
+- The gloss extension gets the address and session of the local engine only
+  through the browser, over the [link above](#browser-extension), and keeps them in
+  memory. No page address or text passes over the link.
 - With **Check as I type** enabled, the focused editable field is sent to
   your gloss server after a typing pause. The check shortcut sends the selected
   text. Applied suggestions are recorded as accepted, as in the web editor.
@@ -185,6 +223,9 @@ desktop/
         ├── credentials.rs        per-server session tokens in a user-only file
         ├── settings.rs           settings file and server address rules
         ├── shortcuts.rs          global shortcuts and their labels
+        ├── browser_link/         the link to the browser extension and its browser files
+        ├── browser_ownership.rs, browser_peer.rs  which browsers the extension looks after
+        ├── bin/                  the small helper a browser starts for the extension
         ├── tray.rs, windows.rs   menu-bar icon and window placement
         └── state.rs, commands.rs app state and the commands the windows call
 ```

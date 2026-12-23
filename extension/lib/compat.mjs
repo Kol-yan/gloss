@@ -47,6 +47,7 @@ export const UPDATE_MESSAGES = Object.freeze({
   update_extension: "Update the gloss extension",
   update_app: "Update gloss for Mac",
   update_server: "Update your gloss server",
+  mac_unlinked: "This browser can't connect to gloss for Mac. Use Chrome, Edge, Brave, Arc, Dia, Vivaldi or Firefox.",
 });
 
 // The full version, such as 0.1.0-alpha.1. Firefox manifests cannot carry it, so

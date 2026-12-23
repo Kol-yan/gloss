@@ -8,13 +8,15 @@ self-hosted server the user sets up.
 
 | Data | When | Where it goes | Kept by the extension |
 |---|---|---|---|
-| Text from an eligible writing field | On focus and after an edit pause for local checks; after trusted typing for remote detection; for AI only when the AI tab is open; for Learning only when the Learning tab is open | Local checks go to Harper in the extension service worker. Remote detection, AI, and Learning use `POST /api/detect`, `/api/proofread`, `/api/learning`, or `/api/expressions/writing` on the configured gloss server | Field text and results remain in page and worker memory. The worker's bounded caches are lost when it stops |
+| Text from an eligible writing field | On focus and after an edit pause for local checks; for AI and Learning only the sentences the user changed, after a pause; the whole field only when the user chooses **Check all text** | Local checks go to Harper in the extension service worker. AI and Learning use `POST /api/proofread`, `/api/learning`, or `/api/expressions/writing` on the configured gloss server | Field text and results remain in page and worker memory. The worker's bounded caches are lost when it stops |
 | Selected word or phrase and an optional meaning | Only after the user chooses **Add to My words** or adds a meaning | `POST /api/expressions/capture` on the configured gloss server | Not stored in extension settings |
 | AI suggestion decision | When the user applies or dismisses an AI suggestion | `POST /api/suggestions/{id}` with the decision and suggestion context, not the full field text | Not stored in extension settings |
 | My words list | When highlighting or Learning needs the list | `GET /api/expressions` on the configured gloss server | Background memory for up to two minutes; locally saved dictionary words use the browser's local extension storage |
 | Account and connection status | When a content frame, popup, or settings page requests status | `GET /api/me` on the configured gloss server | Identity is held in service worker memory for the current work |
 | Extension version and browser family | With every request to the server, in `X-Gloss-Client`, for example `extension/0.1.0-alpha.1 (chrome)` | The configured gloss server. It stores only the word `extension` with a check | Not stored |
 | Server version | When connecting, at most once a minute | `GET /api/meta` on the configured gloss server | Service worker memory |
+| That this browser's text fields are checked by the extension | While the browser switch is on and gloss for Mac is installed | The gloss for Mac app on this computer, over native messaging. No page address or text | Not stored |
+| Address and session of the engine in gloss for Mac | When connecting | From the app to the extension, over native messaging | Service worker memory |
 | Selected text for **Check with gloss** | Only after the user chooses it | Opens a new tab at `<server>/#text=…`; the fragment is read by the gloss page and is not part of an HTTP request | The browser may retain that URL in history |
 | Settings and local dictionary | When the user changes settings or adds/removes a local word | Local extension storage on this device | Until changed or the extension is removed |
 | Frame URL and top-level site host | When the extension checks site settings or routes a field operation | Content script to service worker only; these values are not sent to the gloss server | In-memory request context only |
@@ -23,14 +25,14 @@ Device-local checks run after a short pause and use at most 6,000 characters
 near the caret in longer fields. They make no network request. A local checker
 failure stays local and never falls back to a cloud route.
 
-Remote detection sends up to eight eligible changed sentences after trusted
-typing. The AI tab must be open before flagged sentences are sent for
-proofreading. Learning requests require its tab to be open. A Learning evidence
-request can include up to 6,000 characters and assisted-range offsets only when
-the field contains a fully typed token; longer fields use eligible changed
-sentences instead. Initial field text, paste, drop, Apply and Undo do not count
-as typed input. Existing text may appear as context when the separate typed
-input conditions pass.
+AI proofreading sends up to eight sentences per request, and only sentences the
+user changed: typed, pasted, dropped in, or cut from. Initial field text, a
+quoted letter and prefilled text stay on the page. When the user types directly
+in front of an existing sentence, both count as one until the typed sentence
+ends. **Check all text** sends the whole field once. A Learning evidence request
+carries one changed sentence, with the offsets of parts the user did not type,
+and only when it contains a fully typed word. Initial text, paste, drop, Apply
+and Undo do not count as typed input.
 
 Requests use the gloss session cookie and set `referrerPolicy: "no-referrer"`.
 They do not include the page URL, title, or unrelated page text. Page host and
@@ -74,7 +76,8 @@ Privacy policy URL: `https://gloss.li/privacy`
 |---|---|
 | Field eligibility and credential exclusions | `content/field-policy.js`, `content/field-registry.js` |
 | Local-only Harper checks and failure handling | `content/writing-controller.js`, `writing-local-checker.js`, `packaging/harper-checker.ts` |
-| Trusted typing, detection, AI, and Learning request timing | `content/writing-controller.js` |
+| Connection to gloss for Mac | `lib/native-link.mjs` |
+| Changed sentences, AI, and Learning request timing | `content/writing-controller.js` |
 | HTTP requests, cookies, timeout, redirect, and referrer policy | `lib/api.mjs` |
 | Version check | `lib/compat.mjs`, `lib/api.mjs` |
 | Frame and top-level site policy, identity fence, and bounded worker caches | `lib/router.mjs`, `lib/settings.mjs`, `background.js` |

@@ -88,8 +88,8 @@ version, the next release is an alpha of the following patch version.
 
 ## The extension ID and the Chrome Web Store
 
-The Mac app connects only to extension IDs it knows: the list `EXTENSION_IDS` in
-`desktop/src-tauri/src/windows.rs`. The zip on GitHub holds a public `key`, so
+Browsers let only extension IDs the Mac app knows connect to it: the list
+`EXTENSION_IDS` in `desktop/src-tauri/src/browser_link/hosts.rs`. The zip on GitHub holds a public `key`, so
 Chrome gives it the same permanent ID in every folder, and that ID is in the
 list. The store refuses a package with a `key` and assigns its own ID. Build its
 package from the released tag, with the build number of that release:
@@ -102,11 +102,16 @@ Before the extension is published in the store:
 
 1. Upload the package as a draft and copy the ID the store shows.
 2. Add this ID to `EXTENSION_IDS` and release the Mac app.
-3. Publish the listing only when that version of the app is out. An older app
-   refuses the store version of the extension.
+3. Publish the listing only when that version of the app is out. With an older
+   app the browser refuses the store version of the extension.
 
-Firefox makes up a new ID for every installation, so the app checks only its
-form.
+The Firefox add-on has the same ID everywhere, `gecko.id` in
+`extension/manifest.json`. It is in the same file of the app as `FIREFOX_ID`.
+
+The extension asks for the `nativeMessaging` permission since it connects this
+way. The store shows its [justification](../extension/store/permissions.md) to
+the reviewer. A browser may ask people who already have the extension to accept
+the permission before it turns the update on.
 
 ## Check before you publish
 
@@ -119,7 +124,9 @@ On a Mac with Apple silicon, download the files from the draft release.
 4. Dictate a sentence into a text field.
 5. Open Practice from the app and answer one task.
 6. Load the unzipped extension in `chrome://extensions`. It shows the new
-   version, underlines a mistake and connects to the running Mac app.
+   version, underlines a mistake and connects to the running Mac app: the popup
+   says **Connected to gloss for Mac**. Quit the app and open it again; the
+   popup says so again without a click on anything else.
 
 ## When a change breaks older apps
 

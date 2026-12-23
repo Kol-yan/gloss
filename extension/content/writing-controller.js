@@ -35,13 +35,18 @@
   // How long the window offers one Undo after an Accept, a Dismiss or a whole
   // "Fix all".
   const FIX_ALL_UNDO_MS = 10_000;
-  const UNTOUCHED_NOTE = "Edit this text to check it with AI.";
+  const UNTOUCHED_NOTE = "gloss checks only what you change.";
+  const CHANGES_ONLY_NOTE = "Only your changes were checked.";
+  // A long session keeps the newest sentences the person wrote.
+  const MAX_EDITED_SENTENCES = 500;
   const fields = new Map();
   const managedTimers = new Map();
   let enabled = false;
   let listening = false;
   // Codes of lib/api.mjs: the extension and its server no longer fit together.
   const UPDATE_NEEDED = new Set(["update_extension", "update_app", "update_server"]);
+  // Problems the panel names for what they are; others read as "Offline".
+  const NAMED_PROBLEMS = new Set([...UPDATE_NEEDED, "mac_unlinked"]);
   const SETUP_ERROR_MESSAGES = Object.freeze({
     provider_key_missing: "Add the provider key in gloss Settings, Providers.",
     model_not_selected: "Choose a model in gloss Settings, Models.",
@@ -168,15 +173,26 @@
     return a.start < b.end && b.start < a.end;
   }
 
-  function sentencesTouched(text, change) {
+  // The sentences an edit changed or made by splitting one. A neighbour that
+  // reads as before is not one of them, even right at the edge of the edit.
+  function sentencesTouched(before, text, change) {
     if (!change || !text) return [];
     const start = change.start;
     const end = change.newEnd;
-    const sentences = G.splitSentences(text);
-    const touched = sentences.filter((sentence) => end > start
-      ? sentence.start < end && start < sentence.end
-      : sentence.start <= start && start <= sentence.end);
-    return touched.map(({ start: from, end: to }) => ({ start: from, end: to }));
+    const shift = change.newEnd - change.oldEnd;
+    const previous = new Map(G.splitSentences(before).map((sentence) => [sentence.start, sentence.text]));
+    return G.splitSentences(text)
+      .filter((sentence) => sentence.start <= end && start <= sentence.end
+        && !(sentence.end <= start && previous.get(sentence.start) === sentence.text)
+        && !(sentence.start >= end && previous.get(sentence.start - shift) === sentence.text))
+      .map(({ start: from, end: to }) => ({ start: from, end: to }));
+  }
+
+  // Enter in the middle of a sentence, or taking such a break out again,
+  // changes no word. The pieces belong to the person only when the sentence did.
+  function onlyLineBreaks(before, after, change) {
+    const moved = before.slice(change.start, change.oldEnd) + after.slice(change.start, change.newEnd);
+    return moved.includes("\n") && !moved.trim();
   }
 
   function complementRanges(text, included) {
@@ -242,7 +258,7 @@
     if (!pending || !snapshot || snapshot.element !== state.element) return;
     if (snapshot.text !== pending.text) {
       const change = diff(pending.text, snapshot.text);
-      const touched = sentencesTouched(snapshot.text, change);
+      const touched = sentencesTouched(pending.text, snapshot.text, change);
       pending.assisted = G.moveAssistedRanges(pending.text, snapshot.text, pending.assisted);
       pending.typedRanges = moveUntouched(pending.typedRanges, change);
       pending.cloudRanges = moveUntouched(pending.cloudRanges, change)
@@ -326,9 +342,12 @@
       doc: G.createDoc(snapshot.text),
       typedRanges: [],
       cloudRanges: [],
-      // Exact sentences the person changed here (typed, deleted or pasted).
-      // Coming back to the field may look up these and nothing else.
+      // Exact sentences the person changed here (typed, deleted or pasted) or
+      // asked to check with the whole text. Only these leave the browser.
       editedSentences: new Set(),
+      // Sentences the page brought. Text typed right before one joins it until
+      // the typed sentence ends; then it is the page's sentence again.
+      pageSentences: new Set(G.splitSentences(snapshot.text).map((sentence) => sentence.text)),
       suggestionsContext: new Map(),
       dismissedSuggestions: new Map(),
       showDismissed: false,
@@ -366,6 +385,8 @@
       // Set by the panel's deliberate retry action; the next automatic batch
       // goes out as explicit intent for the exact visible scope, once.
       explicitCheck: false,
+      // The failed check was a check of the whole text: "Try again" repeats that.
+      wholeCheckFailed: false,
       settledTimers: new Set(),
       composing: null,
       pendingInput: null,
@@ -614,7 +635,7 @@
     clearManagedTimeout(state.checkTimer);
     if (checkingField || !identityFresh || !identity || state.personalKey !== identityKey(identity)) return;
     applySessionResults(state);
-    if (!state.checkSession.pending(state.text, (sentence) => sentenceAuthorized(state, sentence)).length) {
+    if (!state.checkSession.pending(state.text, (sentence) => mayLeave(state, sentence)).length) {
       state.checkDue = undefined;
       state.explicitCheck = false;
       return;
@@ -647,7 +668,7 @@
     // Focus alone sends nothing: a quoted letter or a form the site filled in
     // stays in the browser until the person changes a sentence of it. Answers
     // the extension already holds may be shown for any sentence.
-    const changed = (sentence) => state.editedSentences.has(sentence.text) && sentenceAuthorized(state, sentence);
+    const changed = (sentence) => mayLeave(state, sentence);
     const untouched = (sentence) => !state.editedSentences.has(sentence.text) && sentenceAuthorized(state, sentence);
     if (state.checkSession.pending(state.text, untouched).length) {
       await lookUpAnswers(state, (sentence) => sentenceAuthorized(state, sentence), true);
@@ -723,7 +744,7 @@
     const caret = F.selectionOffset(state.field, state.snapshot);
     const now = Date.now();
     const idle = state.editedAt === null ? UNFINISHED_PAUSE_MS : now - state.editedAt;
-    const permitted = (sentence) => sentenceAuthorized(state, sentence);
+    const permitted = (sentence) => mayLeave(state, sentence);
     const batch = state.checkSession.take(state.text, (_text, _occurrence, sentence) =>
       permitted(sentence) && (explicit || sentenceReady(sentence, caret, idle)));
     if (!batch) {
@@ -790,6 +811,7 @@
         scheduleAutoCheck(active);
       } else {
         state.checkSession.fail(batch);
+        state.wholeCheckFailed = explicit?.whole === true;
         state.checkError = error;
         state.aiSetupFailure = setupFailureMessage(error) ? error : null;
         state.aiSetupProvider = typeof answer?.provider === "string" ? answer.provider : null;
@@ -838,6 +860,15 @@
     return SETUP_ERROR_MESSAGES[error] ?? null;
   }
 
+  // Whether the text of this sentence may leave the browser for a check: the
+  // person changed it, or asked for exactly this check.
+  function mayLeave(state, sentence) {
+    const { scope } = state.explicitCheck || {};
+    if (scope) return rangesOverlap(scope, sentence);
+    return state.editedSentences.has(sentence.text) && sentenceAuthorized(state, sentence);
+  }
+
+  // Whether an answer gloss already holds may be shown for this sentence.
   function sentenceAuthorized(state, sentence) {
     if (textEpoch === 0) return true;
     const explicit = state.explicitCheck;
@@ -852,6 +883,26 @@
     state.explicitCheck = { scope };
     state.checkDue = Date.now();
     scheduleAutoCheck(state);
+  }
+
+  // The person asked for the whole text: from now on all of it may be sent.
+  function checkWholeText(state) {
+    if (!fieldStillValid(state)) return;
+    rememberOwnSentences(state, G.splitSentences(state.text));
+    checkOwnSentences(state, true);
+  }
+
+  // Sends every sentence that may leave and has no answer yet, without the
+  // typing pause. An answered sentence never goes out again.
+  function checkOwnSentences(state, whole = false) {
+    state.checkSession.retryFailed(state.text);
+    state.checkError = null;
+    state.wholeCheckFailed = false;
+    if (textEpoch > 0) state.intentRanges = [{ start: 0, end: state.text.length }];
+    state.explicitCheck = { scope: null, whole };
+    state.checkDue = Date.now();
+    scheduleAutoCheck(state);
+    requestRender();
   }
 
   function providerPauseFromAnswer(answer) {
@@ -985,14 +1036,28 @@
     return fieldStillValid(state) && identityKey(identity) === key && state.personalKey === key;
   }
 
-  // Keeps the changed sentences that are still in the text and adds the ones
-  // this edit touched. Text the page or gloss wrote never counts as changed.
-  function rememberEditedSentences(state, text, touched) {
-    const present = new Set(G.splitSentences(text).map((sentence) => sentence.text));
-    for (const sentence of state.editedSentences) {
-      if (!present.has(sentence)) state.editedSentences.delete(sentence);
+  // Text the page or gloss wrote never gets here. A sentence stays known after
+  // it left the text, so Undo brings it back as the person's own.
+  function rememberOwnSentences(state, sentences) {
+    for (const { text } of sentences) {
+      state.editedSentences.delete(text);
+      state.editedSentences.add(text);
     }
-    for (const { start, end } of touched) state.editedSentences.add(text.slice(start, end));
+    for (const text of state.editedSentences) {
+      if (state.editedSentences.size <= MAX_EDITED_SENTENCES) break;
+      state.editedSentences.delete(text);
+    }
+  }
+
+  // After a line break only: the pieces of sentences that were the person's.
+  function piecesOfOwnSentences(state, before, change, touched) {
+    const shift = change.newEnd - change.oldEnd;
+    const own = G.splitSentences(before).filter((sentence) => state.editedSentences.has(sentence.text))
+      .map(({ start, end }) => ({
+        start: start >= change.oldEnd ? start + shift : start,
+        end: end > change.start ? end + shift : end,
+      }));
+    return touched.filter((piece) => own.some((range) => rangesOverlap(range, piece)));
   }
 
   function rememberEdit(state, snapshot, trusted, authorized = null, modelEdit = trusted) {
@@ -1004,9 +1069,13 @@
     }
     const change = diff(before, after);
     state.explicitCheck = false;
-    state.intentRanges = authorized ? [authorized] : [];
-    const touched = sentencesTouched(after, change);
-    rememberEditedSentences(state, after, modelEdit ? touched : []);
+    let touched = sentencesTouched(before, after, change);
+    if (modelEdit && onlyLineBreaks(before, after, change)) touched = piecesOfOwnSentences(state, before, change, touched);
+    const own = modelEdit ? touched.filter(({ start, end }) => !state.pageSentences.has(after.slice(start, end))) : [];
+    rememberOwnSentences(state, own.map(({ start, end }) => ({ text: after.slice(start, end) })));
+    // All sentences changed since the texts were last cleared, not only the
+    // last one: a person types more than one before a pause.
+    state.intentRanges = authorized ? mergeRanges([...moveUntouched(state.intentRanges, change), authorized, ...own]) : [];
     state.typedRanges = moveUntouched(state.typedRanges, change);
     state.cloudRanges = moveUntouched(state.cloudRanges, change);
 
@@ -1055,6 +1124,8 @@
     if (state.activeTab === "learning") void loadLearning(state);
     return true;
   }
+
+  const CHECKED_NOT_TYPED = new Set(["insertFromPaste", "insertFromDrop", "insertReplacementText", "deleteByCut", "deleteByDrag"]);
 
   function inputTypeAllowed(type) {
     if (["insertText", "insertCompositionText", "insertFromComposition", "insertLineBreak", "insertParagraph"].includes(type)) return true;
@@ -1273,7 +1344,7 @@
       // confirmed again. Device-local checks do not depend on this request.
       if (identity || fields.size) clearPersonalState(null, answer?.error !== "signed_out");
       identityFresh = answer?.error === "signed_out";
-      state.personalStatus = answer?.error === "signed_out" || UPDATE_NEEDED.has(answer?.error)
+      state.personalStatus = answer?.error === "signed_out" || NAMED_PROBLEMS.has(answer?.error)
         ? answer.error : "unavailable";
       requestRender();
       return null;
@@ -1329,29 +1400,8 @@
     const identityEpochAtStart = identityGeneration;
     const snapshot = readCurrent(state);
     if (!snapshot || snapshot.text !== state.text) return;
-    if (state.text.length <= MAX_LOCAL_LENGTH) {
-      const typedOnly = unassistedTypedRanges(state);
-      if (!typedOnly.length || !hasFullyTypedToken(state.text, { start: 0, end: state.text.length }, typedOnly)) return;
-      const key = `${expectedKey}\u0000${state.documentId}\u0000${state.text}`;
-      if (state.evidenceTried.has(key)) return;
-      state.evidenceTried.add(key);
-      if (!learningViewStillActive(state, viewGeneration) || !sameIdentity(identity, expected)) return;
-      try {
-        const answer = await sender({
-          type: "writing-evidence", fieldId: state.fieldId, documentId: state.documentId,
-          text: state.text, assistedRanges: complementRanges(state.text, typedOnly), expectedIdentity: expected,
-          intent: intentFor("human-edit"),
-        });
-        if (answer?.error === "texts_forgotten") {
-          observeTextEpoch(answer);
-          if (!Number.isInteger(answer?.textEpoch)) dropCloudWork();
-          return;
-        }
-        if (learningViewStillActive(state, viewGeneration) && sameIdentity(identity, expected) && identityGeneration === identityEpochAtStart
-          && answer?.ok && responseIdentityMatches(answer, expected)) state.evidenceIds = answer.expressionIds ?? [];
-      } catch { /* Evidence is optional; no writing state is changed on failure. */ }
-      return;
-    }
+    // One changed sentence at a time: text the person did not write, such as a
+    // quoted letter, is no evidence and stays in the browser.
     for (const sentence of eligibleEvidenceSentences(state)) {
       if (!learningViewStillActive(state, viewGeneration) || !sameIdentity(identity, expected)) return;
       const typedOnly = unassistedTypedRanges(state);
@@ -1558,6 +1608,9 @@
     else if (UPDATE_NEEDED.has(state.personalStatus)) {
       problemLine({ kind: "update", target: state.personalStatus });
       retryIdentity = true;
+    } else if (state.personalStatus === "mac_unlinked") {
+      problemLine({ kind: "offline", reason: "This browser can't connect to gloss for Mac. Use Chrome, Edge, Brave, Arc, Dia, Vivaldi or Firefox." });
+      retryIdentity = true;
     } else if (!identityFresh && state.personalStatus === "unavailable") offline();
     else if (!identityFresh) status = "Checking your account…";
     else if (tab !== "checks" && state.personalStatus === "signed_out") problemLine({ kind: "signed_out" }, null, "sign-in");
@@ -1607,6 +1660,7 @@
       : state.dismissUndo ? { kind: "dismissed", count: state.dismissUndo.count } : null;
     const checksNotice = "";
     const unanswered = unansweredByAi(state);
+    const canCheckAll = !statusLine && (unanswered === "untouched" || unanswered === "changes_only");
     panel.render({
       tab,
       counts,
@@ -1616,11 +1670,12 @@
       dismissedSuggestions,
       dismissedAll,
       showDismissed: identityFresh && state.showDismissed,
-      scanning: state.localStatus === "pending" || (identityFresh && checkingField === state && state.checkSession.pending(state.text, (sentence) => sentenceAuthorized(state, sentence)).length > 0),
+      scanning: state.localStatus === "pending" || (identityFresh && checkingField === state && state.checkSession.pending(state.text, (sentence) => mayLeave(state, sentence)).length > 0),
       lastAction,
       waiting: unanswered === "waiting" && !statusLine,
       notChecked: statusLine?.reason ?? (unanswered === "signed_out" ? G.statusLineFor?.({ kind: "signed_out" })?.reason
-        : unanswered === "untouched" ? UNTOUCHED_NOTE : ""),
+        : unanswered === "untouched" ? UNTOUCHED_NOTE : unanswered === "changes_only" ? CHANGES_ONLY_NOTE : ""),
+      canCheckAll,
       checksNotice,
       todayWords: identityFresh ? todayFor(identity)?.words ?? [] : [],
       todayStatus: identityFresh && todayFor(identity) ? "ready" : "unavailable",
@@ -1633,22 +1688,12 @@
       applying: Boolean(state.applying || state.fixingAll),
     }, {
       onStatusAction: () => {
-        if (retryCheck) {
-          state.checkSession.retryFailed(state.text);
-          state.checkError = null;
-          // A deliberate retry is explicit intent for the exact visible scope;
-          // it sends only unanswered sentences, never `fresh`.
-          if (textEpoch > 0) {
-            explicitSentence(state, state.lastCaret ?? F.selectionOffset(state.field, state.snapshot));
-          } else {
-            state.explicitCheck = { scope: null };
-            state.checkDue = Date.now();
-            scheduleAutoCheck(state);
-          }
-        }
+        // A deliberate retry repeats the check that failed, no more than that.
+        if (retryCheck) checkOwnSentences(state, state.wholeCheckFailed);
         else if (retryIdentity) void refreshIdentity(state);
         else if (statusActionTarget) void sender({ type: "open", target: statusActionTarget });
       },
+      onCheckAll: () => checkWholeText(state),
       onSetup: () => void sender({ type: "open", target: "settings" }),
       onOpen: () => void refreshIdentity(state),
       onClose: () => {
@@ -1690,23 +1735,26 @@
   }
 
   // Why an empty window may not claim that all is good although nothing went
-  // wrong: the answer is still on its way, there is no account to ask, or the
-  // text was in the field before the person changed anything.
+  // wrong: the answer is still on its way, there is no account to ask, or part
+  // of the text was in the field before the person changed anything.
   function unansweredByAi(state) {
     if (state.localStatus === "pending") return "waiting";
-    if (!identityFresh) return UPDATE_NEEDED.has(state.personalStatus) || state.personalStatus === "unavailable" ? null : "waiting";
+    if (!identityFresh) return NAMED_PROBLEMS.has(state.personalStatus) || state.personalStatus === "unavailable" ? null : "waiting";
     if (!identity) return "signed_out";
     if (state.checkError === "ai_disabled") return null;
     const open = state.checkSession.pending(state.text, (sentence) => sentenceReady(sentence, null, 0));
     if (!open.length) return null;
-    return state.checkDue !== undefined || checkingField === state ? "waiting" : "untouched";
+    if (state.checkDue !== undefined || checkingField === state) return "waiting";
+    const own = (sentence) => state.editedSentences.has(sentence.text);
+    return G.splitSentences(state.text).some(own) && !open.some((range) => own({ text: state.text.slice(range.start, range.end) }))
+      ? "changes_only" : "untouched";
   }
 
   // Sentences whose AI check is running right now: a dashed grey underline
   // and a card that says the sentence is being checked.
   function checkingSentences(state) {
     if (!identityFresh || !identity || checkingField !== state || checkPausedUntil > Date.now()) return [];
-    return state.checkSession.pending(state.text, (sentence) => sentenceAuthorized(state, sentence)).map(({ start, end }) => ({
+    return state.checkSession.pending(state.text, (sentence) => mayLeave(state, sentence)).map(({ start, end }) => ({
       id: `checking:${start}:${end}`, checking: true, start, end, original: state.text.slice(start, end),
     }));
   }
@@ -1967,7 +2015,7 @@
     const start = view.sentenceGroup ? view.sentenceStart : view.start;
     const end = view.sentenceGroup ? view.sentenceEnd : view.end;
     if (!Number.isInteger(start) || !Number.isInteger(end)) return false;
-    const waiting = checkPausedUntil > Date.now() ? [] : state.checkSession.pending(state.text, (sentence) => sentenceAuthorized(state, sentence));
+    const waiting = checkPausedUntil > Date.now() ? [] : state.checkSession.pending(state.text, (sentence) => mayLeave(state, sentence));
     const sentence = G.splitSentences(state.text).find((part) => part.start <= start && end <= part.end);
     const scope = sentence ?? { start, end };
     return waiting.some((part) => part.start < scope.end && scope.start < part.end);
@@ -2636,16 +2684,30 @@
     }, 0);
   }
 
+  // A page can fill in text without an input event, such as a mail page that
+  // opens a shortened quote. It is taken in before the person's own edit, so
+  // the edit covers only what they changed.
+  function absorbPageText(state, snapshot) {
+    if (state.applying || state.composing || snapshot.text === state.text) return;
+    const change = diff(state.text, snapshot.text);
+    for (const { start, end } of sentencesTouched(state.text, snapshot.text, change)) {
+      state.pageSentences.add(snapshot.text.slice(start, end));
+    }
+    rememberEdit(state, snapshot, false);
+  }
+
   function onBeforeInput(event) {
     const target = asElement(event);
     if (!target || panel.isOwnNode(target) || ui.isOwnNode(target)) return;
     const state = stateFor(target);
     if (!state || state.composing) return;
     const snapshot = readCurrent(state);
-    const caret = snapshot ? F.selectionOffset(state.field, snapshot) : null;
+    if (!snapshot) return;
+    absorbPageText(state, snapshot);
+    const caret = F.selectionOffset(state.field, snapshot);
     state.pendingInput = {
       type: event.inputType, trusted: event.isTrusted === true, caret,
-      text: snapshot?.text, epoch: textEpoch,
+      text: snapshot.text, epoch: textEpoch,
     };
   }
 
@@ -2680,9 +2742,10 @@
       prior.epoch === textEpoch && prior.text === state.text && Number.isInteger(prior.caret) && Number.isInteger(at) &&
       G.attributedTextChange?.(state.text, snapshot.text, { start: prior.caret, end: prior.caret }, at, type);
     const typed = trusted && inputTypeAllowed(type);
-    // A paste is eligible for proofreading without counting as independent
-    // use of words. OS input can also insert a trusted replacement.
-    const modelEdit = typed || (trusted && ["insertFromPaste", "insertReplacementText"].includes(type));
+    // Text the person pasted or dropped in, or a sentence they cut from, is
+    // checked without counting as independent use of words. OS input can also
+    // insert a trusted replacement.
+    const modelEdit = typed || (trusted && CHECKED_NOT_TYPED.has(type));
     rememberEdit(state, snapshot, typed, authorized || null, modelEdit);
   }
 
@@ -2694,6 +2757,7 @@
     activate(state, { refresh: false, local: false });
     const snapshot = readCurrent(state);
     if (!snapshot) return;
+    absorbPageText(state, snapshot);
     state.composing = { before: snapshot.text, trusted: event.isTrusted === true, latest: snapshot };
     state.pendingInput = null;
   }

@@ -482,18 +482,14 @@ describe("active writing controller", () => {
     await h.advance(16);
 
     const newPhraseStart = input.value.lastIndexOf(phrase);
+    expect(newPhraseStart).toBeGreaterThan(firstStart);
     const learningItems = h.panel.model?.suggestions ?? [];
     expect(learningItems.filter((item: Message) => item.origin === "learning").map((item: Message) => item.start)).toEqual([newPhraseStart]);
-    const evidence = h.messages.find((message) => message.type === "writing-evidence");
-    expect(evidence?.documentId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
-    expect(evidence?.text).toBe(input.value);
-    expect(evidence?.assistedRanges).toEqual(expect.arrayContaining([
-      expect.objectContaining({ start: expect.any(Number), end: expect.any(Number) }),
-    ]));
-    const oldPhraseRange = { start: firstStart, end: firstStart + phrase.length };
-    const newPhraseRange = { start: newPhraseStart, end: newPhraseStart + phrase.length };
-    expect(evidence?.assistedRanges.some((range: Message) => range.start <= oldPhraseRange.start && range.end >= oldPhraseRange.end)).toBe(true);
-    expect(evidence?.assistedRanges.some((range: Message) => range.start < newPhraseRange.end && newPhraseRange.start < range.end)).toBe(false);
+    // The undone phrase stands in a sentence the person did not write, so that
+    // sentence is not sent at all.
+    const evidence = h.messages.filter((message) => message.type === "writing-evidence");
+    expect(evidence.map(({ text, assistedRanges }) => ({ text, assistedRanges }))).toEqual([{ text: phrase, assistedRanges: [] }]);
+    expect(evidence[0].documentId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
   });
 
   it("keeps help assisted when native Undo and later typing arrive before Apply confirmation", async () => {
@@ -536,15 +532,14 @@ describe("active writing controller", () => {
     h.panel.tab("learning");
     await h.flush();
     await h.advance(16);
-    const evidence = h.messages.find((message) => message.type === "writing-evidence");
-    expect(evidence?.text).toBe(finalText);
-    const ranges = evidence?.assistedRanges as { start: number; end: number }[];
-    const restoredStart = finalText.indexOf("goed");
-    const laterStart = finalText.lastIndexOf("goed");
-    const newTokenStart = finalText.indexOf("trulytyped");
-    expect(ranges.some((range) => range.start <= restoredStart && range.end >= restoredStart + 4)).toBe(true);
-    expect(ranges.some((range) => range.start < laterStart + 4 && laterStart < range.end)).toBe(false);
-    expect(ranges.some((range) => range.start < newTokenStart + "trulytyped".length && newTokenStart < range.end)).toBe(false);
+    const evidence = h.messages.filter((message) => message.type === "writing-evidence");
+    const later = evidence.find((message) => message.text === "I also used goed and trulytyped.");
+    expect(later?.assistedRanges).toEqual([]);
+    // The restored word was written by gloss: no evidence calls it the person's.
+    for (const message of evidence.filter((item) => item !== later)) {
+      expect(message.text).toBe("I goed.");
+      expect(message.assistedRanges.some((range: Message) => range.start <= 2 && range.end >= 6)).toBe(true);
+    }
   });
 
   it("sends one batch while checking and none after the panel closes", async () => {
@@ -1275,7 +1270,7 @@ describe("active writing controller", () => {
         })),
       };
     } });
-    const input = h.field("The first sentence stays the same.");
+    const input = h.field("");
     await h.flush();
     h.change(input, "The first sentence stays the same. A second sentence arrives.");
     await h.advance(2500);
@@ -2861,7 +2856,7 @@ describe("wave 2 memory lookup and pauses", () => {
     expect(modelChecks(h)).toHaveLength(0);
   });
 
-  it("sends nothing for a long prefilled field until an edit, then ready sentences in back-to-back batches", async () => {
+  it("sends the changed sentence of a long prefilled field, and the rest in back-to-back batches only on request", async () => {
     const h = harness({ handler: (message) => message.type === "check" && message.memoryOnly ? unknownAll(message) : undefined });
     const sentences = Array.from({ length: 12 }, (_, index) => `Sentence number ${index} is here.`);
     const input = h.field(sentences.join(" "));
@@ -2873,11 +2868,11 @@ describe("wave 2 memory lookup and pauses", () => {
     h.change(input, edited);
     await h.advance(1500);
     await h.flush();
-    expect(modelChecks(h).map((message) => message.sentences.length)).toEqual([8, 4]);
-    expect(modelChecks(h)[0].sentences).toEqual(sentences.slice(0, 8));
-    expect(modelChecks(h)[1].sentences).toEqual([
-      ...sentences.slice(8, 11), "Sentence number 11 is here!",
-    ]);
+    expect(modelChecks(h).map((message) => message.sentences)).toEqual([["Sentence number 11 is here!"]]);
+    h.panel.handlers.onCheckAll();
+    await h.advance(1500);
+    await h.flush();
+    expect(modelChecks(h).slice(1).map((message) => message.sentences)).toEqual([sentences.slice(0, 8), sentences.slice(8, 11)]);
   });
 
   it("retries only unanswered sentences without fresh", async () => {
@@ -2948,7 +2943,7 @@ describe("wave 2 memory lookup and pauses", () => {
     await h.advance(10_000);
     expect(memoryChecks(h)).toHaveLength(0);
     expect(modelChecks(h)).toHaveLength(0);
-    expect(h.panel.model?.notChecked).toBe("Edit this text to check it with AI.");
+    expect(h.panel.model?.notChecked).toBe("gloss checks only what you change.");
     expect(h.panel.model?.waiting).toBe(false);
   });
 
@@ -2974,9 +2969,7 @@ describe("wave 2 memory lookup and pauses", () => {
     expect(modelChecks(h)).toHaveLength(0);
   });
 
-  it("T1: the first edit of a filled-in field sends each sentence once at 1500 ms and nothing more by 5000 ms", async () => {
-    // The engine answers sentences it already knows from its own memory
-    // (tests/server/writing-reuse.test.ts), so the model sees only the new one.
+  it("T1: the first edit of a filled-in field sends the changed sentence once at 1500 ms and nothing more by 5000 ms", async () => {
     const h = harness();
     const input = h.field("She go to school. My brother have two cats.");
     await h.flush();
@@ -2986,7 +2979,7 @@ describe("wave 2 memory lookup and pauses", () => {
     expect(modelChecks(h)).toHaveLength(0);
     await h.advance(1);
     await h.flush();
-    expect(modelChecks(h).map((message) => message.sentences)).toEqual([["She go to schools.", "My brother have two cats."]]);
+    expect(modelChecks(h).map((message) => message.sentences)).toEqual([["She go to schools."]]);
     await h.advance(3500);
     expect(modelChecks(h)).toHaveLength(1);
     h.change(input, "She go to school now. My brother have two cats.");
@@ -3340,7 +3333,7 @@ describe("check memory guarantees T13-T18", () => {
     await h.flush();
     h.deliverExt({ type: "check-memory.result", readAt: 1, nextReadAt: 8001, textEpoch: 0, decisionsRevision: 5, settingsRevision: "s1", keys: ["k1"] });
     await h.flush();
-    h.change(input, `${threeSentences} `);
+    h.change(input, `Today ${threeSentences}`);
     await h.advance(4000);
     await h.flush();
     expect(memoryChecks(h)).toHaveLength(0);

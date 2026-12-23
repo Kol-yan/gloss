@@ -52,7 +52,10 @@ On-device checks work without a workspace. For AI suggestions or My words,
 choose one of these options.
 
 - **Mac app.** Start gloss. With the default server setting, the extension
-  looks for the app's local engine automatically.
+  connects to it by itself, also when the app starts later than the browser,
+  restarts or moves to another folder. This works in Chrome, Chromium, Edge,
+  Brave, Arc, Dia, Vivaldi and Firefox. A browser installed while the app runs
+  is added within a minute.
 - **Your own server.** Open the editor in the same browser to start a session.
   In the extension, go to **Settings** → **Advanced**, enter your server
   address, choose **Save address**, then **Check connection**. For the
@@ -60,11 +63,13 @@ choose one of these options.
   For `npm run start:local` use `http://127.0.0.1:4173` with private
   guest access enabled.
 
-With the default or a loopback address, the extension looks for the Mac
-engine first. If it cannot find the engine, requests can go to the saved
-address, which defaults to `https://gloss.li`. The public site does not
-create new guest workspaces. An explicit non-loopback custom address
-disables automatic discovery.
+With the default or a loopback address, the extension asks the Mac app
+first. If the app is closed, requests can go to the saved address, which
+defaults to `https://gloss.li`. The public site does not create new guest
+workspaces. If the app runs but cannot be used, no request goes elsewhere: the
+extension says **Update gloss for Mac**, **Update the gloss extension** or
+that this browser can't connect. An explicit non-loopback custom address turns
+the Mac app off for the extension.
 
 Pages that were open before the extension was installed or updated need a
 reload before highlighting and checks work there.
@@ -88,13 +93,14 @@ locally. Open a marked word or the gloss button to review suggestions.
 When a workspace and provider are available, eligible text can also be
 sent for proofreading automatically after typing pauses.
 
-Only trusted in-field typing and composition edits make a sentence eligible
-for remote proofreading. Initial field text, paste, drop,
-**Apply** and **Undo** do not trigger remote analysis by themselves and never
-count as your own-use. Existing or assisted text may still appear as context in
-a sentence changed by qualifying typing or in qualifying Learning evidence;
-the evidence request marks assisted ranges. AI and Learning work only in
-supported fields in matching HTTP and HTTPS frames; site settings follow the
+Only sentences you changed are sent for proofreading: typed, pasted, dropped in,
+or cut from. A quoted letter, a form the site filled in and every sentence you
+did not touch stay on the page, and a sentence that has an answer is not sent
+again. The window then says **Only your changes were checked.** and offers
+**Check all text**, which sends the rest of the field once. When you type right
+in front of someone else's sentence, the two count as one until yours ends.
+Initial text, paste, drop, **Apply** and **Undo** never count as your own use
+of a word. AI and Learning work only in supported fields in matching HTTP and HTTPS frames; site settings follow the
 top-level tab. Password, read-only, disabled and opted-out fields are
 excluded, and so are fields whose name or label asks for a secret, such as a
 recovery phrase or a private key. The gloss app's own pages use their own checks.
@@ -109,6 +115,7 @@ dismissals stay on your device.
 | Permission | Why |
 |---|---|
 | `contextMenus` | The **Add to My words** and **Check with gloss** items. |
+| `nativeMessaging` | Lets the extension connect to gloss for Mac on this computer, and to no other program. |
 | `storage` | Your settings, on this device only. |
 | `http://*/*`, `https://*/*` host permissions | Run content scripts on web pages and send requested cloud features to the configured gloss server, including gloss.li and optional localhost. |
 | Content scripts on `http://*/*` and `https://*/*` | Find supported writing fields in matching frames and, when enabled, highlight My words. Site settings follow the top-level tab. |
@@ -130,15 +137,18 @@ exposed to web pages.
   in stays on the page until you edit the field. Coming back to a field asks the
   server for saved answers only about sentences you changed there. Fixes the
   extension still holds in its own memory can show for any text.
+- **The link to gloss for Mac**: the browser starts a small helper from the app
+  for this extension only, by its ID. No other extension, web page or program
+  can use the link. The extension asks it for the address and session of the
+  app's engine, which stay in memory, and says whether it looks after this
+  browser's text fields. No page address or text passes there.
 - **Sent to your configured gloss server**: identity and word-list requests;
   the word you add and an optional surrounding sentence of up to 200
   characters, eligible sentences for proofreading, learning requests and
-  AI suggestion decisions. A learning evidence request may include up to 6,000
-  characters with assisted-range offsets, only when the field contains a fully
-  typed token. Longer fields use eligible changed sentences instead of the
-  whole field. Initial text, paste, drop, **Apply** and **Undo** do not qualify
-  as typed input. Existing or assisted text may be included as context when
-  separate typed-input rules pass. Requests include your gloss session cookie
+  AI suggestion decisions. A learning evidence request carries one sentence you
+  changed, with the offsets of parts you did not type, and only when it contains
+  a word you typed in full. The whole field is sent only after
+  **Check all text**. Requests include your gloss session cookie
   and omit the page URL, title and referrer.
 - **Identity**: cloud requests are bound to the learner and server origin
   returned by gloss. A learner change clears personal word and suggestion
@@ -189,6 +199,7 @@ Files:
 | `lib/extension-api.js`, `lib/extension-api.mjs` | Shared browser API selection and context-menu creation behavior. |
 | `capture.mjs` | Server address rules, words for **Add to My words**, the editor capture URL. |
 | `lib/api.mjs` | Requests to the server and reading their answers. |
+| `lib/native-link.mjs` | The link to gloss for Mac: the engine's address, whose text fields these are, connecting again. |
 | `lib/router.mjs` | Background message handling, caches, pauses, toast wording. |
 | `lib/settings.mjs` | Stored settings and per-site checks. |
 | `lib/status.mjs` | Popup and settings status lines. |
@@ -296,8 +307,8 @@ or a browser in daily use.
   disappears when Firefox quits. It was checked in headless Firefox 161 on
   macOS with local fixtures and a mock server: underlines and the badge in a
   plain textarea and a contenteditable field, the hover card, Accept, the
-  writing panel, and turning a site off. Not checked in Firefox: the Mac app
-  bridge and `gloss://` links, the toolbar popup opened from the toolbar, the
+  writing panel, and turning a site off. Not checked in Firefox: the link to
+  the Mac app and `gloss://` links, the toolbar popup opened from the toolbar, the
   context menu, Windows and Linux, Firefox for Android (declared as 142 or
   newer but never run), and long-running AI checks with a real model. The
   automated extension-loading tests still target Chromium only; the Firefox
@@ -310,10 +321,9 @@ or a browser in daily use.
   CodeMirror and canvas editors are unsupported.
 - Local checks process at most 6,000 characters. Longer fields are checked in
   a window around a collapsed caret; without a usable caret position they are
-  skipped. Detection, AI proofreading and long-field evidence use at most
-  eight eligible changed sentences per operation. A qualifying Learning
-  evidence request for a field up to 6,000 characters can include the current
-  field text.
+  skipped. AI proofreading sends at most eight sentences per request.
+- Text a page inserts by itself without telling the field (no input event)
+  counts as the page's text, not as yours.
 - The extension uses the gloss session cookie and stores no provider API key.
   A workspace that uses a key pasted in the web app is not supported by the
   extension; use the Mac app or a server with its own key.

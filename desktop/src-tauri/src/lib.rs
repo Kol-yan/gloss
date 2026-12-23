@@ -6,6 +6,8 @@ mod api;
 mod audio;
 mod auto_check;
 #[cfg(target_os = "macos")]
+mod browser_link;
+#[cfg(target_os = "macos")]
 mod browser_ownership;
 #[cfg(target_os = "macos")]
 mod browser_peer;
@@ -565,7 +567,15 @@ pub fn run() {
             *lock(&app_state.engine_problem) = Some(engine::STARTING_NOTICE);
             app.manage(app_state);
             app.manage(EngineControl { process: Arc::default(), address_file: engine_address_file });
-            windows::start_presence_listener(app.handle().clone());
+            #[cfg(target_os = "macos")]
+            {
+                let changed_app = app.handle().clone();
+                browser_ownership::set_change_callback(Some(Arc::new(move |pid| {
+                    check::browser_ownership_changed(&changed_app, pid);
+                })));
+                browser_link::start(app.handle());
+            }
+            windows::start_presence_listener();
 
             let handle = app.handle().clone();
             tray::build(&handle)?;
