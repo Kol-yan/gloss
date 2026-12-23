@@ -794,12 +794,17 @@ export const OPEN_ROUND_EXTRA_REASON = "You saved this word just now.";
 // `extraAllowed`: the round has not yet taken its one extra saved word. Such a
 // word does not count against the daily limit of new words (its "introduced"
 // day stays empty), because the learner chose it from their own text.
+// `ignoreShowLimits`: starting a new round for a word the learner explicitly
+// chose (the "Practice now" button) ignores the daily-shows and
+// consecutive-sessions limits; joining an open round or a word saved from
+// text keeps them.
 export function pickSavedWordForOpenRound(
   tx: DatabaseSync,
   learnerId: string,
   expressionId: string,
   now: Date,
   extraAllowed = false,
+  ignoreShowLimits = false,
 ): SessionWord | null {
   if (!learnerId) throw new TypeError("A learner id is required");
   materializeSavedWords(tx, learnerId, now);
@@ -809,7 +814,7 @@ export function pickSavedWordForOpenRound(
   const nowMs = now.getTime();
   const due = word.nextAt === null || (Number.isFinite(Date.parse(word.nextAt)) && Date.parse(word.nextAt) <= nowMs);
   if (!due) return null;
-  if ((word.dailyShows ?? 0) >= MAX_DAILY_SHOWS || (word.consecutiveSessions ?? 0) >= MAX_CONSECUTIVE_SESSIONS) return null;
+  if (!ignoreShowLimits && ((word.dailyShows ?? 0) >= MAX_DAILY_SHOWS || (word.consecutiveSessions ?? 0) >= MAX_CONSECUTIVE_SESSIONS)) return null;
   if (reservedExpressions(tx, learnerId).has(word.normalized)) return null;
   const today = now.toISOString().slice(0, 10);
   if (isBrandNew(word)) {

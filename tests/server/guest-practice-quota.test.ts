@@ -23,4 +23,28 @@ describe("guest practice allowance", () => {
       ...deps, now: new Date("2026-11-05T00:00:00.000Z"),
     }).sessionId).toBeTruthy();
   });
+
+  it("still refuses a new round with a chosen word once the allowance is spent, but replays without spending", () => {
+    const id = insertLearner(temp.db, "guest");
+    const learner = { id, displayName: "Guest", quotaProfile: "guest" as const };
+    const deps = { db: temp.db, now, config };
+    const requestId = crypto.randomUUID();
+    const first = preparePracticeSession(learner, { requestId }, deps);
+    let latest = first;
+    for (let i = 0; i < 2; i++) latest = preparePracticeSession(learner, { requestId: crypto.randomUUID() }, deps);
+    const foreignId = crypto.randomUUID();
+    // A plain new round is refused once the allowance is spent; offering a
+    // foreign word cannot spend it either, and only continues the open round.
+    expect(() => preparePracticeSession(learner, { requestId: crypto.randomUUID() }, deps))
+      .toThrow(QuotaExceededError);
+    const sessionsBefore = Number((temp.db.prepare("SELECT COUNT(*) AS n FROM practice_sessions WHERE learner_id = ?")
+      .get(id) as { n: number }).n);
+    expect(sessionsBefore).toBe(3);
+    const continued = preparePracticeSession(learner, { requestId: crypto.randomUUID(), expressionId: foreignId }, deps);
+    expect([first.sessionId, latest.sessionId]).toContain(continued.sessionId);
+    expect(Number((temp.db.prepare("SELECT COUNT(*) AS n FROM practice_sessions WHERE learner_id = ?")
+      .get(id) as { n: number }).n)).toBe(3);
+    expect(preparePracticeSession(learner, { requestId, expressionId: foreignId }, deps).sessionId)
+      .toBe(first.sessionId);
+  });
 });

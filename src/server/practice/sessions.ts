@@ -197,6 +197,23 @@ export function preparePracticeSession(
       return String(existing.id);
     }
 
+    // A saved word chosen to practise now joins the round that is already
+    // open instead of starting a second one. No room (or a word that cannot
+    // join) simply continues that round; no guest quota is spent, because
+    // no new session is created. Any open round is continued as-is, even
+    // one whose every task is already answered: a reload after the last
+    // answer (before the summary) must not start a second round and hide
+    // the first round's result.
+    if (input.expressionId) {
+      addSavedWordToOpenRound(learner.id, input.expressionId, { db: tx, now: nowDate });
+      const open = tx.prepare(
+        `SELECT id FROM practice_sessions
+         WHERE learner_id = ? AND status IN ('preparing', 'ready')
+         ORDER BY created_at DESC, rowid DESC LIMIT 1`,
+      ).get(learner.id) as Row | undefined;
+      if (open) return String(open.id);
+    }
+
     const current = tx.prepare("SELECT quota_profile, funding_source FROM learners WHERE id = ? AND deleted_at IS NULL").get(learner.id);
     if (!current) throw new UnauthorizedError();
     if ((current.quota_profile === "guest" || current.quota_profile === "local")
@@ -211,7 +228,32 @@ export function preparePracticeSession(
 
     // Selection reserves new-word places, so replay lookup must happen first
     // and both operations must share this write transaction.
-    const picked = pickSessionWords(learner.id, size, { db: tx, now: nowDate }).slice(0, size);
+    let picked = pickSessionWords(learner.id, size, { db: tx, now: nowDate }).slice(0, size);
+    // The learner's chosen saved word must be in this new round. It takes
+    // the place of the last engine-picked word when the engine did not pick
+    // it itself, so the round does not grow. A foreign, unknown or hidden
+    // word is not the learner's to practise and yields an ordinary round.
+    let requestedWord: SessionWord | null = null;
+    if (input.expressionId) {
+      // A word with no meaning yet (neither saved nor in the curated starter
+      // stock, the same rule as joining an open round) is not substituted
+      // into the new round: an ordinary round starts instead. A word with no
+      // saved expression row (a starter word) keeps the curated fallback.
+      const chosenExpression = tx.prepare(
+        "SELECT text, meaning FROM expressions WHERE id = ? AND learner_id = ?",
+      ).get(input.expressionId, learner.id) as Row | undefined;
+      const hasMeaning = !chosenExpression
+        || Boolean(String(chosenExpression.meaning ?? "").trim())
+        || Boolean(starterEntry(String(chosenExpression.text))?.definition?.trim());
+      if (hasMeaning) {
+        // The learner's explicit choice starts the round with this word even
+        // when the show limits (daily shows, last sessions) would skip it.
+        requestedWord = pickSavedWordForOpenRound(tx, learner.id, input.expressionId, nowDate, true, true);
+        if (requestedWord && !picked.some((word) => word.expressionId === requestedWord!.expressionId)) {
+          picked = picked.length > 0 ? [...picked.slice(0, -1), requestedWord] : [requestedWord];
+        }
+      }
+    }
     // Words of the day that still need the learner's own sentence today join
     // the engine's choice; the rest of the lesson stays the engine's.
     // The rule shapes the full lesson only; a shorter round requested through
@@ -220,7 +262,18 @@ export function preparePracticeSession(
       ? readLessonWordsOfTheDay(tx, learner, nowDate, config, deps.providerAccess)
       : { applies: false, words: [] };
     const plan = daily.applies ? planLesson(picked, daily.words, size) : { words: picked, ownSentence: [] };
-    const selected = plan.words;
+    let selected = plan.words;
+    // The words-of-the-day plan may have replaced the chosen word again;
+    // the learner's explicit choice stays mandatory, taking the last place
+    // that is not a word-of-the-day sentence task when one is free.
+    if (requestedWord && !selected.some((word) => word.expressionId === requestedWord!.expressionId)) {
+      const ownSentenceIds = new Set(plan.ownSentence);
+      let replaceIndex = selected.findLastIndex((word) => !ownSentenceIds.has(word.expressionId));
+      if (replaceIndex < 0) replaceIndex = selected.length - 1;
+      selected = replaceIndex >= 0
+        ? selected.map((word, index) => (index === replaceIndex ? requestedWord! : word))
+        : [requestedWord];
+    }
     const snapshots = selected.flatMap((word) => {
       const expression = tx.prepare(
         "SELECT id, meaning, ipa FROM expressions WHERE id = ? AND learner_id = ?",
@@ -246,9 +299,16 @@ export function preparePracticeSession(
       const task = choosePracticeTask({ ...choice, transparent: curated?.transparent ?? false, polysemous: Boolean(curated?.senses?.length), initialRung, variationIndex: ordinal + variationOffset });
       return { word, meaning, ipa, ordinal, choice, task, routed: Boolean(curated?.transparent) || (Boolean(curated?.senses?.length) && task.taskType === "define_in_own_words") };
     });
-    const lesson = softOpening(daily.applies
+    const orderedLesson = daily.applies
       ? dailyLessonOrder(taskRows, plan.ownSentence)
-      : engineLessonOrder(tx, learner.id, taskRows, config));
+      : engineLessonOrder(tx, learner.id, taskRows, config);
+    // The chosen word stands first, unless the soft opening below moves a
+    // cold free-answer task behind a gentler first task.
+    const requestedFirst = input.expressionId
+      ? orderedLesson.filter((entry) => entry.row.word.expressionId === input.expressionId)
+        .concat(orderedLesson.filter((entry) => entry.row.word.expressionId !== input.expressionId))
+      : orderedLesson;
+    const lesson = softOpening(requestedFirst);
     const total = taskRows.length;
     const status = total === 0 ? "empty" : "preparing";
     tx.prepare(
@@ -1663,8 +1723,7 @@ function safePracticeSituation(candidate: string, word: string): string {
   return templateSituation(word);
 }
 
-// senseTokens/shownSenseFor/otherSensesFor live in ./senses (shared with the
-// curated /practice?expression= path in tasks.ts/attempts.ts).
+// senseTokens/shownSenseFor/otherSensesFor live in ./senses.
 
 // What a hint may say about the meaning in this task. Tasks that show the word
 // ask for its meaning, so the meaning stays secret and the word does not.

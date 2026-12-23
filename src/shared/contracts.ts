@@ -518,6 +518,11 @@ export type ExpressionsResponse = z.infer<typeof ExpressionsResponse>;
 export const PracticeSessionPrepareRequest = z.object({
   requestId: z.uuid(),
   size: z.number().int().min(1).max(8).optional(),
+  // The saved word the learner chose to practise now (My words button). It
+  // joins an open round when there is room, or takes the place of the last
+  // engine-picked word in a new round. A foreign, hidden or unknown id is
+  // ignored: an ordinary round is prepared.
+  expressionId: z.uuid().optional(),
 }).strict();
 export type PracticeSessionPrepareRequest = z.infer<typeof PracticeSessionPrepareRequest>;
 

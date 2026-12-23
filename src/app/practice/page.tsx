@@ -1,7 +1,6 @@
 import type { Metadata } from "next";
 import { Suspense } from "react";
 import { PracticeSession, PracticeSessionLoading } from "@/components/practice-session";
-import { PracticeRoute } from "@/features/practice/practice-route";
 import type { PracticeFixtureName } from "@/lib/practice-session-fixtures";
 import { redirect } from "next/navigation";
 import { connection } from "next/server";
@@ -51,7 +50,6 @@ async function PracticePageContent({ searchParams }: { searchParams: SearchParam
     if (!learner) return <PracticeEntryGate />;
   }
   const expressionId = typeof query.expression === "string" ? query.expression : undefined;
-  if (expressionId) return <PracticeRoute />;
 
-  return <PracticeSession initialFixture={fixture} />;
+  return <PracticeSession initialFixture={fixture} expressionId={expressionId} />;
 }
