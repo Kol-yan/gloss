@@ -174,7 +174,7 @@ export function statusLineFor(problem: StatusProblem, nowMs: number = Date.now()
         text: problem.target === "update_app" ? "Update gloss for Mac"
           : problem.target === "update_server" ? "Update your gloss server" : "Update the gloss extension",
         action: { id: "retry", label: "Try again" },
-        reason: "The extension and gloss are too far apart in version to work together.",
+        reason: "This version of gloss and the server it uses are too far apart to work together.",
         autoHideMs: null,
       };
     case "device_unavailable":
