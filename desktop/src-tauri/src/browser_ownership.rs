@@ -782,7 +782,7 @@ mod tests {
         assert!(validate_prelude(b"GET / HTTP/1.1\r\nHost: 127.0.0.1:47931\r\nConnection: close\r\n\r\n").is_none());
         assert!(
             validate_prelude(
-                b"GET /connection HTTP/1.1\r\nHost: 127.0.0.1:47931\r\nX-Gloss-Extension-Client: gloss\r\n\r\n"
+                b"POST /connection HTTP/1.1\r\nHost: 127.0.0.1:47931\r\nX-Gloss-Extension-Client: gloss\r\n\r\n"
             )
             .is_none()
         );
