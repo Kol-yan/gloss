@@ -670,7 +670,7 @@ describe("practice session API", () => {
     await continuePracticePreparation(learner.learner.id, session.sessionId, { provider: "meta" });
     const exercise = nextPracticeExercise(learner.learner.id, session.sessionId).exercise;
     expect(exercise).toMatchObject({ taskType: "define_in_own_words", answerMode: "output" });
-    expect(exercise?.prompt).toContain("Explain");
+    expect(exercise?.prompt).toBe("What does it mean? Use your own words.");
     expect(harness.qualityInputs).toHaveLength(0);
   });
 

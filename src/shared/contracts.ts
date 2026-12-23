@@ -736,6 +736,10 @@ export const PracticeSessionFinishWord = z.object({
   // Additive: how the answer went, in plain words ("Correct", "Skipped").
   outcome: z.enum(["correct", "hinted", "almost", "missed", "skipped", "unchecked"]).optional(),
   note: z.string().max(60).optional(),
+  // Additive: what the finished screen shows when a row is opened, taken from
+  // the stored answer. Absent for words that were never answered.
+  meaning: z.string().max(500).optional(),
+  example: z.string().max(500).optional(),
 }).strict();
 export type PracticeSessionFinishWord = z.infer<typeof PracticeSessionFinishWord>;
 

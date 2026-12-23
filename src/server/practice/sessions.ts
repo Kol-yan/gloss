@@ -50,6 +50,7 @@ import {
 import { unavailablePracticeOutput, type PracticeOutputEvaluation } from "./output-evaluation";
 import { HIDDEN_CUE_AFTER_MS } from "./recall";
 import { containsPhrase, normalizeForMatch } from "./text";
+import { matchExpressions } from "@/shared/suggestions/expression-matches";
 import { leaksExpression, templateSituation } from "./situation";
 import {
   pickSessionWords,
@@ -1840,8 +1841,29 @@ function validateAndStoreExercise(input: {
   };
 }
 
+// Own-answer tasks show the word as the heading, so the question never repeats
+// it; a curated context sentence gets its own block with the phrase marked.
+// Display only: the stored prompt stays what hints and grading were built on.
+export function outputTaskPresentation(taskType: PracticeTaskType, word: string, meaning: string): {
+  sentence: string; markedExpression: { start: number; end: number } | null; prompt: string;
+} {
+  const none = { sentence: "", markedExpression: null };
+  if (taskType !== "define_in_own_words") return { ...none, prompt: "Write one sentence with this expression." };
+  const context = shownSenseFor(word, meaning)?.shown.example?.trim();
+  const match = context ? matchExpressions(context, [{ id: "", text: word, meaning: "", familiarity: "new" }])[0] : undefined;
+  if (!context || !match) return { ...none, prompt: "What does it mean? Use your own words." };
+  return {
+    sentence: context,
+    markedExpression: { start: match.start, end: match.end },
+    prompt: `What does \u201C${context.slice(match.start, match.end)}\u201D mean in this sentence?`,
+  };
+}
+
 function publicExercise(item: ItemRow, db: DatabaseSync) {
   const exercise = parseStoredExercise(item, db);
+  const presentation = exercise.answerMode === "output"
+    ? outputTaskPresentation(exercise.taskType, String(item.word_text), String(item.meaning))
+    : null;
   const choice = readTaskChoice(db, item.learner_id, item.expression_id);
   const hintLevel = Math.min(Number(item.hint_level ?? 0), exercise.hintSteps.length);
   return PracticeSessionExercise.parse({
@@ -1853,10 +1875,10 @@ function publicExercise(item: ItemRow, db: DatabaseSync) {
     isFallback: exercise.isFallback,
     isWordOfDay: exercise.isWordOfDay ?? false,
     situation: exercise.situation ?? null,
-    sentence: exercise.sentence,
-    prompt: exercise.prompt,
+    sentence: presentation?.sentence ?? exercise.sentence,
+    prompt: presentation?.prompt ?? exercise.prompt,
     instruction: exercise.instruction,
-    markedExpression: exercise.markedExpression,
+    markedExpression: presentation ? presentation.markedExpression : exercise.markedExpression,
     options: exercise.options,
     hintLevel,
     hintStepCount: exercise.hintSteps.length,
@@ -2134,13 +2156,13 @@ function buildFinishWords(
   now: Date,
 ): NonNullable<FinishResponse["words"]> {
   const items = tx.prepare(
-    `SELECT id, ordinal, expression_id, word_text, word_status, answer_json, output_evaluation_json,
+    `SELECT id, ordinal, expression_id, word_text, meaning, word_status, answer_json, output_evaluation_json,
        answer_correct, hint_used, dont_know
      FROM practice_session_items
      WHERE learner_id = ? AND session_id = ? AND status = 'answered'
      ORDER BY ordinal`,
   ).all(learnerId, sessionId) as Array<{
-    id: string; ordinal: number; expression_id: string; word_text: string;
+    id: string; ordinal: number; expression_id: string; word_text: string; meaning: string;
     word_status: string; answer_json: string | null; output_evaluation_json: string | null;
     answer_correct: number | null; hint_used: number; dont_know: number;
   }>;
@@ -2156,6 +2178,7 @@ function buildFinishWords(
         checked: false,
         outcome: "skipped" as const,
         note: "Skipped",
+        ...finishDetails(item),
       };
     }
     if (isUnavailableFinishAnswer(tx, learnerId, String(item.id), item.answer_json, item.output_evaluation_json)) {
@@ -2167,6 +2190,7 @@ function buildFinishWords(
         checked: false,
         outcome: "unchecked" as const,
         note: "Not checked",
+        ...finishDetails(item),
       };
     }
     const progress = tx.prepare(
@@ -2187,19 +2211,43 @@ function buildFinishWords(
       status,
       comesBackText,
       checked: true,
-      ...finishOutcome(item),
+      ...finishDetails(item),
+      ...finishOutcome(item, isAlmostFinishAnswer(tx, learnerId, String(item.id), item.answer_json, item.output_evaluation_json)),
     };
   });
+}
+
+// The meaning and example the learner already saw on the answer card.
+function finishDetails(item: { meaning: string; answer_json: string | null }): { meaning?: string; example?: string } {
+  const meaning = (finishAnswerVerdict(item.answer_json, "meaning") ?? String(item.meaning)).trim().slice(0, 500);
+  const example = (finishAnswerVerdict(item.answer_json, "example") ?? "").trim().slice(0, 500);
+  return { ...(meaning ? { meaning } : {}), ...(example ? { example } : {}) };
+}
+
+// The same three places the "correct" count reads, so a row never disagrees
+// with the number in the title.
+function isAlmostFinishAnswer(
+  tx: DatabaseSync,
+  learnerId: string,
+  itemId: string,
+  answerJson: string | null,
+  outputEvaluationJson: string | null,
+): boolean {
+  if (finishAnswerVerdict(answerJson, "aiVerdict") === "almost") return true;
+  if (finishAnswerVerdict(outputEvaluationJson, "verdict") === "almost") return true;
+  return Boolean(tx.prepare(
+    `SELECT 1 FROM word_practice_events WHERE id = ? AND learner_id = ? AND ai_verdict = 'almost'`,
+  ).get(itemId, learnerId));
 }
 
 // What the learner sees as the result of one answered word, from the stored
 // answer alone. Plain words: this line is read, not studied.
 function finishOutcome(item: {
   answer_correct: number | null; hint_used: number; dont_know: number; answer_json: string | null;
-}): { outcome: "correct" | "hinted" | "almost" | "missed"; note: string } {
+}, almost: boolean): { outcome: "correct" | "hinted" | "almost" | "missed"; note: string } {
   if (Number(item.dont_know) === 1) return { outcome: "missed", note: "Marked as not known" };
+  if (almost) return { outcome: "almost", note: "Almost right" };
   if (Number(item.answer_correct) !== 1) return { outcome: "missed", note: "Missed" };
-  if (finishAnswerVerdict(item.answer_json, "aiVerdict") === "almost") return { outcome: "almost", note: "Almost right" };
   if (Number(item.hint_used) === 1) return { outcome: "hinted", note: "Right, with a hint" };
   return { outcome: "correct", note: "Correct" };
 }
