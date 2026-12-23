@@ -25,8 +25,8 @@ write, save the wording gloss picks out, then practise it from memory.
 | Surface | Status |
 |---|---|
 | Web app | Run the editor and practice on your own computer or server — see [self-hosting conditions](SELF_HOSTING.md#without-docker). |
-| Browser extension ([`extension/`](extension/README.md)) | Beta. Chromium build from source with device-local Harper checks; Firefox 140 or newer as an unsigned preview. No store listing yet. |
-| macOS app ([`desktop/`](desktop/README.md)) | Beta. Build from source. The app runs its own local engine. |
+| Browser extension ([`extension/`](extension/README.md)) | Alpha. Chromium build with device-local Harper checks; Firefox 140 or newer as an unsigned preview. No store listing yet. |
+| macOS app ([`desktop/`](desktop/README.md)) | Alpha. Macs with Apple silicon (M1 or newer), macOS 11 or later; there is no Intel build. The app runs its own local engine. |
 
 Built with Next.js, TypeScript, SQLite (`node:sqlite`), the Harper grammar
 checker (WebAssembly), Tauri for the macOS app and a Manifest V3 extension.
@@ -139,6 +139,7 @@ loads as an unsigned temporary add-on and has the limits listed under
 ## Desktop app
 
 Follow the [Mac installation and build guide](desktop/README.md#run-it-on-macos).
+Published builds are for Macs with Apple silicon (M1 or newer) only.
 The app starts a local engine and keeps the workspace on this Mac.
 Accessibility enables system-wide checks. Dictation also needs microphone
 access. Features that use a model require a provider configured in the app.
@@ -153,8 +154,9 @@ numbers and changelogs:
   `extension-v…`
 - Desktop app: [desktop/CHANGELOG.md](desktop/CHANGELOG.md), tags `desktop-v…`
 
-For published builds, check [GitHub Releases](https://github.com/Kol-yan/gloss/releases).
-If no build is listed for your platform, use the source instructions above.
+For published builds, check [GitHub Releases](https://github.com/Kol-yan/gloss/releases);
+alpha versions are marked there as pre-releases. How a release is made is in
+[docs/releasing.md](docs/releasing.md). If no build is listed for your platform, use the source instructions above.
 
 ## Tests and checks
 
