@@ -15,8 +15,9 @@ The copies are in the app's data folder, next to the database:
 
 gloss keeps the last three copies. A copy holds your words, practice history
 and settings. It leaves out the text of your writing checks, the memory of
-checked and dismissed sentences, and provider keys (those are in the macOS
-Keychain). A word you delete later stays in the copies made before that.
+checked and dismissed sentences, the sentences you corrected, and provider keys
+(those are in the macOS Keychain). Your grammar rules keep their short phrase and
+progress; each gets a new example the next time you correct that mistake. A word you delete later stays in the copies made before that.
 
 ## Go back to a copy
 

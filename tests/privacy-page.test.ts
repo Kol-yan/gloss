@@ -20,7 +20,7 @@ describe("privacy page", () => {
     expect(html).toContain("It is not written to disk");
     expect(html).toContain("erased after 24 hours");
     expect(html).toContain("up to seven days");
-    expect(html).toContain("not the text of your checks or your keys");
+    expect(html).toContain("the text of your checks, the sentences you corrected or your keys");
     expect(html).toContain("whether it came from the website, the extension or the Mac app");
     expect(html).toContain("The server does not save that.");
     expect(html).toContain("surrounding sentence (up to 200 characters)");

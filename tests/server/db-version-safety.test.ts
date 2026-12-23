@@ -5,6 +5,8 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { backUpDatabase, DatabaseBackupError, KEPT_BACKUPS } from "@/server/db/backup";
 import { closeDb, defaultMigrationsDir, getDb, migrate, NewerDatabaseError, openDatabase } from "@/server/db";
+import { recordMistake, listGrammarPoints } from "@/server/grammar/mistakes";
+import { rewriteForSession } from "@/server/grammar/rewrite";
 import { SERVER_VERSION } from "@/server/version";
 import { insertLearner } from "./helpers/db";
 
@@ -143,6 +145,36 @@ describe("an update of an existing database", () => {
     expect(bytes.includes("hash-of-text")).toBe(false);
     expect(bytes.includes("sealed-provider-key")).toBe(false);
     expect(bytes.includes("break the ice")).toBe(true);
+  });
+
+  it("leaves the sentences of accepted corrections out of the copy and keeps the grammar rule", () => {
+    const id = seed();
+    const learner = { id, displayName: "Test", quotaProfile: "local", fundingSource: "hosted" } as const;
+    const sentence = "Zanzibar marker: I goed home.";
+    const source = openDatabase(file, { migrationsDir: migrations });
+    for (const suggestionId of ["m1", "m2", "m3"]) {
+      recordMistake(learner, {
+        suggestionId, original: "goed", replacement: "went", reason: "Use the past tense.",
+        context: sentence, spanStart: sentence.indexOf("goed"),
+      }, { db: source, now: new Date(NOW) });
+    }
+    source.prepare(`INSERT INTO practice_sessions (id, learner_id, request_id, status, requested_size, total, created_at)
+      VALUES ('ps1', ?, 'pr1', 'ready', 1, 1, ?)`).run(id, NOW);
+    expect(rewriteForSession(learner, "ps1", { db: source, now: new Date(NOW) })?.sentence).toBe(sentence);
+    const points = listGrammarPoints(learner, { db: source });
+    expect(points).toHaveLength(1);
+    source.close();
+    expect(readFileSync(file).includes("Zanzibar marker")).toBe(true);
+
+    addMigration("0900_next.sql", "CREATE TABLE next_feature (id TEXT);");
+    openEmbedded();
+    const copyPath = path.join(dir, backups()[0]);
+    expect(readFileSync(copyPath).includes("Zanzibar marker")).toBe(false);
+    // The restored copy still works: the rule and its progress are there.
+    const copy = track(openDatabase(copyPath, { migrationsDir: migrations }));
+    expect(listGrammarPoints(learner, { db: copy })).toEqual(points);
+    expect(rewriteForSession(learner, "ps1", { db: copy, now: new Date(NOW) })).toBeNull();
+    expect(copy.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
   });
 
   it("makes no copy for a new database, without new migrations, or outside the Mac app", () => {

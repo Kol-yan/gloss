@@ -191,8 +191,8 @@ New migrations are applied in one transaction, so a failure leaves the database
 to the previous version. A database with a migration the build does not know
 belongs to a newer version: the server exits without changing it, and the Mac
 app turns the exit code into a sentence. In embedded local mode an existing
-database is first copied next to itself without the text of writing checks and
-provider keys; see [docs/restore-a-backup.md](docs/restore-a-backup.md).
+database is first copied next to itself without the text of writing checks,
+the sentences behind accepted corrections and provider keys; see [docs/restore-a-backup.md](docs/restore-a-backup.md).
 
 Request and response schemas are in `src/shared/contracts.ts`. Errors use `{ error: { code, message } }` with a short learner-safe message.
 

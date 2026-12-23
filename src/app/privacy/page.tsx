@@ -65,8 +65,9 @@ export default function PrivacyPage() {
           <li>Dictation records only while you hold the key or until you stop it. The audio stays in memory, goes to the
             engine on your computer as a WAV file and from there to the speech provider you chose. It is not written to disk.</li>
           <li>Before an update changes how your data is stored, the app copies it in the same folder and keeps the last
-            three copies. They hold your words, progress and settings, not the text of your checks or your keys. A word
-            you delete stays in the copies made before that.</li>
+            three copies. They hold your words, progress and settings, and the short phrases of your grammar rules, but not
+            the text of your checks, the sentences you corrected or your keys. A word you delete stays in the copies made
+            before that.</li>
           <li>To read a selection or paste a fix, the app may use the clipboard for a moment and then puts your previous
             clipboard back.</li>
           <li>It asks for Accessibility (to read the selection, paste the fix and notice the dictation key) and Microphone

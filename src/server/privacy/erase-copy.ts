@@ -2,15 +2,23 @@ import { DatabaseSync } from "node:sqlite";
 
 // A copy of the database outlives "Forget my texts" and the 24-hour limit on
 // readable suggestions, so it never holds what those erase, nor a saved
-// provider key. Keep this list in step with forgetTexts in text-storage.ts.
+// provider key. The learner's sentences behind accepted corrections go too: the
+// database drops them after 30 days, a copy would not. A grammar point keeps its
+// rule, short phrase and progress, and gets a new example with the next mistake.
+// Keep this list in step with forgetTexts in text-storage.ts and with any new
+// column that holds checked text.
 // The copy may have an older schema: a table or column it lacks is skipped.
 const BLANKED: Record<string, Record<string, string>> = {
   suggestions: { original: "''", replacement: "''", reason: "''", meaning: "NULL", ipa: "NULL" },
   check_runs: { text_hash: "''" },
   detect_runs: { fingerprint: "''", response_json: "CASE WHEN status = 'ok' THEN '{}' END" },
   learner_provider_keys: { sealed: "NULL" },
+  grammar_points: { example_wrong: "NULL", example_right: "NULL", example_start: "NULL" },
 };
-const EMPTIED = ["sentence_results", "sentence_facts", "sentence_memory_legacy", "fix_decisions", "fix_decision_rate"];
+const EMPTIED = [
+  "sentence_results", "sentence_facts", "sentence_memory_legacy", "fix_decisions", "fix_decision_rate",
+  "mistake_events", "grammar_rewrite_tasks",
+];
 
 export function eraseCheckedTexts(copyPath: string): void {
   const db = new DatabaseSync(copyPath);
