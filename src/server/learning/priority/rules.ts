@@ -118,7 +118,7 @@ export function statusAfterAnswer(
 }
 
 function successfulUnhintedAnswer(input: AnswerInput): boolean {
-  return input.correct && !input.usedHint && input.reaction == null;
+  return input.correct && !input.usedHint && input.aiVerdict !== "almost" && input.reaction == null;
 }
 
 export function comebackAfter(
@@ -130,7 +130,7 @@ export function comebackAfter(
   if (outcome.status === "hidden") return addDays(now, 0);
 
   // A miss comes back within the hour so the next round can try it again;
-  // a hinted right answer waits the usual first interval.
+  // a hinted or almost right answer waits the usual first interval.
   if (!input.correct && input.reaction == null) return addMinutes(now, MISS_RETURN_MINUTES);
   if (!successfulUnhintedAnswer(input)) return addDays(now, ERROR_INTERVAL_DAYS);
   if (outcome.status === "active") return addDays(now, ACTIVE_SUCCESS_INTERVAL_DAYS);
