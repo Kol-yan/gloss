@@ -43,6 +43,16 @@ describe("learner status: identity separate from AI capability", () => {
     expect(status.quotas.proofread?.unlimited).toBe(true);
   });
 
+  it("tells a server without a key from a demo that was switched off", () => {
+    const learner = hostedLearner();
+    const noKey = learnerStatus(learner, { db: temp.db, config: testConfig({ OPENROUTER_API_KEY: "" }) });
+    expect(noKey).toMatchObject({ aiEnabled: false, aiTasks: { writing: { reason: "missing_key" }, practice: { reason: "missing_key" } } });
+    for (const key of [VALID_KEY, ""]) {
+      const off = learnerStatus(learner, { db: temp.db, config: testConfig({ OPENROUTER_API_KEY: key, AI_ENABLED: "false" }) });
+      expect(off).toMatchObject({ aiEnabled: false, aiTasks: { writing: { reason: "ai_disabled" }, practice: { reason: "ai_disabled" } } });
+    }
+  });
+
   it("says where the key lives: hosted, in this browser, or saved on the server", () => {
     const deps = { db: temp.db, config: testConfig() };
     expect(learnerStatus(hostedLearner(), deps).keySource).toBe("hosted");

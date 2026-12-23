@@ -43,6 +43,7 @@ export const KEY_FORM = {
 
 export const BROWSER_KEY_READY = "Your provider key is ready in this browser.";
 export const BROWSER_KEY_REJECTED = "Your provider key isn't working. Paste a new one.";
+export const SERVER_HAS_NO_KEY = "Add your provider key to use AI checks and practice.";
 export const BROWSER_KEY_MISSING = "Add your provider key to continue this workspace.";
 
 // Where a server-kept key is managed: the app's own window and page names.

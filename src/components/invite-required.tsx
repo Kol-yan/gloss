@@ -5,7 +5,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { KeyHint } from "@/components/key-hint";
-import { DEMO_USED_UP, GUEST_UNAVAILABLE_OPEN_SETTINGS, NO_WORKSPACE_ADD_KEY } from "@/shared/provider-key-copy";
+import { DEMO_USED_UP, GUEST_UNAVAILABLE_OPEN_SETTINGS, NO_WORKSPACE_ADD_KEY, practiceKeyCopy } from "@/shared/provider-key-copy";
 import { LocalDesktopPanel } from "@/features/api/access-gate";
 import { bootstrapGuestAccess, createGuestSession } from "@/features/api/client";
 import { useAccess } from "@/features/api/use-access";
@@ -213,6 +213,15 @@ export function AccessUnavailable() {
         Settings
       </Link>
     </section>
+  );
+}
+
+export function PracticeNeedsKeyNotice({ className = "" }: { className?: string }) {
+  const { title, action } = practiceKeyCopy("provider_key_missing");
+  return (
+    <p role="status" className={`rounded-chip bg-caution-soft px-3 py-2 text-sm leading-snug text-caution ${className}`}>
+      {title} <Link href="/settings" className="font-semibold underline underline-offset-2">{action}</Link>
+    </p>
   );
 }
 

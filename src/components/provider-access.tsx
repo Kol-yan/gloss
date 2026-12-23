@@ -1,11 +1,12 @@
 "use client";
 
 import { PROVIDER_KEY_MESSAGE } from "@/shared/provider-key";
-import { BROWSER_KEY_MISSING, BROWSER_KEY_READY, BROWSER_KEY_REJECTED, KEY_FORM, SERVER_KEY_HINT, SERVER_KEY_LINK, SERVER_TASK_COPY } from "@/shared/provider-key-copy";
+import { BROWSER_KEY_MISSING, BROWSER_KEY_READY, BROWSER_KEY_REJECTED, KEY_FORM, SERVER_KEY_HINT, SERVER_HAS_NO_KEY, SERVER_KEY_LINK, SERVER_TASK_COPY } from "@/shared/provider-key-copy";
 import { useId, useState, type FormEvent } from "react";
 import { enrollByok } from "@/features/api/client";
 import { forgetProviderKey, isProviderKey } from "@/features/api/access-store";
 import { useAccess } from "@/features/api/use-access";
+import { serverHasNoKey } from "@/features/editor/cloud-access";
 import { BrandName, BrandedText } from "./brand";
 import { Button, buttonClasses } from "./ui/button";
 import type { MeResponse } from "@/shared/contracts";
@@ -113,6 +114,7 @@ export function SettingsPanel() {
         <p className="text-sm text-ink-muted">
           {byok
             ? !access.hasKey ? BROWSER_KEY_MISSING : access.keyRejected ? BROWSER_KEY_REJECTED : BROWSER_KEY_READY
+            : serverHasNoKey(access.session) ? SERVER_HAS_NO_KEY
             : access.session.aiEnabled ? "The shared demo is active for this workspace." : "The shared demo is paused for this workspace."}
         </p>
       ) : null}

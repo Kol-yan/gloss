@@ -38,7 +38,7 @@ import type { Familiarity, PracticeOffer } from "./practice-offer";
 import { hashText } from "@/lib/text";
 import type { GrammarNotice, Suggestion } from "@/shared/contracts";
 import type { WritingRange } from "@/lib/expression-matches";
-import { cloudAiAvailable, keyProblem } from "./cloud-access";
+import { cloudAiAvailable, keyProblem, serverHasNoKey } from "./cloud-access";
 import { EditorScreen } from "./editor-screen";
 import type { AutoCheckSender, CheckMemoryHooks } from "./use-auto-check";
 import { mistakeContext } from "./mistake-context";
@@ -427,7 +427,7 @@ export function EditorSession({ recheckSentences = NO_RECHECK }: { recheckSenten
           {SELECTION_NOTICE[capture.result.status]}
         </p>
       ) : null}
-      {me?.ok && !me.data.aiEnabled && me.data.accessMode === "hosted" ? (
+      {me?.ok && !me.data.aiEnabled && me.data.accessMode === "hosted" && !serverHasNoKey(me.data) ? (
         <div className="mx-auto w-full max-w-6xl shrink-0 px-4 pt-2"><DemoSpentNotice /></div>
       ) : null}
       <div className="min-h-0 flex-1">
@@ -438,7 +438,7 @@ export function EditorSession({ recheckSentences = NO_RECHECK }: { recheckSenten
           learningListFailed={savedExpressions?.ok === false}
           learnWithAi={learnWithAi}
           onIndependentWriting={onIndependentWriting}
-          checksLeft={checksRemaining(quota)}
+          checksLeft={me?.ok && serverHasNoKey(me.data) ? null : checksRemaining(quota)}
           unlimitedChecks={quota?.unlimited}
           providerPause={providerPause}
           aiAvailable={me?.ok ? cloudAiAvailable(me.data, access.hasKey, "writing") : false}
