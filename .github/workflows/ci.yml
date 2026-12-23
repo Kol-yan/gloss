@@ -36,6 +36,56 @@ jobs:
       - run: npm test
       - run: npm run build
 
+  # The web E2E suite covers practice and sign-in/entry against a production
+  # build with mock providers (tests/e2e/env.ts supplies every server env
+  # value, so no secrets are needed). The Playwright webServer builds and
+  # starts the app itself, so there is no separate build step. The newcomer
+  # preparation-fault and preparation-budget tests need their own mock fault
+  # and budget, so they run in dedicated steps with those env values set;
+  # the main step excludes them with --grep-invert so that a skipped test in
+  # CI always shows up as a failure somewhere instead of passing silently.
+  web-e2e:
+    name: Web E2E (practice and entry)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      NEXT_TELEMETRY_DISABLED: "1"
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - run: npm ci
+      - name: Install Chromium and system dependencies for web E2E
+        run: npx playwright install --with-deps chromium
+      - name: Web end-to-end tests (practice and entry)
+        run: >-
+          npm run test:e2e --
+          tests/e2e/practice.spec.ts
+          tests/e2e/practice-states.spec.ts
+          tests/e2e/practice-polish.spec.ts
+          tests/e2e/word-reason.spec.ts
+          tests/e2e/expressions.spec.ts
+          tests/e2e/onboarding.spec.ts
+          tests/e2e/join.spec.ts
+          tests/e2e/newcomer-journey.spec.ts
+          --grep-invert "preparation-fault|preparation-budget"
+      - name: Web E2E preparation fault (mock model delay)
+        env:
+          GLOSS_E2E_MODEL_FAULT: delay
+        run: >-
+          npm run test:e2e --
+          tests/e2e/newcomer-journey.spec.ts -g preparation-fault
+      - name: Web E2E preparation budget (daily budget exhausted)
+        env:
+          GLOSS_E2E_DAILY_BUDGET_USD: "0"
+        run: >-
+          npm run test:e2e --
+          tests/e2e/newcomer-journey.spec.ts -g preparation-budget
+
   # The extension E2E measures underline geometry against rendered text, so
   # keep both the macOS baseline and a Linux Chrome user baseline covered.
   extension-e2e:
