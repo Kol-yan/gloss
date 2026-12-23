@@ -13,7 +13,12 @@ import {
 
 export type ProblemView = {
   /** A problem that lasts until it is fixed, as Rust reports it. */
-  problem?: { kind: "key_rejected" | "key_missing" | "offline"; provider?: string | null } | null;
+  problem?: {
+    kind: "key_rejected" | "key_missing" | "offline" | "no_model" | "quota" | "check_failed" | "update";
+    provider?: string | null;
+    /** Which side is too old, for "update". */
+    target?: string | null;
+  } | null;
   providerPauseUntil?: number | null;
   providerPauseFallbackConfigured?: boolean | null;
   providerPauseTask?: unknown;
@@ -22,8 +27,15 @@ export type ProblemView = {
 export function lastingProblem(view: ProblemView): StatusProblem | null {
   const problem = view.problem;
   if (!problem) return null;
-  if (problem.kind === "offline") return { kind: "offline" };
-  return { kind: problem.kind, provider: problem.provider ?? null };
+  switch (problem.kind) {
+    case "key_rejected":
+    case "key_missing":
+      return { kind: problem.kind, provider: problem.provider ?? null };
+    case "update":
+      return { kind: "update", target: problem.target ?? "update_app" };
+    default:
+      return { kind: problem.kind };
+  }
 }
 
 export function pauseProblem(view: ProblemView): StatusProblem | null {
@@ -59,6 +71,7 @@ export function appendWindowStatus(
     onAction: (id: StatusActionId) => {
       if (id === "fallback") void send("open_settings_page", { page: fallbackSettingsTarget(view.providerPauseTask).page });
       else if (id === "update-key") void send("open_settings_page", { page: "providers" });
+      else if (id === "open-models") void send("open_settings_page", { page: "models" });
       else if (id === "retry") void send("status_retry");
     },
   }));

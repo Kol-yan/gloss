@@ -246,6 +246,7 @@ pub async fn refresh_account(app: &AppHandle) {
     let origin = state.origin();
     let meta = state.client.meta(&state.server()).await;
     let update = meta.as_ref().and_then(|meta| crate::compat::update_notice(meta, env!("CARGO_PKG_VERSION")));
+    let reached = meta.is_some();
     if let Some(meta) = meta {
         *lock(&state.engine_version) = Some(meta.server);
     }
@@ -272,6 +273,10 @@ pub async fn refresh_account(app: &AppHandle) {
             }
         },
     };
+    // Only an answer about versions may change what the window says about them.
+    if reached {
+        crate::problem::note_update(update);
+    }
     // A mismatch explains every other problem, so it is the one to show.
     if let Some(notice) = update {
         view.notice = Some(notice.into());
