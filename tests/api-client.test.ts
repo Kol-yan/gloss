@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { bootstrapGuestAccess, createExpression, createTask, detect, enrollByok, getMe, listExpressions, newRequestId, proofread, recordDecision, signOut, submitAttempt, transcribe } from "@/features/api/client";
+import { bootstrapGuestAccess, createExpression, detect, enrollByok, getMe, listExpressions, newRequestId, proofread, recordDecision, signOut, transcribe } from "@/features/api/client";
 import { forgetProviderKey, getAccessSnapshot, getRequestProviderKey, saveProviderKey, setCurrentSession, subscribeAccess } from "@/features/api/access-store";
 import type { MeResponse } from "@/shared/contracts";
 
@@ -187,13 +187,6 @@ describe("api client", () => {
     expect((init.headers as Record<string, string> | undefined)?.["Content-Type"]).toBeUndefined();
   });
 
-  it("posts attempts to the attempt's own URL", async () => {
-    const fetchMock = vi.fn().mockResolvedValue(respond(500, {}));
-    vi.stubGlobal("fetch", fetchMock);
-    await submitAttempt("a/b", { answer: "x", hintUsed: false });
-    expect(fetchMock.mock.calls[0][0]).toBe("/api/practice/attempts/a%2Fb");
-  });
-
   it("generates v4 ids even without crypto.randomUUID", () => {
     const real = globalThis.crypto;
     vi.stubGlobal("crypto", { getRandomValues: real.getRandomValues.bind(real) });
@@ -206,11 +199,9 @@ describe("api client", () => {
     const fetchMock = vi.fn().mockImplementation(async () => respond(500, {}));
     vi.stubGlobal("fetch", fetchMock);
     await proofread("An example");
-    await createTask("expression", "written");
-    await submitAttempt("attempt", { answer: "An answer", hintUsed: false });
     await transcribe("attempt", new Blob(["RIFF"], { type: "audio/wav" }));
     expect(fetchMock.mock.calls.map(([path]) => path)).toEqual([
-      "/api/proofread", "/api/practice/tasks", "/api/practice/attempts/attempt", "/api/speech/transcribe",
+      "/api/proofread", "/api/speech/transcribe",
     ]);
     for (const [path, init] of fetchMock.mock.calls) {
       expect(new Headers(init.headers).get("X-Gloss-Provider-Key")).toBe(VISITOR_KEY);

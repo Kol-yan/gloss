@@ -17,11 +17,6 @@ export const LEARNING_ROLE = { tier: "fast", maxTokens: 2048, temperature: 0 } a
   maxTokens: number;
   temperature: number;
 };
-export const BUILD_PRACTICE_ROLE = { tier: "fast", maxTokens: 4096, temperature: 0.7 } as const satisfies {
-  tier: ModelTier;
-  maxTokens: number;
-  temperature: number;
-};
 export const PRACTICE_GENERATION_ROLE = { tier: "fast", maxTokens: 4096, temperature: 0.2 } as const satisfies {
   tier: ModelTier;
   maxTokens: number;
@@ -84,13 +79,6 @@ export const MODEL_CHECK_ROLE = {
   temperature: number;
 };
 
-export const EVALUATE_ATTEMPT_ROLE = {
-  tier: "smart",
-  maxTokens: 4096,
-  reasoningEffort: "low",
-  temperature: 0,
-} as const satisfies { tier: ModelTier; maxTokens: number; reasoningEffort: string; temperature: number };
-
 export const PRACTICE_OUTPUT_ROLE = {
   tier: "smart",
   maxTokens: 4096,
@@ -104,12 +92,10 @@ export const ROLE_DEFAULT_TASK: Readonly<Record<string, ModelTask>> = Object.fre
   proofread: "writing",
   detect: "writing",
   learning: "writing",
-  build_practice: "practice",
   practice_pool: "practice",
   practice_quality: "practice",
   practice_translation: "practice",
   word_meaning: "writing",
-  evaluate_attempt: "practice",
   practice_output: "practice",
   dictation_cleanup: "writing",
   [KEY_CHECK_TEXT_ROLE_NAME]: "writing",

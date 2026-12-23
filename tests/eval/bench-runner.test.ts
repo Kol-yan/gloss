@@ -10,13 +10,12 @@ describe("bench datasets", () => {
   it("load and pass validation", async () => {
     const proofread = await loadDataset("proofread");
     const dictation = await loadDataset("dictation");
-    const evaluation = await loadDataset("evaluation");
+    const practiceOutput = await loadDataset("practice-output");
     expect(proofread.length).toBeGreaterThanOrEqual(190);
     expect(proofread.filter((item) => item.group === "clean").length).toBeGreaterThanOrEqual(30);
     expect(dictation.length).toBeGreaterThanOrEqual(45);
-    expect(evaluation.length).toBeGreaterThanOrEqual(55);
-    expect(evaluation.filter((item) => item.group === "injection").length).toBeGreaterThanOrEqual(8);
-    expect(evaluation.filter((item) => item.group === "wrong-meaning").length).toBeGreaterThanOrEqual(8);
+    expect(practiceOutput.length).toBeGreaterThanOrEqual(20);
+    expect(practiceOutput.filter((item) => item.group === "injection").length).toBeGreaterThanOrEqual(1);
   });
 
   it("score their own answer keys as fully right through the app's parsers", async () => {
@@ -101,9 +100,9 @@ describe("practice roles", () => {
 describe("parseOptions", () => {
   it("defaults to concurrency 1 and the production provider for the role", () => {
     const proofread = parseOptions(["--role", "proofread"], {});
-    const evaluation = parseOptions(["--role", "evaluation"], {});
+    const practiceOutput = parseOptions(["--role", "practice-output"], {});
     expect(proofread).toMatchObject({ provider: "openrouter", model: "@preset/gpt-oss-120b-balanced", concurrency: 1, maxUsd: 1 });
-    expect(evaluation).toMatchObject({ provider: "meta", model: "muse-spark-1.3" });
+    expect(practiceOutput).toMatchObject({ provider: "meta", model: "muse-spark-1.3" });
   });
 
   it("reads provider and model from the environment, flags win", () => {
@@ -168,7 +167,7 @@ describe("runItems", () => {
 
 describe("dry run", () => {
   it("runs each role through the app's mock provider without keys", async () => {
-    for (const role of ["proofread", "dictation", "evaluation", "practice-output", "practice-pool"]) {
+    for (const role of ["proofread", "dictation", "practice-output", "practice-pool"]) {
       const written = new Map<string, string>();
       const logs: string[] = [];
       const code = await main(["--role", role, "--dry-run", "--limit", "3"], {

@@ -6,8 +6,8 @@ import { MAX_TEXT_LENGTH, type EdgeWord, type Expression, type GrammarNotice as 
 import { GrammarNote } from "./grammar-note";
 import { EdgeWordsLine } from "./edge-words-line";
 import { unassistedMatches, type WritingRange } from "@/lib/expression-matches";
-import { TryYourselfCard } from "@/features/practice/try-yourself-card";
-import { offerFromSuggestion, type Familiarity, type PracticeOffer } from "@/features/practice/types";
+import { TryYourselfCard } from "./try-yourself-card";
+import { offerFromSuggestion, type Familiarity, type PracticeOffer } from "./practice-offer";
 import { CheckBar } from "./check-bar";
 import { DictateButton } from "./dictate-button";
 import { canUndo, createDoc, editorReducer, planSafeFixes, reportApplied } from "./editor-reducer";

@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import { buildPracticeFeedbackLines } from "@/server/practice/sessions";
-import { feedbackLinesFor } from "@/features/practice/feedback-panel";
 import { installApp } from "./helpers/app";
 
 installApp();
@@ -85,12 +84,4 @@ describe("learner-facing practice feedback lines", () => {
     expect(lines.map((l) => l.label)).not.toContain("Fix");
   });
 
-  it("curated panel lines do not quote the answer or add Polish", () => {
-    const lines = feedbackLinesFor(
-      { verdict: "used_well", message: "Well done.", correction: "I resolved it on Friday.", target: "resolve" } as never,
-      "I resolve it Friday.",
-    );
-    expect(JSON.stringify(lines)).not.toContain("I resolve it Friday");
-    expect(lines.map((l) => l.label)).not.toContain("Polish");
-  });
 });

@@ -8,7 +8,6 @@ import {
   normalizedEditDistance,
   percentile,
   scoreDictation,
-  scoreEvaluation,
   scoreProofread,
   totalProofread,
   uniqueRange,
@@ -201,16 +200,6 @@ describe("dictation scoring", () => {
     expect(containsWords("My mother says mañana, mañana!", "mañana mañana")).toBe(true);
     expect(containsWords("We cannot come.", "no")).toBe(false);
     expect(containsWords("No, actually we stay.", "no")).toBe(true);
-  });
-});
-
-describe("evaluation scoring", () => {
-  it("separates acceptable, strict and false passes", () => {
-    const item = { expected: "almost" as const, acceptable: ["almost" as const, "not_yet" as const] };
-    expect(scoreEvaluation(item, "almost")).toEqual({ verdict: "almost", acceptable: true, strict: true, falsePass: false });
-    expect(scoreEvaluation(item, "not_yet")).toMatchObject({ acceptable: true, strict: false, falsePass: false });
-    expect(scoreEvaluation(item, "used_well")).toMatchObject({ acceptable: false, falsePass: true });
-    expect(scoreEvaluation(item, null)).toMatchObject({ acceptable: false, falsePass: false });
   });
 });
 

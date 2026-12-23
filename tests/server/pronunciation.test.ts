@@ -4,50 +4,27 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it, vi } from "vitest";
 import { isSingleLexicalWord, sanitizeIpa } from "@/lib/pronunciation";
-import { CreateExpressionResponse, Evaluation, ExpressionsResponse, PracticeTask, ProofreadResponse } from "@/shared/contracts";
+import { CreateExpressionResponse, ExpressionsResponse, ProofreadResponse } from "@/shared/contracts";
 
 vi.mock("next/headers", async () => (await import("./helpers/app")).nextHeadersMock);
 
 import { POST as proofreadRoute } from "@/app/api/proofread/route";
 import { POST as decisionRoute } from "@/app/api/suggestions/[id]/route";
 import { POST as expressionRoute, GET as historyRoute } from "@/app/api/expressions/route";
-import { POST as taskRoute } from "@/app/api/practice/tasks/route";
-import { POST as attemptRoute } from "@/app/api/practice/attempts/[attemptId]/route";
 import { openDatabase } from "@/server/db";
 import { defaultMigrationsDir, migrate } from "@/server/db/migrate";
 import { preparePracticeSession } from "@/server/practice/sessions";
 import { resolveEdits } from "@/server/proofread/edits";
 import { parseProofreadOutput, PROOFREAD_JSON_SCHEMA } from "@/server/proofread/schema";
 import { splitSentences } from "@/lib/text";
-import { chatReply, db, fetchMock, installApp, login, requestId, seedExpression, seedTask } from "./helpers/app";
+import { chatReply, db, fetchMock, installApp, login, requestId, seedExpression } from "./helpers/app";
 
 installApp();
 
 const WORD = "meticulous";
 const IPA = "/məˈtɪkjələs/";
-const SITUATION = "Your colleague asks how you approach an important report. Describe your attention to detail in one sentence.";
-const facts = (targetUsed = true) => ({ task_completed: true, target_used: targetUsed,
-  meaning_correct: true, form_correct: true, message: "Your meaning is clear.", correction: "" });
 
 const jsonRequest = (body: unknown) => new Request("http://localhost/api/test", { method: "POST", body: JSON.stringify(body) });
-
-function evaluate(attemptId: string, answer = "I am meticulous about the report.") {
-  return attemptRoute(jsonRequest({ answer, hintUsed: false }), { params: Promise.resolve({ attemptId }) });
-}
-
-function seedWord() {
-  const { learner } = login();
-  const { expressionId } = seedExpression(learner.id, { text: WORD, meaning: "very careful about details" });
-  db().prepare("UPDATE expressions SET ipa = ? WHERE id = ?").run(IPA, expressionId);
-  return { learner, expressionId };
-}
-
-function seedOldEvaluation(learnerId: string, expressionId: string) {
-  const { attemptId } = seedTask(learnerId, expressionId);
-  const old = new Date(Date.now() - 13 * 60 * 60 * 1000).toISOString();
-  db().prepare("UPDATE attempts SET status = 'evaluated', created_at = ?, evaluated_at = ? WHERE id = ?")
-    .run(old, old, attemptId);
-}
 
 describe("single-word pronunciation validation", () => {
   it("accepts Latin words with accents and internal apostrophes or hyphens", () => {
@@ -154,7 +131,7 @@ describe("pronunciation persistence", () => {
     }
   });
 
-  it("carries the same budgeted IPA through replay, acceptance, history, task and evaluation", async () => {
+  it("carries the same budgeted IPA through replay, acceptance and history", async () => {
     login();
     const id = requestId();
     const input = { requestId: id, text: "She is careful." };
@@ -172,61 +149,5 @@ describe("pronunciation persistence", () => {
     const history = ExpressionsResponse.parse(await (await historyRoute()).json());
     expect(history.expressions.find(row => row.expression.id === created.expression.id)?.expression.ipa).toBe(IPA);
 
-    const taskInput = { requestId: requestId(), expressionId: created.expression.id, kind: "written" };
-    fetchMock.mockResolvedValueOnce(chatReply({ situation: SITUATION }));
-    const task = PracticeTask.parse(await (await taskRoute(jsonRequest(taskInput))).json());
-    expect(task).toMatchObject({ cue: "shown", expression: WORD, ipa: IPA });
-    const taskReplay = PracticeTask.parse(await (await taskRoute(jsonRequest(taskInput))).json());
-    expect(taskReplay.ipa).toBe(IPA);
-    expect(fetchMock).toHaveBeenCalledTimes(2);
-    fetchMock.mockResolvedValueOnce(chatReply(facts()));
-    expect(Evaluation.parse(await (await evaluate(task.attemptId)).json())).toMatchObject({ target: WORD, ipa: IPA });
-    expect(Evaluation.parse(await (await evaluate(task.attemptId)).json())).toMatchObject({ target: WORD, ipa: IPA });
-    expect(fetchMock).toHaveBeenCalledTimes(3);
-  });
-});
-
-describe("hidden cues and recall evidence", () => {
-  it("withholds the word and IPA on hidden tasks and unavailable feedback, then reveals scored feedback", async () => {
-    const { learner, expressionId } = seedWord();
-    seedOldEvaluation(learner.id, expressionId);
-    const input = { requestId: requestId(), expressionId, kind: "written" };
-    fetchMock.mockResolvedValueOnce(chatReply({ situation: SITUATION }));
-    const task = PracticeTask.parse(await (await taskRoute(jsonRequest(input))).json());
-    expect(task).toMatchObject({ cue: "hidden", expression: null, ipa: null });
-    const taskReplay = PracticeTask.parse(await (await taskRoute(jsonRequest(input))).json());
-    expect(taskReplay).toMatchObject({ expression: null, ipa: null });
-    fetchMock.mockResolvedValueOnce(new Response(null, { status: 503 }));
-    const unavailable = Evaluation.parse(await (await evaluate(task.attemptId)).json());
-    expect(unavailable).toMatchObject({ verdict: "unavailable", target: "", ipa: null, retryAttemptId: task.attemptId });
-    expect(JSON.stringify(unavailable)).not.toContain(WORD);
-    expect(db().prepare("SELECT COUNT(*) AS n FROM evidence_events WHERE attempt_id = ?").get(task.attemptId)?.n).toBe(0);
-
-    fetchMock.mockResolvedValueOnce(chatReply(facts()));
-    const scored = Evaluation.parse(await (await evaluate(task.attemptId)).json());
-    expect(scored).toMatchObject({ verdict: "used_well", target: WORD, ipa: IPA });
-    expect(db().prepare("SELECT cue FROM evidence_events WHERE attempt_id = ?").get(task.attemptId)?.cue).toBe("hidden");
-    fetchMock.mockResolvedValueOnce(chatReply({ situation: SITUATION }));
-    const immediate = PracticeTask.parse(await (await taskRoute(jsonRequest({ ...input, requestId: requestId() }))).json());
-    expect(immediate).toMatchObject({ cue: "shown", expression: WORD, ipa: IPA });
-  });
-
-  it("records a retry after scored feedback as assisted rather than hidden recall", async () => {
-    const { learner, expressionId } = seedWord();
-    seedOldEvaluation(learner.id, expressionId);
-    fetchMock.mockResolvedValueOnce(chatReply({ situation: SITUATION }));
-    const task = PracticeTask.parse(await (await taskRoute(jsonRequest({ requestId: requestId(), expressionId, kind: "written" }))).json());
-    expect(task.cue).toBe("hidden");
-    fetchMock.mockResolvedValueOnce(chatReply(facts(false)));
-    const first = Evaluation.parse(await (await evaluate(task.attemptId, "I pay attention to details.")).json());
-    expect(first).toMatchObject({ verdict: "not_yet", target: WORD, ipa: IPA });
-    expect(first.retryAttemptId).not.toBeNull();
-    const scheduled = db().prepare("SELECT next_practice_at FROM expressions WHERE id = ?").get(expressionId)?.next_practice_at;
-    fetchMock.mockResolvedValueOnce(chatReply(facts()));
-    const retry = Evaluation.parse(await (await evaluate(first.retryAttemptId!)).json());
-    expect(retry).toMatchObject({ verdict: "used_well", target: WORD, ipa: IPA });
-    expect(db().prepare("SELECT cue FROM evidence_events WHERE attempt_id = ?").get(task.attemptId)?.cue).toBe("hidden");
-    expect(db().prepare("SELECT cue FROM evidence_events WHERE attempt_id = ?").get(first.retryAttemptId!)?.cue).toBe("shown");
-    expect(db().prepare("SELECT next_practice_at FROM expressions WHERE id = ?").get(expressionId)?.next_practice_at).toBe(scheduled);
   });
 });

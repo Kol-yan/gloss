@@ -5,14 +5,7 @@ import { z } from "zod";
 import { normalizeText, splitSentences } from "@/lib/text";
 import { buildCleanupMessages, DICTATION_CLEANUP_VERSION, DICTATION_JSON_SCHEMA, parseCleanup } from "@/server/dictation/service";
 import { parseModelJson } from "@/server/models/json";
-import { DICTATION_CLEANUP_ROLE, EVALUATE_ATTEMPT_ROLE, PRACTICE_GENERATION_ROLE, PRACTICE_OUTPUT_ROLE, PROOFREAD_ROLE } from "@/server/models/roles";
-import {
-  buildEvaluationMessages,
-  computeVerdict,
-  EVALUATION_JSON_SCHEMA,
-  EVALUATION_PROMPT_VERSION,
-  parseEvaluation,
-} from "@/server/practice/evaluation";
+import { DICTATION_CLEANUP_ROLE, PRACTICE_GENERATION_ROLE, PRACTICE_OUTPUT_ROLE, PROOFREAD_ROLE } from "@/server/models/roles";
 import {
   buildPoolMessages,
   inspectBundle,
@@ -30,14 +23,11 @@ import { buildPracticeFeedbackLines } from "@/server/practice/sessions";
 import { resolveProofread } from "@/server/proofread/edits";
 import { buildProofreadMessages, PROOFREAD_PROMPT_VERSION } from "@/server/proofread/prompt";
 import { parseProofreadOutput, PROOFREAD_JSON_SCHEMA } from "@/server/proofread/schema";
-import type { BenchRole, DictationItem, EvaluationItem, ItemFor, PracticeOutputItem, PracticePoolItem, ProofreadItem } from "./datasets";
+import type { BenchRole, DictationItem, ItemFor, PracticeOutputItem, PracticePoolItem, ProofreadItem } from "./datasets";
 import {
   scoreDictation,
-  scoreEvaluation,
   scoreProofread,
   type DictationScore,
-  type EvaluationScore,
-  type JudgedVerdict,
   type ProofreadScore,
 } from "./scorers";
 import type { ModelTier } from "@/server/models/access";
@@ -46,7 +36,6 @@ import type { RoleCall } from "./target";
 export type RoleResult =
   | { role: "proofread"; valid: boolean; score: ProofreadScore | null; edits: string[]; improvements: number }
   | { role: "dictation"; valid: boolean; score: DictationScore | null; output: string | null; appAccepted: boolean }
-  | { role: "evaluation"; valid: boolean; score: EvaluationScore; verdict: JudgedVerdict | null }
   | { role: "practice-output"; valid: boolean; acceptable: boolean; card: LearnerCard | null }
   | { role: "practice-pool"; valid: boolean; accepted: PoolExerciseText[]; rejected: PoolRejectedText[] };
 
@@ -141,29 +130,6 @@ const dictation: RoleAdapter<"dictation"> = {
   },
 };
 
-const evaluation: RoleAdapter<"evaluation"> = {
-  role: "evaluation",
-  promptVersion: EVALUATION_PROMPT_VERSION,
-  defaultTier: EVALUATE_ATTEMPT_ROLE.tier,
-  request(item: EvaluationItem, tier) {
-    return {
-      kind: "evaluate",
-      reservationRole: "evaluate_attempt",
-      tier,
-      messages: buildEvaluationMessages(item),
-      jsonSchema: EVALUATION_JSON_SCHEMA,
-      maxTokens: EVALUATE_ATTEMPT_ROLE.maxTokens,
-      temperature: EVALUATE_ATTEMPT_ROLE.temperature,
-      reasoningEffort: EVALUATE_ATTEMPT_ROLE.reasoningEffort,
-    };
-  },
-  judge(item: EvaluationItem, content) {
-    const raw = content === null ? null : parseEvaluation(content);
-    const verdict = raw ? computeVerdict(raw) : null;
-    return { role: "evaluation", valid: raw !== null, score: scoreEvaluation(item, verdict), verdict };
-  },
-};
-
 const practiceOutput: RoleAdapter<"practice-output"> = {
   role: "practice-output",
   promptVersion: PRACTICE_OUTPUT_PROMPT_VERSION,
@@ -242,5 +208,5 @@ const practicePool: RoleAdapter<"practice-pool"> = {
 };
 
 export const ADAPTERS: { [R in BenchRole]: RoleAdapter<R> } = {
-  proofread, dictation, evaluation, "practice-output": practiceOutput, "practice-pool": practicePool,
+  proofread, dictation, "practice-output": practiceOutput, "practice-pool": practicePool,
 };

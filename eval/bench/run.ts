@@ -22,11 +22,11 @@ const DEFAULT_TIMEOUT_MS = 60_000;
 const DEFAULT_MAX_CONSECUTIVE_FAILURES = 5;
 const CONTENT_LIMIT = 4000;
 
-export const USAGE = `Usage: npx tsx eval/bench/run.ts --role <proofread|dictation|evaluation|practice-output|practice-pool> [options]
+export const USAGE = `Usage: npx tsx eval/bench/run.ts --role <proofread|dictation|practice-output|practice-pool> [options]
 
   --role <name>              Role to benchmark (required).
   --provider <name>          openrouter | meta | openai   (env BENCH_PROVIDER; default openrouter,
-                             or meta for --role evaluation, as in production)
+                             or meta for --role practice-output, as in production)
   --model <id>               Model id or OpenRouter preset (env BENCH_MODEL).
                              Defaults: openrouter @preset/gpt-oss-120b-balanced, meta muse-spark-1.3.
   --base-url <url>           Endpoint for meta/openai (env BENCH_BASE_URL), e.g. https://api.deepseek.com/v1
@@ -114,7 +114,7 @@ export function parseOptions(argv: string[], env: Record<string, string | undefi
   if (!role || !(ROLES as readonly string[]).includes(role)) throw new UsageError(`--role must be one of ${ROLES.join(", ")}`);
   // Defaults mirror production: the fast roles run on the OpenRouter preset,
   // answer evaluation on Meta Muse Spark.
-  const provider = values.provider ?? (env.BENCH_PROVIDER?.trim() || (role === "evaluation" || role === "practice-output" ? "meta" : "openrouter"));
+  const provider = values.provider ?? (env.BENCH_PROVIDER?.trim() || (role === "practice-output" ? "meta" : "openrouter"));
   if (!(PROVIDERS as readonly string[]).includes(provider)) throw new UsageError(`--provider must be one of ${PROVIDERS.join(", ")}`);
   const model = values.model ?? (env.BENCH_MODEL?.trim() || DEFAULT_MODELS[provider as ProviderKind]);
   if (!model) throw new UsageError(`--model is required for --provider ${provider}`);
@@ -164,7 +164,7 @@ function expectedOf(role: BenchRole, item: ItemFor<BenchRole>): { expected: stri
   if (role === "dictation") return { expected: (item as ItemFor<"dictation">).expected, expectedCount: 0 };
   if (role === "practice-output") return { expected: (item as ItemFor<"practice-output">).acceptable.join(" or "), expectedCount: 0 };
   if (role === "practice-pool") return { expected: "eight usable exercises", expectedCount: 8 };
-  return { expected: (item as ItemFor<"evaluation">).expected, expectedCount: 0 };
+  return { expected: "", expectedCount: 0 };
 }
 
 function slug(value: string): string {

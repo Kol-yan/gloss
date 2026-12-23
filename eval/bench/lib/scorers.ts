@@ -1,7 +1,6 @@
 // Pure scoring functions for the model benchmark. They take the dataset item
 // and what the app made of the model's answer, and return numbers only, so
 // they can be unit-tested without any model call.
-import type { Verdict } from "@/shared/contracts";
 
 // ---------------------------------------------------------------------------
 // Proofreading
@@ -338,36 +337,6 @@ export function scoreDictation(input: {
     missingKeep,
     wordsPreserved: addedWords.length === 0 && keptShare === 1 && missingKeep.length === 0,
     exact,
-  };
-}
-
-// ---------------------------------------------------------------------------
-// Practice answer evaluation
-// ---------------------------------------------------------------------------
-
-export type JudgedVerdict = Exclude<Verdict, "unavailable">;
-export const VERDICTS: JudgedVerdict[] = ["used_well", "almost", "not_yet"];
-
-export interface EvaluationScore {
-  verdict: JudgedVerdict | null;
-  // The verdict is one of the item's acceptable verdicts.
-  acceptable: boolean;
-  // The verdict equals the single expected verdict.
-  strict: boolean;
-  // "used_well" given where it is not acceptable: a wrong answer passed.
-  falsePass: boolean;
-}
-
-export function scoreEvaluation(
-  item: { expected: JudgedVerdict; acceptable: JudgedVerdict[] },
-  verdict: JudgedVerdict | null,
-): EvaluationScore {
-  if (verdict === null) return { verdict, acceptable: false, strict: false, falsePass: false };
-  return {
-    verdict,
-    acceptable: item.acceptable.includes(verdict),
-    strict: verdict === item.expected,
-    falsePass: verdict === "used_well" && !item.acceptable.includes("used_well"),
   };
 }
 

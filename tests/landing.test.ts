@@ -76,8 +76,8 @@ describe("landing", () => {
     expect(html).not.toContain("Start practising");
     expect(html).not.toContain("every text field");
     expect(html).toContain("recall it from a situation");
-    // Real fixture-based practice example (SAMPLE_WRITTEN_TASK / SAMPLE_HIDDEN_TASK / SAMPLE_ANSWER).
-    expect(html).toContain("One practice round, from a sample fixture");
+    // The worked practice example on the page itself.
+    expect(html).toContain("One practice round, from a sample example");
     expect(html).toContain("Saved from your writing");
     expect(html).toContain(">push back<");
     expect(html).toContain("Your manager wants to start the project on Monday");

@@ -5,8 +5,8 @@ import { useEffect, useId, useRef, useState } from "react";
 import { buttonClasses } from "@/components/ui/button";
 import { VocabularyPronunciation } from "@/components/vocabulary-pronunciation";
 import { WordReason } from "@/components/word-reason";
-import { VerdictBadge } from "@/features/practice/feedback-panel";
-import type { GrammarPoint, HistoryEntry, HistoryEntryKind, LearningWord, NextUpList, WordStatus, WordsQuery } from "@/shared/contracts";
+import { CheckIcon, CrossIcon, DashIcon, TildeIcon } from "@/components/ui/icons";
+import type { GrammarPoint, HistoryEntry, HistoryEntryKind, LearningWord, NextUpList, Verdict, WordStatus, WordsQuery } from "@/shared/contracts";
 import { GrammarPoints, WordsTabs, type WordsTab } from "./grammar-points";
 import { NextUp } from "./next-up";
 
@@ -16,6 +16,32 @@ export const STAGE_LABEL: Record<WordStatus, string> = {
   active: "Active",
   hidden: "Hidden",
 };
+
+// Verdicts differ by glyph and wording as well as colour. "Couldn't check" is
+// neutral: when the model fails, that is never presented as the learner's miss.
+const VERDICT_LABEL: Record<Verdict, string> = {
+  used_well: "Used well",
+  almost: "Almost",
+  not_yet: "Not yet",
+  unavailable: "Couldn't check",
+};
+
+const VERDICT_STYLE: Record<Verdict, { className: string; Icon: typeof CheckIcon }> = {
+  used_well: { className: "bg-success-soft text-success", Icon: CheckIcon },
+  almost: { className: "bg-caution-soft text-caution", Icon: TildeIcon },
+  not_yet: { className: "bg-error-soft text-error", Icon: CrossIcon },
+  unavailable: { className: "bg-neutral-soft text-neutral", Icon: DashIcon },
+};
+
+function VerdictBadge({ verdict }: { verdict: Verdict }) {
+  const { className, Icon } = VERDICT_STYLE[verdict];
+  return (
+    <span className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-sm font-bold ${className}`}>
+      <Icon size={16} />
+      {VERDICT_LABEL[verdict]}
+    </span>
+  );
+}
 
 const KIND_LABEL: Record<HistoryEntryKind, string> = {
   assisted_use: "Used with help",

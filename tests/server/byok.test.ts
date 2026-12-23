@@ -1,6 +1,6 @@
 import type { NextResponse } from "next/server";
 import { describe, expect, it, vi } from "vitest";
-import { ApiError, Evaluation, MeResponse, PracticeTask, ProofreadResponse, TranscribeResponse } from "@/shared/contracts";
+import { ApiError, MeResponse, ProofreadResponse, TranscribeResponse } from "@/shared/contracts";
 
 vi.mock("next/headers", async () => (await import("./helpers/app")).nextHeadersMock);
 // Practice preparation schedules background work with after(); the no-key
@@ -15,8 +15,6 @@ import { POST as prepareRoute } from "@/app/api/practice/sessions/route";
 import { POST as signoutRoute } from "@/app/api/access/signout/route";
 import { GET as meRoute } from "@/app/api/me/route";
 import { POST as proofreadRoute } from "@/app/api/proofread/route";
-import { POST as taskRoute } from "@/app/api/practice/tasks/route";
-import { POST as attemptRoute } from "@/app/api/practice/attempts/[attemptId]/route";
 import { POST as dictateRoute } from "@/app/api/speech/dictate/route";
 import { POST as speechRoute } from "@/app/api/speech/transcribe/route";
 import { createGuestSession } from "@/server/auth/guest";
@@ -29,7 +27,7 @@ import { RateLimitedError } from "@/server/errors";
 import { PROVIDER_KEY_HEADER, resolveProviderAccess } from "@/server/models/access";
 import { saveProviderKey } from "@/server/models/key-store";
 import { defaultModelPreferences, saveModelPreferences } from "@/server/models/settings";
-import { chatReply, db, fetchMock, installApp, login, makeWav, OWNER_OPENROUTER_KEY, proofreadReply, requestId, sentBody, seedExpression, seedTask, session } from "./helpers/app";
+import { db, fetchMock, installApp, login, makeWav, OWNER_OPENROUTER_KEY, proofreadReply, requestId, sentBody, seedExpression, seedTask, session } from "./helpers/app";
 
 installApp();
 
@@ -177,14 +175,19 @@ describe("public BYOK access", () => {
     expect(db().prepare("SELECT COUNT(*) AS n FROM usage_reservations WHERE learner_id = ?").get(body.learner.id)?.n).toBe(0);
   });
 
-  it("cannot use a visitor key to access another learner's expression", async () => {
+  it("cannot use a visitor key to reach another learner's expression through practice preparation", async () => {
     const hosted = login();
     const { expressionId } = seedExpression(hosted.learner.id);
     const visitor = createByokSession();
     saveVisitorKey(visitor.learner.id);
     session.cookie = visitor.sessionToken;
-    const response = await taskRoute(request("/api/practice/tasks", { requestId: requestId(), expressionId, kind: "written" }));
-    expect(response.status).toBe(404);
+    const response = await prepareRoute(request("/api/practice/sessions", { requestId: requestId(), size: 1, expressionId }));
+    expect(response.status).toBe(200);
+    const readiness = await response.json();
+    expect(readiness.sessionId).toBeTruthy();
+    const items = db().prepare("SELECT COUNT(*) AS n FROM practice_session_items WHERE learner_id = ? AND expression_id = ?")
+      .get(visitor.learner.id, expressionId) as { n: number };
+    expect(items.n).toBe(0);
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
@@ -198,7 +201,7 @@ describe("public BYOK access", () => {
     expect(JSON.stringify(fetchMock.mock.calls)).not.toContain(visitorKey);
   });
 
-  it("uses the visitor key for proofreading, tasks, evaluation and JSON speech", async () => {
+  it("uses the visitor key for proofreading and JSON speech", async () => {
     const body = await enroll();
     saveVisitorKey(body.learner.id);
     const initialOwnerSpend = getBudgetStatus().spentMicros;
@@ -208,19 +211,10 @@ describe("public BYOK access", () => {
     expect(ProofreadResponse.parse(await checked.json()).suggestions).toEqual([]);
 
     const { expressionId } = seedExpression(body.learner.id);
-    fetchMock.mockResolvedValueOnce(chatReply({ situation: "A colleague asks whether the deadline can move. Explain your view in one sentence." }));
-    const taskResponse = await taskRoute(request("/api/practice/tasks", { requestId: requestId(), expressionId, kind: "written" }, OWNER_OPENROUTER_KEY));
-    const task = PracticeTask.parse(await taskResponse.json());
-    fetchMock.mockResolvedValueOnce(chatReply({ task_completed: true, target_used: true, meaning_correct: true,
-      form_correct: true, message: "That sounds natural.", correction: "" }));
-    const evaluated = await attemptRoute(request("/api/practice/attempts/x", { answer: "That is unlikely to happen.", hintUsed: false }, OWNER_OPENROUTER_KEY),
-      { params: Promise.resolve({ attemptId: task.attemptId }) });
-    expect(Evaluation.parse(await evaluated.json())).toMatchObject({ verdict: "used_well", target: "unlikely to happen" });
-
     const voice = seedTask(body.learner.id, expressionId, { kind: "voice" });
     fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ text: "That is unlikely to happen.", duration: 2 })));
     expect(TranscribeResponse.parse(await (await upload(voice.attemptId, OWNER_OPENROUTER_KEY)).json()).text).toBe("That is unlikely to happen.");
-    expect(fetchMock).toHaveBeenCalledTimes(4);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
     for (const [url, init] of fetchMock.mock.calls) {
       expect(url).toMatch(/^https:\/\/openrouter\.ai\/api\/v1\//);
       expect(new Headers(init.headers).get("authorization")).toBe(`Bearer ${visitorKey}`);
@@ -231,13 +225,8 @@ describe("public BYOK access", () => {
     const noRouting = { require_parameters: true };
     expect(sentBody(0)).toMatchObject({ model: "openai/gpt-oss-120b", reasoning: { enabled: true },
       ...options, provider: noRouting });
-    expect(sentBody(1)).toMatchObject({ model: "openai/gpt-oss-120b", reasoning: { enabled: true },
-      ...options, provider: noRouting });
-    expect(sentBody(2)).toMatchObject({ model: "meta/muse-spark-1.3", reasoning: { enabled: true },
-      ...options, provider: noRouting });
-    expect(sentBody(2)).not.toHaveProperty("reasoning_effort");
-    for (const index of [0, 1, 2]) expect(sentBody(index)).not.toHaveProperty("usage");
-    const speechInit = fetchMock.mock.calls[3][1];
+    expect(sentBody(0)).not.toHaveProperty("usage");
+    const speechInit = fetchMock.mock.calls[1][1];
     expect(new Headers(speechInit.headers).get("content-type")).toBe("application/json");
     const speechBody = JSON.parse(speechInit.body);
     expect(speechBody).toMatchObject({
@@ -248,7 +237,7 @@ describe("public BYOK access", () => {
     });
     expect(getBudgetStatus().spentMicros).toBe(initialOwnerSpend);
     const reservations = db().prepare("SELECT * FROM usage_reservations WHERE learner_id = ?").all(body.learner.id);
-    expect(reservations).toHaveLength(4);
+    expect(reservations).toHaveLength(2);
     expect(reservations.every(row => row.funding_source === "byok" && row.status === "settled")).toBe(true);
     expect(JSON.stringify(reservations)).not.toContain(visitorKey);
   });

@@ -3,7 +3,13 @@ import { BrandLockup, BrandedText } from "@/components/brand";
 import { WordLine } from "@/features/onboarding/word-line";
 import { ToolIcon } from "@/features/onboarding/tool-icon";
 import { buttonClasses } from "@/components/ui/button";
-import { SAMPLE_ANSWER, SAMPLE_HIDDEN_TASK, SAMPLE_WRITTEN_TASK } from "@/features/practice/fixtures";
+// The worked example below is sample text for this page only.
+const EXAMPLE = {
+  expression: "push back",
+  meaning: "To move something to a later time.",
+  situation: "Your manager wants to start the project on Monday, but your team is not ready. Ask for a later start.",
+  answer: "Could we push back the start date until next Thursday?",
+} as const;
 import { CaptureHandoff } from "./capture-handoff";
 import { HeroLoop } from "./hero-loop";
 import "./landing.css";
@@ -98,20 +104,20 @@ export function Landing({ demo = false }: { demo?: boolean }) {
           <h2 id="landing-learn-title">Turn the words you know into words you use.</h2>
           <p className="landing-practice">A word you save from your own English writing comes back here: first recognise it, then recall it from a situation and use it in a sentence of your own.</p>
           <figure className="landing-example">
-            <figcaption>One practice round, from a sample fixture</figcaption>
+            <figcaption>One practice round, from a sample example</figcaption>
             <ol className="landing-example-steps">
               <li>
                 <span className="landing-example-label">Saved from your writing</span>
-                <p className="landing-example-word">{SAMPLE_WRITTEN_TASK.expression}</p>
+                <p className="landing-example-word">{EXAMPLE.expression}</p>
               </li>
               <li>
                 <span className="landing-example-label">Recall from a situation</span>
-                <p className="landing-example-situation">{SAMPLE_HIDDEN_TASK.situation}</p>
-                <p className="landing-example-meaning">Meaning: {SAMPLE_WRITTEN_TASK.meaning}</p>
+                <p className="landing-example-situation">{EXAMPLE.situation}</p>
+                <p className="landing-example-meaning">Meaning: {EXAMPLE.meaning}</p>
               </li>
               <li>
                 <span className="landing-example-label">Use it in a sentence</span>
-                <p className="landing-example-answer">&ldquo;{SAMPLE_ANSWER}&rdquo;</p>
+                <p className="landing-example-answer">&ldquo;{EXAMPLE.answer}&rdquo;</p>
               </li>
             </ol>
           </figure>
