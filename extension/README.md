@@ -166,6 +166,7 @@ returned to the panel and are never retried through a cloud route.
 | `POST /api/expressions/capture` | **Add to My words** and **Add a meaning**. |
 | `POST /api/detect` | Kept for older builds; the current writing suggestions do not send it. |
 | `POST /api/proofread` | Eligible sentences for proofreading after typing. |
+| `GET`, `PUT /api/ai-settings/check-languages` | The languages to check, shown and changed on the settings page. |
 | `POST /api/learning` | Learning suggestions for eligible changed sentences. |
 | `POST /api/expressions/writing` | Evidence of independent word use. |
 | `POST /api/suggestions/{id}` | Apply (`accepted`) and Dismiss (`rejected`) for AI suggestions. |

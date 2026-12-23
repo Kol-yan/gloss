@@ -18,6 +18,8 @@ const offSitesHelp = document.querySelector("#off-sites-help");
 const dictionaryWords = document.querySelector("#dictionary-words");
 const noDictionaryWords = document.querySelector("#no-dictionary-words");
 const dictionaryStatus = document.querySelector("#dictionary-status");
+const checkLanguages = document.querySelector("#check-languages");
+const languagesStatus = document.querySelector("#languages-status");
 
 async function send(message) {
   try {
@@ -136,6 +138,51 @@ async function loadDictionary() {
   }
 }
 
+// The server keeps the languages, so the website and the Mac app show the
+// same ones. Without an answer there is nothing to change here.
+function showLanguages({ languages, available }, busy = false) {
+  const label = (code) => available.find((language) => language.code === code)?.label ?? code;
+  const change = async (next) => {
+    showLanguages({ languages, available }, true);
+    const answer = await send({ type: "check-languages", languages: next });
+    showLanguages(answer?.ok ? answer : { languages, available });
+    languagesStatus.textContent = answer?.ok ? "" : writeError("unavailable");
+  };
+  const chips = languages.map((code) => {
+    const chip = document.createElement("span");
+    chip.className = "language-chip";
+    chip.textContent = label(code);
+    if (code !== "en") {
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.textContent = "\u00d7";
+      remove.disabled = busy;
+      remove.setAttribute("aria-label", `Remove ${label(code)}`);
+      remove.addEventListener("click", () => void change(languages.filter((other) => other !== code)));
+      chip.append(remove);
+    }
+    return chip;
+  });
+  const rest = available.filter(({ code }) => !languages.includes(code));
+  const add = document.createElement("select");
+  add.disabled = busy;
+  add.setAttribute("aria-label", "Add a language to check");
+  add.append(new Option("Add language", ""), ...rest.map(({ code, label: name }) => new Option(name, code)));
+  add.addEventListener("change", () => { if (add.value) void change([...languages, add.value]); });
+  checkLanguages.replaceChildren(...chips, ...(rest.length > 0 ? [add] : []));
+}
+
+async function loadLanguages() {
+  const answer = await send({ type: "check-languages" });
+  if (answer?.ok) {
+    showLanguages(answer);
+    languagesStatus.textContent = "";
+  } else {
+    checkLanguages.replaceChildren();
+    languagesStatus.textContent = "Connect gloss to choose languages.";
+  }
+}
+
 async function loadSettings() {
   try {
     const stored = await ext.storage.local.get({ appOrigin: DEFAULT_ORIGIN });
@@ -213,4 +260,5 @@ checksEnabled.addEventListener("change", async () => {
 });
 
 document.querySelector("#version").textContent = displayVersion(ext.runtime.getManifest());
-void Promise.all([loadSettings(), loadDictionary()]);
+window.addEventListener("focus", () => void loadLanguages());
+void Promise.all([loadSettings(), loadDictionary(), loadLanguages()]);

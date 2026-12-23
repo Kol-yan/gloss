@@ -353,6 +353,8 @@ async function respond(message, sender) {
     return writeDictionaryWordOperation(message.word, "add");
   }
 
+  if (message?.type === "check-languages" && !optionsPage(sender)) return { ok: false, error: "invalid" };
+
   if (message?.type === "settings.write") return writeSettings(message, sender);
 
   // The writing panel reports a lasting problem: the dot on the toolbar icon

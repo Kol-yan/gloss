@@ -349,7 +349,7 @@
       localFindingsText: null,
       checkError: null,
       checkTimer: 0,
-      checkSession: new G.SentenceCheckSession(),
+      checkSession: newCheckSession(),
       checkAnswerMeta: new Map(),
       checkSentenceTokens: new Map(),
       memoryLookupKey: null,
@@ -514,9 +514,17 @@
     requestRender();
   }
 
+  // The settings revision names the languages to check.
+  function newCheckSession() {
+    const session = new G.SentenceCheckSession();
+    session.setLanguages?.(G.checkLanguagesFromRevision?.(lastSettingsRevision) ?? ["en"]);
+    return session;
+  }
+
   function observeSettingsRevision(answer) {
     const rev = answer?.settingsRevision;
     if (typeof rev !== "string" || !rev) return;
+    for (const state of fields.values()) state.checkSession.setLanguages?.(G.checkLanguagesFromRevision?.(rev) ?? ["en"]);
     if (lastSettingsRevision !== null && rev !== lastSettingsRevision) {
       for (const state of fields.values()) {
         state.checkSession.reset({ keepDismissals: true });

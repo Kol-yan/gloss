@@ -471,6 +471,20 @@ export function createApi({ fetch, resolveOrigin, randomId, version = "", platfo
         : { ok: false, error: "unavailable" };
     },
 
+    // The languages writing checks cover: read, or saved when `languages` is given.
+    async checkLanguages(languages, context) {
+      const result = await call("/api/ai-settings/check-languages", {
+        ...(languages ? { method: "PUT", body: { languages } } : {}), context, learnerBound: true,
+      });
+      if (!result.ok) return result;
+      const { languages: chosen, available } = result.data ?? {};
+      if (!Array.isArray(chosen) || !chosen.every((code) => isText(code, 3)) || !Array.isArray(available)
+        || !available.every((language) => isText(language?.code, 3) && isText(language?.label, 40))) {
+        return { ok: false, error: "unavailable" };
+      }
+      return { ok: true, languages: chosen, available: available.map(({ code, label }) => ({ code, label })), ...readRevisions(result.data) };
+    },
+
     async checkMemoryState(context) {
       const result = await call("/api/check-memory/state", { context, learnerBound: true });
       if (!result.ok) return result;

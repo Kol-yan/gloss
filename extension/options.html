@@ -39,6 +39,10 @@
         <h2 id="checks-title">Writing checks</h2>
         <label class="check"><input id="checks-enabled" type="checkbox" disabled /> Check my writing in text fields on all sites</label>
         <p class="hint">After you pause typing, the text of the field you are writing in is sent to your <span class="brand-word">gloss</span> server for a cloud check. Each check counts toward your daily allowance. Password and other structured fields are never checked.</p>
+        <h3 id="languages-title">Languages to check</h3>
+        <p class="hint">Languages other than English are checked by AI only.</p>
+        <div id="check-languages" class="languages" role="group" aria-labelledby="languages-title"></div>
+        <p id="languages-status" class="hint" role="status"></p>
         <h3>Sites where checks are off</h3>
         <p id="off-sites-help" class="hint"></p>
         <ul id="off-sites"></ul>
