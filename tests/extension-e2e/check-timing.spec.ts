@@ -67,7 +67,7 @@ test.describe("extension check timing on the virtual clock", () => {
     instance = null;
   });
 
-  test("T9: cold focus sends nothing from a filled-in field, and an edit sends its sentences once", async () => {
+  test("T9: cold focus sends nothing from a filled-in field, and an edit sends only the changed sentence, once", async () => {
     test.setTimeout(60_000);
     const words = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"];
     const sentences = words.map((word) => `Alpha ${word} bravo charlie delta.`);
@@ -105,10 +105,12 @@ test.describe("extension check timing on the virtual clock", () => {
     await page.clock.runFor(CHECK_PAUSE_MS - 1);
     expect(modelRequests(instance!).length).toBe(0);
     await page.clock.runFor(1);
-    await expect.poll(() => modelRequests(instance!).length, { timeout: 15_000 }).toBe(2);
-    expect(modelRequests(instance!).map(sentenceCount)).toEqual([8, 4]);
-    expect(modelRequests(instance!).flatMap((request) => bodyOf(request).sentences as string[]))
-      .toContain("Alpha twelve bravo charlie deltas.");
+    await expect.poll(() => modelRequests(instance!).length, { timeout: 15_000 }).toBe(1);
+    expect(bodyOf(modelRequests(instance!)[0]).sentences).toEqual(["Alpha twelve bravo charlie deltas."]);
+    await page.clock.runFor(10_000);
+    expect(modelRequests(instance!).length).toBe(1);
+    // The other eleven sentences left the page in no request at all.
+    expect(JSON.stringify(instance!.apiRequests)).not.toContain("Alpha one");
   });
 
   test("slowed typing sends exactly one model check after the pause, with all three sentences", async () => {
