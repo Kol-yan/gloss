@@ -1,4 +1,4 @@
-import type { NextResponse } from "next/server";
+import { NextRequest, type NextResponse } from "next/server";
 import { describe, expect, it, vi } from "vitest";
 import { ApiError, MeResponse, ProofreadResponse, TranscribeResponse } from "@/shared/contracts";
 
@@ -19,6 +19,7 @@ import { POST as dictateRoute } from "@/app/api/speech/dictate/route";
 import { POST as speechRoute } from "@/app/api/speech/transcribe/route";
 import { createGuestSession } from "@/server/auth/guest";
 import { getConfig } from "@/server/config";
+import { proxy } from "@/proxy";
 import { createByokSession } from "@/server/auth/byok";
 import { createEnrollmentLimiter } from "@/server/auth/enrollment-rate";
 import { findLearnerBySessionToken, getSessionCookieName } from "@/server/auth/sessions";
@@ -27,7 +28,7 @@ import { RateLimitedError } from "@/server/errors";
 import { PROVIDER_KEY_HEADER, resolveProviderAccess } from "@/server/models/access";
 import { saveProviderKey } from "@/server/models/key-store";
 import { defaultModelPreferences, saveModelPreferences } from "@/server/models/settings";
-import { db, fetchMock, installApp, login, makeWav, OWNER_OPENROUTER_KEY, proofreadReply, requestId, sentBody, seedExpression, seedTask, session } from "./helpers/app";
+import { db, fetchMock, installApp, login, makeWav, OWNER_OPENROUTER_KEY, proofreadReply, requestId, sentBody, seedExpression, seedTask, session, withKeyAccepted } from "./helpers/app";
 
 installApp();
 
@@ -47,7 +48,7 @@ function request(path: string, body: unknown = {}, key: string | null = visitorK
 const meRequest = () => new Request("http://localhost:3000/api/me");
 
 async function enroll() {
-  const response = await enrollRoute(request("/api/access/byok"));
+  const response = await withKeyAccepted(() => enrollRoute(request("/api/access/byok")));
   expect(response.status).toBe(200);
   const body = MeResponse.parse(await response.json());
   session.cookie = (response as NextResponse).cookies.get(getSessionCookieName(new Request("http://localhost/api/access/byok")))?.value;
@@ -87,8 +88,49 @@ describe("public BYOK access", () => {
     expect(saved).not.toContain(visitorKey);
     expect(saved).not.toContain(session.cookie);
     expect(JSON.stringify(body)).not.toContain(visitorKey);
-    const second = await enrollRoute(request("/api/access/byok"));
+    const second = await withKeyAccepted(() => enrollRoute(request("/api/access/byok")));
     expect(MeResponse.parse(await second.json()).learner.id).toBe(body.learner.id);
+  });
+
+  describe("the key is checked with OpenRouter before it is used", () => {
+    const enrollWith = async (answer: Response | Error) => {
+      if (answer instanceof Error) fetchMock.mockRejectedValueOnce(answer);
+      else fetchMock.mockResolvedValueOnce(answer);
+      const response = await enrollRoute(request("/api/access/byok"));
+      return { response, body: await response.json() };
+    };
+    const learners = () => Number(db().prepare("SELECT COUNT(*) AS n FROM learners").get()?.n);
+
+    it("refuses a wrong key, creates nothing and says nothing about it in the log", async () => {
+      const log = [vi.spyOn(console, "warn"), vi.spyOn(console, "error"), vi.spyOn(console, "log")];
+      const before = learners();
+      const { response, body } = await enrollWith(Response.json({ error: { message: `raw ${visitorKey}` } }, { status: 401 }));
+      expect(response.status).toBe(400);
+      expect(body).toEqual({ error: { code: "invalid_request", message: "OpenRouter doesn't accept this key. Check it and paste it again." } });
+      expect(response.headers.get("set-cookie")).toBeNull();
+      expect(learners()).toBe(before);
+      expect(JSON.stringify(log.map((spy) => spy.mock.calls))).not.toContain(visitorKey);
+      const [url, init] = fetchMock.mock.calls[0];
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(url).toBe("https://openrouter.ai/api/v1/key");
+      expect(init.method).toBe("GET");
+      expect(init.body).toBeUndefined();
+    });
+
+    it.each([
+      ["valid", () => Response.json({ data: { limit_remaining: 4 } })],
+      ["no_credit", () => Response.json({ data: { limit_remaining: 0 } })],
+      ["unverified", () => new TypeError("fetch failed")],
+      ["unverified", () => new Response("busy", { status: 503 })],
+      ["unverified", () => new Response("slow down", { status: 429 })],
+    ] as const)("accepts a key as %s", async (keyCheck, answer) => {
+      session.cookie = login().sessionToken;
+      const { response, body } = await enrollWith(answer());
+      expect(response.status).toBe(200);
+      expect(body).toMatchObject({ keyCheck, accessMode: "byok", keySource: "browser" });
+      expect(JSON.stringify(body)).not.toContain(visitorKey);
+      expect(JSON.stringify(db().prepare("SELECT * FROM learners").all())).not.toContain(visitorKey);
+    });
   });
 
   it("rejects cross-site enrollment and unexpected or oversized bodies", async () => {
@@ -96,7 +138,7 @@ describe("public BYOK access", () => {
     const cross = request("/api/access/byok");
     cross.headers.set("origin", "https://other.example");
     cross.headers.set("sec-fetch-site", "cross-site");
-    expect((await enrollRoute(cross)).status).toBe(403);
+    expect(proxy(new NextRequest(cross))?.status).toBe(403);
     expect((await enrollRoute(request("/api/access/byok", { key: visitorKey }))).status).toBe(400);
     expect((await enrollRoute(request("/api/access/byok", { ignored: "x" }))).status).toBe(400);
     expect((await enrollRoute(request("/api/access/byok", { ignored: "x".repeat(1000) }))).status).toBe(413);
@@ -114,7 +156,7 @@ describe("public BYOK access", () => {
     expect(db().prepare("SELECT funding_source FROM learners WHERE id = ?").get(hosted.learner.id))
       .toEqual({ funding_source: "hosted" });
 
-    const response = await enrollRoute(request("/api/access/byok"));
+    const response = await withKeyAccepted(() => enrollRoute(request("/api/access/byok")));
     expect(MeResponse.parse(await response.json())).toMatchObject({
       accessMode: "byok", learner: { id: hosted.learner.id },
     });
@@ -321,7 +363,7 @@ describe("public BYOK access", () => {
     seedExpression(body.learner.id);
     const cross = request("/api/access/signout", {}, null);
     cross.headers.set("sec-fetch-site", "cross-site");
-    expect((await signoutRoute(cross)).status).toBe(403);
+    expect(proxy(new NextRequest(cross))?.status).toBe(403);
     expect(findLearnerBySessionToken(cookie)).not.toBeNull();
     const response = await signoutRoute(request("/api/access/signout", {}, null));
     expect(response.status).toBe(200);

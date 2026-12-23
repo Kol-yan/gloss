@@ -282,6 +282,17 @@ export const MeResponse = z.object({
 });
 export type MeResponse = z.infer<typeof MeResponse>;
 
+// What OpenRouter said about a key just entered on the website. A key it
+// refuses is not accepted at all. "unverified": it could not be asked, so the
+// key is used as it is. "no_credit": the key works, its spending limit is used up.
+export const KeyCheck = z.enum(["valid", "no_credit", "unverified"]);
+export type KeyCheck = z.infer<typeof KeyCheck>;
+
+// POST /api/access/byok. The key arrives in a header, is checked with one free
+// request and is neither stored nor logged.
+export const ByokAccessResponse = MeResponse.extend({ keyCheck: KeyCheck.optional() });
+export type ByokAccessResponse = z.infer<typeof ByokAccessResponse>;
+
 export const ForgetTextsResponse = z.object({
   operationId: z.number().int().positive(),
   epoch: TextEpoch,

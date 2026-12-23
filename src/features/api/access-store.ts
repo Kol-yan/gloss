@@ -1,6 +1,6 @@
 import { isProviderKey } from "@/shared/provider-key";
 export { isProviderKey } from "@/shared/provider-key";
-import type { MeResponse } from "@/shared/contracts";
+import type { KeyCheck, MeResponse } from "@/shared/contracts";
 
 const STORAGE_KEY = "gloss.openrouter-key";
 
@@ -10,6 +10,9 @@ type AccessSnapshot = {
   hasKey: boolean;
   // The provider refused the key in this tab's last AI request.
   keyRejected: boolean;
+  // Set in this tab when the key just entered could not be checked, or has no
+  // credit; the first AI answer it gets clears it.
+  keyDoubt: "no_credit" | "unverified" | null;
   storageNotice: string | null;
   sessionRevision: number;
   learnerRevision: number;
@@ -20,6 +23,7 @@ const INITIAL: AccessSnapshot = {
   checked: false,
   hasKey: false,
   keyRejected: false,
+  keyDoubt: null,
   storageNotice: null,
   sessionRevision: 0,
   learnerRevision: 0,
@@ -43,7 +47,7 @@ function readBrowserKey() {
     const saved = window.localStorage.getItem(STORAGE_KEY)?.trim() ?? "";
     const before = providerKey;
     providerKey = isProviderKey(saved) ? saved : "";
-    publish({ ...snapshot, hasKey: providerKey !== "", keyRejected: snapshot.keyRejected && providerKey === before, storageNotice: null });
+    publish({ ...snapshot, hasKey: providerKey !== "", keyRejected: snapshot.keyRejected && providerKey === before, keyDoubt: providerKey === before ? snapshot.keyDoubt : null, storageNotice: null });
   } catch {
     publish({ ...snapshot, storageNotice: "Browser storage is unavailable. Your key will work in this tab only." });
   }
@@ -88,7 +92,7 @@ function withBrowserKey(session: MeResponse | null, hasKey: boolean): MeResponse
 
 /** Remembers what the provider said about the key in the latest AI request. */
 export function noteProviderKeyAnswer(rejected: boolean) {
-  if (snapshot.keyRejected !== rejected) publish({ ...snapshot, keyRejected: rejected });
+  if (snapshot.keyRejected !== rejected || snapshot.keyDoubt !== null) publish({ ...snapshot, keyRejected: rejected, keyDoubt: null });
 }
 
 export function setCurrentSession(session: MeResponse | null) {
@@ -106,7 +110,7 @@ export function setCurrentSession(session: MeResponse | null) {
   });
 }
 
-export function saveProviderKey(value: string) {
+export function saveProviderKey(value: string, check?: KeyCheck) {
   providerKey = value.trim();
   initialized = true;
   let storageNotice: string | null = null;
@@ -115,7 +119,7 @@ export function saveProviderKey(value: string) {
   } catch {
     storageNotice = "Browser storage is unavailable. Your key will work in this tab only.";
   }
-  publish({ ...snapshot, hasKey: providerKey !== "", keyRejected: false, storageNotice });
+  publish({ ...snapshot, hasKey: providerKey !== "", keyRejected: false, keyDoubt: check && check !== "valid" ? check : null, storageNotice });
 }
 
 export function forgetProviderKey() {
@@ -127,7 +131,7 @@ export function forgetProviderKey() {
   } catch {
     storageNotice = "The key was cleared from this tab. Browser storage could not be cleared; remove this site's saved data in your browser settings.";
   }
-  publish({ ...snapshot, hasKey: false, keyRejected: false, storageNotice });
+  publish({ ...snapshot, hasKey: false, keyRejected: false, keyDoubt: null, storageNotice });
 }
 
 // A saved visitor key must never be attached to a request that someone else

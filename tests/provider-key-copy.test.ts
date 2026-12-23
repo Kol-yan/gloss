@@ -23,7 +23,7 @@ function session(keySource: MeResponse["keySource"]): MeResponse {
 
 function render(component: ComponentType, keySource: MeResponse["keySource"]): string {
   vi.spyOn(access, "useAccess").mockReturnValue({
-    session: session(keySource), checked: true, hasKey: false, keyRejected: false, storageNotice: null, sessionRevision: 0, learnerRevision: 0,
+    session: session(keySource), checked: true, hasKey: false, keyRejected: false, keyDoubt: null, storageNotice: null, sessionRevision: 0, learnerRevision: 0,
   });
   return renderToStaticMarkup(createElement(component));
 }
@@ -64,7 +64,7 @@ describe("what the website says about provider keys", () => {
     const paused = { ...task, reason: "ai_disabled" as const };
     expect(serverHasNoKey({ ...noKey, aiTasks: { writing: paused, practice: paused } })).toBe(false);
     vi.spyOn(access, "useAccess").mockReturnValue({
-      session: noKey, checked: true, hasKey: false, keyRejected: false, storageNotice: null, sessionRevision: 0, learnerRevision: 0,
+      session: noKey, checked: true, hasKey: false, keyRejected: false, keyDoubt: null, storageNotice: null, sessionRevision: 0, learnerRevision: 0,
     });
     const settings = renderToStaticMarkup(createElement(SettingsPanel));
     expect(settings).toContain(copy.SERVER_HAS_NO_KEY);

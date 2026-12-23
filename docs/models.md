@@ -255,9 +255,11 @@ learners use the operator's configured Meta and OpenRouter routes.
 ## Visitor keys
 
 A visitor without an invite can start a separate BYOK workspace with an
-OpenRouter key (`POST /api/access/byok`). The access request checks the key's
-format in the transient `X-Gloss-Provider-Key` header but does not test or store
-it. The key stays in the browser, which sends the same header with each request
+OpenRouter key (`POST /api/access/byok`). The access request reads the key from
+the transient `X-Gloss-Provider-Key` header and asks OpenRouter about it with one
+free request. A refused key is not accepted; if OpenRouter cannot be reached, the
+key is accepted and the page says that it was not checked. The server does not
+store the key. The key stays in the browser, which sends the same header with each request
 that needs a model: writing checks, suggestions, practice and speech. The server
 uses it for that request and for the work the request starts, such as preparing
 the rest of a practice round, and never stores or logs it. If the server stops

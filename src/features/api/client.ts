@@ -5,8 +5,10 @@ import { setupMessage } from "@/shared/provider-key-copy";
 import { z } from "zod";
 import { forgetProviderKey, getAccessSnapshot, getRequestProviderKey, isProviderKey, noteProviderKeyAnswer, saveProviderKey, setCurrentSession } from "./access-store";
 import { publishTextPrivacy } from "./text-privacy-events";
+import { clearDraft } from "@/features/editor/draft";
 import {
   ApiError,
+  ByokAccessResponse,
   CreateExpressionResponse,
   DetectResponse,
   DictationResponse,
@@ -240,7 +242,7 @@ async function paidCall<S extends z.ZodType>(path: string, init: RequestInit, sc
   return result;
 }
 
-export async function enrollByok(value: string): Promise<ApiResult<MeResponse>> {
+export async function enrollByok(value: string): Promise<ApiResult<ByokAccessResponse>> {
   const key = value.trim();
   if (!isProviderKey(key)) {
     return { ok: false, code: "invalid_request", message: PROVIDER_KEY_MESSAGE };
@@ -254,12 +256,13 @@ export async function enrollByok(value: string): Promise<ApiResult<MeResponse>> 
     const init = postJson({});
     const headers = new Headers(init.headers);
     headers.set(PROVIDER_HEADER, key);
-    const result = await call("/api/access/byok", { ...init, headers }, MeResponse, key);
+    const result = await call("/api/access/byok", { ...init, headers }, ByokAccessResponse, key);
     if (result.ok) {
       sessionEpoch += 1;
       meRequest = null;
-      if (result.data.keySource === "browser") saveProviderKey(key);
-      setCurrentSession(result.data);
+      const { keyCheck, ...session } = result.data;
+      if (session.keySource === "browser") saveProviderKey(key, keyCheck);
+      setCurrentSession(session);
     }
     return result;
   });
@@ -270,6 +273,7 @@ export async function signOut() {
   if (result.ok) {
     sessionEpoch += 1;
     meRequest = null;
+    clearDraft();
     forgetProviderKey();
     setCurrentSession(null);
   }
@@ -541,6 +545,7 @@ export function forgetTexts() {
   const learnerId = getAccessSnapshot().session?.learner.id ?? forgetScope?.learnerId ?? null;
   const scope = forgetScope?.learnerId === learnerId ? forgetScope : null;
   scope?.hold();
+  clearDraft();
   if (learnerId) publishTextPrivacy(learnerId, null);
   return (async () => {
     const body = { requestId: newRequestId() };
