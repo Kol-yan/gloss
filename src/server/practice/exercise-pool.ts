@@ -16,7 +16,7 @@ import { runReservedChat } from "../models/reserved-chat";
 import { reserve } from "../budget";
 import { starterEntry } from "../learning/starter";
 import { practiceHintLeaks } from "./hints";
-import { logPracticeFailure } from "./log";
+import { logPracticeFailure, type PracticeFailureIds } from "./log";
 import { pointsToAnotherSense, shownSenseFor } from "./senses";
 import { containsPhrase, containsPhraseForm, normalizeForMatch } from "./text";
 import { pickVariant } from "./variant-rotation";
@@ -51,6 +51,8 @@ export interface PracticeWordEnrichment {
 export interface PoolDeps extends ServerDeps {
   config?: AppConfig;
   excludedSentenceHashes?: ReadonlySet<string>;
+  // The round and task a failure is logged for.
+  failureIds?: PracticeFailureIds;
 }
 
 type GeneratedExercise = Omit<PoolExercise, "id" | "expressionId">;
@@ -603,7 +605,7 @@ export async function takePoolExercise(
         }));
         break;
       } catch (error) {
-        logPracticeFailure("generate_exercises", error);
+        logPracticeFailure("generate_exercises", error, deps.failureIds);
         // Only unusable output warrants a correction; transport and budget failures stop.
         if (!(error instanceof ModelOutputError) || attempt === 1) throw error;
         messages.push({ role: "user", content: `The bundle was unusable. Return eight valid, unique exercises, two per rung, including at least one valid exercise for requested rung ${rung}. Check answers, four distinct choices for rungs 1-3, one ___ gap for rungs 3 and 4, complete acceptedAnswers and fillAnswers lists for rung 4, and no target revealed in rungs 2-4. Return JSON only.` });
@@ -664,7 +666,7 @@ export async function takePoolExercise(
     if (!claimed) throw new ConflictError();
     return shuffleChoiceOptions(claimed);
   } catch (error) {
-    logPracticeFailure("take_exercise", error);
+    logPracticeFailure("take_exercise", error, deps.failureIds);
     releaseLease(db, learnerId, expressionId, generationId);
     throw error;
   }

@@ -5,6 +5,8 @@ const harness = vi.hoisted(() => ({
   afterTasks: [] as Array<() => Promise<void>>,
   failGeneration: false,
   failPoolCall: null as number | null,
+  failPlanCall: null as number | null,
+  planCalls: 0,
   rejectOwnSentenceUniqueness: false,
   generationError: null as Error | null,
   fallbackRung: null as 1 | 2 | 3 | 4 | null,
@@ -89,6 +91,17 @@ vi.mock("@/server/practice/exercise-pool", async () => {
         answer: rung === 1 ? word.meaning : word.text,
         hint: "A safe hint.", example,
       };
+    },
+  };
+});
+vi.mock("@/server/practice/pedagogy", async () => {
+  const actual = await vi.importActual<typeof import("@/server/practice/pedagogy")>("@/server/practice/pedagogy");
+  return {
+    ...actual,
+    choosePracticeTask: (...args: Parameters<typeof actual.choosePracticeTask>) => {
+      harness.planCalls += 1;
+      if (harness.failPlanCall === harness.planCalls) throw new TypeError("RAW_PLANNING_DETAIL about a private word");
+      return actual.choosePracticeTask(...args);
     },
   };
 });
@@ -1220,7 +1233,7 @@ describe("practice session API", () => {
     expect(response.status).toBe(200);
     expect(body.answer).toMatchObject({
       aiVerdict: "unavailable",
-      feedback: "Check the provider key in gloss Settings, Providers.",
+      feedback: "AI isn't available right now. Add your own provider key in Settings.",
     });
     expect(JSON.stringify(body)).not.toContain("raw provider error");
     expect(JSON.stringify(body)).not.toContain("sk-secret");
@@ -1785,6 +1798,102 @@ describe("practice session API", () => {
       .all(learner.learner.id, prepared.sessionId)).toEqual([{ status: "failed" }, { status: "ready" }]);
     expect(practiceSessionReadiness(learner.learner.id, prepared.sessionId)).toMatchObject({ status: "ready", canStart: true });
     expect(nextPracticeExercise(learner.learner.id, prepared.sessionId).status).toBe("ready");
+  });
+
+  describe("one broken word never ends the round", () => {
+    function seedRound(texts: string[]) {
+      const learner = login();
+      for (const text of texts) {
+        const { expressionId } = seedExpression(learner.learner.id, { text, meaning: `private meaning of ${text}` });
+        seedEngineWord(learner.learner.id, expressionId, text, "active", 2);
+      }
+      return learner;
+    }
+    function items(learnerId: string, sessionId: string) {
+      return db().prepare(`SELECT id, status, word_text FROM practice_session_items
+        WHERE learner_id = ? AND session_id = ? ORDER BY ordinal`).all(learnerId, sessionId) as Array<{ id: string; status: string; word_text: string }>;
+    }
+    function failureLines(warn: { mock: { calls: unknown[][] } }) {
+      return warn.mock.calls.filter(([label]) => label === "[gloss] practice failure").map(([, body]) => String(body));
+    }
+
+    it("leaves out a word that cannot be planned and starts with the others", () => {
+      const learner = seedRound(["bright-word", "broken-word", "calm-word"]);
+      harness.planCalls = 0;
+      harness.failPlanCall = 2;
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      try {
+        const prepared = preparePracticeSession(learner.learner, { requestId: crypto.randomUUID(), size: 3 });
+        expect(prepared.total).toBe(2);
+        expect(items(learner.learner.id, prepared.sessionId)).toHaveLength(2);
+        const lines = failureLines(warn);
+        expect(lines.map((line) => JSON.parse(line) as object)).toEqual([
+          { step: "plan_word", sessionId: prepared.sessionId, error: "TypeError" },
+        ]);
+        expect(lines.join(" ")).not.toMatch(/RAW_PLANNING_DETAIL|private|-word/);
+      } finally {
+        harness.failPlanCall = null;
+        warn.mockRestore();
+      }
+    });
+
+    it("treats damaged word notes as missing instead of refusing the round", async () => {
+      const learner = seedRound(["bright-word", "broken-word"]);
+      const { id } = db().prepare("SELECT id FROM expressions WHERE learner_id = ? AND text = 'broken-word'")
+        .get(learner.learner.id) as { id: string };
+      db().prepare(`INSERT INTO practice_word_data
+        (learner_id, expression_id, collocations_json, confusables_json, source, updated_at)
+        VALUES (?, ?, 'private notes', '{', 'fallback', ?)`).run(learner.learner.id, id, new Date().toISOString());
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      try {
+        const prepared = preparePracticeSession(learner.learner, { requestId: crypto.randomUUID(), size: 2 });
+        expect(prepared.total).toBe(2);
+        await continuePracticePreparation(learner.learner.id, prepared.sessionId, { provider: "meta" });
+        expect(items(learner.learner.id, prepared.sessionId).map((item) => item.status)).toEqual(["ready", "ready"]);
+        expect(failureLines(warn).length).toBeGreaterThan(0);
+        expect(failureLines(warn).join(" ")).not.toMatch(/private|-word/);
+      } finally { warn.mockRestore(); }
+    });
+
+    it.each(["ready", "issued"])("goes past a stored task that cannot be read (%s)", async (status) => {
+      const learner = seedRound(["bright-word", "calm-word"]);
+      const prepared = preparePracticeSession(learner.learner, { requestId: crypto.randomUUID(), size: 2 });
+      await continuePracticePreparation(learner.learner.id, prepared.sessionId, { provider: "meta" });
+      const [first, second] = items(learner.learner.id, prepared.sessionId);
+      db().prepare("UPDATE practice_session_items SET exercise_json = '{private broken task', status = ? WHERE id = ?")
+        .run(status, first.id);
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      try {
+        // A reload looks the open round up first.
+        expect(findActivePracticeSession(learner.learner.id)?.sessionId).toBe(prepared.sessionId);
+        const next = nextPracticeExercise(learner.learner.id, prepared.sessionId);
+        expect(next.status).toBe("ready");
+        expect(next.exercise?.exerciseId).toBe(second.id);
+        expect(items(learner.learner.id, prepared.sessionId).map((item) => item.status)).toEqual(["failed", "issued"]);
+        const lines = failureLines(warn);
+        expect(lines.map((line) => JSON.parse(line) as object)).toEqual([
+          { step: "serve_word", sessionId: prepared.sessionId, itemId: first.id, error: "SyntaxError" },
+        ]);
+        expect(lines.join(" ")).not.toMatch(/private|-word/);
+        submitPracticeAnswer(learner.learner.id, prepared.sessionId, {
+          exerciseId: second.id, answer: "", usedHint: false, dontKnow: true,
+        });
+        expect(nextPracticeExercise(learner.learner.id, prepared.sessionId)).toMatchObject({ status: "complete", exercise: null });
+        expect(finishPracticeSession(learner.learner.id, prepared.sessionId)).toMatchObject({ answered: 1 });
+      } finally { warn.mockRestore(); }
+    });
+
+    it("ends the round instead of waiting when no stored task can be read", async () => {
+      const learner = seedRound(["bright-word"]);
+      const prepared = preparePracticeSession(learner.learner, { requestId: crypto.randomUUID(), size: 1 });
+      await continuePracticePreparation(learner.learner.id, prepared.sessionId, { provider: "meta" });
+      db().prepare("UPDATE practice_session_items SET exercise_json = '{' WHERE session_id = ?").run(prepared.sessionId);
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      try {
+        expect(nextPracticeExercise(learner.learner.id, prepared.sessionId)).toMatchObject({ status: "complete", exercise: null });
+        expect(practiceSessionReadiness(learner.learner.id, prepared.sessionId).status).toBe("failed");
+      } finally { warn.mockRestore(); }
+    });
   });
 
   it("shows the right option after a wrong choice, and an example after I don't know on a fallback", async () => {

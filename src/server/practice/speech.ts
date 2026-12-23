@@ -69,7 +69,7 @@ export async function transcribeAttempt(
   try {
     info = parseWav(audio);
   } catch (error) {
-    logPracticeFailure("read_audio", error);
+    logPracticeFailure("read_audio", error, { itemId: attemptId });
     if (error instanceof InvalidWavError) throw new InvalidRequestError(error.message);
     throw error;
   }
@@ -102,7 +102,7 @@ export async function transcribeAttempt(
     // Only the canonical file leaves the server, never the raw upload.
     result = await transcribeWithAccess({ model, audio: info.canonical }, access, config, { reservation, db, now });
   } catch (error) {
-    logPracticeFailure("transcribe", error);
+    logPracticeFailure("transcribe", error, { itemId: attemptId });
     // Same rules as the text role: provider refusal costs nothing, unusable
     // output was billed, anything else leaves the outcome unknown.
     immediate((tx) => {
