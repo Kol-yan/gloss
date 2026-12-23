@@ -17,6 +17,9 @@ export function ProviderKeyForm({ onReady, compact = false }: { onReady?: () => 
   const [draft, setDraft] = useState("");
   const [pending, setPending] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
+  // What is wrong with the key in the field, shown at the field.
+  const [keyError, setKeyError] = useState<string | null>(null);
+  const errorId = useId();
   const access = useAccess();
 
   const visibleMessage = message === KEY_FORM.ready && (!access.hasKey || access.keyRejected) ? null : message;
@@ -24,18 +27,21 @@ export function ProviderKeyForm({ onReady, compact = false }: { onReady?: () => 
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (pending) return;
-    if (!isProviderKey(draft)) { setMessage(PROVIDER_KEY_MESSAGE); return; }
-    setPending(true);
     setMessage(null);
+    if (!isProviderKey(draft)) { setKeyError(PROVIDER_KEY_MESSAGE); return; }
+    setPending(true);
+    setKeyError(null);
     const result = await enrollByok(draft);
     setPending(false);
     if (!result.ok) {
-      setMessage(result.message);
+      if (result.code === "invalid_request") setKeyError(result.message);
+      else setMessage(result.message);
       return;
     }
     setDraft("");
-    setMessage(result.data.accessMode === "byok" ? KEY_FORM.ready : KEY_FORM.notSaved);
-    onReady?.();
+    const doubt = result.data.keyCheck === "unverified" || result.data.keyCheck === "no_credit";
+    setMessage(result.data.accessMode === "byok" ? (doubt ? null : KEY_FORM.ready) : KEY_FORM.notSaved);
+    if (!doubt) onReady?.();
   };
 
   return (
@@ -49,22 +55,26 @@ export function ProviderKeyForm({ onReady, compact = false }: { onReady?: () => 
         <label htmlFor={inputId} className="text-sm font-semibold">{KEY_FORM.label}</label>
         <input
           id={inputId}
-          aria-describedby={descriptionId}
+          aria-describedby={keyError ? `${errorId} ${descriptionId}` : descriptionId}
+          aria-invalid={keyError ? true : undefined}
           type="password"
           autoComplete="off"
           autoCapitalize="none"
           spellCheck={false}
           value={draft}
-          onChange={(event) => setDraft(event.target.value)}
+          onChange={(event) => { setDraft(event.target.value); setKeyError(null); }}
           maxLength={521}
           placeholder={KEY_FORM.placeholder}
-          className="w-full min-w-0 rounded-field border border-line-strong bg-card px-3 py-2 text-base text-ink outline-none placeholder:text-ink-muted focus:border-accent focus:ring-4 focus:ring-accent/15"
+          className="w-full min-w-0 rounded-field border border-line-strong bg-card px-3 py-2 text-base text-ink outline-none placeholder:text-ink-muted focus:border-accent focus:ring-4 focus:ring-accent/15 aria-invalid:border-error"
         />
+        {keyError ? <p id={errorId} role="alert" className="text-sm leading-snug text-error">{keyError}</p> : null}
       </div>
       <Button type="submit" variant="primary" disabled={!draft.trim()} pending={pending}>
-        {pending ? "Connecting…" : access.session?.accessMode === "byok" ? "Use this key" : "Start with my key"}
+        {pending ? "Checking your key…" : access.session?.accessMode === "byok" ? "Use this key" : "Start with my key"}
       </Button>
       {visibleMessage ? <p role="status" className="text-sm leading-snug text-ink-muted"><BrandedText text={visibleMessage} /></p> : null}
+      {access.keyDoubt ? <p role="status" className="text-sm leading-snug text-caution">{access.keyDoubt === "no_credit" ? KEY_FORM.noCredit : KEY_FORM.unverified}</p> : null}
+      {access.keyDoubt && onReady ? <Button variant="secondary" onClick={onReady}>Continue</Button> : null}
       {access.storageNotice ? <p role="status" className="text-sm leading-snug text-caution">{access.storageNotice}</p> : null}
     </form>
   );
@@ -90,7 +100,7 @@ export function ServerKeysPanel({ aiTasks }: { aiTasks?: MeResponse["aiTasks"] }
         </ul>
       ) : null}
       <div className="flex flex-wrap gap-3">
-        <a href={SERVER_KEY_LINK} className={buttonClasses("primary", "sm")}>Open Gloss</a>
+        <a href={SERVER_KEY_LINK} className={buttonClasses("primary", "sm")}>Open gloss</a>
         <Button variant="secondary" size="sm" onClick={() => window.location.reload()}>Check again</Button>
       </div>
     </section>
@@ -110,7 +120,7 @@ export function SettingsPanel() {
         <p className="eyebrow">Settings</p>
         <h1 id="settings-title" className="mt-1 text-2xl font-semibold tracking-tight">Cloud access</h1>
       </div>
-      {access.session ? (
+      {access.session && !access.keyDoubt ? (
         <p className="text-sm text-ink-muted">
           {byok
             ? !access.hasKey ? BROWSER_KEY_MISSING : access.keyRejected ? BROWSER_KEY_REJECTED : BROWSER_KEY_READY

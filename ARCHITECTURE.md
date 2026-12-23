@@ -7,7 +7,7 @@ Browser                                   Server (Next.js route handlers)
 ├─ Editor + rule checker (WASM worker)    ├─ Session and invites
 │   local suggestions, never uploaded     ├─ Budget: quotas + daily spend ceiling
 ├─ Practice: writing and voice            ├─ Proofread, practice situations (fast tier)
-└─ History                                ├─ Evaluation of answers (smart tier); dictation clean-up (fast tier: gpt-oss-120b)
+└─ History                                ├─ Evaluation of answers; dictation clean-up (fast tier: gpt-oss-120b)
                                           ├─ Speech-to-text (speech tier)
                                           └─ SQLite
 ```
@@ -69,15 +69,23 @@ health route before creating a session or opening the editor. A normal web
 server keeps the guest enrollment and quota rules above.
 
 `POST /api/access/byok` accepts a transient OpenRouter key header to create or
-upgrade a BYOK learner. The key is not stored: the browser sends it again with
+upgrade a BYOK learner. The server first asks OpenRouter about the key with its
+free key-information request: a refused key is not accepted, and a key that could
+not be checked is accepted with a note. The key is not stored or logged: the browser sends it again with
 each request that needs a model, and `providerAccessForRequest` accepts it only
 while the learner has no saved keys and never in embedded mode. AI Settings tests
 provider keys before storing them encrypted per learner and provider. Funding
 can move only from hosted to BYOK; request headers cannot move it back to the
 operator's keys. Historic ledger rows retain their original funding source.
 `POST /api/access/signout` revokes the current session so an invite can be opened
-with a different account. Guest enrollment requires a same-origin request and is
-rate limited outside embedded local mode.
+with a different account. Guest enrollment is rate limited outside embedded
+local mode.
+
+`src/proxy.ts` checks who sends every request that changes something, before any
+route runs (`isAllowedSender` in `src/server/auth/origin.ts`). It lets in this
+site's own pages, the Mac app's HTTP client, and the browser extension for the
+listed calls it makes. Other sites and sibling subdomains get a 403. A new
+changing call of the extension must be added to that list.
 
 - `GET /join/{token}` only shows a page with a Continue button, so link previews and scanners cannot spend an invite. The button posts to `/join/{token}/continue`, which redeems the invite, creates a learner and a session, sets a host-only session cookie (httpOnly, Secure in production, SameSite=Lax; development names include the port) and answers 303 to `/`. That POST must be same-origin (`Sec-Fetch-Site`, `Origin`), and an existing learner receives the upgraded allowance without losing history or changing BYOK funding.
 - Session and invite tokens are random 32-byte values; only their SHA-256 hashes are stored. Sessions renew for 365 days on use; `/api/me` refreshes the browser cookie.

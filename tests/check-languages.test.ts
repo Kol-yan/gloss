@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  checkLanguagesFromRevision, englishOffsets, normalizeCheckLanguages, sentencesInLanguages, withCheckLanguages,
+  checkLanguagesFromRevision, englishOffsets, leftOutLanguages, normalizeCheckLanguages, sentencesInLanguages, withCheckLanguages,
 } from "@/shared/writing/check-languages";
 
 // Russian test sentences, written with escapes so the file stays ASCII.
@@ -75,6 +75,17 @@ describe("which sentences writing checks cover", () => {
 });
 
 describe("the chosen languages", () => {
+  it("names the languages of a text that nobody chose", () => {
+    const RUSSIAN = "\u041f\u0440\u0438\u0432\u0435\u0442, \u043a\u0430\u043a \u0434\u0435\u043b\u0430?";
+    expect(leftOutLanguages("", ["en"])).toEqual([]);
+    expect(leftOutLanguages("I will send it tomorrow.", ["en"])).toEqual([]);
+    expect(leftOutLanguages(RUSSIAN, ["en"])).toEqual(["ru"]);
+    expect(leftOutLanguages(RUSSIAN, ["en", "ru"])).toEqual([]);
+    expect(leftOutLanguages(`I will send it tomorrow. ${RUSSIAN} Danke, das ist gut.`, ["en"])).toEqual(["ru", "de"]);
+    // Dutch cannot be chosen.
+    expect(leftOutLanguages("Ik heb het niet maar jij hebt dat wel.", ["en"])).toEqual(["other"]);
+  });
+
   it("always holds English and drops unknown codes and repeats", () => {
     expect(normalizeCheckLanguages([])).toEqual(["en"]);
     expect(normalizeCheckLanguages(["es", "xx", 4, "es", "de"])).toEqual(["en", "de", "es"]);

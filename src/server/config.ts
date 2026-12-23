@@ -15,6 +15,7 @@ export type QuotaLimits = Record<QuotaKind, number>;
 // (generation, its check, a translation) and up to seven when a candidate is
 // rejected, so this is the most one full round is expected to spend.
 export const PRACTICE_UNITS_PER_ROUND = 56;
+const TASKS_PER_ROUND = 8;
 const practiceRounds = (rounds: number) => rounds * PRACTICE_UNITS_PER_ROUND;
 
 // Daily per-learner limits. proofread/detect/evaluate/practice count
@@ -22,8 +23,10 @@ const practiceRounds = (rounds: number) => rounds * PRACTICE_UNITS_PER_ROUND;
 // writing (detect) and preparing practice never use each other's allowance.
 export const QUOTA_PROFILES: Record<QuotaProfileName, QuotaLimits> = {
   guest: { proofread: 30, detect: 30, evaluate: 3, practice: practiceRounds(2), asrSeconds: 300 },
-  // The local-only guest profile is available only on the operator's loopback server.
-  local: { proofread: 30, detect: 150, evaluate: 3, practice: practiceRounds(5), asrSeconds: 300 },
+  // The local-only guest profile is available only on the operator's loopback
+  // server. Its open answers cover the same five rounds as its practice units:
+  // a round holds eight tasks, and any of them can ask for the learner's own words.
+  local: { proofread: 30, detect: 150, evaluate: 5 * TASKS_PER_ROUND, practice: practiceRounds(5), asrSeconds: 300 },
   pilot: { proofread: 20, detect: 100, evaluate: 12, practice: practiceRounds(5), asrSeconds: 180 },
   judge: { proofread: 30, detect: 30, evaluate: 30, practice: practiceRounds(5), asrSeconds: 300 },
   owner: { proofread: 200, detect: 200, evaluate: 100, practice: practiceRounds(10), asrSeconds: 1800 },

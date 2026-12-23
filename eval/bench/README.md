@@ -9,7 +9,7 @@ writes a Markdown summary and a JSONL file with one record per item.
 | `proofread` | `data/proofread.jsonl`: 200 short emails, chats and notes (160 with typical non-native mistakes, 40 clean) | Edits against the expected minimal corrections: precision, recall, F1; clean texts that got an edit |
 | `dictation` | `data/dictation.jsonl`: 51 messy spoken transcripts | Normalized edit distance to the expected clean text; word preservation; whether the app accepts the answer |
 | `practice-output` | `data/practice-output.jsonl`: 24 learner answers in a Practice round, including "I don't know" | Verdict accuracy and false passes, plus the full feedback text a learner reads |
-| `practice-pool` | `data/practice-pool.jsonl`: 10 words, 7 with several meanings | Words with a usable round, exercises kept and dropped, and the reason for each drop |
+| `practice-pool` | `data/practice-pool.jsonl`: 10 words, 7 with several meanings, each asked for one kind of task | Words with a usable round, exercises kept and dropped, and the reason for each drop |
 
 ## What it reuses from the app
 
@@ -58,7 +58,7 @@ model id):
 OPENROUTER_API_KEY=sk-or-v1-... npx tsx eval/bench/run.ts --role dictation --provider openrouter --model openai/gpt-oss-120b --max-usd 1
 ```
 
-**Meta Muse Spark, direct** (production smart tier):
+**Meta Muse Spark, direct** (the earlier judge of open answers, for comparison):
 
 ```bash
 META_API_KEY=... npx tsx eval/bench/run.ts --role practice-output --provider meta --model muse-spark-1.3 --max-usd 1
@@ -130,8 +130,8 @@ raise the price bound (never lower it), mirroring
 | Flag | Default | Meaning |
 |---|---|---|
 | `--role` | required | `proofread`, `dictation`, `practice-output` or `practice-pool` |
-| `--provider` | `openrouter`; `meta` for `practice-output` | `openrouter`, `meta` or `openai` (any OpenAI-compatible endpoint). Env `BENCH_PROVIDER` |
-| `--model` | `@preset/gpt-oss-120b-balanced` / `muse-spark-1.3` | Model id or OpenRouter preset. Env `BENCH_MODEL` |
+| `--provider` | `openrouter` | `openrouter`, `meta` or `openai` (any OpenAI-compatible endpoint). Env `BENCH_PROVIDER` |
+| `--model` | `@preset/gpt-oss-120b-balanced`; `muse-spark-1.3` for `meta` | Model id or OpenRouter preset. Env `BENCH_MODEL` |
 | `--base-url` | Meta: `https://api.meta.ai/v1` | Endpoint for `meta` and `openai` (required for `openai`). Env `BENCH_BASE_URL` |
 | `--tier` | role's tier | `fast` or `smart`; changes reasoning and OpenRouter routing settings exactly as in the app |
 | `--max-usd` | 1 | Hard spend stop, at most 50. Env `BENCH_MAX_USD` |

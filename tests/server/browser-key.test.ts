@@ -30,7 +30,7 @@ import { PROVIDER_KEY_HEADER } from "@/server/models/access";
 import { saveProviderKey } from "@/server/models/key-store";
 import { defaultModelPreferences, saveModelPreferences } from "@/server/models/settings";
 import { hashText } from "@/shared/writing/text";
-import { chatReply, db, fetchMock, installApp, login, makeWav, OWNER_OPENROUTER_KEY, proofreadReply, requestId, seedExpression, seedTask, session } from "./helpers/app";
+import { chatReply, db, fetchMock, installApp, login, makeWav, OWNER_OPENROUTER_KEY, proofreadReply, requestId, seedExpression, seedTask, session, withKeyAccepted } from "./helpers/app";
 
 installApp();
 
@@ -59,7 +59,7 @@ async function upload(path: string, fields: Record<string, string> = {}): Promis
 
 async function enroll(key = KEY): Promise<{ me: MeResponse; cookie: string }> {
   session.cookie = undefined;
-  const response = await enrollRoute(request("/api/access/byok", {}, key));
+  const response = await withKeyAccepted(() => enrollRoute(request("/api/access/byok", {}, key)));
   expect(response.status).toBe(200);
   const cookie = (response as NextResponse).cookies.get(getSessionCookieName(new Request("http://localhost/")))!.value;
   session.cookie = cookie;

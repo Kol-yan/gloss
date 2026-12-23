@@ -313,6 +313,8 @@ function practiceExerciseQuality(user: string) {
     natural,
     definition: definitionIsLexical,
     hints: hintsValid,
+    givesAway: false,
+    solvable: true,
   };
 }
 

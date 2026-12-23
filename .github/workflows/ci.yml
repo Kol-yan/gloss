@@ -36,7 +36,7 @@ jobs:
       - run: npm test
       - run: npm run build
 
-  # The web E2E suite covers practice and sign-in/entry against a production
+  # The web E2E suite covers practice, sign-in/entry and the editor against a production
   # build with mock providers (tests/e2e/env.ts supplies every server env
   # value, so no secrets are needed). The Playwright webServer builds and
   # starts the app itself, so there is no separate build step. The newcomer
@@ -45,7 +45,7 @@ jobs:
   # the main step excludes them with --grep-invert so that a skipped test in
   # CI always shows up as a failure somewhere instead of passing silently.
   web-e2e:
-    name: Web E2E (practice and entry)
+    name: Web E2E (practice, entry and editor)
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
@@ -73,6 +73,16 @@ jobs:
           tests/e2e/join.spec.ts
           tests/e2e/newcomer-journey.spec.ts
           --grep-invert "preparation-fault|preparation-budget"
+      # A step of its own starts with a fresh database, so the simulated daily
+      # budget of the step above does not run out here.
+      - name: Web end-to-end tests (editor)
+        run: >-
+          npm run test:e2e --
+          tests/e2e/editor.spec.ts
+          tests/e2e/check-languages.spec.ts
+          tests/e2e/provider-failure.spec.ts
+          tests/e2e/browser-key.spec.ts
+          tests/e2e/error-pages.spec.ts
       - name: Web E2E preparation fault (mock model delay)
         env:
           GLOSS_E2E_MODEL_FAULT: delay

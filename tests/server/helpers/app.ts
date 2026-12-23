@@ -30,8 +30,21 @@ export const nextHeadersMock = {
 
 export const fetchMock = vi.fn();
 
-// The operator's OpenRouter key funds the fast tier; the Meta key funds the
-// smart tier and speech-to-text.
+const isKeyCheck = (call: unknown[]) => call[0] === "https://openrouter.ai/api/v1/key";
+
+// The website asks OpenRouter about a key before it accepts it. Runs `enroll`
+// with that one question answered, and leaves it out of the recorded calls.
+export async function withKeyAccepted<T>(enroll: () => Promise<T>): Promise<T> {
+  fetchMock.mockResolvedValueOnce(Response.json({ data: { limit_remaining: null } }));
+  const result = await enroll();
+  const at = fetchMock.mock.calls.findIndex(isKeyCheck);
+  if (at < 0) throw new Error("The key was not checked");
+  fetchMock.mock.calls.splice(at, 1);
+  return result;
+}
+
+// The operator's OpenRouter key funds the fast tier; the Meta key funds
+// speech-to-text.
 export const OWNER_OPENROUTER_KEY = "sk-or-v1-" + "owner".repeat(8);
 
 export const ENV = {

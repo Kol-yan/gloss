@@ -73,7 +73,7 @@ describe("budgeted practice output evaluation", () => {
     // Paraphrase of the target sense: every check passes.
     fetchMock.mockResolvedValueOnce(chatReply({
       checks: checklist("define_in_own_words"),
-      sense: "target",
+      answerSense: "given_meaning",
       feedback: "Yes — that captures the meaning.",
       suggestedRewrite: "To wait for something is to stay ready for it to happen.",
     }));
@@ -86,7 +86,7 @@ describe("budgeted practice output evaluation", () => {
     // Correct word, wrong (other) sense: Almost, not a failure.
     fetchMock.mockResolvedValueOnce(chatReply({
       checks: checklist("use_in_sentence", "Word used in correct sense"),
-      sense: "other",
+      answerSense: "another_real_meaning",
       feedback: "That's a real meaning, but here the practised sense is staying ready — check the context.",
       suggestedRewrite: "I'll wait for the bus.",
     }));
@@ -99,7 +99,7 @@ describe("budgeted practice output evaluation", () => {
     // Unrelated answer: fail, with the model naming the miss.
     fetchMock.mockResolvedValueOnce(chatReply({
       checks: checklist("define_in_own_words", "Target sense understood"),
-      sense: "none",
+      answerSense: "no_real_meaning",
       feedback: "That describes something else. This one is about pausing to think before you speak.",
       suggestedRewrite: "Reflect means to think carefully about something.",
     }));
@@ -115,7 +115,7 @@ describe("budgeted practice output evaluation", () => {
     const learner = login().learner;
     fetchMock.mockResolvedValueOnce(chatReply({
       checks: checklist("use_in_sentence"),
-      sense: "other",
+      answerSense: "another_real_meaning",
       feedback: "That is a real use, but this task practises discussing something — check the context.",
       suggestedRewrite: "Let's talk about the plan.",
     }));
@@ -127,7 +127,7 @@ describe("budgeted practice output evaluation", () => {
     // talk about in the practised sense passes on a paraphrase.
     fetchMock.mockResolvedValueOnce(chatReply({
       checks: checklist("use_in_sentence"),
-      sense: "target",
+      answerSense: "given_meaning",
       feedback: "Yes, that uses it correctly.",
       suggestedRewrite: "Let's talk about the plan.",
     }));
@@ -140,7 +140,7 @@ describe("budgeted practice output evaluation", () => {
 
   it("never shows rubric wording and keeps the model's example sentence", () => {
     const parsed = parsePracticeOutput(JSON.stringify({
-      sense: "none",
+      answerSense: "no_real_meaning",
       checks: checklist("define_in_own_words", "Target sense understood"),
       feedback: "The target sense was not understood.",
       gotIt: "Your explanation is semantically correct.",

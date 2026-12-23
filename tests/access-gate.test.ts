@@ -30,7 +30,7 @@ describe("access fallback when the free guest path is unavailable", () => {
 
   it("explains the app sign-in path for a bare local URL instead of asking for a browser key", () => {
     const html = renderToStaticMarkup(createElement(LocalDesktopPanel));
-    expect(html).toContain("Open this page from the Gloss app");
+    expect(html).toContain("Open this page from the gloss app");
     expect(html).toContain("General → Advanced");
     expect(html).not.toContain("Chrome");
     expect(html).toContain("Copy sign-in link");
@@ -40,7 +40,7 @@ describe("access fallback when the free guest path is unavailable", () => {
     
     expect(html).not.toContain("Start with my key");
     const body = renderToStaticMarkup(createElement(AccessFallbackBody, { ...props, unavailable: true, localDesktop: true }));
-    expect(body).toContain("Open this page from the Gloss app");
+    expect(body).toContain("Open this page from the gloss app");
     expect(body).not.toContain("Provider key");
   });
 

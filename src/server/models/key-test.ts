@@ -4,7 +4,9 @@ import { lookup as dnsLookup } from "node:dns/promises";
 import { request as httpsRequest } from "node:https";
 import { isIP } from "node:net";
 import type { AiKeyResult } from "@/shared/ai-settings";
+import type { KeyCheck } from "@/shared/contracts";
 import { isConnectionKey } from "@/shared/provider-key";
+import { getConfig } from "../config";
 import { AiDisabledError, BudgetExhaustedError, QuotaExceededError } from "../errors";
 import {
   ModelHttpError, ModelNotConfiguredError, ModelQuotaError, ModelTimeoutError, ModelUnavailableError,
@@ -17,9 +19,9 @@ export const KEY_UNCHECKED_MESSAGE = "The provider could not complete the check 
 export const KEY_MODEL_ACCESS_MESSAGE = "This key cannot access the model.";
 export const KEY_CREDIT_MESSAGE = "This provider has no credit available.";
 export const KEY_PROVIDER_UNREACHABLE_MESSAGE = "This provider is unreachable right now.";
-export const KEY_NO_MODEL_MESSAGE = "This provider has no model Gloss can test.";
+export const KEY_NO_MODEL_MESSAGE = "This provider has no model gloss can test.";
 export const KEY_BYOK_REQUIRED_MESSAGE = "Switch to your provider keys to test this key.";
-export const KEY_BUDGET_MESSAGE = "The Gloss model check is currently out of budget.";
+export const KEY_BUDGET_MESSAGE = "The gloss model check is currently out of budget.";
 export const KEY_AI_DISABLED_MESSAGE = "AI checks are turned off right now.";
 const TEST_TIMEOUT_MS = 10_000;
 const MAX_CUSTOM_MODELS = 8;
@@ -221,6 +223,17 @@ export async function testProviderKeyDetailed(provider: string, key: string, opt
   } catch {
     return { ok: false, message: KEY_PROVIDER_UNREACHABLE_MESSAGE };
   }
+}
+
+/** Asks OpenRouter about a key from the website: its free key-information
+ * request. Only a clear refusal is "rejected"; no answer is "unverified". */
+export async function checkOpenRouterKey(key: string, options: TestOptions = {}): Promise<KeyCheck | "rejected"> {
+  // The simulated provider knows every key, and a test never leaves the computer.
+  if (getConfig().modelMock && !options.fetcher) return "valid";
+  const outcome = await testProviderKeyDetailed("openrouter", key, options);
+  if (outcome.ok) return "valid";
+  if (outcome.message === KEY_FAILED_MESSAGE) return "rejected";
+  return outcome.message === KEY_CREDIT_MESSAGE ? "no_credit" : "unverified";
 }
 
 export async function testProviderKey(provider: string, key: string, options: TestOptions = {}): Promise<AiKeyResult> {

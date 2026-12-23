@@ -2,9 +2,8 @@ import { SpeechStreamStopRequest } from "@/shared/contracts";
 import { requireLearner } from "@/server/auth/request";
 import { readBoundedBody } from "@/server/bounded-body";
 import { InvalidRequestError } from "@/server/errors";
-import { jsonError, jsonOk, requestBodyErrorResponse } from "@/server/http";
+import { jsonOk, requestBodyErrorResponse } from "@/server/http";
 import {
-  requestHasAllowedOrigin,
   sessionFingerprintFromRequest,
   speechStreamErrorResponse,
   stopSpeechStream,
@@ -16,7 +15,6 @@ export async function POST(
   request: Request,
   context: { params: Promise<{ sessionId: string }> },
 ): Promise<Response> {
-  if (!requestHasAllowedOrigin(request)) return jsonError("invalid_request", 403);
   try {
     const learner = await requireLearner();
     const fingerprint = sessionFingerprintFromRequest(request);

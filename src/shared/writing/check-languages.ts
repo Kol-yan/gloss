@@ -157,13 +157,11 @@ function read(sentence: string): Reading {
 // How far an unclear sentence looks for a neighbor with a clear language.
 const NEIGHBOR_DISTANCE = 2;
 
-/**
- * For each sentence of one text, in order: is it in one of the chosen
- * languages? A sentence that is clear by itself gets the same answer in any
- * surroundings, so the server can repeat the decision for a single batch. An
- * unclear one follows its neighbors, then the rest of the text, then English.
- */
-export function sentencesInLanguages(sentences: readonly string[], languages: readonly string[]): boolean[] {
+// The languages each sentence of one text reads as, in order. A sentence that
+// is clear by itself gets the same answer in any surroundings, so the server can
+// repeat the decision for a single batch. An unclear one follows its neighbors,
+// then the rest of the text, then English.
+function sentenceLanguages(sentences: readonly string[]): (readonly string[])[] {
   const readings = sentences.map(read);
   const totals = new Map<string, number>();
   for (const { languages: found, weight } of readings) {
@@ -178,12 +176,32 @@ export function sentencesInLanguages(sentences: readonly string[], languages: re
     return null;
   };
   return readings.map(({ languages: own }, index) => {
-    if (own.length > 0) return own.some((language) => languages.includes(language));
+    if (own.length > 0) return own;
     const before = near(index, -1);
     const after = near(index, 1);
     const agreed = before && after ? before.filter((language) => after.includes(language)) : before ?? after ?? [];
-    return (agreed.length > 0 ? agreed : [main]).some((language) => languages.includes(language));
+    return agreed.length > 0 ? agreed : [main];
   });
+}
+
+/** For each sentence of one text, in order: is it in one of the chosen languages? */
+export function sentencesInLanguages(sentences: readonly string[], languages: readonly string[]): boolean[] {
+  return sentenceLanguages(sentences).map((found) => found.some((language) => languages.includes(language)));
+}
+
+/**
+ * The languages of `text` that stay unchecked because nobody chose them, in
+ * order of appearance: codes, "other" for a language that cannot be chosen, and
+ * null for a sentence that fits several.
+ */
+export function leftOutLanguages(text: string, languages: readonly string[]): Array<string | null> {
+  const out = new Set<string | null>();
+  for (const found of sentenceLanguages(splitSentences(text).map((sentence) => sentence.text))) {
+    if (found.some((language) => languages.includes(language))) continue;
+    const choices = found.filter((language) => CHECK_LANGUAGES.some(({ code }) => code === language));
+    out.add(choices.length === 1 ? choices[0] : choices.length === 0 ? "other" : null);
+  }
+  return Array.from(out);
 }
 
 /** The sentences of `text` in one of the chosen languages, by start offset. */

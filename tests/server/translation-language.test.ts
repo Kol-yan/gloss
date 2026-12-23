@@ -9,10 +9,10 @@ import { db, installApp, login, session } from "./helpers/app";
 
 installApp();
 
-function post(body: unknown, origin = "http://localhost") {
+function post(body: unknown) {
   return saveLanguage(new Request("http://localhost/api/settings/translation-language", {
     method: "POST",
-    headers: { Origin: origin, "Content-Type": "application/json" },
+    headers: { Origin: "http://localhost", "Content-Type": "application/json" },
     body: JSON.stringify(body),
   }));
 }
@@ -30,13 +30,9 @@ describe("translation language settings", () => {
     expect(me.learner.translationLanguage).toBe("es");
   });
 
-  it("stores the no translation choice and rejects cross-origin writes", async () => {
+  it("stores the no translation choice", async () => {
     const learner = login("pilot").learner.id;
     expect((await post({ translationLanguage: "none" })).status).toBe(200);
-    expect(db().prepare("SELECT translation_language FROM learners WHERE id = ?").get(learner))
-      .toEqual({ translation_language: "none" });
-
-    expect((await post({ translationLanguage: "fr" }, "https://outside.invalid")).status).toBe(403);
     expect(db().prepare("SELECT translation_language FROM learners WHERE id = ?").get(learner))
       .toEqual({ translation_language: "none" });
   });

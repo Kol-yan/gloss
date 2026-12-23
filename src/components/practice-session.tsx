@@ -29,7 +29,7 @@ import type { GrammarRewriteAnswerResponse, GrammarRewriteTask } from "@/shared/
 import type { VoiceFieldState } from "@/features/speech/voice-answer-state";
 import { setupVoiceReason, type Transcribe } from "@/features/speech/types";
 import { useAccess } from "@/features/api/use-access";
-import { DEMO_USED_UP, practiceKeyCopy, SERVER_KEY_PLACE, type KeySource } from "@/shared/provider-key-copy";
+import { DEMO_USED_UP, NO_SERVER_MODEL, practiceKeyCopy, SERVER_KEY_PLACE, type KeySource } from "@/shared/provider-key-copy";
 import { KeyHint } from "./key-hint";
 import { useLoad } from "@/features/api/use-load";
 import {
@@ -734,12 +734,12 @@ function initialState(fixture?: PracticeFixtureName): InitialState {
 // Practice names the missing step in the learner's words and offers the one
 // action that fixes it; the engine's own sentence (which names Settings tabs)
 // stays for the Mac app and the extension.
-function setupCopy(code: string, keySource?: KeySource): { title: string; notice: string; action: string } | null {
+function setupCopy(code: string, keySource?: KeySource): { title: string; notice: string; action?: string } | null {
   if (code === "provider_key_missing" || code === "provider_key_rejected") return practiceKeyCopy(code, keySource);
   if (code !== "model_not_selected") return null;
   return keySource === "server"
-    ? { title: "Choose a practice model in the Gloss app.", notice: "Choose a model in the Gloss app.", action: "Providers help" }
-    : { title: "Choose a model for practice.", notice: "Choose a model in Settings.", action: "Choose model" };
+    ? { title: "Choose a practice model in the gloss app.", notice: "Choose a model in the gloss app.", action: "Providers help" }
+    : { title: NO_SERVER_MODEL, notice: NO_SERVER_MODEL };
 }
 
 /** The waiting screen must keep asking for the next exercise even when every planned item is ready. */
@@ -758,11 +758,11 @@ export function friendlyFailure(failure: ApiFailure, action: RetryAction, option
     // Settings here is the recovery page (steps + Retry).
     return {
       title: setup.title,
-      detail: <>Open <strong>{SERVER_KEY_PLACE}</strong> in the Gloss app, then try again.</>,
-      action: { label: setup.action, href: "/settings" },
+      detail: <>Open <strong>{SERVER_KEY_PLACE}</strong> in the gloss app, then try again.</>,
+      ...(setup.action ? { action: { label: setup.action, href: "/settings" } } : {}),
     };
   }
-  if (setup) return { title: setup.title, detail: null, action: { label: setup.action, href: "/settings" } };
+  if (setup) return { title: setup.title, detail: null, ...(setup.action ? { action: { label: setup.action, href: "/settings" } } : {}) };
   if (isQuota(failure)) {
     return {
       title: TODAY_FREE_CHECKS_USED_UP,
@@ -1137,7 +1137,6 @@ function PracticeSessionBody({ client, initialFixture, expressionId }: PracticeS
     ? expressionId
     : undefined;
   const expressionAppliedRef = useRef(false);
-  const pollTimedOutRef = useRef(false);
   const choiceRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const focusedExerciseRef = useRef<string | null>(null);
   const endPrimaryRef = useRef<HTMLButtonElement & HTMLAnchorElement>(null);
@@ -1250,16 +1249,8 @@ function PracticeSessionBody({ client, initialFixture, expressionId }: PracticeS
       setScreen({ name: "exercise" });
     } else if (result.data.status === "waiting") {
       setExercise(null);
-      if (pollTimedOutRef.current || readinessRef.current.status === "failed") {
-        setScreen({
-          name: "error",
-          title: "More exercises aren't ready.",
-          detail: "Try a fresh round in a moment.",
-          retry: "prepare",
-        });
-      } else {
-        setScreen({ name: "waiting" });
-      }
+      // The server is still working on this round, so the round stays open.
+      setScreen({ name: "waiting" });
     } else {
       setExercise(null);
       // A short round may end before the second exercise: ask once more here.
@@ -1317,7 +1308,6 @@ function PracticeSessionBody({ client, initialFixture, expressionId }: PracticeS
         generation: ++generationRef.current,
       };
       activeRunRef.current = run;
-      pollTimedOutRef.current = false;
       setScreen({ name: "boot" });
       setSessionId(null);
       setExercise(null);
@@ -1633,12 +1623,9 @@ function PracticeSessionBody({ client, initialFixture, expressionId }: PracticeS
       if (!mountedRef.current || controller.signal.aborted || !shouldKeepPolling()) return;
       if (attempts >= 60) {
         const name = stageRef.current.name;
+        // Behind an open task nothing is wrong: the next request asks again.
         if (name === "preparing" || name === "waiting") {
-          pollTimedOutRef.current = true;
-          setScreen({ name: "error", title: "Practice is taking too long.", detail: "Try a fresh round in a moment.", retry: "prepare" });
-        } else {
-          pollTimedOutRef.current = true;
-          setNotice("More exercises are still preparing. Your answers are saved.");
+          setScreen({ name: "error", title: "Practice is taking too long.", detail: "Your answers are saved. Try again in a moment.", retry: "prepare" });
         }
         return;
       }
@@ -1667,7 +1654,6 @@ function PracticeSessionBody({ client, initialFixture, expressionId }: PracticeS
             setScreen({ name: "error", title: "We couldn't prepare this round.", detail: "Start a fresh round in a moment.", retry: "prepare" });
             return;
           }
-          pollTimedOutRef.current = true;
           setNotice("Some exercises couldn't be prepared. Your current answer is safe.");
         }
         if (result.data.canStart && stageRef.current.name === "preparing") {

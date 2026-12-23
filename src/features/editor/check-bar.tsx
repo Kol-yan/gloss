@@ -38,6 +38,7 @@ export function CheckBar({
   providerPause = null,
   keysOnServer = false,
   keyProblem = null,
+  languageNote = null,
 }: {
   status: CheckStatus;
   // null when the number is unknown; the slot is then hidden.
@@ -56,6 +57,9 @@ export function CheckBar({
   // implying a browser key. Local checks keep working either way.
   keysOnServer?: boolean;
   keyProblem?: KeyProblem | null;
+  // The panel's note about a language nobody chose, repeated here on a narrow
+  // screen, where the panel is closed.
+  languageNote?: ReactNode;
 }) {
   // An empty editor explains itself; the "unavailable" note only matters once there is text to check.
   const keyCopy = keyProblem && (keyProblem === "provider_key_rejected" ? status === "failed" || status === "idle" : status === "unavailable")
@@ -108,6 +112,7 @@ export function CheckBar({
         </div>
       ) : null}
 
+      {languageNote ? <div className="@3xl:hidden">{languageNote}</div> : null}
       {message ? (
         <p
           role={status === "failed" ? "alert" : "status"}

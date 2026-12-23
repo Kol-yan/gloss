@@ -433,6 +433,7 @@ export function EditorSession({ recheckSentences = NO_RECHECK }: { recheckSenten
       <div className="min-h-0 flex-1">
         <EditorScreen
           key={`${access.learnerRevision}:${capture.revision}`}
+          draftOwner={learnerId}
           initialText={capture.result?.status === "accepted" ? capture.result.text : ""}
           expressions={savedExpressions?.ok ? savedExpressions.data.expressions.map((item) => item.expression) : []}
           learningListFailed={savedExpressions?.ok === false}

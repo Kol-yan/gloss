@@ -8,7 +8,7 @@ import { LocalRoot } from "@/features/landing/local-root";
 export const metadata: Metadata = {
   title: { absolute: "gloss" },
   description:
-    "gloss checks your English as you type in the Gloss editor and browser extension, and turns words from your own writing into short recall-and-use practice.",
+    "gloss checks your English as you type in the gloss editor and browser extension, and turns words from your own writing into short recall-and-use practice.",
 };
 
 // The switch is read at request time. With the demo on, "Check with gloss" links from the

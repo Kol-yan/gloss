@@ -9,7 +9,7 @@ import {
   submitPracticeAnswer,
 } from "@/server/practice/sessions";
 import { evaluatePracticeOutput, unavailablePracticeOutput } from "@/server/practice/output-evaluation";
-import { providerAccessForRequest, usesBrowserKey, type ProviderAccess } from "@/server/models/access";
+import { fundingSource, providerAccessForRequest, usesBrowserKey, type ProviderAccess } from "@/server/models/access";
 import { setupMessage } from "@/shared/provider-key-copy";
 import { QuotaExceededError } from "@/server/errors";
 import { ModelNotConfiguredError } from "@/server/models/errors";
@@ -52,7 +52,7 @@ export async function POST(request: Request, context: { params: Promise<{ sessio
         result = error instanceof QuotaExceededError
           ? unavailablePracticeOutput(`${TODAY_FREE_CHECKS_USED_UP} Your answer wasn't checked.`)
           : setupCode
-            ? unavailablePracticeOutput(setupMessage(setupCode, usesBrowserKey(learner.id) ? "browser" : "server") ?? "We could not check this response just now.")
+            ? unavailablePracticeOutput(setupMessage(setupCode, fundingSource(learner.id) !== "byok" ? "hosted" : usesBrowserKey(learner.id) ? "browser" : "server") ?? "We could not check this response just now.")
             : unavailablePracticeOutput();
       }
       evaluation = savePracticeOutputEvaluation(learner.id, input.exerciseId, claim.requestHash, result);

@@ -1,10 +1,10 @@
-{"id": "go-off", "group": "several-meanings", "expression": "go off", "meaning": "start ringing suddenly"}
-{"id": "go-on", "group": "several-meanings", "expression": "go on", "meaning": "continue doing something"}
-{"id": "reflect", "group": "several-meanings", "expression": "reflect", "meaning": "think deeply about past events or your own experiences"}
-{"id": "make-up", "group": "several-meanings", "expression": "make up", "meaning": "invent a story that is not true"}
-{"id": "pick-up", "group": "several-meanings", "expression": "pick up", "meaning": "collect someone or something from a place"}
-{"id": "work-out", "group": "several-meanings", "expression": "work out", "meaning": "find an answer by thinking"}
-{"id": "turn-down", "group": "several-meanings", "expression": "turn down", "meaning": "refuse an offer or request"}
-{"id": "rule-out", "group": "one-meaning", "expression": "rule out", "meaning": "decide that something is impossible or not an option"}
-{"id": "in-the-meantime", "group": "one-meaning", "expression": "in the meantime", "meaning": "during the time before something else happens"}
-{"id": "run-out-of", "group": "one-meaning", "expression": "run out of", "meaning": "use all of something"}
+{"id": "go-off", "group": "several-meanings", "expression": "go off", "meaning": "start ringing suddenly", "rung": 1}
+{"id": "go-on", "group": "several-meanings", "expression": "go on", "meaning": "continue doing something", "rung": 3}
+{"id": "reflect", "group": "several-meanings", "expression": "reflect", "meaning": "think deeply about past events or your own experiences", "rung": 4}
+{"id": "make-up", "group": "several-meanings", "expression": "make up", "meaning": "invent a story that is not true", "rung": 2}
+{"id": "pick-up", "group": "several-meanings", "expression": "pick up", "meaning": "collect someone or something from a place", "rung": 1}
+{"id": "work-out", "group": "several-meanings", "expression": "work out", "meaning": "find an answer by thinking", "rung": 3}
+{"id": "turn-down", "group": "several-meanings", "expression": "turn down", "meaning": "refuse an offer or request", "rung": 4}
+{"id": "rule-out", "group": "one-meaning", "expression": "rule out", "meaning": "decide that something is impossible or not an option", "rung": 2}
+{"id": "in-the-meantime", "group": "one-meaning", "expression": "in the meantime", "meaning": "during the time before something else happens", "rung": 1}
+{"id": "run-out-of", "group": "one-meaning", "expression": "run out of", "meaning": "use all of something", "rung": 3}

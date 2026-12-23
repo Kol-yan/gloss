@@ -624,7 +624,7 @@ describe("practice exercise pool", () => {
       expect(result.rung).toBe(2);
       expect(fetchMock).toHaveBeenCalledTimes(2);
       expect(JSON.parse(String(fetchMock.mock.calls[1][1]?.body)).messages.at(-1).content)
-        .toContain("requested rung 2");
+        .toContain("The bundle was unusable");
       expect(state.db.prepare("SELECT rung FROM practice_exercise_history WHERE learner_id = ?").get(state.learnerId)?.rung).toBe(result.rung);
     } finally { state.cleanup(); }
   });
@@ -646,7 +646,7 @@ describe("practice exercise pool", () => {
     const parsed = parseBundle(JSON.stringify(payload), TARGET, MEANING, recent);
     expect(parsed?.exercises.map(item => item.rung)).toEqual([1, 2, 3, 4]);
     expect(parsed?.wordData.confusables).toEqual(["rain date"]);
-    expect(parseBundle(JSON.stringify({ wordData: bundle().wordData, exercises: valid.slice(0, 3) }), TARGET, MEANING, new Set())).toBeNull();
+    expect(parseBundle(JSON.stringify({ wordData: bundle().wordData, exercises: [null, { rung: 1 }] }), TARGET, MEANING, new Set())).toBeNull();
     expect(parseBundle("not JSON", TARGET, MEANING, new Set())).toBeNull();
   });
 

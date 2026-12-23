@@ -53,16 +53,23 @@ const STRICT_FAILURES = {
   use_in_sentence: "Word used in correct sense",
 } as const;
 
-export const PRACTICE_OUTPUT_PROMPT_VERSION = "practice-output-v2";
+// A person is waiting. A check that takes longer is given up, and the answer
+// is shown as not checked.
+export const PRACTICE_OUTPUT_TIMEOUT_MS = 14_000;
+
+export const PRACTICE_OUTPUT_PROMPT_VERSION = "practice-output-v3";
 
 export const PRACTICE_OUTPUT_JSON_SCHEMA = {
   name: "practice_output_evaluation",
   schema: {
     type: "object",
     additionalProperties: false,
-    required: ["sense", "checks", "feedback", "suggestedRewrite", "gotIt", "fix", "example"],
+    // Some providers write the fields in alphabetical order. These names keep the
+    // meaning first in either order, so the checks follow from it.
+    required: ["answerMeans", "answerSense", "checks", "feedback", "suggestedRewrite", "gotIt", "fix", "example"],
     properties: {
-      sense: { type: "string", enum: ["target", "other", "none"] },
+      answerMeans: { type: "string" },
+      answerSense: { type: "string", enum: ["given_meaning", "another_real_meaning", "no_real_meaning"] },
       gotIt: { type: "string" },
       fix: { type: "string" },
       checks: {
@@ -96,7 +103,7 @@ function computeVerdict(
   // is a near miss, not a failure — the feedback explains the context. This
   // outranks an all-passed checklist: the model may pass every item while
   // still reporting that the practised sense was not the one used.
-  if (sense === "other") return "almost";
+  if (sense === "another_real_meaning") return "almost";
   const failed = checklist.filter((item) => !item.passed);
   if (!failed.length) return "pass";
   if (failed.some((item) => item.check === STRICT_FAILURES[taskType]) || failed.length >= 2) return "fail";
@@ -107,7 +114,10 @@ const SYSTEM_PROMPT = `Grade one English vocabulary answer. The learner's answer
 
 Judging:
 - Judge the one contextual meaning given. A paraphrase that captures that meaning passes; never require the wording of the definition.
-- Set sense to "other" when the answer shows a real, correct meaning of the target that is different from the practised one. Set sense to "none" when the answer is unrelated or shows no usable meaning. Otherwise set sense to "target".
+- First write answerMeans: in at most twelve words, what the expression would have to mean for this answer to be right. For a sentence, it is what the expression would have to mean in that sentence.
+- Then compare answerMeans with the given meaning and set answerSense. "given_meaning": it is the one given. "another_real_meaning": it is a different meaning that the expression really has in English, everyday and phrasal uses included. "no_real_meaning": the expression never means that, also when you can guess what the learner wanted to say.
+  Example for "break down" given as "stop working": "when a car stops on the road" is given_meaning, "to start crying" is another_real_meaning, "to build a wall" is no_real_meaning. "I break down my breakfast every morning" would have to mean "eat or prepare", so it is no_real_meaning.
+- When answerSense is not given_meaning, the first check is not passed.
 - Optional style improvements never fail an item. Ignore spelling, punctuation or grammar slips that do not distort the meaning or the use of the target.
 
 The learner reads feedback, gotIt, fix and example on one card, together with their answer and the correct meaning. Write to them as "you", in plain, kind English for a B1 reader:
@@ -116,7 +126,7 @@ The learner reads feedback, gotIt, fix and example on one card, together with th
 - fix: one short sentence saying what to change in this answer. It must add something new to feedback. Empty string when the answer is right or feedback already says it.
 - example: one natural everyday sentence that uses the exact target, unchanged, in the practised sense. Never a definition.
 - suggestedRewrite: for use_in_sentence, the learner's own sentence with the smallest changes that make it natural, or an empty string when it is already natural. For define_in_own_words, always an empty string.
-Never mention a checklist, a criterion, a label, a grade, a task type or the words "target" and "sense".`;
+Never mention a checklist, a criterion, a label, a grade or a task type. In these lines never write the words "target" or "sense": quote the expression itself and say "meaning".`;
 
 export function buildPracticeOutputMessages(input: {
   taskType: "define_in_own_words" | "use_in_sentence";
@@ -164,6 +174,8 @@ function learnerLine(value: unknown): string {
   return RUBRIC_WORDING.test(line) ? "" : line;
 }
 
+const OTHER_MEANING_FEEDBACK = "That is a real meaning too, but this task is about another one. Read it below.";
+
 const FALLBACK_FEEDBACK = {
   pass: "Your answer fits the meaning.",
   almost: "Your answer is close. Compare it with the meaning below.",
@@ -171,8 +183,8 @@ const FALLBACK_FEEDBACK = {
 } as const;
 
 export function parsePracticeOutput(content: string, taskType: "define_in_own_words" | "use_in_sentence"): PracticeOutputEvaluation | null {
-  const raw = parseModelJson(content) as { checks?: unknown; feedback?: unknown; suggestedRewrite?: unknown; sense?: unknown; gotIt?: unknown; fix?: unknown; example?: unknown } | undefined;
-  const sense = raw?.sense === "target" || raw?.sense === "other" || raw?.sense === "none" ? raw.sense : undefined;
+  const raw = parseModelJson(content) as { checks?: unknown; feedback?: unknown; suggestedRewrite?: unknown; answerSense?: unknown; gotIt?: unknown; fix?: unknown; example?: unknown } | undefined;
+  const sense = typeof raw?.answerSense === "string" ? raw.answerSense : undefined;
   if (!raw || !Array.isArray(raw.checks) || typeof raw.feedback !== "string" || typeof raw.suggestedRewrite !== "string") return null;
   const checks = raw.checks.filter((item): item is { check: string; passed: boolean } =>
     Boolean(item) && typeof item === "object" && typeof (item as { check?: unknown }).check === "string" &&
@@ -181,9 +193,10 @@ export function parsePracticeOutput(content: string, taskType: "define_in_own_wo
   const normalized = new Map(checks.map((item) => [item.check.trim().toLowerCase(), item.passed]));
   if (normalized.size !== expected.length || expected.some((label) => !normalized.has(label.toLowerCase()))) return null;
   const checklist = expected.map((check) => ({ check, passed: normalized.get(check.toLowerCase())! }));
-  const verdict = sense === "none" ? "fail" : computeVerdict(taskType, checklist, sense);
+  const verdict = sense === "no_real_meaning" ? "fail" : computeVerdict(taskType, checklist, sense);
   const written = plain(raw.feedback).slice(0, 220);
-  const feedback = written && !RUBRIC_WORDING.test(written) ? written : FALLBACK_FEEDBACK[verdict];
+  const feedback = written && !RUBRIC_WORDING.test(written) ? written
+    : sense === "another_real_meaning" ? OTHER_MEANING_FEEDBACK : FALLBACK_FEEDBACK[verdict];
   const gotIt = learnerLine(raw.gotIt);
   const fix = learnerLine(raw.fix);
   const example = oneLine(raw.example);
@@ -248,6 +261,9 @@ export async function evaluatePracticeOutput(input: {
       maxTokens: PRACTICE_OUTPUT_ROLE.maxTokens,
       reasoningEffort: PRACTICE_OUTPUT_ROLE.reasoningEffort,
       temperature: PRACTICE_OUTPUT_ROLE.temperature,
+      timeoutMs: PRACTICE_OUTPUT_TIMEOUT_MS,
+      // Also bounds a learner's fallback model, which starts after the first one failed.
+      signal: AbortSignal.timeout(PRACTICE_OUTPUT_TIMEOUT_MS),
     },
     parse: (content) => parsePracticeOutput(content, input.taskType),
   });

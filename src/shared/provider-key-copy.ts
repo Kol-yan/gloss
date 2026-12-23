@@ -38,6 +38,9 @@ export const KEY_FORM = {
   placeholder: "Paste your OpenRouter key",
   ready: "Your key is ready.",
   sameAsServer: "This server already uses this key for its own requests. Paste a different one.",
+  rejected: "OpenRouter doesn't accept this key. Check it and paste it again.",
+  unverified: "Your key is saved, but we couldn't reach OpenRouter to check it.",
+  noCredit: "Your key works, but its spending limit at OpenRouter is used up.",
   notSaved: "Your shared demo workspace is already active. Your key was not saved.",
 } as const;
 
@@ -51,24 +54,31 @@ export const SERVER_KEY_PLACE = "Settings → Providers";
 export const SERVER_KEY_LINK = "gloss://settings/providers";
 export const SERVER_TASK_COPY = {
   ready: "ready",
-  missing_key: "add a key in the Gloss app",
-  model_not_selected: "choose a model in the Gloss app",
+  missing_key: "add a key in the gloss app",
+  model_not_selected: "choose a model in the gloss app",
   ai_disabled: "paused",
 } as const;
-export const SERVER_KEY_HINT = `Your provider keys are in the Gloss app, under ${SERVER_KEY_PLACE}.`;
+export const SERVER_KEY_HINT = `Your provider keys are in the gloss app, under ${SERVER_KEY_PLACE}.`;
 
 export type KeyProblem = "provider_key_missing" | "provider_key_rejected";
 
 // One plain line for places without their own wording. The contract's sentence
-// names a page of the Mac app, which a key kept in this browser does not have.
-const BROWSER_SETUP_COPY: Record<KeyProblem, string> = {
+// names a page of the Mac app. The website has no such page: a key is entered in
+// its own Settings, and the models are the server's choice.
+export const NO_SERVER_MODEL = "This server has no AI model set up.";
+const WEBSITE_SETUP_COPY: Record<KeyProblem | "model_not_selected", string> = {
+  model_not_selected: NO_SERVER_MODEL,
   provider_key_missing: "Add your provider key in Settings.",
   provider_key_rejected: "Your provider key isn't working. Update it in Settings.",
 };
 
+const HOSTED_KEY_REJECTED = `AI isn't available right now. ${ADD_OWN_KEY} in Settings.`;
+
 export function setupMessage(code: string, source?: KeySource): string | undefined {
-  if (source === "browser" && (code === "provider_key_missing" || code === "provider_key_rejected")) {
-    return BROWSER_SETUP_COPY[code];
+  if (source !== "server" && (code === "provider_key_missing" || code === "provider_key_rejected" || code === "model_not_selected")) {
+    // The refused key is the operator's; the visitor's own key still helps.
+    if (source === "hosted" && code === "provider_key_rejected") return HOSTED_KEY_REJECTED;
+    return WEBSITE_SETUP_COPY[code];
   }
   return modelSetupErrorMessage(code);
 }
@@ -97,13 +107,13 @@ const PRACTICE_KEY_COPY: Record<KeyProblem, { title: string; notice: string; act
 };
 const PRACTICE_SERVER_KEY_COPY: typeof PRACTICE_KEY_COPY = {
   provider_key_missing: {
-    title: "Practice needs a provider from the Gloss app.",
-    notice: `Add a key in the Gloss app, under ${SERVER_KEY_PLACE}.`,
+    title: "Practice needs a provider from the gloss app.",
+    notice: `Add a key in the gloss app, under ${SERVER_KEY_PLACE}.`,
     action: "Providers help",
   },
   provider_key_rejected: {
     title: "Your provider key isn't working.",
-    notice: `Update the key in the Gloss app, under ${SERVER_KEY_PLACE}.`,
+    notice: `Update the key in the gloss app, under ${SERVER_KEY_PLACE}.`,
     action: "Providers help",
   },
 };
@@ -128,15 +138,15 @@ const SPEECH_KEY_COPY: Record<KeyProblem, { title: string; body: string; short: 
 };
 const SPEECH_SERVER_KEY_COPY: typeof SPEECH_KEY_COPY = {
   provider_key_missing: {
-    title: "Speech needs a provider from the Gloss app",
+    title: "Speech needs a provider from the gloss app",
     body: `Add a key in the app, under ${SERVER_KEY_PLACE}, or type your answer instead. Nothing was counted.`,
-    short: `Add a speech provider in the Gloss app, under ${SERVER_KEY_PLACE}, or type.`,
+    short: `Add a speech provider in the gloss app, under ${SERVER_KEY_PLACE}, or type.`,
     action: "Providers help",
   },
   provider_key_rejected: {
     title: "Your provider key isn't working",
-    body: `Update it in the Gloss app, under ${SERVER_KEY_PLACE}, or type your answer instead. Nothing was counted.`,
-    short: `Update the key in the Gloss app, under ${SERVER_KEY_PLACE}, or type.`,
+    body: `Update it in the gloss app, under ${SERVER_KEY_PLACE}, or type your answer instead. Nothing was counted.`,
+    short: `Update the key in the gloss app, under ${SERVER_KEY_PLACE}, or type.`,
     action: "Providers help",
   },
 };

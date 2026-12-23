@@ -10,6 +10,8 @@ import { TryYourselfCard } from "./try-yourself-card";
 import { offerFromSuggestion, type Familiarity, type PracticeOffer } from "./practice-offer";
 import { CheckBar } from "./check-bar";
 import type { KeyProblem } from "@/shared/provider-key-copy";
+import { readDraft, saveDraft } from "./draft";
+import { LanguageNote } from "./language-note";
 import { DictateButton } from "./dictate-button";
 import { canUndo, createDoc, editorReducer, planSafeFixes, reportApplied } from "./editor-reducer";
 import { InlinePopover } from "./inline-popover";
@@ -32,6 +34,7 @@ import {
   getPersonalDictionarySnapshot,
   subscribePersonalDictionary,
 } from "@/shared/writing/personal-dictionary";
+import { checkLanguagesFromRevision, leftOutLanguages } from "@/shared/writing/check-languages";
 import { SamplePicker } from "./sample-picker";
 import type { CheckLocal, CheckStatus, CheckWithAi, Dictate, ProofreadOutcome, ProviderPause, RecheckSentences } from "./types";
 import { sentencesTouchedBy, useAutoCheck, type AutoCheck, type AutoCheckSender, type CheckMemoryHooks } from "./use-auto-check";
@@ -56,6 +59,8 @@ export type EditorScreenProps = {
   onIndependentWriting?: (text: string, assistedRanges: WritingRange[]) => Promise<boolean>;
   practiceHref?: string;
   initialText?: string;
+  // The signed-in learner whose draft this tab keeps. Missing (gallery): nothing is kept.
+  draftOwner?: string | null;
   // Must be ranges into initialText; anything that does not fit is dropped.
   initialSuggestions?: Suggestion[];
   // Checks left today; null when unknown. A number reported by a check wins over this.
@@ -114,6 +119,7 @@ export type EditorScreenProps = {
 
 export function EditorScreen({
   initialText = "",
+  draftOwner = null,
   initialSuggestions = [],
   checksLeft: checksLeftProp = null,
   unlimitedChecks = false,
@@ -219,6 +225,21 @@ export function EditorScreen({
     const remote = remoteIdsRef.current.get(suggestion.id);
     return remote && remote !== suggestion.id ? { ...suggestion, id: remote } : suggestion;
   }, []);
+  // The draft comes back once the learner is known, and only into an empty
+  // editor. Cloud checks do not start for it: nobody typed it just now.
+  const draftFor = useRef<string | null>(null);
+  useEffect(() => {
+    if (!draftOwner) return;
+    if (draftFor.current !== draftOwner) {
+      draftFor.current = draftOwner;
+      const draft = doc.text === "" ? readDraft(draftOwner) : null;
+      if (draft) {
+        dispatch({ type: "replace", text: normalizeText(draft) });
+        return;
+      }
+    }
+    saveDraft(draftOwner, doc.text);
+  }, [draftOwner, doc.text]);
   const checkWithAiRef = useRef(checkWithAi);
   const jobsRef = useRef(jobs);
   const detectInputRef = useRef<DetectInput>({ text: doc.text, localRanges: [], holdRanges: [] });
@@ -531,6 +552,8 @@ export function EditorScreen({
 
   const handleChange = (raw: string, composing: boolean) => {
     composingRef.current = composing;
+    // Kept before the text is drawn: if drawing it fails, it is not lost.
+    if (draftOwner && draftFor.current === draftOwner) saveDraft(draftOwner, raw);
     // Normalizing mid-composition would fight the input method.
     dispatch({ type: "edit", text: composing ? raw : normalizeText(raw) });
     setPopover(null);
@@ -759,6 +782,12 @@ export function EditorScreen({
     settingsRevision,
   });
   useEffect(() => { autoCheckRef.current = autoCheck; });
+  const languageRevision = autoCheck.settingsRevision;
+  const leftOut = useMemo(
+    () => languageRevision === undefined ? [] : leftOutLanguages(doc.text, checkLanguagesFromRevision(languageRevision)),
+    [doc.text, languageRevision],
+  );
+  const languageNote = leftOut.length > 0 ? <LanguageNote languages={leftOut} /> : null;
 
   const setJob = useCallback((id: string, state: SentenceJobState | null) => {
     const updated = { ...jobsRef.current };
@@ -1084,6 +1113,7 @@ export function EditorScreen({
             providerPause={providerPause}
             keysOnServer={keysOnServer}
             keyProblem={keyProblem}
+            languageNote={languageNote}
           />
         </div>
 
@@ -1151,6 +1181,7 @@ export function EditorScreen({
             onFixAll={fixAllSafe}
             onUndo={undo}
             onClose={sheetOpen ? closeSheet : undefined}
+            languageNote={languageNote}
           />
         </aside>
       </div>

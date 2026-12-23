@@ -1,4 +1,4 @@
-import type { NextResponse } from "next/server";
+import { NextRequest, type NextResponse } from "next/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError, MeResponse } from "@/shared/contracts";
 
@@ -12,6 +12,7 @@ import { GET as handoffOpenRoute } from "@/app/api/access/local/desktop/open/rou
 import { guestClientIpHash, createGuestSession } from "@/server/auth/guest";
 import { findLearnerBySessionToken, getSessionCookieName, SESSION_TTL_SECONDS } from "@/server/auth/sessions";
 import { getConfig } from "@/server/config";
+import { proxy } from "@/proxy";
 import { getQuotaUsage, reserve } from "@/server/budget";
 import { learnerStatus } from "@/server/auth/status";
 import { errorResponse } from "@/server/http";
@@ -233,7 +234,7 @@ describe("guest access", () => {
     crossSite.headers.set("origin", "https://other.example");
     crossSite.headers.set("sec-fetch-site", "cross-site");
 
-    expect((await guestRoute(crossSite)).status).toBe(403);
+    expect(proxy(new NextRequest(crossSite))?.status).toBe(403);
     expect((await guestRoute(request({ unexpected: true }))).status).toBe(400);
     expect((await guestRoute(new Request("http://localhost:3000/api/access/guest", { method: "POST" }))).status).toBe(400);
     expect(Number(getDb().prepare("SELECT COUNT(*) AS n FROM guest_enrollments").get()?.n)).toBe(0);
@@ -461,7 +462,7 @@ describe("desktop guest access", () => {
     const crossSite = desktopRequest();
     crossSite.headers.set("origin", "https://other.example");
     crossSite.headers.set("sec-fetch-site", "cross-site");
-    expect((await desktopGuestRoute(crossSite)).status).toBe(403);
+    expect(proxy(new NextRequest(crossSite))?.status).toBe(403);
     expect((await desktopGuestRoute(new Request("http://localhost:3000/api/access/guest/desktop", {
       method: "POST",
       body: JSON.stringify({ unexpected: true }),

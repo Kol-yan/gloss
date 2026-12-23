@@ -1,12 +1,17 @@
 import { expect, test } from "@playwright/test";
 import { inviteUrl } from "./env";
 
-test("an invite link starts a workspace and a second visit only raises its allowance", async ({ page, context }) => {
+test("an invite link starts a workspace and a second visit only raises its allowance", async ({ page, context, browser }) => {
   // The site root is the landing page; the editor lives at /editor and works on its own.
   await page.goto("/");
   await expect(page.getByRole("heading", { name: "Write it right. Then make the words your own." })).toBeVisible();
-  await page.goto("/editor");
-  await expect(page.getByRole("textbox", { name: "Your text" })).toBeEditable();
+  // It starts a guest workspace there, so the newcomer with an invite below
+  // must come from a browser of their own.
+  const guest = await browser.newContext();
+  const guestPage = await guest.newPage();
+  await guestPage.goto("/editor");
+  await expect(guestPage.getByRole("textbox", { name: "Your text" })).toBeEditable();
+  await guest.close();
 
   await page.goto(inviteUrl());
   await expect(page.getByRole("heading", { name: "You are invited to gloss" })).toBeVisible();

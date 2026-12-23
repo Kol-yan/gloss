@@ -34,7 +34,7 @@ export function CheckLanguagesSettings() {
   };
 
   const rest = CHECK_LANGUAGES.filter(({ code }) => !languages.includes(code));
-  return <section aria-labelledby="check-languages-title" className="mx-auto flex w-full max-w-xl flex-col gap-4 rounded-card border border-line bg-card p-5 shadow-card sm:p-7">
+  return <section id="check-languages" aria-labelledby="check-languages-title" className="mx-auto flex w-full max-w-xl flex-col gap-4 rounded-card border border-line bg-card p-5 shadow-card sm:p-7">
     <div>
       <p className="eyebrow">Writing</p>
       <h2 id="check-languages-title" className="mt-1 text-xl font-semibold tracking-tight">Languages to check</h2>

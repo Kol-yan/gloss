@@ -13,7 +13,7 @@ import { getConfig, type AppConfig } from "../config";
 import { getDb, immediate } from "../db";
 import type { Row } from "../db";
 import { isKnownLanguageCode } from "@/shared/practice-languages";
-import { logPracticeFailure } from "./log";
+import { logPracticeFailure, type PracticeFailureIds } from "./log";
 
 export const PRACTICE_TRANSLATION_SCHEMA = {
   name: "practice_meaning_translation",
@@ -36,6 +36,8 @@ export interface PracticeTranslationInput {
 }
 
 export interface PracticeTranslationDeps {
+  // The round and task a failure is logged for.
+  failureIds?: PracticeFailureIds;
   db?: DatabaseSync;
   now?: Date;
   config?: AppConfig;
@@ -168,6 +170,7 @@ export async function ensurePracticeTranslation(
         messages: prompt,
         jsonSchema: PRACTICE_TRANSLATION_SCHEMA,
         maxTokens: PRACTICE_TRANSLATION_ROLE.maxTokens,
+        reasoningEffort: PRACTICE_TRANSLATION_ROLE.reasoningEffort,
         temperature: PRACTICE_TRANSLATION_ROLE.temperature,
       },
       parse: parseTranslation,
@@ -175,7 +178,7 @@ export async function ensurePracticeTranslation(
     finishClaim(db, cacheKey, "ready", result.value.translation, now);
     return result.value.translation;
   } catch (error) {
-    logPracticeFailure("translate_meaning", error);
+    logPracticeFailure("translate_meaning", error, deps.failureIds);
     if (reservationCreated) finishClaim(db, cacheKey, "unavailable", null, now);
     else releaseClaim(db, cacheKey);
     return null;

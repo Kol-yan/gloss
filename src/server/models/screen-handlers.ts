@@ -572,7 +572,7 @@ async function checkProviderWithGloss(
   }
 }
 
-// Adding a key runs the same budgeted model adapter used by Gloss before storing it.
+// Adding a key runs the same budgeted model adapter used by gloss before storing it.
 export async function handleAddKey(
   request: Request, learner: Learner, provider: string, options: HandlerOptions = {},
 ): Promise<Response> {

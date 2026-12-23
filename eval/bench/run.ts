@@ -114,7 +114,7 @@ export function parseOptions(argv: string[], env: Record<string, string | undefi
   if (!role || !(ROLES as readonly string[]).includes(role)) throw new UsageError(`--role must be one of ${ROLES.join(", ")}`);
   // Defaults mirror production: the fast roles run on the OpenRouter preset,
   // answer evaluation on Meta Muse Spark.
-  const provider = values.provider ?? (env.BENCH_PROVIDER?.trim() || (role === "practice-output" ? "meta" : "openrouter"));
+  const provider = values.provider ?? (env.BENCH_PROVIDER?.trim() || "openrouter");
   if (!(PROVIDERS as readonly string[]).includes(provider)) throw new UsageError(`--provider must be one of ${PROVIDERS.join(", ")}`);
   const model = values.model ?? (env.BENCH_MODEL?.trim() || DEFAULT_MODELS[provider as ProviderKind]);
   if (!model) throw new UsageError(`--model is required for --provider ${provider}`);

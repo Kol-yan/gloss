@@ -133,7 +133,7 @@ describe("fast-tier configuration", () => {
 describe("quota profiles", () => {
   it("matches the documented limits", () => {
     expect(QUOTA_PROFILES.guest).toEqual({ proofread: 30, detect: 30, evaluate: 3, practice: 112, asrSeconds: 300 });
-    expect(QUOTA_PROFILES.local).toEqual({ proofread: 30, detect: 150, evaluate: 3, practice: 280, asrSeconds: 300 });
+    expect(QUOTA_PROFILES.local).toEqual({ proofread: 30, detect: 150, evaluate: 40, practice: 280, asrSeconds: 300 });
     expect(QUOTA_PROFILES.pilot).toEqual({ proofread: 20, detect: 100, evaluate: 12, practice: 280, asrSeconds: 180 });
     expect(QUOTA_PROFILES.judge).toEqual({ proofread: 30, detect: 30, evaluate: 30, practice: 280, asrSeconds: 300 });
     expect(quotaLimits("owner")).toEqual({ proofread: 200, detect: 200, evaluate: 100, practice: 560, asrSeconds: 1800 });

@@ -31,14 +31,14 @@ export function LocalDesktopPanel() {
   return (
     <section className="mx-auto mt-6 flex w-full max-w-lg flex-col gap-4 rounded-tile border border-line bg-card p-5 text-left shadow-card">
       <div>
-        <h1 className="text-xl font-semibold">Open this page from the Gloss app</h1>
+        <h1 className="text-xl font-semibold">Open this page from the gloss app</h1>
         <p className="mt-2 text-sm leading-relaxed text-ink-muted">
-          In the Gloss app, go to General → Advanced and choose “Copy sign-in link”, then paste
+          In the gloss app, go to General → Advanced and choose “Copy sign-in link”, then paste
           the link in this browser. It works once and expires soon. No provider key is needed
           here.
         </p>
         <p className="mt-2 text-sm leading-relaxed text-ink-muted">
-          <a className="underline" href="gloss://settings/general">Open Gloss</a>
+          <a className="underline" href="gloss://settings/general">Open gloss</a>
         </p>
       </div>
     </section>
@@ -70,7 +70,7 @@ export function AccessFallback({ heading, lede, loadingLabel, nextHref = "/onboa
   nextHref?: string;
 }) {
   const router = useRouter();
-  const { session } = useAccess();
+  const { session, keyDoubt } = useAccess();
   const [unavailable, setUnavailable] = useState(false);
   const [turnstileConfigured, setTurnstileConfigured] = useState(false);
   const [localDesktop, setLocalDesktop] = useState(false);
@@ -88,8 +88,9 @@ export function AccessFallback({ heading, lede, loadingLabel, nextHref = "/onboa
   }, []);
 
   useEffect(() => {
-    if (session) router.replace(nextHref);
-  }, [nextHref, router, session]);
+    // A doubt about the key just entered is read first; its form has the way on.
+    if (session && !keyDoubt) router.replace(nextHref);
+  }, [keyDoubt, nextHref, router, session]);
 
   return (
     <AccessFallbackBody

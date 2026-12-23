@@ -15,7 +15,7 @@ export function guestAccessAvailability(config: AppConfig): {
   action?: string;
   localDesktop?: boolean;
 } {
-  // Embedded mode is served by the Gloss desktop app: a bare browser visit
+  // Embedded mode is served by the gloss desktop app: a bare browser visit
   // has no session and must be told to open the page from the app, never
   // offered guest enrollment or a browser-entered provider key.
   if (isEmbeddedLocalModeActive(config)) return { siteKey: null, available: true, localDesktop: true };

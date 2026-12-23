@@ -15,7 +15,20 @@ test("only the chosen languages are sent, and the choice is kept", async ({ page
   await editor.fill(`${RUSSIAN} ${ENGLISH}`);
   await expect.poll(() => sent).toEqual([ENGLISH]);
 
-  await page.goto("/settings");
+  // The other sentence was not looked at, and the panel says so.
+  const rail = page.getByRole("complementary", { name: "Suggestions" });
+  await expect(rail.getByText("Russian isn't selected for checking.")).toBeVisible();
+  await editor.fill(RUSSIAN);
+  await expect(rail.getByText("Russian isn't selected for checking.")).toBeVisible();
+  await expect(rail.getByText(/No spelling or grammar suggestions|Nothing to change/)).toHaveCount(0);
+  // On a phone the panel is closed; the note stands above the check button.
+  const size = page.viewportSize()!;
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(rail).toBeHidden();
+  await expect(page.getByText("Russian isn't selected for checking.").filter({ visible: true })).toHaveCount(1);
+  await page.setViewportSize(size);
+  await rail.getByRole("link", { name: "Choose languages" }).click();
+  await expect(page).toHaveURL("/settings#check-languages");
   const section = page.getByRole("region", { name: "Languages to check" });
   await expect(section.getByText("English", { exact: true })).toBeVisible();
   await expect(section.getByRole("button", { name: "Remove English" })).toHaveCount(0);
@@ -26,6 +39,10 @@ test("only the chosen languages are sent, and the choice is kept", async ({ page
 
   sent.length = 0;
   await page.goto("/editor");
-  await editor.fill(`${RUSSIAN} ${ENGLISH}`);
+  // The text is still there. It is sent only when the learner asks for it.
+  await expect(editor).toHaveValue(RUSSIAN);
+  await expect(rail.getByText("isn't selected for checking")).toHaveCount(0);
+  expect(sent).toEqual([]);
+  await page.getByRole("button", { name: "Check with AI" }).click();
   await expect.poll(() => sent.join(" ")).toContain(RUSSIAN);
 });

@@ -88,6 +88,8 @@ export type AutoCheck = {
   /** Hides a fix by decision key session-wide and remembers it server-side. */
   dismiss: (decisionKey: string) => void;
   checking: boolean;
+  /** The latest settings revision the server told; it names the languages to check. */
+  settingsRevision?: string;
   reset: () => void;
 };
 
@@ -116,6 +118,9 @@ export function useAutoCheck(options: AutoCheckOptions): AutoCheck {
   const pollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pollBusyRef = useRef(false);
   const [checking, setChecking] = useState(false);
+  // A revision from an answer counts until the session itself brings a newer one.
+  const sessionRevision = options.settingsRevision;
+  const [noted, setNoted] = useState<{ revision: string; since: string | undefined } | null>(null);
   const dispatchRef = useRef<Dispatch>(async () => false);
 
   useEffect(() => {
@@ -183,6 +188,12 @@ export function useAutoCheck(options: AutoCheckOptions): AutoCheck {
     return settingsChanged;
   }, [session]);
 
+  const noteAnswer = useCallback((answer: Parameters<typeof noteRevisions>[0]): boolean => {
+    const changed = noteRevisions(answer);
+    if (answer.settingsRevision !== undefined) setNoted({ revision: answer.settingsRevision, since: optionsRef.current.settingsRevision });
+    return changed;
+  }, [noteRevisions]);
+
   const lookupMemoryNow = useCallback(async (): Promise<void> => {
     const opts = optionsRef.current;
     if (!opts.enabled || !opts.sendMemory) return;
@@ -201,12 +212,11 @@ export function useAutoCheck(options: AutoCheckOptions): AutoCheck {
       session.defer(batch);
       return;
     }
-    noteRevisions(outcome);
+    noteAnswer(outcome);
     session.complete(batch, outcome.suggestions, undefined, outcome.unknown ?? []);
     emitResults();
-  }, [emitResults, noteRevisions, session]);
+  }, [emitResults, noteAnswer, session]);
 
-  const sessionRevision = options.settingsRevision;
   useEffect(() => {
     if (sessionRevision !== undefined && noteRevisions({ settingsRevision: sessionRevision })) void lookupMemoryNow();
   }, [lookupMemoryNow, noteRevisions, sessionRevision]);
@@ -226,7 +236,7 @@ export function useAutoCheck(options: AutoCheckOptions): AutoCheck {
       // A forget during the read discards the late answer entirely.
       if (!state || hooks.knownEpoch() !== epochAtStart) return;
       const knownBefore = decisionsRevisionRef.current ?? 0;
-      const settingsChanged = noteRevisions(state);
+      const settingsChanged = noteAnswer(state);
       if (hooks.knownEpoch() !== epochAtStart) return;
       const wanted = Math.max(state.decisionsRevision, seenDecisionsRevisionRef.current ?? 0);
       if (wanted > knownBefore) {
@@ -235,7 +245,7 @@ export function useAutoCheck(options: AutoCheckOptions): AutoCheck {
         session.applyDismissed(dismissed.keys);
         decisionsRevisionRef.current = dismissed.decisionsRevision;
         seenDecisionsRevisionRef.current = Math.max(seenDecisionsRevisionRef.current ?? 0, dismissed.decisionsRevision);
-        noteRevisions({ settingsRevision: dismissed.settingsRevision });
+        noteAnswer({ settingsRevision: dismissed.settingsRevision });
       }
       // On a failed dismissed read the applied revision stays put, so the
       // next poll retries the same since instead of skipping keys.
@@ -246,7 +256,7 @@ export function useAutoCheck(options: AutoCheckOptions): AutoCheck {
     } finally {
       pollBusyRef.current = false;
     }
-  }, [emitResults, lookupMemoryNow, noteRevisions, session, showsModelFixes]);
+  }, [emitResults, lookupMemoryNow, noteAnswer, session, showsModelFixes]);
 
   /** Arms the next state read one interval after the last one, while the
    * visible document shows model fixes; stops as soon as none are shown. */
@@ -321,7 +331,7 @@ export function useAutoCheck(options: AutoCheckOptions): AutoCheck {
             outcome = { ok: false, reason: "failed" };
           }
           if (outcome.ok) {
-            noteRevisions(outcome);
+            noteAnswer(outcome);
             session.complete(batch, outcome.suggestions, undefined, outcome.unknown ?? []);
             opts.onChecksLeft?.(outcome.checksLeft);
             const latestText = opts.getText();
@@ -493,5 +503,5 @@ export function useAutoCheck(options: AutoCheckOptions): AutoCheck {
     };
   }, [pollState, stopPolling, updatePolling]);
 
-  return { arm, checkNow, checkSelection, disarm, recordChecked, recordApplied, dismiss, checking, reset };
+  return { arm, checkNow, checkSelection, disarm, recordChecked, recordApplied, dismiss, checking, settingsRevision: noted && noted.since === sessionRevision ? noted.revision : sessionRevision, reset };
 }

@@ -28,8 +28,8 @@ export interface MetaChatInput {
   reasoningEffort?: "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
   temperature?: number;
   signal?: AbortSignal;
-  // Overrides the default provider deadline. Only offline benches set this;
-  // production callers keep the shared limit.
+  // Overrides the default provider deadline: practice calls a person waits for
+  // use a shorter one, offline benches a longer one.
   timeoutMs?: number;
 }
 

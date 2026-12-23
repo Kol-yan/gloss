@@ -185,10 +185,10 @@ test("embedded Mac handoff with synced Groq: practice, My words, Learning, Check
   await page.getByRole("button", { name: "Learning" }).click();
   await expect(page.getByRole("button", { name: "Learning" })).toHaveAttribute("aria-pressed", "true");
 
-  // 8. Embedded Settings is the visible recovery path (Open Gloss +
+  // 8. Embedded Settings is the visible recovery path (Open gloss +
   // Check again) and never offers a browser key field.
   await page.goto("/settings");
-  await expect(page.getByRole("link", { name: "Open Gloss" })).toBeVisible();
+  await expect(page.getByRole("link", { name: "Open gloss" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Check again" })).toBeVisible();
   await expect(page.locator('input[type="password"]')).toHaveCount(0);
   await expect(page.getByPlaceholder(/openrouter|api key/i)).toHaveCount(0);
@@ -241,7 +241,7 @@ test("an engine without keys sends the browser to the Mac app and never asks for
   await shot("practice-without-key-mac-engine");
 
   await page.goto("/settings");
-  await expect(page.getByText("Practice: add a key in the Gloss app")).toBeVisible();
+  await expect(page.getByText("Practice: add a key in the gloss app")).toBeVisible();
   await asksForNoKey();
   await shot("settings-keys-in-mac-app");
   expect(sentKeys).toEqual([]);

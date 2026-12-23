@@ -43,9 +43,9 @@ served in production.
 
 | Variable | Purpose |
 |---|---|
-| `META_API_KEY` | Meta API key: answer evaluation and speech-to-text. |
+| `META_API_KEY` | Meta API key: speech-to-text. |
 | `META_API_BASE_URL` | Meta API base URL. |
-| `META_TEXT_MODEL` | Meta text model for the smart tier. |
+| `META_TEXT_MODEL` | Meta text model for the smart tier, which no job uses now. |
 | `META_ASR_MODEL` | Meta speech-to-text model. |
 | `OPENROUTER_API_KEY` | The hosted OpenRouter key: sentence detection, proofreading and practice situations. |
 | `OPENROUTER_FAST_MODEL` | Optional hosted fast-tier text model from the local price table, or the supported `openai/gpt-oss-120b:floor` and `openai/gpt-oss-120b:nitro` routes; unknown IDs and unpriced presets are refused. |
@@ -66,7 +66,7 @@ What works without keys:
 |---|---|
 | none | Editor with local grammar and punctuation checks, invites, history pages |
 | `OPENROUTER_API_KEY` | Adds sentence badges, **Check with AI** and expression suggestions |
-| both | Adds word-engine practice with generated exercises and smart evaluation of open-ended answers, the separate saved-expression voice path, and dictation |
+| both | Adds word-engine practice with generated exercises and evaluation of open-ended answers, the separate saved-expression voice path, and dictation |
 
 The runtime kill switch needs no restart:
 

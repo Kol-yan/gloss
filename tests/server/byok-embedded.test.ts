@@ -85,7 +85,7 @@ describe("browser BYOK enrollment in embedded local mode", () => {
         expect(response.status).toBe(403);
         const error = ApiError.parse(await response.json()).error;
         expect(error.code).toBe("invalid_request");
-        expect(error.message).toMatch(/Gloss Mac app/);
+        expect(error.message).toMatch(/gloss Mac app/);
         expect(response.headers.get("set-cookie")).toBeNull();
       }
 

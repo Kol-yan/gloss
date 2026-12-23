@@ -9,7 +9,7 @@ import { DICTATION_CLEANUP_ROLE, PRACTICE_GENERATION_ROLE, PRACTICE_OUTPUT_ROLE,
 import {
   buildPoolMessages,
   inspectBundle,
-  PRACTICE_POOL_JSON_SCHEMA,
+  practicePoolSchema,
   PRACTICE_POOL_PROMPT_VERSION,
 } from "@/server/practice/exercise-pool";
 import {
@@ -184,15 +184,16 @@ const practicePool: RoleAdapter<"practice-pool"> = {
       kind: "practice",
       reservationRole: "practice_pool",
       tier,
-      messages: buildPoolMessages({ expression: item.expression, meaning: item.meaning, recentSentences: [], nonce: item.id }),
-      jsonSchema: PRACTICE_POOL_JSON_SCHEMA,
+      messages: buildPoolMessages({ expression: item.expression, meaning: item.meaning, rung: item.rung, recentSentences: [], nonce: item.id }),
+      jsonSchema: practicePoolSchema(item.rung),
       maxTokens: PRACTICE_GENERATION_ROLE.maxTokens,
       temperature: PRACTICE_GENERATION_ROLE.temperature,
+      reasoningEffort: PRACTICE_GENERATION_ROLE.reasoningEffort,
     };
   },
   judge(item: PracticePoolItem, content) {
     if (content === null) return { role: "practice-pool", valid: false, accepted: [], rejected: [] };
-    const { bundle, accepted, rejections } = inspectBundle(content, item.expression, item.meaning, new Set());
+    const { bundle, accepted, rejections } = inspectBundle(content, item.expression, item.meaning, new Set(), item.rung);
     const raw = (parseModelJson(content) as { exercises?: unknown[] } | undefined)?.exercises ?? [];
     return {
       role: "practice-pool",
@@ -201,7 +202,7 @@ const practicePool: RoleAdapter<"practice-pool"> = {
         ({ rung, sentence, senseContext: senseContext ?? "", options, answer, hint, example })),
       rejected: rejections.map(({ index, reason }) => {
         const exercise = raw[index] as { rung?: unknown } | undefined;
-        return { reason, rung: typeof exercise?.rung === "number" ? exercise.rung : null, text: JSON.stringify(exercise ?? null) };
+        return { reason, rung: typeof exercise?.rung === "number" ? exercise.rung : item.rung, text: JSON.stringify(exercise ?? null) };
       }),
     };
   },
