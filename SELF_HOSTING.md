@@ -50,11 +50,12 @@ mkdir -p data && sudo chown 1000:1000 data
 docker-compose up -d --build
 docker-compose ps                       # wait for "healthy"
 curl http://127.0.0.1:3200/api/health   # {"ok":true}
+curl http://127.0.0.1:3200/api/meta     # the server version and the clients it works with
 ```
 
 The container listens on `127.0.0.1:3200` only. Point your proxy or tunnel at `http://127.0.0.1:3200` and keep the original `Host` header (or send `X-Forwarded-Host` and `X-Forwarded-Proto`). Do not strip `Content-Length` from requests: audio uploads need it.
 
-Logs: `docker-compose logs -f gloss`. To update, fetch the new source and run `docker-compose up -d --build` again; database migrations are applied automatically.
+Logs: `docker-compose logs -f gloss`. To update, fetch the new source and run `docker-compose up -d --build` again; database migrations are applied automatically. Back up first (section 5): the server makes no copy itself. All new migrations are applied together, so a failed update leaves the database as it was. A server that is older than its database refuses to start, changes nothing and says so in the log.
 
 ## 3. Invite people
 

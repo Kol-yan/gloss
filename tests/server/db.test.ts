@@ -746,7 +746,7 @@ describe("migrate", () => {
     }
   });
 
-  it("applies files in name order and rolls back a failing file completely", () => {
+  it("applies files in name order and rolls back the whole update when one fails", () => {
     const dir = mkdtempSync(path.join(tmpdir(), "glossy-mig-"));
     const migrations = path.join(dir, "m");
     mkdirSync(migrations);
@@ -759,6 +759,10 @@ describe("migrate", () => {
     const db = new DatabaseSync(":memory:");
     try {
       expect(() => migrate(db, migrations)).toThrow();
+      expect(tableNames(db)).toEqual(["schema_migrations"]);
+      expect(db.prepare("SELECT name FROM schema_migrations").all()).toEqual([]);
+      rmSync(path.join(migrations, "0003_bad.sql"));
+      expect(migrate(db, migrations)).toEqual(["0001_a.sql", "0002_b.sql"]);
       expect(tableNames(db)).toEqual(["a", "b", "schema_migrations"]);
       expect(db.prepare("SELECT name FROM schema_migrations ORDER BY rowid").all()).toEqual([
         { name: "0001_a.sql" },
