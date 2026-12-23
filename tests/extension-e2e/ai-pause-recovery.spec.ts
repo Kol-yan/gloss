@@ -63,6 +63,10 @@ function okAnswer(request: ApiRequest): ApiResponse {
 async function typeSentence(instance: Harness): Promise<void> {
   const field = instance.page.locator("#compose");
   await field.focus();
+  // Text typed before the extension runs on the page counts as filled in by
+  // the page, so type only after it has answered this focus.
+  await expect.poll(() => instance.apiRequests.some((request) => request.path === "/api/words/today"), { timeout: 20_000 })
+    .toBe(true);
   await field.pressSequentially("Yesterday I goed to the shop.");
 }
 
