@@ -1278,6 +1278,18 @@ export type TranslationLanguageResponse = z.infer<typeof TranslationLanguageResp
 export const OnboardingCompletionRequest = z.object({}).strict();
 export const OnboardingCompletionResponse = z.object({ completed: z.literal(true) }).strict();
 
+// GET /api/meta: which server this is and which clients it works with. Loose
+// on purpose: a newer server may add fields that an older client ignores.
+export const MetaResponse = z.object({
+  server: z.string().min(1).max(64),
+  api: z.number().int().positive(),
+  minClient: z.object({
+    desktop: z.string().min(1).max(64),
+    extension: z.string().min(1).max(64),
+  }),
+});
+export type MetaResponse = z.infer<typeof MetaResponse>;
+
 // ---------------------------------------------------------------------------
 
 export const ApiErrorCode = z.enum([
