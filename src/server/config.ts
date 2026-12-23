@@ -73,7 +73,7 @@ const EnvSchema = z.object({
   TURNSTILE_HOSTNAME: optionalText,
   TELEGRAM_BOT_TOKEN: optionalText,
   TELEGRAM_CHAT_ID: optionalText,
-  GUEST_DAILY_IP_LIMIT: z.preprocess(blankAsUndefined, z.coerce.number().int().min(1).max(50).default(3)),
+  GUEST_DAILY_IP_LIMIT: z.preprocess(blankAsUndefined, z.coerce.number().int().min(1).max(50).optional()),
   DESKTOP_GUEST_HOURLY_LIMIT: z.preprocess(blankAsUndefined, z.coerce.number().int().min(1).max(1000).default(20)),
   DESKTOP_GUEST_HOURLY_IP_LIMIT: z.preprocess(blankAsUndefined, z.coerce.number().int().min(1).max(1000).default(3)),
   GUEST_DAILY_PRACTICE_SESSIONS: z.preprocess(blankAsUndefined, z.coerce.number().int().min(0).max(3).default(3)),
@@ -108,6 +108,9 @@ const EnvSchema = z.object({
   // The one switch that brings the hosted demo back (onboarding, editor, practice and guest sign-in).
   GLOSS_DEMO_ROUTES: z.preprocess(blankAsUndefined, z.stringbool().default(false)),
 });
+
+const GUEST_DAILY_IP_LIMIT_DEFAULT = 3;
+const LOCAL_GUEST_DAILY_LIMIT = 50;
 
 export interface AppConfig {
   meta: { apiKey?: string; baseUrl: string; textModel: string; asrModel: string };
@@ -199,7 +202,7 @@ export function loadConfig(env: Record<string, string | undefined>): AppConfig {
     throw new ConfigError(`Invalid configuration. ${problems.join("; ")}`);
   }
   const v = parsed.data;
-  return {
+  const config: AppConfig = {
     meta: {
       apiKey: v.META_API_KEY,
       baseUrl: v.META_API_BASE_URL.replace(/\/+$/, ""),
@@ -215,7 +218,7 @@ export function loadConfig(env: Record<string, string | undefined>): AppConfig {
     byokTrustProxyHeaders: v.BYOK_TRUST_PROXY_HEADERS,
     turnstile: { siteKey: v.TURNSTILE_SITE_KEY, secretKey: v.TURNSTILE_SECRET_KEY,
       action: v.TURNSTILE_ACTION, hostname: v.TURNSTILE_HOSTNAME },
-    guestDailyIpLimit: v.GUEST_DAILY_IP_LIMIT,
+    guestDailyIpLimit: v.GUEST_DAILY_IP_LIMIT ?? GUEST_DAILY_IP_LIMIT_DEFAULT,
     desktopGuestHourlyLimit: v.DESKTOP_GUEST_HOURLY_LIMIT,
     desktopGuestHourlyIpLimit: v.DESKTOP_GUEST_HOURLY_IP_LIMIT,
     guestDailyPracticeSessions: v.GUEST_DAILY_PRACTICE_SESSIONS,
@@ -238,6 +241,12 @@ export function loadConfig(env: Record<string, string | undefined>): AppConfig {
     demoRoutes: v.GLOSS_DEMO_ROUTES,
     modelMock: v.GLOSSY_MODEL_MOCK,
   };
+  // On your own computer every new browser or private window is a new guest, and
+  // the public cap would lock you out after the third one.
+  if (v.GUEST_DAILY_IP_LIMIT === undefined && isLocalGuestAccessActive(config)) {
+    config.guestDailyIpLimit = LOCAL_GUEST_DAILY_LIMIT;
+  }
+  return config;
 }
 
 // Reads process.env on every call (cheap) so tests and scripts can change it.
