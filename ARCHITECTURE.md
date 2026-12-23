@@ -156,6 +156,7 @@ Money is stored in micro-dollars (integers). Dates are UTC ISO strings; "today" 
 | `GET /join/{token}` | Invite page (does not redeem) |
 | `POST /join/{token}/continue` | Redeem invite, start session |
 | `GET /api/health` | Liveness: the database opens and migrations are applied |
+| `GET /api/meta` | Server version, API version and the oldest client versions it works with; no session needed |
 | `GET /api/me` | Learner, quotas, whether cloud features are available |
 | `POST /api/detect` | Classify changed sentences for correction, clarity and word choice |
 | `POST /api/proofread` | Cloud proofreading of the current text |
@@ -171,6 +172,27 @@ Money is stored in micro-dollars (integers). Dates are UTC ISO strings; "today" 
 | `GET /api/grammar`, `POST /api/grammar/{id}/hide` | Grammar points and "Not for me" |
 | `GET /api/practice/sessions/{id}/grammar`, `POST /api/practice/grammar/{id}/answer`, `.../skip` | The session's one rewrite task |
 | `GET /api/words/edge` | Words to try today, for the line under the writing field |
+
+### Versions and updates
+
+The website, the extension and the Mac app are released separately, so any two
+versions can meet. `src/server/version.ts` holds the API version and the oldest
+client versions the server accepts. The Mac app and the extension read
+`GET /api/meta` when they connect, compare it with the range they support
+(`desktop/src-tauri/src/compat.rs`, `extension/lib/compat.mjs`) and name the one
+thing to update. A server without the route counts as compatible.
+
+Both clients send `X-Gloss-Client: desktop/0.1.0-alpha.1 (macos-arm64)` or
+`extension/0.1.0-alpha.1 (chrome)`. The server stores only the product name with
+a check; the version and platform are neither stored nor logged. A header with
+only the product name is still understood.
+
+New migrations are applied in one transaction, so a failure leaves the database
+to the previous version. A database with a migration the build does not know
+belongs to a newer version: the server exits without changing it, and the Mac
+app turns the exit code into a sentence. In embedded local mode an existing
+database is first copied next to itself without the text of writing checks and
+provider keys; see [docs/restore-a-backup.md](docs/restore-a-backup.md).
 
 Request and response schemas are in `src/shared/contracts.ts`. Errors use `{ error: { code, message } }` with a short learner-safe message.
 

@@ -97,6 +97,19 @@ On a Mac with Apple silicon, download the files from the draft release.
 6. Load the unzipped extension in `chrome://extensions`. It shows the new
    version, underlines a mistake and connects to the running Mac app.
 
+## When a change breaks older apps
+
+Installed apps and self-hosted servers are updated at different times. New
+fields and new endpoints are always fine. When a change breaks an endpoint that
+the Mac app or the extension uses, edit `src/server/version.ts`:
+
+- raise `MIN_CLIENT_VERSIONS` when the server no longer works with older apps;
+- raise `GLOSS_API_VERSION` when the contract itself changes, and the supported
+  range in `extension/lib/compat.mjs` and `desktop/src-tauri/src/compat.rs` in
+  the clients that understand it.
+
+Older apps then say what to update.
+
 ## Take back a bad release
 
 Hide it first. The download pages return to the previous version within about
@@ -108,7 +121,9 @@ gh release edit desktop-v0.1.0-alpha.2 --draft
 
 Then fix the problem and release the next number. Do not move or reuse a tag,
 and do not ask people to install an older Mac app over a newer one: the
-database is only ever migrated forward. The Chrome Web Store also accepts only
+database is only ever migrated forward, and an older app refuses to open it. The
+copy made before the update is the only way back; see
+[Restore a backup on a Mac](restore-a-backup.md). The Chrome Web Store also accepts only
 a higher version, and the next build number provides that.
 
 If a release has the right version but a broken or missing file, run the
