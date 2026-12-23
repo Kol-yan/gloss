@@ -292,6 +292,16 @@ fn refresh_on_main(app: &AppHandle) {
     }
 }
 
+/// The server inside the app calls its only person "You": there is no account
+/// to name, so the row says that gloss works.
+fn signed_in_text(name: Option<&str>) -> String {
+    match name {
+        Some("You") => "gloss is ready".to_string(),
+        Some(name) => format!("Signed in as {name}"),
+        None => "Signed in".to_string(),
+    }
+}
+
 fn menu_content(app: &AppHandle) -> MenuContent {
     let state = app.state::<AppState>();
     let stored = state.settings();
@@ -302,8 +312,7 @@ fn menu_content(app: &AppHandle) -> MenuContent {
     let words = crate::daily_words::current_snapshot(app);
     let starting = *lock(&state.engine_problem) == Some(crate::engine::STARTING_NOTICE);
     let status_text = match (account.signed_in, account.display_name.clone()) {
-        (true, Some(name)) => format!("Signed in as {name}"),
-        (true, None) => "Signed in".to_string(),
+        (true, name) => signed_in_text(name.as_deref()),
         (false, _) if starting => "Starting\u{2026}".to_string(),
         (false, _) => "Not signed in".to_string(),
     };
@@ -876,6 +885,13 @@ mod tests {
         assert!(gate.needs_rebuild(&word_changed));
         gate.record(word_changed);
         assert_eq!(gate.rebuilds, 3);
+    }
+
+    #[test]
+    fn the_only_person_on_this_mac_is_not_shown_as_an_account() {
+        assert_eq!(signed_in_text(Some("You")), "gloss is ready");
+        assert_eq!(signed_in_text(Some("Sam")), "Signed in as Sam");
+        assert_eq!(signed_in_text(None), "Signed in");
     }
 
     #[test]
