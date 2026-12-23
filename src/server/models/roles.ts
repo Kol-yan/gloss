@@ -17,19 +17,24 @@ export const LEARNING_ROLE = { tier: "fast", maxTokens: 2048, temperature: 0 } a
   maxTokens: number;
   temperature: number;
 };
-export const PRACTICE_GENERATION_ROLE = { tier: "fast", maxTokens: 4096, temperature: 0.2 } as const satisfies {
+// Practice prepares and checks tasks while a person waits. The jobs are short,
+// so little reasoning is enough and the output budget is never spent on it.
+export const PRACTICE_GENERATION_ROLE = { tier: "fast", maxTokens: 4096, reasoningEffort: "low", temperature: 0.2 } as const satisfies {
   tier: ModelTier;
   maxTokens: number;
+  reasoningEffort: string;
   temperature: number;
 };
-export const PRACTICE_QUALITY_ROLE = { tier: "fast", maxTokens: 2048, temperature: 0 } as const satisfies {
+export const PRACTICE_QUALITY_ROLE = { tier: "fast", maxTokens: 2048, reasoningEffort: "low", temperature: 0 } as const satisfies {
   tier: ModelTier;
   maxTokens: number;
+  reasoningEffort: string;
   temperature: number;
 };
-export const PRACTICE_TRANSLATION_ROLE = { tier: "fast", maxTokens: 2048, temperature: 0 } as const satisfies {
+export const PRACTICE_TRANSLATION_ROLE = { tier: "fast", maxTokens: 2048, reasoningEffort: "low", temperature: 0 } as const satisfies {
   tier: ModelTier;
   maxTokens: number;
+  reasoningEffort: string;
   temperature: number;
 };
 export const WORD_MEANING_ROLE = { tier: "fast", maxTokens: 2048, temperature: 0 } as const satisfies {
@@ -79,10 +84,12 @@ export const MODEL_CHECK_ROLE = {
   temperature: number;
 };
 
+// The learner waits for this verdict, so it runs on the fast tier. The extra
+// reasoning tells another real meaning of a word from a wrong answer.
 export const PRACTICE_OUTPUT_ROLE = {
-  tier: "smart",
+  tier: "fast",
   maxTokens: 4096,
-  reasoningEffort: "low",
+  reasoningEffort: "medium",
   temperature: 0,
 } as const satisfies { tier: ModelTier; maxTokens: number; reasoningEffort: string; temperature: number };
 

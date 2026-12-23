@@ -91,11 +91,14 @@ interface BudgetedCallContext {
 const calls = new AsyncLocalStorage<BudgetedCallContext>();
 const CHAT_MAX_TOKENS = 4096;
 const CHAT_MIN_TOKENS = 2048;
+const REASONING_EFFORTS: ReadonlySet<unknown> = new Set(["minimal", "low", "medium", "high", "xhigh", "max"]);
 const MAX_AUDIO_SECONDS = 60;
 const MAX_RETRY_AFTER_MS = 24 * 60 * 60 * 1000;
 const MAX_PROVIDER_PAUSES = 2048;
 const providerPauses = new Map<string, number>();
-export const PRACTICE_QUALITY_MAX_COST_MICROS = 10_000;
+// Leaves room for the check's rules and a long exercise at the bound price;
+// a real check costs a small fraction of this.
+export const PRACTICE_QUALITY_MAX_COST_MICROS = 20_000;
 export const PRACTICE_TRANSLATION_MAX_COST_MICROS = 10_000;
 export const WORD_MEANING_MAX_COST_MICROS = 10_000;
 export const KEY_CHECK_TEXT_MAX_COST_MICROS = 10_000;
@@ -774,8 +777,7 @@ function validateChatPayload(payload: Record<string, unknown>, policy: ProviderC
     !Number.isFinite(payload.temperature) || payload.temperature < 0 || payload.temperature > 2)) {
     throw new ProviderRequestBlockedError();
   }
-  if (payload.reasoning_effort !== undefined &&
-    !["minimal", "low", "medium", "high", "xhigh", "max"].includes(String(payload.reasoning_effort))) {
+  if (payload.reasoning_effort !== undefined && !REASONING_EFFORTS.has(payload.reasoning_effort)) {
     throw new ProviderRequestBlockedError();
   }
   if (!Array.isArray(payload.messages) || payload.messages.length === 0 || payload.messages.length > 8 ||
@@ -824,7 +826,8 @@ function validateChatPayload(payload: Record<string, unknown>, policy: ProviderC
       if (probe && provider.allow_fallbacks !== false) throw new ProviderRequestBlockedError();
     }
     if (payload.reasoning_effort !== undefined || !isRecord(payload.reasoning) ||
-      Object.keys(payload.reasoning).length !== 1 || payload.reasoning.enabled !== true) {
+      Object.keys(payload.reasoning).length !== 1 ||
+      (payload.reasoning.enabled !== true && !REASONING_EFFORTS.has(payload.reasoning.effort))) {
       throw new ProviderRequestBlockedError();
     }
     if (payload.usage !== undefined && (!isRecord(payload.usage) ||

@@ -201,7 +201,8 @@ function customRouteFromStored(learnerId: string, db: DatabaseSync): CustomProvi
 }
 
 // Text jobs run on one of two tiers. "fast" is a cheap open-weight model for
-// routine work; "smart" is Meta Muse Spark for judging learner answers.
+// everything a person waits for; "smart" is Meta Muse Spark, kept for work that
+// can take its time. No job uses it now.
 export type ModelTier = "fast" | "smart";
 
 // Where one text call goes, resolved before any money is reserved so that a
