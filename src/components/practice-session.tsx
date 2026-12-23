@@ -1647,6 +1647,11 @@ function PracticeSessionBody({ client, initialFixture, expressionId }: PracticeS
           markSessionLost();
           return;
         }
+        const waiting = stageRef.current.name === "preparing" || stageRef.current.name === "waiting";
+        if (waiting && setupCopy(result.code)) {
+          setFailure(result, "prepare");
+          return;
+        }
         setNotice("We couldn't refresh preparation. We'll keep checking.");
       } else {
         setReadiness(result.data);

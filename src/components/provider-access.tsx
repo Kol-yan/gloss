@@ -1,7 +1,7 @@
 "use client";
 
 import { PROVIDER_KEY_MESSAGE } from "@/shared/provider-key";
-import { BROWSER_KEY_MISSING, BROWSER_KEY_READY, KEY_FORM, SERVER_KEY_HINT, SERVER_KEY_LINK, SERVER_TASK_COPY } from "@/shared/provider-key-copy";
+import { BROWSER_KEY_MISSING, BROWSER_KEY_READY, BROWSER_KEY_REJECTED, KEY_FORM, SERVER_KEY_HINT, SERVER_KEY_LINK, SERVER_TASK_COPY } from "@/shared/provider-key-copy";
 import { useId, useState, type FormEvent } from "react";
 import { enrollByok } from "@/features/api/client";
 import { forgetProviderKey, isProviderKey } from "@/features/api/access-store";
@@ -18,7 +18,7 @@ export function ProviderKeyForm({ onReady, compact = false }: { onReady?: () => 
   const [message, setMessage] = useState<string | null>(null);
   const access = useAccess();
 
-  const visibleMessage = message === KEY_FORM.ready && !access.hasKey ? null : message;
+  const visibleMessage = message === KEY_FORM.ready && (!access.hasKey || access.keyRejected) ? null : message;
 
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -112,7 +112,7 @@ export function SettingsPanel() {
       {access.session ? (
         <p className="text-sm text-ink-muted">
           {byok
-            ? access.hasKey ? BROWSER_KEY_READY : BROWSER_KEY_MISSING
+            ? !access.hasKey ? BROWSER_KEY_MISSING : access.keyRejected ? BROWSER_KEY_REJECTED : BROWSER_KEY_READY
             : access.session.aiEnabled ? "The shared demo is active for this workspace." : "The shared demo is paused for this workspace."}
         </p>
       ) : null}

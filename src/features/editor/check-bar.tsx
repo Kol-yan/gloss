@@ -6,6 +6,7 @@ import { KeyHint } from "@/components/key-hint";
 import { Button } from "@/components/ui/button";
 import { AlertIcon, SparkIcon } from "@/components/ui/icons";
 import { MAX_TEXT_LENGTH } from "@/shared/contracts";
+import { checkKeyCopy, type KeyProblem } from "@/shared/provider-key-copy";
 import { TODAY_FREE_CHECKS_USED_UP } from "@/shared/quota-messages";
 import type { DetectorStatus } from "./sentence-detect";
 import type { CheckStatus } from "./types";
@@ -36,6 +37,7 @@ export function CheckBar({
   detectStatus = "idle",
   providerPause = null,
   keysOnServer = false,
+  keyProblem = null,
 }: {
   status: CheckStatus;
   // null when the number is unknown; the slot is then hidden.
@@ -53,9 +55,18 @@ export function CheckBar({
   // Keys are managed in the Mac app: Settings says what is missing instead of
   // implying a browser key. Local checks keep working either way.
   keysOnServer?: boolean;
+  keyProblem?: KeyProblem | null;
 }) {
   // An empty editor explains itself; the "unavailable" note only matters once there is text to check.
+  const keyCopy = keyProblem && (keyProblem === "provider_key_rejected" ? status === "failed" || status === "idle" : status === "unavailable")
+    ? checkKeyCopy(keyProblem, keysOnServer ? "server" : "browser") : null;
   const message = status === "unavailable" && textIsEmpty ? undefined
+    : keyCopy ? (
+      <>
+        {keyCopy.text} Checks on this device still work.{" "}
+        <Link href="/settings" className="font-semibold text-accent underline underline-offset-2">{keyCopy.action}</Link>
+      </>
+    )
     : status === "unavailable" && keysOnServer ? (
       <>
         AI checking isn&apos;t ready. Checks on this device still work.{" "}

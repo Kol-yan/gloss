@@ -1,7 +1,9 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import Link from "next/link";
 import { KeyHint } from "@/components/key-hint";
+import { checkKeyCopy } from "@/shared/provider-key-copy";
 import type { ReactNode } from "react";
 import { buttonClasses } from "@/components/ui/button";
 import { startRecording, type RecordingSession } from "@/features/speech/recorder";
@@ -22,10 +24,12 @@ const seconds = (ms: number) => `0:${String(Math.floor(ms / 1000)).padStart(2, "
 export function DictateButton({
   dictate,
   disabled = false,
+  keysOnServer = false,
   onText,
 }: {
   dictate: Dictate;
   disabled?: boolean;
+  keysOnServer?: boolean;
   onText: (text: string) => void;
 }) {
   const [view, setView] = useState<View>({ kind: "idle" });
@@ -39,6 +43,7 @@ export function DictateButton({
     abortRef.current?.abort();
   }, []);
 
+  const keyCopy = checkKeyCopy("provider_key_rejected", keysOnServer ? "server" : "browser");
   const finish = async () => {
     const session = sessionRef.current;
     sessionRef.current = null;
@@ -63,7 +68,9 @@ export function DictateButton({
             ? <>The free demo voice minutes are used up. <KeyHint /></>
             : result.reason === "unavailable"
               ? <>Voice input is paused. <KeyHint /></>
-              : "Could not turn your speech into text. Try again.";
+              : result.reason === "key_rejected"
+                ? <>{keyCopy.text} <Link href="/settings" className="font-semibold text-accent underline underline-offset-2">{keyCopy.action}</Link></>
+                : "Could not turn your speech into text. Try again.";
         setView({ kind: "idle", message });
         return;
       }
