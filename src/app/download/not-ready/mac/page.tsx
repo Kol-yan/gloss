@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import { Suspense } from "react";
 import { connection } from "next/server";
 import { NotReady } from "@/features/download/not-ready";
-import { hasAnyRelease } from "@/server/releases/latest";
+import { findDownload } from "@/server/releases/latest";
 
 export const metadata: Metadata = {
   title: "Download",
@@ -11,7 +11,7 @@ export const metadata: Metadata = {
 
 async function NotReadyContent() {
   await connection();
-  return <NotReady product="mac" hasRelease={await hasAnyRelease()} />;
+  return <NotReady product="mac" download={await findDownload("mac")} />;
 }
 
 export default function NotReadyMacPage() {

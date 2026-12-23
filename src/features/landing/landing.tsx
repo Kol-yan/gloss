@@ -21,7 +21,7 @@ const TOOLS = [
   {
     icon: "laptop",
     title: "Mac app",
-    line: "beta — dictate and check in supported apps",
+    line: "alpha for Apple silicon — dictate and check in supported apps",
     href: "/download/mac",
     label: "Mac app download status and source build",
     action: "Status",
@@ -29,7 +29,7 @@ const TOOLS = [
   {
     icon: "browser",
     title: "Chrome extension",
-    line: "beta — checks supported text fields as you type",
+    line: "alpha — checks supported text fields as you type",
     href: "/download/extension",
     label: "Chrome extension download status and source build",
     action: "Status",

@@ -15,6 +15,7 @@ describe("install page", () => {
     expect(html).toContain("<strong>Accessibility</strong>");
     expect(html).toContain("<strong>Microphone</strong>");
     expect(html).toContain('href="/download/mac"');
+    expect(html).toContain("Mac with Apple silicon (M1 or newer); there is no Intel build");
   });
 
   it("gives the extension steps for loading it by hand", () => {
@@ -23,7 +24,7 @@ describe("install page", () => {
     expect(html).toContain("Load unpacked");
     expect(html).toContain('href="/download/extension"');
     expect(html).toContain("Firefox: an unsigned preview");
-    expect(html).toContain("No downloadable preview is published yet");
+    expect(html).toContain("If a part has no published");
   });
 
   it("says AI suggestions and My words need the Mac app or a server", () => {
@@ -38,10 +39,10 @@ describe("install page", () => {
 
 describe("not-ready pages", () => {
   it("say how to get each product now", () => {
-    const mac = renderToStaticMarkup(createElement(NotReady, { product: "mac" }));
+    const mac = renderToStaticMarkup(createElement(NotReady, { product: "mac", download: { status: "none" } }));
     expect(mac).toContain("The Mac app is not published yet");
     expect(mac).toContain("desktop/README.md");
-    const extension = renderToStaticMarkup(createElement(NotReady, { product: "extension" }));
+    const extension = renderToStaticMarkup(createElement(NotReady, { product: "extension", download: { status: "none" } }));
     expect(extension).toContain("The extension is not published yet");
     expect(extension).toContain("#browser-extension");
   });
