@@ -140,5 +140,7 @@ describe("each window may call only its own commands", () => {
       expect(/\.emit\(/.test(code)).toBe(label === "dictation");
       expect(read(`desktop/${label}.html`).includes("data-tauri-drag-region")).toBe(label === "panel");
     }
+    // The compact window draws its own header, so that one carries the mark too.
+    expect(read("desktop/src/compact-window.ts")).toContain('setAttribute("data-tauri-drag-region", "deep")');
   });
 });

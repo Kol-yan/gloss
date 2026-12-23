@@ -44,4 +44,5 @@ body.compact-mode .head { display: none; }
 body.compact-mode .frame { background: transparent; border: 0; }
 body.compact-mode .content { padding: 0; gap: 0; overflow: visible; }
 body.compact-mode .actions { display: none; }
+body.compact-mode .gs-head { cursor: grab; user-select: none; -webkit-user-select: none; }
 body.compact-mode .gs-window { width: 100vw; max-height: 560px; overflow-y: auto; box-shadow: none; }
