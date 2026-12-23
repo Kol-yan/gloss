@@ -170,6 +170,7 @@ export async function ensurePracticeTranslation(
         messages: prompt,
         jsonSchema: PRACTICE_TRANSLATION_SCHEMA,
         maxTokens: PRACTICE_TRANSLATION_ROLE.maxTokens,
+        reasoningEffort: PRACTICE_TRANSLATION_ROLE.reasoningEffort,
         temperature: PRACTICE_TRANSLATION_ROLE.temperature,
       },
       parse: parseTranslation,

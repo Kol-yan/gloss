@@ -69,6 +69,8 @@ export const PracticePoolItem = z.object({
   group: z.enum(["several-meanings", "one-meaning"]),
   expression: z.string().min(1),
   meaning: z.string().min(1),
+  // The step of the task ladder the word is asked for.
+  rung: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4)]),
 }).strict();
 export type PracticePoolItem = z.infer<typeof PracticePoolItem>;
 

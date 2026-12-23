@@ -102,7 +102,7 @@ describe("parseOptions", () => {
     const proofread = parseOptions(["--role", "proofread"], {});
     const practiceOutput = parseOptions(["--role", "practice-output"], {});
     expect(proofread).toMatchObject({ provider: "openrouter", model: "@preset/gpt-oss-120b-balanced", concurrency: 1, maxUsd: 1 });
-    expect(practiceOutput).toMatchObject({ provider: "meta", model: "muse-spark-1.3" });
+    expect(practiceOutput).toMatchObject({ provider: "openrouter", model: "@preset/gpt-oss-120b-balanced" });
   });
 
   it("reads provider and model from the environment, flags win", () => {
