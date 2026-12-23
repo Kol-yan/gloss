@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildExtensionPackage, buildExtensionPackages, packageManifest } from "../extension/packaging/build";
 import { writeExtensionZip } from "../extension/packaging/zip";
 import {
+  buildVersion,
   checkVersion,
   createZip,
   isPackaged,
@@ -117,6 +118,21 @@ describe("extension store package", () => {
     expect(manifest.description.length).toBeLessThanOrEqual(132);
     expect(checkVersion(manifest.version)).toBe(manifest.version);
     for (const bad of ["1.0.0.0.0", "v1", "1.070000", "01.2", 3]) expect(() => checkVersion(bad)).toThrow();
+  });
+
+  it("adds the build number to a release and refuses a version that fell behind its name", () => {
+    const at = (version: string, version_name: unknown) => ({ version, version_name });
+    expect(buildVersion(at("0.1.0", "0.1.0-alpha.1"), "")).toBe("0.1.0");
+    expect(buildVersion(at("0.1.0", "0.1.0-alpha.1"), "12")).toBe("0.1.0.12");
+    expect(buildVersion(at("0.2.0", "0.2.0"), "65535")).toBe("0.2.0.65535");
+    for (const bad of ["0", "012", "1.2", "-1", "x", "65536"]) expect(() => buildVersion(at("0.1.0", "0.1.0"), bad), bad).toThrow();
+    expect(() => buildVersion(at("0.1.0", "0.2.0-beta.1"), "12")).toThrow("sync-extension-version");
+    expect(() => buildVersion(at("0.1.0", undefined), "12")).toThrow();
+  });
+
+  it("shows the full version in Chrome and leaves it out for Firefox", () => {
+    expect(packageManifest(manifest, false).version_name).toBe(manifest.version_name);
+    expect(packageManifest(manifest, false, false, "firefox")).not.toHaveProperty("version_name");
   });
 
   it("embeds the approved panel mark instead of loading a page resource", () => {
@@ -264,10 +280,11 @@ describe("extension store package", () => {
     const zipPath = path.join(parent, "release.zip");
     vi.stubEnv("GLOSS_EXTENSION_ZIP_OUT", zipPath);
     vi.stubEnv("GLOSS_EXTENSION_PACKAGE_OUT", "");
+    vi.stubEnv("GLOSS_BUILD", "12");
     try {
       await writeExtensionZip();
       const files = readZip(readFileSync(zipPath));
-      expect(files.has("manifest.json")).toBe(true);
+      expect(JSON.parse(files.get("manifest.json") ?? "")).toMatchObject({ version: `${manifest.version}.12`, version_name: manifest.version_name });
       expect(files.has("writing-local-checker.js")).toBe(false);
       expect(files.has("harper_wasm_bg.wasm")).toBe(true);
       expect(files.has("LICENSE")).toBe(true);

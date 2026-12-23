@@ -40,6 +40,9 @@ export function firefoxManifest(manifest: Manifest): Manifest {
   const gecko = settings?.gecko as Record<string, unknown> | undefined;
   if (!gecko) throw new Error("Firefox manifest requires browser_specific_settings.gecko");
 
+  // Firefox has no `version_name` and warns about it.
+  delete copy.version_name;
+
   // Firefox ignores `service_worker` and warns about it, so its package keeps
   // only the event-page `scripts` entry that runs the same module.
   const { service_worker: _serviceWorker, ...eventPage } = background ?? {};
@@ -61,6 +64,19 @@ export function checkVersion(version: unknown): string {
     throw new Error(`manifest version must be 1-4 dot-separated integers, got ${JSON.stringify(version)}`);
   }
   return version;
+}
+
+// Browsers and stores compare only numbers, so `version` holds X.Y.Z and people
+// see `version_name`, which may end in -alpha.N. A release build adds its build
+// number as the fourth part: it always grows, so 0.1.0 still updates 0.1.0-alpha.3.
+export function buildVersion(manifest: Manifest, build = process.env.GLOSS_BUILD): string {
+  const version = checkVersion(manifest.version);
+  if (typeof manifest.version_name !== "string" || manifest.version_name.split("-")[0] !== version) {
+    throw new Error(`manifest version ${version} does not match version_name ${JSON.stringify(manifest.version_name)}; run scripts/sync-extension-version.mjs`);
+  }
+  if (!build) return version;
+  if (!/^[1-9]\d*$/.test(build)) throw new Error(`GLOSS_BUILD must be a positive integer, got ${JSON.stringify(build)}`);
+  return checkVersion(`${version}.${build}`);
 }
 
 // Every file the manifest points at must be in the package; a missing one is
