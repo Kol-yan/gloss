@@ -3,6 +3,7 @@
 // parses responses with them, so a mismatch fails loudly instead of silently.
 import { z } from "zod";
 import { MAX_IPA_LENGTH } from "@/lib/pronunciation";
+import { CHECK_LANGUAGES } from "@/shared/writing/check-languages";
 
 export const MAX_TEXT_LENGTH = 6000;
 export const MAX_DETECT_SENTENCES = 8;
@@ -57,6 +58,20 @@ export const CheckMemoryState = z.object({
   settingsRevision: z.string(),
 });
 export type CheckMemoryState = z.infer<typeof CheckMemoryState>;
+
+// Languages to check: one setting for the website, the extension and the Mac
+// app. English is always on. `settingsRevision` carries the added codes too
+// (see src/shared/writing/check-languages.ts).
+const CheckLanguageCode = z.enum(CHECK_LANGUAGES.map(({ code }) => code));
+export const CheckLanguagesRequest = z.object({
+  languages: z.array(CheckLanguageCode).max(CHECK_LANGUAGES.length),
+}).strict();
+export const CheckLanguagesResponse = CheckMemoryState.extend({
+  languages: z.array(CheckLanguageCode),
+  // What a person can choose from; the extension has no list of its own.
+  available: z.array(z.object({ code: CheckLanguageCode, label: z.string() })),
+});
+export type CheckLanguagesResponse = z.infer<typeof CheckLanguagesResponse>;
 
 export const CheckMemoryDismissed = CheckMemoryState.pick({ textEpoch: true, decisionsRevision: true }).extend({
   keys: z.array(DecisionKey),

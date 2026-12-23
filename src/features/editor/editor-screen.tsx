@@ -74,6 +74,7 @@ export type EditorScreenProps = {
   // Cache-only sender and check-memory hooks, wired by the session owner.
   sendMemory?: AutoCheckSender;
   checkMemory?: CheckMemoryHooks;
+  settingsRevision?: string;
   // In-browser rule checker. Runs shortly after the learner stops typing.
   checkLocal?: CheckLocal;
   localCheckStatus?: LocalCheckStatus;
@@ -121,6 +122,7 @@ export function EditorScreen({
   checkSentences,
   sendMemory,
   checkMemory,
+  settingsRevision,
   checkLocal,
   localCheckStatus,
   onStartPractice,
@@ -750,6 +752,7 @@ export function EditorScreen({
     resolveAllowed,
     sendMemory,
     checkMemory,
+    settingsRevision,
   });
   useEffect(() => { autoCheckRef.current = autoCheck; });
 

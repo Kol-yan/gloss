@@ -8,6 +8,7 @@ import {
   sentenceReady,
   type CheckBatch,
 } from "@/shared/writing/check-pipeline";
+import { checkLanguagesFromRevision } from "@/shared/writing/check-languages";
 import { splitSentences, type Sentence } from "@/shared/writing/text";
 
 /** Sentence texts touched by ranges in `text`, for seeding the session after an accepted fix. */
@@ -67,6 +68,8 @@ export type AutoCheckOptions = {
   /** Cache-only sender for memory lookups after a settings change. */
   sendMemory?: AutoCheckSender;
   checkMemory?: CheckMemoryHooks;
+  /** The revision the session was opened with; it names the languages to check. */
+  settingsRevision?: string;
 };
 
 export type AutoCheck = {
@@ -175,6 +178,7 @@ export function useAutoCheck(options: AutoCheckOptions): AutoCheck {
         session.reset({ keepDismissals: true });
       }
       settingsRevisionRef.current = answer.settingsRevision;
+      session.setLanguages(checkLanguagesFromRevision(answer.settingsRevision));
     }
     return settingsChanged;
   }, [session]);
@@ -202,11 +206,18 @@ export function useAutoCheck(options: AutoCheckOptions): AutoCheck {
     emitResults();
   }, [emitResults, noteRevisions, session]);
 
-  const pollState = useCallback(async (): Promise<void> => {
+  const sessionRevision = options.settingsRevision;
+  useEffect(() => {
+    if (sessionRevision !== undefined && noteRevisions({ settingsRevision: sessionRevision })) void lookupMemoryNow();
+  }, [lookupMemoryNow, noteRevisions, sessionRevision]);
+
+  const pollState = useCallback(async (returned = false): Promise<void> => {
     const hooks = optionsRef.current.checkMemory;
     if (!hooks || pollBusyRef.current || !optionsRef.current.enabled) return;
     if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
-    if (!showsModelFixes()) return;
+    // Coming back to the page reads the state even without fixes: the
+    // languages may have changed in Settings meanwhile.
+    if (!returned && !showsModelFixes()) return;
     pollBusyRef.current = true;
     lastStateReadAtRef.current = Date.now();
     const epochAtStart = hooks.knownEpoch();
@@ -469,7 +480,7 @@ export function useAutoCheck(options: AutoCheckOptions): AutoCheck {
   // made elsewhere lands without waiting for the next interval.
   useEffect(() => {
     if (typeof window === "undefined") return;
-    const onFocus = () => { void pollState().finally(updatePolling); };
+    const onFocus = () => { void pollState(true).finally(updatePolling); };
     const onVisibility = () => {
       if (document.visibilityState === "visible") onFocus();
       else stopPolling();

@@ -446,6 +446,7 @@ export function EditorSession({ recheckSentences = NO_RECHECK }: { recheckSenten
           checkSentences={checkSentences}
           sendMemory={checkSentencesMemory}
           checkMemory={checkMemory}
+          settingsRevision={me?.ok ? me.data.settingsRevision : undefined}
           dictate={dictateSpeech}
           detectSentences={detectSentences}
           textIntent={intentGate}

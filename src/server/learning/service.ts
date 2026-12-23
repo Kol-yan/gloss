@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { normalizeText, splitSentences } from "@/lib/text";
+import { checkedSentenceStarts, DEFAULT_CHECK_LANGUAGES } from "@/shared/writing/check-languages";
 import { matchExpressions, unassistedMatches } from "@/lib/expression-matches";
 import { MAX_LEARNING_EXPRESSIONS, type AppLearningEvent, type AppLearningEventsRequest, type AppLearningEventsResponse, type DictationWordUse, type Expression, type LearningRequest, type LearningResponse, type WritingEvidenceRequest } from "@/shared/contracts";
 import type { Learner } from "../auth/sessions";
@@ -84,16 +85,26 @@ function isTextBoundary(text: string, index: number): boolean {
   return !(before >= 0xd800 && before <= 0xdbff && after >= 0xdc00 && after <= 0xdfff);
 }
 
+// Saved expressions are English, so only English sentences go to the model.
+// The rest turns into spaces: offsets in the answer still fit the full text.
+function englishOnly(text: string): string {
+  const positions = splitSentences(text);
+  const english = checkedSentenceStarts(positions, DEFAULT_CHECK_LANGUAGES);
+  return positions.filter(({ start }) => !english.has(start))
+    .reduce((masked, { start, end }) => masked.slice(0, start) + " ".repeat(end - start) + masked.slice(end), text);
+}
+
 export async function learning(learner: Learner, input: LearningRequest, deps: ProofreadDeps = {}): Promise<LearningResponse> {
   const text = normalizeText(input.text);
   if (!text.trim()) throw new InvalidRequestError();
   requireTextEpoch(learner.id, input.knownEpoch, deps.db);
   const expressions = activeExpressions(learner, deps, MAX_LEARNING_EXPRESSIONS);
-  if (!expressions.length) return { suggestions: [], quota: getQuotaUsage(learner, deps).detect };
+  const english = englishOnly(text);
+  if (!expressions.length || !english.trim()) return { suggestions: [], quota: getQuotaUsage(learner, deps).detect };
   const result = await runCheckJob(learner, { ...input, text }, {
     purpose: "learning", quotaKind: "detect", role: LEARNING_ROLE,
-    messages: buildLearningMessages(text, expressions), jsonSchema: LEARNING_JSON_SCHEMA,
-    parse: (content) => resolveLearningOutput(content, text, expressions),
+    messages: buildLearningMessages(english, expressions), jsonSchema: LEARNING_JSON_SCHEMA,
+    parse: (content) => resolveLearningOutput(content, english, expressions),
   }, deps);
   return { suggestions: result.suggestions, quota: result.quota };
 }

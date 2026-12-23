@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { SettingsPanel } from "@/components/provider-access";
 import { ToolsSection } from "@/features/settings/tools-section";
+import { CheckLanguagesSettings } from "@/features/settings/check-languages";
 import { TranslationLanguageSettings } from "@/features/settings/translation-language";
 import { TextPrivacySettings } from "@/features/settings/text-privacy";
 import { SERVER_VERSION } from "@/server/version";
@@ -15,6 +16,7 @@ export default function SettingsPage() {
         <ToolsSection />
         <div className="flex min-w-0 flex-col gap-6">
           <SettingsPanel />
+          <CheckLanguagesSettings />
           <TranslationLanguageSettings />
           <UsageSettings />
           <TextPrivacySettings />

@@ -288,6 +288,31 @@ fix. A "verify" mode (a server option for re-checking corrected text; no API rou
 uses it yet) reports errors only: a sentence that comes back unchanged has no
 suggestions.
 
+## Languages to check
+
+A learner chooses which languages writing checks cover. English is always on;
+`CHECK_LANGUAGES` in `src/shared/writing/check-languages.ts` lists the rest. The
+choice is one row field, `learners.check_languages`, read and changed through
+`/api/ai-settings/check-languages` by the website, the extension and the Mac
+app. Clients learn it from `settingsRevision`, which names the added languages
+after a `+`.
+
+The same module decides, sentence by sentence and before any request, whether a
+sentence is in a chosen language: by alphabet for Cyrillic, by common words for
+Latin-script languages, and by the surrounding sentences when a sentence is too
+short to tell. Other sentences get no underline and no request. The server
+repeats the decision for proofreading and detection and answers left-out
+sentences with no fixes. The rule checker on the device and Learning suggestions
+read English sentences only. Dictation and translation do not use this setting.
+
+## What counts as the same sentence
+
+An answer is kept per sentence text, so every client and the server must split
+and compare text the same way. `splitSentences` also ends a sentence at a period
+followed by a small letter (except after abbreviations); otherwise typing the
+next sentence without a capital would send the finished one again. Sentences that
+differ only in the kind of space are the same sentence (`plainSpaces`).
+
 ## Two-stage checking in the editor
 
 Stage 0 is the in-browser rule checker with the dictionary spelling rule switched off; it marks grammar and punctuation instantly in Checks. Stage 1 starts when the learner stops typing for about 800 ms. Changed sentence text is sent in batches to `POST /api/detect`, with its SHA-256 hash and the spans Stage 0 already marks. A sentence is identified by the hash of its normalized text, and the answer is cached under that hash, so unchanged sentences are never sent again and sentences that still have pending proofreading suggestions are skipped. Probabilities of at least 0.5 light the AI tab's count indicator. A detected sentence has no proposed edit and adds no underline of its own.

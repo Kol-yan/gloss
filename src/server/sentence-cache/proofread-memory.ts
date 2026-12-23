@@ -1,7 +1,8 @@
 import type { DatabaseSync } from "node:sqlite";
 import { MAX_TEXT_LENGTH, type CheckMemoryAppliedRequest, type CheckMemoryState } from "../../shared/contracts";
 import { applyCheckMemoryEdits, rebaseCheckMemoryFix } from "../../shared/writing/check-pipeline";
-import { normalizeText, splitSentences } from "../../shared/writing/text";
+import { withCheckLanguages } from "../../shared/writing/check-languages";
+import { normalizeText, plainSpaces, splitSentences } from "../../shared/writing/text";
 import type { Learner } from "../auth/sessions";
 import { getConfig, type AppConfig } from "../config";
 import { getDb } from "../db";
@@ -11,6 +12,7 @@ import { selectTextModelRoute } from "../models/dispatch";
 import { ModelNotConfiguredError, UnknownModelError } from "../models/errors";
 import { PROOFREAD_ROLE } from "../models/roles";
 import { requireTextEpoch, textEpoch } from "../privacy/text-epoch";
+import { readCheckLanguages } from "../proofread/check-languages";
 import { PROOFREAD_PROMPT_VERSION } from "../proofread/prompt";
 import { PROOFREAD_JSON_SCHEMA, type ProofreadOutput } from "../proofread/schema";
 import { resolveSentenceAnswers } from "../proofread/sentence-results";
@@ -38,8 +40,14 @@ export function proofreadMemoryContext(learner: Learner, deps: ContextDeps = {})
   }
 }
 
+// Adding a language changes the revision, so every client drops its answers and
+// reads them again from memory. The memory itself does not depend on it.
+function settingsRevision(db: DatabaseSync, learnerId: string, ctx?: string): string {
+  return withCheckLanguages(ctx?.slice(0, 24) ?? "unconfigured", readCheckLanguages(learnerId, db));
+}
+
 export function memoryRevisions(db: DatabaseSync, learnerId: string, epoch: number, ctx?: string): CheckMemoryState {
-  return { textEpoch: epoch, decisionsRevision: decisionsRevision(learnerId, db), settingsRevision: ctx?.slice(0, 24) ?? "unconfigured" };
+  return { textEpoch: epoch, decisionsRevision: decisionsRevision(learnerId, db), settingsRevision: settingsRevision(db, learnerId, ctx) };
 }
 
 export function checkMemoryState(learner: Learner, deps: ContextDeps = {}): CheckMemoryState {
@@ -50,7 +58,7 @@ export function checkMemoryState(learner: Learner, deps: ContextDeps = {}): Chec
 export function recordAppliedFix(learner: Learner, input: CheckMemoryAppliedRequest, deps: ContextDeps = {}): boolean {
   const db = deps.db ?? getDb();
   const epoch = requireTextEpoch(learner.id, input.knownEpoch, db);
-  const before = input.before;
+  const before = plainSpaces(input.before);
   const after = applyCheckMemoryEdits(before, input.edits);
   if (normalizeText(before) !== before || before.trim() !== before || splitSentences(before).length !== 1
     || after === null || after.length > MAX_TEXT_LENGTH || normalizeText(after) !== after) throw new InvalidRequestError();
@@ -58,7 +66,7 @@ export function recordAppliedFix(learner: Learner, input: CheckMemoryAppliedRequ
   if (target.length !== 1) return false;
   const contexts = proofreadMemoryContext(learner, { ...deps, db });
   if (!contexts) return false;
-  if (input.settingsRevision !== undefined && input.settingsRevision !== contexts.context.slice(0, 24)) {
+  if (input.settingsRevision !== undefined && input.settingsRevision !== settingsRevision(db, learner.id, contexts.context)) {
     throw new ConflictError();
   }
   const source = [{ index: 0, start: 0, end: before.length, text: before }];

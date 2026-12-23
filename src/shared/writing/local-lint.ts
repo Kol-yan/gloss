@@ -1,6 +1,7 @@
 // Turns raw Harper lints into Suggestions. Kept free of any Harper import so it
 // runs on the main thread and in tests; the worker does the actual linting and
 // posts plain RawLint objects back.
+import { englishOffsets } from "./check-languages";
 import { touchesMeaning } from "./text";
 import { SPELLING_FREQUENCY_DATA } from "./spelling-frequency-words";
 import type { Suggestion, SuggestionCategory } from "@/shared/contracts";
@@ -531,10 +532,12 @@ function structuralNoise(text: string, span: TextRange, original: string, lint: 
 export function mapLints(text: string, lints: RawLint[], dictionaryWords: readonly string[] = []): Suggestion[] {
   const result: Suggestion[] = [];
   const code = codeRanges(text);
+  // The rules know English only: other languages would light up as mistakes.
+  const isEnglish = englishOffsets(text);
   for (const lint of lints) {
     if (lint.kind !== "Spelling" && !lint.fix) continue;
     const span = resolveSpan(text, lint);
-    if (!span) continue;
+    if (!span || !isEnglish(span.start)) continue;
     const original = text.slice(span.start, span.end);
     const spellingLike = lint.kind === "Spelling" || lint.rule === "SplitWords";
     if (spellingLike && !lint.fix && !lint.candidates?.length) continue;
