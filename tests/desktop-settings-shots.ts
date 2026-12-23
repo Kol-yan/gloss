@@ -65,14 +65,15 @@ function buildFixtures(fix) {
     { id: "meta", name: "Meta", group: "Text", recommended: false, serves: "Text \u00b7 Dictation", phrase: "Muse models", tooltip: "Example", keyAdded: false, more: true },
   ];
   const overview = {
-    os: "macos", version: "1.0.0",
+    os: "macos", version: "0.1.0-alpha.1", build: "12",
+    engineVersion: fix.newerData ? null : "0.1.0-alpha.1", engineProblem: fix.newerData || null,
     accessibility: fix.accessibility === "missing" ? "missing" : "granted",
     microphone: fix.microphone || "granted",
     inputMonitoring: "on", shortcutError: null, currentProgram: "Notes",
     settings: { serverUrl: "http://127.0.0.1:61274", checkShortcut: "Control+Alt+G", dictationShortcut: "RightControl",
       dictationMaxDurationMinutes: 15, checkAsYouType: true, disabledPrograms: [] },
     account: { signedIn: true, displayName: "Example", accessMode: "byok", aiEnabled: true,
-      checks: null, dictationSeconds: null, notice: null, remembered: true, shortcutPressed: false },
+      checks: null, dictationSeconds: null, notice: fix.newerData || null, remembered: true, shortcutPressed: false },
   };
   const short = fix.noKeys ? [] : fix.needsProvider ? [
     mk("groq", "Groq", "openai/gpt-oss-120b", "GPT-OSS 120B", { recommended: true, phrase: "Fast and cheap", checked: true }),
@@ -277,7 +278,10 @@ async function main(): Promise<void> {
             out.microphone = vis("#microphone-allowed") && !vis("#microphone-alert") && !vis("#microphone") ? "allowed" : "fail:allowed";
           }
         }
-        if (/^(models-|picker-)/.test(state)) {
+        if (state.endsWith("-newer-data")) {
+          const text = state.startsWith("general") ? "#status" : "#ai-root .error";
+          out.saysWhy = /newer version of gloss/.test(document.querySelector(text)?.textContent || "") ? true : "fail";
+        } else if (/^(models-|picker-)/.test(state)) {
           const browse = document.querySelector('[data-action="toggle-models"]');
           if (!browse) {
             // The empty card offers "Add provider" instead of a browse row.
@@ -323,7 +327,7 @@ async function main(): Promise<void> {
               ? true : "fail:" + (rf && ra ? Math.round(rf.left) + "/" + Math.round(ra.left) + "/" + Math.round(rf.width) + "/" + Math.round(ra.width) : "-1");
           }
         }
-        if (/^(models-|picker-|fallback-|general|usage)/.test(state)) {
+        if (/^(models-|picker-|fallback-|general|usage)/.test(state) && state !== "models-newer-data") {
           let col = null;
           if (/^(models-|picker-|fallback-)/.test(state)) col = document.querySelector("#ai-model-card");
           else if (/^general/.test(state)) {
@@ -370,6 +374,7 @@ async function main(): Promise<void> {
         if (command === "suspend_shortcuts" || command === "resume_shortcuts") return data.overview;
         if (command === "save_dictation_settings" || command === "save_shortcuts" || command === "save_disabled_programs") return data.overview;
         if (command === "ai_settings_request") {
+          if (fix.newerData) throw fix.newerData;
           const method = a.method, reqPath = a.path, body = a.body ? JSON.parse(a.body) : null;
           if (method === "GET" && reqPath === "/api/ai-settings") return JSON.stringify({ providers: data.providers, tasks: data.tasks });
           if (method === "GET" && reqPath === "/api/ai-settings/usage") return JSON.stringify({ month: "2026-12",
@@ -412,6 +417,7 @@ async function main(): Promise<void> {
       "picker-loading", "picker-failed", "picker-preset-row", "picker-preset-field", "picker-preset-error",
       "picker-dictation", "fallback-set", "fallback-open", "fallback-tip", "fallback-needs-provider", "models-empty",
       "general", "general-accessibility-off", "general-microphone-off", "general-microphone-not-asked", "general-advanced", "general-advanced-tip", "general-tip",
+      "general-newer-data", "models-newer-data",
       "usage", "usage-tip", "usage-ops-partial", "usage-ops-none", "usage-ops-tip", "usage-ops-none-tip",
       "usage-ops-measured-tip", "usage-ops-reasoning-tip", "providers",
     ].filter((s) => !args.only || args.only.has(s));
@@ -427,6 +433,9 @@ async function main(): Promise<void> {
         if (state === "general-microphone-off") fix.microphone = "missing";
         if (state === "general-microphone-not-asked") fix.microphone = "notAsked";
         if (state === "models-empty") fix.noKeys = true;
+        if (state.endsWith("-newer-data")) {
+          fix.newerData = "A newer version of gloss created your saved data. Install the latest gloss to open it. Nothing was changed.";
+        }
         if (state === "fallback-needs-provider") fix.needsProvider = true;
         if (state === "fallback-set" || state === "fallback-open") fix.fallbackSet = true;
         if (state === "picker-loading") fix.holdProvider = "openrouter";
@@ -492,6 +501,10 @@ async function interact(page: import("playwright").Page, state: string): Promise
       await page.locator(".prow").first().waitFor();
       break;
     case "models-writing": await models("writing"); break;
+    case "models-newer-data":
+      await page.locator('[data-nav="models"]').click();
+      await page.locator("#ai-root .error").waitFor();
+      break;
     case "models-practice": await models("practice"); break;
     case "models-dictation": await models("dictation"); break;
     case "models-tab-tip":

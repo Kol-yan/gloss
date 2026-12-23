@@ -511,7 +511,7 @@ fn start_worker(app: &AppHandle, generation: u64, cancellation: Arc<AtomicBool>,
             }
             trace.failed(&api_error_class(&error));
             state::forget_session_if_unauthorized(app, &error);
-            sink.error(&error.learner_message(&state.origin()));
+            sink.error(&state.error_message(&error));
             finish_generation(app, generation, &cancellation);
         }
     }
@@ -654,7 +654,7 @@ fn run_batch_recording(
                 Err(error) => {
                     sink.trace.failed(&api_error_class(&error));
                     state::forget_session_if_unauthorized(app, &error);
-                    sink.error(&error.learner_message(&state.origin()));
+                    sink.error(&state.error_message(&error));
                 }
             }
         }

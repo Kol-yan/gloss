@@ -9,6 +9,7 @@ import {
 } from "./ai-view";
 import { errorMessage, invoke, listen } from "./bridge";
 import { focusFallbackField } from "./fallback-field";
+import type { Overview } from "./types";
 import { dedupeModels, handlePickerKey, isPresetValue, nextBackupForPrimary, orderedChoiceKeys, pickerKey, planProbe, positionPicker,
   humanModelName, type PickerModel, type PickerPlacement, type PickerProviderState } from "./model-picker";
 import { fallbackTaskFromSettingsPage } from "../../src/shared/suggestions/ui/fallback-link";
@@ -152,6 +153,16 @@ function domPickerChoices(kind: "main" | "fallback"): string[] {
   return orderedChoiceKeys(Array.from(root.querySelectorAll<HTMLElement>(`#${scope} .model-option[data-choice]`)));
 }
 
+// When the engine cannot open the saved data, that is the reason to show here
+// too, not a hint about the server.
+async function loadProblem(): Promise<string> {
+  try {
+    return (await invoke<Overview>("get_overview")).engineProblem ?? LOAD_FAILED;
+  } catch {
+    return LOAD_FAILED;
+  }
+}
+
 async function refresh() {
   const revision = ++settingsLoadRevision;
   const choiceRevision = chooseGeneration;
@@ -159,8 +170,9 @@ async function refresh() {
   try {
     nextView = await aiApi.load();
   } catch {
+    const problem = await loadProblem();
     if (revision !== settingsLoadRevision || choiceRevision !== chooseGeneration) return;
-    loadError = LOAD_FAILED;
+    loadError = problem;
   }
   if (revision !== settingsLoadRevision || choiceRevision !== chooseGeneration) return;
   if (nextView) {
@@ -239,7 +251,7 @@ async function refreshUsage() {
     usage = await aiApi.usage();
     loadError = null;
   } catch {
-    loadError = LOAD_FAILED;
+    loadError = await loadProblem();
   }
   render();
 }

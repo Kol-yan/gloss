@@ -11,6 +11,7 @@ mod browser_ownership;
 mod browser_peer;
 mod check;
 mod commands;
+mod compat;
 mod credentials;
 mod daily_words;
 mod dictation;
@@ -336,9 +337,11 @@ fn start_engine_monitor(app: AppHandle) {
                     continue;
                 }
                 mark_engine_offline(&app);
-                match engine::monitor_once(engine, &mut |notice| {
+                let outcome = engine::monitor_once(engine, &mut |notice| {
                     app.state::<AppState>().update_account(|account| account.notice = Some(notice.into()));
-                }) {
+                });
+                *lock(&app.state::<AppState>().engine_problem) = engine.data_notice();
+                match outcome {
                     engine::MonitorOutcome::Running => continue,
                     engine::MonitorOutcome::Recovered(origin) => Ok(origin),
                     engine::MonitorOutcome::NoticeDelivered => Ok(String::new()),
@@ -353,15 +356,12 @@ fn start_engine_monitor(app: AppHandle) {
                     state::publish(&app);
                     connect_local_session(&app);
                 }
-                Ok(_) => {
-                    app.state::<AppState>()
-                        .update_account(|account| account.notice = Some(engine::learner_notice().into()));
-                    state::publish(&app);
-                }
+                // The callback above already stored the notice.
+                Ok(_) => state::publish(&app),
                 Err(error) => {
                     log::warn!("embedded engine restart failed: {error}");
                     app.state::<AppState>()
-                        .update_account(|account| account.notice = Some(engine::learner_notice().into()));
+                        .update_account(|account| account.notice = Some(engine::ENGINE_UNAVAILABLE_NOTICE.into()));
                     state::publish(&app);
                 }
             }
@@ -518,7 +518,9 @@ pub fn run() {
             *lock(&app_state.settings) = initial_settings;
             app_state.set_embedded_local_secret(engine_secret);
             if startup_error.is_some() {
-                app_state.update_account(|account| account.notice = Some(engine::learner_notice().into()));
+                let notice = engine.as_ref().map_or(engine::ENGINE_UNAVAILABLE_NOTICE, EmbeddedEngine::notice);
+                app_state.update_account(|account| account.notice = Some(notice.into()));
+                *lock(&app_state.engine_problem) = engine.as_ref().and_then(EmbeddedEngine::data_notice);
             }
             app.manage(app_state);
             app.manage(EngineControl {

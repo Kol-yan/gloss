@@ -198,15 +198,14 @@
   height: 20px;
 }
 
-.settings .side-foot strong {
+.settings .side-foot #version,
+.settings .side-foot #engine-version {
   display: block;
-  color: var(--ink);
-  font-size: 13px;
-  font-weight: 600;
 }
 
-.settings .side-foot #version {
-  display: block;
+.settings .side-foot .link-button {
+  font-size: 12px;
+  font-weight: 500;
 }
 
 @media (max-width: 760px) {

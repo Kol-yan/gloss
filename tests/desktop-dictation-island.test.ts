@@ -741,7 +741,7 @@ describe("dictation settings", () => {
       "forget-texts", "forget-texts-confirmation", "forget-texts-confirm", "forget-texts-cancel", "open-editor",
       "version", "accessibility-error", "check-as-you-type-note", "open-practice",
       "copy-signin-link", "practice-status", "signin-link-error",
-      "build-channel", "dictation-unavailable-note", "check-unavailable-note",
+      "engine-version", "copy-version", "dictation-unavailable-note", "check-unavailable-note",
     ];
     const elements = new Map(ids.map((id) => [id, mockElement()]));
     elements.get("dictation-shortcut")!.options = ["rightCommand", "rightOption", "rightControl", "custom"].map((value) => ({
@@ -781,7 +781,7 @@ describe("dictation settings", () => {
       checkAsYouTypeNote: () => "",
       permissionView,
       tipShift,
-      buildChannelLabel: () => "",
+      versionLine: () => "", versionDetails: () => "",
       renderDisabledPrograms: () => undefined,
       learningJournalExportFailureMessage: () => "Export failed.",
       learningJournalExportMessage: () => "Saved.",

@@ -342,7 +342,7 @@ pub async fn forget_texts(
         return Err("unavailable".into());
     }
     let Some(session) = crate::state::working_session(&state).await else {
-        return Err(crate::api::ApiError::Unauthorized.learner_message(&state.origin()));
+        return Err(state.error_message(&crate::api::ApiError::Unauthorized));
     };
     if let Some(operation_id) = operation_id {
         return match state.client.forget_status(&session, operation_id).await {
@@ -648,7 +648,7 @@ pub async fn ai_settings_request(
 ) -> CommandResult<String> {
     let state = app.state::<AppState>();
     let Some(session) = state::working_session(&state).await else {
-        return Err(crate::api::ApiError::Unauthorized.learner_message(&state.origin()));
+        return Err(state.error_message(&crate::api::ApiError::Unauthorized));
     };
     let launch_secret = if crate::api::is_embedded_local_server(&session.server) {
         lock(&state.embedded_local_secret).clone()

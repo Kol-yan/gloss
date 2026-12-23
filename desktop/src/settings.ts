@@ -7,7 +7,7 @@ import {
   learningJournalImportFailureMessage,
   learningJournalImportMessage,
 } from "./learning-journal";
-import { buildChannelLabel, checkAsYouTypeNote, generalStatus, permissionView, tipShift } from "./general-view";
+import { checkAsYouTypeNote, generalStatus, permissionView, tipShift, versionDetails, versionLine } from "./general-view";
 import type { Overview } from "./types";
 import type { ForgetTextsResponse } from "../../src/shared/contracts";
 
@@ -44,8 +44,9 @@ const keyLive = byId<HTMLParagraphElement>("key-live");
 const status = byId<HTMLParagraphElement>("status");
 const server = byId<HTMLInputElement>("server");
 const copyServer = byId<HTMLButtonElement>("copy-server");
-const version = byId<HTMLSpanElement>("version");
-const buildChannel = byId<HTMLSpanElement>("build-channel");
+const version = byId<HTMLElement>("version");
+const engineVersion = byId<HTMLSpanElement>("engine-version");
+const copyVersion = byId<HTMLButtonElement>("copy-version");
 const dictationUnavailableNote = byId<HTMLParagraphElement>("dictation-unavailable-note");
 const checkUnavailableNote = byId<HTMLParagraphElement>("check-unavailable-note");
 
@@ -212,10 +213,8 @@ function render(overview: Overview) {
     },
   });
   checkAsYouType.closest(".setting-row")?.toggleAttribute("hidden", !mac);
-  version.textContent = `Version ${overview.version}`;
-  const channel = buildChannelLabel(overview.version);
-  buildChannel.hidden = channel === "";
-  buildChannel.textContent = channel;
+  version.textContent = versionLine(overview);
+  engineVersion.textContent = overview.engineVersion ? `Engine ${overview.engineVersion}` : "";
   dictationUnavailableNote.hidden = mac;
   checkUnavailableNote.hidden = !mac || permission.accessibility === "allowed";
 }
@@ -338,6 +337,18 @@ async function copyServerAddress() {
   }, 1500);
 }
 copyServer.addEventListener("click", () => void copyServerAddress());
+
+let versionCopiedTimer: number | undefined;
+copyVersion.addEventListener("click", () => {
+  if (!latestOverview) return;
+  void navigator.clipboard.writeText(versionDetails(latestOverview)).then(() => "Copied", () => "Could not copy").then((label) => {
+    copyVersion.textContent = label;
+    window.clearTimeout(versionCopiedTimer);
+    versionCopiedTimer = window.setTimeout(() => {
+      copyVersion.textContent = "Copy version";
+    }, 1500);
+  });
+});
 
 // Escape hides the "?" tooltip that is focused or hovered (WCAG 1.4.13);
 // leaving the mark, or leaving its focus, shows it again.
