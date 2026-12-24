@@ -336,7 +336,11 @@ it("uses marker rectangles as the no-guess fallback for probe and underline geom
     expect(macos).toContain(`"${name}"`);
   }
   expect(probe).toContain("geometry::bounds_for_range");
-  expect(runtime).toContain("geometry::bounds_for_range(&field");
+  // Underlines take one box per visual line, with the same marker fallback.
+  expect(runtime).toContain("geometry::Pass::new(&field)");
+  expect(functionBody(macos, "marker_lines")).toContain("marker_bounds_for_element");
+  // A marker range counts only when it holds the text of the field.
+  expect(markerAdapter).toContain("AXStringForTextMarkerRange");
   expect(probe).toContain("log_parameterized_attribute_names_once");
   expect(runtime).toContain("geometry::parameterized_attribute_names(field)");
 });

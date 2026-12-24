@@ -16,7 +16,10 @@ on your computer:
   60 seconds. On Windows and Linux, hold **Ctrl+Alt+D** instead.
 - **Check as you type.** While you type in another app, gloss checks after a
   short pause and shows a small badge with the number of fixes beside the
-  field; click it to open the suggestions and apply them in place.
+  field; click it to open the suggestions and apply them in place. Where the
+  app tells the place of its words, they are underlined too, on every line a
+  fix covers. When the place is not certain (a very large document, or an
+  editor that reports another text than it shows), only the badge stays.
 - **Settings** with the two shortcuts, the permission status, the
   "Check as I type" switch and the local engine address. The app starts its
   own server and uses one learner stored on this computer.

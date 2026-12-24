@@ -2835,16 +2835,9 @@ impl Reader {
         let window = geometry::geometry(field)?.visible?;
         let (start, end) = PositionMap::new(&field.value).raw_range(group.start, group.end)?;
         let offset = field.slice.unwrap_or(0);
-        let pieces = underlines::split_by_lines(
-            start + offset,
-            end + offset,
-            |index| geometry::line_for_index(field, index),
-            |line| geometry::range_for_line(field, line),
-        );
-        let highlights = pieces
+        let highlights = geometry::Pass::new(field)
+            .lines(start + offset, end + offset)
             .into_iter()
-            .take(underlines::MAX_REQUESTS)
-            .filter_map(|(from, to)| geometry::bounds_for_range(field, from, to - from))
             .filter(|rect| rect.width > 0.0 && rect.height > 0.0)
             .map(|rect| overlay::Highlight { rect: underlines::in_window(window, rect) })
             .collect();
@@ -4067,32 +4060,18 @@ impl Reader {
         };
         let offset = field.slice.unwrap_or(0);
         let units = offset + field.value.encode_utf16().count();
-        let fixes = visible_fixes(&self.marks, offset, current.visible_range, units);
-        let mut requests = 0usize;
+        let mut fixes = visible_fixes(&self.marks, offset, current.visible_range, units);
+        fixes.truncate(underlines::MAX_FIXES);
+        let mut pass = geometry::Pass::new(&field);
         let layout = underlines::layout(&fixes, units, current.visible, |fix| {
-            let pieces = underlines::split_by_lines(
-                fix.start,
-                fix.end,
-                |index| geometry::line_for_index(&field, index),
-                |line| geometry::range_for_line(&field, line),
-            );
-            let mut rects = Vec::new();
-            for (start, end) in pieces {
-                if requests >= underlines::MAX_REQUESTS {
-                    break;
-                }
-                requests += 1;
-                // No answer counts like a wrong answer.
-                rects.push(geometry::bounds_for_range(&field, start, end - start).unwrap_or(Rect {
-                    x: 0.0,
-                    y: 0.0,
-                    width: 0.0,
-                    height: 0.0,
-                }));
-            }
-            rects
+            let rects = pass.lines(fix.start, fix.end);
+            // No answer counts like a wrong answer.
+            if rects.is_empty() { vec![Rect { x: 0.0, y: 0.0, width: 0.0, height: 0.0 }] } else { rects }
         });
-        self.judge_answers(&layout);
+        let requests = pass.asked();
+        if pass.is_conclusive() {
+            self.judge_answers(&layout);
+        }
         self.layout = layout.clone();
         let lines: Vec<overlay::Line> = match current.visible {
             Some(window) if self.level() == Some(Level::A) => layout
@@ -4604,6 +4583,7 @@ impl Reader {
         set_badge_focus_return(None);
         self.badge_return_recheck_at = None;
         self.field_pid = None;
+        geometry::forget_runs();
         self.source_window = None;
         self.source_watch_at = None;
         self.marks.clear();
@@ -4761,6 +4741,14 @@ fn probe_focus(focus: &Focus, read_time: Duration) -> (Verdict, Vec<(&'static st
             }
         }
     };
+    let verdict = probe::judge(&reading);
+    if verdict == Verdict::Level(Level::B)
+        && let Focus::Field(field) = focus
+        && geometry::text_refusal(field).is_some()
+    {
+        // This text gets no lines; the next field of the app still may.
+        return (Verdict::Retry, timings);
+    }
     if let Some(code) = probe::reason_for(&reading) {
         log::info!("[gloss] probe-reading {code}");
         if let Focus::Field(field) = focus {
@@ -4770,7 +4758,7 @@ fn probe_focus(focus: &Focus, read_time: Duration) -> (Verdict, Vec<(&'static st
             }
         }
     }
-    (probe::judge(&reading), timings)
+    (verdict, timings)
 }
 
 /// Emits the diagnostic once per retained field token. `names` is the only
