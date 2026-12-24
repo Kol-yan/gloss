@@ -17,30 +17,84 @@ export type PracticeReaction = "already_know" | "too_easy" | "not_relevant" | "t
 export interface RecentPracticeOutcome {
   correct: boolean;
   hintLevel: number;
+  almost?: boolean;
 }
 
 export interface TaskChoiceInput {
+  // How many times the learner has met the word in practice.
   repetitions: number;
-  // The initial rung is assigned once when a fresh word enters a session.
-  initialRung?: 1 | 2 | 3;
-  // Once the learner answers, the first journaled rung anchors this word's ladder.
-  firstPracticeRung?: 1 | 2 | 3 | 4 | null;
-  // Stable within a session; combined with repetitions to rotate rung-four formats.
+  // The word's stored rung, 1 to 6. A right answer without help raises it, a
+  // miss lowers it (learning/priority/rules).
+  rung: number;
+  // Stable within a session; varies the kind of task between words of one rung.
   variationIndex?: number;
   familiarity: PracticeFamiliarity | null;
+  // The learner knew the word better once, but missed it several times since.
+  familiarityFell?: boolean;
   reaction: PracticeReaction | null;
   status: "learning" | "ready" | "active" | "hidden";
-  hasCollocations: boolean;
   transparent?: boolean;
   polysemous?: boolean;
+  // The kind of task the word had last time.
+  lastTaskType: PracticeTaskType | null;
+  // Newest first.
   recent: RecentPracticeOutcome[];
 }
 
+// The rung each kind of task belongs to. Rungs 1 and 2 recognize the word,
+// rung 3 chooses it for a gap, from rung 4 on the learner writes. Free answers
+// stand above the ladder.
+const TASK_RUNG: Record<PracticeTaskType, 1 | 2 | 3 | 4 | 5 | 6> = {
+  meaning_recognition: 1, definition_match: 2, cloze: 3, collocation_fill: 4,
+  example_completion: 5, context_recall: 5, meaning_to_word: 5, define_in_own_words: 6, use_in_sentence: 6,
+};
+const TOP_RUNG = 6;
+const RECOGNITION_RUNG = 2;
+const CHOICE_RUNG = 3;
+const RECALL_RUNG = 5;
+// Meetings in which a word the learner did not know is only recognized. The one
+// after them is a gap with choices, the next one a gap to write in.
+export const RECOGNITION_MEETINGS = 3;
+
 // A word the learner has not told us they know and has never practiced. Its
 // first task offers choices: nobody can write a word they have not met.
-export function isFirstMeeting(input: Pick<TaskChoiceInput, "repetitions" | "firstPracticeRung" | "familiarity" | "status">): boolean {
-  return clampRepetitions(input.repetitions) === 0 && input.firstPracticeRung == null && input.status === "learning" &&
+export function isFirstMeeting(input: Pick<TaskChoiceInput, "repetitions" | "recent" | "familiarity" | "status">): boolean {
+  return clampRepetitions(input.repetitions) === 0 && input.recent.length === 0 && input.status === "learning" &&
     (input.familiarity === null || input.familiarity === "unknown");
+}
+
+const lastMissed = (input: Pick<TaskChoiceInput, "recent">) => input.recent[0]?.correct === false;
+
+function isStuck(input: Pick<TaskChoiceInput, "recent">): boolean {
+  const lastThree = input.recent.slice(0, 3);
+  return lastThree.length === 3 && lastThree.every((item) => !item.correct || item.hintLevel > 0);
+}
+
+// The highest rung the word may be asked on now, whatever its stored rung.
+// Every rule here can only make a task easier.
+function highestRung(input: TaskChoiceInput): number {
+  const meetings = clampRepetitions(input.repetitions);
+  const limits = [TOP_RUNG];
+  // The learner's own "too easy" or "already know" ends the slow start.
+  if (input.familiarity === "unknown" && input.reaction !== "too_easy" && input.reaction !== "already_know") {
+    if (meetings < RECOGNITION_MEETINGS) limits.push(RECOGNITION_RUNG);
+    else if (meetings < RECOGNITION_MEETINGS + 2) limits.push(meetings);
+  }
+  // Back to recognizing after a miss, then one rung for each clean answer.
+  if (input.familiarityFell) {
+    const missAt = input.recent.findIndex((item) => !item.correct || item.hintLevel > 0 || item.almost);
+    if (missAt >= 0) limits.push(RECOGNITION_RUNG + missAt);
+  }
+  // A miss makes the next task easier than the one that was missed.
+  if (lastMissed(input) && input.lastTaskType) limits.push(Math.max(1, TASK_RUNG[input.lastTaskType] - 1));
+  if (isStuck(input) || input.reaction === "too_hard") limits.push(CHOICE_RUNG);
+  return Math.min(...limits);
+}
+
+// Whether the learner may be asked for an answer in their own words: not while
+// anything keeps the word on easier tasks.
+export function readyForOwnSentence(input: TaskChoiceInput): boolean {
+  return !isFirstMeeting(input) && highestRung(input) === TOP_RUNG;
 }
 
 // From recognizing an expression to using it. A round follows this order.
@@ -81,120 +135,76 @@ export function orderByDifficulty<T extends { taskType: PracticeTaskType }>(task
   return ordered;
 }
 
-const OTHER_KIND: Record<PracticeTaskType, { taskType: PracticeTaskType; rung: 1 | 2 | 3 | 4 }> = {
-  meaning_recognition: { taskType: "definition_match", rung: 2 },
-  definition_match: { taskType: "cloze", rung: 3 },
-  cloze: { taskType: "definition_match", rung: 2 },
-  collocation_fill: { taskType: "cloze", rung: 3 },
-  meaning_to_word: { taskType: "context_recall", rung: 4 },
-  context_recall: { taskType: "example_completion", rung: 4 },
-  example_completion: { taskType: "meaning_to_word", rung: 4 },
-  define_in_own_words: { taskType: "use_in_sentence", rung: 4 },
-  use_in_sentence: { taskType: "define_in_own_words", rung: 4 },
+const OTHER_KIND: Record<PracticeTaskType, PracticeTaskType> = {
+  meaning_recognition: "definition_match",
+  definition_match: "meaning_recognition",
+  cloze: "definition_match",
+  collocation_fill: "cloze",
+  meaning_to_word: "context_recall",
+  context_recall: "example_completion",
+  example_completion: "meaning_to_word",
+  define_in_own_words: "use_in_sentence",
+  use_in_sentence: "define_in_own_words",
 };
 
 // The same word does not get the same kind of task twice running. The other
-// kind is of about the same difficulty. A transparent expression is practiced
-// by using it, so it is recalled from a situation instead of explained.
-export function differentFromLast<T extends Pick<TaskChoice, "taskType" | "rung">>(
+// kind asks for the same skill or an easier one: recognizing never turns into a
+// gap, and choosing never turns into writing. A transparent expression is
+// practiced by using it, so it is recalled from a situation instead of explained.
+export function differentFromLast<T extends Pick<TaskChoice, "taskType">>(
   task: T, last: PracticeTaskType | null, transparent: boolean,
 ): T {
   if (task.taskType !== last) return task;
-  const other = transparent && last === "use_in_sentence"
-    ? { taskType: "context_recall" as const, rung: 4 as const } : OTHER_KIND[last];
-  return { ...task, ...other };
+  return { ...task, taskType: transparent && last === "use_in_sentence" ? "context_recall" : OTHER_KIND[last] };
 }
 
 export interface TaskChoice {
   taskType: PracticeTaskType;
-  rung: 1 | 2 | 3 | 4;
   stuck: boolean;
 }
 
 const clampRepetitions = (value: number) => Math.max(0, Math.floor(Number.isFinite(value) ? value : 0));
+const clampRung = (value: number) => Math.min(TOP_RUNG, Math.max(1, Math.round(Number.isFinite(value) ? value : 1)));
 
 export function choosePracticeTask(input: TaskChoiceInput): TaskChoice {
-  const repetitions = clampRepetitions(input.repetitions);
-  const lastThree = input.recent.slice(0, 3);
-  const stuck = lastThree.length === 3 && lastThree.every((item) => !item.correct || item.hintLevel > 0);
-  if (stuck || input.reaction === "too_hard") return { taskType: "cloze", rung: 3, stuck };
+  const stuck = isStuck(input);
+  const rung = Math.min(wantedRung(input), highestRung(input));
+  const variation = Math.abs(Math.trunc(input.variationIndex ?? 0));
+  const choose = (taskType: PracticeTaskType): TaskChoice => ({ taskType, stuck });
 
+  // Words a round shows for the first time do not all start with the same kind.
+  if (isFirstMeeting(input)) return choose(variation % 2 === 0 ? "meaning_recognition" : "definition_match");
+  const easierStart = clampRepetitions(input.repetitions) === 0 && variation % 2 === 1;
   // Transparent constructions are practised by using them, not by defining
   // them; polysemous ones by explaining one contextual sense.
-  if (input.transparent && !isFirstMeeting(input)) return { taskType: "use_in_sentence", rung: 4, stuck: false };
-  if (input.polysemous && repetitions >= 3) return { taskType: "define_in_own_words", rung: 4, stuck: false };
-
-  // Actively used words stay on light tasks. A fresh round can vary the light
-  // choice between recognition and cloze without moving an active word up its
-  // vocabulary ladder.
-  if (input.status === "active" || input.familiarity === "actively_using") {
-    if (input.initialRung === 1) return { taskType: "meaning_recognition", rung: 1, stuck: false };
-    if (input.initialRung !== undefined) return { taskType: "cloze", rung: 3, stuck: false };
-    return repetitions === 0 || repetitions % 2 === 1
-      ? { taskType: "cloze", rung: 3, stuck: false }
-      : { taskType: "meaning_recognition", rung: 1, stuck: false };
+  if (readyForOwnSentence(input) && !isLight(input)) {
+    const startsUsing = input.familiarity === "know_not_using" ? CHOICE_RUNG : RECALL_RUNG;
+    if (input.transparent && rung >= startsUsing) return choose("use_in_sentence");
+    if (input.polysemous && rung >= RECALL_RUNG) return choose("define_in_own_words");
   }
-
-  if (input.repetitions === 0 && input.initialRung !== undefined) {
-    return taskAtRung(input.initialRung, input.hasCollocations && !isFirstMeeting(input));
-  }
-
-  // "Already know" routes away from heavier work for a short maintenance run.
-  if (input.reaction === "already_know") return { taskType: "cloze", rung: 3, stuck: false };
-  if (input.reaction === "too_easy") {
-    return input.hasCollocations
-      ? { taskType: "collocation_fill", rung: 3, stuck: false }
-      : { taskType: "definition_match", rung: 2, stuck: false };
-  }
-
-  // Familiarity is an overlay on top of the ordinary repetition ladder.
-  if (input.familiarity === "unknown" && repetitions <= 2 && input.firstPracticeRung == null) {
-    return { taskType: "cloze", rung: 3, stuck: false };
-  }
-  if (input.familiarity === "know_not_using" && repetitions <= 4) {
-    return repetitions === 0
-      ? { taskType: "cloze", rung: 3, stuck: false }
-      : repetitions === 1
-        ? { taskType: "definition_match", rung: 2, stuck: false }
-      : input.hasCollocations
-        ? { taskType: "collocation_fill", rung: 3, stuck: false }
-        : { taskType: "definition_match", rung: 2, stuck: false };
-  }
-
-  // Fresh words are distributed across the first three rungs. Once those
-  // learner-specific overlays have had a chance to route the task, the first
-  // journaled rung anchors this word's own ladder as repetitions grow.
-  if (input.firstPracticeRung !== null && input.firstPracticeRung !== undefined) {
-    return taskAtRung(
-      Math.min(4, input.firstPracticeRung + repetitions),
-      input.hasCollocations,
-      input.variationIndex ?? 0,
-    );
-  }
-
-  if (repetitions <= 1) return { taskType: "cloze", rung: 3, stuck: false };
-  if (repetitions === 2) return { taskType: "definition_match", rung: 2, stuck: false };
-  if (repetitions <= 4) return { taskType: "cloze", rung: 3, stuck: false };
-
-  // Later repetitions use uncued typed recall. Model-scored output is added
-  // separately at the session level, with the original 15% cap.
-  return rungFourTask(input.variationIndex ?? 0);
+  if (rung === 1) return choose("meaning_recognition");
+  if (rung === 2) return choose("definition_match");
+  if (rung === 3) return choose(!easierStart ? "cloze" : isLight(input) ? "meaning_recognition" : "definition_match");
+  if (rung === 4) return choose("collocation_fill");
+  return choose((["meaning_to_word", "context_recall", "example_completion"] as const)[variation % 3]);
 }
 
-function rungFourTask(variationIndex: number): TaskChoice {
-  const rungFourTypes = ["meaning_to_word", "context_recall", "example_completion"] as const;
-  return {
-    taskType: rungFourTypes[((variationIndex % rungFourTypes.length) + rungFourTypes.length) % rungFourTypes.length],
-    rung: 4,
-    stuck: false,
-  };
-}
+// Words already in use only need a light check.
+const isLight = (input: TaskChoiceInput) => input.status === "active" || input.familiarity === "actively_using";
 
-function taskAtRung(rung: number, hasCollocations: boolean, variationIndex = 0): TaskChoice {
-  if (rung <= 1) return { taskType: "meaning_recognition", rung: 1, stuck: false };
-  if (rung === 2) return { taskType: "definition_match", rung: 2, stuck: false };
-  if (rung === 3) return { taskType: hasCollocations ? "collocation_fill" : "cloze", rung: 3, stuck: false };
-  return rungFourTask(variationIndex);
+// The rung the word has earned, moved by what the learner told us about it.
+function wantedRung(input: TaskChoiceInput): number {
+  const rung = clampRung(input.rung);
+  if (isLight(input)) {
+    const meetings = clampRepetitions(input.repetitions);
+    return meetings === 0 || meetings % 2 === 1 ? CHOICE_RUNG : 1;
+  }
+  if (input.reaction === "already_know") return CHOICE_RUNG;
+  if (input.reaction === "too_easy") return Math.max(rung, CHOICE_RUNG + 1);
+  // A word the learner understands but does not use skips one rung: it needs
+  // use, not recognition.
+  if (input.familiarity === "know_not_using") return clampRung(rung + 1);
+  return rung;
 }
 
 export function taskInstruction(taskType: PracticeTaskType, target: string): string {

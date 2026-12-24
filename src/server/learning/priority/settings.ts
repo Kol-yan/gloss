@@ -18,6 +18,8 @@ export const ACTIVE_SUCCESS_INTERVAL_DAYS = SUCCESS_INTERVAL_DAYS[3];
 export const REAL_USES_TO_ACTIVE = 2;
 export const REAL_USE_DAYS_GAP = 3;
 export const ERRORS_TO_STEP_DOWN = 2;
+// Misses since the learner said how well they know a word that lower the answer.
+export const MISSES_TO_LOWER_FAMILIARITY = 3;
 
 // A 3/3/2 session preserves the current balance of activation, learning and
 // maintenance work. Daily and streak caps limit repetition; these exact caps

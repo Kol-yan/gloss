@@ -46,22 +46,22 @@ describe("the kind of task a word gets", () => {
   it("is never the one it had last time", () => {
     for (const taskType of PRACTICE_TASK_TYPES) {
       for (const transparent of [true, false]) {
-        const next = differentFromLast({ taskType, rung: 1 as const }, taskType, transparent);
+        const next = differentFromLast({ taskType }, taskType, transparent);
         expect(next.taskType).not.toBe(taskType);
         if (transparent && taskType === "use_in_sentence") expect(next.taskType).not.toBe("define_in_own_words");
       }
-      expect(differentFromLast({ taskType, rung: 1 as const }, null, false).taskType).toBe(taskType);
+      expect(differentFromLast({ taskType }, null, false).taskType).toBe(taskType);
     }
   });
 
   it("offers choices for a word met for the first time", () => {
     for (const familiarity of [null, "unknown"] as const) {
-      for (const initialRung of [undefined, 1, 2, 3] as const) {
+      for (const variationIndex of [undefined, 0, 1, 2]) {
         const { taskType } = choosePracticeTask({
-          repetitions: 0, firstPracticeRung: null, initialRung, familiarity, reaction: null, status: "learning",
-          hasCollocations: true, transparent: true, polysemous: true, recent: [],
+          repetitions: 0, rung: 6, variationIndex, familiarity, reaction: null, status: "learning",
+          lastTaskType: null, transparent: true, polysemous: true, recent: [],
         });
-        expect(["meaning_recognition", "definition_match", "cloze"]).toContain(taskType);
+        expect(["meaning_recognition", "definition_match"]).toContain(taskType);
       }
     }
   });

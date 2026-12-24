@@ -522,25 +522,26 @@ describe("practice exercise pool", () => {
   it("keeps the selected word on each requested rung through the stored pool", async () => {
     const state = setup();
     const fetchMock = installResponse(bundle());
-    const choices = [0, 1, 2, 3, 4, 5, 6].map((repetitions) => choosePracticeTask({
-      repetitions,
+    const choices = [1, 2, 3, 4].map((rung) => choosePracticeTask({
+      repetitions: rung,
+      rung,
       familiarity: null,
       reaction: null,
       status: "learning",
-      hasCollocations: false,
-      recent: [],
+      lastTaskType: null,
+      recent: [{ correct: true, hintLevel: 0 }],
     }));
+    const poolRungs = [1, 2, 3, 4] as const;
     try {
       const actual = [];
-      for (const choice of choices) {
-        const exercise = await takePoolExercise(state.learnerId, state.expressionId, choice.rung, {
+      for (const rung of poolRungs) {
+        const exercise = await takePoolExercise(state.learnerId, state.expressionId, rung, {
           db: state.db, now: AT, config: state.config,
         });
         actual.push(exercise.rung);
       }
-      expect(new Set(choices.map((choice) => choice.taskType)).size).toBeGreaterThan(1);
-      expect(actual).toEqual(choices.map((choice) => choice.rung));
-      expect(actual).toEqual([3, 3, 2, 3, 3, 4, 4]);
+      expect(new Set(choices.map((choice) => choice.taskType)).size).toBe(4);
+      expect(actual).toEqual([1, 2, 3, 4]);
       expect(fetchMock).toHaveBeenCalledTimes(1);
     } finally { state.cleanup(); }
   });
