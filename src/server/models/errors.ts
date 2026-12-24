@@ -2,8 +2,9 @@
 // bodies or learner text, so they are safe to log.
 
 import type { UsageRecord } from "../usage";
+import type { LocalProblem } from "@/shared/local-model-copy";
 import { RateLimitedError } from "../errors";
-import type { ModelTask } from "./settings";
+import type { ReportedTask } from "./roles";
 
 // Adapters return the normalized record. The aggregate pair remains required
 // for older internal callers and tests that represent incomplete usage.
@@ -79,7 +80,7 @@ export class ModelProviderPausedError extends RateLimitedError {
 // The selected route could not answer and no second route completed. Reuse
 // the existing pause contract so clients keep local checks available.
 export class TaskModelUnavailableError extends RateLimitedError {
-  constructor(readonly task: ModelTask, readonly fallbackConfigured: boolean, retryAtMs: number) {
+  constructor(readonly task: ReportedTask, readonly fallbackConfigured: boolean, retryAtMs: number) {
     super(0, retryAtMs);
     this.name = "TaskModelUnavailableError";
   }
@@ -93,10 +94,26 @@ export class ModelOutputError extends Error {
     readonly usage: TokenUsage | null,
     readonly latencyMs: number,
     readonly servingProvider?: string,
+    // The gloss provider id of the route that answered.
+    readonly providerId?: string,
   ) {
     super(`Model output rejected (${reason})`);
     this.name = "ModelOutputError";
   }
+}
+
+// The local model failed and no fallback answered. It is no provider pause:
+// the person can fix it now, so the answer says how.
+export class LocalModelError extends ModelHttpError {
+  constructor(readonly problem: LocalProblem, latencyMs = 0) {
+    super(503, latencyMs, "local");
+    this.name = "LocalModelError";
+  }
+}
+
+export function localModelProblem(error: unknown): LocalProblem | null {
+  if (error instanceof LocalModelError) return error.problem;
+  return error instanceof ModelOutputError && error.providerId === "local" ? "format" : null;
 }
 
 // The configured route cannot run because its key is missing or its model is not usable.

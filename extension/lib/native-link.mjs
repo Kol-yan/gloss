@@ -268,6 +268,9 @@ export function createNativeLink({
   return {
     current,
     known,
+    // The app is installed here but has no engine to answer: it is closed or
+    // still starting.
+    waitingForApp: () => Boolean(port) && !engine && !problem,
     // From storage.onChanged; a missing value is the default, on.
     setSwitch(value) {
       switchVersion += 1;

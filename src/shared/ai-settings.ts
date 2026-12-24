@@ -1,6 +1,17 @@
 // Shapes the settings screen reads from /api/ai-settings. They carry no key.
 
-export type AiTask = "dictation" | "writing" | "practice";
+// "answers" is the check of a learner's own words in practice. Until it gets a
+// choice of its own it follows "practice".
+export type AiTask = "dictation" | "writing" | "practice" | "answers";
+
+export const LOCAL_PROVIDER = "local";
+// Stands in for the key of a local server that needs none; it is never sent.
+export const LOCAL_NO_KEY = "no-key-needed";
+
+export interface AiLocalAddress {
+  name: string;
+  address: string;
+}
 export type AiGroup = "Dictation" | "Text";
 
 export interface AiChoice {
@@ -39,6 +50,10 @@ export interface AiProviderView {
   more: boolean;
   // The provider's page for creating a key, as host and path without a scheme.
   keyPage: string;
+  // Only for the local model: the addresses offered in its form, and the one
+  // in use now.
+  addresses?: AiLocalAddress[];
+  address?: string;
 }
 
 export interface AiModelView {
@@ -77,7 +92,8 @@ export interface AiTaskView {
 
 export interface AiSettingsView {
   providers: AiProviderView[];
-  tasks: Record<AiTask, AiTaskView>;
+  // An older server sends no "answers".
+  tasks: Record<Exclude<AiTask, "answers">, AiTaskView> & { answers?: AiTaskView };
 }
 
 export interface AiUsageRow {

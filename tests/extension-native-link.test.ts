@@ -204,6 +204,15 @@ describe("the engine for one operation", () => {
     expect(second.answer).toMatchObject({ ok: true, origin: ENGINE.origin });
   });
 
+  it("says that the app is closed instead of asking for a sign-in elsewhere", async () => {
+    mocks.fetch.mockImplementation(async () => new Response(JSON.stringify({ error: { code: "unauthorized" } }), { status: 401 }));
+    await loadBackground();
+    latest().say({ type: "app", running: false });
+    const status = send({ type: "status" });
+    await settle();
+    expect(status.answer).toMatchObject({ ok: false, error: "app_closed" });
+  });
+
   it("never replaces a server of one's own", async () => {
     mocks.storage.appOrigin = "https://gloss.example";
     await loadBackground();

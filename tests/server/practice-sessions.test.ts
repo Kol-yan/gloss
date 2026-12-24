@@ -1158,7 +1158,7 @@ describe("practice session API", () => {
 
   it.each([
     { name: "paraphrase", answer: "We talked about the plan.", answerSense: "given_meaning", verdict: "pass" },
-    { name: "other sense", answer: "Talk about bad timing!", answerSense: "another_real_meaning", verdict: "almost" },
+    { name: "other sense", answer: "Talk about bad timing!", answerSense: "another_real_meaning", verdict: "pass" },
     { name: "unrelated", answer: "The sky is blue.", answerSense: "no_real_meaning", verdict: "fail" },
     { name: "blank", answer: "  ", sense: null, verdict: "fail" },
     { name: "provider error", answer: "We talked about the plan.", answerSense: null, verdict: "unavailable" },

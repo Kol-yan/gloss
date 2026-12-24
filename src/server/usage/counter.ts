@@ -58,9 +58,11 @@ export function recordModelUsage(input: ModelUsageInput): void {
   // Only a measured answer adds tokens to the per-role table.
   const measuredUsage = measured ? usage : null;
   const fallback = input.fallback ?? false;
-  const unknown = !usage || usage.costMicros === null;
+  // A model on the person's own computer is never billed.
+  const unbilled = input.provider === "local";
+  const unknown = !unbilled && (!usage || usage.costMicros === null);
   const estimated = usage?.costSource === "computed" && usage.priceStatus === "estimated";
-  const cost = usage?.costMicros ?? 0;
+  const cost = unbilled ? 0 : usage?.costMicros ?? 0;
   const unpricedRequests = unknown ? 1 : 0;
   const day = (input.now ?? new Date()).toISOString().slice(0, 10);
   immediate((tx) => {

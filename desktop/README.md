@@ -9,7 +9,7 @@ on your computer:
   (Control+Option+G; Ctrl+Alt+G on Windows and Linux). A small panel shows the
   suggestions from your gloss server; **Apply** pastes the corrected text over
   your selection.
-- **Push-to-talk dictation.** Hold the **right Option** key (`⌥` on the right
+- **Push-to-talk dictation.** Hold the **right Command** key (`⌘` on the right
   of the keyboard), speak, and let go. The cleaned-up text (punctuation added,
   fillers removed, your words unchanged) is pasted where you are typing. A
   quick tap starts hands-free recording; tap again to stop. Recordings end at
@@ -72,7 +72,7 @@ You need macOS 11 or later, the Xcode command line tools
    corrected text on the clipboard instead; **Esc** closes the panel and returns
    you to your app.
 
-6. **Dictate.** Click into a text field and tap the **right Option** key to
+6. **Dictate.** Click into a text field and tap the **right Command** key to
    start or stop, or hold it while speaking and let go to finish. macOS asks
    for microphone access the first time.
 
@@ -135,7 +135,7 @@ hosted-spend ceilings and the AI switch still apply.
 Assets the app needs from macOS settings:
 
 - **Accessibility**: read the selection and paste the corrected text back, and
-  notice the right Option key.
+  notice the dictation key.
 - **Microphone**: dictation.
 
 ### Browser extension

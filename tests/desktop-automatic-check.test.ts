@@ -72,7 +72,7 @@ describe("local checker", () => {
       return worker;
     });
     const first = checker.check("Sh go");
-    const second = checker.check("Sh");
+    const second = checker.verify("Sh");
     answer(workers[0], 1, []);
     answer(workers[0], 0, [SUGGESTION]);
     await expect(first).resolves.toEqual([SUGGESTION]);
@@ -80,7 +80,21 @@ describe("local checker", () => {
     expect(workers).toHaveLength(1);
   });
 
-  it("releases every waiting check with an empty list on a worker error, then starts a new worker", async () => {
+  it("runs one check at a time and skips every text that was replaced while waiting", async () => {
+    const worker = fakeWorker();
+    const checker = createLocalChecker(() => worker);
+    const first = checker.check("one");
+    const replaced = checker.check("one two");
+    const newest = checker.check("one two three");
+    await expect(replaced).resolves.toEqual([]);
+    answer(worker, 0, []);
+    await expect(first).resolves.toEqual([]);
+    answer(worker, 1, [SUGGESTION]);
+    await expect(newest).resolves.toEqual([SUGGESTION]);
+    expect(worker.posted.map(({ text }) => text)).toEqual(["one", "one two three"]);
+  });
+
+  it("releases the running check with an empty list on a worker error and checks the waiting text in a new worker", async () => {
     const workers: FakeWorker[] = [];
     const checker = createLocalChecker(() => {
       const worker = fakeWorker();
@@ -91,12 +105,10 @@ describe("local checker", () => {
     const waitingB = checker.check("b");
     workers[0].onerror?.(new Event("error"));
     await expect(waitingA).resolves.toEqual([]);
-    await expect(waitingB).resolves.toEqual([]);
     expect(workers[0].terminated).toBe(true);
-    const next = checker.check("c");
     expect(workers).toHaveLength(2);
     answer(workers[1], 0, [SUGGESTION]);
-    await expect(next).resolves.toEqual([SUGGESTION]);
+    await expect(waitingB).resolves.toEqual([SUGGESTION]);
   });
 
   it("answers [] when the worker cannot be created or cannot take a message", async () => {

@@ -93,7 +93,13 @@ export const PRACTICE_OUTPUT_ROLE = {
   temperature: 0,
 } as const satisfies { tier: ModelTier; maxTokens: number; reasoningEffort: string; temperature: number };
 
-export type ModelTask = "dictation" | "writing" | "practice";
+export type ModelTask = "dictation" | "writing" | "practice" | "answers";
+
+// Usage rows and client messages know three tasks; checking answers is practice.
+export type ReportedTask = Exclude<ModelTask, "answers">;
+export function reportedTask(task: ModelTask): ReportedTask {
+  return task === "answers" ? "practice" : task;
+}
 
 export const ROLE_DEFAULT_TASK: Readonly<Record<string, ModelTask>> = Object.freeze({
   proofread: "writing",
@@ -103,7 +109,7 @@ export const ROLE_DEFAULT_TASK: Readonly<Record<string, ModelTask>> = Object.fre
   practice_quality: "practice",
   practice_translation: "practice",
   word_meaning: "writing",
-  practice_output: "practice",
+  practice_output: "answers",
   dictation_cleanup: "writing",
   [KEY_CHECK_TEXT_ROLE_NAME]: "writing",
   [KEY_CHECK_SPEECH_ROLE_NAME]: "dictation",

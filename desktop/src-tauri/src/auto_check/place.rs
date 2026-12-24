@@ -27,9 +27,14 @@ fn clamp(value: f64, low: f64, high: f64) -> f64 {
     value.max(low).min(high)
 }
 
+/// The lowest field that still gets a badge, in points. Some chat apps report
+/// only the text line itself (21 points, for example), which is lower
+/// than the badge circle; the circle is then centred on that line.
+const MIN_FIELD_HEIGHT: f64 = 14.0;
+
 /// Places the native badge window at a field's lower-right corner. The
-/// badge circle is centered inside `badge_size` and must remain inside the
-/// field and the screen.
+/// badge circle is centered inside `badge_size` and stays on the screen. It
+/// stays inside the field too, unless the field is lower than the circle.
 pub fn badge_window_frame(
     field: Rect,
     badge_size: (f64, f64),
@@ -57,7 +62,7 @@ pub fn badge_window_frame(
     .into_iter()
     .all(f64::is_finite)
         || field.width <= 0.0
-        || field.height < dot_height
+        || field.height < MIN_FIELD_HEIGHT
         || width < dot_width
         || height < dot_height
         || screen.width < dot_width
@@ -296,9 +301,19 @@ mod tests {
     }
 
     #[test]
+    fn a_one_line_field_lower_than_the_circle_still_gets_a_centred_badge() {
+        // A chat message field that reports only its one 21-point line.
+        let field = Rect { x: 922.0, y: 700.0, width: 654.0, height: 21.0 };
+        let screen = Rect { x: 0.0, y: 34.0, width: 2240.0, height: 1130.0 };
+        let frame = badge_window_frame(field, (64.0, 40.0), (28.0, 28.0), screen, 6.0).unwrap();
+        assert_eq!(frame.y + 20.0, field.y + field.height / 2.0);
+        assert!(frame.x + 64.0 <= field.x + field.width);
+    }
+
+    #[test]
     fn badge_hides_when_a_tiny_field_cannot_contain_its_circle() {
         let too_narrow = Rect { x: 100.0, y: 200.0, width: 40.0, height: 80.0 };
-        let too_short = Rect { x: 100.0, y: 200.0, width: 120.0, height: 24.0 };
+        let too_short = Rect { x: 100.0, y: 200.0, width: 120.0, height: 10.0 };
         assert!(badge_window_frame(too_narrow, (64.0, 40.0), (28.0, 28.0), screen(), 6.0).is_none());
         assert!(badge_window_frame(too_short, (64.0, 40.0), (28.0, 28.0), screen(), 6.0).is_none());
     }

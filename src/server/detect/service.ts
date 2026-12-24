@@ -149,7 +149,7 @@ export async function detect(
       settledCostMicros = settledTextCostMicros(planned.price, result.usage, maxCostMicros);
       requireTextEpoch(learner.id, epoch, db);
       const answers = parseDetectOutput(result.content, sent);
-      if (!answers) throw new ModelOutputError("invalid_output", result.usage, result.latencyMs, result.servingProvider);
+      if (!answers) throw new ModelOutputError("invalid_output", result.usage, result.latencyMs, result.servingProvider, result.answeredBy.provider);
       reuse.commit(new Map(reuse.misses.map((key, index) => {
         const { needs_correction, needs_clarity, needs_word_choice } = answers[index];
         return [key, { needs_correction, needs_clarity, needs_word_choice }];

@@ -2,6 +2,7 @@ import { z } from "zod";
 import type { Learner } from "../auth/sessions";
 import { readBoundedJson } from "../bounded-body";
 import { jsonError, jsonOk, requestBodyErrorResponse } from "../http";
+import { LOCAL_PROVIDER } from "./local-model";
 import { CUSTOM_PROVIDER } from "./screen";
 import { isScreenProvider } from "./screen-providers";
 import {
@@ -21,7 +22,7 @@ const KeySet = z.object({ credentials: z.array(Credential).max(32) }).strict();
 const MigrationAck = z.object({ providers: z.array(z.string().max(32)).max(32) }).strict();
 
 function knownProvider(provider: string): boolean {
-  return provider === CUSTOM_PROVIDER || isScreenProvider(provider);
+  return provider === CUSTOM_PROVIDER || provider === LOCAL_PROVIDER || isScreenProvider(provider);
 }
 
 function safeKeySet(value: unknown): ProviderKeyCredential[] | null {

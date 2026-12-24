@@ -4,6 +4,7 @@
 import { z } from "zod";
 import type { QuotaKind } from "@/shared/contracts";
 import { FAST_MODEL_DEFAULT } from "./models/prices";
+import { validateLocalAddress } from "./models/local-address";
 
 export const QUOTA_PROFILE_NAMES = ["guest", "local", "pilot", "judge", "owner"] as const;
 export type QuotaProfileName = (typeof QUOTA_PROFILE_NAMES)[number];
@@ -107,6 +108,16 @@ const EnvSchema = z.object({
   ),
   GLOSSY_MODEL_MOCK: z.preprocess(blankAsUndefined, z.stringbool().default(false)),
   GLOSS_LOCAL_GUEST_ACCESS: z.preprocess(blankAsUndefined, z.stringbool().default(false)),
+  // Addresses of model servers this server may call for its learners, separated
+  // by commas. Empty means none: no visitor can reach the inner network.
+  GLOSS_LOCAL_MODEL_ADDRESSES: z.preprocess(blankAsUndefined, z.string().optional().transform((value, context) => {
+    const addresses = (value ?? "").split(",").map((item) => item.trim()).filter(Boolean).map(validateLocalAddress);
+    if (addresses.includes(null)) {
+      context.addIssue({ code: "custom", message: "use addresses such as http://127.0.0.1:11434/v1, separated by commas" });
+      return z.NEVER;
+    }
+    return [...new Set(addresses as string[])];
+  })),
   GLOSSY_EMBEDDED_LOCAL_MODE: z.preprocess(blankAsUndefined, z.stringbool().default(false)),
   // The one switch that brings the hosted demo back (onboarding, editor, practice and guest sign-in).
   GLOSS_DEMO_ROUTES: z.preprocess(blankAsUndefined, z.stringbool().default(false)),
@@ -154,6 +165,8 @@ export interface AppConfig {
   // The desktop app's private, single-computer server mode. Unlike local
   // guest access, this has one stable learner and no guest enrollment quotas.
   embeddedLocalMode: boolean;
+  // Model servers in the operator's own network that learners may choose.
+  localModelAddresses: string[];
   // Explicit opt-in that shows the demo pages and allows guest enrollment on a public site.
   demoRoutes: boolean;
   // Test-only: simulated model providers answer instead of the real ones (see
@@ -241,6 +254,7 @@ export function loadConfig(env: Record<string, string | undefined>): AppConfig {
     publicUrl: v.GLOSSY_PUBLIC_URL.replace(/\/+$/, ""),
     localGuestAccess: v.GLOSS_LOCAL_GUEST_ACCESS,
     embeddedLocalMode: v.GLOSSY_EMBEDDED_LOCAL_MODE,
+    localModelAddresses: v.GLOSS_LOCAL_MODEL_ADDRESSES,
     demoRoutes: v.GLOSS_DEMO_ROUTES,
     modelMock: v.GLOSSY_MODEL_MOCK,
   };

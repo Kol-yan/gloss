@@ -731,7 +731,7 @@ describe("dictation settings", () => {
   it("saves shortcut and duration atomically and restores controls after failure", async () => {
     const ids = [
       "check-key", "dictation-key", "dictation-shortcut", "dictation-max-duration", "dictation-limit",
-      "dictation-error", "dictation-byok-note", "reset-shortcuts", "shortcut-error", "check-as-you-type",
+      "dictation-error", "reset-shortcuts", "shortcut-error", "check-as-you-type",
       "disabled-programs", "disabled-programs-error", "permissions", "accessibility-alert", "accessibility",
       "accessibility-row", "accessibility-status", "microphone", "microphone-alert", "microphone-alert-button",
       "microphone-row", "microphone-allowed", "microphone-not-asked", "key-live", "status",
@@ -870,7 +870,6 @@ describe("dictation settings", () => {
       command: "save_dictation_settings", args: { dictation: "RightCommand", maxDurationMinutes: 30 },
     });
     expect(duration.value).toBe("30");
-    expect(elements.get("dictation-byok-note")?.hidden).toBe(false);
   });
 });
 
@@ -897,7 +896,6 @@ it("configures the island as non-focusing, scoped, bundled, and resizable to rea
   for (const value of ["RightCommand", "RightOption", "RightControl", "5", "15", "30", "custom"]) {
     expect(settingsHtml).toContain(`value="${value}"`);
   }
-  expect(settingsHtml).toContain("Recognize after stopping");
   const rustWindows = readFileSync("desktop/src-tauri/src/windows.rs", "utf8");
   expect(rustWindows).toContain("window.set_size(LogicalSize::new(frame.logical_size.0, frame.logical_size.1))");
     expect(rustWindows).toContain("island_logical_size((1600, 1000), 2.0), (440.0, 152.0)");

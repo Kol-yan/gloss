@@ -67,6 +67,7 @@ export type EditorScreenProps = {
   checksLeft?: number | null;
   unlimitedChecks?: boolean;
   providerPause?: ProviderPause | null;
+  localModelNote?: string | null;
   // False when the server says cloud checking is off today. Local checks still work.
   aiAvailable?: boolean;
   // Keys are managed in the Mac app: the unavailable message points to Settings.
@@ -124,6 +125,7 @@ export function EditorScreen({
   checksLeft: checksLeftProp = null,
   unlimitedChecks = false,
   providerPause = null,
+  localModelNote = null,
   aiAvailable = true,
   keysOnServer = false,
   keyProblem = null,
@@ -1111,6 +1113,7 @@ export function EditorScreen({
             onOpenSheet={openSheet}
             localCheckStatus={localCheckStatus}
             providerPause={providerPause}
+            localModelNote={localModelNote}
             keysOnServer={keysOnServer}
             keyProblem={keyProblem}
             languageNote={languageNote}

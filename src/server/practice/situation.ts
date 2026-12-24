@@ -73,7 +73,7 @@ export function leaksExpression(situation: string, expression: string): boolean 
 // Shown with any expression at all, so none of them may name a topic: "a deadline
 // has changed" leaves nothing to say with "judge".
 const TEMPLATES = [
-  "Tell a friend about something from your own life. One or two sentences are enough.",
+  "Tell a friend about something from your own life.",
   "Describe a real moment at home or at work, briefly and in plain words.",
   "What could you say in a chat with people you know? Make it true for you.",
 ];

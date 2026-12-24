@@ -941,6 +941,33 @@ const OWNERSHIP_RECHECK: Duration = Duration::from_millis(400);
 /// often. Hiding a window has no observer notification, so the timer is what
 /// finds it; the check reads the source window's metadata only.
 const SOURCE_RECHECK: Duration = Duration::from_millis(250);
+/// A click can move the focus before the window under it reports its final
+/// state. The first look then refuses the badge, and nothing drawn means no
+/// other timer: these looks bring the badge back without a new event.
+const SOURCE_RETRY_DELAYS: [Duration; 6] = [
+    Duration::from_millis(60),
+    Duration::from_millis(120),
+    Duration::from_millis(250),
+    Duration::from_millis(500),
+    Duration::from_millis(1000),
+    Duration::from_millis(2000),
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SourceRetry {
+    at: Instant,
+    fixes: usize,
+}
+
+/// Whether a caret notice came with a real scroll. `known_end` is where the
+/// text read last ends. A range with the same start that already reached the
+/// end of the text only follows an edit there; the edit measures by itself.
+fn caret_scrolled(measured: Option<Option<(usize, usize)>>, current: Option<(usize, usize)>, known_end: usize) -> bool {
+    match (measured, current) {
+        (Some(Some((start, length))), Some((now, _))) if start == now && start + length >= known_end => false,
+        (measured, current) => measured != Some(current),
+    }
+}
 
 /// Pure recheck policy for a denied surface: armed on every security clear,
 /// fired once, disarmed by any refresh that runs on an allowed surface.
@@ -1127,6 +1154,10 @@ struct Reader {
     source_window: Option<windows::windows_source::SourceWindow>,
     /// Next recheck of the source window while something is drawn for it.
     source_watch_at: Option<Instant>,
+    /// The badge of a field whose window could not be verified yet: shown as
+    /// soon as a bounded recheck verifies it.
+    source_retry: Option<SourceRetry>,
+    source_retry_attempts: usize,
     hover: Hover,
     /// The exact visible word under the pointer when the card was armed.
     /// The open card keeps this anchor through content refreshes.
@@ -1257,6 +1288,8 @@ impl Reader {
             field_pid: None,
             source_window: None,
             source_watch_at: None,
+            source_retry: None,
+            source_retry_attempts: 0,
             hover: Hover::default(),
             hover_word: None,
             hover_exit_point: None,
@@ -1366,6 +1399,7 @@ impl Reader {
             self.provider_pause_deadline,
             self.test_model_deadline(),
             self.source_watch_at,
+            self.source_retry.map(|retry| retry.at),
             self.badge_return_recheck_at,
         ]
         .into_iter()
@@ -1767,6 +1801,9 @@ impl Reader {
         }
         if self.source_watch_at.is_some_and(|at| now >= at) {
             self.check_source_window(now);
+        }
+        if self.source_retry.is_some_and(|retry| now >= retry.at) {
+            self.retry_source_window(now);
         }
         if self.badge_return_recheck_at.is_some_and(|at| now >= at) {
             self.badge_return_recheck_at = None;
@@ -2482,6 +2519,7 @@ impl Reader {
         self.field_pid = self.front.as_ref().map(|front| front.pid);
         // A new field captures its source window before anything is drawn.
         if !same_field {
+            self.source_retry_attempts = 0;
             self.source_window = self.front.as_ref().and_then(|front| self.capture_source(front.pid));
         }
         if self.field.as_ref().is_some_and(|field| field.dom_backed) {
@@ -3078,6 +3116,42 @@ impl Reader {
         }
     }
 
+    /// Looks again at a window that could not be verified when its badge was
+    /// due. The focus is read again first, so the badge only comes back for
+    /// the field that is still in front.
+    fn retry_source_window(&mut self, now: Instant) {
+        let Some(retry) = self.source_retry.take() else { return };
+        let Some(token) = self.field.as_ref().map(|field| field.token) else { return };
+        let front = self.with_state(|state| state.platform.focused_app().map(|app| app.pid)).flatten();
+        if front.is_none() || front != self.field_pid {
+            return;
+        }
+        self.refresh();
+        if self.field.as_ref().map(|field| field.token) != Some(token) {
+            return;
+        }
+        if let Some(window) = front.and_then(|pid| self.capture_source(pid)) {
+            self.source_window = Some(window);
+        }
+        if self.source_check() != Some(true) {
+            self.arm_source_retry(retry.fixes, now);
+            return;
+        }
+        self.set_badge(Some(retry.fixes), "source-verified");
+        let actions = self.lines.counted(self.level() == Some(Level::A) && !self.marks.is_empty());
+        self.apply(actions, "source-verified");
+    }
+
+    fn arm_source_retry(&mut self, fixes: usize, now: Instant) {
+        self.source_retry =
+            SOURCE_RETRY_DELAYS.get(self.source_retry_attempts).map(|delay| SourceRetry { at: now + *delay, fixes });
+        if self.source_retry.is_some() {
+            self.source_retry_attempts += 1;
+        } else {
+            log::info!("[gloss] window-show-refused surface=badge reason=unverified-source");
+        }
+    }
+
     /// Selection notice: same-field refresh with no new text never closes
     /// the compact (Chromium reposts selection on focus return); a real
     /// edit closes with `source-edited`.
@@ -3101,7 +3175,8 @@ impl Reader {
         }
         let Some(field) = self.field.as_ref() else { return };
         let Some(current) = geometry::geometry(field) else { return };
-        if self.frame_key.map(|key| key.visible_range) != Some(current.visible_range) {
+        let known_end = field.slice.unwrap_or(0) + field.value.encode_utf16().count();
+        if caret_scrolled(self.frame_key.map(|key| key.visible_range), current.visible_range, known_end) {
             let actions = self.lines.scrolled(now);
             self.apply(actions, "source-scrolled");
         }
@@ -4142,6 +4217,14 @@ impl Reader {
         // with no text role does not go through here.
         let verified = fixes.is_none() || self.field.is_none() || self.source_check() == Some(true);
         let reason = if fixes.is_some() && !verified { "unverified-source" } else { reason };
+        match fixes {
+            Some(fixes) if !verified => self.arm_source_retry(fixes, Instant::now()),
+            Some(_) => {
+                self.source_retry = None;
+                self.source_retry_attempts = 0;
+            }
+            None => self.source_retry = None,
+        }
         let fixes = fixes.filter(|_| verified);
         #[cfg(test)]
         {
@@ -6737,6 +6820,8 @@ mod reader_key_window_tests {
                 field_pid: Some(100),
                 source_window: None,
                 source_watch_at: None,
+                source_retry: None,
+                source_retry_attempts: 0,
                 hover: Hover::default(),
                 hover_word: None,
                 hover_exit_point: None,
@@ -8063,6 +8148,47 @@ mod reader_key_window_tests {
         fix.reader.set_badge(Some(2), "test");
         assert_eq!(fix.reader.test_badge_fixes, None);
         assert!(lock(&BADGE_FRAME).is_none());
+    }
+
+    /// A click into another window can be read before that window reports its
+    /// final state. The refused badge comes back by the reader's own timer,
+    /// without waiting for a keystroke or another click.
+    #[test]
+    fn a_badge_refused_right_after_a_click_comes_back_by_itself() {
+        let mut fix = Fixture::session(false);
+        fix.reader.test_source_window_valid = Some(false);
+        fix.reader.set_badge(Some(2), "test");
+        assert_eq!(fix.reader.test_badge_fixes, None);
+        let retry = fix.reader.source_retry.expect("a recheck is armed");
+        assert_eq!(fix.reader.next_deadline().map(|at| at <= retry.at), Some(true));
+
+        fix.reader.test_source_window_valid = Some(true);
+        let field = fix.reader.field.clone().expect("the field stays");
+        fix.reader.test_focus_queue.push_back(Focus::Field(field));
+        fix.reader.run_due(retry.at);
+        assert_eq!(fix.reader.test_badge_fixes, Some(2));
+        assert!(fix.reader.source_retry.is_none());
+    }
+
+    #[test]
+    fn a_window_that_stays_unverified_is_not_polled_forever() {
+        let mut fix = Fixture::session(false);
+        fix.reader.test_source_window_valid = Some(false);
+        for _ in 0..SOURCE_RETRY_DELAYS.len() {
+            fix.reader.set_badge(Some(2), "test");
+            assert!(fix.reader.source_retry.is_some());
+        }
+        fix.reader.set_badge(Some(2), "test");
+        assert!(fix.reader.source_retry.is_none());
+    }
+
+    #[test]
+    fn a_caret_move_or_typing_at_the_end_is_not_a_scroll() {
+        assert!(!caret_scrolled(Some(Some((0, 40))), Some((0, 40)), 40), "a click");
+        assert!(!caret_scrolled(Some(Some((0, 40))), Some((0, 41)), 40), "a typed letter");
+        assert!(caret_scrolled(Some(Some((0, 40))), Some((12, 40)), 90), "a scroll");
+        assert!(caret_scrolled(Some(Some((0, 40))), Some((0, 52)), 90), "more text came into view");
+        assert!(caret_scrolled(None, Some((0, 40)), 40), "nothing was measured yet");
     }
 
     /// A real badge click reaches the reader as: synchronous local mousedown

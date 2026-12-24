@@ -2,6 +2,7 @@
 // a learner; provider details and stack traces never reach them.
 import { unstable_rethrow } from "next/navigation";
 import { MODEL_SETUP_ERROR_MESSAGES, modelSetupErrorMessage, type ApiError, type ApiErrorCode } from "@/shared/contracts";
+import { LOCAL_PROBLEM_MESSAGES } from "@/shared/local-model-copy";
 import { DEMO_USED_UP_ADD_KEY } from "@/shared/provider-key-copy";
 import { TODAY_FREE_CHECKS_USED_UP } from "@/shared/quota-messages";
 import { BodyTooLargeError } from "./bounded-body";
@@ -24,6 +25,7 @@ import {
   ModelQuotaError,
   ModelOutputError,
   ModelTimeoutError,
+  localModelProblem,
   TaskModelUnavailableError,
   UnknownModelError,
 } from "./models/errors";
@@ -151,6 +153,12 @@ export function errorResponse(error: unknown): Response {
     logUnexpected(error);
     const code = modelSetupErrorCode(error)!;
     return jsonError(code, DEFAULT_STATUS[code], modelSetupErrorMessage(code) ?? MESSAGES[code]);
+  }
+  const localProblem = localModelProblem(error);
+  if (localProblem) {
+    console.warn("[gloss] local model failed:", localProblem);
+    const body: ApiError = { error: { code: "model_unavailable", message: LOCAL_PROBLEM_MESSAGES[localProblem], localProblem } };
+    return Response.json(body, { status: 503, headers: NO_STORE });
   }
   if (error instanceof ModelTimeoutError) {
     console.warn("[gloss] model request incomplete:", error.reason, error.latencyMs);

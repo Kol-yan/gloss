@@ -16,6 +16,7 @@ export const PROVIDER_ICONS: Readonly<Record<string, ProviderIcon>> = {
   mistral: { kind: "logo", file: "mistral-color.svg", variant: "color" },
   deepseek: { kind: "logo", file: "deepseek-color.svg", variant: "color" },
   "gemini-compatible": { kind: "logo", file: "gemini-color.svg", variant: "color" },
+  local: { kind: "tile", glyph: "L", small: false },
   custom: { kind: "tile", glyph: "{ }", small: true },
 };
 

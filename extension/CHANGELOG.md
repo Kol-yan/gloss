@@ -13,6 +13,8 @@ load the folder at `chrome://extensions` with **Developer mode** on.
   your device and without a key. Open one to accept the fix or dismiss it.
 * **AI suggestions.** With the gloss Mac app running, or your own server
   connected, sentences you change can also be checked by your AI model.
+* **Languages to check.** Add French, German, Italian, Portuguese, Russian or
+  Spanish in the settings; languages other than English are checked by AI only.
 * **Add to My words.** Select a word or a short phrase on any site,
   right-click and choose **Add to My words**. You can add a meaning in your own
   words.

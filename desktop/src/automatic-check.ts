@@ -146,7 +146,9 @@ export type CheckWorker = {
 
 export type LocalChecker = {
   /** Harper findings for `text`. Resolves with [] when the worker cannot
-   * answer, so the caller always has something to publish. */
+   * answer, so the caller always has something to publish. One check runs at
+   * a time and only the newest waits: a text replaced while waiting is never
+   * checked and resolves with []. */
   check(text: string): Promise<Suggestion[]>;
   verify(text: string): Promise<Suggestion[] | null>;
   /** Stops the worker and releases every waiting check with []. */
@@ -206,12 +208,38 @@ export function createLocalChecker(createWorker: () => CheckWorker): LocalChecke
     });
   }
 
+  // Typing in a long text asks for checks faster than they finish. Without
+  // this limit the worker works through every old version of the text first.
+  type Check = { text: string; resolve: (suggestions: Suggestion[]) => void };
+  let checking = false;
+  let next: Check | null = null;
+
+  function run({ text, resolve }: Check): void {
+    checking = true;
+    void verify(text).then((found) => {
+      checking = false;
+      resolve(found ?? []);
+      const waitingCheck = next;
+      next = null;
+      if (waitingCheck) run(waitingCheck);
+    });
+  }
+
   return {
-    async check(text) {
-      return await verify(text) ?? [];
+    check(text) {
+      return new Promise((resolve) => {
+        if (!checking) {
+          run({ text, resolve });
+          return;
+        }
+        next?.resolve([]);
+        next = { text, resolve };
+      });
     },
     verify,
     dispose() {
+      next?.resolve([]);
+      next = null;
       const stopping = worker;
       worker = null;
       stopping?.terminate();

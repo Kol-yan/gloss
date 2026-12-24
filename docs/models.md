@@ -184,9 +184,9 @@ global AI switch, request-size and role limits, and the cap of two active calls
 per learner and provider connection; gloss has no per-minute BYOK reservation
 cap. BYOK bypasses hosted daily quotas and hosted spending ceilings.
 
-Adapters do not retry ordinary failures. A recognized provider credits or
-quota exhaustion answer can retry one BYOK call once on the learner's chosen
-backup for that task. Hosted fast-tier OpenRouter requests also allow
+Adapters do not retry ordinary failures. When a provider
+hits a limit or stops answering, one BYOK call can be retried once on the learner's
+chosen fallback for that task. Hosted fast-tier OpenRouter requests also allow
 OpenRouter's own throughput routing to fall back across providers.
 
 Current daily quotas per learner (`src/server/config.ts`):
@@ -223,31 +223,61 @@ checks.
 
 Each role in code keeps only its output contract (tier, token and sampling
 settings); the model itself comes from the task that the role maps to. There
-are three tasks: dictation (spoken input), writing (routine text work such as
-proofreading, detection and dictation clean-up), and practice (exercise
-building and answer evaluation).
+are four tasks: dictation (spoken input), writing (routine text work such as
+proofreading, detection and dictation clean-up), practice (exercise building)
+and answers (the review of open answers). Answers uses the practice choice until
+a learner chooses another model for it.
 
-AI Settings groups providers into Dictation and Text. The screen lists Soniox,
-Vercel AI Gateway and Groq under Dictation, with Meta under More. Text lists
-Groq and OpenRouter, with OpenAI, Google Gemini, Cerebras, Mistral AI, DeepSeek
-and Meta under More; it also lets a learner add an OpenAI-compatible custom
-endpoint for Writing and Practice. These are screen choices, and the screen can
-save choices that the current model dispatcher cannot run.
+The Mac app groups providers into Dictation and Text and shows the rest under
+More, together with an OpenAI-compatible custom endpoint (public `https` only)
+and a [local model](#local-models). A learner may use any text model of a
+connected provider. For a model gloss has not checked, the app makes one short
+test request after the choice and says whether it works. Custom and local models
+serve text only.
 
-For BYOK text tasks, a saved choice runs only when its provider and model are in
-the verified execution catalog for that task. The custom endpoint and the
-screen-only text models (Groq Qwen 3.8, OpenAI GPT-4.1 mini, Cerebras
-GPT-OSS 120B, Mistral Small and DeepSeek Flash) are not in that catalog and are
-rejected before a model request.
-Dictation dispatch currently accepts verified Meta or OpenRouter models only;
-the Soniox, Vercel AI Gateway and Groq choices shown in Settings are not
-executable. For each task, a learner can save a main model and an optional
-different backup. The dispatcher maps each role to its task (one saved role
-override can change that mapping), then uses the task's main model. A BYOK
-backup is tried once only after a recognized provider credits or quota
-exhaustion error; other errors do not trigger it. Dictation main and backup
-choices are subject to the Meta/OpenRouter restriction above. Hosted-funded
-learners use the operator's configured Meta and OpenRouter routes.
+For each task a learner can save a main model and an optional different
+fallback. The fallback is tried once, when the main model hits a limit or stops
+answering. Hosted-funded learners use the operator's configured Meta and
+OpenRouter routes.
+
+## Local models
+
+gloss can use a model on your own computer through the OpenAI-compatible API of
+[Ollama](https://docs.ollama.com/openai) or
+[LM Studio](https://lmstudio.ai/docs/developer/openai-compat).
+
+| Program | Address | Start it |
+|---|---|---|
+| Ollama | `http://127.0.0.1:11434/v1` | open the app, or `ollama serve` |
+| LM Studio | `http://127.0.0.1:1234/v1` | **Developer** tab, or `lms server start` |
+
+**Quality depends on the model, and we have not measured it.** The corpus results
+in this file belong to the cloud models named beside them. A small local model can
+miss mistakes, suggest wrong fixes or answer in a format gloss cannot read. gloss
+has been tested against stand-ins for both programs, not with real local models.
+
+- **Choosing.** Text checking, practice preparation and answer review each have
+  their own choice. gloss lists the models your server reports; you can also type
+  a name. LM Studio lists every downloaded model only while its just-in-time
+  loading is on. A local model cannot do dictation, but it can tidy dictated text.
+- **Context.** Give the model at least 8,192 tokens. Ollama may start with 4,096:
+  `OLLAMA_CONTEXT_LENGTH=8192 ollama serve`. Models that think at length before
+  they answer may run out of time.
+- **Cost and limits.** Requests are counted in Usage at $0. Daily quotas and spend
+  caps do not apply; `AI_ENABLED=false` still stops them.
+- **Time.** gloss waits up to 75 seconds, because the first request may load the
+  model. Tidying dictation keeps its short limit. The browser extension gives up
+  sooner, so start the model before you write there.
+- **When it does not answer.** gloss says whether the server is off, the model is
+  missing or not loaded, the answer was too slow or the format was wrong, and
+  what to do. Checks on the device keep working, and a practice round goes on with
+  tasks made without a model. A fallback is used if you chose one.
+- **Key.** Optional. Without one, no `Authorization` header is sent.
+- **Where it may connect.** The Mac app may use an address on this computer or in
+  your network. A server uses only the addresses its operator listed in
+  `GLOSS_LOCAL_MODEL_ADDRESSES`. Plain `http` is accepted only for private
+  addresses, and link-local and cloud metadata addresses are always refused. See
+  [Self-hosting](../SELF_HOSTING.md).
 
 ## Learner text and model output
 
@@ -280,10 +310,6 @@ matching provider; keys are not returned in API responses, logs or journal
 exports. The encryption secret is `GLOSSY_KEY_SECRET` or a generated file
 beside the database; see [Self-hosting](../SELF_HOSTING.md).
 
-A provider key can make rows appear in AI Settings, but a visible row is not
-necessarily executable. For BYOK text tasks, choose a provider/model pair in
-the verified execution catalog. Testing a custom endpoint only checks its
-`/models` listing; it does not enable task dispatch through that endpoint.
 OpenRouter requests ask it to prefer providers that deny data collection. This
 is a routing preference, not verified zero retention.
 

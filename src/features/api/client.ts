@@ -1,4 +1,5 @@
 import { PROVIDER_KEY_MESSAGE } from "@/shared/provider-key";
+import type { LocalProblem } from "@/shared/local-model-copy";
 import { setupMessage } from "@/shared/provider-key-copy";
 // Typed browser requests. Credentials are attached only to explicit cloud calls;
 // shared response schemas keep malformed results out of the interface.
@@ -53,6 +54,8 @@ export type ApiFailure = {
   // Present on 409 texts_forgotten: the server's current text epoch. Cloud
   // answers from older epochs must be dropped synchronously.
   textEpoch?: number;
+  // Why a model on the person's own computer did not answer; `message` says it.
+  localProblem?: LocalProblem;
 };
 export type ApiResult<T> = { ok: true; data: T } | ApiFailure;
 
@@ -120,7 +123,7 @@ async function call<S extends z.ZodType>(path: string, init: RequestInit, schema
   if (!response.ok) {
     const parsed = ApiError.safeParse(body);
     if (parsed.success) {
-      const { code, message, retryAt, task, fallbackConfigured, textEpoch } = parsed.data.error;
+      const { code, message, retryAt, task, fallbackConfigured, textEpoch, localProblem } = parsed.data.error;
       return {
         ok: false,
         code,
@@ -129,6 +132,7 @@ async function call<S extends z.ZodType>(path: string, init: RequestInit, schema
         ...(task === undefined ? {} : { task }),
         ...(fallbackConfigured === undefined ? {} : { fallbackConfigured }),
         ...(textEpoch === undefined ? {} : { textEpoch }),
+        ...(localProblem === undefined ? {} : { localProblem }),
       };
     }
     return { ok: false, code: "internal", message: GENERIC_MESSAGE };

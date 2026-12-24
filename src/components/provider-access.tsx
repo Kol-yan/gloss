@@ -9,6 +9,7 @@ import { useAccess } from "@/features/api/use-access";
 import { serverHasNoKey } from "@/features/editor/cloud-access";
 import { BrandName, BrandedText } from "./brand";
 import { Button, buttonClasses } from "./ui/button";
+import { LOCAL_PROVIDER } from "@/shared/ai-settings";
 import type { MeResponse } from "@/shared/contracts";
 
 export function ProviderKeyForm({ onReady, compact = false }: { onReady?: () => void; compact?: boolean }) {
@@ -82,7 +83,17 @@ export function ProviderKeyForm({ onReady, compact = false }: { onReady?: () => 
 
 /** Settings for a learner whose keys are managed in the Mac app: where the keys
  * are, what each task still needs, and a link that opens the right page. */
-export function ServerKeysPanel({ aiTasks }: { aiTasks?: MeResponse["aiTasks"] }) {
+export function ServerKeysPanel({ aiTasks, localDesktop = false }: { aiTasks?: MeResponse["aiTasks"]; localDesktop?: boolean }) {
+  // On one's own server the website itself manages a local model, below.
+  if (!localDesktop && (aiTasks?.writing.provider === LOCAL_PROVIDER || aiTasks?.practice.provider === LOCAL_PROVIDER)) {
+    return (
+      <section aria-labelledby="settings-title" className="mx-auto flex w-full max-w-xl flex-col gap-1 rounded-card border border-line bg-card p-5 shadow-card sm:p-7">
+        <p className="eyebrow">Settings</p>
+        <h1 id="settings-title" className="text-2xl font-semibold tracking-tight">AI access</h1>
+        <p className="mt-2 text-sm leading-relaxed text-ink-muted">You are using a local model.</p>
+      </section>
+    );
+  }
   return (
     <section aria-labelledby="settings-title" className="mx-auto flex w-full max-w-xl flex-col gap-4 rounded-card border border-line bg-card p-5 shadow-card sm:p-7">
       <div>
@@ -112,7 +123,7 @@ export function SettingsPanel() {
   const byok = access.session?.accessMode === "byok";
   // Keys saved on the server are managed in the Mac app, so this panel must
   // never offer to enter one here.
-  if (access.session?.keySource === "server") return <ServerKeysPanel aiTasks={access.session.aiTasks} />;
+  if (access.session?.keySource === "server") return <ServerKeysPanel aiTasks={access.session.aiTasks} localDesktop={access.session.localDesktop} />;
 
   return (
     <section aria-labelledby="settings-title" className="mx-auto flex w-full max-w-xl flex-col gap-4 rounded-card border border-line bg-card p-5 shadow-card sm:p-7">

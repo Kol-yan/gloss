@@ -946,6 +946,20 @@ pub fn badge_dot_at(left: f64, top: f64) -> (f64, f64, f64, f64) {
 /// its content is placed again by the same rule (the compact window keeps off
 /// the caret line).
 static COMPACT_ANCHOR: std::sync::Mutex<Option<(Rect, Rect, Rect)>> = std::sync::Mutex::new(None);
+/// Where gloss last put the compact window. A window found elsewhere was
+/// dragged by the person and stays there until it opens again.
+static COMPACT_PLACED: std::sync::Mutex<Option<(f64, f64)>> = std::sync::Mutex::new(None);
+
+fn moved_by_person(placed: Option<(f64, f64)>, now: Option<(f64, f64)>) -> bool {
+    const SLACK: f64 = 2.0;
+    matches!((placed, now), (Some(a), Some(b)) if (a.0 - b.0).abs() > SLACK || (a.1 - b.1).abs() > SLACK)
+}
+
+fn logical_position(window: &tauri::WebviewWindow) -> Option<(f64, f64)> {
+    let scale = window.scale_factor().ok()?;
+    let at = window.outer_position().ok()?.to_logical::<f64>(scale);
+    Some((at.x, at.y))
+}
 
 /// The hover card's placement while it is up: its anchor word and screen,
 /// the side it was shown on and the frame it was last given. Set by show and
@@ -1040,10 +1054,14 @@ fn fit_card_on_main(app: &AppHandle, content: f64) {
 pub fn fit_compact(app: &AppHandle, content: f64) {
     let Some(window) = app.get_webview_window(PANEL) else { return };
     let height = compact_height(content);
+    let dragged = moved_by_person(*crate::state::lock(&COMPACT_PLACED), logical_position(&window));
     let _ = window.set_size(LogicalSize::new(COMPACT_WIDTH, height));
     if let Some((badge, caret, screen)) = *crate::state::lock(&COMPACT_ANCHOR) {
         let frame = crate::auto_check::place::compact_frame(badge, (COMPACT_WIDTH, height), caret, screen);
-        place_window_at_logical(&window, frame.x, frame.y);
+        if !dragged {
+            place_window_at_logical(&window, frame.x, frame.y);
+            *crate::state::lock(&COMPACT_PLACED) = logical_position(&window);
+        }
     }
 }
 
@@ -1069,6 +1087,7 @@ pub fn show_compact(
     let frame = crate::auto_check::place::compact_frame(badge, (COMPACT_WIDTH, PANEL_MIN_HEIGHT), caret, screen);
     let _ = window.set_size(LogicalSize::new(COMPACT_WIDTH, PANEL_MIN_HEIGHT));
     place_window_at_logical(&window, frame.x, frame.y);
+    *crate::state::lock(&COMPACT_PLACED) = logical_position(&window);
     let _ = app.emit_to(PANEL, "compact-view", view_json.to_owned());
     show_floating_without_activation(app, PANEL);
 }
@@ -1726,6 +1745,7 @@ pub(crate) fn show_badge(app: &AppHandle, fixes: usize, show: WindowShow) {
     }
     let Some(window) = app.get_webview_window(BADGE) else { return };
     if !place_badge(app, &window) {
+        log::info!("[gloss] window-show-refused surface=badge reason=placement-unavailable");
         hide_badge_with(app, "placement-unavailable");
         return;
     }
@@ -1742,6 +1762,7 @@ pub(crate) fn show_unavailable_badge(app: &AppHandle, show: WindowShow) {
     use tauri::Emitter;
     let Some(window) = app.get_webview_window(BADGE) else { return };
     if !place_badge(app, &window) {
+        log::info!("[gloss] window-show-refused surface=badge reason=placement-unavailable");
         hide_badge_with(app, "placement-unavailable");
         return;
     }
@@ -1881,6 +1902,15 @@ mod dictation_island_tests {
 
 #[cfg(test)]
 mod card_tests {
+    #[test]
+    fn a_dragged_compact_window_stays_where_the_person_put_it() {
+        use super::moved_by_person;
+        assert!(moved_by_person(Some((100.0, 80.0)), Some((160.0, 80.0))));
+        assert!(!moved_by_person(Some((100.0, 80.0)), Some((101.0, 80.5))), "rounding is not a drag");
+        assert!(!moved_by_person(None, Some((160.0, 80.0))), "nothing was placed yet");
+        assert!(!moved_by_person(Some((100.0, 80.0)), None));
+    }
+
     use super::{
         BADGE_DOT, BADGE_SIZE, BADGE_TIP_SIZE, CARD_MAX_HEIGHT, CARD_MIN_HEIGHT, CARD_WIDTH, PANEL_MAX_HEIGHT,
         PANEL_MIN_HEIGHT, badge_dot_at, badge_drag_landing, badge_drag_layout, badge_tip_frame, card_height,

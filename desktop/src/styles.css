@@ -1349,7 +1349,8 @@ html:has(body.dictation-island) {
 .settings .shell {
   display: grid;
   grid-template-columns: 188px minmax(0, 1fr);
-  min-height: 100vh;
+  grid-template-rows: minmax(0, 1fr);
+  height: 100vh;
 }
 
 .settings .side {
@@ -1362,8 +1363,10 @@ html:has(body.dictation-island) {
   gap: 2px;
 }
 
+/* Only the page scrolls: the menu and the version under it stay in place. */
 .settings .content {
   min-width: 0;
+  overflow-y: auto;
 }
 
 .settings .content main {
@@ -1618,6 +1621,7 @@ html:has(body.dictation-island) {
 
 .settings .logo.p-soniox { background: #1d2b64; }
 .settings .logo.p-elevenlabs { background: #0b0b0c; }
+.settings .logo.p-local,
 .settings .logo.p-custom { background: var(--surface); color: var(--ink); }
 
 .settings .mname {
@@ -2614,6 +2618,29 @@ html:has(body.dictation-island) {
 
 .settings label.f:first-child {
   margin-top: 0;
+}
+
+/* A label with its "?" on one line, and the two known programs above them. */
+.settings .f-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 12px 0 6px;
+}
+
+.settings .f-line label.f {
+  margin: 0;
+}
+
+.settings .presets {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.settings .ai-page .presets button.btn[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: var(--accent-soft);
 }
 
 .settings .pop input[type="text"],

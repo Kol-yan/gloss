@@ -166,13 +166,22 @@ async function resolveOrigin(expectedOrigin) {
   }
 }
 
-const api = createApi({
+// Without an account on the saved server, the next step is not to sign in there
+// but to open the app that is installed here.
+async function whoIsAsking(context) {
+  const answer = await serverApi.me(context);
+  return !answer?.ok && ["signed_out", "unavailable"].includes(answer?.error) && macLink.waitingForApp()
+    ? { ...answer, error: "app_closed" } : answer;
+}
+
+const serverApi = createApi({
   fetch: (...args) => globalThis.fetch(...args),
   resolveOrigin,
   randomId: () => crypto.randomUUID(),
   version: extensionVersion(ext.runtime.getManifest?.()),
   platform: ext.runtime.getURL?.("")?.startsWith("moz-extension:") ? "firefox" : "chrome",
 });
+const api = { ...serverApi, me: whoIsAsking };
 // A one-shot alarm at the shortened pause end: it survives this service
 // worker stopping (about 30 s idle) and wakes the worker to nudge open
 // pages, whose own timers may be throttled. The page timer remains the
@@ -463,7 +472,26 @@ async function writeSettings(message, sender) {
   return result;
 }
 
+// The browser adds content scripts only to pages opened after the
+// installation. Tabs that are already open get the same packaged scripts here;
+// without them nothing would check those pages until a reload, because the Mac
+// app leaves this browser to the extension.
+async function startInOpenTabs() {
+  const files = ext.runtime.getManifest?.().content_scripts?.[0]?.js;
+  if (!files || !ext.scripting) return;
+  const tabs = await ext.tabs.query({ url: ["http://*/*", "https://*/*"] });
+  await Promise.all(tabs.map(async (tab) => {
+    if (!Number.isSafeInteger(tab.id) || tab.discarded) return;
+    // A page that answers has the scripts (Firefox adds them by itself).
+    const present = await ext.tabs.sendMessage(tab.id, { type: "page-state" }, { frameId: 0 }).then(Boolean, () => false);
+    if (present) return;
+    // Pages the browser protects, such as its store, refuse; they stay as they are.
+    await ext.scripting.executeScript({ target: { tabId: tab.id, allFrames: true }, files }).catch(() => undefined);
+  }));
+}
+
 ext.runtime.onInstalled.addListener(createMenus);
+ext.runtime.onInstalled.addListener(() => void startInOpenTabs().catch(() => undefined));
 ext.runtime.onStartup?.addListener(createMenus);
 ext.contextMenus.onClicked.addListener((info, tab) => {
   if (info.menuItemId === ADD_MENU_ID) void addSelection(info, tab).catch(() => undefined);

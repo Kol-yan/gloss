@@ -5,6 +5,7 @@ import { DEFAULT_TIMEOUT_MS, MIN_MAX_TOKENS, type MetaChatInput, type MetaChatRe
 import { normalizeProviderUsage } from "../usage";
 import { usagePriceForProviderModel } from "../usage/prices";
 import type { TextRoute } from "./access";
+import { localAuthorization, LOCAL_PROVIDER } from "./local-model";
 import { getModelDescriptor, getProviderDescriptor } from "./catalog";
 
 /** Shared OpenAI chat-completions adapter for providers with verified compatible routes. */
@@ -19,11 +20,13 @@ export async function openAiCompatibleChat(
   }
   const descriptor = getProviderDescriptor(route.provider);
   const custom = route.provider === "custom" && Boolean(route.baseUrl && route.custom?.baseUrl === route.baseUrl);
-  if (!custom && (!descriptor?.enabled || !descriptor.verified ||
+  const local = route.provider === LOCAL_PROVIDER && Boolean(route.baseUrl && route.local?.baseUrl === route.baseUrl);
+  const ownAddress = custom || local;
+  if (!ownAddress && (!descriptor?.enabled || !descriptor.verified ||
     (descriptor.protocol !== "openai-compatible" && descriptor.protocol !== "openrouter-compatible"))) {
     throw new ModelNotConfiguredError();
   }
-  const baseUrl = custom ? route.baseUrl
+  const baseUrl = ownAddress ? route.baseUrl
     : route.provider === "meta" && !route.apiKey ? config.meta.baseUrl : descriptor?.baseUrl;
   if (!baseUrl) throw new ModelNotConfiguredError();
   const apiKey = route.provider === "meta" ? route.apiKey ?? config.meta.apiKey : route.apiKey;
@@ -78,7 +81,7 @@ export async function openAiCompatibleChat(
   };
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
-    Authorization: `Bearer ${apiKey}`,
+    ...(local ? localAuthorization(apiKey) : { Authorization: `Bearer ${apiKey}` }),
   };
   if (isOpenRouter) {
     headers.Accept = "application/json";
@@ -94,20 +97,20 @@ export async function openAiCompatibleChat(
 
   let json: unknown;
   try { json = JSON.parse(response.bodyText); }
-  catch { throw new ModelOutputError("envelope_not_json", null, response.latencyMs); }
+  catch { throw new ModelOutputError("envelope_not_json", null, response.latencyMs, undefined, route.provider); }
   const envelope = isRecord(json) ? json : {};
-  const format = descriptor?.usageFormat;
+  const format = local ? "openai" : descriptor?.usageFormat;
   const usage = !format || format === "unknown" ? null : normalizeProviderUsage(format, envelope,
     usagePriceForProviderModel(route.provider, input.model)) as TokenUsage | null;
   const choices = Array.isArray(envelope.choices) ? envelope.choices : [];
   const choice = isRecord(choices[0]) ? choices[0] : {};
   // The key-check caller validates its exact one-token sentinel.
   if (choice.finish_reason === "length" && !oneTokenKeyCheck) {
-    throw new ModelOutputError("truncated", usage, response.latencyMs);
+    throw new ModelOutputError("truncated", usage, response.latencyMs, undefined, route.provider);
   }
   const message = isRecord(choice.message) ? choice.message : {};
   const content = readContent(message.content);
-  if (!content) throw new ModelOutputError("empty_content", usage, response.latencyMs);
+  if (!content) throw new ModelOutputError("empty_content", usage, response.latencyMs, undefined, route.provider);
   const servingProvider = isOpenRouter && typeof envelope.provider === "string" ? envelope.provider : undefined;
   return {
     content,

@@ -1306,6 +1306,111 @@ unsafe fn copy_attribute(element: &AXUIElement, name: &'static str) -> Option<CF
     Some(unsafe { CFRetained::from_raw(value) })
 }
 
+/// Places a field's text runs inside its text, as UTF-16 `(start, length)`.
+/// Only blank characters may sit between runs. A run that is not where the
+/// text says it is makes the whole answer unknown: no line is better than a
+/// line under the wrong word.
+fn leaf_spans(text: &str, leaves: &[&str]) -> Option<Vec<(usize, usize)>> {
+    let same = |a: char, b: char| a == b || (a.is_whitespace() && b.is_whitespace());
+    let blank = |c: char| c.is_whitespace() || matches!(c, '\u{200b}' | '\u{feff}' | '\u{fffc}');
+    let starts_with = |rest: &str, leaf: &str| {
+        let mut rest = rest.chars();
+        leaf.chars().all(|want| rest.next().is_some_and(|have| same(have, want)))
+    };
+    let mut spans = Vec::with_capacity(leaves.len());
+    let mut rest = text;
+    let mut at = 0;
+    for leaf in leaves {
+        while !starts_with(rest, leaf) {
+            let skipped = rest.chars().next().filter(|c| blank(*c))?;
+            at += skipped.len_utf16();
+            rest = &rest[skipped.len_utf8()..];
+        }
+        let length = leaf.encode_utf16().count();
+        spans.push((at, length));
+        at += length;
+        let taken: usize = rest.chars().take(leaf.chars().count()).map(char::len_utf8).sum();
+        rest = &rest[taken..];
+    }
+    Some(spans)
+}
+
+/// The rectangle of a range that lies in one or more runs. `bounds` answers
+/// for `(run, start in the run, length)`. The runs must cover the range and
+/// sit on one visual line; otherwise there is no single honest rectangle.
+fn bounds_in_leaves(
+    spans: &[(usize, usize)],
+    start: usize,
+    length: usize,
+    mut bounds: impl FnMut(usize, usize, usize) -> Option<crate::auto_check::underlines::Rect>,
+) -> Option<crate::auto_check::underlines::Rect> {
+    let end = start.checked_add(length)?;
+    let mut covered = start;
+    let mut union: Option<crate::auto_check::underlines::Rect> = None;
+    for (index, &(at, len)) in spans.iter().enumerate() {
+        let (from, to) = (start.max(at), end.min(at + len));
+        if from >= to {
+            continue;
+        }
+        if from != covered {
+            return None;
+        }
+        covered = to;
+        let rect = bounds(index, from - at, to - from)?;
+        union = Some(match union {
+            None => rect,
+            Some(sum) => {
+                let middle = rect.y + rect.height / 2.0;
+                if middle < sum.y || middle > sum.y + sum.height {
+                    return None;
+                }
+                let (x, y) = (sum.x.min(rect.x), sum.y.min(rect.y));
+                crate::auto_check::underlines::Rect {
+                    x,
+                    y,
+                    width: (sum.x + sum.width).max(rect.x + rect.width) - x,
+                    height: (sum.y + sum.height).max(rect.y + rect.height) - y,
+                }
+            }
+        });
+    }
+    (covered == end).then_some(union).flatten()
+}
+
+#[cfg(test)]
+mod leaf_tests {
+    use super::{bounds_in_leaves, leaf_spans};
+    use crate::auto_check::underlines::Rect;
+
+    #[test]
+    fn runs_are_placed_across_paragraphs_and_wide_characters() {
+        assert_eq!(leaf_spans("test now wrk", &["test now wrk"]), Some(vec![(0, 12)]));
+        assert_eq!(leaf_spans("Hi 👋\n\nshe go", &["Hi 👋", "she ", "go"]), Some(vec![(0, 5), (7, 4), (11, 2)]));
+        assert_eq!(leaf_spans("a\u{a0}b", &["a b"]), Some(vec![(0, 3)]));
+    }
+
+    #[test]
+    fn a_run_that_is_not_in_the_text_gives_no_places() {
+        assert_eq!(leaf_spans("she go", &["Write a message"]), None);
+        assert_eq!(leaf_spans("one two", &["two"]), None);
+    }
+
+    #[test]
+    fn a_word_is_measured_on_its_own_run() {
+        let line = |run: usize, at: usize, len: usize| {
+            Some(Rect { x: (run * 100 + at * 10) as f64, y: 20.0, width: (len * 10) as f64, height: 18.0 })
+        };
+        let spans = [(0, 5), (7, 4), (11, 2)];
+        assert_eq!(bounds_in_leaves(&spans, 11, 2, line), Some(Rect { x: 200.0, y: 20.0, width: 20.0, height: 18.0 }));
+        assert_eq!(bounds_in_leaves(&spans, 7, 6, line), Some(Rect { x: 100.0, y: 20.0, width: 120.0, height: 18.0 }));
+        assert_eq!(bounds_in_leaves(&spans, 4, 5, line), None, "the gap between paragraphs has no place");
+        assert_eq!(bounds_in_leaves(&[], 0, 2, line), None);
+        let two_lines =
+            |run: usize, _: usize, _: usize| Some(Rect { x: 0.0, y: run as f64 * 30.0, width: 9.0, height: 18.0 });
+        assert_eq!(bounds_in_leaves(&spans, 7, 6, two_lines), None, "two lines are not one rectangle");
+    }
+}
+
 /// Reading a field's text and where its words are on screen, for the
 /// underline overlay. Every rectangle is in Accessibility screen points:
 /// origin at the top left of the main screen, y growing down.
@@ -1733,7 +1838,9 @@ pub(crate) mod text_geometry {
                 .and_then(|(location, length)| ax_range_value(CFRange { location, length }))
                 .and_then(|range| parameterized(&element, "AXBoundsForRange", range.as_ref()))
                 .and_then(rect_from_ax_value);
-            native.or_else(|| marker_bounds_for_element(&element, start, length))
+            native
+                .or_else(|| leaf_bounds_for_element(field, &element, start, length))
+                .or_else(|| marker_bounds_for_element(&element, start, length))
         }
     }
 
@@ -1760,6 +1867,117 @@ pub(crate) mod text_geometry {
             Some(
                 names.iter().filter_map(|name| name.downcast::<CFString>().ok().map(|name| name.to_string())).collect(),
             )
+        }
+    }
+
+    /// The text runs of one field, kept for one drawing pass: a pass asks for
+    /// many words, and each walk of the tree is a series of calls.
+    struct LeafCache {
+        token: u64,
+        text: String,
+        at: std::time::Instant,
+        leaves: Vec<(usize, usize, CFRetained<AXUIElement>)>,
+    }
+
+    thread_local! {
+        static LEAVES: std::cell::RefCell<Option<LeafCache>> = const { std::cell::RefCell::new(None) };
+    }
+
+    const LEAF_CACHE_LIFE: std::time::Duration = std::time::Duration::from_millis(200);
+    /// A field with more nodes than this keeps its badge without underlines.
+    const MAX_LEAF_NODES: usize = 600;
+
+    /// Rich web editors answer `AXBoundsForRange` with an empty rectangle on
+    /// the field itself and correctly on the text runs inside it.
+    unsafe fn leaf_bounds_for_element(
+        field: &TextField,
+        element: &AXUIElement,
+        start: usize,
+        length: usize,
+    ) -> Option<Rect> {
+        // A slice does not hold the text before it, so its runs have no
+        // known offsets.
+        if field.slice.is_some() {
+            return None;
+        }
+        LEAVES.with_borrow_mut(|cache| {
+            let fresh = cache.as_ref().is_some_and(|cache| {
+                cache.token == field.token && cache.text == field.value && cache.at.elapsed() < LEAF_CACHE_LIFE
+            });
+            if !fresh {
+                // SAFETY: the caller retains the authorized field element.
+                let leaves = unsafe { text_leaves(element) };
+                let texts = leaves.iter().map(|(text, _)| text.as_str()).collect::<Vec<_>>();
+                let spans = super::leaf_spans(&field.value, &texts).unwrap_or_default();
+                let leaves = spans.into_iter().zip(leaves).map(|((at, len), (_, leaf))| (at, len, leaf)).collect();
+                *cache = Some(LeafCache {
+                    token: field.token,
+                    text: field.value.clone(),
+                    at: std::time::Instant::now(),
+                    leaves,
+                });
+            }
+            let leaves = &cache.as_ref()?.leaves;
+            let spans = leaves.iter().map(|(at, len, _)| (*at, *len)).collect::<Vec<_>>();
+            super::bounds_in_leaves(&spans, start, length, |index, location, length| {
+                let range = ax_range_value(CFRange {
+                    location: isize::try_from(location).ok()?,
+                    length: isize::try_from(length).ok()?,
+                })?;
+                // SAFETY: the leaf is retained by the cache for this call.
+                unsafe { parameterized(&leaves[index].2, "AXBoundsForRange", range.as_ref()) }
+                    .and_then(rect_from_ax_value)
+            })
+        })
+    }
+
+    /// The text runs inside a field in reading order. Nested controls are
+    /// not entered. Too many nodes give no runs at all.
+    unsafe fn text_leaves(element: &AXUIElement) -> Vec<(String, CFRetained<AXUIElement>)> {
+        // SAFETY: every element is retained while it is read.
+        unsafe {
+            let mut leaves = Vec::new();
+            let mut stack = child_elements(element);
+            stack.reverse();
+            let mut seen = 0;
+            while let Some(node) = stack.pop() {
+                seen += 1;
+                if seen > MAX_LEAF_NODES {
+                    return Vec::new();
+                }
+                let _ = node.set_messaging_timeout(MESSAGING_TIMEOUT);
+                match string_attribute(&node, "AXRole").as_deref() {
+                    Some("AXStaticText") => {
+                        if let Some(text) = string_attribute(&node, "AXValue").filter(|text| !text.is_empty()) {
+                            leaves.push((text, node));
+                        }
+                    }
+                    Some("AXTextField" | "AXTextArea" | "AXComboBox" | "AXButton") => {}
+                    _ => {
+                        let mut children = child_elements(&node);
+                        children.reverse();
+                        stack.append(&mut children);
+                    }
+                }
+            }
+            leaves
+        }
+    }
+
+    unsafe fn child_elements(element: &AXUIElement) -> Vec<CFRetained<AXUIElement>> {
+        // SAFETY: attribute read on a retained element; indexes stay inside
+        // the array the values came from.
+        unsafe {
+            let Some(children) = copy_attribute(element, "AXChildren").and_then(|v| v.downcast::<CFArray>().ok())
+            else {
+                return Vec::new();
+            };
+            (0..children.count())
+                .filter_map(|index| {
+                    let raw = NonNull::new(children.value_at_index(index).cast_mut())?;
+                    CFRetained::retain(raw.cast::<CFType>()).downcast::<AXUIElement>().ok()
+                })
+                .collect()
         }
     }
 

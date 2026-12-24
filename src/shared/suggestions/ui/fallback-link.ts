@@ -1,4 +1,7 @@
-import type { AiTask } from "../../ai-settings";
+import type { AiTask as SettingsTask } from "../../ai-settings";
+
+// The tasks a paused check can name.
+type AiTask = Exclude<SettingsTask, "answers">;
 
 const TASK_LABELS: Record<AiTask, string> = {
   dictation: "Dictation",

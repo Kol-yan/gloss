@@ -68,7 +68,7 @@ describe("budgeted practice output evaluation", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
-  it("accepts a paraphrase, marks a correct other sense Almost, and fails an unrelated answer", async () => {
+  it("accepts a paraphrase, accepts a right sentence with another real meaning, and fails an unrelated answer", async () => {
     const learner = login().learner;
     // Paraphrase of the target sense: every check passes.
     fetchMock.mockResolvedValueOnce(chatReply({
@@ -83,7 +83,7 @@ describe("budgeted practice output evaluation", () => {
       response: "to stay ready for it to happen",
     })).resolves.toMatchObject({ verdict: "pass" });
 
-    // Correct word, wrong (other) sense: Almost, not a failure.
+    // The task never showed which meaning it wants: another real one is right.
     fetchMock.mockResolvedValueOnce(chatReply({
       checks: checklist("use_in_sentence", "Word used in correct sense"),
       answerSense: "another_real_meaning",
@@ -94,6 +94,25 @@ describe("budgeted practice output evaluation", () => {
       learnerId: learner.id, taskType: "use_in_sentence", target: "go off",
       meaning: "explode or start ringing", partOfSpeech: "verb",
       response: "The milk went off, so I threw it away.",
+    })).resolves.toMatchObject({ verdict: "pass" });
+
+    // The same meaning with one more slip is a near miss, and an explanation of
+    // a shown sentence still has only one right meaning.
+    fetchMock.mockResolvedValueOnce(chatReply({
+      checks: checklist("use_in_sentence", "Grammar acceptable"),
+      answerSense: "another_real_meaning", feedback: "Nearly.", suggestedRewrite: "The milk went off.",
+    }));
+    await expect(evaluatePracticeOutput({
+      learnerId: learner.id, taskType: "use_in_sentence", target: "go off",
+      meaning: "explode or start ringing", partOfSpeech: "verb", response: "The milk go off yesterday.",
+    })).resolves.toMatchObject({ verdict: "almost" });
+    fetchMock.mockResolvedValueOnce(chatReply({
+      checks: checklist("define_in_own_words"),
+      answerSense: "another_real_meaning", feedback: "Another meaning.", suggestedRewrite: "",
+    }));
+    await expect(evaluatePracticeOutput({
+      learnerId: learner.id, taskType: "define_in_own_words", target: "go off",
+      meaning: "explode or start ringing", partOfSpeech: "verb", response: "to go bad, about food",
     })).resolves.toMatchObject({ verdict: "almost" });
 
     // Unrelated answer: fail, with the model naming the miss.
@@ -108,10 +127,10 @@ describe("budgeted practice output evaluation", () => {
       meaning: "think carefully about something", partOfSpeech: null,
       response: "a shiny mirror",
     })).resolves.toMatchObject({ verdict: "fail" });
-    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(fetchMock).toHaveBeenCalledTimes(5);
   });
 
-  it("keeps sense=other Almost even when every checklist item passes, and covers talk about", async () => {
+  it("covers both meanings of talk about", async () => {
     const learner = login().learner;
     fetchMock.mockResolvedValueOnce(chatReply({
       checks: checklist("use_in_sentence"),
@@ -122,8 +141,8 @@ describe("budgeted practice output evaluation", () => {
     await expect(evaluatePracticeOutput({
       learnerId: learner.id, taskType: "use_in_sentence", target: "talk about",
       meaning: "discuss something with someone", partOfSpeech: "verb phrase",
-      response: "The rumour talked about town for weeks.",
-    })).resolves.toMatchObject({ verdict: "almost" });
+      response: "Talk about bad timing!",
+    })).resolves.toMatchObject({ verdict: "pass" });
     // talk about in the practised sense passes on a paraphrase.
     fetchMock.mockResolvedValueOnce(chatReply({
       checks: checklist("use_in_sentence"),

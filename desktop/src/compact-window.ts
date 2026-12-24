@@ -44,6 +44,12 @@ export type CompactWindow = {
   isOpen(): boolean;
 };
 
+/** The window moves by its header; the buttons in it keep their clicks. */
+function markDragRegion(host: Element): void {
+  const head = [...host.children].find((child) => child.getAttribute("class")?.split(" ").includes("gs-head"));
+  head?.setAttribute("data-tauri-drag-region", "deep");
+}
+
 export function createCompactWindow(env: CompactEnv): CompactWindow {
   const setTimer = env.setTimer ?? ((run: () => void, ms: number) => setTimeout(run, ms));
   const clearTimer = env.clearTimer ?? ((handle: unknown) => clearTimeout(handle as ReturnType<typeof setTimeout>));
@@ -178,6 +184,7 @@ export function createCompactWindow(env: CompactEnv): CompactWindow {
       notChecked: windowStatus(model, true)?.reason,
     }, undoable ? handlers : { ...handlers, onUndo: undefined });
     appendWindowStatus(env.host, model, true, env.send);
+    markDragRegion(env.host);
     env.fit();
   }
 

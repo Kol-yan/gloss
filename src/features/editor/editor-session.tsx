@@ -63,6 +63,8 @@ async function safeHash(text: string): Promise<string> {
 export function EditorSession({ recheckSentences = NO_RECHECK }: { recheckSentences?: RecheckSentences } = {}) {
   const access = useAccess();
   const [providerPause, setProviderPause] = useState<ProviderPause | null>(null);
+  // What the model on the person's own computer needs, until a check succeeds.
+  const [localModelNote, setLocalModelNote] = useState<string | null>(null);
   const capture = useSyncExternalStore(subscribeSelection, getSelectionSnapshot, getServerSelectionSnapshot);
   const localCheckStatus = useSyncExternalStore(subscribeLocalChecker, getLocalCheckerStatus, getServerLocalCheckerStatus);
   const { result: me } = useLoad(getMe);
@@ -137,6 +139,7 @@ export function EditorSession({ recheckSentences = NO_RECHECK }: { recheckSenten
     if (!request.current()) return { ok: false, reason: "unavailable" };
     if (result.ok) {
       setProviderPause(null);
+      setLocalModelNote(null);
       const { quota, suggestions } = result.data;
       return { ok: true, suggestions, checksLeft: checksRemaining(quota) ?? undefined };
     }
@@ -144,6 +147,7 @@ export function EditorSession({ recheckSentences = NO_RECHECK }: { recheckSenten
       && result.task !== undefined && result.fallbackConfigured !== undefined) {
       setProviderPause({ retryAt: result.retryAt, task: result.task, fallbackConfigured: result.fallbackConfigured });
     }
+    setLocalModelNote(result.localProblem ? result.message : null);
     if (isUnauthorized(result)) void getMe();
     if (isTextsForgotten(result)) {
       intentGate.observeConflict(result.textEpoch);
@@ -170,6 +174,7 @@ export function EditorSession({ recheckSentences = NO_RECHECK }: { recheckSenten
     if (!request.current()) return { ok: false, reason: "unavailable" };
     if (result.ok) {
       setProviderPause(null);
+      setLocalModelNote(null);
       return {
         ok: true,
         suggestions: result.data.suggestions,
@@ -181,6 +186,7 @@ export function EditorSession({ recheckSentences = NO_RECHECK }: { recheckSenten
       && result.task !== undefined && result.fallbackConfigured !== undefined) {
       setProviderPause({ retryAt: result.retryAt, task: result.task, fallbackConfigured: result.fallbackConfigured });
     }
+    setLocalModelNote(result.localProblem ? result.message : null);
     if (isUnauthorized(result)) void getMe();
     if (isTextsForgotten(result)) {
       intentGate.observeConflict(result.textEpoch);
@@ -442,6 +448,7 @@ export function EditorSession({ recheckSentences = NO_RECHECK }: { recheckSenten
           checksLeft={me?.ok && serverHasNoKey(me.data) ? null : checksRemaining(quota)}
           unlimitedChecks={quota?.unlimited}
           providerPause={providerPause}
+          localModelNote={localModelNote}
           aiAvailable={me?.ok ? cloudAiAvailable(me.data, access.hasKey, "writing") : false}
           keyProblem={me?.ok ? keyProblem(me.data, access) : null}
           keysOnServer={me?.ok ? me.data.keySource === "server" : false}

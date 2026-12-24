@@ -15,6 +15,7 @@ const KEYCHAIN_SERVICE: &str = "com.gloss.desktop.provider-keys";
 const PROVIDERS: &[&str] = &[
     "groq",
     "soniox",
+    "elevenlabs",
     "vercel",
     "openrouter",
     "meta",
@@ -24,6 +25,7 @@ const PROVIDERS: &[&str] = &[
     "mistral",
     "deepseek",
     "custom",
+    "local",
 ];
 
 #[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]

@@ -57,7 +57,7 @@ const STRICT_FAILURES = {
 // is shown as not checked.
 export const PRACTICE_OUTPUT_TIMEOUT_MS = 14_000;
 
-export const PRACTICE_OUTPUT_PROMPT_VERSION = "practice-output-v3";
+export const PRACTICE_OUTPUT_PROMPT_VERSION = "practice-output-v4";
 
 export const PRACTICE_OUTPUT_JSON_SCHEMA = {
   name: "practice_output_evaluation",
@@ -99,12 +99,13 @@ function computeVerdict(
   checklist: PracticeOutputEvaluation["checklist"],
   sense?: string,
 ): "pass" | "almost" | "fail" {
-  // A real, correct word used in another sense than the one being practised
-  // is a near miss, not a failure — the feedback explains the context. This
-  // outranks an all-passed checklist: the model may pass every item while
-  // still reporting that the practised sense was not the one used.
-  if (sense === "another_real_meaning") return "almost";
-  const failed = checklist.filter((item) => !item.passed);
+  // Explaining a word in a shown sentence has one meaning: another real one is
+  // a near miss, also when the model passes every item. A sentence of the
+  // learner's own never showed which meaning it wants, so a correct sentence
+  // with any real meaning of the expression is right.
+  const otherMeaning = sense === "another_real_meaning";
+  if (otherMeaning && taskType === "define_in_own_words") return "almost";
+  const failed = checklist.filter((item) => !item.passed && !(otherMeaning && item.check === STRICT_FAILURES[taskType]));
   if (!failed.length) return "pass";
   if (failed.some((item) => item.check === STRICT_FAILURES[taskType]) || failed.length >= 2) return "fail";
   return "almost";
@@ -121,7 +122,7 @@ Judging:
 - Optional style improvements never fail an item. Ignore spelling, punctuation or grammar slips that do not distort the meaning or the use of the target.
 
 The learner reads feedback, gotIt, fix and example on one card, together with their answer and the correct meaning. Write to them as "you", in plain, kind English for a B1 reader:
-- feedback: one short sentence about this answer. For a right answer, say what it captured. For a wrong one, say what the answer describes instead. For another meaning, say that it is a real meaning of the word and name the one practised here.
+- feedback: one short sentence about this answer. For a right answer, say what it captured. For a wrong one, say what the answer describes instead. For another meaning, say that it is a real meaning of the word and name the one practised here; for use_in_sentence, first say that the sentence is right.
 - gotIt: one short sentence naming a specific thing the answer got right that feedback does not already say. Empty string when there is none.
 - fix: one short sentence saying what to change in this answer. It must add something new to feedback. Empty string when the answer is right or feedback already says it.
 - example: one natural everyday sentence that uses the exact target, unchanged, in the practised sense. Never a definition.
@@ -174,7 +175,10 @@ function learnerLine(value: unknown): string {
   return RUBRIC_WORDING.test(line) ? "" : line;
 }
 
-const OTHER_MEANING_FEEDBACK = "That is a real meaning too, but this task is about another one. Read it below.";
+const OTHER_MEANING_FEEDBACK = {
+  define_in_own_words: "That is a real meaning too, but this task is about another one. Read it below.",
+  use_in_sentence: "Your sentence is right. This word also has the meaning below.",
+} as const;
 
 const FALLBACK_FEEDBACK = {
   pass: "Your answer fits the meaning.",
@@ -196,7 +200,7 @@ export function parsePracticeOutput(content: string, taskType: "define_in_own_wo
   const verdict = sense === "no_real_meaning" ? "fail" : computeVerdict(taskType, checklist, sense);
   const written = plain(raw.feedback).slice(0, 220);
   const feedback = written && !RUBRIC_WORDING.test(written) ? written
-    : sense === "another_real_meaning" ? OTHER_MEANING_FEEDBACK : FALLBACK_FEEDBACK[verdict];
+    : sense === "another_real_meaning" ? OTHER_MEANING_FEEDBACK[taskType] : FALLBACK_FEEDBACK[verdict];
   const gotIt = learnerLine(raw.gotIt);
   const fix = learnerLine(raw.fix);
   const example = oneLine(raw.example);
@@ -263,7 +267,7 @@ export async function evaluatePracticeOutput(input: {
       temperature: PRACTICE_OUTPUT_ROLE.temperature,
       timeoutMs: PRACTICE_OUTPUT_TIMEOUT_MS,
       // Also bounds a learner's fallback model, which starts after the first one failed.
-      signal: AbortSignal.timeout(PRACTICE_OUTPUT_TIMEOUT_MS),
+      totalTimeoutMs: PRACTICE_OUTPUT_TIMEOUT_MS,
     },
     parse: (content) => parsePracticeOutput(content, input.taskType),
   });

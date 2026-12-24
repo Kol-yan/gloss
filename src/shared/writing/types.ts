@@ -1,7 +1,7 @@
 import type { Suggestion } from "@/shared/contracts";
 import type { AiTask } from "@/shared/ai-settings";
 
-export type ProviderPause = { retryAt: number; task: AiTask; fallbackConfigured: boolean };
+export type ProviderPause = { retryAt: number; task: Exclude<AiTask, "answers">; fallbackConfigured: boolean };
 
 // What the check button and its status line show.
 //   idle         ready to check

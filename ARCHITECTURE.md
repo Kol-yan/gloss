@@ -129,7 +129,7 @@ BYOK calls bypass hosted daily quotas and instance dollar ceilings, but still
 pass the kill switch, request-size and role limits and the reservation
 transport; each ledger row keeps its immutable funding source so hosted and
 visitor costs stay separate. A missing, failed or refused visitor/BYOK key
-never falls back to operator-funded access or credentials. `TELEGRAM_BOT_TOKEN`/`TELEGRAM_CHAT_ID` alerts and
+never falls back to operator-funded access or credentials. A model on a private address runs only in embedded mode or at an address listed in `GLOSS_LOCAL_MODEL_ADDRESSES`; the server rechecks this on every request and pins the resolved IP. `TELEGRAM_BOT_TOKEN`/`TELEGRAM_CHAT_ID` alerts and
 `npm run spend:report` are operational; the token is never logged and
 notification errors do not change request results.
 

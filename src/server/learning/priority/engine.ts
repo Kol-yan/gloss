@@ -155,7 +155,7 @@ function enrichWords(db: DatabaseSync, learnerId: string, words: StoredWord[], n
     if (!event.normalizedText) continue;
     const normalized = event.normalizedText;
     if (!wanted.has(normalized) || brokenStreaks.has(normalized)) continue;
-    if (event.correct === 1 && event.usedHint === 0) {
+    if (event.correct === 1 && event.usedHint === 0 && event.aiVerdict !== "almost") {
       successStreaks.set(normalized, (successStreaks.get(normalized) ?? 0) + 1);
     } else {
       brokenStreaks.add(normalized);

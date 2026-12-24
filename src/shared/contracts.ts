@@ -1,6 +1,7 @@
 // Request and response contracts shared by the browser and the server.
 // Every API handler validates its input with these schemas, and the client
 // parses responses with them, so a mismatch fails loudly instead of silently.
+import { LOCAL_PROBLEMS } from "./local-model-copy";
 import { z } from "zod";
 import { MAX_IPA_LENGTH } from "@/lib/pronunciation";
 import { CHECK_LANGUAGES } from "@/shared/writing/check-languages";
@@ -1318,6 +1319,8 @@ export const ApiError = z.object({
     // The provider's display name, only on provider_key_rejected, so the
     // app can say "Groq key not working". Never a provider message.
     provider: z.string().min(1).max(40).optional(),
+    // Only on model_unavailable from a model on the person's own computer.
+    localProblem: z.enum(LOCAL_PROBLEMS).optional(),
   }),
 });
 export type ApiError = z.infer<typeof ApiError>;

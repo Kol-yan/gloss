@@ -507,7 +507,7 @@ export function reduceLearningEvents(
           pairedReaction?.reaction as Reaction | undefined);
       }
       if (scored) {
-        successStreak.set(streakKey, bool(payload.correct) && !bool(payload.usedHint)
+        successStreak.set(streakKey, bool(payload.correct) && !bool(payload.usedHint) && payload.aiVerdict !== "almost"
           ? (successStreak.get(streakKey) ?? 0) + 1
           : 0);
       }

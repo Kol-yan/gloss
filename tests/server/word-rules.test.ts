@@ -97,6 +97,13 @@ describe("spaced practice intervals", () => {
     }
   });
 
+  it("brings an almost right answer back tomorrow whatever the streak", () => {
+    const result = recordAnswer({
+      expressionId: "w1", rung: 4, productive: true, correct: true, usedHint: false, aiVerdict: "almost",
+    }, word({ rung: 4, successStreak: 2 }), NOW);
+    expect(result.comesBackAt).toBe(daysLater(1).toISOString());
+  });
+
   it("resets to one day after a hinted answer and to minutes after an error", () => {
     const hinted = recordAnswer(answer({ usedHint: true }), word({ status: "ready", successStreak: 4 }), NOW, 0);
     expect(hinted.comesBackAt).toBe(daysLater(1).toISOString());

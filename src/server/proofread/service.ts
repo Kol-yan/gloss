@@ -365,12 +365,12 @@ export async function runCheckJob(
       requireTextEpoch(learner.id, epoch, db);
       if (reuse) {
         const answers = readProofreadMisses(result.content, sent);
-        if (!answers) throw new ModelOutputError("invalid_output", result.usage, result.latencyMs, result.servingProvider);
+        if (!answers) throw new ModelOutputError("invalid_output", result.usage, result.latencyMs, result.servingProvider, result.answeredBy.provider);
         reuse.commit(new Map(reuse.misses.map((sentence, index) => [sentence, answers[index]])),
           sanitizeModelRequestModel(result.answeredBy.provider, result.answeredBy.model));
       } else {
         parsed = job.parse(result.content);
-        if (!parsed) throw new ModelOutputError("invalid_output", result.usage, result.latencyMs, result.servingProvider);
+        if (!parsed) throw new ModelOutputError("invalid_output", result.usage, result.latencyMs, result.servingProvider, result.answeredBy.provider);
       }
     }
 

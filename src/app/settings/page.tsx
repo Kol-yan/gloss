@@ -5,6 +5,7 @@ import { CheckLanguagesSettings } from "@/features/settings/check-languages";
 import { TranslationLanguageSettings } from "@/features/settings/translation-language";
 import { TextPrivacySettings } from "@/features/settings/text-privacy";
 import { SERVER_VERSION } from "@/server/version";
+import { LocalModelSettings } from "@/features/settings/local-model";
 import { UsageSettings } from "@/features/settings/usage-section";
 
 export const metadata: Metadata = { title: "Settings" };
@@ -16,6 +17,7 @@ export default function SettingsPage() {
         <ToolsSection />
         <div className="flex min-w-0 flex-col gap-6">
           <SettingsPanel />
+          <LocalModelSettings />
           <CheckLanguagesSettings />
           <TranslationLanguageSettings />
           <UsageSettings />
