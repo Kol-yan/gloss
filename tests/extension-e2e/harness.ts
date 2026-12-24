@@ -4,6 +4,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { CHECKER_READY_HTML, CHECKER_READY_PATH, HANG_MS, recordChecks, waitForChecker } from "./settling";
 
 export type ApiRequest = { method: string; path: string; body: unknown; learnerId: string | null };
 export type ApiResponse = { status?: number; body: unknown };
@@ -38,6 +39,9 @@ export type HarnessOptions = {
   // Branded Chrome no longer accepts --load-extension: load the unpacked
   // extension through the browser protocol (needs --enable-unsafe-extension-debugging).
   loadExtensionWithCdp?: boolean;
+  // Starts the on-device checker before the fixture opens. For specs about
+  // drawing; the first start itself has its own spec, worker-lifecycle.
+  checkerReady?: boolean;
 };
 
 // The extension asks the Mac app's port as soon as the browser starts, before
@@ -284,6 +288,11 @@ export async function startHarness(options: HarnessOptions = {}): Promise<Harnes
       res.end(codemirror);
       return;
     }
+    if (options.checkerReady && pathname === CHECKER_READY_PATH) {
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+      res.end(CHECKER_READY_HTML);
+      return;
+    }
     if (options.fixturePages && Object.hasOwn(options.fixturePages, pathname)) {
       const contentType = pathname.endsWith(".css") ? "text/css; charset=utf-8" : "text/html; charset=utf-8";
       res.writeHead(200, { "Content-Type": contentType });
@@ -394,7 +403,7 @@ export async function startHarness(options: HarnessOptions = {}): Promise<Harnes
       const bootstrap = await context.newPage();
       await bootstrap.goto(fixtureOrigin, { waitUntil: "domcontentloaded" });
     }
-    const worker = context.serviceWorkers()[0] ?? await context.waitForEvent("serviceworker", { timeout: 15_000 });
+    const worker = context.serviceWorkers()[0] ?? await context.waitForEvent("serviceworker", { timeout: HANG_MS });
     const extensionId = new URL(worker.url()).host;
     extensionOrigin = `chrome-extension://${extensionId}`;
     await worker.evaluate(async (origin) => {
@@ -428,6 +437,14 @@ export async function startHarness(options: HarnessOptions = {}): Promise<Harnes
     if (options.clockTime) {
       const time = new Date(options.clockTime);
       await page.clock.install({ time });
+    }
+    if (options.checkerReady) {
+      await recordChecks({ worker });
+      await page.goto(`${fixtureOrigin}${CHECKER_READY_PATH}`, { waitUntil: "domcontentloaded" });
+      const cdp = await context.newCDPSession(page);
+      await waitForChecker(page, cdp);
+      await cdp.detach();
+      apiRequests.length = 0;
     }
     await page.goto(fixtureOrigin, { waitUntil: "domcontentloaded" });
     return {
