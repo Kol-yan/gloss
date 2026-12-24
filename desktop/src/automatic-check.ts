@@ -144,13 +144,22 @@ export type CheckWorker = {
   onerror: ((event: unknown) => void) | null;
 };
 
+/** A check whose text is no longer the newest one gets this long to finish.
+ * Then its worker stops: a long text can take minutes, and the field the
+ * person is in must not wait for the one they left. */
+export const REPLACED_CHECK_GRACE_MS = 500;
+/** Finished checks kept in memory, so a return to a text shows at once. */
+const REMEMBERED_CHECKS = 24;
+
 export type LocalChecker = {
   /** Harper findings for `text`. Resolves with [] when the worker cannot
    * answer, so the caller always has something to publish. One check runs at
    * a time and only the newest waits: a text replaced while waiting is never
-   * checked and resolves with []. */
+   * checked and resolves with []. A text checked before answers from memory. */
   check(text: string): Promise<Suggestion[]>;
   verify(text: string): Promise<Suggestion[] | null>;
+  /** Drops the remembered texts and their findings. */
+  forget(): void;
   /** Stops the worker and releases every waiting check with []. */
   dispose(): void;
 };
@@ -158,7 +167,10 @@ export type LocalChecker = {
 /** Runs the offline check in one worker that is started on first use. A
  * worker error stops it, releases every waiting check and starts a new one
  * for the next request. */
-export function createLocalChecker(createWorker: () => CheckWorker): LocalChecker {
+export function createLocalChecker(
+  createWorker: () => CheckWorker,
+  timers: Pick<CheckTimers, "setTimer" | "clearTimer"> = browserTimers,
+): LocalChecker {
   let worker: CheckWorker | null = null;
   let nextId = 0;
   const waiting = new Map<number, (suggestions: Suggestion[] | null) => void>();
@@ -167,6 +179,13 @@ export function createLocalChecker(createWorker: () => CheckWorker): LocalChecke
     const released = [...waiting.values()];
     waiting.clear();
     for (const release of released) release(null);
+  }
+
+  function stopWorker(): void {
+    const stopping = worker;
+    worker = null;
+    stopping?.terminate();
+    releaseAll();
   }
 
   function start(): CheckWorker {
@@ -178,10 +197,7 @@ export function createLocalChecker(createWorker: () => CheckWorker): LocalChecke
       release?.(event.data.ok !== false && Array.isArray(event.data.suggestions) ? event.data.suggestions : null);
     };
     started.onerror = () => {
-      if (worker !== started) return;
-      worker = null;
-      started.terminate();
-      releaseAll();
+      if (worker === started) stopWorker();
     };
     worker = started;
     return started;
@@ -211,39 +227,80 @@ export function createLocalChecker(createWorker: () => CheckWorker): LocalChecke
   // Typing in a long text asks for checks faster than they finish. Without
   // this limit the worker works through every old version of the text first.
   type Check = { text: string; resolve: (suggestions: Suggestion[]) => void };
-  let checking = false;
+  let running: string | null = null;
   let next: Check | null = null;
+  let grace: unknown = null;
+  // Oldest first.
+  const remembered = new Map<string, Suggestion[]>();
+  // Counts forget(): a check that began before it is not remembered.
+  let memoryVersion = 0;
+
+  function stopGrace(): void {
+    if (grace !== null) timers.clearTimer(grace);
+    grace = null;
+  }
+
+  function remember(text: string, found: Suggestion[]): void {
+    remembered.delete(text);
+    remembered.set(text, found);
+    for (const oldest of remembered.keys()) {
+      if (remembered.size <= REMEMBERED_CHECKS) break;
+      remembered.delete(oldest);
+    }
+  }
 
   function run({ text, resolve }: Check): void {
-    checking = true;
+    running = text;
+    const version = memoryVersion;
     void verify(text).then((found) => {
-      checking = false;
+      running = null;
+      stopGrace();
+      if (found && version === memoryVersion) remember(text, found);
       resolve(found ?? []);
       const waitingCheck = next;
       next = null;
-      if (waitingCheck) run(waitingCheck);
+      if (!waitingCheck) return;
+      const known = remembered.get(waitingCheck.text);
+      if (known) waitingCheck.resolve(known);
+      else run(waitingCheck);
     });
   }
 
   return {
     check(text) {
       return new Promise((resolve) => {
-        if (!checking) {
+        const known = remembered.get(text);
+        if (known) {
+          // Whatever waits is older than this text.
+          next?.resolve([]);
+          next = null;
+          remember(text, known);
+          resolve(known);
+          return;
+        }
+        if (running === null) {
           run({ text, resolve });
           return;
         }
         next?.resolve([]);
         next = { text, resolve };
+        // Releases the running check, which starts the waiting one.
+        grace ??= timers.setTimer(() => {
+          grace = null;
+          if (next && next.text !== running) stopWorker();
+        }, REPLACED_CHECK_GRACE_MS);
       });
     },
     verify,
+    forget() {
+      memoryVersion += 1;
+      remembered.clear();
+    },
     dispose() {
+      stopGrace();
       next?.resolve([]);
       next = null;
-      const stopping = worker;
-      worker = null;
-      stopping?.terminate();
-      releaseAll();
+      stopWorker();
     },
   };
 }
@@ -478,7 +535,7 @@ type Scope = {
 export function startAutomaticCheck(deps: AutomaticCheckDeps): { dispose(): void; settingsChanged(): void } {
   const timers: CheckTimers = { ...browserTimers, ...deps.timers };
   const gate = createGenerationGate();
-  const checker = createLocalChecker(deps.createWorker);
+  const checker = createLocalChecker(deps.createWorker, timers);
   const session = new SentenceCheckSession();
   // Focus memory lookups already made for a field token and text version.
   // Cleared on a generation reset or a text-epoch advance.
@@ -781,6 +838,7 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): { dispose(): void
     stopTimer(target);
     target.cacheCounted = false;
     session.reset();
+    checker.forget();
     memoryLookups.clear();
     if (scope && scope !== target && epoch > scope.epoch) {
       scope.epoch = epoch;
@@ -946,6 +1004,7 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): { dispose(): void
     }
     scope = null;
     session.reset();
+    checker.forget();
     memoryLookups.clear();
     generation = next;
   }
