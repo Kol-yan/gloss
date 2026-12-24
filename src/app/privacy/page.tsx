@@ -8,7 +8,7 @@ export const metadata: Metadata = {
   description: "What the gloss website, browser extension and desktop app send, keep and never do with your text.",
 };
 
-const UPDATED = "22 December 2026";
+const UPDATED = "24 December 2026";
 const ISSUES = "https://github.com/Kol-yan/gloss/issues";
 
 function Section({ id, title, children }: { id: string; title: string; children: ReactNode }) {
@@ -90,8 +90,9 @@ export default function PrivacyPage() {
           <li><strong>Add to My words</strong> sends the word or phrase you selected and, when available,
             the surrounding sentence (up to 200 characters). The server can save that sentence with the
             word and send both to a model provider to suggest a meaning. Apply and Dismiss send your choice.</li>
-          <li>The extension stores only its settings and your local dictionary on your device: the server address, whether
-            checks are on and the sites where you turned them off.</li>
+          <li>The extension stores only its settings, your local dictionary and coded marks of dismissed on-device suggestions
+            on your device. The settings are the server address, whether checks are on and the sites where you turned
+            them off. The marks do not contain your words.</li>
           <li><strong>Check with gloss</strong> puts the selected text in the address of a new tab, so your browser
             history may keep it.</li>
         </List>
