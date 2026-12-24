@@ -77,6 +77,15 @@ META_API_KEY=... npx tsx eval/bench/run.ts --role proofread --provider meta --mo
 OPENROUTER_API_KEY=sk-or-v1-... npx tsx eval/bench/run.ts --role dictation --provider openrouter --model meta/muse-spark-1.3 --max-usd 1
 ```
 
+**Muse Ember 1.1 against Muse Spark 1.3 through OpenRouter.** Run both on the
+same day, with the same cap and the same `--limit` if a run stops at the cap:
+
+```bash
+OPENROUTER_API_KEY=sk-or-v1-... npx tsx eval/bench/run.ts --role practice-output --provider openrouter --model meta/muse-ember-1.1 --max-usd 0.50
+OPENROUTER_API_KEY=sk-or-v1-... npx tsx eval/bench/run.ts --role practice-output --provider openrouter --model meta/muse-spark-1.3 --max-usd 0.50
+OPENROUTER_API_KEY=sk-or-v1-... npx tsx eval/bench/run.ts --role proofread --provider openrouter --model meta/muse-ember-1.1 --max-usd 0.50
+```
+
 **DeepSeek or any other OpenAI-compatible endpoint** (direct API or a
 reseller). Add a price first (see below), then:
 
