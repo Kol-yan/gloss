@@ -1,5 +1,4 @@
-import { matchExpressions } from "@/shared/suggestions/expression-matches";
-import { containsPhrase, normalizeForMatch } from "./text";
+import { containsPhrase, normalizeForMatch, phraseRanges, revealsPhrase } from "./text";
 
 export interface PracticeHintData {
   expression: string;
@@ -86,9 +85,16 @@ function containsForbiddenStem(value: string, data: PracticeHintData): boolean {
     .some((word) => stems.some((stem) => word.includes(stem)));
 }
 
+// Every expression the learner may answer with. A meaning is a sentence of its
+// own and has the rules above.
+function hiddenAnswers(data: PracticeHintData): string[] {
+  return [data.expression, meaningIsAnswer(data) ? "" : data.answer ?? "", ...(data.acceptedAnswers ?? [])].filter((value) => value.trim());
+}
+
 export function practiceHintLeaks(value: string, data: PracticeHintData): boolean {
   return containsPlaceholder(value) || repeatsQuestion(value, data) || meaningAnswerIsDisclosed(value, data) ||
     forbiddenPhrases(data).some((phrase) => containsPhrase(value.replace(STEP_LABEL, ""), phrase)) || containsForbiddenStem(value, data) ||
+    hiddenAnswers(data).some((answer) => revealsPhrase(value.replace(STEP_LABEL, ""), answer)) ||
     disclosesFirstLetterOrLength(value);
 }
 
@@ -176,8 +182,7 @@ function hideAnswers(text: string, data: PracticeHintData): string {
   let hidden = text;
   for (const answer of new Set([data.expression, data.answer ?? "", ...(data.acceptedAnswers ?? [])])) {
     if (!answer.trim()) continue;
-    const matches = matchExpressions(hidden, [{ id: "", text: answer, meaning: "", familiarity: "new" }]);
-    for (const { start, end } of matches.reverse()) hidden = `${hidden.slice(0, start)}${HIDDEN}${hidden.slice(end)}`;
+    for (const { start, end } of phraseRanges(hidden, answer).reverse()) hidden = `${hidden.slice(0, start)}${HIDDEN}${hidden.slice(end)}`;
   }
   return hidden;
 }
