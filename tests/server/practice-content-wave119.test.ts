@@ -30,8 +30,9 @@ describe("transparent seed filtering (wave119 L)", () => {
     const picked = pickWords({ words: [word({}), word({ expressionId: "w2", text: "dwell on", normalized: "dwell on", transparent: false, level: "C1" })], brandNewToday: 0, accuracy: null, now: NOW, learnerLevel: "C1", size: 8 });
     expect(picked.map((w) => w.text)).not.toContain("wait for");
   });
-  it("routes transparent to use_in_sentence at allowed level", () => {
-    expect(choosePracticeTask({ repetitions: 0, familiarity: null, reaction: null, status: "learning", hasCollocations: true, recent: [], transparent: true }).taskType).toBe("use_in_sentence");
+  it("routes transparent to use_in_sentence after a first task that shows the word", () => {
+    expect(choosePracticeTask({ repetitions: 0, familiarity: null, reaction: null, status: "learning", hasCollocations: true, recent: [], transparent: true, initialRung: 1 }).taskType).toBe("meaning_recognition");
+    expect(choosePracticeTask({ repetitions: 1, familiarity: null, reaction: null, status: "learning", hasCollocations: true, recent: [], transparent: true }).taskType).toBe("use_in_sentence");
   });
 });
 

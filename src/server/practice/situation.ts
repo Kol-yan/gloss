@@ -70,12 +70,13 @@ export function leaksExpression(situation: string, expression: string): boolean 
   return containsPhrase(situation, expression);
 }
 
+// The task under the situation asks for the sentence, so these only set a scene.
 // Shown with any expression at all, so none of them may name a topic: "a deadline
 // has changed" leaves nothing to say with "judge".
 const TEMPLATES = [
-  "Tell a friend about something from your own life.",
-  "Describe a real moment at home or at work, briefly and in plain words.",
-  "What could you say in a chat with people you know? Make it true for you.",
+  "You are telling a friend about your day.",
+  "You are writing a message to someone you know well.",
+  "You are talking with a colleague during a break.",
 ];
 
 // Fallback when the model cannot produce a safe situation. Generic on

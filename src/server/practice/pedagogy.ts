@@ -36,6 +36,75 @@ export interface TaskChoiceInput {
   recent: RecentPracticeOutcome[];
 }
 
+// A word the learner has not told us they know and has never practiced. Its
+// first task offers choices: nobody can write a word they have not met.
+export function isFirstMeeting(input: Pick<TaskChoiceInput, "repetitions" | "firstPracticeRung" | "familiarity" | "status">): boolean {
+  return clampRepetitions(input.repetitions) === 0 && input.firstPracticeRung == null && input.status === "learning" &&
+    (input.familiarity === null || input.familiarity === "unknown");
+}
+
+// From recognizing an expression to using it. A round follows this order.
+const DIFFICULTY: Record<PracticeTaskType, number> = {
+  meaning_recognition: 1, definition_match: 2, cloze: 3, collocation_fill: 4, example_completion: 5,
+  context_recall: 6, meaning_to_word: 7, define_in_own_words: 8, use_in_sentence: 9,
+};
+const MAX_SAME_IN_A_ROW = 2;
+
+// Easy tasks first, the learner's own sentences last. An easier task steps in
+// only where one kind would otherwise come three times in a row. Built from the
+// end, so such a task moves back as little as possible.
+export function orderByDifficulty<T extends { taskType: PracticeTaskType }>(tasks: readonly T[]): T[] {
+  const rest = tasks.map((task, index) => ({ task, index }))
+    .sort((a, b) => DIFFICULTY[a.task.taskType] - DIFFICULTY[b.task.taskType] || a.index - b.index).map(({ task }) => task);
+  const ordered: T[] = [];
+  const run = (type: PracticeTaskType) => {
+    let length = 0;
+    while (ordered[length]?.taskType === type) length += 1;
+    return length;
+  };
+  // Whether the remaining tasks can still be laid out within the limit once
+  // `next` is placed.
+  const leavesRoom = (next: T) => {
+    const others = rest.filter((task) => task !== next);
+    return [...new Set(others.map((task) => task.taskType))].every((type) => {
+      const same = others.filter((task) => task.taskType === type).length;
+      const beside = type === next.taskType ? run(type) + 1 : 0;
+      return same <= MAX_SAME_IN_A_ROW * (others.length - same + 1) - beside;
+    });
+  };
+  while (rest.length) {
+    const allowed = rest.filter((task) => run(task.taskType) < MAX_SAME_IN_A_ROW);
+    const next = [...allowed].reverse().find(leavesRoom) ?? allowed.at(-1) ?? rest.at(-1)!;
+    rest.splice(rest.indexOf(next), 1);
+    ordered.unshift(next);
+  }
+  return ordered;
+}
+
+const OTHER_KIND: Record<PracticeTaskType, { taskType: PracticeTaskType; rung: 1 | 2 | 3 | 4 }> = {
+  meaning_recognition: { taskType: "definition_match", rung: 2 },
+  definition_match: { taskType: "cloze", rung: 3 },
+  cloze: { taskType: "definition_match", rung: 2 },
+  collocation_fill: { taskType: "cloze", rung: 3 },
+  meaning_to_word: { taskType: "context_recall", rung: 4 },
+  context_recall: { taskType: "example_completion", rung: 4 },
+  example_completion: { taskType: "meaning_to_word", rung: 4 },
+  define_in_own_words: { taskType: "use_in_sentence", rung: 4 },
+  use_in_sentence: { taskType: "define_in_own_words", rung: 4 },
+};
+
+// The same word does not get the same kind of task twice running. The other
+// kind is of about the same difficulty. A transparent expression is practiced
+// by using it, so it is recalled from a situation instead of explained.
+export function differentFromLast<T extends Pick<TaskChoice, "taskType" | "rung">>(
+  task: T, last: PracticeTaskType | null, transparent: boolean,
+): T {
+  if (task.taskType !== last) return task;
+  const other = transparent && last === "use_in_sentence"
+    ? { taskType: "context_recall" as const, rung: 4 as const } : OTHER_KIND[last];
+  return { ...task, ...other };
+}
+
 export interface TaskChoice {
   taskType: PracticeTaskType;
   rung: 1 | 2 | 3 | 4;
@@ -52,7 +121,7 @@ export function choosePracticeTask(input: TaskChoiceInput): TaskChoice {
 
   // Transparent constructions are practised by using them, not by defining
   // them; polysemous ones by explaining one contextual sense.
-  if (input.transparent) return { taskType: "use_in_sentence", rung: 4, stuck: false };
+  if (input.transparent && !isFirstMeeting(input)) return { taskType: "use_in_sentence", rung: 4, stuck: false };
   if (input.polysemous && repetitions >= 3) return { taskType: "define_in_own_words", rung: 4, stuck: false };
 
   // Actively used words stay on light tasks. A fresh round can vary the light
@@ -67,7 +136,7 @@ export function choosePracticeTask(input: TaskChoiceInput): TaskChoice {
   }
 
   if (input.repetitions === 0 && input.initialRung !== undefined) {
-    return taskAtRung(input.initialRung, input.hasCollocations);
+    return taskAtRung(input.initialRung, input.hasCollocations && !isFirstMeeting(input));
   }
 
   // "Already know" routes away from heavier work for a short maintenance run.
@@ -130,13 +199,13 @@ function taskAtRung(rung: number, hasCollocations: boolean, variationIndex = 0):
 
 export function taskInstruction(taskType: PracticeTaskType, target: string): string {
   switch (taskType) {
-    case "cloze": return "Choose the expression that completes the sentence.";
+    case "cloze": return "Choose the missing expression.";
     case "meaning_recognition": return "Choose the meaning of the highlighted expression.";
-    case "definition_match": return "Choose the expression that matches the meaning.";
-    case "collocation_fill": return "Complete the phrase with the expression that fits.";
-    case "meaning_to_word": return "Write the expression that matches the meaning.";
-    case "context_recall": return "Write the expression that fits this context.";
-    case "example_completion": return "Complete the sentence with the expression.";
+    case "definition_match": return "Choose the expression it describes.";
+    case "collocation_fill": return "Write the missing expression.";
+    case "meaning_to_word": return "Write the expression with this meaning.";
+    case "context_recall": return "Write the expression for this situation.";
+    case "example_completion": return "Write the missing expression.";
     case "define_in_own_words": return `Explain “${target}” in your own words.`;
     case "use_in_sentence": return `Write a sentence using “${target}”.`;
   }

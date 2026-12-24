@@ -33,24 +33,24 @@ import { MAX_EXTRA_SAVED_WORDS_PER_ROUND, SESSION_MAX_SIZE, SESSION_SIZE } from 
 import { OPEN_ROUND_EXTRA_REASON, pickSavedWordForOpenRound } from "../learning/priority/engine";
 import { roundSizeNote } from "./round-size";
 import { fundingSource, type ProviderAccess } from "../models/access";
-import { ModelOutputError } from "../models/errors";
+import { ModelOutputError, ModelTimeoutError } from "../models/errors";
 import { checkPracticeAnswer, normalizePracticeAnswer } from "./checking";
 import { gapHasContext, givesMeaningAway } from "./content-rules";
 import { sentenceHash, shuffleChoiceOptions, takePoolExercise, type PoolExercise } from "./exercise-pool";
-import { practiceExercisePassesQuality } from "@/server/practice/quality-check";
+import { checkPracticeExercise } from "@/server/practice/quality-check";
 import { ensurePracticeTranslation, getCachedPracticeTranslation, learnerTranslationLanguage } from "@/server/practice/translations";
 import { buildPracticeHintSteps, buildStuckPracticeNote, hintStepLeaks } from "./hints";
 import { RETURN_IMMINENT_MS } from "./labels";
-import { logPracticeFailure, type PracticeFailureIds } from "./log";
+import { logPracticeFailure, logPracticeRejection, type PracticeFailureIds } from "./log";
 import {
-  arrangeLesson, OWN_SENTENCE_TASK_TYPE, ownSentenceCapacity, planLesson, readLessonWordsOfTheDay,
+  OWN_SENTENCE_TASK_TYPE, ownSentenceCapacity, planLesson, readLessonWordsOfTheDay,
 } from "./composition";
 import {
-  choosePracticeTask, taskAnswerMode, taskInstruction, type PracticeFamiliarity, type PracticeTaskType, type TaskChoice,
+  choosePracticeTask, differentFromLast, isFirstMeeting, orderByDifficulty, taskAnswerMode, taskInstruction, type PracticeFamiliarity, type PracticeTaskType, type TaskChoice,
 } from "./pedagogy";
 import { unavailablePracticeOutput, type PracticeOutputEvaluation } from "./output-evaluation";
 import { HIDDEN_CUE_AFTER_MS } from "./recall";
-import { containsPhrase, normalizeForMatch } from "./text";
+import { containsPhraseForm, normalizeForMatch } from "./text";
 import { matchExpressions } from "@/shared/suggestions/expression-matches";
 import { leaksExpression, templateSituation } from "./situation";
 import { standInTasks } from "./stand-in";
@@ -173,6 +173,12 @@ function readTaskChoice(db: DatabaseSync, learnerId: string, expressionId: strin
     ORDER BY rowid ASC LIMIT 1`)
     .get(learnerId, expressionId) as { rung: number } | undefined;
   const reaction = recent.find((event) => event.reaction !== null)?.reaction;
+  const lastTask = db.prepare(`SELECT task_type,
+      CASE WHEN json_valid(exercise_json) THEN json_extract(exercise_json, '$.taskType') END AS shown_type
+    FROM practice_session_items WHERE learner_id = ? AND expression_id = ? AND status = 'answered'
+    ORDER BY answered_at DESC, rowid DESC LIMIT 1`)
+    .get(learnerId, expressionId) as { task_type: string; shown_type: string | null } | undefined;
+  const lastTaskType = String(lastTask?.shown_type ?? lastTask?.task_type ?? "");
   const engineFamiliarity: PracticeFamiliarity | null = progress?.status === "active"
     ? "actively_using"
     : saved?.familiarity === "used"
@@ -194,6 +200,7 @@ function readTaskChoice(db: DatabaseSync, learnerId: string, expressionId: strin
     reaction: reaction === "already_know" || reaction === "too_easy" || reaction === "not_relevant" || reaction === "too_hard" ? reaction : null,
     status: progress?.status === "active" || progress?.status === "ready" || progress?.status === "hidden" ? progress.status : "learning",
     hasCollocations: Boolean(data && readWordNotes(data.collocations_json, ids).length),
+    lastTaskType: isPracticeTaskType(lastTaskType) ? lastTaskType : null,
     recent: recent.map((event) => ({ correct: event.correct === 1, hintLevel: Number(event.hint_level ?? event.used_hint) })),
   } as const;
 }
@@ -324,8 +331,9 @@ export function preparePracticeSession(
       const initialRung = size > 1 && choice.repetitions === 0 && choice.firstPracticeRung === null
         ? (1 + freshOrdinal++ % 3) as 1 | 2 | 3
         : undefined;
-      const task = choosePracticeTask({ ...choice, transparent: curated?.transparent ?? false, polysemous: Boolean(curated?.senses?.length), initialRung, variationIndex: ordinal + variationOffset });
-      return { word, meaning, ipa, ordinal, choice, task, routed: Boolean(curated?.transparent) || (Boolean(curated?.senses?.length) && task.taskType === "define_in_own_words") };
+      const transparent = curated?.transparent ?? false;
+      const task = differentFromLast(choosePracticeTask({ ...choice, transparent, polysemous: Boolean(curated?.senses?.length), initialRung, variationIndex: ordinal + variationOffset }), choice.lastTaskType, transparent);
+      return { word, meaning, ipa, ordinal, choice, task, transparent, routed: Boolean(curated?.transparent) || (Boolean(curated?.senses?.length) && task.taskType === "define_in_own_words") };
     };
     // A word that cannot be planned is left out; the others make the round.
     const taskRows = snapshots.flatMap((snapshot, ordinal) => {
@@ -337,9 +345,9 @@ export function preparePracticeSession(
         return [];
       }
     });
-    const orderedLesson = daily.applies
-      ? dailyLessonOrder(taskRows, plan.ownSentence)
-      : engineLessonOrder(tx, learner.id, taskRows, config);
+    const orderedLesson = orderByDifficulty(daily.applies
+      ? dailyLessonTasks(taskRows, plan.ownSentence)
+      : engineLessonTasks(tx, learner.id, taskRows, config));
     // The chosen word stands first, unless the soft opening below moves a
     // cold free-answer task behind a gentler first task.
     const requestedFirst = input.expressionId
@@ -390,6 +398,7 @@ interface PlannedTaskRow {
   ipa: string | null;
   choice: ReturnType<typeof readTaskChoice>;
   task: TaskChoice;
+  transparent?: boolean;
   routed?: boolean;
 }
 
@@ -399,18 +408,18 @@ interface PlannedLessonTask {
 }
 
 // A lesson shaped by the words of the day: one own-sentence task per given
-// word, never two in a row, the last task among them, and the engine's quick
-// task for every other word. The session-level free-answer share below does
-// not apply: the own-sentence tasks are the lesson's free answers.
-function dailyLessonOrder(taskRows: PlannedTaskRow[], ownSentence: readonly string[]): PlannedLessonTask[] {
-  const rowsById = new Map(taskRows.map((row) => [row.word.expressionId, row]));
-  const ownRows = ownSentence.flatMap((id) => rowsById.get(id) ?? [])
-    .slice(0, ownSentenceCapacity(taskRows.length));
-  const ownIds = new Set(ownRows.map((row) => row.word.expressionId));
-  const quickRows = taskRows.filter((row) => !ownIds.has(row.word.expressionId));
-  return arrangeLesson(quickRows, ownRows).map(({ item, ownSentence: own }) => ({
-    row: item,
-    taskType: own ? OWN_SENTENCE_TASK_TYPE : item.task.taskType,
+// word and the engine's quick task for every other word. The session-level
+// free-answer share below does not apply: the own-sentence tasks are the
+// lesson's free answers. A word the learner meets for the first time keeps its
+// quick task, also as a word of the day.
+function dailyLessonTasks(taskRows: PlannedTaskRow[], ownSentence: readonly string[]): PlannedLessonTask[] {
+  const ownIds = new Set(taskRows.filter((row) => ownSentence.includes(row.word.expressionId) && !isFirstMeeting(row.choice))
+    .slice(0, ownSentenceCapacity(taskRows.length)).map((row) => row.word.expressionId));
+  return taskRows.map((row) => ({
+    row,
+    taskType: ownIds.has(row.word.expressionId)
+      ? differentFromLast({ taskType: OWN_SENTENCE_TASK_TYPE, rung: 4 }, row.choice.lastTaskType, row.transparent ?? false).taskType
+      : row.task.taskType,
   }));
 }
 
@@ -439,9 +448,9 @@ export function softOpening(lesson: PlannedLessonTask[]): PlannedLessonTask[] {
   return [{ ...lesson[0], taskType: "meaning_recognition" }, ...lesson.slice(1)];
 }
 
-// The composition without words of the day: the engine's tasks in its order,
-// with at most 15% free-answer tasks for suitable words, placed last.
-function engineLessonOrder(
+// The composition without words of the day: the engine's tasks, with at most 15%
+// free-answer tasks for suitable words.
+function engineLessonTasks(
   tx: DatabaseSync,
   learnerId: string,
   taskRows: PlannedTaskRow[],
@@ -449,7 +458,9 @@ function engineLessonOrder(
 ): PlannedLessonTask[] {
   const hasAnyFamiliarityRatings = Boolean(tx.prepare("SELECT 1 FROM practice_word_familiarity WHERE learner_id = ? LIMIT 1")
     .get(learnerId));
-  const outputCandidates = taskRows.filter(({ word, choice, task }) => {
+  const outputCandidates = taskRows.filter(({ word, choice, task, transparent }) => {
+    // Its only free answer is a sentence, and it had one last time.
+    if (transparent && choice.lastTaskType === "use_in_sentence") return false;
     if (!config.aiEnabled || word.status === "active" || choice.familiarityQuestion || task.stuck || choice.reaction === "too_hard") return false;
     if (hasAnyFamiliarityRatings) return choice.familiarity === "know_not_using";
     return choice.repetitions >= 3 && choice.correctAnswers >= 3 && choice.consecutiveErrors <= 1 &&
@@ -469,11 +480,7 @@ function engineLessonOrder(
     return { expressionId: word.expressionId, taskType };
   });
   const outputByExpression = new Map(outputTasks.map((task) => [task.expressionId, task.taskType]));
-  const orderedTaskRows = [
-    ...taskRows.filter(({ word }) => !outputByExpression.has(word.expressionId)),
-    ...taskRows.filter(({ word }) => outputByExpression.has(word.expressionId)),
-  ];
-  return orderedTaskRows.map((row) => ({
+  return taskRows.map((row) => ({
     row,
     taskType: outputByExpression.get(row.word.expressionId) ?? row.task.taskType,
   }));
@@ -636,11 +643,11 @@ async function prepareClaimedWord(
     // Existing deterministic content keeps a learner moving whatever stopped
     // the generated exercise.
     const stored = generated.exercise ?? buildStandIn(db, learnerId, claim, ids, generated.rejected);
-    immediate((tx) => {
+    const saved = immediate((tx) => {
       const current = tx.prepare(
         `SELECT status FROM practice_sessions WHERE id = ? AND learner_id = ?`,
       ).get(sessionId, learnerId) as Row | undefined;
-      if (!current || current.status === "finished") return;
+      if (!current || current.status === "finished") return false;
       const updated = tx.prepare(
         `UPDATE practice_session_items SET status = 'ready', exercise_json = ?, task_type = ?,
            generation_started_at = NULL
@@ -648,7 +655,12 @@ async function prepareClaimedWord(
            AND status = 'generating' AND generation_id = ?`,
       ).run(JSON.stringify(stored), taskTypeForStorage(stored.taskType), String(claim.id), learnerId, sessionId, String(claim.generation_id));
       if (Number(updated.changes) > 0) refreshSessionStatus(tx, learnerId, sessionId);
+      return Number(updated.changes) > 0;
     }, db);
+    // A result that came too late replaced nothing: its stand-in is already logged.
+    if (saved && !generated.exercise) {
+      logPracticeRejection("stand_in_used", { taskType: requestedTaskType, reasons: [generated.rejected ? "all_rejected" : "not_generated"] }, ids);
+    }
     return true;
   } catch (error) {
     logPracticeFailure("prepare_word", error, ids);
@@ -664,6 +676,7 @@ function readItemPlan(db: DatabaseSync, learnerId: string, item: ItemRow, ids: P
   const planned = readPlannedExercise(item.exercise_json, ids);
   const taskChoice = readTaskChoice(db, learnerId, String(item.expression_id), ids);
   return {
+    lastTaskType: taskChoice.lastTaskType,
     requestedTaskType: planned.taskType ?? (isPracticeTaskType(item.task_type) ? item.task_type : "meaning_recognition" as const),
     common: {
       isWordOfDay: planned.isWordOfDay,
@@ -681,10 +694,10 @@ function readItemPlan(db: DatabaseSync, learnerId: string, item: ItemRow, ids: P
 function buildStandIn(
   db: DatabaseSync, learnerId: string, item: ItemRow, ids: PracticeFailureIds, suppressDerivedHints: boolean,
 ): StoredExercise {
-  const { requestedTaskType, common } = readItemPlan(db, learnerId, item, ids);
+  const { requestedTaskType, lastTaskType, common } = readItemPlan(db, learnerId, item, ids);
   const expressionId = String(item.expression_id);
   const data = readPracticeWordData(db, learnerId, expressionId, common.word, common.meaning, ids);
-  const tasks = standInTasks({ expressionId, target: common.word, meaning: common.meaning, taskType: requestedTaskType });
+  const tasks = standInTasks({ expressionId, target: common.word, meaning: common.meaning, taskType: requestedTaskType, lastTaskType });
   for (const [index, { taskType, exercise }] of tasks.entries()) {
     try {
       return validateAndStoreExercise({
@@ -714,6 +727,7 @@ function issueStandIn(learnerId: string, sessionId: string, deps: ServerDeps = {
     let stored: StoredExercise | null = null;
     try {
       stored = buildStandIn(tx, learnerId, item, ids, false);
+      logPracticeRejection("stand_in_used", { taskType: String(item.task_type), reasons: ["not_ready_in_time"] }, ids);
     } catch (error) {
       logPracticeFailure("stand_in", error, ids);
       if (isDatabaseError(error)) throw error;
@@ -781,6 +795,7 @@ async function generateCheckedExercise(input: {
   const rung = poolRungForTask(taskType);
   const excludedSentenceHashes = new Set<string>();
   let rejected = false;
+  let timeouts = 0;
   for (let attempt = 0; attempt < 3; attempt += 1) {
     try {
       const config = input.deps.config ?? getConfig();
@@ -798,21 +813,27 @@ async function generateCheckedExercise(input: {
       excludedSentenceHashes.add(sentenceHash(candidate.sentence));
       // Validate the rendered task frame before checking it. Some task
       // kinds replace the pool sentence, prompt, answer, or choices.
-      const prepared = validateAndStoreExercise({
-        ...input.common,
-        exercise: candidate,
-        taskType,
+      const task = {
+        ...input.common, exercise: candidate, taskType,
         data: readPracticeWordData(db, learnerId, expressionId, target, meaning, ids),
-      });
-      if (await practiceExercisePassesQuality({
-        learnerId, target, meaning, exercise: prepared, taskType,
-      }, { db, now, config, providerAccess })) return { exercise: prepared, rejected };
+      };
+      const prepared = validateAndStoreExercise(task);
+      const quality = await checkPracticeExercise({ learnerId, target, meaning, exercise: prepared }, { db, now, config, providerAccess });
+      if (quality.reasons.length || !quality.hintsUsable) {
+        logPracticeRejection("quality_check", { taskType, reasons: [...quality.reasons, ...(quality.hintsUsable ? [] : ["hints_dropped"])] }, ids);
+      }
+      if (quality.reasons.length === 0) {
+        const kept = quality.hintsUsable ? prepared : validateAndStoreExercise({ ...task, suppressDerivedHints: true });
+        return { exercise: quality.acceptedAnswers ? { ...kept, acceptedAnswers: quality.acceptedAnswers } : kept, rejected };
+      }
       rejected = true;
     } catch (error) {
       logPracticeFailure("prepare_candidate", error, ids);
       // Before any candidate, a conflict means another worker is generating
       // for this word; it is left for that worker.
       if (error instanceof ConflictError && attempt === 0) throw error;
+      // One lost connection says little about the next request.
+      if (error instanceof ModelTimeoutError && timeouts++ === 0) continue;
       if (!(error instanceof UnusableExerciseError || error instanceof ModelOutputError)) break;
     }
   }
@@ -1113,10 +1134,10 @@ function parseSavedOutputEvaluation(value: string | null, itemId: string): Pract
 // name or a paraphrase of one — and a line that would only repeat the main
 // feedback (or the learner's own answer) is omitted entirely.
 const FALLBACK_FIX_BY_CHECK_INDEX: Record<string, string> = {
-  "define_in_own_words:0": "Say the meaning this task is about, in your own words.",
+  "define_in_own_words:0": "Read the meaning below and say it in your own words.",
   "define_in_own_words:1": "Rephrase it so the meaning comes through clearly.",
   "define_in_own_words:2": "Check that your wording does not change the meaning.",
-  "use_in_sentence:0": "Use it in the sense the task is about.",
+  "use_in_sentence:0": "Use it with the meaning below.",
   "use_in_sentence:1": "Check that its form fits the sentence.",
   "use_in_sentence:2": "Check the grammar around it.",
   "use_in_sentence:3": "Check the words that go with it.",
@@ -1177,11 +1198,14 @@ export function buildPracticeFeedbackLines(input: {
     if (gotIt && !isSemanticallyRedundant(gotIt, feedback)) lines.push({ label: "Got it", text: gotIt });
   }
   const firstFailedIndex = input.checklist.findIndex((i) => !i.passed);
-  const fallbackFix = firstFailedIndex >= 0 && input.taskType
+  // A right answer needs no correction, also when it used another meaning.
+  const fallbackFix = input.verdict !== "pass" && firstFailedIndex >= 0 && input.taskType
     ? FALLBACK_FIX_BY_CHECK_INDEX[`${input.taskType}:${firstFailedIndex}`]
     : undefined;
-  const fixCandidate = usable(input.fix) ?? usable(fallbackFix);
-  const fix = fixCandidate && !isSemanticallyRedundant(fixCandidate, feedback) && !isSemanticallyRedundant(fixCandidate, answer)
+  // A correction quotes the answer it corrects, so only the feedback counts as
+  // a repeat; `usable` has dropped a line equal to the answer.
+  const fixCandidate = input.verdict === "pass" ? undefined : usable(input.fix) ?? usable(fallbackFix);
+  const fix = fixCandidate && !isSemanticallyRedundant(fixCandidate, feedback)
     ? fixCandidate
     : undefined;
   if (fix && !lines.some((line) => line.text.toLowerCase() === fix.toLowerCase())) {
@@ -1287,13 +1311,13 @@ export function submitPracticeAnswer(
           : exercise.answerMode === "typed" && !correct && !dontKnow
             ? result.match === "empty"
               ? "You left this one blank. Look at the meaning and try the word, or use a hint next time."
-              : "That doesn't fit this task. Here it means the word connected with this situation — try a hint next time if you need one."
+              : `The expression here is \u201C${exercise.answer}\u201D.`
             : correct && !dontKnow && (exercise.answerMode === "choice" || exercise.answerMode === "typed")
               // Combat fallback when no server/AI feedback came back: one
               // neutral, substantive line grounded in the word's meaning.
               // No invented praise, and the learner's answer is never quoted
               // here — the UI already shows it once as "Your answer".
-              ? `This matches the meaning in the task: ${String(item.meaning).trim()}`.slice(0, 300)
+              ? `This matches the meaning in the task: ${String(item.meaning).trim()}`.slice(0, 240)
               : null);
     const answerView = PracticeSessionAnswerView.parse({
       exerciseId: input.exerciseId,
@@ -1439,13 +1463,13 @@ export function addSavedWordToOpenRound(
     const curated = starterEntry(word.text) ?? null;
     ensurePracticeWordData(tx, learnerId, word.expressionId, curated, now);
     const choice = readTaskChoice(tx, learnerId, word.expressionId);
-    const task = choosePracticeTask({
+    const task = differentFromLast(choosePracticeTask({
       ...choice,
       transparent: curated?.transparent ?? false,
       polysemous: Boolean(curated?.senses?.length),
       initialRung: choice.repetitions === 0 && choice.firstPracticeRung === null ? (1 + total % 3) as 1 | 2 | 3 : undefined,
       variationIndex: total,
-    });
+    }), choice.lastTaskType, curated?.transparent ?? false);
     const plannedExercise = isVariantTaskType(task.taskType)
       ? JSON.stringify({ plannedTaskType: task.taskType })
       : null;
@@ -1768,12 +1792,18 @@ export function isDefinitionalExample(example: string, target: string): boolean 
     || new RegExp(`\\b(${esc})\\s+(means|refers to)\\b`, "i").test(example);
 }
 
+// "She doubt it": a model that copied the expression without its ending.
+export function lacksVerbEnding(example: string, target: string): boolean {
+  const words = normalizeForMatch(target).replace(/ /g, "\\W+");
+  return new RegExp(`(?<!\\b(?:did|does|do|will|would|can|could|should|must|may|might|let|make|makes|made|help|helps|helped|see|saw|hear|heard|watch|watched|if|that)\\s+)\\b(?:he|she)\\s+${words}\\b`, "i").test(example);
+}
+
 function safePracticeExample(candidate: string | null | undefined, fallback: string | null | undefined, target: string, ...extra: Array<string | null | undefined>): string {
   for (const value of [candidate, fallback, ...extra]) {
     let example = (value?.trim() ?? "").replace(/[*_`]+/g, "");
     if ((example.match(/___/g) ?? []).length === 1) example = example.replace("___", target);
-    if (isDefinitionalExample(example, target)) continue;
-    if (example && example.length <= 320 && !/_{2,}/.test(example) && containsPhrase(example, target) && /[.!?][\"')\]]?\s*$/.test(example)) return example;
+    if (isDefinitionalExample(example, target) || lacksVerbEnding(example, target)) continue;
+    if (example && example.length <= 320 && !/_{2,}/.test(example) && containsPhraseForm(example, target) && /[.!?][\"')\]]?\s*$/.test(example)) return example;
   }
   return "";
 }
@@ -1837,7 +1867,10 @@ function readPracticeWordData(
 
 function findMarkedExpression(sentence: string, word: string): { start: number; end: number } | null {
   const index = sentence.toLocaleLowerCase().indexOf(word.toLocaleLowerCase());
-  return index < 0 ? null : { start: index, end: index + word.length };
+  if (index >= 0) return { start: index, end: index + word.length };
+  // The sentence may use another form of it ("The alarm went off").
+  const match = matchExpressions(sentence, [{ id: "", text: word, meaning: "", familiarity: "new" }])[0];
+  return match ? { start: match.start, end: match.end } : null;
 }
 
 function safePracticeSituation(candidate: string, word: string): string {
@@ -1891,7 +1924,8 @@ function validateAndStoreExercise(input: {
     answer = completed.answer;
     example = completed.example;
     acceptedAnswers = fillAnswers;
-    prompt = "Complete the phrase with an answer that fits.";
+    // The gap alone can fit several expressions; the meaning makes it one.
+    prompt = meaning;
   } else if (taskType === "definition_match") {
     qualityDefinition = exercise.sentence;
     // Show the exact candidate definition that passed the lexical-definition
@@ -1927,7 +1961,7 @@ function validateAndStoreExercise(input: {
     answer = completed.answer;
     example = completed.example;
     acceptedAnswers = fillAnswers;
-    prompt = "Complete the sentence with an answer that fits.";
+    prompt = meaning;
   } else if (taskType === "define_in_own_words") {
     const split = shownSenseFor(word, meaning);
     prompt = split?.shown.example
@@ -2032,11 +2066,13 @@ function validateAndStoreExercise(input: {
 // Own-answer tasks show the word as the heading, so the question never repeats
 // it; a curated context sentence gets its own block with the phrase marked.
 // Display only: the stored prompt stays what hints and grading were built on.
-export function outputTaskPresentation(taskType: PracticeTaskType, word: string, meaning: string): {
+export function outputTaskPresentation(taskType: PracticeTaskType, word: string, meaning: string, hasSituation = false): {
   sentence: string; markedExpression: { start: number; end: number } | null; prompt: string;
 } {
   const none = { sentence: "", markedExpression: null };
-  if (taskType !== "define_in_own_words") return { ...none, prompt: "Write one sentence with this expression." };
+  if (taskType !== "define_in_own_words") {
+    return { ...none, prompt: hasSituation ? `Write one sentence about this with \u201C${word}\u201D.` : "Write one sentence with this expression." };
+  }
   const context = shownSenseFor(word, meaning)?.shown.example?.trim();
   const match = context ? matchExpressions(context, [{ id: "", text: word, meaning: "", familiarity: "new" }])[0] : undefined;
   if (!context || !match) return { ...none, prompt: "What does it mean? Use your own words." };
@@ -2050,7 +2086,8 @@ export function outputTaskPresentation(taskType: PracticeTaskType, word: string,
 function publicExercise(item: ItemRow, db: DatabaseSync) {
   const exercise = parseStoredExercise(item, db);
   const presentation = exercise.answerMode === "output"
-    ? outputTaskPresentation(exercise.taskType, String(item.word_text), String(item.meaning))
+    ? outputTaskPresentation(exercise.taskType, String(item.word_text), String(item.meaning),
+        Boolean(exercise.isWordOfDay && exercise.situation?.trim()))
     : null;
   const choice = readTaskChoice(db, item.learner_id, item.expression_id, { sessionId: String(item.session_id), itemId: String(item.id) });
   const hintLevel = Math.min(Number(item.hint_level ?? 0), exercise.hintSteps.length);
@@ -2225,6 +2262,9 @@ function parseStoredExercise(item: ItemRow, db: DatabaseSync = getDb()): StoredE
   } else if (taskType === "context_recall") {
     sentence = context ?? "";
     prompt = meaning;
+  } else if (taskType === "collocation_fill" || taskType === "example_completion") {
+    prompt = meaning;
+    instruction = taskInstruction(taskType, expression);
   }
   if (taskType === "use_in_sentence" && isWordOfDay) {
     situation = safePracticeSituation(situation ?? "", expression);
@@ -2385,7 +2425,7 @@ function buildFinishWords(
         comesBackText: "No schedule change",
         checked: false,
         outcome: "unchecked" as const,
-        note: "Not checked",
+        note: "We could not check it",
         ...finishDetails(item),
       };
     }
@@ -2436,16 +2476,31 @@ function isAlmostFinishAnswer(
   ).get(itemId, learnerId));
 }
 
-// What the learner sees as the result of one answered word, from the stored
-// answer alone. Plain words: this line is read, not studied.
+// What the learner did with this word, from the stored answer alone. Plain
+// words: this line is read, not studied.
+const FINISH_NOTES: Record<PracticeTaskType, { right: string; almost: string; wrong: string }> = {
+  meaning_recognition: { right: "You knew the meaning", almost: "Almost right", wrong: "You mixed up the meaning" },
+  definition_match: { right: "You matched it to its meaning", almost: "Almost right", wrong: "You chose another word" },
+  cloze: { right: "You chose it for the sentence", almost: "Almost right", wrong: "You chose another word" },
+  collocation_fill: { right: "You remembered the word", almost: "Right word, wrong spelling", wrong: "You wrote another word" },
+  example_completion: { right: "You remembered the word", almost: "Right word, wrong spelling", wrong: "You wrote another word" },
+  context_recall: { right: "You remembered the word", almost: "Right word, wrong spelling", wrong: "You wrote another word" },
+  meaning_to_word: { right: "You remembered the word", almost: "Right word, wrong spelling", wrong: "You wrote another word" },
+  define_in_own_words: { right: "You explained it yourself", almost: "Your explanation was close", wrong: "Your explanation did not match" },
+  use_in_sentence: { right: "You used it in your own sentence", almost: "Your sentence was almost right", wrong: "Your sentence did not fit it" },
+};
+
 function finishOutcome(item: {
-  answer_correct: number | null; hint_used: number; dont_know: number; answer_json: string | null;
+  id: string; answer_correct: number | null; hint_used: number; dont_know: number; answer_json: string | null;
 }, almost: boolean): { outcome: "correct" | "hinted" | "almost" | "missed"; note: string } {
-  if (Number(item.dont_know) === 1) return { outcome: "missed", note: "Marked as not known" };
-  if (almost) return { outcome: "almost", note: "Almost right" };
-  if (Number(item.answer_correct) !== 1) return { outcome: "missed", note: "Missed" };
-  if (Number(item.hint_used) === 1) return { outcome: "hinted", note: "Right, with a hint" };
-  return { outcome: "correct", note: "Correct" };
+  const taskType = finishAnswerVerdict(item.answer_json, "taskType", item.id) ?? "";
+  const notes = isPracticeTaskType(taskType) ? FINISH_NOTES[taskType]
+    : { right: "Correct", almost: "Almost right", wrong: "Missed" };
+  if (Number(item.dont_know) === 1) return { outcome: "missed", note: "You did not know it yet" };
+  if (almost) return { outcome: "almost", note: notes.almost };
+  if (Number(item.answer_correct) !== 1) return { outcome: "missed", note: notes.wrong };
+  if (Number(item.hint_used) === 1) return { outcome: "hinted", note: `${notes.right}, with a hint` };
+  return { outcome: "correct", note: notes.right };
 }
 
 function finishAnswerVerdict(value: string | null, key: string, itemId: string): string | null {

@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { starterSet } from "@/server/learning/starter";
+import { starterEntry, starterSet } from "@/server/learning/starter";
 import { gapHasContext, givesMeaningAway } from "@/server/practice/content-rules";
 import { inspectBundle, practicePoolSchema } from "@/server/practice/exercise-pool";
+import { curatedExampleFor } from "@/server/practice/senses";
 import { standInTasks } from "@/server/practice/stand-in";
 import { containsPhrase, normalizeForMatch } from "@/server/practice/text";
 
@@ -90,7 +91,8 @@ describe("tasks built without a model", () => {
     const withChoice = entries.filter((entry) => standInTasks({
       expressionId: "x", target: entry.text, meaning: entry.definition, taskType: "cloze",
     })[0].exercise.options);
-    expect(withChoice.length / entries.length).toBeGreaterThan(0.95);
+    // A word met for the first time never starts with a free answer.
+    expect(withChoice.length).toBe(entries.length);
   });
 
   it("keeps a task in the learner's own words, and asks for one when there is no meaning yet", () => {
@@ -98,5 +100,18 @@ describe("tasks built without a model", () => {
       standInTasks({ expressionId: "x", target: "send", meaning, taskType }).map((task) => task.taskType);
     expect(kinds("use_in_sentence", SEND)).toEqual(["use_in_sentence"]);
     expect(kinds("cloze", "")).toEqual(["define_in_own_words"]);
+  });
+
+  it("puts another kind of task before the one the word had last time", () => {
+    const first = (lastTaskType: "definition_match" | "meaning_recognition") => standInTasks({
+      expressionId: "x", target: "polite", meaning: starterEntry("polite")!.definition, taskType: "cloze", lastTaskType,
+    })[0].taskType;
+    expect(first("definition_match")).toBe("meaning_recognition");
+    expect(first("meaning_recognition")).toBe("definition_match");
+  });
+
+  it("never shows a curated example of another meaning", () => {
+    expect(curatedExampleFor("go off", "start ringing suddenly")).toMatch(/alarm/i);
+    expect(curatedExampleFor("go off", "leave without telling anybody")).toBeNull();
   });
 });

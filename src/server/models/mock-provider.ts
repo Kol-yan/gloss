@@ -282,7 +282,7 @@ function practiceExerciseQuality(user: string) {
     sentence?: string;
     prompt?: string;
     example?: string;
-    hintSteps?: string[];
+    hints?: string[];
   } = {};
   try {
     exercise = content ? JSON.parse(content) as typeof exercise : {};
@@ -296,24 +296,26 @@ function practiceExerciseQuality(user: string) {
     normalize(option) === normalize(String(exercise.meaning ?? "")));
   const ambiguous = user.includes(MOCK_AMBIGUITY_MARKER);
   const normalizedQuestion = normalize(`${exercise.sentence ?? ""} ${exercise.prompt ?? ""}`);
-  const hints = Array.isArray(exercise.hintSteps) ? exercise.hintSteps.filter(Boolean) : [];
+  const hints = Array.isArray(exercise.hints) ? exercise.hints : [];
   const hintsValid = hints.every((hint, index) => !/_{2,}|\bthe (?:answer|expression)\b/i.test(hint) &&
     !/noun formed from the verb lose.*\+\s*-s suffix|past tense owes, owed|employees were encouraged work from home/i.test(hint) &&
     !normalizedQuestion.includes(normalize(hint.replace(/^[^:]{1,40}:\s*/, ""))) &&
     hints.slice(0, index).every((prior) => normalize(prior) !== normalize(hint)));
   const definitionIsLexical = exercise.taskType !== "definition_match" ||
     !/the instructions were so vague that nobody could understand them/i.test(exercise.candidateDefinition ?? exercise.sentence ?? "");
-  const taskText = `${exercise.sentence ?? ""} ${exercise.example ?? ""}`;
+  const taskText = (exercise.sentence ?? "").replace("___", acceptedAnswers?.[0] ?? "___");
   const natural = !/employees were encouraged work from home/i.test(taskText);
   return {
     fits: ambiguous && options.length > 1
       ? [answerIndex < 0 ? 0 : answerIndex, (answerIndex < 0 ? 0 : answerIndex) === 1 ? 0 : 1]
       : acceptedAnswers ? options.map((_, index) => index) : answerIndex < 0 ? [] : [answerIndex],
-    unique: !ambiguous,
-    natural,
+    otherAnswers: ambiguous ? ["one", "two", "three", "four"] : [],
+    objectKind: "none",
+    unclearWords: natural ? "" : exercise.sentence ?? "",
     definition: definitionIsLexical,
-    hints: hintsValid,
-    givesAway: false,
+    badHints: hintsValid ? [] : [0],
+    situationFits: true,
+    actualMeaning: "", definingWords: "",
     solvable: true,
   };
 }

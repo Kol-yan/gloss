@@ -7,7 +7,7 @@ const harness = vi.hoisted(() => ({
   failPoolCall: null as number | null,
   failPlanCall: null as number | null,
   planCalls: 0,
-  rejectOwnSentenceUniqueness: false,
+  situationQualityChecks: [] as boolean[],
   generationError: null as Error | null,
   fallbackRung: null as 1 | 2 | 3 | 4 | null,
   qualityChecks: [] as boolean[],
@@ -15,7 +15,7 @@ const harness = vi.hoisted(() => ({
   definitionQualityChecks: [] as boolean[],
   qualityInputs: [] as Array<{
     taskType: string; sentence: string; prompt: string; options: string[] | null; acceptedAnswers: string[] | null;
-    answer: string; example: string; candidateDefinition: string; hintSteps: string[];
+    answer: string; example: string; situation: string; candidateDefinition: string; hintSteps: string[];
   }>,
   acceptedAnswerOverride: null as string[] | null,
   fillAnswerOverride: null as string[] | null,
@@ -160,7 +160,7 @@ beforeEach(() => {
     const payload = JSON.parse(user.match(/<exercise_json>([\s\S]*?)<\/exercise_json>/)?.[1] ?? "{}") as {
       target?: string; meaning?: string; taskType?: string; sentence?: string; prompt?: string; options?: string[] | null;
       acceptedAnswers?: string[] | null; example?: string;
-      candidateDefinition?: string; hintSteps?: string[];
+      situation?: string; hints?: string[];
     };
     const options = Array.isArray(payload.options) ? payload.options
       : Array.isArray(payload.acceptedAnswers) ? payload.acceptedAnswers : [];
@@ -175,7 +175,8 @@ beforeEach(() => {
       answer,
       example: String(payload.example ?? ""),
       candidateDefinition: payload.taskType === "definition_match" ? String(payload.sentence ?? "") : "",
-      hintSteps: Array.isArray(payload.hintSteps) ? payload.hintSteps : [],
+      hintSteps: Array.isArray(payload.hints) ? payload.hints : [],
+      situation: String(payload.situation ?? ""),
     });
     const answerIndex = options.findIndex((option) => option === answer);
     const passes = harness.qualityChecks.length === 0 ? true : harness.qualityChecks.shift()!;
@@ -184,12 +185,14 @@ beforeEach(() => {
       : [answerIndex, answerIndex === 0 ? 1 : 0];
     return chatReply({
       fits: fittingOptionIndexes,
-      unique: harness.rejectOwnSentenceUniqueness && String(payload.prompt ?? "").startsWith("Write a sentence using")
-        ? false
-        : passes,
-      natural: true,
+      otherAnswers: passes ? [] : ["one", "two", "three", "four"],
+      objectKind: "none",
+      unclearWords: "",
       definition: harness.definitionQualityChecks.length === 0 ? true : harness.definitionQualityChecks.shift()!,
-      hints: harness.hintQualityChecks.length === 0 ? true : harness.hintQualityChecks.shift()!,
+      actualMeaning: "", definingWords: "",
+      solvable: true,
+      situationFits: !payload.situation || harness.situationQualityChecks.length === 0 ? true : harness.situationQualityChecks.shift()!,
+      badHints: harness.hintQualityChecks.length === 0 || harness.hintQualityChecks.shift()! ? [] : [0],
     });
   });
 });
@@ -279,7 +282,7 @@ beforeEach(() => {
   harness.afterTasks = [];
   harness.failGeneration = false;
   harness.failPoolCall = null;
-  harness.rejectOwnSentenceUniqueness = false;
+  harness.situationQualityChecks = [];
   harness.generationError = null;
   harness.fallbackRung = null;
   harness.qualityChecks = [];
@@ -709,7 +712,7 @@ describe("practice session API", () => {
     expect(harness.qualityInputs.every((input) => input.acceptedAnswers?.length === 1)).toBe(true);
   });
 
-  it("does not reissue a hint rejected by quality checks after fallback or resume", async () => {
+  it("keeps a good task without its bad hint, also after a resume", async () => {
     const learner = login();
     const { expressionId } = seedExpression(learner.learner.id, {
       text: "loss", meaning: "the fact of no longer having something",
@@ -721,17 +724,17 @@ describe("practice session API", () => {
        confusables_json, translation, source, updated_at)
       VALUES (?, ?, NULL, ?, 'noun', '[]', '[]', NULL, 'fallback', ?)`)
       .run(learner.learner.id, expressionId, morphology, new Date().toISOString());
-    harness.qualityChecks = [true, true, true];
-    harness.hintQualityChecks = [false, false, false];
+    harness.qualityChecks = [true];
+    harness.hintQualityChecks = [false];
 
     const session = preparePracticeSession(learner.learner, { requestId: crypto.randomUUID(), size: 1 });
     await continuePracticePreparation(learner.learner.id, session.sessionId, { provider: "meta" });
 
-    expect(harness.qualityInputs).toHaveLength(3);
+    expect(harness.qualityInputs).toHaveLength(1);
     expect(harness.qualityInputs.every((input) =>
       input.hintSteps.includes(`Word structure: ${morphology}`))).toBe(true);
     const issued = nextPracticeExercise(learner.learner.id, session.sessionId).exercise;
-    expect(issued).toMatchObject({ taskType: "definition_match", isFallback: true, hintStepCount: 0 });
+    expect(issued).toMatchObject({ taskType: "cloze", isFallback: false, hintStepCount: 0 });
 
     const row = db().prepare(`SELECT exercise_json FROM practice_session_items
       WHERE learner_id = ? AND session_id = ?`).get(learner.learner.id, session.sessionId) as { exercise_json: string };
@@ -777,7 +780,7 @@ describe("practice session API", () => {
       post({ exerciseId: exercise?.exerciseId, answer: submitted, usedHint: true }), params(session.sessionId),
     ));
     expect(answer.answer.correct).toBe(expectedCorrect);
-    if (!expectedCorrect) expect(answer.answer.feedback).toContain("doesn't fit this task");
+    if (!expectedCorrect) expect(answer.answer.feedback).toBe("The expression here is \u201Cadapt\u201D.");
     if (expectedCorrect && submitted !== "adpat") {
       // Correct typed fallback without server/AI feedback: a neutral,
       // substantive line that does not repeat the learner's answer (shown
@@ -860,11 +863,12 @@ describe("practice session API", () => {
     expect(harness.qualityInputs).toEqual(Array.from({ length: 3 }, () => ({
       taskType: "collocation_fill",
       sentence: "They can ___ this issue before Friday.",
-      prompt: "Complete the phrase with an answer that fits.",
+      prompt: "",
       options: null,
       acceptedAnswers: ["resolve"],
       answer: "resolve",
-      example: "They can resolve this issue before Friday.",
+      example: "",
+      situation: "",
       candidateDefinition: "",
       hintSteps: [],
     })));
@@ -2025,13 +2029,21 @@ describe("lesson around the words of the day", () => {
   const ownSentencePositions = (rows: LessonRow[]) =>
     rows.flatMap((row, index) => row.kind === "use_in_sentence" ? [index + 1] : []);
 
+  function expectNoLongRun(rows: LessonRow[]) {
+    for (let index = 2; index < rows.length; index += 1) {
+      expect(new Set(rows.slice(index - 2, index + 1).map((row) => row.kind)).size, rows.map((row) => row.kind).join()).toBeGreaterThan(1);
+    }
+  }
+
   function expectLessonShape(rows: LessonRow[], ownCount: number) {
     expect(rows).toHaveLength(8);
     const positions = ownSentencePositions(rows);
     expect(positions).toHaveLength(ownCount);
-    for (let index = 1; index < positions.length; index += 1) {
-      expect(positions[index] - positions[index - 1]).toBeGreaterThan(1);
-    }
+    expectNoLongRun(rows);
+    // Easy first: the round opens with a choice, and own sentences come after
+    // the first tasks.
+    expect(rows[0].answerMode).toBe("choice");
+    if (ownCount > 0) expect(positions[0]).toBeGreaterThanOrEqual(5);
     if (ownCount > 0) {
       expect(positions.at(-1)).toBe(8);
       expect(rows.at(-1)).toMatchObject({ kind: "use_in_sentence", answerMode: "output" });
@@ -2079,7 +2091,7 @@ describe("lesson around the words of the day", () => {
     }
   });
 
-  it("gives each of three unused words of the day an own-sentence task at places 3, 6 and 8", async () => {
+  it("gives each of three unused words of the day an own-sentence task near the end", async () => {
     const { learner, ids } = seedLearnerDay();
     const daily = dailyIds(learner);
     expect(new Set(daily)).toEqual(new Set(ids.slice(0, 3)));
@@ -2087,7 +2099,7 @@ describe("lesson around the words of the day", () => {
     const { rows } = await prepareLesson(learner);
     printLesson("three unused words of the day", rows, daily, []);
     expectLessonShape(rows, 3);
-    expect(ownSentencePositions(rows)).toEqual([3, 6, 8]);
+    expect(ownSentencePositions(rows)).toEqual([5, 7, 8]);
     expect(new Set(rows.filter((row) => row.kind === "use_in_sentence").map((row) => row.id))).toEqual(new Set(daily));
   });
 
@@ -2100,7 +2112,7 @@ describe("lesson around the words of the day", () => {
     const { rows } = await prepareLesson(learner);
     printLesson("one word of the day used today", rows, daily, [daily[0]]);
     expectLessonShape(rows, 2);
-    expect(ownSentencePositions(rows)).toEqual([4, 8]);
+    expect(ownSentencePositions(rows)).toEqual([7, 8]);
     expect(rows.filter((row) => row.kind === "use_in_sentence").map((row) => row.id).sort())
       .toEqual(daily.slice(1).sort());
   });
@@ -2129,18 +2141,24 @@ describe("lesson around the words of the day", () => {
     expect(rows.every((row) => row.answerMode !== "output")).toBe(true);
   });
 
-  it("keeps daily own-sentence tasks instead of falling back when uniqueness cannot be proved", async () => {
+  it("tries the next situation when one does not fit the word, and logs why", async () => {
     const { learner } = seedLearnerDay();
-    harness.rejectOwnSentenceUniqueness = true;
+    harness.situationQualityChecks = [false];
+    const info = vi.spyOn(console, "info").mockImplementation(() => undefined);
 
     const { rows } = await prepareLesson(learner);
     printLesson("three daily own-sentence tasks with open-answer quality judgments", rows, dailyIds(learner), []);
     expectLessonShape(rows, 3);
-    expect(ownSentencePositions(rows)).toEqual([3, 6, 8]);
+    expect(ownSentencePositions(rows)).toEqual([5, 7, 8]);
     const ownTasks = rows.filter((row) => row.kind === "use_in_sentence");
     expect(ownTasks.every((row) => !row.isFallback && row.isWordOfDay && row.situation)).toBe(true);
-    const qualityCalls = harness.qualityInputs.filter((input) => input.prompt.startsWith("Write a sentence using"));
-    expect(qualityCalls).toHaveLength(3);
+    expect(harness.qualityInputs.filter((input) => input.situation)).toHaveLength(4);
+    const lines = info.mock.calls.filter(([label]) => label === "[gloss] practice task not shown").map(([, body]) => JSON.parse(String(body)));
+    info.mockRestore();
+    expect(lines).toEqual([{
+      step: "quality_check", sessionId: expect.any(String), itemId: expect.any(String),
+      taskType: "use_in_sentence", reasons: ["situation_does_not_fit"],
+    }]);
   });
 
   it("rebuilds an introduction-prepared lesson after a daily word is used", async () => {
@@ -2165,7 +2183,7 @@ describe("lesson around the words of the day", () => {
     expect(ownRows.map((row) => row.id).sort()).toEqual(daily.slice(1).sort());
     const positions = ownSentencePositions(rebuilt.rows);
     expect(positions).toHaveLength(2);
-    expect(positions[1] - positions[0]).toBeGreaterThan(1);
+    expectNoLongRun(rebuilt.rows);
     expect(rebuilt.rows.at(-1)).toMatchObject({ kind: "use_in_sentence", answerMode: "output" });
     expect(rebuilt.rows.filter((row) => row.kind !== "use_in_sentence").every((row) => row.answerMode !== "output")).toBe(true);
   });
@@ -2199,7 +2217,8 @@ describe("lesson around the words of the day", () => {
     db().exec("RELEASE engine_choice");
 
     const { rows } = await prepareLesson(learner, now);
-    expect(rows.map((row) => row.id)).toEqual(engineOrder);
+    expect(rows.map((row) => row.id).sort()).toEqual([...engineOrder].sort());
+    expectNoLongRun(rows);
     expect(ownSentencePositions(rows)).toEqual([]);
   });
 
@@ -2321,7 +2340,8 @@ describe("lesson around the words of the day", () => {
     const secondRows = db().prepare(`SELECT expression_id AS id, task_type AS kind
       FROM practice_session_items WHERE learner_id = ? AND session_id = ? ORDER BY ordinal`)
       .all(learner.learner.id, second.sessionId) as Array<{ id: string; kind: string }>;
-    const secondOwnSentence = secondRows.filter((row) => row.kind === "use_in_sentence");
+    // The same words again, but not the same kind of task twice running.
+    const secondOwnSentence = secondRows.filter((row) => row.kind === "define_in_own_words");
     expect(secondRows).toHaveLength(8);
     expect(secondOwnSentence).toHaveLength(3);
     expect(new Set(secondOwnSentence.map((row) => row.id))).toEqual(new Set(daily));
@@ -2400,7 +2420,7 @@ describe("skipping a task and the per-word round summary", () => {
     const summary = await finish(prepared.sessionId);
     expect(summary.skipped).toBeUndefined();
     expect(summary.words).toEqual([expect.objectContaining({
-      word: "resolve", outcome: "missed", note: "Marked as not known", comesBackText: "later today", checked: true,
+      word: "resolve", outcome: "missed", note: "You did not know it yet", comesBackText: "later today", checked: true,
     })]);
   });
 });

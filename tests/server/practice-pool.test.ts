@@ -7,8 +7,8 @@ import { newId } from "@/server/ids";
 import { AiDisabledError, BudgetExhaustedError, NotFoundError, QuotaExceededError } from "@/server/errors";
 import { ModelOutputError } from "@/server/models/errors";
 import { MOCK_AMBIGUITY_MARKER } from "@/server/models/mock-provider";
-import { gapNeedsVerbEnding, inspectBundle, parseBundle, shuffleChoiceOptions, takePoolExercise } from "@/server/practice/exercise-pool";
-import { practiceExercisePassesQuality } from "@/server/practice/quality-check";
+import { gapMixesTenses, gapNeedsVerbEnding, inspectBundle, parseBundle, shuffleChoiceOptions, takePoolExercise } from "@/server/practice/exercise-pool";
+import { checkPracticeExercise, type CheckedExercise } from "@/server/practice/quality-check";
 import { choosePracticeTask } from "@/server/practice/pedagogy";
 import { normalizeForMatch } from "@/server/practice/text";
 import { starterSet } from "@/server/learning/starter";
@@ -18,6 +18,14 @@ import { createTempDb, insertLearner } from "./helpers/db";
 const TARGET = "take a rain check";
 const MEANING = "politely decline now and accept later";
 const AT = new Date("2026-11-02T00:00:00.000Z");
+
+const reasonsFor = async (...[input, deps]: [
+  { learnerId: string; target: string; meaning: string; exercise: Omit<CheckedExercise, "taskType"> & { taskType?: string } & Record<string, unknown>; taskType?: string },
+  Parameters<typeof checkPracticeExercise>[1],
+]) => {
+  const taskType = (input.taskType ?? input.exercise.taskType ?? "context_recall") as CheckedExercise["taskType"];
+  return (await checkPracticeExercise({ ...input, exercise: { ...input.exercise, taskType } }, deps)).reasons;
+};
 
 // Reservations and their dispatch must land in the same UTC day; the transport
 // checks the reservation's day against the real clock at send time.
@@ -144,12 +152,12 @@ describe("practice exercise pool", () => {
       example: "We had to adapt when the schedule changed.",
     };
     try {
-      await expect(practiceExercisePassesQuality({
+      await expect(reasonsFor({
         learnerId: state.learnerId,
         target: "adapt",
         meaning: "change to fit a new situation",
         exercise,
-      }, { db: state.db, now: AT, config: { ...state.config, modelMock: true } })).resolves.toBe(true);
+      }, { db: state.db, now: AT, config: { ...state.config, modelMock: true } })).resolves.toEqual([]);
     } finally { state.cleanup(); }
   });
 
@@ -187,13 +195,13 @@ describe("practice exercise pool", () => {
           acceptedAnswers: [...fixture.acceptedAnswers], answer: fixture.answer,
           hint: "A concise clue.", example: fixture.example, taskType: fixture.taskType,
         };
-        await expect(practiceExercisePassesQuality({
+        await expect(reasonsFor({
           learnerId: state.learnerId,
           target: fixture.target,
           meaning: "a concise English definition",
           exercise,
           taskType: fixture.taskType,
-        }, { db: state.db, now: AT, config })).resolves.toBe(fixture.expected);
+        }, { db: state.db, now: AT, config })).resolves.toHaveLength(fixture.expected ? 0 : 1);
       }
     } finally { state.cleanup(); }
   });
@@ -210,46 +218,35 @@ describe("practice exercise pool", () => {
       taskType: "definition_match", qualityDefinition: "The instructions were so vague that nobody could understand them.",
     };
     try {
-      await expect(practiceExercisePassesQuality({
+      await expect(reasonsFor({
         learnerId: state.learnerId, target: TARGET, meaning: MEANING, exercise: base,
         taskType: "definition_match",
-      }, { db: state.db, now: AT, config })).resolves.toBe(false);
+      }, { db: state.db, now: AT, config })).resolves.not.toEqual([]);
 
       const ambiguous = {
         ...base,
         sentence: `A plan is postponed until a later date. ${MOCK_AMBIGUITY_MARKER}`,
         qualityDefinition: "A plan is postponed until a later date.",
       };
-      await expect(practiceExercisePassesQuality({
+      await expect(reasonsFor({
         learnerId: state.learnerId, target: TARGET, meaning: MEANING, exercise: ambiguous,
         taskType: "definition_match",
-      }, { db: state.db, now: AT, config })).resolves.toBe(false);
+      }, { db: state.db, now: AT, config })).resolves.not.toEqual([]);
     } finally { state.cleanup(); }
   });
 
   it.each([
-    ["placeholder", ["the answer (verb) + the answer (noun)"], "Try a useful clue."],
-    ["loss morphology error", ["loss: noun formed from the verb lose + -s suffix"], "Try a useful clue."],
-    ["owe morphology error", ["owe: past tense owes, owed"], "Try a useful clue."],
-    ["grammar error", ["Employees were encouraged work from home."], "Try a useful clue."],
-    ["repeated question", ["What does the expression mean in this situation?"], "What does the expression mean in this situation?"],
-    ["short repeated question", ["Common phrases: run an"], "run an"],
-  ])("rejects a %s hint before storing the exercise", async (_name, hintSteps, prompt) => {
+    ["placeholder", ["the answer (verb) + the answer (noun)"]],
+    ["loss morphology error", ["loss: noun formed from the verb lose + -s suffix"]],
+    ["owe morphology error", ["owe: past tense owes, owed"]],
+    ["grammar error", ["Employees were encouraged work from home."]],
+  ])("drops the hints, not the task, after a %s", async (_name, hintSteps) => {
     const state = setup();
-    const config = { ...state.config, modelMock: true };
     try {
-      await expect(practiceExercisePassesQuality({
-        learnerId: state.learnerId,
-        target: "resolve",
-        meaning: "find a solution to a problem",
-        taskType: "use_in_sentence",
-        exercise: {
-          id: newId(), expressionId: state.expressionId, rung: 4,
-          sentence: "A learner describes a useful action.", prompt,
-          options: null, acceptedAnswers: null, answer: "resolve", hint: "", example: "They resolved it today.",
-          hintSteps,
-        },
-      }, { db: state.db, now: AT, config })).resolves.toBe(false);
+      await expect(checkPracticeExercise({
+        learnerId: state.learnerId, target: "resolve", meaning: "find a solution to a problem",
+        exercise: { taskType: "use_in_sentence", sentence: "", options: null, acceptedAnswers: null, answer: "resolve", hintSteps },
+      }, { db: state.db, now: AT, config: { ...state.config, modelMock: true } })).resolves.toMatchObject({ reasons: [], hintsUsable: false });
     } finally { state.cleanup(); }
   });
 
@@ -257,7 +254,7 @@ describe("practice exercise pool", () => {
     const state = setup();
     const config = { ...state.config, modelMock: true };
     try {
-      await expect(practiceExercisePassesQuality({
+      await expect(reasonsFor({
         learnerId: state.learnerId,
         target: "work from home",
         meaning: "do your job at home",
@@ -269,7 +266,7 @@ describe("practice exercise pool", () => {
           options: null, acceptedAnswers: ["work from home"], answer: "work from home",
           hint: "Try the phrase.", example: "Employees were encouraged work from home to improve retention.",
         },
-      }, { db: state.db, now: AT, config })).resolves.toBe(false);
+      }, { db: state.db, now: AT, config })).resolves.not.toEqual([]);
     } finally { state.cleanup(); }
   });
 
@@ -326,12 +323,12 @@ describe("practice exercise pool", () => {
       example: "If you add more heat, the metal's temperature will go up.",
     });
     try {
-      await expect(practiceExercisePassesQuality({
+      await expect(reasonsFor({
         learnerId: state.learnerId,
         target,
         meaning: "increase",
         exercise,
-      }, { db: state.db, now: AT, config })).resolves.toBe(false);
+      }, { db: state.db, now: AT, config })).resolves.not.toEqual([]);
       const reservation = state.db.prepare("SELECT role, max_cost_micros, status FROM usage_reservations WHERE learner_id = ?")
         .get(state.learnerId);
       expect(reservation).toMatchObject({ role: "practice_quality", status: "settled" });
@@ -358,12 +355,12 @@ describe("practice exercise pool", () => {
       example: "They started a risky venture together last year.",
     };
     try {
-      await expect(practiceExercisePassesQuality({
+      await expect(reasonsFor({
         learnerId: state.learnerId,
         target: "risky",
         meaning: "involving possible danger or loss",
         exercise,
-      }, { db: state.db, now: AT, config })).resolves.toBe(false);
+      }, { db: state.db, now: AT, config })).resolves.not.toEqual([]);
     } finally { state.cleanup(); }
   });
 
@@ -383,12 +380,12 @@ describe("practice exercise pool", () => {
       example: "We stopped to enjoy the view from the hill.",
     };
     try {
-      await expect(practiceExercisePassesQuality({
+      await expect(reasonsFor({
         learnerId: state.learnerId,
         target: "enjoy",
         meaning: "take pleasure in something",
         exercise,
-      }, { db: state.db, now: AT, config })).resolves.toBe(false);
+      }, { db: state.db, now: AT, config })).resolves.not.toEqual([]);
     } finally { state.cleanup(); }
   });
 
@@ -408,12 +405,12 @@ describe("practice exercise pool", () => {
       example: "After lunch you could enjoy a walk in the park.",
     };
     try {
-      await expect(practiceExercisePassesQuality({
+      await expect(reasonsFor({
         learnerId: state.learnerId,
         target: "enjoy",
         meaning: "take pleasure in something",
         exercise,
-      }, { db: state.db, now: AT, config })).resolves.toBe(false);
+      }, { db: state.db, now: AT, config })).resolves.not.toEqual([]);
     } finally { state.cleanup(); }
   });
 
@@ -635,6 +632,13 @@ describe("practice exercise pool", () => {
     expect(parseBundle(JSON.stringify({ wordData: bundle().wordData, exercises }), TARGET, MEANING, new Set())?.exercises).toHaveLength(4);
   });
 
+  it("keeps a meaning question that uses another form of the expression", () => {
+    const item = { ...bundle().exercises[0], sentence: "The oven timer went off just as I opened the door.", example: "", answer: "start ringing suddenly",
+      options: ["start ringing suddenly", "leave a place quickly", "become very angry", "stop working properly"] };
+    const { accepted } = inspectBundle(JSON.stringify({ wordData: { ...bundle().wordData, collocations: [], confusables: [] }, exercises: [item] }), "go off", "start ringing suddenly", new Set());
+    expect(accepted.map((exercise) => exercise.example)).toEqual(["The oven timer went off just as I opened the door."]);
+  });
+
   it("drops broken fields, leaked targets, duplicates and recent sentences independently", () => {
     const valid = bundle("mixed").exercises;
     const metadata = bundle().wordData;
@@ -756,6 +760,17 @@ describe("frames that need a verb ending", () => {
       "The alarm will ___ at six.", "The alarms ___ at six.", "Did the alarm ___ last night?", "I heard the alarm ___.",
       "We had to ___ a delay.", "She can't ___ now.", "The police ___ the suspect.", "They often ___ excuses.", "The kids often ___ excuses.", "The oven timer will ___ soon.", "After the break we ___ again.", "Please ___ and finish.",
     ]) expect(gapNeedsVerbEnding(good), good).toBe(false);
+  });
+
+  it("spots a gap whose sentence mixes past and future", () => {
+    for (const bad of [
+      "When the rain stopped, the children will ___ playing in the park.", "After the lights went out, we can ___ the game.",
+      "During the hike, we realized we will ___ water after the next mile.",
+    ]) expect(gapMixesTenses(bad), bad).toBe(true);
+    for (const good of [
+      "When the rain stops, the children will ___ playing in the park.", "The car is damaged, so it will ___ soon.",
+      "When you need help, I will ___ your dog.", "When the printer is used a lot, it can ___ ink quickly.", "When the pieces are mixed up, you can ___ the picture.", "After the meeting, we will ___ the plan.", "When it stopped, we had to ___ the trip.", "The teacher said we can ___ the answer.",
+    ]) expect(gapMixesTenses(good), good).toBe(false);
   });
 
   it("drops such a frame for a verb and keeps it for other expressions", () => {

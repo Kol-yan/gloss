@@ -39,8 +39,15 @@ export function contextualMeaning(word: string, meaning: string): string {
 // or the entry's example when the learner practises the entry's own meaning.
 export function curatedExampleFor(word: string, meaning: string): string | null {
   const split = shownSenseFor(word, meaning);
-  if (split) return split.shown.example ?? null;
   const entry = starterEntry(word);
+  // A saved meaning that no curated sense describes has no curated example:
+  // the first sense would show the word in another meaning.
+  if (split) {
+    const wanted = new Set(senseTokens(meaning).filter((token) => !GENERIC_TOKENS.has(token)));
+    const known = normalizeForMatch(entry?.definition ?? "") === normalizeForMatch(meaning) ||
+      senseTokens(`${split.shown.gloss} ${split.shown.example ?? ""}`).some((token) => wanted.has(token));
+    return known ? split.shown.example ?? null : null;
+  }
   return entry && normalizeForMatch(entry.definition) === normalizeForMatch(meaning) ? entry.example : null;
 }
 

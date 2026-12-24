@@ -17,7 +17,7 @@ import { reserve } from "../budget";
 import { starterEntry } from "../learning/starter";
 import { gapHasContext, givesMeaningAway } from "./content-rules";
 import { practiceHintLeaks } from "./hints";
-import { logPracticeFailure, type PracticeFailureIds } from "./log";
+import { logPracticeFailure, logPracticeRejection, type PracticeFailureIds } from "./log";
 import { pointsToAnotherSense, shownSenseFor } from "./senses";
 import { containsPhrase, containsPhraseForm, normalizeForMatch } from "./text";
 import { pickVariant } from "./variant-rotation";
@@ -107,13 +107,13 @@ export function practicePoolSchema(rung: PoolExercise["rung"]) {
 const DAY_MS = 7 * 24 * 60 * 60 * 1000;
 const MAX_POOL_ROWS = 32;
 
-const CHOICE_RULE = "wrongOptions are three distinct expressions that are clearly wrong in this exact text: no synonyms, no near-synonyms, nothing that could also fit. They may share the grammatical shape of the target, never its meaning.";
-const GAP_RULE = `The sentence has exactly one ___ gap and the target nowhere else. It must be grammatical with the exact target, unchanged, in the gap: choose the subject, tense and frame so that no ending has to be added. Only when the target is a verb, put "will", "can", "should", "to" or a plural subject right before the gap ("the alarm will ___", "they often ___"), never a singular subject ("the alarm ___", "she ___") or a past event. Never put a pronoun object right after a gap for a phrasal verb. When the target is a linking or time phrase, put the gap where the phrase naturally stands, usually at the start of a clause ("Dinner is in the oven; ___, set the table"), never between "will" or "can" and a verb. The words around the gap must describe a concrete situation that only the target completes. A bare frame such as "You say, 'You should ___.'" fits anything and is wrong; "My phone battery is at 2%, so it will ___ before I get home" is right.`;
+const CHOICE_RULE = "wrongOptions are three distinct expressions that are clearly wrong in this exact text: no synonyms, no near-synonyms, nothing that could also fit. For a nurse who will 'look after' a patient, 'help out', 'visit' and 'check on' are all wrong choices, because each one fits too. When the target describes something, the wrong choices cannot be other describing words that make sense there: 'The soup is ___' takes 'delicious' as well as 'all right'. They may share the grammatical shape of the target, never its meaning.";
+const GAP_RULE = `The sentence has exactly one ___ gap and the target nowhere else. It must be grammatical with the exact target, unchanged, in the gap: choose the subject, tense and frame so that no ending has to be added. Only when the target is a verb, put "will", "can", "should", "to" or a plural subject right before the gap ("the alarm will ___", "they often ___"), never a singular subject ("the alarm ___", "she ___") or a past event. The whole sentence then stays in the present or future: "When the rain stops, the children will ___" is right, "When the rain stopped, the children will ___" is wrong. Never put a pronoun object right after a gap for a phrasal verb. When the target is a linking or time phrase, put the gap where the phrase naturally stands, usually at the start of a clause ("Dinner is in the oven; ___, set the table"), never between "will" or "can" and a verb. The words around the gap must describe a concrete situation that only the target completes. A bare frame such as "You say, 'You should ___.'" fits anything and is wrong; "My phone battery is at 2%, so it will ___ before I get home" is right.`;
 
 const RUNG_RULES: Record<PoolExercise["rung"], string> = {
   1: `The learner sees the sentence and chooses what the target means in it.
-sentence uses the target in the exact supplied form, never inflected, in an everyday situation, in exactly the supplied meaning and no other sense. It never explains, defines or paraphrases the target: "The word 'send' means to make something go to another place" is wrong, "Please send me the photos from the trip" is right.
-wrongOptions are three distinct wrong meanings, written in the same form and about the same length as the supplied meaning. Each is believable for a learner who does not know the target: the same kind of thing (an action, a quality, a time), never a random activity such as "clean the house". None of them may fit the sentence.`,
+sentence uses the target in the exact supplied form, never inflected, in an everyday situation, in exactly the supplied meaning and no other sense. It never explains, defines or paraphrases the target: "The word 'send' means to make something go to another place" is wrong, "Please send me the photos from the trip" is right. The people and things in the sentence match the meaning: with the meaning "take care of someone", write about a child or a friend, never about luggage.
+wrongOptions are three distinct wrong meanings, written in the same form and about the same length as the supplied meaning, never shorter or longer than it by more than three words. Each is believable for a learner who does not know the target: the same kind of thing (an action, a quality, a time), never a random activity such as "clean the house". None of them may fit the sentence, and none may be true of the target in it: for "Please keep the receipt" given as "continue to have something", the option "store safely" is wrong, because it fits too.`,
   2: `The learner reads a definition and chooses the expression it defines.
 sentence is a concise dictionary-style definition of the supplied meaning, in new words, without the target. It is never an example sentence or a situation.
 ${CHOICE_RULE}
@@ -122,7 +122,7 @@ example is one natural sentence that uses the exact target.`,
 ${GAP_RULE}
 ${CHOICE_RULE} If the gap follows "a" or "an", all options must fit that article equally well.`,
   4: `The learner writes the target from memory.
-context is one or two sentences about a concrete situation in which people would use the target. It does not contain the target or a gap.
+context is one or two short sentences about a concrete moment. Anyone who reads it should want to say the target, in exactly the supplied meaning: for "look after", "Your neighbors go on vacation and their dog stays at home" is right; for "agree with", "Tom raised his hand to show he understood" is wrong, because nobody gave an opinion. It is a statement, never a question or a request to the learner. It does not contain the target or a gap.
 acceptedAnswers lists every expression, one to four, that would be a right answer for this context and the supplied meaning, including the exact target. Make the context specific enough for the list to be complete.
 sentence is a separate fill-in sentence that makes sense without the context. ${GAP_RULE}
 fillAnswers lists every string, one to four, that grammatically and naturally fills the gap, including the exact target. Leave it empty when no short, complete list exists.`,
@@ -136,14 +136,21 @@ wordData: a short factual origin note and a word-structure note, both without th
 Use different everyday situations in each exercise and simple B1 vocabulary around the target. No markdown. Return JSON only.`;
 }
 
-export const PRACTICE_POOL_PROMPT_VERSION = "practice-pool-v3";
+export const PRACTICE_POOL_PROMPT_VERSION = "practice-pool-v7";
+
+// A wrong meaning of a very different length stands out, so it is rejected
+// later; the model keeps to a number better than to "about the same".
+function lengthRule(rung: PoolExercise["rung"], meaning: string): string {
+  const count = clean(meaning).split(" ").length;
+  return rung === 1 ? `\nThe meaning has ${count} words. Every wrong option has ${Math.max(1, count - 3)} to ${count + 3} words.` : "";
+}
 
 export function buildPoolMessages(input: {
   expression: string; meaning: string; rung: PoolExercise["rung"]; recentSentences: readonly string[]; nonce: string;
 }): ChatMessage[] {
   return [
     { role: "system", content: systemPrompt(input.rung) },
-    { role: "user", content: `<expression>${clean(input.expression)}</expression>\n<meaning>${clean(input.meaning)}</meaning>\n<recent_sentences_json>${JSON.stringify(input.recentSentences)}</recent_sentences_json>\nVariation nonce: ${input.nonce}. Avoid repeating these prior sentences and vary the new contexts.` },
+    { role: "user", content: `<expression>${clean(input.expression)}</expression>\n<meaning>${clean(input.meaning)}</meaning>\n<recent_sentences_json>${JSON.stringify(input.recentSentences)}</recent_sentences_json>${lengthRule(input.rung, input.meaning)}\nVariation nonce: ${input.nonce}. Avoid repeating these prior sentences and vary the new contexts.` },
   ];
 }
 
@@ -169,7 +176,7 @@ export function isDefinitionalExampleText(value: string, expression: string): bo
 
 function showableExample(value: string, expression: string): boolean {
   const text = value.replace(/[*_`]+/g, "");
-  return Boolean(text.trim()) && !/_{2,}/.test(text) && !isDefinitionalExampleText(text, expression) && containsPhrase(text, expression) && /[.!?]["')\]]?\s*$/.test(text);
+  return Boolean(text.trim()) && !/_{2,}/.test(text) && !isDefinitionalExampleText(text, expression) && containsPhraseForm(text, expression) && /[.!?]["')\]]?\s*$/.test(text);
 }
 
 // Domains where two different expressions can both fill the same definition
@@ -234,6 +241,15 @@ export function gapNeedsVerbEnding(sentence: string): boolean {
   const match = SUBJECT_BEFORE_GAP.exec(sentence);
   if (!match || BARE_VERB_BEFORE.test(match[1] ?? "")) return false;
   return !(match[2] ?? "").split(/\s+/).filter(Boolean).some((word) => NOT_A_SINGULAR_SUBJECT.test(word));
+}
+
+// "is used" is not past, so a form of "be" may not stand before it.
+const PAST_VERB = "(?:(?<!\\b(?:is|are|am|be|been|being|gets?)\\s)(?!need|feed|speed|bed|red|hundred)\\w+ed|was|were|had|did|went|came|got|saw|said|began|broke|left|ran|told|took|found|felt|heard|fell|made|knew|thought)";
+const PAST_THEN_FUTURE = new RegExp(`\\b(?:when|while|after|before|once|as soon as)\\s(?:[^,.;]*\\s)?${PAST_VERB}\\b[^.;]*\\b(?:will|can)\\s+___|\\b(?:realized|noticed|knew|thought)\\s(?:that\\s)?(?:\\w+\\s){1,3}will\\s+___`, "i");
+
+// "When the rain stopped, the children will ___" is wrong with any answer.
+export function gapMixesTenses(sentence: string): boolean {
+  return PAST_THEN_FUTURE.test(sentence);
 }
 
 // Only a base-form verb can lack an ending. An unknown word type is left alone.
@@ -327,7 +343,7 @@ function hintDisclosure(input: { hint: string; expression: string; meaning: stri
 
 export type PoolRejectionReason =
   | "shape" | "ambiguous_options" | "rung1_frame" | "rung2_frame" | "rung3_frame" | "rung4_frame"
-  | "rung4_context" | "gives_meaning_away" | "gap_without_context" | "verb_ending" | "options" | "sense_context" | "length" | "repeated";
+  | "rung4_context" | "gives_meaning_away" | "gap_without_context" | "verb_ending" | "mixed_tenses" | "options" | "sense_context" | "length" | "repeated";
 
 export interface PoolRejection { index: number; reason: PoolRejectionReason }
 
@@ -407,10 +423,11 @@ function parseExercise(raw: unknown, expression: string, meaning: string): Gener
     // A model may write the sentence with a gap instead of the expression.
     // Showing the expression is what rung 1 is about, so the gap is filled
     // with the target rather than losing the exercise.
-    if ((exercise.sentence.match(/___/g) ?? []).length === 1 && !containsPhrase(exercise.sentence, expression)) {
+    if ((exercise.sentence.match(/___/g) ?? []).length === 1 && !containsPhraseForm(exercise.sentence, expression)) {
       exercise.sentence = exercise.sentence.replace("___", expression);
     }
-    if (!containsPhrase(exercise.sentence, expression) || !exercise.options || exercise.options.length !== 4 ||
+    // The card marks another form of it too, so "The alarm went off" is a good sentence.
+    if (!containsPhraseForm(exercise.sentence, expression) || !exercise.options || exercise.options.length !== 4 ||
       normalizeForMatch(exercise.answer) !== normalizeForMatch(meaning) ||
       !meaningOptionsAreComparable(exercise.options.filter((option) => normalizeForMatch(option) !== normalizeForMatch(exercise.answer)), meaning)) return "rung1_frame";
   } else if (exercise.rung === 2) {
@@ -500,6 +517,10 @@ export function inspectBundle(
     const exercise = parseExercise(completeDraft(raw, rung, expression, meaning), expression, meaning);
     if (typeof exercise === "string") {
       rejections.push({ index, reason: exercise });
+      continue;
+    }
+    if (exercise.rung >= 3 && gapMixesTenses(exercise.sentence)) {
+      rejections.push({ index, reason: "mixed_tenses" });
       continue;
     }
     if (exercise.rung >= 3 && baseVerb && gapNeedsVerbEnding(exercise.sentence)) {
@@ -629,7 +650,8 @@ export async function takePoolExercise(
             reasoningEffort: PRACTICE_GENERATION_ROLE.reasoningEffort, timeoutMs: PRACTICE_POOL_TIMEOUT_MS,
           },
           parse: (content) => {
-            const bundle = parseBundle(content, target.text, target.meaning, recent.hashes, rung);
+            const { bundle, rejections } = inspectBundle(content, target.text, target.meaning, recent.hashes, rung);
+            if (rejections.length) logPracticeRejection("drop_generated", { rung, reasons: rejections.map(({ reason }) => reason) }, deps.failureIds);
             if (bundle && !bundle.exercises.some((exercise) => exercise.rung === rung)) {
               return null;
             }

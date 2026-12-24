@@ -31,7 +31,8 @@ export function givesMeaningAway(sentence: string, expression: string, meaning: 
   if (!target) return false;
   // Normalized text has no quotes, so "The word 'send' means ..." reads plainly.
   if (new RegExp(` ${target} +(?:${DEFINING}) `, "u").test(text) ||
-    new RegExp(` (?:the|this|our|a) (?:word|expression|phrase|verb|noun|idiom|term|adjective|adverb) ${target} `, "u").test(text)) return true;
+    new RegExp(` (?:the|this|our|a) (?:word|expression|phrase|verb|noun|idiom|term|adjective|adverb) ${target} `, "u").test(text) ||
+    new RegExp(`^ to ${target}(?: [^ ]+){0,4} (?:is to|means) `, "u").test(text)) return true;
   const own = new Set(contentWords(expression));
   const wanted = [...new Set(contentWords(meaning))].filter((word) => !own.has(word));
   if (wanted.length === 0 || (gap && wanted.length === 1)) return false;
