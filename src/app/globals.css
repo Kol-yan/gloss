@@ -37,8 +37,8 @@
   /* Four radii plus the pill (rounded-full). */
   --radius-*: initial;
   /* gloss-tokens:begin web-light (generated from brand/tokens.json by brand/generate.mjs; edit the JSON) */
-  --color-paper: #f4efe7;
-  --color-paper-deep: #efe7db;
+  --color-paper: #f8f5f0;
+  --color-paper-deep: #f4f0e9;
   --color-card: #fffdf8;
   --color-surface: #fffaf3;
   --color-white: #fffdf8;
