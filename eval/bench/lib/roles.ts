@@ -21,6 +21,7 @@ import {
 import { givesMeaningAway } from "@/server/practice/content-rules";
 import { buildQualityMessages, parseQuality, practiceQualitySchema, type CheckedExercise } from "@/server/practice/quality-check";
 import { curatedExampleFor } from "@/server/practice/senses";
+import { revealsPhrase } from "@/server/practice/text";
 import { buildPracticeFeedbackLines } from "@/server/practice/sessions";
 import { resolveProofread } from "@/server/proofread/edits";
 import { buildProofreadMessages, PROOFREAD_PROMPT_VERSION } from "@/server/proofread/prompt";
@@ -209,7 +210,7 @@ const practicePool: RoleAdapter<"practice-pool"> = {
       reservationRole: "practice_pool",
       tier,
       messages: buildPoolMessages({ expression: item.expression, meaning: item.meaning, rung: item.rung, recentSentences: [], nonce: item.id }),
-      jsonSchema: practicePoolSchema(item.rung),
+      jsonSchema: practicePoolSchema(item.rung, item.expression),
       maxTokens: PRACTICE_GENERATION_ROLE.maxTokens,
       temperature: PRACTICE_GENERATION_ROLE.temperature,
       reasoningEffort: PRACTICE_GENERATION_ROLE.reasoningEffort,
@@ -220,9 +221,10 @@ const practicePool: RoleAdapter<"practice-pool"> = {
     const task = recordedTask(item);
     if (task) {
       const verdict = parseQuality(content, task, item.meaning);
-      // The app's own rule comes before the model's check, for the same tasks.
+      // The app's own rules come before the model's check, for the same tasks.
       const explains = task.taskType !== "definition_match" && givesMeaningAway(task.sentence, item.expression, item.meaning);
-      const shown = verdict?.reasons.length === 0 && !explains;
+      const reveals = task.taskType !== "meaning_recognition" && revealsPhrase(`${task.sentence.replace("___", ",")} ${task.situation ?? ""}`, item.expression);
+      const shown = verdict?.reasons.length === 0 && !explains && !reveals;
       const { sentence, situation, options, expected } = item.recorded!;
       const right = verdict !== null && shown === (expected === "show");
       return {

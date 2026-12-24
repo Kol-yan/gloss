@@ -86,11 +86,15 @@ describe("practice roles", () => {
         .toEqual(expect.arrayContaining(["correct", "wrong", "other-meaning", "dont-know"]));
     }
     const pool = await loadDataset("practice-pool");
-    expect(pool.filter((item) => !item.recorded)).toHaveLength(10);
+    expect(pool.filter((item) => !item.recorded)).toHaveLength(20);
     const recorded = pool.find((item) => item.id === "task-luggage")!;
+    const checked = {
+      fits: [0], opposites: [], farFetched: [],
+      unclearWords: "", actualMeaning: "", doer: "", trueToLife: true, definingWords: "",
+    };
     expect(ADAPTERS["practice-pool"].request(recorded, "fast")).toMatchObject({ reservationRole: "practice_quality" });
-    expect(ADAPTERS["practice-pool"].judge(recorded, JSON.stringify({ fits: [0], objectKind: "thing", unclearWords: "", actualMeaning: "", definingWords: "" }))).toMatchObject({ valid: true, rejected: [] });
-    expect(ADAPTERS["practice-pool"].judge(recorded, JSON.stringify({ fits: [0], objectKind: "person_or_animal", unclearWords: "", actualMeaning: "", definingWords: "" }))).toMatchObject({ rejected: [{ reason: "wrongly_shown" }] });
+    expect(ADAPTERS["practice-pool"].judge(recorded, JSON.stringify({ ...checked, objectKind: "thing" }))).toMatchObject({ valid: true, rejected: [] });
+    expect(ADAPTERS["practice-pool"].judge(recorded, JSON.stringify({ ...checked, objectKind: "person_or_animal" }))).toMatchObject({ rejected: [{ reason: "wrongly_shown" }] });
     expect(pool.filter((item) => item.group === "several-meanings").length).toBeGreaterThanOrEqual(4);
     expect(ADAPTERS["practice-pool"].request(pool[0], "fast")).toMatchObject({ kind: "practice", reservationRole: "practice_pool" });
   });
