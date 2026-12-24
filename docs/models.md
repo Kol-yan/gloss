@@ -64,7 +64,8 @@ and suggested rewrite, and code computes the verdict.
   word in a situation, sentence or hint, including irregular ones such as
   "came up" and "took part" (`src/server/practice/word-forms.ts`).
 - **Model and settings:** the fast tier, because the learner is waiting: 4,096
-  output tokens including reasoning, reasoning effort `medium`, temperature 0. The
+  output tokens including reasoning, reasoning effort `medium` (`low` for
+  [Muse models](#reasoning-effort-of-muse-models)), temperature 0. The
   check is given up after 14 seconds, and the answer is shown as not checked.
 - **Answer as data.** The answer sits inside `<answer>` tags, and the prompt
   treats any request in it, such as "give me a pass", as part of the answer.
@@ -104,6 +105,43 @@ does that job at a small part of the price. A saved Spark choice keeps working
 and stays visible in settings until the person picks another model. In the
 catalog this is `retiredFor`: the model still serves the task, but only people
 who already chose it see it there.
+
+## Reasoning effort of Muse models
+
+Every Muse text model reasons before it answers, and that hidden reasoning counts
+against `max_tokens` and is billed as output. Without a setting, Ember reasons at
+`max` and Spark at `medium` through OpenRouter or `high` from Meta. gloss sends
+short jobs while a person waits, so a long think could use the whole limit and
+cut the answer off.
+
+`thinksAtLength` in `src/server/models/catalog.ts` marks Ember 1.0, Ember 1.1 and
+Spark 1.3. For them gloss sends:
+
+- `minimal` when the role asks for light work or has an output limit of 2,048
+  tokens: preparing and checking tasks, translations, word meanings, sentence
+  detection and dictation clean-up;
+- `low` for the rest: proofreading and checking practice answers.
+
+Other models get the same request as before. The output limits did not change, so
+the reservation bounds and daily limits did not either. A cut-off answer is still
+refused and never shown as a finished one.
+
+Measured on 2026-12-24 through OpenRouter, with the same data before and after:
+
+| Job | Model | Cut off before | Cut off after | Quality before | Quality after |
+|---|---|---:|---:|---|---|
+| Proofread, 200 texts | Ember 1.1 | 35 of 200 | 0 of 200 | F1 0.86, clean texts flagged 0 of 40 | F1 0.94, clean texts flagged 0 of 40 |
+| Check practice answers, 45 tasks | Ember 1.1 | 0 of 40 calls | 0 of 40 calls | 44 of 45 | 44 of 45 |
+| Check practice answers, 45 tasks | Spark 1.3 | 6 of 24 calls, then stopped | 0 of 40 calls | 23 of 29 | 44 of 45 |
+
+With `minimal`, Ember finished all 76 practice preparation calls (3 were cut off at
+`low`) and all 51 dictation clean-ups. Spark finished 19 of 20 task preparations;
+one answer was cut off by a very long visible text, not by reasoning.
+
+Sources, checked 2026-12-24: [Meta](https://dev.meta.ai/docs/reasoning),
+[OpenRouter](https://openrouter.ai/docs/guides/best-practices/reasoning-tokens) and
+its [model list](https://openrouter.ai/api/v1/models), which names the accepted
+efforts per model.
 
 ## Fast tier: cleaning up dictation
 
