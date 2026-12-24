@@ -7,6 +7,8 @@ import { extensionApi } from "./extension-api.mjs";
 // - checksOffSites: host names where the learner turned writing checks off.
 // - checksPausedSites: host names paused for a while, { host: resumeAtMs }.
 // - dictionaryWords: the learner's device-local personal spelling dictionary.
+// - dismissedFindings: keyed hashes of dismissed on-device findings, see
+//   dismissals.mjs.
 // No page text, page address or credential is ever stored.
 export const DEFAULT_SETTINGS = Object.freeze({
   appOrigin: DEFAULT_ORIGIN,

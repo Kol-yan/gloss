@@ -480,11 +480,13 @@ export function reduceLearningEvents(
     if (previous && JSON.stringify(previous) !== JSON.stringify(event)) throw new TypeError("Conflicting learning event id");
     byId.set(event.eventId, event);
   }
-  const events = [...byId.values()].sort(compareLearningEvents);
+  const events = inReplayOrder([...byId.values()]);
   const states = new Map<string, WordProgressState>();
   const identitiesByWord = new Map(identities.map((item) => [item.wordId, item.normalized]));
   const successStreak = new Map<string, number>();
+  const seededByText = new Map<string, { wordId: string; deviceId: string }>();
   const ownUseEvents: LearningEvent[] = [];
+  let lastKnown: LearningEvent | null = null;
   const answersBySourceId = new Map<string, LearningEvent>();
   for (const event of events) {
     if (event.kind === "practice_answer") {
@@ -529,9 +531,8 @@ export function reduceLearningEvents(
     }
     if (event.kind === "word_introduced" && event.wordId && event.replayable) {
       const word = states.get(event.wordId);
-      if (word) {
-        word.introducedOn = (event.payload as { introducedOn: string }).introducedOn;
-      }
+      // A word can be offered as new again on a later day; its first day stays.
+      if (word) word.introducedOn ??= (event.payload as { introducedOn: string }).introducedOn;
       continue;
     }
     if (event.kind === "practice_reaction" || event.kind === "word_hidden") {
@@ -546,23 +547,32 @@ export function reduceLearningEvents(
       const word = states.get(event.wordId);
       const rating = (event.payload as { rating: string }).rating;
       if (word && word.status !== "hidden" && rating === "actively_using") {
-        const known = markKnown(toStoredWord(word, 0), new Date(event.occurredAt));
-        word.status = known.status;
-        word.rung = known.rung;
-        word.consecutiveErrors = 0;
-        word.nextAt = known.comesBackAt;
-        word.knownSince = known.knownSince;
-        word.updatedAt = event.occurredAt;
+        applyKnown(word, event.occurredAt);
+        lastKnown = event;
       }
       continue;
     }
     if (event.kind === "word_state_seed" && event.wordId && event.replayable) {
+      // A corrected Word check answer replaces the word with a new one for the
+      // same text. One device never keeps both.
+      const key = normalizedKey(event.wordId, identitiesByWord);
+      const previous = seededByText.get(key);
+      if (previous && previous.wordId !== event.wordId && previous.deviceId === event.deviceId) states.delete(previous.wordId);
+      seededByText.set(key, { wordId: event.wordId, deviceId: event.deviceId });
       states.set(event.wordId, seedState(event.wordId, event.payload as StateSeedPayload));
       continue;
     }
     if (event.kind === "real_use_sync" && event.wordId && event.replayable) {
       const word = states.get(event.wordId);
-    if (word) applyRealUseSync(word, event.wordId, event.occurredAt, ownUseEvents, identitiesByWord);
+      if (word) {
+        applyRealUseSync(word, event.wordId, event.occurredAt, ownUseEvents, identitiesByWord);
+        // "I use it" is journaled first and then counts pending uses before it
+        // sets the return date, so its own date is the one that stays.
+        if (lastKnown?.wordId === event.wordId && lastKnown.deviceId === event.deviceId &&
+          lastKnown.deviceSeq + 1 === event.deviceSeq && lastKnown.occurredAt === event.occurredAt) {
+          applyKnown(word, event.occurredAt);
+        }
+      }
     }
   }
   return states;
@@ -613,9 +623,29 @@ export function rebuildLearningProgress(db: DatabaseSync, learnerId: string): Ma
   });
 }
 
-function compareLearningEvents(a: LearningEvent, b: LearningEvent): number {
-  return a.occurredAt.localeCompare(b.occurredAt) || a.deviceId.localeCompare(b.deviceId) ||
-    a.deviceSeq - b.deviceSeq || a.eventId.localeCompare(b.eventId);
+// The one order in which events are replayed, whatever order they arrive in.
+// Events of one device follow its own sequence: that is the order in which the
+// state really changed. Their times can disagree with it, because a word may be
+// created a few milliseconds after the round that shows it, and a clock can be
+// set back. An event therefore counts as no earlier than the one before it on
+// its device, and devices are then merged by that time.
+function inReplayOrder(events: readonly LearningEvent[]): LearningEvent[] {
+  const latestByDevice = new Map<string, string>();
+  return [...events]
+    .sort((a, b) => compareText(a.deviceId, b.deviceId) || a.deviceSeq - b.deviceSeq)
+    .map((event) => {
+      const latest = latestByDevice.get(event.deviceId);
+      const at = latest !== undefined && latest > event.occurredAt ? latest : event.occurredAt;
+      latestByDevice.set(event.deviceId, at);
+      return { event, at };
+    })
+    // Sorting is stable, so equal times keep the device order made above.
+    .sort((a, b) => compareText(a.at, b.at))
+    .map(({ event }) => event);
+}
+
+function compareText(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
 }
 
 type StateSeedPayload = z.infer<typeof payloadSchemas.word_state_seed>;
@@ -690,6 +720,17 @@ function applyPracticeAnswer(
   word.consecutiveErrors = steppedDown || input.correct ? 0 : errorsAfter;
   word.productiveAnswers = productiveAfterAnswer(stored, input, errorsAfter);
   if (reaction === "too_easy") word.bland += 1;
+}
+
+function applyKnown(word: WordProgressState, occurredAt: string): void {
+  if (word.status === "hidden") return;
+  const known = markKnown(toStoredWord(word, 0), new Date(occurredAt));
+  word.status = known.status;
+  word.rung = known.rung;
+  word.consecutiveErrors = 0;
+  word.nextAt = known.comesBackAt;
+  word.knownSince = known.knownSince;
+  word.updatedAt = occurredAt;
 }
 
 function applyPracticeReaction(word: WordProgressState, payload: PracticeReactionPayload, occurredAt: string): void {

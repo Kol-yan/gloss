@@ -265,7 +265,7 @@ describe("extension background wiring", () => {
     await vi.waitFor(() => expect(sendToTab).toHaveBeenCalledTimes(2));
     expect(sendToTab.mock.calls[1][1].toast).toEqual({
       tone: "error",
-      text: "Open gloss in this browser to start.",
+      text: "The word was not saved. Open gloss in this browser first, then add it again.",
       action: "app",
     });
   });

@@ -41,7 +41,7 @@ Starts the extension's own packaged content scripts, the same files the manifest
 ## storage
 
 ```text
-Stores the extension's own settings on this device with chrome.storage.local: the gloss server address (https://gloss.li by default), whether writing checks are on, and the list of sites where the user turned checks off. No page text, typed text, word list or page address is stored.
+Stores the extension's own settings on this device with chrome.storage.local: the gloss server address (https://gloss.li by default), whether writing checks are on, the list of sites where the user turned checks off, the personal spelling dictionary, and keyed hashes of the on-device suggestions the user dismissed, so they stay dismissed after a reload. No page text, typed text or page address is stored.
 ```
 
 ## Host permissions (`http://*/*`, `https://*/*`)

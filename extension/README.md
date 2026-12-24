@@ -111,6 +111,11 @@ uses the field's editing command if the text still matches the check.
 The server receives decisions on AI suggestions. Device-local checks and
 dismissals stay on your device.
 
+A dismissed suggestion stays dismissed whatever the connection does, and after
+a reload: for an on-device suggestion the extension keeps a coded mark of the
+site, the fix and the few words before it, not the words themselves. The same
+fix in another place still shows. **Show dismissed** brings it back.
+
 ## Editors on web pages
 
 This list is the result of `tests/extension-e2e/real-editors.spec.ts`, which
@@ -134,7 +139,7 @@ typing on, pasting, the editor's own undo, **Fix all** and its **Undo**.
 |---|---|
 | `contextMenus` | The **Add to My words** and **Check with gloss** items. |
 | `nativeMessaging` | Lets the extension connect to gloss for Mac on this computer, and to no other program. |
-| `storage` | Your settings, on this device only. |
+| `storage` | Your settings, personal dictionary and coded marks of dismissed suggestions, on this device only. |
 | `scripting` | Starts the packaged scripts in tabs that were open before an install or update. |
 | `alarms` | Asks again when a pause of the AI checks ends. |
 | `http://*/*`, `https://*/*` host permissions | Run content scripts on web pages and send requested cloud features to the configured gloss server, including gloss.li and optional localhost. |

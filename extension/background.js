@@ -19,6 +19,7 @@ import {
   resolveSettingsTarget,
   waitForMacApp,
 } from "./lib/open-settings.mjs";
+import { markDismissedFindings, writeDismissedFindings } from "./lib/dismissals.mjs";
 import { createNativeLink } from "./lib/native-link.mjs";
 import { createRouter, saveToast, selectionToast } from "./lib/router.mjs";
 import {
@@ -168,10 +169,13 @@ async function resolveOrigin(expectedOrigin) {
 
 // Without an account on the saved server, the next step is not to sign in there
 // but to open the app that is installed here.
-async function whoIsAsking(context) {
-  const answer = await serverApi.me(context);
+function appClosed(answer) {
   return !answer?.ok && ["signed_out", "unavailable"].includes(answer?.error) && macLink.waitingForApp()
     ? { ...answer, error: "app_closed" } : answer;
+}
+
+async function whoIsAsking(context) {
+  return appClosed(await serverApi.me(context));
 }
 
 const serverApi = createApi({
@@ -338,7 +342,7 @@ async function addSelection(info, tab) {
   }
   const result = await api.saveWord(prepared.text, undefined, undefined, sentence);
   if (result.ok) router.forgetWords();
-  await notify(tab, saveToast(result, prepared.text));
+  await notify(tab, saveToast(appClosed(result), prepared.text));
 }
 
 async function respond(message, sender) {
@@ -348,7 +352,11 @@ async function respond(message, sender) {
     if (!access.ok) return { ok: false, error: access.error };
     try {
       const dictionaryWords = await readDictionaryWords(ext.storage.local);
-      const result = await handleLocalCheck({ ...message, dictionaryWords });
+      const checked = await handleLocalCheck({ ...message, dictionaryWords });
+      const result = checked.ok ? {
+        ...checked,
+        suggestions: await markDismissedFindings(checked.text, checked.suggestions, new URL(sender.url).origin, ext.storage.local),
+      } : checked;
       return TEST_RUNTIME
         ? { ...result, initializationCount: getHarperInitializationCount(), workerBootId: TEST_BOOT_ID }
         : result;
@@ -374,6 +382,13 @@ async function respond(message, sender) {
   if (message?.type === "dictionary.add") {
     if (!websiteFrame(sender)) return { ok: false, error: "invalid" };
     return writeDictionaryWordOperation(message.word, "add");
+  }
+
+  if (message?.type === "dismissed-findings") {
+    if (!websiteFrame(sender)) return { ok: false, error: "invalid" };
+    // A private window leaves nothing behind.
+    if (sender.tab.incognito === true) return { ok: true };
+    return writeDismissedFindings(message.operation, message.items, new URL(sender.url).origin, ext.storage.local);
   }
 
   if (message?.type === "check-languages" && !optionsPage(sender)) return { ok: false, error: "invalid" };
