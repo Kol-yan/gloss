@@ -1,3 +1,4 @@
+import { matchExpressions } from "@/shared/suggestions/expression-matches";
 import { containsPhrase, normalizeForMatch } from "./text";
 
 export interface PracticeHintData {
@@ -16,6 +17,11 @@ export interface PracticeHintData {
   clue?: string | null;
   // A sentence with the word in use, for tasks that already show the word.
   contextExample?: string | null;
+  // A sentence with the word in use, for tasks that hide the word: it is shown
+  // with a gap in place of the word.
+  gapExample?: string | null;
+  // The task shows the word, so nothing in a hint has to be hidden.
+  wordIsShown?: boolean;
   // The learner has to find or explain the meaning, so no hint may state it.
   meaningIsSecret?: boolean;
 }
@@ -70,15 +76,19 @@ function meaningAnswerIsDisclosed(value: string, data: PracticeHintData): boolea
   return (meaningIsAnswer(data) || data.meaningIsSecret === true) && /\b(?:meaning|means)\b/i.test(value);
 }
 
+// The app's own label of a step says nothing about the word: "Common phrases"
+// is no clue to "recommend".
+const STEP_LABEL = /^(?:Common phrases|In a sentence|Word structure|Origin|Compare with): /;
+
 function containsForbiddenStem(value: string, data: PracticeHintData): boolean {
   const stems = forbiddenStems(data);
-  return value.toLocaleLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean)
+  return value.replace(STEP_LABEL, "").toLocaleLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean)
     .some((word) => stems.some((stem) => word.includes(stem)));
 }
 
 export function practiceHintLeaks(value: string, data: PracticeHintData): boolean {
   return containsPlaceholder(value) || repeatsQuestion(value, data) || meaningAnswerIsDisclosed(value, data) ||
-    forbiddenPhrases(data).some((phrase) => containsPhrase(value, phrase)) || containsForbiddenStem(value, data) ||
+    forbiddenPhrases(data).some((phrase) => containsPhrase(value.replace(STEP_LABEL, ""), phrase)) || containsForbiddenStem(value, data) ||
     disclosesFirstLetterOrLength(value);
 }
 
@@ -131,6 +141,12 @@ const CONTEXT_PREFIX = "In a sentence: ";
 
 const contentTokens = (value: string) => value.toLocaleLowerCase().match(/[a-z]{4,}/g) ?? [];
 
+// The steps of a task that a model wrote for it; the others come from notes.
+export function modelWrittenHints(steps: readonly string[], clue: string | null | undefined): string[] {
+  const written = clue?.replace(/\s+/g, " ").trim();
+  return steps.filter((step) => step === written);
+}
+
 // A clue is one full sentence. One that repeats most of a meaning the learner
 // still has to find would be the answer, so it is not a clue.
 function meaningClue(data: PracticeHintData): string | null {
@@ -152,38 +168,93 @@ function contextStep(data: PracticeHintData): string | null {
   return `${CONTEXT_PREFIX}${example}`;
 }
 
-// The word itself is no secret in a context step, so only the other rules apply.
-export function hintStepLeaks(step: string, data: PracticeHintData): boolean {
-  return step === contextStep(data) ? false : practiceHintLeaks(step, data);
+// Stands for the hidden word in a hint. A task's own gap is drawn as "___".
+const HIDDEN = "\u2026";
+
+// Covers the answer, every other accepted answer and their forms.
+function hideAnswers(text: string, data: PracticeHintData): string {
+  let hidden = text;
+  for (const answer of new Set([data.expression, data.answer ?? "", ...(data.acceptedAnswers ?? [])])) {
+    if (!answer.trim()) continue;
+    const matches = matchExpressions(hidden, [{ id: "", text: answer, meaning: "", familiarity: "new" }]);
+    for (const { start, end } of matches.reverse()) hidden = `${hidden.slice(0, start)}${HIDDEN}${hidden.slice(end)}`;
+  }
+  return hidden;
 }
+
+// Words that say nothing on their own: "but \u2026" and "\u2026 of" are no phrases.
+const EMPTY_WORDS = new Set(("a an the and but or so as if of to in on at by for from with about into it its is are was be " +
+  "do did not no that this these those he she they we you i me him her them us my your his our their there").split(" "));
+
+const saysSomething = (hint: string) => normalizeForMatch(hint).split(" ").some((word) => word.length > 1 && !EMPTY_WORDS.has(word));
+
+// A task that shows the word keeps at most its meaning secret.
+function meaningSecrets(data: PracticeHintData): PracticeHintData {
+  return { ...data, expression: "", answer: data.meaningIsSecret ? data.meaning : "", acceptedAnswers: null };
+}
+
+// Three phrases of this length still fit into one hint.
+const MAX_PHRASE_LENGTH = 60;
+
+// Every phrase is judged alone, so one unusable phrase does not cost the rest.
+// `anyPhrase` also takes "and \u2026; but \u2026": it still tells a linking phrase from
+// a verb when nothing else is left.
+function phraseStep(data: PracticeHintData, anyPhrase = false): string | null {
+  const secrets = data.wordIsShown ? meaningSecrets(data) : data;
+  const task = [data.question, data.sentence].map((text) => ` ${normalizeForMatch(text ?? "")} `);
+  const phrases = data.collocations.map((item) => item.replace(/\s+/g, " ").trim()).filter((item) => item && item.length <= MAX_PHRASE_LENGTH)
+    .map((item) => data.wordIsShown ? item : hideAnswers(item, data))
+    .filter((item) => (anyPhrase || saysSomething(item)) && !practiceHintLeaks(item, secrets) &&
+      !task.some((text) => text.includes(` ${normalizeForMatch(item)} `)));
+  return phrases.length ? `Common phrases: ${[...new Set(phrases)].slice(0, 3).join("; ")}` : null;
+}
+
+function gapExampleStep(data: PracticeHintData): string | null {
+  const example = data.gapExample?.replace(/\s+/g, " ").trim();
+  if (!example || data.wordIsShown) return null;
+  const hidden = hideAnswers(example, data);
+  return hidden.includes(HIDDEN) && saysSomething(hidden) ? `${CONTEXT_PREFIX}${hidden}` : null;
+}
+
+// The word itself is no secret where the task shows it, so only the other rules
+// apply to a step that quotes it.
+export function hintStepLeaks(step: string, data: PracticeHintData): boolean {
+  if (step === contextStep(data) || (data.wordIsShown && step === phraseStep(data))) return false;
+  return practiceHintLeaks(step, data);
+}
+
+const MIN_HINT_STEPS = 2;
 
 // A hint leads to the meaning: the exercise's own clue, or the word in a
 // sentence, and then phrases. Word structure and origin say little about
-// meaning, so they stay only where there is nothing better.
+// meaning, so they stay only where there is nothing better. Where that leaves
+// fewer than two steps, a sentence with the word hidden comes last.
 export function buildPracticeHintSteps(data: PracticeHintData): string[] {
-  // Without a clue the first stage is structural: origin and word structure share a
-  // step so the phrase step is not crowded out when both facts exist.
-  const structural = [
-    data.morphology?.trim() ? `Word structure: ${data.morphology.trim()}` : "",
-    data.origin?.trim() ? `Origin: ${data.origin.trim()}` : "",
-  ].filter(Boolean).join(" ");
-  const phrases = data.collocations.map((item) => item.trim()).filter(Boolean);
+  const structure = data.morphology?.trim() ? `Word structure: ${data.morphology.trim()}` : "";
+  const origin = data.origin?.trim() ? `Origin: ${data.origin.trim()}` : "";
   const confusables = data.confusables.map((item) => item.trim()).filter((item) => item &&
     !forbiddenPhrases(data).some((phrase) => containsPhrase(item, phrase)));
   const steps: string[] = [];
-  const addStep = (candidate: string) => {
-    const hint = safe(candidate, data);
-    if (hint && hasHintContent(hint) && !steps.includes(hint)) steps.push(hint);
+  const addStep = (candidate: string | null): boolean => {
+    const hint = candidate ? safe(candidate, data) : null;
+    if (!hint || !hasHintContent(hint) || steps.includes(hint)) return false;
+    steps.push(hint);
+    return true;
   };
-  const clue = meaningClue(data);
-  if (clue) addStep(clue);
+  addStep(meaningClue(data));
   const context = steps.length === 0 ? contextStep(data) : null;
   if (context) steps.push(context);
-  if (structural && steps.length === 0) addStep(structural);
-  if (phrases.length) addStep(`Common phrases: ${phrases.slice(0, 3).join("; ")}`);
+  // Origin and structure share a step. When one of them gives the answer away,
+  // the other can still be shown.
+  if (steps.length === 0 && !addStep([structure, origin].filter(Boolean).join(" ")) && !addStep(structure)) addStep(origin);
+  const phrases = phraseStep(data);
+  if (phrases && data.wordIsShown) steps.push(phrases);
+  else addStep(phrases);
+  if (steps.length < MIN_HINT_STEPS) addStep(gapExampleStep(data));
+  if (steps.length === 0) addStep(phraseStep(data, true));
   // Confusables are a fallback only when neither structural nor phrase content
-  // is available; the required three stages stay structural, phrases, meaning.
-  if (!steps.length && !structural && !phrases.length && confusables.length) {
+  // is available.
+  if (!steps.length && !structure && !origin && !data.collocations.some((item) => item.trim()) && confusables.length) {
     addStep(`Compare with: ${confusables.slice(0, 2).join("; ")}`);
   }
   return steps.slice(0, 3);

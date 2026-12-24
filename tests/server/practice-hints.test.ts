@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { buildPracticeHintSteps, buildStuckPracticeNote, hintStepLeaks, practiceHintLeaks, type PracticeHintData } from "@/server/practice/hints";
 import { starterEntry } from "@/server/learning/starter";
+import { countHints } from "../../eval/sim/practice-ladder/run";
 
 function starterHintData(word: string, answerIsMeaning = false): PracticeHintData {
   const entry = starterEntry(word);
@@ -115,7 +116,8 @@ describe("staged practice hints", () => {
       confusables: [],
       translation: null,
     };
-    expect(buildPracticeHintSteps(data)).toEqual([]);
+    // The phrase is kept: only the word in it is hidden.
+    expect(buildPracticeHintSteps(data)).toEqual(["Common phrases: \u2026 an issue"]);
     expect(practiceHintLeaks("Word structure: the answer (verb) + the answer (noun)", data)).toBe(true);
     expect(practiceHintLeaks("Word structure: ___ + ____", data)).toBe(true);
   });
@@ -248,5 +250,52 @@ describe("staged practice hints", () => {
     expect(hintStepLeaks(hints[0], base)).toBe(false);
     // Not when the task itself quotes the same sentence.
     expect(buildPracticeHintSteps({ ...base, question: "Explain it. We cannot rule out a delay." }).join(" ")).not.toContain("In a sentence");
+  });
+});
+
+describe("hints for a word the learner has to write", () => {
+  const GAP = "\u2026";
+
+  it("exist for every starter word, two for most, and never give it away", () => {
+    for (const [kind, { steps, leaks }] of Object.entries(countHints())) {
+      const total = steps.reduce((sum, count) => sum + count, 0);
+      expect(total).toBeGreaterThanOrEqual(650);
+      expect(steps[0], `${kind}: words without a hint`).toBe(0);
+      expect(steps[2] + steps[3], `${kind}: words with two hints`).toBeGreaterThan(total / 2);
+      expect(leaks, kind).toEqual([]);
+    }
+  });
+
+  it("hide the word and its forms in phrases", () => {
+    const data = { ...starterHintData("bottleneck"), collocations: ["a serious bottleneck", "two bottlenecks at work"] };
+    expect(buildPracticeHintSteps(data).join(" ")).toContain(`Common phrases: a serious ${GAP}; two ${GAP} at work`);
+  });
+
+  it("drop only the phrase that repeats the task or says nothing", () => {
+    const data = {
+      ...starterHintData("bottleneck"), morphology: null, collocations: ["a serious bottleneck", "a bottleneck", "traffic bottleneck"],
+      sentence: "The narrow bridge is a serious ___ every morning.",
+    };
+    expect(buildPracticeHintSteps(data)).toEqual([`Common phrases: traffic ${GAP}`]);
+  });
+
+  it("keep the origin when only the structure gives the word away", () => {
+    const data = { ...starterHintData("bottleneck"), morphology: "bottle plus neck", origin: "Borrowed from an image of slow pouring.", collocations: [] };
+    expect(buildPracticeHintSteps(data)).toEqual(["Origin: Borrowed from an image of slow pouring."]);
+  });
+
+  it("do not mistake the label of a hint for a part of the word", () => {
+    // "Common" shares four letters with "recommend".
+    expect(buildPracticeHintSteps(starterHintData("recommend")).join(" ")).toContain(`${GAP} a restaurant`);
+  });
+
+  it("quote the word where the task shows it, but not its secret meaning", () => {
+    const data = {
+      ...starterHintData("rule out"), answer: "decide that something is not possible", meaning: "decide that something is not possible",
+      wordIsShown: true, meaningIsSecret: true, morphology: null, collocations: ["rule out a delay", "rule out what is not possible"],
+    };
+    const hints = buildPracticeHintSteps(data);
+    expect(hints).toEqual(["Common phrases: rule out a delay"]);
+    expect(hintStepLeaks(hints[0], data)).toBe(false);
   });
 });

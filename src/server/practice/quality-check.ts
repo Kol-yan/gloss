@@ -55,7 +55,7 @@ const QUESTIONS = {
   definingWords: "definingWords: copy the words of sentence that say what target means, as a dictionary would ('target means ...', 'to target is to ...'). A sentence that simply uses target in a clear situation has none, also when the meaning is easy to guess: then an empty string.",
   solvable: "solvable: false only when the words around the gap say so little that many unrelated expressions would fit.",
   situationFits: "situationFits: true when a person who reads situation could easily write one natural sentence about it with target in the given meaning. false when target has no clear place there, when only another meaning of target fits, or when situation is hard to follow.",
-  badHints: "badHints: list the index of every hint that is ungrammatical, false or misleading for this task. An empty list is normal.",
+  badHints: "badHints: list the index of every hint that is ungrammatical, false or misleading for this task. In a hint, \u2026 stands for the hidden target. An empty list is normal.",
 } as const;
 
 const OBJECT_KINDS = ["person_or_animal", "thing", "none"] as const;
