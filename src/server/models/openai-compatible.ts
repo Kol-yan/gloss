@@ -6,7 +6,7 @@ import { normalizeProviderUsage } from "../usage";
 import { usagePriceForProviderModel } from "../usage/prices";
 import type { TextRoute } from "./access";
 import { localAuthorization, LOCAL_PROVIDER } from "./local-model";
-import { getModelDescriptor, getProviderDescriptor } from "./catalog";
+import { getModelDescriptor, getProviderDescriptor, reasoningEffortFor } from "./catalog";
 
 /** Shared OpenAI chat-completions adapter for providers with verified compatible routes. */
 export async function openAiCompatibleChat(
@@ -48,19 +48,20 @@ export async function openAiCompatibleChat(
     type: "json_schema",
     json_schema: { name: input.jsonSchema.name, strict: true, schema: input.jsonSchema.schema },
   };
+  const reasoningEffort = reasoningEffortFor(route.provider, input.model, input.maxTokens, input.reasoningEffort);
   const isPreset = input.model.startsWith("@preset/");
   const body = {
     model: input.model,
     messages,
     max_tokens: input.maxTokens,
     ...(isOpenRouter
-      // Without an effort the upstream picks its own (medium for gpt-oss),
-      // which can spend the whole output budget on reasoning.
-      ? { reasoning: input.reasoningEffort === undefined ? { enabled: true } : { effort: input.reasoningEffort } }
+      // Without an effort the upstream picks its own: medium for gpt-oss, max
+      // for Muse Ember, which can spend the whole output budget on reasoning.
+      ? { reasoning: reasoningEffort === undefined ? { enabled: true } : { effort: reasoningEffort } }
       // A model outside the catalog may refuse the setting and with it the call.
-      : !descriptor?.acceptsReasoningEffort || input.reasoningEffort === undefined ||
+      : !descriptor?.acceptsReasoningEffort || reasoningEffort === undefined ||
         !getModelDescriptor(descriptor.id, input.model)
-        ? {} : { reasoning_effort: input.reasoningEffort }),
+        ? {} : { reasoning_effort: reasoningEffort }),
     ...(input.temperature === undefined ? {} : { temperature: input.temperature }),
     ...(responseFormat ? { response_format: responseFormat } : {}),
     // OpenRouter routing is the person's own presets, never gloss's choice:

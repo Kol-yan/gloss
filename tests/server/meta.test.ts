@@ -58,6 +58,7 @@ describe("metaChat request", () => {
       messages: [{ role: "user", content: "hi" }],
       max_tokens: 2048,
       temperature: 0,
+      reasoning_effort: "minimal",
       response_format: {
         type: "json_schema",
         json_schema: { name: "thing", strict: true, schema: input.jsonSchema.schema },
@@ -80,6 +81,14 @@ describe("metaChat request", () => {
       max_tokens: 4096, reasoning_effort: "minimal",
     });
     expect(result.usage).toMatchObject({ outputTokens: 200, reasoningTokens: 900, totalOutputTokens: 1100 });
+  });
+
+  it("limits hidden reasoning when the role names no effort or a higher one", async () => {
+    for (const reasoningEffort of [undefined, "medium"] as const) {
+      fetchMock.mockResolvedValueOnce(ok("{}"));
+      await budgeted({ ...input, maxTokens: 4096, reasoningEffort });
+      expect(JSON.parse(fetchMock.mock.lastCall![1].body).reasoning_effort).toBe("low");
+    }
   });
 
   it("refuses to call without a key, with an unpriced model or with a small max_tokens", async () => {

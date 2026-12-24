@@ -62,6 +62,42 @@ describe("OpenRouter budget transport", () => {
     }
   });
 
+  // Muse Ember reasons at "max" when nothing is asked, and hidden reasoning
+  // shares the output limit with the answer.
+  it.each([
+    ["meta/muse-ember-1.1", 4096, undefined, { effort: "low" }],
+    ["meta/muse-ember-1.1", 4096, "low", { effort: "minimal" }],
+    ["meta/muse-ember-1.1", 2048, undefined, { effort: "minimal" }],
+    ["meta/muse-spark-1.3", 4096, "medium", { effort: "low" }],
+    ["meta/muse-spark-1.3", 4096, "low", { effort: "minimal" }],
+    [OPENROUTER_FAST_MODEL, 4096, undefined, { enabled: true }],
+    [OPENROUTER_FAST_MODEL, 4096, "medium", { effort: "medium" }],
+  ] as const)("sends %s with %i tokens and role effort %s as %o", async (model, maxTokens, reasoningEffort, reasoning) => {
+    fetchMock.mockResolvedValueOnce(Response.json({
+      choices: [{ finish_reason: "stop", message: { content: '{"reply":"ok"}' } }],
+    }));
+    const input = { ...chatInput, model, maxTokens, reasoningEffort };
+    const route = { tier: "fast" as const, provider: "openrouter" as const, model, price: textPrice(model), apiKey: byokKey };
+    await runBudgetedModelCall(input, config, () => openRouterChat(input, route, config),
+      { provider: "openrouter", apiKey: byokKey, fundingSource: "byok" });
+    const sent = JSON.parse(fetchMock.mock.calls[0][1].body);
+    expect(sent.reasoning).toEqual(reasoning);
+    expect(sent.max_tokens).toBe(maxTokens);
+  });
+
+  it("refuses an answer that hidden reasoning cut off, even with readable text in it", async () => {
+    fetchMock.mockResolvedValueOnce(Response.json({
+      choices: [{ finish_reason: "length", message: { content: '{"reply":"ok"}' } }],
+      usage: { prompt_tokens: 25, completion_tokens: 2048, cost: 0.0007, completion_tokens_details: { reasoning_tokens: 2046 } },
+    }));
+    const model = "meta/muse-ember-1.1";
+    const input = { ...chatInput, model };
+    const route = { tier: "fast" as const, provider: "openrouter" as const, model, price: textPrice(model), apiKey: byokKey };
+    await expect(runBudgetedModelCall(input, config, () => openRouterChat(input, route, config),
+      { provider: "openrouter", apiKey: byokKey, fundingSource: "byok", role: "detect" }))
+      .rejects.toMatchObject({ reason: "truncated", usage: { reasoningTokens: 2046, outputTokens: 2 } });
+  });
+
   it("separates cache and reasoning tokens and keeps provider cost beside the estimate", async () => {
     // Field meanings checked against https://openrouter.ai/docs/cookbook/administration/usage-accounting on 2026-11-17.
     fetchMock.mockResolvedValueOnce(Response.json({

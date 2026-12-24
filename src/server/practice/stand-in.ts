@@ -15,6 +15,7 @@ import { containsPhrase, containsPhraseForm, normalizeForMatch } from "./text";
 export interface StandInTask { taskType: PracticeTaskType; exercise: PoolExercise }
 
 const NEAREST_POOL = 40;
+const SPARE_EXPRESSIONS = 3;
 
 function wordCount(text: string): number {
   return text.trim().split(/\s+/).length;
@@ -31,15 +32,24 @@ function otherEntries(expressionId: string, target: string, meaning: string): St
   const order = (entry: StarterEntry) => createHash("sha256").update(`${expressionId}:${entry.text}`).digest("hex");
   const kind = wordKind(own);
   const several = wordCount(target) > 1;
+  // A word from the same part of life is a choice worth thinking about.
+  const topics = new Set(own?.tags);
   return [...starterSet().byText.values()]
     .filter((entry) => normalizeForMatch(entry.text) !== normalizeForMatch(target) && !avoid.has(normalizeForMatch(entry.text)) &&
       !containsPhraseForm(entry.definition, target) && !containsPhraseForm(meaning, entry.text) &&
       // Every sense counts: another meaning of a wrong choice could be the right one.
       ![entry.definition, ...(entry.senses ?? []).map((sense) => sense.gloss)].some((gloss) => meaningsOverlap(meaning, gloss)))
     .map((entry) => ({ entry, order: order(entry),
-      fit: (kind && wordKind(entry) === kind ? 0 : 2) + ((wordCount(entry.text) > 1) === several ? 0 : 1) }))
+      fit: (kind && wordKind(entry) === kind ? 0 : 2) + ((wordCount(entry.text) > 1) === several ? 0 : 1) +
+        (topics.size === 0 || entry.tags.some((tag) => topics.has(tag)) ? 0 : 0.5) }))
     .sort((a, b) => a.fit - b.fit || (a.order < b.order ? -1 : 1))
     .map(({ entry }) => entry);
+}
+
+// Expressions of the same kind that do not have this meaning. They stand by for
+// a generated task whose own wrong options turn out to fit.
+export function spareExpressions(input: { expressionId: string; target: string; meaning: string }): string[] {
+  return otherEntries(input.expressionId, input.target, input.meaning).slice(0, SPARE_EXPRESSIONS).map((entry) => entry.text);
 }
 
 // Written like the learner's meaning, so the form does not mark the answer.

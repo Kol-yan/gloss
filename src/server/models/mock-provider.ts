@@ -305,16 +305,19 @@ function practiceExerciseQuality(user: string) {
     !/the instructions were so vague that nobody could understand them/i.test(exercise.candidateDefinition ?? exercise.sentence ?? "");
   const taskText = (exercise.sentence ?? "").replace("___", acceptedAnswers?.[0] ?? "___");
   const natural = !/employees were encouraged work from home/i.test(taskText);
+  const fits = ambiguous && options.length > 1
+    ? [answerIndex < 0 ? 0 : answerIndex, (answerIndex < 0 ? 0 : answerIndex) === 1 ? 0 : 1]
+    : acceptedAnswers ? options.map((_, index) => index) : answerIndex < 0 ? [] : [answerIndex];
   return {
-    fits: ambiguous && options.length > 1
-      ? [answerIndex < 0 ? 0 : answerIndex, (answerIndex < 0 ? 0 : answerIndex) === 1 ? 0 : 1]
-      : acceptedAnswers ? options.map((_, index) => index) : answerIndex < 0 ? [] : [answerIndex],
+    fits,
+    choices: options.map((option, index) => ({ option, fits: fits.includes(index), clash: "" })), opposites: [], farFetched: [],
     otherAnswers: ambiguous ? ["one", "two", "three", "four"] : [],
     objectKind: "none",
     unclearWords: natural ? "" : exercise.sentence ?? "",
     definition: definitionIsLexical,
     badHints: hintsValid ? [] : [0],
-    situationFits: true,
+    situationFits: true, everyday: true,
+    doer: "", trueToLife: true,
     actualMeaning: "", definingWords: "",
     solvable: true,
   };

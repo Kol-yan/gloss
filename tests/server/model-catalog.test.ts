@@ -6,8 +6,10 @@ import {
   isRetiredFor,
   MODEL_CATALOG,
   PROVIDER_CATALOG,
+  reasoningEffortFor,
   type ModelDescriptor,
   type ProviderDescriptor,
+  type ReasoningEffort,
 } from "@/server/models/catalog";
 
 // baseUrl and keyTestUrl are optional, so they are checked separately from required fields.
@@ -126,6 +128,33 @@ describe("provider descriptors", () => {
   });
 });
 
+describe("reasoning effort", () => {
+  it("marks only the models that think at length by default", () => {
+    expect(MODEL_CATALOG.filter((model) => model.thinksAtLength).map((model) => `${model.provider}:${model.model}`)).toEqual([
+      "openrouter:meta/muse-ember-1.1", "openrouter:meta/muse-spark-1.3",
+      "meta:muse-spark-1.3", "meta:muse-ember-1.1", "meta:muse-ember-1.0",
+    ]);
+  });
+
+  it("asks those models for little reasoning, and for the least when there is little room", () => {
+    const effort = (maxTokens: number, requested?: ReasoningEffort) =>
+      reasoningEffortFor("openrouter", "meta/muse-ember-1.1", maxTokens, requested);
+    expect(effort(4096)).toBe("low");
+    expect(effort(4096, "max")).toBe("low");
+    expect(effort(4096, "low")).toBe("minimal");
+    expect(effort(2048)).toBe("minimal");
+    expect(effort(2048, "medium")).toBe("minimal");
+  });
+
+  it("leaves every other model with what the role asks", () => {
+    expect(reasoningEffortFor("openrouter", "openai/gpt-oss-120b", 2048)).toBeUndefined();
+    expect(reasoningEffortFor("openrouter", "openai/gpt-oss-120b", 4096, "medium")).toBe("medium");
+    expect(reasoningEffortFor("openrouter", "someone/unlisted", 2048, "low")).toBe("low");
+    // The same name on another provider is another model.
+    expect(reasoningEffortFor("custom", "muse-ember-1.1", 2048)).toBeUndefined();
+  });
+});
+
 describe("Gemini-compatible descriptor", () => {
   it("uses the verified OpenAI-compatible endpoint while leaving usage unknown", () => {
     const gemini = providerById("gemini-compatible");
@@ -168,8 +197,8 @@ describe("catalog lookups", () => {
 describe("model entries", () => {
   it("describes each model with exactly the fields the catalog defines", () => {
     for (const model of MODEL_CATALOG) {
-      // retiredFor is optional and checked on its own below.
-      expect(Object.keys(model).filter((field) => field !== "retiredFor").sort()).toEqual(MODEL_FIELDS);
+      // retiredFor and thinksAtLength are optional and checked on their own below.
+      expect(Object.keys(model).filter((field) => !["retiredFor", "thinksAtLength"].includes(field)).sort()).toEqual(MODEL_FIELDS);
     }
   });
 

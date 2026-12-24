@@ -689,6 +689,26 @@ describe("POST /api/proofread", () => {
     ).toEqual([]);
   });
 
+  it("never shows an answer that was cut off, even when its text can be read", async () => {
+    login();
+    const content = JSON.stringify({
+      corrections: [{ sentence_index: 0, corrected: "Some texts to check.",
+        changes: [{ original: "text", replacement: "texts", reason: "Plural." }] }],
+      improvements: [],
+    });
+    const answer = (finish_reason: string) => Response.json({ choices: [{ message: { content }, finish_reason }] });
+    fetchMock.mockResolvedValueOnce(answer("length")).mockResolvedValueOnce(answer("stop"));
+    const response = await post({ requestId: requestId(), text: "Some text to check." });
+    expect(response.status).toBe(502);
+    const body = await json(response);
+    expect(ApiError.parse(body).error.code).toBe("model_unavailable");
+    expect(JSON.stringify(body)).not.toContain("Some texts");
+    // The same text in a finished answer does reach the person.
+    const finished = await post({ requestId: requestId(), text: "Some text to check." });
+    expect(finished.status).toBe(200);
+    expect(JSON.stringify(await json(finished))).toContain("texts");
+  });
+
   it("settles at the upper bound when the output is invalid and usage is missing", async () => {
     login();
     fetchMock.mockResolvedValueOnce(

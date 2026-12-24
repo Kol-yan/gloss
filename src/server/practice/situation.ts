@@ -5,7 +5,7 @@ import { z } from "zod";
 import type { PracticeKind } from "@/shared/contracts";
 import { parseModelJson } from "../models/json";
 import type { ChatMessage } from "../models/meta";
-import { containsPhrase } from "./text";
+import { revealsPhrase } from "./text";
 
 export const SITUATION_JSON_SCHEMA = {
   name: "practice_situation",
@@ -65,9 +65,10 @@ export function parseSituation(content: string): string | null {
   return situation;
 }
 
-// A hidden cue only works if the learner has to recall the expression.
+// A hidden cue only works if the learner has to recall the expression, so no
+// form of it may stand in the situation.
 export function leaksExpression(situation: string, expression: string): boolean {
-  return containsPhrase(situation, expression);
+  return revealsPhrase(situation, expression);
 }
 
 // The task under the situation asks for the sentence, so these only set a scene.

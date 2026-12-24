@@ -37,7 +37,7 @@ import { fundingSource, type ProviderAccess } from "../models/access";
 import { ModelOutputError, ModelTimeoutError } from "../models/errors";
 import { checkPracticeAnswer, normalizePracticeAnswer } from "./checking";
 import { gapHasContext, givesMeaningAway } from "./content-rules";
-import { sentenceHash, shuffleChoiceOptions, takePoolExercise, type PoolExercise } from "./exercise-pool";
+import { articleDoesNotReveal, sentenceHash, shuffleChoiceOptions, takePoolExercise, type PoolExercise } from "./exercise-pool";
 import { checkPracticeExercise } from "@/server/practice/quality-check";
 import { ensurePracticeTranslation, getCachedPracticeTranslation, learnerTranslationLanguage } from "@/server/practice/translations";
 import { buildPracticeHintSteps, buildStuckPracticeNote, hintStepLeaks, modelWrittenHints, type PracticeHintData } from "./hints";
@@ -51,10 +51,9 @@ import {
 } from "./pedagogy";
 import { unavailablePracticeOutput, type PracticeOutputEvaluation } from "./output-evaluation";
 import { HIDDEN_CUE_AFTER_MS } from "./recall";
-import { containsPhraseForm, normalizeForMatch } from "./text";
-import { matchExpressions } from "@/shared/suggestions/expression-matches";
+import { containsPhraseForm, normalizeForMatch, phraseRanges, revealsPhrase } from "./text";
 import { leaksExpression, templateSituation } from "./situation";
-import { standInTasks } from "./stand-in";
+import { spareExpressions, standInTasks } from "./stand-in";
 import {
   markWordKnown,
   pickSessionWords,
@@ -785,7 +784,30 @@ export async function waitForPracticeExercise(
   return nextPracticeExercise(learnerId, sessionId, { ...deps, db });
 }
 
-// Up to three candidates are tried. Only an unusable candidate leads to the
+// Three expressions of the starter set after the model's own options, for a task
+// that asks for the expression.
+function withSpares(
+  { options, sentence, answer }: PoolExercise, taskType: PracticeTaskType, word: { expressionId: string; target: string; meaning: string },
+): string[] | null {
+  if (!options || (taskType !== "cloze" && taskType !== "definition_match")) return options;
+  const known = new Set(options.map(normalizeForMatch));
+  return [...options, ...spareExpressions(word).filter((spare) => !known.has(normalizeForMatch(spare)) &&
+    (taskType !== "cloze" || articleDoesNotReveal(sentence, [spare], answer)))];
+}
+
+// The answer and the first three wrong options, in their order.
+function fourOptions(options: string[] | null, answer: string): string[] | null {
+  if (!options) return null;
+  const right = options.find((option) => normalizeForMatch(option) === normalizeForMatch(answer));
+  const wrong = options.filter((option) => option !== right).slice(0, 3);
+  return options.filter((option) => option === right || wrong.includes(option));
+}
+
+// Two requests of two exercises each.
+const MAX_CANDIDATES = 4;
+const ONE_ANSWER_ADVICE = "In the earlier exercises other options fitted the sentence too. State a fact that excludes them: a reason, a time, a place or a result.";
+
+// A few candidates are tried. Only an unusable candidate leads to the
 // next one: a refused, failed or unpaid request would fail the same way again.
 async function generateCheckedExercise(input: {
   db: DatabaseSync;
@@ -805,8 +827,9 @@ async function generateCheckedExercise(input: {
   const rung = poolRungForTask(taskType);
   const excludedSentenceHashes = new Set<string>();
   let rejected = false;
+  let advice: string | undefined;
   let timeouts = 0;
-  for (let attempt = 0; attempt < 3; attempt += 1) {
+  for (let attempt = 0; attempt < MAX_CANDIDATES; attempt += 1) {
     try {
       const config = input.deps.config ?? getConfig();
       if (attempt === 0) {
@@ -817,27 +840,34 @@ async function generateCheckedExercise(input: {
         }, { db, now, config, providerAccess, failureIds: ids });
       }
       const candidate = await takePoolExercise(learnerId, expressionId, rung, {
-        db, now, providerAccess, config, excludedSentenceHashes, failureIds: ids,
+        db, now, providerAccess, config, excludedSentenceHashes, failureIds: ids, advice,
+        needsGap: taskType === "collocation_fill" || taskType === "example_completion",
       });
       if (candidate.rung !== rung) throw new ConflictError();
       excludedSentenceHashes.add(sentenceHash(candidate.sentence));
       // Validate the rendered task frame before checking it. Some task
       // kinds replace the pool sentence, prompt, answer, or choices.
       const task = {
-        ...input.common, exercise: candidate, taskType,
+        ...input.common, exercise: { ...candidate, options: fourOptions(candidate.options, candidate.answer) }, taskType,
         data: readPracticeWordData(db, learnerId, expressionId, target, meaning, ids),
       };
       const prepared = validateAndStoreExercise(task);
       const hintSteps = task.data.curated ? modelWrittenHints(prepared.hintSteps, prepared.hint) : prepared.hintSteps;
-      const quality = await checkPracticeExercise({ learnerId, target, meaning, exercise: { ...prepared, hintSteps } }, { db, now, config, providerAccess });
+      const quality = await checkPracticeExercise({ learnerId, target, meaning, exercise: {
+        // The check sees the spare wrong options too and names the four to show.
+        ...prepared, options: prepared.options && withSpares(candidate, taskType, { expressionId, target, meaning }), hintSteps,
+      } }, { db, now, config, providerAccess });
       if (quality.reasons.length || !quality.hintsUsable) {
         logPracticeRejection("quality_check", { taskType, reasons: [...quality.reasons, ...(quality.hintsUsable ? [] : ["hints_dropped"])] }, ids);
       }
       if (quality.reasons.length === 0) {
-        const kept = quality.hintsUsable ? prepared : validateAndStoreExercise({ ...task, suppressDerivedHints: true });
+        const kept = quality.hintsUsable && !quality.options ? prepared : validateAndStoreExercise({
+          ...task, exercise: shuffleChoiceOptions({ ...candidate, options: quality.options }), suppressDerivedHints: !quality.hintsUsable,
+        });
         return { exercise: quality.acceptedAnswers ? { ...kept, acceptedAnswers: quality.acceptedAnswers } : kept, rejected };
       }
       rejected = true;
+      if (quality.reasons.includes("several_answers_fit")) advice = ONE_ANSWER_ADVICE;
     } catch (error) {
       logPracticeFailure("prepare_candidate", error, ids);
       // Before any candidate, a conflict means another worker is generating
@@ -1894,8 +1924,7 @@ function findMarkedExpression(sentence: string, word: string): { start: number; 
   const index = sentence.toLocaleLowerCase().indexOf(word.toLocaleLowerCase());
   if (index >= 0) return { start: index, end: index + word.length };
   // The sentence may use another form of it ("The alarm went off").
-  const match = matchExpressions(sentence, [{ id: "", text: word, meaning: "", familiarity: "new" }])[0];
-  return match ? { start: match.start, end: match.end } : null;
+  return phraseRanges(sentence, word)[0] ?? null;
 }
 
 function safePracticeSituation(candidate: string, word: string): string {
@@ -1916,7 +1945,9 @@ function hintDataFor(input: {
   data: ReturnType<typeof readPracticeWordData>;
 }): PracticeHintData {
   const { taskType, word, meaning, data, suppressed } = input;
-  const wordIsShown = taskType === "meaning_recognition" || taskAnswerMode(taskType) === "output";
+  // A sentence task asks the learner to use the word, so its hints show a frame
+  // with the word hidden, not a finished sentence to copy.
+  const wordIsShown = taskType === "meaning_recognition" || taskType === "define_in_own_words";
   const notes = suppressed && !data.curated ? { origin: null, morphology: null, collocations: [], confusables: [] } : data;
   const example = curatedExampleFor(word, meaning);
   return {
@@ -1934,7 +1965,7 @@ function hintDataFor(input: {
     clue: suppressed ? null : input.clue ?? null,
     wordIsShown,
     // An explanation task shows this sentence itself.
-    contextExample: wordIsShown && taskType !== "define_in_own_words" ? example : null,
+    contextExample: taskType === "meaning_recognition" ? example : null,
     gapExample: wordIsShown ? null : example,
     meaningIsSecret: taskType === "meaning_recognition" || taskType === "define_in_own_words",
   };
@@ -2025,6 +2056,8 @@ function validateAndStoreExercise(input: {
     situation = safePracticeSituation(exercise.situation ?? exercise.context ?? "", word);
     sentence = "";
   }
+  // The learner has to find this word, so no form of it may stand beside the gap.
+  if (taskType === "cloze" && revealsPhrase(sentence, word)) throw new UnusableExerciseError("sentence shows the answer");
   if (taskType === "meaning_recognition" && pointsToAnotherSense(word, meaning, sentence)) {
     throw new UnusableExerciseError("sentence shows another sense");
   }
@@ -2039,7 +2072,7 @@ function validateAndStoreExercise(input: {
   if (taskAnswerMode(taskType) !== "choice") options = null;
   const storedRung = taskType === "collocation_fill" ? 3 : poolRung;
   if (["definition_match", "collocation_fill", "meaning_to_word", "context_recall", "example_completion"].includes(taskType) &&
-    containsWord(`${sentence} ${prompt}`, word)) throw new UnusableExerciseError("hidden exercise leaked target");
+    (revealsPhrase(sentence, word) || containsWord(prompt, word))) throw new UnusableExerciseError("hidden exercise leaked target");
   const hintData = hintDataFor({
     taskType, word, meaning, answer, acceptedAnswers, question: prompt, sentence,
     clue: exercise.hint, suppressed: input.suppressDerivedHints === true, data,
