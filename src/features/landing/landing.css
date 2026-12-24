@@ -48,12 +48,40 @@
   text-wrap: pretty;
 }
 
+.landing-for {
+  color: var(--color-ink);
+  font-weight: 600;
+}
+
 .landing-actions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 12px 20px;
   margin-top: 28px;
+}
+
+.landing-handheld {
+  display: none;
+}
+
+.landing-handheld p {
+  flex: 1 1 100%;
+  margin: 0;
+  color: var(--color-ink);
+  font-size: 16px;
+  line-height: 1.5;
+}
+
+/* Narrow screens, and touch-only tablets and phones on their side. */
+@media (max-width: 640px), (hover: none) and (pointer: coarse) {
+  .landing-handheld {
+    display: flex;
+  }
+
+  .landing-computer {
+    display: none;
+  }
 }
 
 .landing-today {
@@ -166,6 +194,27 @@
   text-wrap: balance;
 }
 
+.landing-needs {
+  display: grid;
+  gap: 4px;
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+  color: var(--color-ink-muted);
+  font-size: 15px;
+  line-height: 1.55;
+}
+
+.landing-needs b {
+  color: var(--color-ink);
+  font-weight: 600;
+}
+
+.landing-practice a {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
 .landing-practice {
   margin: 12px 0 0;
   max-width: 52ch;
@@ -189,6 +238,12 @@
   border-radius: clamp(18px, 2.4vw, 28px);
   background: #fbfaf7;
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--color-line) 70%, transparent), 0 22px 48px rgba(32, 49, 57, .08);
+}
+
+@media (max-width: 640px) {
+  .landing-stage {
+    aspect-ratio: 4 / 3;
+  }
 }
 
 .landing-stage img,

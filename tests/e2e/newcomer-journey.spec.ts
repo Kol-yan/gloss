@@ -335,7 +335,9 @@ for (const viewport of VIEWPORTS) {
       // the app: anonymous visitors start guest access on the onboarding page.
       await page.goto("/");
       await expect(page.getByRole("heading", { name: "Write it right. Then make the words your own." })).toBeVisible();
-      await expect(page.getByRole("link", { name: "Get gloss for Mac" })).toBeVisible();
+      // A phone gets the source code there; it cannot run the Mac app.
+      const heroAction = viewport.width <= 640 ? "See the code on GitHub" : "Get gloss for Mac";
+      await expect(page.getByRole("link", { name: heroAction })).toBeVisible();
       await shot(page, "landing");
       await page.goto("/onboarding");
       await expect(page).toHaveURL("/onboarding");
@@ -421,7 +423,9 @@ for (const viewport of VIEWPORTS) {
       });
       await page.goto("/");
       await expect(page.getByRole("heading", { name: "Write it right. Then make the words your own." })).toBeVisible();
-      await expect(page.getByRole("link", { name: "Get gloss for Mac" })).toBeVisible();
+      // A phone gets the source code there; it cannot run the Mac app.
+      const heroAction = viewport.width <= 640 ? "See the code on GitHub" : "Get gloss for Mac";
+      await expect(page.getByRole("link", { name: heroAction })).toBeVisible();
       await shot(page, "landing");
       await page.reload();
       await expect(page.getByRole("heading", { name: "Write it right. Then make the words your own." })).toBeVisible();
