@@ -386,6 +386,28 @@ describe("practice resume", () => {
     expect(nextPracticeExercise(learner.learner.id, sessionId).pendingFamiliarity).toBeNull();
   });
 
+  it("takes a word out of learning once when the learner answers I use it", () => {
+    const learner = login();
+    const sessionId = prepareTwoReady(learner);
+    const first = nextPracticeExercise(learner.learner.id, sessionId);
+    if (first.status !== "ready" || !first.exercise) throw new Error("expected a ready exercise");
+    const { exerciseId } = first.exercise;
+    const item = db().prepare("SELECT expression_id, word_text FROM practice_session_items WHERE id = ?")
+      .get(exerciseId) as { expression_id: string; word_text: string };
+    submitPracticeAnswer(learner.learner.id, sessionId, { exerciseId, answer: item.word_text, usedHint: false });
+    const known = () => db().prepare("SELECT status, known_since, next_at FROM word_progress WHERE expression_id = ?")
+      .get(item.expression_id) as { status: string; known_since: string | null; next_at: string };
+
+    recordPracticeFamiliarity(learner.learner.id, sessionId, { exerciseId, rating: "actively_using" });
+    expect(known().known_since).not.toBeNull();
+    expect(Date.parse(known().next_at) - Date.now()).toBeGreaterThan(29 * 24 * 60 * 60 * 1000);
+
+    // The word came back since; a repeated request must not retire it again.
+    db().prepare("UPDATE word_progress SET known_since = NULL, status = 'learning' WHERE expression_id = ?").run(item.expression_id);
+    recordPracticeFamiliarity(learner.learner.id, sessionId, { exerciseId, rating: "actively_using" });
+    expect(known()).toMatchObject({ known_since: null, status: "learning" });
+  });
+
   it("preview writes nothing while finish keeps its own changes", () => {
     const learner = login();
     const sessionId = prepareTwoReady(learner);

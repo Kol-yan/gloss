@@ -91,6 +91,7 @@ describe("GET /api/health", () => {
         "0043_practice_exercise_sense_context.sql",
         "0044_practice_quota.sql",
         "0045_check_languages.sql",
+        "0046_known_words.sql",
     ]);
   });
 

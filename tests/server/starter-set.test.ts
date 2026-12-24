@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { BATCH_A_EXPRESSIONS } from "@/server/learning/starter/batches/batch-a-expressions";
 import { BATCH_B_EXPRESSIONS } from "@/server/learning/starter/batches/batch-b-expressions";
@@ -6,6 +7,9 @@ import { BATCH_D_WORDS } from "@/server/learning/starter/batches/batch-d-words";
 import { BATCH_E_UPPER_1 } from "@/server/learning/starter/batches/batch-e-upper-1";
 import { BATCH_F_UPPER_2 } from "@/server/learning/starter/batches/batch-f-upper-2";
 import { BATCH_G_UPPER_3 } from "@/server/learning/starter/batches/batch-g-upper-3";
+import { CEFR_LEVELS } from "@/server/learning/starter/entries";
+import { PREVIOUS_DEFINITIONS } from "@/server/learning/starter/previous-definitions";
+import { starterLevelMinimum } from "@/server/learning/priority/settings";
 import { STARTER_ENTRIES } from "@/server/learning/starter/entries-data";
 import { starterEntry, starterSet } from "@/server/learning/starter";
 import { buildPracticeHintSteps, buildStuckPracticeNote, practiceHintLeaks } from "@/server/practice/hints";
@@ -60,18 +64,30 @@ describe("starter set data", () => {
     expect(BATCHES.reduce((sum, batch) => sum + batch.length, 0)).toBe(loaded.stats.total);
   });
 
-  it("spreads entries across every band, and holds at least 250 at C1 or above", () => {
+  it("spreads entries across every band, and fills Word check and a month of practice at every level", () => {
     for (const band of ["core", "common", "uncommon"]) {
       expect(loaded.stats.byBand[band], band).toBeGreaterThanOrEqual(40);
     }
     // Rare words are kept few on purpose: the set favours words learners will use.
     expect(loaded.stats.byBand.rare, "rare").toBeGreaterThanOrEqual(30);
-    for (const level of ["A2", "B1", "B2"]) {
-      expect(loaded.stats.byLevel[level], level).toBeGreaterThanOrEqual(40);
+    for (const level of CEFR_LEVELS) {
+      expect(loaded.stats.byLevel[level], level).toBeGreaterThanOrEqual(starterLevelMinimum(level));
     }
-    expect(loaded.stats.byLevel.C1, "C1 or above").toBeGreaterThanOrEqual(250);
     expect(Object.values(loaded.stats.byBand).reduce((sum, n) => sum + n, 0)).toBe(loaded.stats.total);
     expect(Object.values(loaded.stats.byLevel).reduce((sum, n) => sum + n, 0)).toBe(loaded.stats.total);
+  });
+
+  it("remembers every earlier definition, so saved copies can be corrected", () => {
+    for (const [text, definitions] of Object.entries(PREVIOUS_DEFINITIONS)) {
+      expect(starterEntry(text), text).toBeDefined();
+      expect(definitions, text).not.toContain(starterEntry(text)!.definition);
+    }
+    // Changed a definition? Add its old text to PREVIOUS_DEFINITIONS, then
+    // update this fingerprint of all definitions.
+    const fingerprint = createHash("sha256")
+      .update(loaded.entries.map((entry) => `${entry.text}|${entry.definition}`).sort().join("\n"))
+      .digest("hex").slice(0, 16);
+    expect(fingerprint).toBe("b1a72989ea9e3b1a");
   });
 
   it("keeps every definition within the word cap and outside the entry", () => {

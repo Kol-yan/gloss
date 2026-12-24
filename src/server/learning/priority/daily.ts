@@ -70,6 +70,8 @@ export function relevanceGroup(word: StoredWord): number {
 
 // 0 for Ready, 1 for a Learning word with a correct answer, null otherwise.
 export function familiarityTier(word: StoredWord): number | null {
+  // The list is for words the learner does not use yet.
+  if (word.knownSince) return null;
   if (word.status === "ready") return 0;
   if (word.status === "learning" && word.correctAnswers > 0 && !isBrandNew(word)) return 1;
   return null;

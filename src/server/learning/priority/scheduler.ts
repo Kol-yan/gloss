@@ -8,6 +8,7 @@ import type {
   SessionWord,
   StoredWord,
 } from "./types";
+import { seededHash } from "./intake";
 import {
   BRAND_NEW_PER_DAY,
   COMPAT_PRIORITY_SCORE,
@@ -73,6 +74,7 @@ export function reasonFor(word: StoredWord): string {
   }
   if (word.realUseCount === 1) return "You have used this word on your own once, so keep using it.";
   if (word.realUseCount > 1) return "You have used this word on your own more than once, so keep using it.";
+  if (word.knownSince) return "You said you already use this word.";
   if (word.status === "ready") {
     return isKnownButUnused(word)
       ? "You know this word but have not used it on your own yet."
@@ -119,7 +121,7 @@ export function sessionReasonFor(word: StoredWord): string {
 }
 
 export function slotFor(word: StoredWord): SessionSlot {
-  if (word.status === "active") return "keep";
+  if (word.status === "active" || word.knownSince) return "keep";
   if (word.status === "ready") return "activate";
   if (word.status === "learning") return "learn";
   return "activate";
@@ -164,23 +166,20 @@ export interface SelectionInput {
   learnerLevel?: string | null;
 }
 
-// General level policy (no per-expression exception list): an untouched,
-// not-user-saved starter seed whose curated level is strictly below the
-// learner's level is too basic as new practice material at that level, so
-// queue assembly skips it. Two routes to "too basic": a transparent seed one
-// level below (its meaning needs no teaching), or any seed two or more
-// levels below. One level below and opaque is ordinary consolidation and
-// stays eligible. Rows are never deleted: saved, already-practised
-// or really-used words stay eligible (the learner chose them or review is
-// due), and a word queued earlier is simply bypassed in later rounds.
+// General level policy (no per-expression exception list): a starter word
+// below the learner's level that they never started is not offered any more.
+// It covers words added before Word check or before the level changed. Rows are
+// never deleted: a word the learner saved, answered in Word check, practised,
+// rated, moved by hand or used stays, and a skipped word returns by itself if
+// the level goes back down.
 export function isBelowLevelSeed(word: StoredWord, learnerLevel?: string | null): boolean {
   if (!learnerLevel) return false;
   const learnerRank = CEFR_RANK[learnerLevel];
   if (learnerRank === undefined) return false;
   const entryRank = word.level ? CEFR_RANK[word.level] : undefined;
   if (entryRank === undefined || entryRank >= learnerRank) return false;
-  if (!word.transparent && learnerRank - entryRank < 2) return false;
-  if (isUserSaved(word)) return false;
+  if (isUserSaved(word) || word.source !== "starter" || word.wordCheckAnswer !== null) return false;
+  if (word.status !== "learning" || word.touched) return false;
   return word.answers === 0 && word.correctAnswers === 0 && word.realUseCount === 0 && word.productiveAnswers === 0;
 }
 
@@ -272,7 +271,7 @@ export function pickWords(input: SelectionInput): SessionWord[] {
       const candidate = ordered.find((word) => {
         if (!canTake(word) || slotFor(word) !== seat) return false;
         return seat === "activate"
-          ? word.status === "ready" || (word.status === "learning" && word.answers > 0)
+          ? (word.status === "ready" && !word.knownSince) || (word.status === "learning" && word.answers > 0)
           : true;
       });
       if (!candidate) return;
@@ -365,5 +364,9 @@ function compareWords(a: StoredWord, b: StoredWord, ctx: PriorityContext): numbe
   if (a.consecutiveErrors !== b.consecutiveErrors) return b.consecutiveErrors - a.consecutiveErrors;
   if (a.deepKnown !== b.deepKnown) return b.deepKnown - a.deepKnown;
   if (a.bland !== b.bland) return b.bland - a.bland;
+  // Ids are random, so words added together take an order that belongs to the
+  // learner and the word: the same person always gets the same list.
+  const byLearner = seededHash(a.learnerId, a.normalized) - seededHash(b.learnerId, b.normalized);
+  if (byLearner !== 0) return byLearner;
   return a.expressionId < b.expressionId ? -1 : a.expressionId > b.expressionId ? 1 : 0;
 }

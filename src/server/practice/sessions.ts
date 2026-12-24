@@ -55,6 +55,7 @@ import { matchExpressions } from "@/shared/suggestions/expression-matches";
 import { leaksExpression, templateSituation } from "./situation";
 import { standInTasks } from "./stand-in";
 import {
+  markWordKnown,
   pickSessionWords,
   previewNextRound,
   recordPracticeReaction as recordEnginePracticeReaction,
@@ -910,10 +911,15 @@ export function recordPracticeFamiliarity(
   return immediate((tx) => {
     const item = getItem(tx, learnerId, sessionId, input.exerciseId);
     if (item.status !== "issued" && item.status !== "answered") throw new ConflictError();
-    tx.prepare(`INSERT OR IGNORE INTO practice_word_familiarity
+    const rated = tx.prepare(`INSERT OR IGNORE INTO practice_word_familiarity
       (learner_id, expression_id, rating, first_seen_at, updated_at)
       VALUES (?, ?, ?, ?, ?)`)
       .run(learnerId, item.expression_id, input.rating, (deps.now ?? new Date()).toISOString(), (deps.now ?? new Date()).toISOString());
+    // "I use it" takes the word out of learning, once: a repeated request keeps
+    // whatever the word has become since.
+    if (Number(rated.changes) === 1 && input.rating === "actively_using") {
+      markWordKnown({ learnerId, expressionId: String(item.expression_id) }, { db: tx, now: deps.now });
+    }
     const stored = tx.prepare(`SELECT rating FROM practice_word_familiarity
       WHERE learner_id = ? AND expression_id = ?`).get(learnerId, item.expression_id) as { rating: PracticeFamiliarity };
     tx.prepare(`UPDATE practice_session_items SET familiarity_rating = ?

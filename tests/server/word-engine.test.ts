@@ -19,7 +19,7 @@ import {
 } from "@/server/learning/priority";
 import { recordPracticeReaction } from "@/server/learning/priority/engine";
 import { recordDictationWordUses, recordSpeechEvidence, recordWriting } from "@/server/learning/service";
-import { recordOwnUse, wordsOfTheDay } from "@/server/learning/today";
+import { recordOwnUse } from "@/server/learning/today";
 import { finishPracticeSession, preparePracticeSession } from "@/server/practice/sessions";
 import type { Learner } from "@/server/auth/sessions";
 import { createTempDb, insertLearner, type TempDb } from "./helpers/db";
@@ -87,6 +87,10 @@ function addSession(
     .run(`item-${id}`, learnerId, id, expressionId, word.text, slot, word.status, word.rung, word.band, itemStatus, answerCorrect);
 }
 
+function setLevel(db: DatabaseSync, learnerId: string, level: "A2" | "B1" | "B2" | "C1") {
+  db.prepare("UPDATE learners SET level = ? WHERE id = ?").run(level, learnerId);
+}
+
 describe("word engine migrations", () => {
   it("preserves existing word-use rows and allows spoken evidence", () => {
     const dir = mkdtempSync(path.join(tmpdir(), "glossy-word-spoken-migration-"));
@@ -103,14 +107,16 @@ describe("word engine migrations", () => {
       const learnerId = insertLearner(db, "pilot", "Existing");
       addExpression(db, learnerId, "expression", "bottleneck");
       const learner = learnerRow(learnerId);
-      const words = wordsOfTheDay(learner, { db, now: new Date("2026-11-01T09:00:00.000Z") });
-      const wordId = words.ownWords.find((word) => word.text === "bottleneck")?.id;
-      expect(wordId).toBeTruthy();
+      const wordId = "expression";
+      db.prepare(`INSERT INTO word_progress
+        (expression_id, learner_id, text, normalized, source, status, band, rung, created_at, updated_at)
+        VALUES (?, ?, 'bottleneck', 'bottleneck', 'saved', 'learning', 'uncommon', 1, '2026-11-01', '2026-11-01')`)
+        .run(wordId, learnerId);
       // Write the row the way the pre-0026 runtime did: no journal columns and
       // no program kind yet. The later migration must keep it intact.
       db.prepare(`INSERT INTO word_use_events (id, learner_id, word_id, kind, document_id, created_at)
         VALUES (?, ?, ?, 'independent_writing', ?, ?)`)
-        .run(crypto.randomUUID(), learnerId, wordId!, crypto.randomUUID(), "2026-11-01T09:00:00.000Z");
+        .run(crypto.randomUUID(), learnerId, wordId, crypto.randomUUID(), "2026-11-01T09:00:00.000Z");
 
       expect(migrate(db, source)).toEqual([
         "0026_spoken_word_use.sql",
@@ -133,11 +139,12 @@ describe("word engine migrations", () => {
         "0043_practice_exercise_sense_context.sql",
         "0044_practice_quota.sql",
         "0045_check_languages.sql",
+        "0046_known_words.sql",
       ]);
       expect(db.prepare("SELECT kind FROM word_use_events WHERE learner_id = ?").all(learnerId)).toEqual([
         { kind: "independent_writing" },
       ]);
-      recordOwnUse(learner, { documentId: crypto.randomUUID(), wordIds: [wordId!] }, {
+      recordOwnUse(learner, { documentId: crypto.randomUUID(), wordIds: [wordId] }, {
         db,
         now: new Date("2026-11-01T09:00:00.000Z"),
       });
@@ -243,6 +250,7 @@ describe("word engine migrations", () => {
         "0043_practice_exercise_sense_context.sql",
         "0044_practice_quota.sql",
         "0045_check_languages.sql",
+        "0046_known_words.sql",
       ]);
       expect(db.prepare("SELECT * FROM expressions WHERE id = 'expression'").get()).toMatchObject(before as object);
       expect(db.prepare("SELECT source_sentence FROM expressions WHERE id = 'expression'").get())
@@ -333,6 +341,7 @@ describe("word engine migrations", () => {
         "0043_practice_exercise_sense_context.sql",
         "0044_practice_quota.sql",
         "0045_check_languages.sql",
+        "0046_known_words.sql",
       ]);
       const picked = pickSessionWords("old", 8, { db, now: NOW });
       expect(picked.some((word) => word.expressionId === "expression")).toBe(false);
@@ -427,6 +436,7 @@ describe("pickSessionWords", () => {
   it("returns the track B shape and hides active words that are not due", () => {
     temp = createTempDb();
     const learner = insertLearner(temp.db);
+    setLevel(temp.db, learner, "A2");
     seedStarterWords(learner, "A2", { db: temp.db, now: NOW });
     const picked = pickSessionWords(learner, 8, { db: temp.db, now: NOW });
     expect(picked.length).toBeGreaterThan(0);
@@ -461,13 +471,13 @@ describe("pickSessionWords", () => {
 
     expect(firstSession.length).toBeGreaterThan(0);
     expect(starterRows.length).toBeGreaterThan(0);
-    expect(starterRows[0]?.level).toBe("B2");
-    expect(starterRows.every(({ level }) => level === "B2" || level === "B1")).toBe(true);
+    expect(starterRows.every(({ level }) => level === "B2")).toBe(true);
   });
 
   it("learns three brand-new words and no more, then works on started ones", () => {
     temp = createTempDb();
     const learner = insertLearner(temp.db);
+    setLevel(temp.db, learner, "A2");
     seedStarterWords(learner, "A2", { db: temp.db, now: NOW });
     const first = pickSessionWords(learner, 8, { db: temp.db, now: NOW });
     const newWords = first.filter((word) => word.slot === "learn");
@@ -542,7 +552,7 @@ describe("pickSessionWords", () => {
       .toEqual({ n: 0 });
   });
 
-  it("does not offer A2 starters to Advanced when B1 candidates remain", () => {
+  it("continues one level above, never below, when the learner's level runs out", () => {
     temp = createTempDb();
     const learner = insertLearner(temp.db, "pilot", "Advanced learner");
     temp.db.prepare("UPDATE learners SET level = 'B2' WHERE id = ?").run(learner);
@@ -573,8 +583,7 @@ describe("pickSessionWords", () => {
     ).all(learner) as { level: string }[];
 
     expect(added).toHaveLength(5);
-    expect(new Set(added.map((row) => row.level))).toEqual(new Set(["B1"]));
-    expect(added.map((row) => row.level)).not.toContain("A2");
+    expect(new Set(added.map((row) => row.level))).toEqual(new Set(["C1"]));
   });
 
   it("pauses replenishment after a weak finished session", () => {
@@ -722,6 +731,7 @@ describe("pickSessionWords", () => {
   it("skips a word after two daily reservations and releases a three-session streak after a break", () => {
     temp = createTempDb();
     const learner = insertLearner(temp.db);
+    setLevel(temp.db, learner, "A2");
     seedStarterWords(learner, "A2", { db: temp.db, now: NOW });
     const target = temp.db.prepare("SELECT expression_id FROM word_progress WHERE learner_id = ? LIMIT 1")
       .get(learner)?.expression_id as string;
@@ -778,6 +788,7 @@ describe("pickSessionWords", () => {
   it("caps reservations at two shows per learner word per UTC day", () => {
     temp = createTempDb();
     const learner = insertLearner(temp.db);
+    setLevel(temp.db, learner, "A2");
     seedStarterWords(learner, "A2", { db: temp.db, now: NOW });
     const target = temp.db.prepare("SELECT expression_id FROM word_progress WHERE learner_id = ? LIMIT 1")
       .get(learner)?.expression_id as string;
@@ -794,6 +805,7 @@ describe("pickSessionWords", () => {
   it("is deterministic", () => {
     temp = createTempDb();
     const learner = insertLearner(temp.db);
+    setLevel(temp.db, learner, "A2");
     seedStarterWords(learner, "A2", { db: temp.db, now: NOW });
     const a = pickSessionWords(learner, 8, { db: temp.db, now: NOW });
     const again = temp.db
@@ -1227,6 +1239,7 @@ describe("saved expressions that match a starter entry", () => {
   it("reuses the starter row instead of failing the unique key", () => {
     temp = createTempDb();
     const learner = insertLearner(temp.db);
+    setLevel(temp.db, learner, "A2");
     seedStarterWords(learner, "A2", { db: temp.db, now: NOW });
     const entry = temp.db
       .prepare("SELECT text FROM word_progress WHERE learner_id = ? LIMIT 1")
@@ -1268,6 +1281,7 @@ describe("saved expressions that match a starter entry", () => {
   it("keeps a starter identity stable after a session reference exists and a saved alias appears", () => {
     temp = createTempDb();
     const learner = insertLearner(temp.db);
+    setLevel(temp.db, learner, "A2");
     seedStarterWords(learner, "A2", { db: temp.db, now: NOW });
     const starter = temp.db.prepare("SELECT expression_id, text, source, band FROM word_progress WHERE learner_id = ? LIMIT 1")
       .get(learner) as unknown as { expression_id: string; text: string; source: string; band: string };
@@ -1318,7 +1332,9 @@ describe("saved expressions that match a starter entry", () => {
     temp = createTempDb();
     const first = insertLearner(temp.db, "pilot", "Saved learner");
     const second = insertLearner(temp.db, "pilot", "Other learner");
+    setLevel(temp.db, first, "A2");
     seedStarterWords(first, "A2", { db: temp.db, now: NOW });
+    setLevel(temp.db, second, "A2");
     seedStarterWords(second, "A2", { db: temp.db, now: NOW });
     const baseline = pickSessionWords(second, 1, { db: temp.db, now: NOW });
     const target = temp.db.prepare(
@@ -1346,10 +1362,11 @@ describe("saved text equal to a starter entry and real use", () => {
   function aliasSetup(practiceFirst: boolean) {
     const db = createTempDb();
     const learner = insertLearner(db.db);
-    seedStarterWords(learner, "A2", { db: db.db, now: NOW });
-    const starter = db.db
-      .prepare("SELECT expression_id FROM word_progress WHERE learner_id = ? AND text = 'on time'")
-      .get(learner) as unknown as { expression_id: string };
+    const starter = { expression_id: "starter-word-on-time" };
+    db.db.prepare(`INSERT INTO word_progress
+      (expression_id, learner_id, text, normalized, source, status, band, rung, level, created_at, updated_at)
+      VALUES (?, ?, 'on time', 'on time', 'starter', 'learning', 'core', 1, 'A2', ?, ?)`)
+      .run(starter.expression_id, learner, NOW.toISOString(), NOW.toISOString());
     if (practiceFirst) {
       recordPracticeResult(
         { learnerId: learner, expressionId: starter.expression_id, rung: 1, productive: false, correct: true, usedHint: false },

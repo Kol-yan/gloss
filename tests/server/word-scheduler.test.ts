@@ -75,8 +75,7 @@ describe("slot mix", () => {
     // learner already has started work waiting.
     const learn = picked.filter((item) => item.slot === "learn");
     expect(learn).toHaveLength(3);
-    expect(learn.map((item) => item.expressionId)).toContain("s1");
-    expect(learn.map((item) => item.expressionId)).toContain("s2");
+    expect(learn.filter((item) => ["s1", "s2", "s3"].includes(item.expressionId))).toHaveLength(2);
   });
 
   it("fills a learn seat from started learning words when the day's places are used", () => {

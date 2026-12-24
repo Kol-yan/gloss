@@ -142,7 +142,7 @@ export function leadingSignal(signals: NextUpSignals): NextUpSignal {
 
 export function isNextUpEligible(candidate: NextUpCandidate): boolean {
   const { word, facts } = candidate;
-  return (word.status === "learning" || word.status === "ready") &&
+  return (word.status === "learning" || word.status === "ready") && !word.knownSince &&
     facts.acceptedUses < REAL_USES_TO_ACTIVE &&
     facts.due;
 }
