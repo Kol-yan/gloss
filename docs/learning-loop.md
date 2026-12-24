@@ -69,11 +69,15 @@ yet. Saved words come first, then Word Check words, then starter words; the list
 also considers the learner's level, frequency and recent use. A word used today
 rests for 14 days, and an unused word stays on the list for at most two days.
 Today's choices are kept for that UTC day. In a full eight-task lesson, each
-daily word not used yet can receive one free-sentence task, separated by quick
-tasks, with the last free-sentence task at the end. A lesson answer is practice,
-not independent use. This composition is skipped when there are no daily words
-or the sentence-scoring model is unavailable; shorter sessions keep their usual
-composition.
+daily word not used yet can receive one free-sentence task. A lesson answer is
+practice, not independent use. This composition is skipped when there are no
+daily words or the sentence-scoring model is unavailable; shorter sessions keep
+their usual composition.
+
+Every round goes from recognizing a word to using it, with free sentences last.
+The same kind of task comes at most twice in a row when the words allow it. A
+word met for the first time starts with a choice, and a word does not get the
+same kind of task in two rounds running.
 
 ## 5. Dictation and the learning journal
 

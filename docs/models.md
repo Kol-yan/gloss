@@ -47,7 +47,14 @@ and suggested rewrite, and code computes the verdict.
 
 - **Open-ended word-engine tasks.** The model checks a definition or sentence
   using a three- or four-item checklist. Code maps the checklist to pass, almost,
-  or fail.
+  or fail. A sentence with another real meaning of the expression passes, and the
+  answer names the meaning practiced here.
+- **Advice keeps the expression.** Code drops a line that tells the learner to
+  replace the practiced expression or that says the opposite of the verdict, and
+  shows a fixed line instead.
+- **Rejected tasks.** A generated task that fails the quality check is not shown.
+  The server log line `practice task not shown` names the rule it broke, without
+  the task or the learner's text.
 - **Model and settings:** the fast tier, because the learner is waiting: 4,096
   output tokens including reasoning, reasoning effort `medium`, temperature 0. The
   check is given up after 14 seconds, and the answer is shown as not checked.
