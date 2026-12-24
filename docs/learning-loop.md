@@ -62,6 +62,46 @@ word-engine session uses on-screen choices and text fields. A separate
 expression-practice path accepts written and spoken responses; spoken audio is
 transcribed before that path's evaluation.
 
+### Which task a word gets
+
+The stored rung chooses the task:
+
+| Rung | Task |
+|---|---|
+| 1 | choose the meaning of the word in a sentence |
+| 2 | choose the word for a definition |
+| 3 | choose the word for a gap |
+| 4 | write the word in a gap |
+| 5–6 | write the word from its meaning, a situation or a sentence; use it, for an expression whose meaning is the sum of its parts; explain it, for a word with several senses |
+
+A right answer without help raises the rung by one. A wrong answer and "I don't
+know" lower it by one. A hinted or almost right answer leaves it where it is.
+What the learner said about the word moves the choice, and where two rules
+disagree the easier task wins:
+
+- A word the learner did not know is only recognized in its first three
+  meetings. The fourth offers a gap with choices, and writing starts at the
+  fifth.
+- A word the learner knows but does not use is asked one rung higher, so it is
+  written by its third meeting.
+- A word in use gets light choices only.
+- The task after a miss is easier than the missed one, or on the first two rungs
+  the other recognition task. It is never a free sentence.
+- Three misses after the learner said they know or use a word lower that answer
+  to "seen it before", and the word starts again from recognition. The stored
+  answer is not changed. Practice never raises it: only own use, or the
+  learner's own answer, calls a word "in use".
+
+Every starter word has a hint in every task where the learner writes the word,
+also when no model wrote one: how the word is built, its common phrases with the
+word hidden ("a serious …") or a sentence with the word hidden. A hint never
+names the first letter or the length. A line that repeats the task or says
+nothing is left out alone. A free-sentence task shows the meaning to use under
+the word. An explanation task shows the word in a sentence with that meaning
+when there is one, and never the definition.
+
+`eval/sim/practice-ladder` prints the hint counts and the path of a word.
+
 A clean, unhinted correct answer raises a non-Active word's rung and follows the
 success intervals of 1, 3, 7, then 14 days. A clean Active refresher is due in
 14 days. Other evaluated, non-hidden outcomes, including hinted answers, are due
@@ -103,7 +143,9 @@ their usual composition.
 Every round goes from recognizing a word to using it, with free sentences last.
 The same kind of task comes at most twice in a row when the words allow it. A
 word met for the first time starts with a choice, and a word does not get the
-same kind of task in two rounds running.
+same kind of task in two rounds running. The other kind asks for the same skill
+or an easier one, so this never turns choosing into writing. A word of the day
+that was just missed, or is still only recognized, keeps its easier task.
 
 ## 5. Dictation and the learning journal
 
