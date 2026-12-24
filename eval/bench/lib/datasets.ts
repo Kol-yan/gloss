@@ -78,7 +78,7 @@ export const PracticePoolItem = z.object({
     taskType: z.enum(PRACTICE_TASK_TYPES),
     sentence: z.string(),
     situation: z.string().optional(),
-    options: z.array(z.string()).length(4).optional(),
+    options: z.array(z.string()).min(4).max(6).optional(),
     acceptedAnswers: z.array(z.string()).min(1).max(4).optional(),
     hints: z.array(z.string()).optional(),
     expected: z.enum(["show", "drop"]),

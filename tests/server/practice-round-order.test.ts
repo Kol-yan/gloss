@@ -73,7 +73,15 @@ describe("what the quality check does with the model's answers", () => {
     options: ["take care of someone", "search for something", "arrive too late", "pay for a ticket"], hintSteps: ["Think of a babysitter in the evening."],
   };
   const PEOPLE = "take care of someone";
-  const good = { actualMeaning: "take care of", fits: [0], objectKind: "person_or_animal", unclearWords: "", definingWords: "", badHints: [] };
+  type Verdict = "fits" | "plausible" | "opposite" | "random";
+  const judged = (exercise: CheckedExercise, verdicts: Verdict[]) => exercise.options!.slice(0, verdicts.length).map((option, index) => ({
+    option, fits: verdicts[index] === "fits", clash: "",
+  }));
+  const listed = (exercise: CheckedExercise, verdicts: Verdict[], verdict: Verdict) => exercise.options!.flatMap((_, index) => verdicts[index] === verdict ? [index] : []);
+  const good = {
+    actualMeaning: "take care of", fits: [0], opposites: [], farFetched: [], objectKind: "person_or_animal",
+    unclearWords: "", doer: "you", trueToLife: true, definingWords: "", badHints: [],
+  };
   const read = (exercise: CheckedExercise, answer: object, meaning = PEOPLE) => parseQuality(JSON.stringify(answer), exercise, meaning);
 
   it("drops a task whose right option does not fit its sentence", () => {
@@ -95,17 +103,17 @@ describe("what the quality check does with the model's answers", () => {
   });
 
   it("keeps a good task when only its hint is bad", () => {
-    expect(read(luggage, { ...good, badHints: [0] })).toEqual({ reasons: [], hintsUsable: false, acceptedAnswers: null });
+    expect(read(luggage, { ...good, badHints: [0] })).toEqual({ reasons: [], hintsUsable: false, acceptedAnswers: null, options: luggage.options });
   });
 
   it("marks every answer that fits as right, and only those", () => {
     const gap: CheckedExercise = {
       taskType: "collocation_fill", sentence: "The alarm will ___ at six.", answer: "go off", options: null, acceptedAnswers: ["go off", "explode"],
     };
-    const typed = { fits: [0], otherAnswers: [] as string[], unclearWords: "", solvable: true };
+    const typed = { fits: [0], otherAnswers: [] as string[], unclearWords: "", doer: "the alarm", trueToLife: true, solvable: true };
     const RINGING = "start ringing suddenly";
     expect(read(gap, { ...typed, otherAnswers: ["ring", "Go off", "explode"] }, RINGING))
-      .toEqual({ reasons: [], hintsUsable: true, acceptedAnswers: ["go off", "ring"] });
+      .toEqual({ reasons: [], hintsUsable: true, acceptedAnswers: ["go off", "ring"], options: null });
     expect(read(gap, { ...typed, fits: [1] }, RINGING)?.reasons).toEqual(["answer_does_not_fit"]);
     expect(read(gap, { ...typed, otherAnswers: ["ring", "sound", "beep", "start"] }, RINGING)?.reasons).toEqual(["too_many_answers"]);
   });
@@ -113,6 +121,48 @@ describe("what the quality check does with the model's answers", () => {
   it("does not read an incomplete reply as approval", () => {
     expect(read(luggage, { fits: [0] })).toBeNull();
     expect(read(luggage, { ...good, fits: ["0"] })).toBeNull();
+    // Nothing said about the answer is not a verdict on the task.
+    expect(read(lamp, { ...lampReply(["opposite", "fits", "random", "fits", "plausible", "plausible"]), choices: judged(lamp, ["opposite"]) }, "start a device or light")).toBeNull();
+  });
+
+  const lamp: CheckedExercise = {
+    taskType: "cloze", sentence: "It is getting dark, so please ___ the lamp so that I can read.", answer: "turn on",
+    options: ["turn off", "turn on", "sell", "light", "put away", "move back"],
+  };
+  const lampReply = (verdicts: Verdict[]) => ({
+    choices: judged(lamp, verdicts), opposites: listed(lamp, verdicts, "opposite"), farFetched: listed(lamp, verdicts, "random"), unclearWords: "", doer: "the listener", trueToLife: true, definingWords: "", solvable: true,
+  });
+  const lampVerdict = (verdicts: Verdict[]) => read(lamp, lampReply(verdicts), "start a device or light");
+
+  it("shows the three best wrong options and leaves out one that fits or that nobody would choose", () => {
+    const kept = lampVerdict(["opposite", "fits", "random", "fits", "plausible", "plausible"]);
+    expect(kept).toMatchObject({ reasons: [], options: ["turn off", "turn on", "put away", "move back"] });
+  });
+
+  it("refuses a task whose wrong options give the answer away", () => {
+    expect(lampVerdict(["opposite", "fits", "opposite", "opposite", "plausible", "opposite"])).toMatchObject({ reasons: ["choices_too_easy"], options: null });
+    const far = { ...lamp, options: ["turn on", "sing", "cook", "borrow", "drive"] };
+    expect(read(far, {
+      choices: judged(far, ["fits", "random", "random", "random", "random"]), opposites: [], farFetched: [1, 2, 3, 4],
+      unclearWords: "", doer: "the listener", trueToLife: true, definingWords: "", solvable: true,
+    }, "start a device or light")).toMatchObject({ reasons: ["choices_too_easy"] });
+    expect(lampVerdict(["fits", "fits", "fits", "fits", "plausible", "random"])).toMatchObject({ reasons: ["several_answers_fit"] });
+  });
+
+  it("refuses a sentence whose doer cannot do it", () => {
+    expect(read(luggage, { ...good, trueToLife: false })?.reasons).toEqual(["not_true_to_life"]);
+  });
+
+  it("refuses a contrived situation, and one that does not fit the word", () => {
+    const situation: CheckedExercise = {
+      taskType: "use_in_sentence", sentence: "", answer: "constant", options: null, isWordOfDay: true,
+      situation: "During the week-long conference, the presenter spoke without any pauses.",
+    };
+    const verdict = { situationFits: true, everyday: true };
+    const reasons = (answer: object) => read(situation, { ...verdict, ...answer }, "happening all the time without stopping")?.reasons;
+    expect(reasons({})).toEqual([]);
+    expect(reasons({ everyday: false })).toEqual(["contrived"]);
+    expect(reasons({ situationFits: false })).toEqual(["situation_does_not_fit"]);
   });
 });
 

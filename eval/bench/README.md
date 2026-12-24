@@ -9,7 +9,7 @@ writes a Markdown summary and a JSONL file with one record per item.
 | `proofread` | `data/proofread.jsonl`: 200 short emails, chats and notes (160 with typical non-native mistakes, 40 clean) | Edits against the expected minimal corrections: precision, recall, F1; clean texts that got an edit |
 | `dictation` | `data/dictation.jsonl`: 51 messy spoken transcripts | Normalized edit distance to the expected clean text; word preservation; whether the app accepts the answer |
 | `practice-output` | `data/practice-output.jsonl`: 60 learner answers in a Practice round, 5 of them "I don't know" | Verdict accuracy and false passes, plus the full feedback text a learner reads |
-| `practice-pool` | `data/practice-pool.jsonl`: 10 words, each asked for one kind of task, and 38 recorded tasks for the app's quality check | Words with a usable round, exercises kept and dropped with the reason; for a recorded task, whether the check shows a good one and drops a bad one |
+| `practice-pool` | `data/practice-pool.jsonl`: 20 words, each asked for one kind of task, and 56 recorded tasks for the app's quality check | Words with a usable round, exercises kept and dropped with the reason; for a recorded task, whether the check shows a good one and drops a bad one |
 
 ## What it reuses from the app
 
@@ -247,7 +247,8 @@ model's facts.
 
 **Speed and cost section.** Failures by code (`http_400`,
 `timeout_timeout`, `truncated`, `unparsable_answer`, ...), the number of
-successful calls slower than the app's 20 s deadline, tokens, and three costs:
+successful calls slower than the app's 20 s deadline, visible and hidden
+reasoning tokens, and three costs:
 accounted (what the guard counted), provider-reported, and tokens × table
 price. For the gpt-oss preset the table price is a deliberately conservative
 bound, so the reported cost is the real one.

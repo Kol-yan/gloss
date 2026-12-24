@@ -75,7 +75,9 @@ export interface CallOutcome {
   latencyMs: number | null;
   wallMs: number;
   inputTokens: number | null;
+  // Visible answer tokens; hidden reasoning is counted next to them.
   outputTokens: number | null;
+  reasoningTokens: number | null;
   // What the provider said the call cost (OpenRouter does, Meta does not).
   reportedMicros: number | null;
   // Tokens times the price the route uses.
@@ -184,7 +186,7 @@ export function createTarget(options: TargetOptions): Target {
     const started = performance.now();
     const wall = () => Math.round(performance.now() - started);
     const base = { boundMicros: bound, servingProvider: null, reportedMicros: null, tableMicros: null,
-      inputTokens: null, outputTokens: null, content: null };
+      inputTokens: null, outputTokens: null, reasoningTokens: null, content: null };
 
     let reservation;
     try {
@@ -200,8 +202,10 @@ export function createTarget(options: TargetOptions): Target {
     const costs = (usage: TokenUsage | null) => ({
       inputTokens: usage?.inputTokens ?? null,
       outputTokens: usage?.outputTokens ?? null,
+      reasoningTokens: usage?.reasoningTokens ?? null,
       reportedMicros: usage?.costMicros ?? null,
-      tableMicros: usage ? textCostMicros(priced.model, usage.inputTokens, usage.outputTokens, priced.price) : null,
+      tableMicros: usage ? textCostMicros(priced.model, usage.inputTokens,
+        usage.totalOutputTokens ?? usage.outputTokens, priced.price) : null,
     });
     const close = (cost: number | "unknown") => immediate((tx) => {
       if (cost === "unknown") markUnknown(reservation.id, { db: tx, now });
