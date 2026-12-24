@@ -9,7 +9,7 @@ import {
 import {
   ModelHttpError, ModelProviderPausedError, ModelQuotaError, ModelTimeoutError, ModelUnavailableError,
 } from "../models/errors";
-import { getProviderDescriptor } from "../models/catalog";
+import { getProviderDescriptor, REASONING_EFFORTS } from "../models/catalog";
 import type { BudgetDeps, Reservation } from "./index";
 import { getBudgetStatus, readFundedUntilMs, recordProviderReportedCost } from "./index";
 import { immediate } from "../db";
@@ -93,7 +93,7 @@ interface BudgetedCallContext {
 const calls = new AsyncLocalStorage<BudgetedCallContext>();
 const CHAT_MAX_TOKENS = 4096;
 const CHAT_MIN_TOKENS = 2048;
-const REASONING_EFFORTS: ReadonlySet<unknown> = new Set(["minimal", "low", "medium", "high", "xhigh", "max"]);
+const ALLOWED_EFFORTS: ReadonlySet<unknown> = new Set(REASONING_EFFORTS);
 const MAX_AUDIO_SECONDS = 60;
 const MAX_RETRY_AFTER_MS = 24 * 60 * 60 * 1000;
 const MAX_PROVIDER_PAUSES = 2048;
@@ -784,7 +784,7 @@ function validateChatPayload(payload: Record<string, unknown>, policy: ProviderC
     !Number.isFinite(payload.temperature) || payload.temperature < 0 || payload.temperature > 2)) {
     throw new ProviderRequestBlockedError();
   }
-  if (payload.reasoning_effort !== undefined && !REASONING_EFFORTS.has(payload.reasoning_effort)) {
+  if (payload.reasoning_effort !== undefined && !ALLOWED_EFFORTS.has(payload.reasoning_effort)) {
     throw new ProviderRequestBlockedError();
   }
   if (!Array.isArray(payload.messages) || payload.messages.length === 0 || payload.messages.length > 8 ||
@@ -834,7 +834,7 @@ function validateChatPayload(payload: Record<string, unknown>, policy: ProviderC
     }
     if (payload.reasoning_effort !== undefined || !isRecord(payload.reasoning) ||
       Object.keys(payload.reasoning).length !== 1 ||
-      (payload.reasoning.enabled !== true && !REASONING_EFFORTS.has(payload.reasoning.effort))) {
+      (payload.reasoning.enabled !== true && !ALLOWED_EFFORTS.has(payload.reasoning.effort))) {
       throw new ProviderRequestBlockedError();
     }
     if (payload.usage !== undefined && (!isRecord(payload.usage) ||

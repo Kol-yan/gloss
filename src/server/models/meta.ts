@@ -7,6 +7,7 @@ import {
   ModelNotConfiguredError,
   type TokenUsage,
 } from "./errors";
+import type { ReasoningEffort } from "./catalog";
 import { textPrice } from "./prices";
 import { openAiCompatibleChat } from "./openai-compatible";
 export { estimateMaxCostMicros } from "./prices";
@@ -25,7 +26,7 @@ export interface MetaChatInput {
   // Keep the schema flat: the provider rejects recursive schemas.
   jsonSchema: { name: string; schema: Record<string, unknown> };
   maxTokens: number;
-  reasoningEffort?: "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
+  reasoningEffort?: ReasoningEffort;
   temperature?: number;
   signal?: AbortSignal;
   // Overrides the default provider deadline: practice calls a person waits for

@@ -24,6 +24,10 @@ export type ModelTask = "Dictation" | "Writing" | "Practice";
 // speaks; "after-stop" transcribes once they stop.
 export type DictationFeature = "live" | "after-stop";
 
+// Weakest first. How hard a model may think before it answers.
+export const REASONING_EFFORTS = ["minimal", "low", "medium", "high", "xhigh", "max"] as const;
+export type ReasoningEffort = (typeof REASONING_EFFORTS)[number];
+
 export interface ProviderDescriptor {
   readonly id: ProviderId;
   readonly name: string;
@@ -62,6 +66,11 @@ export interface ModelDescriptor {
   // Tasks this model still serves but is no longer offered for. A saved choice
   // keeps working and stays visible; nobody else sees the model in that task.
   readonly retiredFor?: readonly ModelTask[];
+  // The model reasons at length unless it is told not to. Hidden reasoning shares
+  // the output limit with the answer, so it can use the whole limit and leave a
+  // cut-off answer. gloss then chooses the effort (see reasoningEffortFor). Set
+  // only for models whose provider documents "minimal" and "low".
+  readonly thinksAtLength?: true;
   readonly recommended: boolean;
   // A short label of at most four words; empty when unverified.
   readonly badge: string;
@@ -422,6 +431,7 @@ export const MODEL_CATALOG: readonly ModelDescriptor[] = [
     provider: "openrouter",
     model: "meta/muse-ember-1.1",
     tasks: ["Writing", "Practice"],
+    thinksAtLength: true,
     recommended: false,
     badge: "Low-cost Muse model",
     tooltip: "OpenRouter lists it at $0.07 per million input tokens and $0.35 per million output tokens.",
@@ -435,6 +445,7 @@ export const MODEL_CATALOG: readonly ModelDescriptor[] = [
     model: "meta/muse-spark-1.3",
     tasks: ["Writing", "Practice"],
     retiredFor: ["Writing"],
+    thinksAtLength: true,
     recommended: false,
     badge: "Meta Spark routing",
     tooltip: "OpenRouter exposes Meta Muse Spark through its model catalog and reports which upstream provider serves each request.",
@@ -459,6 +470,7 @@ export const MODEL_CATALOG: readonly ModelDescriptor[] = [
     provider: "meta",
     model: "muse-spark-1.3",
     tasks: ["Writing", "Practice"],
+    thinksAtLength: true,
     recommended: false,
     badge: "High reasoning by default",
     tooltip: "Meta's model page labels it recommended for new work, and it reasons at high effort by default.",
@@ -471,6 +483,7 @@ export const MODEL_CATALOG: readonly ModelDescriptor[] = [
     provider: "meta",
     model: "muse-ember-1.1",
     tasks: ["Writing", "Practice"],
+    thinksAtLength: true,
     recommended: false,
     badge: "Newer, cheaper Ember",
     tooltip:
@@ -484,6 +497,7 @@ export const MODEL_CATALOG: readonly ModelDescriptor[] = [
     provider: "meta",
     model: "muse-ember-1.0",
     tasks: ["Writing", "Practice"],
+    thinksAtLength: true,
     recommended: false,
     badge: "For latency-sensitive turns",
     tooltip:
@@ -635,4 +649,18 @@ export function isRetiredFor(provider: ProviderId, model: string, task: ModelTas
 
 export function getModelDescriptor(provider: ProviderId, model: string): ModelDescriptor | undefined {
   return MODEL_CATALOG.find((descriptor) => descriptor.provider === provider && descriptor.model === model);
+}
+
+// Up to this output limit, even low effort can leave no room for the answer.
+const SMALL_OUTPUT_LIMIT = 2048;
+
+// The effort to send. A model that thinks at length gets "minimal" for light
+// work or a small output limit and "low" for the rest. Every other model gets
+// what the role asks; undefined keeps the provider's own default.
+export function reasoningEffortFor(
+  provider: ProviderId, model: string, maxTokens: number, requested?: ReasoningEffort,
+): ReasoningEffort | undefined {
+  if (!getModelDescriptor(provider, model)?.thinksAtLength) return requested;
+  const light = requested === "minimal" || requested === "low";
+  return light || maxTokens <= SMALL_OUTPUT_LIMIT ? "minimal" : "low";
 }
