@@ -44,15 +44,17 @@ class OptionsElement {
   focus(): void {}
 }
 
-async function createOptionsHarness(initialSites: string[] = [], initialWords: string[] = []) {
+async function createOptionsHarness(initialSites: string[] = [], initialWords: string[] = [], serverDown = false) {
   const selectors = [
     "#settings", "#controls", "#app-origin", "#status", "#use-default", "#test",
     "#checks-enabled", "#off-sites", "#no-off-sites", "#off-sites-help",
-    "#dictionary-words", "#no-dictionary-words", "#dictionary-status",
+    "#dictionary-words", "#no-dictionary-words", "#dictionary-status", "#version", "#check-languages", "#languages-status",
   ];
   const elements = new Map(selectors.map((selector) => [selector, new OptionsElement()]));
   let stored = { ...DEFAULT_SETTINGS, checksOffSites: initialSites };
   let savedWords = [...initialWords];
+  let languages = ["en"];
+  const languageWrites: string[][] = [];
   const settingsWrites: unknown[] = [];
   const dictionaryRequests: Array<{ type: string; word?: string }> = [];
   const directWrites: unknown[] = [];
@@ -62,7 +64,8 @@ async function createOptionsHarness(initialSites: string[] = [], initialWords: s
   };
   const extension = {
     runtime: {
-      async sendMessage(message: { type: string; patch?: Record<string, unknown>; word?: string }) {
+      getManifest: () => ({ version: "0.1.0" }),
+      async sendMessage(message: { type: string; patch?: Record<string, unknown>; word?: string; languages?: string[] }) {
         if (message.type === "settings.write" && message.patch) {
           settingsWrites.push(message);
           return writeSettingsOperation(message.patch, backgroundStorage);
@@ -75,6 +78,14 @@ async function createOptionsHarness(initialSites: string[] = [], initialWords: s
           dictionaryRequests.push({ type: message.type, word: message.word });
           savedWords = savedWords.filter((word) => word !== message.word);
           return { ok: true, words: [...savedWords] };
+        }
+        if (message.type === "check-languages") {
+          if (serverDown) return { ok: false, error: "unreachable" };
+          if (message.languages) languageWrites.push([...message.languages]);
+          if (message.languages) languages = ["en", ...message.languages.filter((code) => code !== "en")];
+          return { ok: true, languages, available: [
+            { code: "en", label: "English" }, { code: "ru", label: "Russian" }, { code: "es", label: "Spanish" },
+          ] };
         }
         if (message.type === "status") return { ok: true, checks: { used: 0, limit: 30 } };
         return { ok: false, error: "invalid" };
@@ -90,7 +101,7 @@ async function createOptionsHarness(initialSites: string[] = [], initialWords: s
   };
   const source = readFileSync("extension/options.js", "utf8")
     .replace(/^import .*;$/gm, "")
-    .replace("void Promise.all([loadSettings(), loadDictionary()]);", "globalThis.__optionsInit = Promise.all([loadSettings(), loadDictionary()]);");
+    .replace("void Promise.all([loadSettings(), loadDictionary(), loadLanguages()]);", "globalThis.__optionsInit = Promise.all([loadSettings(), loadDictionary(), loadLanguages()]);");
   const realm: Record<string, unknown> = {
     browser: extension,
     extensionApi: { api: extension },
@@ -98,6 +109,11 @@ async function createOptionsHarness(initialSites: string[] = [], initialWords: s
       querySelector: (selector: string) => elements.get(selector),
       createElement: () => new OptionsElement(),
     },
+    window: { addEventListener: () => undefined },
+    Option: class extends OptionsElement {
+      constructor(text: string, value: string) { super(); this.textContent = text; this.value = value; }
+    },
+    displayVersion: () => "gloss 0.1.0",
     DEFAULT_ORIGIN,
     originPermission,
     parseAppOrigin,
@@ -112,6 +128,7 @@ async function createOptionsHarness(initialSites: string[] = [], initialWords: s
   return {
     elements,
     settingsWrites,
+    languageWrites,
     dictionaryRequests,
     directWrites,
     get stored() { return stored; },
@@ -120,6 +137,30 @@ async function createOptionsHarness(initialSites: string[] = [], initialWords: s
 }
 
 describe("extension options settings transport", () => {
+  it("adds and removes a language to check through the server", async () => {
+    const options = await createOptionsHarness();
+    const area = options.elements.get("#check-languages")!;
+    expect(area.children[0].textContent).toBe("English");
+    expect(area.children[0].children).toEqual([]);
+    const add = area.children[1];
+    expect(add.children.map((option) => option.textContent)).toEqual(["Add language", "Russian", "Spanish"]);
+    add.value = "es";
+    add.listeners.get("change")?.();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(options.languageWrites).toEqual([["en", "es"]]);
+    expect(area.children[1].textContent).toBe("Spanish");
+    area.children[1].children[0].listeners.get("click")?.();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(options.languageWrites[1]).toEqual(["en"]);
+    expect(area.children).toHaveLength(2);
+  });
+
+  it("says how to get the languages when no server answers", async () => {
+    const options = await createOptionsHarness([], [], true);
+    expect(options.elements.get("#check-languages")!.children).toEqual([]);
+    expect(options.elements.get("#languages-status")!.textContent).toBe("Connect gloss to choose languages.");
+  });
+
   it("sends settings changes through the background operation", async () => {
     const options = await createOptionsHarness(["mail.example"]);
 

@@ -6,6 +6,7 @@
 #[path = "tray_prod.rs"]
 mod tray;
 
+mod engine;
 mod settings;
 mod state;
 mod check;
@@ -57,6 +58,19 @@ fn scenario_initial() {
     println!("backing_rows={}", tauri::fake::backing_rows());
     println!("root_id={}", tauri::fake::backing_id());
     println!("builder_matches_root={}", (tauri::fake::builder_id() == tauri::fake::backing_id()) as u8);
+}
+
+/// The icon is built before the server answers, then the server is ready.
+fn scenario_starting() {
+    let app = app();
+    let app_state = app.state::<state::AppState>();
+    *state::lock(&app_state.engine_problem) = Some(engine::STARTING_NOTICE);
+    tray::build(&app).expect("tray build");
+    println!("while_starting={}", tauri::fake::backing_signature());
+    *state::lock(&app_state.engine_problem) = None;
+    state::lock(&app_state.account).signed_in = true;
+    tray::refresh(&app);
+    println!("when_ready={}", tauri::fake::backing_signature());
 }
 
 fn scenario_click_during_refresh() {
@@ -235,7 +249,7 @@ fn scenario_root_failure() {
     tauri::fake::set_fail_root(false);
     tray::refresh(&app());
     println!("rows_after_recovery={}", tauri::fake::backing_rows());
-    println!("recovered={}", (tauri::fake::backing_rows() == 17) as u8);
+    println!("recovered={}", (tauri::fake::backing_rows() == 19) as u8);
     println!("warns={}", log::__counter::warns());
 }
 
@@ -307,6 +321,7 @@ fn main() {
     log::__counter::reset();
     match std::env::args().nth(1).unwrap_or_default().as_str() {
         "initial" => scenario_initial(),
+        "starting" => scenario_starting(),
         "click_during_refresh" => scenario_click_during_refresh(),
         "open_menu_refresh" => scenario_open_menu_refresh(),
         "build_failure" => scenario_build_failure(),

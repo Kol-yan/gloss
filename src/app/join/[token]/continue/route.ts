@@ -4,7 +4,7 @@ import { redeemInvite, redeemInviteForSession } from "@/server/auth/invites";
 import { isSameOriginPost } from "@/server/auth/origin";
 import {
   getSessionCookieName,
-  SESSION_TTL_SECONDS,
+  sessionCookie,
   findLearnerBySessionToken,
 } from "@/server/auth/sessions";
 import { InvalidInviteError } from "@/server/errors";
@@ -45,15 +45,7 @@ export async function POST(request: Request, context: { params: Promise<{ token:
     const upgrade = redeemInviteForSession(token, sessionToken);
     if (upgrade && sessionToken) {
       const response = see(landing(upgrade.learner.id));
-      response.cookies.set({
-        name: cookieName,
-        value: sessionToken,
-        httpOnly: true,
-        sameSite: "lax",
-        secure: process.env.NODE_ENV === "production",
-        path: "/",
-        maxAge: SESSION_TTL_SECONDS,
-      });
+      response.cookies.set(sessionCookie(request, sessionToken));
       return response;
     }
   } catch (error) {
@@ -72,14 +64,6 @@ export async function POST(request: Request, context: { params: Promise<{ token:
   }
 
   const response = see(landing(redemption.learner.id));
-  response.cookies.set({
-    name: cookieName,
-    value: redemption.sessionToken,
-    httpOnly: true,
-    sameSite: "lax",
-    secure: process.env.NODE_ENV === "production",
-    path: "/",
-    maxAge: SESSION_TTL_SECONDS,
-  });
+  response.cookies.set(sessionCookie(request, redemption.sessionToken));
   return response;
 }

@@ -1,9 +1,13 @@
+import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { getDb, immediate } from "../db";
-import { clearLearnerSentenceResults } from "../sentence-cache";
+import { defaultTaskForRole, type ModelTask } from "./roles";
 
+// Every learner has a choice for these. "answers" follows "practice" until it
+// gets its own.
 export const MODEL_TASKS = ["dictation", "writing", "practice"] as const;
-export type ModelTask = (typeof MODEL_TASKS)[number];
+export const ALL_MODEL_TASKS = [...MODEL_TASKS, "answers"] as const satisfies readonly ModelTask[];
+export type { ModelTask };
 
 export interface ModelChoice {
   provider: string;
@@ -16,7 +20,7 @@ export interface TaskModelChoice {
 }
 
 export interface LearnerModelPreferences {
-  tasks: Record<ModelTask, TaskModelChoice>;
+  tasks: Record<(typeof MODEL_TASKS)[number], TaskModelChoice> & { answers?: TaskModelChoice };
   // One optional role override, matching the single override control in settings.
   roleOverride?: { role: string; task: ModelTask };
 }
@@ -29,18 +33,30 @@ const EMPTY_PREFERENCES: LearnerModelPreferences = Object.freeze({
   },
 });
 
+export function choiceForTask(preferences: LearnerModelPreferences, task: ModelTask): TaskModelChoice {
+  return task === "answers" ? preferences.tasks.answers ?? preferences.tasks.practice : preferences.tasks[task];
+}
+
 export function defaultModelPreferences(): LearnerModelPreferences {
   return structuredClone(EMPTY_PREFERENCES);
 }
 
 export function readModelPreferences(learnerId: string, db: DatabaseSync = getDb()): LearnerModelPreferences {
+  return parseStoredPreferences(readPreferencesJson(db, learnerId)) ?? defaultModelPreferences();
+}
+
+export function readPreferencesJson(db: DatabaseSync, learnerId: string): string | null {
   const row = db.prepare("SELECT preferences_json FROM learner_model_preferences WHERE learner_id = ?")
     .get(learnerId);
-  if (!row || typeof row.preferences_json !== "string") return defaultModelPreferences();
+  return typeof row?.preferences_json === "string" ? row.preferences_json : null;
+}
+
+function parseStoredPreferences(preferencesJson: string | null): LearnerModelPreferences | null {
+  if (preferencesJson === null) return null;
   try {
-    return parsePreferences(JSON.parse(row.preferences_json));
+    return parsePreferences(JSON.parse(preferencesJson));
   } catch {
-    return defaultModelPreferences();
+    return null;
   }
 }
 
@@ -48,10 +64,23 @@ export function hasSavedModelPreferences(learnerId: string, db: DatabaseSync = g
   return Boolean(db.prepare("SELECT 1 FROM learner_model_preferences WHERE learner_id = ?").get(learnerId));
 }
 
-export function modelSettingsSnapshot(db: DatabaseSync, learnerId: string): string {
-  const row = db.prepare("SELECT preferences_json, cache_revision FROM learner_model_preferences WHERE learner_id = ?")
-    .get(learnerId);
-  return row ? JSON.stringify([row.preferences_json, row.cache_revision]) : "";
+export function taskSettingsSnapshot(preferencesJson: string | null, role: string): string {
+  const preferences = parseStoredPreferences(preferencesJson) ??
+    (preferencesJson === null ? null : defaultModelPreferences());
+  const override = preferences?.roleOverride;
+  const task = override?.role === role ? override.task : defaultTaskForRole(role);
+  const choice = preferences ? choiceForTask(preferences, task) : undefined;
+  return createHash("sha256")
+    .update(JSON.stringify([task, choice?.primary ?? null, choice?.fallback ?? null]))
+    .digest("hex");
+}
+
+export function legacyModelSettingsSnapshot(row: {
+  has_preferences: number;
+  preferences_json: string | null;
+  cache_revision: number | null;
+}): string {
+  return row.has_preferences === 1 ? JSON.stringify([row.preferences_json, row.cache_revision]) : "";
 }
 
 export function saveModelPreferences(
@@ -68,11 +97,11 @@ export function saveModelPreferences(
     if (!tx.prepare("SELECT 1 FROM learners WHERE id = ? AND deleted_at IS NULL").get(learnerId)) {
       throw new TypeError("Learner does not exist");
     }
-    clearLearnerSentenceResults(learnerId, tx);
+    const stored = parseStoredPreferences(readPreferencesJson(tx, learnerId));
+    if (stored && JSON.stringify(stored) === json) return;
     tx.prepare(`INSERT INTO learner_model_preferences (learner_id, preferences_json, updated_at)
       VALUES (?, ?, ?) ON CONFLICT (learner_id) DO UPDATE SET
-      preferences_json = excluded.preferences_json, updated_at = excluded.updated_at,
-      cache_revision = learner_model_preferences.cache_revision + 1`)
+      preferences_json = excluded.preferences_json, updated_at = excluded.updated_at`)
       .run(learnerId, json, updatedAt);
   }, db);
   return preferences;
@@ -87,16 +116,16 @@ function parsePreferences(value: unknown): LearnerModelPreferences {
     throw new TypeError("Model preferences may not contain provider credentials");
   }
   const taskKeys = Object.keys(tasksValue);
-  if (taskKeys.length !== MODEL_TASKS.length || MODEL_TASKS.some((task) => !Object.hasOwn(tasksValue, task))) {
+  if (taskKeys.some((key) => !(ALL_MODEL_TASKS as readonly string[]).includes(key)) || MODEL_TASKS.some((task) => !Object.hasOwn(tasksValue, task))) {
     throw new TypeError("All model tasks are required");
   }
-  const tasks = Object.fromEntries(MODEL_TASKS.map((task) => [task, parseTaskChoice(tasksValue[task])])) as
-    Record<ModelTask, TaskModelChoice>;
+  const tasks = Object.fromEntries(ALL_MODEL_TASKS.filter((task) => tasksValue[task] !== undefined)
+    .map((task) => [task, parseTaskChoice(tasksValue[task])])) as LearnerModelPreferences["tasks"];
   let roleOverride: LearnerModelPreferences["roleOverride"];
   if (value.roleOverride !== undefined) {
     if (!isRecord(value.roleOverride) || typeof value.roleOverride.role !== "string" ||
       !/^[a-z][a-z0-9_]{0,63}$/.test(value.roleOverride.role) ||
-      typeof value.roleOverride.task !== "string" || !MODEL_TASKS.includes(value.roleOverride.task as ModelTask) ||
+      typeof value.roleOverride.task !== "string" || !ALL_MODEL_TASKS.includes(value.roleOverride.task as ModelTask) ||
       Object.keys(value.roleOverride).some((key) => key !== "role" && key !== "task")) {
       throw new TypeError("Invalid role override");
     }

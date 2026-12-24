@@ -6,11 +6,14 @@ mod api;
 mod audio;
 mod auto_check;
 #[cfg(target_os = "macos")]
+mod browser_link;
+#[cfg(target_os = "macos")]
 mod browser_ownership;
 #[cfg(target_os = "macos")]
 mod browser_peer;
 mod check;
 mod commands;
+mod compat;
 mod credentials;
 mod daily_words;
 mod dictation;
@@ -28,6 +31,7 @@ mod push_to_talk;
 mod selection;
 mod settings;
 mod shortcuts;
+mod slots;
 mod state;
 #[cfg(debug_assertions)]
 mod test_hook;
@@ -43,14 +47,14 @@ use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri::path::BaseDirectory;
-use tauri::{AppHandle, Manager, RunEvent, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, WindowEvent};
 
-use crate::engine::{EmbeddedEngine, EngineError, EngineOptions, EnginePaths};
+use crate::engine::{EmbeddedEngine, EngineError, EngineOptions, EnginePaths, EngineProcess};
 
 /// Debug harness: renders the underline overlay over a test text window into
 /// PNG files in `dir` (see `examples/overlay_harness.rs`).
@@ -65,8 +69,7 @@ use crate::state::{AppState, lock};
 const ENGINE_PREFERRED_PORT: u16 = 43_180;
 
 struct EngineControl {
-    engine: Mutex<Option<EmbeddedEngine>>,
-    stopping: AtomicBool,
+    process: Arc<EngineProcess>,
     address_file: PathBuf,
 }
 
@@ -93,7 +96,6 @@ fn engine_paths(app: &AppHandle, app_data_dir: &Path) -> Result<EnginePaths, Str
     }
     if let Some(engine_dir) = server_dir.parent() {
         engine_orphans::stop_orphans_and_log(engine_dir);
-        engine_cleanup::prune_and_log(engine_dir, &format!("server-{build_id}"));
     }
 
     #[cfg(target_os = "windows")]
@@ -171,7 +173,9 @@ fn copy_directory(source: &Path, destination: &Path, root: &Path, ancestors: &mu
     Ok(())
 }
 
-fn set_engine_origin(app: &AppHandle, origin: &str) {
+/// Tells the app where the server answers. Returns whether this address has no
+/// session yet, read before anything that waits for the server can make one.
+fn set_engine_origin(app: &AppHandle, origin: &str) -> bool {
     let control = app.state::<EngineControl>();
     if let Err(error) = fs::write(&control.address_file, format!("{origin}\n")) {
         log::warn!("could not write the local engine address: {error}");
@@ -182,7 +186,9 @@ fn set_engine_origin(app: &AppHandle, origin: &str) {
         settings.server_url = origin.to_owned();
         *lock(&state.settings) = settings;
     }
+    let first_launch = state.session().is_none();
     state.engine_ready.store(true, Ordering::Release);
+    first_launch
 }
 
 fn mark_engine_offline(app: &AppHandle) {
@@ -260,12 +266,10 @@ impl accessibility::PermissionBackend for AppAccessibilityBackend {
 }
 
 #[cfg(target_os = "macos")]
-fn start_accessibility_monitor(app: &AppHandle, first_launch: bool) {
-    use accessibility::{PermissionMonitor, prompt_on_first_launch};
+fn start_accessibility_monitor(app: &AppHandle) {
+    use accessibility::PermissionMonitor;
 
     let backend = std::sync::Arc::new(AppAccessibilityBackend { app: app.clone() });
-    prompt_on_first_launch(backend.as_ref(), first_launch);
-
     let monitor = std::sync::Arc::new(Mutex::new(PermissionMonitor::new(backend)));
     lock(&monitor).refresh();
 
@@ -288,7 +292,7 @@ fn start_accessibility_monitor(app: &AppHandle, first_launch: bool) {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn start_accessibility_monitor(app: &AppHandle, _first_launch: bool) {
+fn start_accessibility_monitor(app: &AppHandle) {
     if let Err(error) = push_to_talk::start(app, &app.state::<AppState>().settings().dictation_shortcut) {
         log::warn!("[gloss] dictation keyboard monitor could not start: {error}");
     }
@@ -320,61 +324,120 @@ fn connect_local_session(app: &AppHandle) {
     });
 }
 
-fn start_engine_monitor(app: AppHandle) {
+/// Prepares the server files, starts the engine and watches it, all on one
+/// background thread: the menu bar icon never waits for the server, and
+/// nothing here holds a lock that quitting would have to wait for.
+fn start_engine(app: AppHandle, app_data_dir: PathBuf, preferred_port: u16, secret: String) {
     thread::spawn(move || {
-        loop {
-            thread::sleep(Duration::from_secs(2));
-            let Some(control) = app.try_state::<EngineControl>() else { return };
-            if control.stopping.load(Ordering::Acquire) {
+        let process = Arc::clone(&app.state::<EngineControl>().process);
+        let started = Instant::now();
+        let mut engine = match engine_paths(&app, &app_data_dir) {
+            Ok(paths) => {
+                let options = EngineOptions {
+                    preferred_port,
+                    startup_timeout: Duration::from_secs(15),
+                    ..EngineOptions::default()
+                };
+                EmbeddedEngine::new(paths, options, process, secret)
+            }
+            Err(error) => {
+                log::warn!("embedded engine not ready: {error}");
+                engine_not_started(&app, engine::ENGINE_UNAVAILABLE_NOTICE, None);
                 return;
             }
-            let result: Result<String, EngineError> = {
-                let mut slot = lock(&control.engine);
-                let Some(engine) = slot.as_mut() else { continue };
-                if engine.is_running() {
-                    continue;
-                }
-                mark_engine_offline(&app);
-                match engine::monitor_once(engine, &mut |notice| {
-                    app.state::<AppState>().update_account(|account| account.notice = Some(notice.into()));
-                }) {
-                    engine::MonitorOutcome::Running => continue,
-                    engine::MonitorOutcome::Recovered(origin) => Ok(origin),
-                    engine::MonitorOutcome::NoticeDelivered => Ok(String::new()),
-                }
-            };
-            match result {
-                Ok(origin) if !origin.is_empty() => {
-                    log::info!("embedded engine restarted at {origin}");
-                    set_engine_origin(&app, &origin);
-                    let state = app.state::<AppState>();
-                    state.update_account(|account| account.notice = None);
-                    state::publish(&app);
-                    connect_local_session(&app);
-                }
-                Ok(_) => {
-                    app.state::<AppState>()
-                        .update_account(|account| account.notice = Some(engine::learner_notice().into()));
-                    state::publish(&app);
-                }
-                Err(error) => {
-                    log::warn!("embedded engine restart failed: {error}");
-                    app.state::<AppState>()
-                        .update_account(|account| account.notice = Some(engine::learner_notice().into()));
-                    state::publish(&app);
-                }
+        };
+        match engine.start() {
+            Ok(origin) => {
+                log::info!("embedded engine ready after {} ms", started.elapsed().as_millis());
+                engine_cleanup::prune_in_background(engine.server_dir().to_path_buf());
+                engine_started(&app, &origin);
+            }
+            Err(EngineError::Closing) => return,
+            Err(error) => {
+                log::warn!("embedded engine not ready: {error}");
+                engine_not_started(&app, engine.notice(), engine.data_notice());
             }
         }
+        monitor_engine(&app, &mut engine);
     });
+}
+
+/// The first start of this launch worked. The app is already on its one local
+/// learner; only a first launch opens Settings and asks for Accessibility.
+fn engine_started(app: &AppHandle, origin: &str) {
+    let first_launch = set_engine_origin(app, origin);
+    engine_is_back(app);
+    if first_launch {
+        open_first_window(app, true);
+    }
+}
+
+/// The first start failed: Settings says what to do.
+fn engine_not_started(app: &AppHandle, notice: &str, problem: Option<&'static str>) {
+    let state = app.state::<AppState>();
+    state.update_account(|account| account.notice = Some(notice.into()));
+    *lock(&state.engine_problem) = problem;
+    let first_launch = state.session().is_none();
+    state::publish(app);
+    open_first_window(app, first_launch);
+}
+
+/// Everything that waited for the server: the account, the text check and the
+/// settings pages that could not load yet.
+fn engine_is_back(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    *lock(&state.engine_problem) = None;
+    state.update_account(|account| account.notice = None);
+    state::publish(app);
+    let _ = app.emit_to("settings", "engine-ready", ());
+    connect_local_session(app);
+}
+
+fn open_first_window(app: &AppHandle, first_launch: bool) {
+    let handle = app.clone();
+    let opened = app.run_on_main_thread(move || {
+        #[cfg(target_os = "macos")]
+        accessibility::prompt_on_first_launch(&AppAccessibilityBackend { app: handle.clone() }, first_launch);
+        #[cfg(not(target_os = "macos"))]
+        let _ = first_launch;
+        windows::show_settings(&handle);
+    });
+    if opened.is_err() {
+        log::warn!("[gloss] the settings window could not be opened at launch");
+    }
+}
+
+/// Restarts a dead or hanging engine until the app quits.
+fn monitor_engine(app: &AppHandle, engine: &mut EmbeddedEngine) {
+    loop {
+        thread::sleep(Duration::from_secs(2));
+        let outcome = engine::monitor_once(engine, &mut || mark_engine_offline(app), &mut |notice| {
+            app.state::<AppState>().update_account(|account| account.notice = Some(notice.into()));
+        });
+        match outcome {
+            engine::MonitorOutcome::Closing => return,
+            engine::MonitorOutcome::Running => {}
+            engine::MonitorOutcome::Recovered(origin) => {
+                log::info!("embedded engine restarted at {origin}");
+                engine_cleanup::prune_in_background(engine.server_dir().to_path_buf());
+                set_engine_origin(app, &origin);
+                engine_is_back(app);
+            }
+            // The callback above already stored the notice.
+            engine::MonitorOutcome::NoticeDelivered => {
+                *lock(&app.state::<AppState>().engine_problem) = engine.data_notice();
+                state::publish(app);
+            }
+        }
+    }
 }
 
 fn stop_engine(app: &AppHandle) {
     if let Some(control) = app.try_state::<EngineControl>() {
-        control.stopping.store(true, Ordering::Release);
         mark_engine_offline(app);
-        if let Some(engine) = lock(&control.engine).as_mut() {
-            engine::shutdown_for_exit(engine);
-        }
+        let started = Instant::now();
+        engine::shutdown_for_exit(&control.process);
+        log::info!("embedded engine stopped in {} ms", started.elapsed().as_millis());
     }
 }
 
@@ -465,6 +528,7 @@ fn url_decode(value: &str) -> Option<String> {
 pub fn run() {
     // Before anything starts a thread: a panic must reach the log.
     logging::install_panic_hook();
+    let launched = Instant::now();
     let app = tauri::Builder::default()
         // Must come first: a second launch only opens the settings window.
         // A second launch (also how Windows and Linux pass a `gloss://` link)
@@ -478,7 +542,7 @@ pub fn run() {
         .plugin(logging::plugin_builder().build())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().with_handler(shortcuts::handle).build())
-        .setup(|app| {
+        .setup(move |app| {
             // A menu-bar app: no Dock icon and no app menu.
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
@@ -491,61 +555,35 @@ pub fn run() {
             let preferred_port = engine::preferred_port_from_address_file(&engine_address_file, ENGINE_PREFERRED_PORT);
             let config_dir = app.path().app_config_dir()?;
             let store = SettingsStore::new(&config_dir);
-            let (engine, engine_origin, startup_error, engine_secret) = match engine_paths(app.handle(), &app_data_dir)
-            {
-                Ok(paths) => {
-                    let mut engine = EmbeddedEngine::new(
-                        paths,
-                        EngineOptions {
-                            preferred_port,
-                            startup_timeout: Duration::from_secs(15),
-                            shutdown_grace: Duration::from_secs(5),
-                        },
-                    );
-                    let secret = engine.local_secret().to_owned();
-                    match engine.start() {
-                        Ok(origin) => (Some(engine), Some(origin), None, Some(secret)),
-                        Err(error) => (Some(engine), None, Some(error.to_string()), Some(secret)),
-                    }
-                }
-                Err(error) => (None, None, Some(error), None),
-            };
             let mut initial_settings = store.load();
-            initial_settings.server_url =
-                engine_origin.clone().unwrap_or_else(|| settings::DEFAULT_SERVER_URL.to_owned());
+            // Where the server was last time; the real address follows once it
+            // answers. Nothing is sent there before that.
+            initial_settings.server_url = engine::loopback_origin(preferred_port);
+            // Known before the server starts, so a page opened too early asks
+            // for a sign-in link and shows Settings instead of a dead page.
+            let secret = engine::new_local_secret();
             let app_state = AppState::new(store);
             *lock(&app_state.settings) = initial_settings;
-            app_state.set_embedded_local_secret(engine_secret);
-            if startup_error.is_some() {
-                app_state.update_account(|account| account.notice = Some(engine::learner_notice().into()));
-            }
+            app_state.set_embedded_local_secret(Some(secret.clone()));
+            *lock(&app_state.engine_problem) = Some(engine::STARTING_NOTICE);
             app.manage(app_state);
-            app.manage(EngineControl {
-                engine: Mutex::new(engine),
-                stopping: AtomicBool::new(false),
-                address_file: engine_address_file,
-            });
-            windows::start_presence_listener(app.handle().clone());
-            if let Some(error) = startup_error {
-                log::warn!("embedded engine not ready: {error}");
+            app.manage(EngineControl { process: Arc::default(), address_file: engine_address_file });
+            #[cfg(target_os = "macos")]
+            {
+                let changed_app = app.handle().clone();
+                browser_ownership::set_change_callback(Some(Arc::new(move |pid| {
+                    check::browser_ownership_changed(&changed_app, pid);
+                })));
+                browser_link::start(app.handle());
             }
+            windows::start_presence_listener();
 
             let handle = app.handle().clone();
             tray::build(&handle)?;
+            log::info!("[gloss] menu bar icon ready after {} ms", launched.elapsed().as_millis());
             shortcuts::register_saved(&handle);
-
-            // The app is already on its one local learner. Open settings on
-            // first launch, or when the embedded engine needs attention.
-            let first_launch = app.state::<AppState>().session().is_none();
-            if first_launch || engine_origin.is_none() {
-                windows::show_settings(&handle);
-            }
-            if let Some(origin) = engine_origin {
-                set_engine_origin(&handle, &origin);
-                connect_local_session(&handle);
-            }
-            start_accessibility_monitor(&handle, first_launch);
-            start_engine_monitor(handle.clone());
+            start_engine(handle.clone(), app_data_dir, preferred_port, secret);
+            start_accessibility_monitor(&handle);
             crate::daily_words::start_day_timer(&handle);
             Ok(())
         })
@@ -567,26 +605,28 @@ pub fn run() {
             WindowEvent::Focused(false) if window.label() == "panel" => check::on_blur(window.app_handle()),
             _ => {}
         })
+        // Every command here is declared in `app_commands.rs` and granted per
+        // window in `capabilities/`.
         .invoke_handler(tauri::generate_handler![
             commands::get_overview,
             commands::refresh_account,
             commands::save_shortcuts,
             commands::save_dictation_settings,
-            commands::dictation_status,
             commands::stop_dictation,
-            commands::cancel_dictation,
             commands::dictation_island_state,
-            commands::copy_dictation_text,
             commands::dismiss_dictation_island,
             commands::retry_dictation,
             commands::suspend_shortcuts,
-            commands::shortcut_pressed,
             commands::set_check_as_you_type,
             commands::save_disabled_programs,
             #[cfg(target_os = "macos")]
             commands::complete_auto_check,
             #[cfg(target_os = "macos")]
             commands::proofread_auto_check,
+            #[cfg(target_os = "macos")]
+            commands::check_memory_state,
+            #[cfg(target_os = "macos")]
+            commands::check_memory_dismissed,
             #[cfg(target_os = "macos")]
             commands::note_auto_cache_hit,
             #[cfg(target_os = "macos")]
@@ -615,18 +655,14 @@ pub fn run() {
             commands::badge_tip,
             commands::card_fit,
             commands::compact_fit,
-            #[cfg(debug_assertions)]
-            commands::simulate_typing,
-            #[cfg(debug_assertions)]
-            commands::open_last_field,
-            #[cfg(debug_assertions)]
-            commands::apply_last_fixes,
             commands::resume_shortcuts,
             commands::open_accessibility_settings,
             commands::open_microphone_settings,
             commands::open_settings_page,
             commands::status_retry,
             commands::open_editor,
+            commands::open_practice,
+            commands::copy_practice_signin_link,
             commands::ai_settings_request,
             commands::open_key_page,
             commands::take_pending_settings_page,

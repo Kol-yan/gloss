@@ -1,6 +1,8 @@
 // Turns raw Harper lints into Suggestions. Kept free of any Harper import so it
 // runs on the main thread and in tests; the worker does the actual linting and
 // posts plain RawLint objects back.
+import { englishOffsets } from "./check-languages";
+import { pastTimeReplacement } from "./past-time-agreement";
 import { touchesMeaning } from "./text";
 import { SPELLING_FREQUENCY_DATA } from "./spelling-frequency-words";
 import type { Suggestion, SuggestionCategory } from "@/shared/contracts";
@@ -531,10 +533,12 @@ function structuralNoise(text: string, span: TextRange, original: string, lint: 
 export function mapLints(text: string, lints: RawLint[], dictionaryWords: readonly string[] = []): Suggestion[] {
   const result: Suggestion[] = [];
   const code = codeRanges(text);
+  // The rules know English only: other languages would light up as mistakes.
+  const isEnglish = englishOffsets(text);
   for (const lint of lints) {
     if (lint.kind !== "Spelling" && !lint.fix) continue;
     const span = resolveSpan(text, lint);
-    if (!span) continue;
+    if (!span || !isEnglish(span.start)) continue;
     const original = text.slice(span.start, span.end);
     const spellingLike = lint.kind === "Spelling" || lint.rule === "SplitWords";
     if (spellingLike && !lint.fix && !lint.candidates?.length) continue;
@@ -556,6 +560,16 @@ export function mapLints(text: string, lints: RawLint[], dictionaryWords: readon
       if (candidates.length === 0) continue;
       replacement = candidates[0];
     }
+    // A past-time word in the same clause makes the past form, not the
+    // third-person form, the honest fix for a bare verb.
+    let pastTimeFix = false;
+    if (!spellingLike && lint.fix?.type === "replace") {
+      const past = pastTimeReplacement(text, span.start, span.end, replacement);
+      if (past !== null) {
+        replacement = past;
+        pastTimeFix = true;
+      }
+    }
     if (replacement === original) continue;
     const c = widenGluedSpacing(text, { ...span, original, replacement });
     result.push({
@@ -567,7 +581,7 @@ export function mapLints(text: string, lints: RawLint[], dictionaryWords: readon
       original: c.original,
       replacement: c.replacement,
       ...(candidates ? { candidates } : {}),
-      reason: unrelatedWordChoice ? `Did you mean to spell \u201c${c.original}\u201d this way?` : tidyMessage(lint.message),
+      reason: pastTimeFix ? "Use the past form with a past time." : unrelatedWordChoice ? `Did you mean to spell \u201c${c.original}\u201d this way?` : tidyMessage(lint.message),
       meaningChange: touchesMeaning(c.original, c.replacement),
       meaning: null,
     });

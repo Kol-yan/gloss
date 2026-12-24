@@ -40,6 +40,12 @@ describe("learner model preferences", () => {
     }
   });
 
+  it("starts Writing on GPT-OSS 120B and Practice on Muse Spark 1.3", () => {
+    const { writing, practice } = defaultModelPreferences().tasks;
+    expect(writing.primary).toEqual({ provider: "openrouter", model: "openai/gpt-oss-120b" });
+    expect(practice.primary).toEqual({ provider: "openrouter", model: "meta/muse-spark-1.3" });
+  });
+
   it("keeps settings isolated by learner and supplies defaults when no row exists", () => {
     const temp = createTempDb();
     try {

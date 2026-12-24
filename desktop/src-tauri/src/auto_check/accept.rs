@@ -230,6 +230,7 @@ mod tests {
             reason: String::new(),
             meaning_change: false,
             meaning: None,
+            decision_key: None,
             ipa: None,
         }
     }
@@ -298,6 +299,7 @@ mod tests {
             reason: String::new(),
             meaning_change: false,
             meaning: None,
+            decision_key: None,
             ipa: None,
         };
         let text = "All is well here.";

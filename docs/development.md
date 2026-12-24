@@ -43,9 +43,9 @@ served in production.
 
 | Variable | Purpose |
 |---|---|
-| `META_API_KEY` | Meta API key: answer evaluation and speech-to-text. |
+| `META_API_KEY` | Meta API key: speech-to-text. |
 | `META_API_BASE_URL` | Meta API base URL. |
-| `META_TEXT_MODEL` | Meta text model for the smart tier. |
+| `META_TEXT_MODEL` | Meta text model for the smart tier, which no job uses now. |
 | `META_ASR_MODEL` | Meta speech-to-text model. |
 | `OPENROUTER_API_KEY` | The hosted OpenRouter key: sentence detection, proofreading and practice situations. |
 | `OPENROUTER_FAST_MODEL` | Optional hosted fast-tier text model from the local price table, or the supported `openai/gpt-oss-120b:floor` and `openai/gpt-oss-120b:nitro` routes; unknown IDs and unpriced presets are refused. |
@@ -66,7 +66,7 @@ What works without keys:
 |---|---|
 | none | Editor with local grammar and punctuation checks, invites, history pages |
 | `OPENROUTER_API_KEY` | Adds sentence badges, **Check with AI** and expression suggestions |
-| both | Adds word-engine practice with generated exercises and smart evaluation of open-ended answers, the separate saved-expression voice path, and dictation |
+| both | Adds word-engine practice with generated exercises and evaluation of open-ended answers, the separate saved-expression voice path, and dictation |
 
 The runtime kill switch needs no restart:
 
@@ -110,7 +110,7 @@ npm run check:docs
 | Runner | Measures |
 |---|---|
 | `eval/run-proofread.ts` | Planted errors found, false errors, unflagged meaning changes |
-| `eval/run-evaluation.ts` | Verdict accuracy, injection resistance, shown versus hidden cue |
+| `eval/run-evaluation.ts` | Practice answer verdicts and the feedback a learner reads (bench role `practice-output`) |
 | `eval/run-detect-bench.ts` | Sentence-detector precision, recall and latency |
 | `eval/run-languagetool-bakeoff.ts` | LanguageTool and Harper against earlier cloud proofreading results on the same corpus |
 
@@ -132,7 +132,8 @@ src/server       Server only: auth, budget, db, models, proofread, detect, pract
 src/shared       Request and response contracts (Zod), used by client and server
 src/lib          Shared helpers: text normalization, pronunciation
 db/migrations    SQLite schema
-extension        Optional browser extension (unpacked)
+extension        Browser extension
+desktop          Mac app (Rust and Tauri)
 eval             Model-quality corpora, runners and results
 tests            Vitest suite
 ```

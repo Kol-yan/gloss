@@ -36,6 +36,9 @@ const nextConfig: NextConfig = {
   outputFileTracingIncludes: {
     "/**": ["./db/migrations/**/*"],
   },
+  // With this cache on, a restarted `next dev` (16.4.5) reloads every page in an
+  // endless loop. Compiling again on start takes a second or two.
+  experimental: { turbopackFileSystemCacheForDev: false },
   cacheComponents: true,
   partialPrefetching: true,
   turbopack: {

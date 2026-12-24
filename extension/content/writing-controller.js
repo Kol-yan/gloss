@@ -29,18 +29,29 @@
   const OWN_USE_BATCH_SIZE = 50;
   const LOCAL_PAUSE_MS = 280;
   // Always present in the packaged platform: no legacy automatic fallback.
-  const CHECK_MODEL_PAUSE_MS = G.CHECK_MODEL_PAUSE_MS;
-  const CHECK_SETTLE_IDLE_MS = G.CHECK_SETTLE_IDLE_MS ?? 2500;
-  const sentenceSettled = G.sentenceSettled ?? (() => true);
+  const { CHECK_PAUSE_MS, UNFINISHED_PAUSE_MS, sentenceReady } = G;
   const MAX_REMOTE_SENTENCES = 8;
   const MAX_LEARNING_SUGGESTIONS = 2;
   // How long the window offers one Undo after an Accept, a Dismiss or a whole
   // "Fix all".
   const FIX_ALL_UNDO_MS = 10_000;
+  const UNTOUCHED_NOTE = "gloss checks only what you change.";
+  const CHANGES_ONLY_NOTE = "Only your changes were checked.";
+  // A long session keeps the newest sentences the person wrote.
+  const MAX_EDITED_SENTENCES = 500;
   const fields = new Map();
   const managedTimers = new Map();
   let enabled = false;
   let listening = false;
+  // Codes of lib/api.mjs: the extension and its server no longer fit together.
+  const UPDATE_NEEDED = new Set(["update_extension", "update_app", "update_server"]);
+  // Problems the panel names for what they are; others read as "Offline".
+  const NAMED_PROBLEMS = new Set([...UPDATE_NEEDED, "mac_unlinked", "app_closed"]);
+  // The answer did not come because the server is away or came back at another
+  // address. The page looks for it again by itself.
+  const CONNECTION_ERRORS = new Set(["unavailable", "settings", "stale", "app_closed"]);
+  const RECONNECT_FIRST_MS = 3_000;
+  const RECONNECT_MAX_MS = 60_000;
   const SETUP_ERROR_MESSAGES = Object.freeze({
     provider_key_missing: "Add the provider key in gloss Settings, Providers.",
     model_not_selected: "Choose a model in gloss Settings, Models.",
@@ -57,6 +68,8 @@
   let statusRequest = 0;
   let identity = null;
   let identityFresh = false;
+  // The account before a status answer that failed, until the next answer.
+  let interruptedIdentity = null;
   let pointer = null;
   let pointerFrame = 0;
   let renderFrame = 0;
@@ -165,15 +178,26 @@
     return a.start < b.end && b.start < a.end;
   }
 
-  function sentencesTouched(text, change) {
+  // The sentences an edit changed or made by splitting one. A neighbour that
+  // reads as before is not one of them, even right at the edge of the edit.
+  function sentencesTouched(before, text, change) {
     if (!change || !text) return [];
     const start = change.start;
     const end = change.newEnd;
-    const sentences = G.splitSentences(text);
-    const touched = sentences.filter((sentence) => end > start
-      ? sentence.start < end && start < sentence.end
-      : sentence.start <= start && start <= sentence.end);
-    return touched.map(({ start: from, end: to }) => ({ start: from, end: to }));
+    const shift = change.newEnd - change.oldEnd;
+    const previous = new Map(G.splitSentences(before).map((sentence) => [sentence.start, sentence.text]));
+    return G.splitSentences(text)
+      .filter((sentence) => sentence.start <= end && start <= sentence.end
+        && !(sentence.end <= start && previous.get(sentence.start) === sentence.text)
+        && !(sentence.start >= end && previous.get(sentence.start - shift) === sentence.text))
+      .map(({ start: from, end: to }) => ({ start: from, end: to }));
+  }
+
+  // Enter in the middle of a sentence, or taking such a break out again,
+  // changes no word. The pieces belong to the person only when the sentence did.
+  function onlyLineBreaks(before, after, change) {
+    const moved = before.slice(change.start, change.oldEnd) + after.slice(change.start, change.newEnd);
+    return moved.includes("\n") && !moved.trim();
   }
 
   function complementRanges(text, included) {
@@ -239,7 +263,7 @@
     if (!pending || !snapshot || snapshot.element !== state.element) return;
     if (snapshot.text !== pending.text) {
       const change = diff(pending.text, snapshot.text);
-      const touched = sentencesTouched(snapshot.text, change);
+      const touched = sentencesTouched(pending.text, snapshot.text, change);
       pending.assisted = G.moveAssistedRanges(pending.text, snapshot.text, pending.assisted);
       pending.typedRanges = moveUntouched(pending.typedRanges, change);
       pending.cloudRanges = moveUntouched(pending.cloudRanges, change)
@@ -323,6 +347,12 @@
       doc: G.createDoc(snapshot.text),
       typedRanges: [],
       cloudRanges: [],
+      // Exact sentences the person changed here (typed, deleted or pasted) or
+      // asked to check with the whole text. Only these leave the browser.
+      editedSentences: new Set(),
+      // Sentences the page brought. Text typed right before one joins it until
+      // the typed sentence ends; then it is the page's sentence again.
+      pageSentences: new Set(G.splitSentences(snapshot.text).map((sentence) => sentence.text)),
       suggestionsContext: new Map(),
       dismissedSuggestions: new Map(),
       showDismissed: false,
@@ -349,14 +379,21 @@
       localFindingsText: null,
       checkError: null,
       checkTimer: 0,
-      checkSession: new G.SentenceCheckSession(),
+      checkSession: newCheckSession(),
       checkAnswerMeta: new Map(),
+      checkSentenceTokens: new Map(),
+      memoryLookupKey: null,
+      focusText: null,
       intentRanges: [],
       editedAt: null,
       lastCaret: null,
       // Set by the panel's deliberate retry action; the next automatic batch
       // goes out as explicit intent for the exact visible scope, once.
       explicitCheck: false,
+      // The failed check was a check of the whole text: "Try again" repeats that.
+      wholeCheckFailed: false,
+      reconnectUsed: false,
+      recheckOnConnect: false,
       settledTimers: new Set(),
       composing: null,
       pendingInput: null,
@@ -401,6 +438,7 @@
     state.text = "";
     state.typedRanges = [];
     state.cloudRanges = [];
+    state.editedSentences.clear();
     state.suggestionsContext.clear();
     state.dismissedSuggestions.clear();
     state.showDismissed = false;
@@ -428,12 +466,112 @@
 
   // Exact sentence answers last as long as the confirmed page identity.
   let checkPausedUntil = 0;
-  let checkingBatch = false;
+  let checkingField = null;
   let batchEpoch = 0;
   // Text epoch from /api/me (status answers) or a 409 texts_forgotten. Every
   // cloud request carries it as its intent epoch; an increase drops every
   // cloud answer and suggestion at once. Draft text and local checks stay.
   let textEpoch = 0;
+  // Check-memory watchdog: the router owns the read schedule; this tab only
+  // heartbeats while its active field shows model fixes. Settings revisions
+  // are tracked beside the text epoch: a change drops model answers but
+  // keeps dismissals learned in this session.
+  let checkWatch = null;
+  let watchListenerRegistered = false;
+  let lastSettingsRevision = null;
+
+  function watchIsActive() {
+    return enabled && !document.hidden && active !== null && fieldStillValid(active)
+      && active.doc.suggestions.some((item) => item.source === "ai" && item.origin !== "learning");
+  }
+
+  function updateWatch() {
+    if (!globalThis.glossCheckMemoryWatch?.createWatch) return;
+    if (!checkWatch) {
+      const extApi = globalThis.GlossExtensionApi?.api;
+      checkWatch = globalThis.glossCheckMemoryWatch.createWatch({
+        send: (message) => sender(message),
+        onResult: handleWatchResult,
+        onContextGone: handleWatchContextGone,
+        isActive: watchIsActive,
+        contextValid: () => {
+          const api = globalThis.GlossExtensionApi?.api;
+          return !api ? true : Boolean(api.runtime?.id);
+        },
+      });
+      if (!watchListenerRegistered && extApi?.runtime?.onMessage?.addListener) {
+        watchListenerRegistered = true;
+        extApi.runtime.onMessage.addListener((message, snd) => {
+          if (message?.type === "check-memory.result" && snd?.id === extApi.runtime.id) {
+            checkWatch?.handleResult(message);
+          }
+        });
+      }
+    }
+    checkWatch.setActive(watchIsActive());
+  }
+
+  function handleWatchContextGone() {
+    dropCloudWork();
+    for (const state of fields.values()) {
+      if (!fieldStillValid(state)) continue;
+      const locals = state.doc.suggestions.filter((item) => item.source === "local");
+      state.doc = { ...state.doc, suggestions: locals };
+      for (const [id, ctx] of state.suggestionsContext) {
+        if (ctx) state.suggestionsContext.delete(id);
+      }
+    }
+    closeCard();
+    requestRender();
+  }
+
+  function handleWatchResult(result) {
+    if (!result || typeof result !== "object") return;
+    if ((result.identity && !sameIdentity(identity, result.identity)) || result.textEpoch < textEpoch) return;
+    observeTextEpoch(result);
+    observeSettingsRevision(result);
+    const keys = Array.isArray(result.keys) ? result.keys.filter((k) => typeof k === "string" && k) : [];
+    if (keys.length) {
+      const keySet = new Set(keys);
+      for (const state of fields.values()) {
+        state.checkSession.applyDismissed?.(keys);
+        const kept = state.doc.suggestions.filter((item) => !item.decisionKey || !keySet.has(item.decisionKey));
+        if (kept.length !== state.doc.suggestions.length) {
+          state.doc = { ...state.doc, suggestions: kept };
+          for (const [id, entry] of state.dismissedSuggestions) {
+            if (entry?.suggestion?.decisionKey && keySet.has(entry.suggestion.decisionKey)) state.dismissedSuggestions.delete(id);
+          }
+          if (applyCard && keySet.has(applyCard.suggestion?.decisionKey)) closeCard();
+        }
+      }
+    }
+    updateWatch();
+    requestRender();
+  }
+
+  // The settings revision names the languages to check.
+  function newCheckSession() {
+    const session = new G.SentenceCheckSession();
+    session.setLanguages?.(G.checkLanguagesFromRevision?.(lastSettingsRevision) ?? ["en"]);
+    return session;
+  }
+
+  function observeSettingsRevision(answer) {
+    const rev = answer?.settingsRevision;
+    if (typeof rev !== "string" || !rev) return;
+    for (const state of fields.values()) state.checkSession.setLanguages?.(G.checkLanguagesFromRevision?.(rev) ?? ["en"]);
+    if (lastSettingsRevision !== null && rev !== lastSettingsRevision) {
+      for (const state of fields.values()) {
+        state.checkSession.reset({ keepDismissals: true });
+        state.checkAnswerMeta.clear();
+        state.checkSentenceTokens.clear();
+        state.suggestionsContext.clear();
+        const locals = state.doc.suggestions.filter((item) => item.source === "local" && item.origin !== "learning");
+        state.doc = G.createDoc(state.text, locals);
+      }
+    }
+    lastSettingsRevision = rev;
+  }
 
   function dropCloudWork() {
     dropCheckSessions();
@@ -442,6 +580,7 @@
       const locals = state.doc.suggestions.filter((item) => item.source === "local" && item.origin !== "learning");
       state.typedRanges = [];
       state.cloudRanges = [];
+      state.editedSentences.clear();
       state.suggestionsContext.clear();
       state.dismissedSuggestions.clear();
       state.showDismissed = false;
@@ -472,56 +611,164 @@
     return { kind, epoch: textEpoch };
   }
 
-  function dropCheckSessions() {
+  function cancelModelCheck(state) {
+    if (!state) return;
+    clearManagedTimeout(state.checkTimer);
+    state.checkDue = undefined;
+    state.explicitCheck = false;
+  }
+
+  function dropCheckSessions(preserveEdit = false) {
     checkPausedUntil = 0;
-    checkingBatch = false;
+    checkingField = null;
     batchEpoch += 1;
     for (const state of fields.values()) {
       state.checkSession.reset();
       state.checkAnswerMeta.clear();
+      state.checkSentenceTokens.clear();
+      state.memoryLookupKey = null;
       state.intentRanges = [];
-      state.explicitCheck = false;
-      clearManagedTimeout(state.checkTimer);
+      if (!preserveEdit) cancelModelCheck(state);
     }
   }
 
   function scheduleAutoCheck(state, changed = false) {
     if (!state || state !== active || !fieldStillValid(state)) return;
-    if (changed) state.editedAt = Date.now();
-    if (changed || state.checkDue === undefined) state.checkDue = Date.now() + CHECK_MODEL_PAUSE_MS;
+    if (changed) {
+      state.editedAt = Date.now();
+      state.checkDue = state.editedAt + CHECK_PAUSE_MS;
+    }
+    if (state.checkDue === undefined) return;
     clearManagedTimeout(state.checkTimer);
-    if (!identityFresh || !identity || state.personalKey !== identityKey(identity)) return;
+    if (checkingField || !identityFresh || !identity || state.personalKey !== identityKey(identity)) return;
     applySessionResults(state);
-    if (!state.checkSession.pending(state.text, (sentence) => sentenceAuthorized(state, sentence)).length) return;
-    const wait = Math.max(0, state.checkDue - Date.now(), checkPausedUntil - Date.now());
+    if (!state.checkSession.pending(state.text, (sentence) => mayLeave(state, sentence)).length) {
+      state.checkDue = undefined;
+      state.explicitCheck = false;
+      return;
+    }
+    const now = Date.now();
+    const wait = Math.max(0, state.checkDue - now, checkPausedUntil - now);
     state.checkTimer = scheduleManaged(() => {
       state.checkTimer = 0;
       void runAutoCheck(state);
     }, wait, () => { state.checkTimer = 0; });
   }
 
+  function unknownIndices(value, count) {
+    if (!Array.isArray(value) || !Number.isInteger(count) || count < 1) return null;
+    const seen = new Set();
+    for (const index of value) {
+      if (!Number.isInteger(index) || index < 0 || index >= count || seen.has(index)) return null;
+      seen.add(index);
+    }
+    return value;
+  }
+
+  async function requestMemoryLookup(state, textAtFocus) {
+    if (!state || state !== active || !fieldStillValid(state)) return;
+    if (!identityFresh || !identity || state.personalKey !== identityKey(identity)) return;
+    if (textAtFocus !== state.text || readCurrent(state)?.text !== textAtFocus) return;
+    const lookupKey = JSON.stringify([identityKey(identity), textEpoch, state.text]);
+    if (state.memoryLookupKey === lookupKey) return;
+    state.memoryLookupKey = lookupKey;
+    // Focus alone sends nothing: a quoted letter or a form the site filled in
+    // stays in the browser until the person changes a sentence of it. Answers
+    // the extension already holds may be shown for any sentence.
+    const changed = (sentence) => mayLeave(state, sentence);
+    const untouched = (sentence) => !state.editedSentences.has(sentence.text) && sentenceAuthorized(state, sentence);
+    if (state.checkSession.pending(state.text, untouched).length) {
+      await lookUpAnswers(state, (sentence) => sentenceAuthorized(state, sentence), true);
+      if (state !== active || !fieldStillValid(state) || state.text !== textAtFocus || !identityFresh
+        || !identity || lookupKey !== JSON.stringify([identityKey(identity), textEpoch, state.text])) {
+        // The changed sentences were not asked about: the next focus does it.
+        if (state.memoryLookupKey === lookupKey) state.memoryLookupKey = null;
+        return;
+      }
+    }
+    await lookUpAnswers(state, changed, false);
+  }
+
+  // One lookup of known answers. With `cacheOnly` the extension answers from
+  // its own memory and never asks the server.
+  async function lookUpAnswers(state, permitted, cacheOnly) {
+    const batch = state.checkSession.takeMemory(state.text, (_text, _occurrence, sentence) => permitted(sentence));
+    if (!batch) return;
+    const textAtSend = state.text;
+    const epoch = batchEpoch;
+    const expected = { learnerId: identity.learnerId, origin: identity.origin };
+    const currentSession = () => batchEpoch === epoch && sameIdentity(identity, expected);
+    let answer;
+    try {
+      answer = await sender({
+        type: "check", fieldId: state.fieldId, sentences: batch.sentences, memoryOnly: true,
+        ...(cacheOnly ? { cacheOnly: true } : {}),
+        expectedIdentity: expected,
+        intent: intentFor(textEpoch > 0 ? "human-edit" : "automatic"),
+      });
+    } catch {
+      answer = EMPTY();
+    }
+    if (!currentSession()) return;
+    if (answer?.error === "texts_forgotten" || (Number.isSafeInteger(answer?.textEpoch) && answer.textEpoch > textEpoch)) {
+      observeTextEpoch(answer);
+      if (!Number.isInteger(answer?.textEpoch) || answer.textEpoch === textEpoch) dropCloudWork();
+      return;
+    }
+    if (textEpoch > 0 && (active !== state || state.text !== textAtSend)) {
+      state.checkSession.defer(batch);
+      return;
+    }
+    if (answer?.ok && responseIdentityMatches(answer, expected) && Array.isArray(answer.suggestions)) {
+      const unknown = unknownIndices(answer.unknown, batch.sentences.length);
+      if (!unknown) {
+        state.checkSession.defer(batch);
+        return;
+      }
+      state.checkSession.complete(batch, answer.suggestions, answer.textHash, unknown);
+      const unknownSet = new Set(unknown);
+      batch.sentences.forEach((text, index) => {
+        if (!unknownSet.has(index) && answer.contextToken) state.checkSentenceTokens.set(text, answer.contextToken);
+      });
+      for (const suggestion of answer.suggestions) {
+        state.checkAnswerMeta.set(suggestion.id, { fieldId: state.fieldId, textHash: answer.textHash, contextToken: answer.contextToken });
+      }
+      applySessionResults(state);
+      requestRender();
+      return;
+    }
+    // A focus-only read never becomes a visible check error; the sentences
+    // stay new and a later edit can send them to the model.
+    state.checkSession.defer(batch);
+  }
+
   async function runAutoCheck(state) {
-    if (checkingBatch || state !== active || !identityFresh || !identity || !fieldStillValid(state)) return;
+    if (checkingField || state !== active || !identityFresh || !identity || !fieldStillValid(state)) return;
     if (readCurrent(state)?.text !== state.text) return;
     const textAtSend = state.text;
     const explicit = state.explicitCheck;
+    const dueAtSend = state.checkDue;
     const caret = F.selectionOffset(state.field, state.snapshot);
     const now = Date.now();
-    const idle = state.editedAt === null ? CHECK_SETTLE_IDLE_MS : now - state.editedAt;
-    const permitted = (sentence) => sentenceAuthorized(state, sentence);
+    const idle = state.editedAt === null ? UNFINISHED_PAUSE_MS : now - state.editedAt;
+    const permitted = (sentence) => mayLeave(state, sentence);
     const batch = state.checkSession.take(state.text, (_text, _occurrence, sentence) =>
-      permitted(sentence) && (explicit || sentenceSettled(sentence, caret, idle)));
+      permitted(sentence) && (explicit || sentenceReady(sentence, caret, idle)));
     if (!batch) {
-      if (idle < CHECK_SETTLE_IDLE_MS && state.checkSession.pending(state.text, permitted).length) {
-        state.checkDue = now + CHECK_SETTLE_IDLE_MS - idle;
+      const pending = state.checkSession.pending(state.text, permitted);
+      if (!explicit && state.editedAt !== null && idle < UNFINISHED_PAUSE_MS && pending.length) {
+        state.checkDue = state.editedAt + UNFINISHED_PAUSE_MS;
         scheduleAutoCheck(state);
+        return;
       }
+      state.checkDue = undefined;
+      state.explicitCheck = false;
       return;
     }
-    state.explicitCheck = false;
     const intent = intentFor(explicit ? "explicit" : textEpoch > 0 ? "human-edit" : "automatic");
-    checkingBatch = true;
-    const epoch = ++batchEpoch;
+    checkingField = state;
+    state.recheckOnConnect = false;
+    const epoch = batchEpoch;
     const expected = { learnerId: identity.learnerId, origin: identity.origin };
     const currentSession = () => batchEpoch === epoch && sameIdentity(identity, expected);
     requestRender();
@@ -530,13 +777,13 @@
     try {
       answer = await sender({
         type: "check", fieldId: state.fieldId, text: batch.text, sentences: batch.sentences, expectedIdentity: expected,
-        intent, fresh: explicit?.fresh === true,
+        intent,
       });
     } catch {
       answer = EMPTY();
     }
     if (!currentSession()) return;
-    checkingBatch = false;
+    checkingField = null;
     if (answer?.error === "texts_forgotten" || (Number.isSafeInteger(answer?.textEpoch) && answer.textEpoch > textEpoch)) {
       // The scope moved on: drop every cloud answer at once and adopt the epoch.
       observeTextEpoch(answer);
@@ -550,10 +797,12 @@
     }
     if (answer?.ok && responseIdentityMatches(answer, expected) && Array.isArray(answer.suggestions)) {
       state.checkSession.complete(batch, answer.suggestions, answer.textHash);
+      if (answer.contextToken) for (const text of batch.sentences) state.checkSentenceTokens.set(text, answer.contextToken);
       for (const suggestion of answer.suggestions) {
         state.checkAnswerMeta.set(suggestion.id, { fieldId: state.fieldId, textHash: answer.textHash, contextToken: answer.contextToken });
       }
       state.checkError = null;
+      state.reconnectUsed = false;
       state.providerPause = null;
       state.aiSetupFailure = null;
       scheduleAutoCheck(active);
@@ -567,11 +816,17 @@
         scheduleAutoCheck(active);
       } else if (error === "busy") {
         state.checkSession.defer(batch);
-        if (active) active.checkDue = Date.now() + CHECK_MODEL_PAUSE_MS;
+        if (active === state && state.checkDue === dueAtSend) state.checkDue = Date.now() + CHECK_PAUSE_MS;
         scheduleAutoCheck(active);
       } else {
         state.checkSession.fail(batch);
+        state.wholeCheckFailed = explicit?.whole === true;
         state.checkError = error;
+        if (CONNECTION_ERRORS.has(error) && !state.reconnectUsed) {
+          state.reconnectUsed = true;
+          state.recheckOnConnect = true;
+          scheduleReconnect();
+        }
         state.aiSetupFailure = setupFailureMessage(error) ? error : null;
         state.aiSetupProvider = typeof answer?.provider === "string" ? answer.provider : null;
         scheduleAutoCheck(active);
@@ -619,6 +874,15 @@
     return SETUP_ERROR_MESSAGES[error] ?? null;
   }
 
+  // Whether the text of this sentence may leave the browser for a check: the
+  // person changed it, or asked for exactly this check.
+  function mayLeave(state, sentence) {
+    const { scope } = state.explicitCheck || {};
+    if (scope) return rangesOverlap(scope, sentence);
+    return state.editedSentences.has(sentence.text) && sentenceAuthorized(state, sentence);
+  }
+
+  // Whether an answer gloss already holds may be shown for this sentence.
   function sentenceAuthorized(state, sentence) {
     if (textEpoch === 0) return true;
     const explicit = state.explicitCheck;
@@ -626,14 +890,62 @@
       state.intentRanges.some((range) => rangesOverlap(range, sentence));
   }
 
-  function explicitSentence(state, offset, fresh) {
+  function explicitSentence(state, offset) {
     const scope = G.detectableSentences(state.text).find((sentence) => sentence.start <= offset && offset <= sentence.end);
     if (!scope) return;
-    if (fresh) state.checkSession.reset();
     state.intentRanges = [{ start: scope.start, end: scope.end }];
-    state.explicitCheck = { scope, fresh };
+    state.explicitCheck = { scope };
     state.checkDue = Date.now();
     scheduleAutoCheck(state);
+  }
+
+  // The person asked for the whole text: from now on all of it may be sent.
+  function checkWholeText(state) {
+    if (!fieldStillValid(state)) return;
+    rememberOwnSentences(state, G.splitSentences(state.text));
+    checkOwnSentences(state, true);
+  }
+
+  // Sends every sentence that may leave and has no answer yet, without the
+  // typing pause. An answered sentence never goes out again.
+  let reconnectTimer = 0;
+  let reconnectDelay = RECONNECT_FIRST_MS;
+
+  function scheduleReconnect() {
+    if (reconnectTimer) return;
+    reconnectTimer = scheduleManaged(() => {
+      reconnectTimer = 0;
+      const state = active;
+      if (!state || !fieldStillValid(state)) return;
+      if (document.visibilityState !== "hidden") {
+        void refreshIdentity(state);
+        return;
+      }
+      scheduleReconnect();
+    }, reconnectDelay);
+    reconnectDelay = Math.min(reconnectDelay * 2, RECONNECT_MAX_MS);
+  }
+
+  // A check that failed only because the server was away runs once more when it
+  // is back. A second failure with the server there waits for the person.
+  function connected(state) {
+    clearManagedTimeout(reconnectTimer);
+    reconnectTimer = 0;
+    reconnectDelay = RECONNECT_FIRST_MS;
+    if (!state.recheckOnConnect) return;
+    state.recheckOnConnect = false;
+    checkOwnSentences(state, state.wholeCheckFailed);
+  }
+
+  function checkOwnSentences(state, whole = false) {
+    state.checkSession.retryFailed(state.text);
+    state.checkError = null;
+    state.wholeCheckFailed = false;
+    if (textEpoch > 0) state.intentRanges = [{ start: 0, end: state.text.length }];
+    state.explicitCheck = { scope: null, whole };
+    state.checkDue = Date.now();
+    scheduleAutoCheck(state);
+    requestRender();
   }
 
   function providerPauseFromAnswer(answer) {
@@ -767,7 +1079,31 @@
     return fieldStillValid(state) && identityKey(identity) === key && state.personalKey === key;
   }
 
-  function rememberEdit(state, snapshot, trusted, authorized = null) {
+  // Text the page or gloss wrote never gets here. A sentence stays known after
+  // it left the text, so Undo brings it back as the person's own.
+  function rememberOwnSentences(state, sentences) {
+    for (const { text } of sentences) {
+      state.editedSentences.delete(text);
+      state.editedSentences.add(text);
+    }
+    for (const text of state.editedSentences) {
+      if (state.editedSentences.size <= MAX_EDITED_SENTENCES) break;
+      state.editedSentences.delete(text);
+    }
+  }
+
+  // After a line break only: the pieces of sentences that were the person's.
+  function piecesOfOwnSentences(state, before, change, touched) {
+    const shift = change.newEnd - change.oldEnd;
+    const own = G.splitSentences(before).filter((sentence) => state.editedSentences.has(sentence.text))
+      .map(({ start, end }) => ({
+        start: start >= change.oldEnd ? start + shift : start,
+        end: end > change.start ? end + shift : end,
+      }));
+    return touched.filter((piece) => own.some((range) => rangesOverlap(range, piece)));
+  }
+
+  function rememberEdit(state, snapshot, trusted, authorized = null, modelEdit = trusted) {
     const before = state.text;
     const after = snapshot.text;
     if (before === after) {
@@ -776,8 +1112,13 @@
     }
     const change = diff(before, after);
     state.explicitCheck = false;
-    state.intentRanges = authorized ? [authorized] : [];
-    const touched = sentencesTouched(after, change);
+    let touched = sentencesTouched(before, after, change);
+    if (modelEdit && onlyLineBreaks(before, after, change)) touched = piecesOfOwnSentences(state, before, change, touched);
+    const own = modelEdit ? touched.filter(({ start, end }) => !state.pageSentences.has(after.slice(start, end))) : [];
+    rememberOwnSentences(state, own.map(({ start, end }) => ({ text: after.slice(start, end) })));
+    // All sentences changed since the texts were last cleared, not only the
+    // last one: a person types more than one before a pause.
+    state.intentRanges = authorized ? mergeRanges([...moveUntouched(state.intentRanges, change), authorized, ...own]) : [];
     state.typedRanges = moveUntouched(state.typedRanges, change);
     state.cloudRanges = moveUntouched(state.cloudRanges, change);
 
@@ -821,10 +1162,13 @@
     void reportOwnUse(state, ownMatches);
     requestRender();
     scheduleLocal(state);
-    scheduleAutoCheck(state, true);
+    if (modelEdit) scheduleAutoCheck(state, true);
+    else cancelModelCheck(state);
     if (state.activeTab === "learning") void loadLearning(state);
     return true;
   }
+
+  const CHECKED_NOT_TYPED = new Set(["insertFromPaste", "insertFromDrop", "insertReplacementText", "deleteByCut", "deleteByDrag"]);
 
   function inputTypeAllowed(type) {
     if (["insertText", "insertCompositionText", "insertFromComposition", "insertLineBreak", "insertParagraph"].includes(type)) return true;
@@ -964,7 +1308,22 @@
     return result;
   }
 
-  function clearPersonalState(nextIdentity) {
+  // The app on this computer may answer on another port after it restarts. It is
+  // still the same person's own app.
+  function sameLocalPerson(left, right) {
+    const local = (value) => /^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/u.test(value.origin);
+    return Boolean(left && right) && left.learnerId === right.learnerId && local(left) && local(right);
+  }
+
+  function clearPersonalState(nextIdentity, interrupted = false) {
+    // A typed sentence keeps its place in line while the account is unknown:
+    // through a failed answer, and into the first account or back to the same
+    // one. Signing out or another account drops it.
+    const owner = identity ?? interruptedIdentity;
+    const keepEdit = interrupted
+      || (nextIdentity !== null && !identityFresh && (owner === null || sameIdentity(owner, nextIdentity)))
+      || sameLocalPerson(owner, nextIdentity);
+    interruptedIdentity = interrupted ? owner : null;
     identityGeneration += 1;
     identity = nextIdentity;
     identityFresh = false;
@@ -972,7 +1331,7 @@
     todayWords = null;
     todayWordsKey = null;
     closeCard();
-    dropCheckSessions();
+    dropCheckSessions(keepEdit);
     const key = identityKey(nextIdentity);
     for (const state of fields.values()) {
       state.marks = [];
@@ -981,6 +1340,7 @@
       const locals = state.doc.suggestions.filter((item) => item.source === "local" && item.origin !== "learning");
       state.cloudRanges = [];
       state.typedRanges = [];
+      if (!keepEdit) state.editedSentences.clear();
       state.suggestionsContext.clear();
       state.dismissedSuggestions.clear();
       state.showDismissed = false;
@@ -1026,22 +1386,36 @@
       // The status answer carries the text epoch; a newer one drops every
       // cloud answer and suggestion synchronously.
       observeTextEpoch(answer);
+      observeSettingsRevision(answer);
       identityFresh = true;
       state.personalStatus = "ready";
       state.personalKey = identityKey(observed);
     } else {
       // Without a fresh identity, private caches are hidden until they can be
       // confirmed again. Device-local checks do not depend on this request.
-      if (identity || fields.size) clearPersonalState(null);
+      if (CONNECTION_ERRORS.has(state.checkError)) state.recheckOnConnect = true;
+      if (identity || fields.size) clearPersonalState(null, answer?.error !== "signed_out");
       identityFresh = answer?.error === "signed_out";
-      state.personalStatus = answer?.error === "signed_out" ? "signed_out" : "unavailable";
+      state.personalStatus = answer?.error === "signed_out" || NAMED_PROBLEMS.has(answer?.error)
+        ? answer.error : "unavailable";
+      if (CONNECTION_ERRORS.has(state.personalStatus)) {
+        state.reconnectUsed = false;
+        scheduleReconnect();
+      }
       requestRender();
       return null;
     }
     const expected = { learnerId: observed.learnerId, origin: observed.origin };
     const expectedKey = identityKey(expected);
     const expectedGeneration = identityGeneration;
+    applySessionResults(state);
+    connected(state);
     scheduleAutoCheck(state);
+    if (state.focusText !== null) {
+      const textAtFocus = state.focusText;
+      state.focusText = null;
+      void requestMemoryLookup(state, textAtFocus);
+    }
     void refreshTodayWords(state, expected);
     try {
       const words = await sender({ type: "words", force: true, expectedIdentity: expected });
@@ -1083,29 +1457,8 @@
     const identityEpochAtStart = identityGeneration;
     const snapshot = readCurrent(state);
     if (!snapshot || snapshot.text !== state.text) return;
-    if (state.text.length <= MAX_LOCAL_LENGTH) {
-      const typedOnly = unassistedTypedRanges(state);
-      if (!typedOnly.length || !hasFullyTypedToken(state.text, { start: 0, end: state.text.length }, typedOnly)) return;
-      const key = `${expectedKey}\u0000${state.documentId}\u0000${state.text}`;
-      if (state.evidenceTried.has(key)) return;
-      state.evidenceTried.add(key);
-      if (!learningViewStillActive(state, viewGeneration) || !sameIdentity(identity, expected)) return;
-      try {
-        const answer = await sender({
-          type: "writing-evidence", fieldId: state.fieldId, documentId: state.documentId,
-          text: state.text, assistedRanges: complementRanges(state.text, typedOnly), expectedIdentity: expected,
-          intent: intentFor("human-edit"),
-        });
-        if (answer?.error === "texts_forgotten") {
-          observeTextEpoch(answer);
-          if (!Number.isInteger(answer?.textEpoch)) dropCloudWork();
-          return;
-        }
-        if (learningViewStillActive(state, viewGeneration) && sameIdentity(identity, expected) && identityGeneration === identityEpochAtStart
-          && answer?.ok && responseIdentityMatches(answer, expected)) state.evidenceIds = answer.expressionIds ?? [];
-      } catch { /* Evidence is optional; no writing state is changed on failure. */ }
-      return;
-    }
+    // One changed sentence at a time: text the person did not write, such as a
+    // quoted letter, is no evidence and stays in the browser.
     for (const sentence of eligibleEvidenceSentences(state)) {
       if (!learningViewStillActive(state, viewGeneration) || !sameIdentity(identity, expected)) return;
       const typedOnly = unassistedTypedRanges(state);
@@ -1309,7 +1662,16 @@
     };
     if (tab === "checks" && state.localStatus === "pending") status = "Checking this field on your device…";
     else if (tab === "checks" && state.localStatus === "unavailable") problemLine({ kind: "device_unavailable" });
-    else if (!identityFresh && state.personalStatus === "unavailable") offline();
+    else if (UPDATE_NEEDED.has(state.personalStatus)) {
+      problemLine({ kind: "update", target: state.personalStatus });
+      retryIdentity = true;
+    } else if (state.personalStatus === "mac_unlinked") {
+      problemLine({ kind: "offline", reason: "This browser can't connect to gloss for Mac. Use Chrome, Edge, Brave, Arc, Dia, Vivaldi or Firefox." });
+      retryIdentity = true;
+    } else if (state.personalStatus === "app_closed") {
+      problemLine({ kind: "offline", reason: "gloss for Mac is not open. Only instant checks on this device work now. Open gloss and the AI check comes back by itself." });
+      retryIdentity = true;
+    } else if (!identityFresh && state.personalStatus === "unavailable") offline();
     else if (!identityFresh) status = "Checking your account…";
     else if (tab !== "checks" && state.personalStatus === "signed_out") problemLine({ kind: "signed_out" }, null, "sign-in");
     else if (tab !== "checks" && state.personalStatus === "unavailable") offline();
@@ -1357,6 +1719,8 @@
     const lastAction = !identityFresh ? null : state.fixAllUndo ? { kind: "fixed", count: state.fixAllUndo.count }
       : state.dismissUndo ? { kind: "dismissed", count: state.dismissUndo.count } : null;
     const checksNotice = "";
+    const unanswered = unansweredByAi(state);
+    const canCheckAll = !statusLine && (unanswered === "untouched" || unanswered === "changes_only");
     panel.render({
       tab,
       counts,
@@ -1366,8 +1730,12 @@
       dismissedSuggestions,
       dismissedAll,
       showDismissed: identityFresh && state.showDismissed,
-      scanning: state.localStatus === "pending" || (identityFresh && checkingBatch && state.checkSession.pending(state.text, (sentence) => sentenceAuthorized(state, sentence)).length > 0),
+      scanning: state.localStatus === "pending" || (identityFresh && checkingField === state && state.checkSession.pending(state.text, (sentence) => mayLeave(state, sentence)).length > 0),
       lastAction,
+      waiting: unanswered === "waiting" && !statusLine,
+      notChecked: statusLine?.reason ?? (unanswered === "signed_out" ? G.statusLineFor?.({ kind: "signed_out" })?.reason
+        : unanswered === "untouched" ? UNTOUCHED_NOTE : unanswered === "changes_only" ? CHANGES_ONLY_NOTE : ""),
+      canCheckAll,
       checksNotice,
       todayWords: identityFresh ? todayFor(identity)?.words ?? [] : [],
       todayStatus: identityFresh && todayFor(identity) ? "ready" : "unavailable",
@@ -1380,20 +1748,15 @@
       applying: Boolean(state.applying || state.fixingAll),
     }, {
       onStatusAction: () => {
-        if (retryCheck) {
-          state.checkSession.retryFailed(state.text);
-          state.checkError = null;
-          // A deliberate retry is explicit intent for the exact visible scope.
-          if (textEpoch > 0) {
-            explicitSentence(state, state.lastCaret ?? F.selectionOffset(state.field, state.snapshot), true);
-          } else {
-            state.explicitCheck = { scope: null, fresh: true };
-            scheduleAutoCheck(state);
-          }
-        }
+        // A deliberate retry repeats the check that failed, no more than that.
+        if (retryCheck && CONNECTION_ERRORS.has(state.checkError)) {
+          state.recheckOnConnect = true;
+          void refreshIdentity(state);
+        } else if (retryCheck) checkOwnSentences(state, state.wholeCheckFailed);
         else if (retryIdentity) void refreshIdentity(state);
         else if (statusActionTarget) void sender({ type: "open", target: statusActionTarget });
       },
+      onCheckAll: () => checkWholeText(state),
       onSetup: () => void sender({ type: "open", target: "settings" }),
       onOpen: () => void refreshIdentity(state),
       onClose: () => {
@@ -1434,11 +1797,27 @@
     });
   }
 
+  // Why an empty window may not claim that all is good although nothing went
+  // wrong: the answer is still on its way, there is no account to ask, or part
+  // of the text was in the field before the person changed anything.
+  function unansweredByAi(state) {
+    if (state.localStatus === "pending") return "waiting";
+    if (!identityFresh) return NAMED_PROBLEMS.has(state.personalStatus) || state.personalStatus === "unavailable" ? null : "waiting";
+    if (!identity) return "signed_out";
+    if (state.checkError === "ai_disabled") return null;
+    const open = state.checkSession.pending(state.text, (sentence) => sentenceReady(sentence, null, 0));
+    if (!open.length) return null;
+    if (state.checkDue !== undefined || checkingField === state) return "waiting";
+    const own = (sentence) => state.editedSentences.has(sentence.text);
+    return G.splitSentences(state.text).some(own) && !open.some((range) => own({ text: state.text.slice(range.start, range.end) }))
+      ? "changes_only" : "untouched";
+  }
+
   // Sentences whose AI check is running right now: a dashed grey underline
   // and a card that says the sentence is being checked.
   function checkingSentences(state) {
-    if (!identityFresh || !identity || !checkingBatch || checkPausedUntil > Date.now()) return [];
-    return state.checkSession.pending(state.text, (sentence) => sentenceAuthorized(state, sentence)).map(({ start, end }) => ({
+    if (!identityFresh || !identity || checkingField !== state || checkPausedUntil > Date.now()) return [];
+    return state.checkSession.pending(state.text, (sentence) => mayLeave(state, sentence)).map(({ start, end }) => ({
       id: `checking:${start}:${end}`, checking: true, start, end, original: state.text.slice(start, end),
     }));
   }
@@ -1461,6 +1840,7 @@
   }
 
   function requestRender() {
+    updateWatch();
     if (!enabled || document.hidden || renderFrame) return;
     renderFrame = requestAnimationFrame(render);
   }
@@ -1531,6 +1911,8 @@
     const before = readCurrent(state);
     if (!before || before.text !== state.doc.text) return false;
     if (before.text.slice(grouped.sentenceStart, grouped.sentenceEnd) !== grouped.original) return false;
+    const actionGeneration = identityGeneration;
+    const actionEpoch = textEpoch;
     state.applying = true;
     let result;
     try {
@@ -1553,6 +1935,7 @@
       requestRender();
       return false;
     }
+    const groupContextToken = members.map((member) => state.suggestionsContext.get(member.id)?.contextToken).find(Boolean) ?? null;
     let next = state.doc;
     for (const member of members) {
       next = G.editorReducer(next, { type: "dismiss", id: member.id });
@@ -1578,7 +1961,11 @@
     closeCard();
     refreshLearningMatches(state);
     scheduleLocal(state);
-    scheduleAutoCheck(state, true);
+    if (actionGeneration === identityGeneration && actionEpoch === textEpoch) {
+      const edits = members.map(({ start, end, replacement }) => ({ start, end, replacement })).sort((a, b) => a.start - b.start);
+      deriveAndPostApplied(state, before.text, after.text, edits, { post: "known", contextToken: groupContextToken });
+    }
+    scheduleAutoCheck(state);
     requestRender();
     return true;
   }
@@ -1691,7 +2078,7 @@
     const start = view.sentenceGroup ? view.sentenceStart : view.start;
     const end = view.sentenceGroup ? view.sentenceEnd : view.end;
     if (!Number.isInteger(start) || !Number.isInteger(end)) return false;
-    const waiting = checkPausedUntil > Date.now() ? [] : state.checkSession.pending(state.text, (sentence) => sentenceAuthorized(state, sentence));
+    const waiting = checkPausedUntil > Date.now() ? [] : state.checkSession.pending(state.text, (sentence) => mayLeave(state, sentence));
     const sentence = G.splitSentences(state.text).find((part) => part.start <= start && end <= part.end);
     const scope = sentence ?? { start, end };
     return waiting.some((part) => part.start < scope.end && scope.start < part.end);
@@ -1799,7 +2186,7 @@
     const offset = F.selectionOffset(state.field, snapshot);
     if (!Number.isInteger(offset)) return;
     if (textEpoch > 0 && event.isTrusted) {
-      explicitSentence(state, offset, false);
+      explicitSentence(state, offset);
     }
     const mark = state.marks.find((item) => item.suggestion.start <= offset && offset <= item.suggestion.end
       && item.rects?.length);
@@ -1832,6 +2219,84 @@
     const suggestion = state.doc.suggestions.find((item) => item.start <= offset && offset <= item.end);
     const mark = suggestion && state.marks.find((item) => item.suggestion.id === suggestion.id);
     if (mark) openCard(state, suggestion, mark.rects[0]);
+  }
+
+  // After a successful write: derive the stored answers through the edit so
+  // the corrected sentence needs no model call. Send only previously checked
+  // and authorized source sentences so the engine can derive the same answer.
+  function deriveAndPostApplied(state, beforeText, afterText, edits, { post = "never", contextToken = null } = {}) {
+    let derived = false;
+    try { derived = state.checkSession.derive?.(beforeText, afterText, edits) === true; } catch { derived = false; }
+    if (derived) applySessionResults(state);
+    if (post !== "never") postAppliedFixes(state, beforeText, edits, { requireKnown: post === "known", contextToken });
+    return derived;
+  }
+
+  function sessionKnowsSentence(state, sentenceText) {
+    try { return state.checkSession.cacheSummary(sentenceText).hits > 0; } catch { return false; }
+  }
+
+  function postAppliedFixes(state, beforeText, edits, { requireKnown = false, contextToken = null } = {}) {
+    if (!identity || !identityFresh) return;
+    const sentences = G.splitSentences ? G.splitSentences(beforeText) : [];
+    const occurrences = new Map();
+    for (const sentence of sentences) {
+      const occurrence = occurrences.get(sentence.text) ?? 0;
+      occurrences.set(sentence.text, occurrence + 1);
+      const rel = [];
+      for (const edit of edits) {
+        if (edit.start < sentence.start || edit.end > sentence.end) continue;
+        rel.push({
+          start: edit.start - sentence.start,
+          end: edit.end - sentence.start,
+          replacement: edit.replacement,
+        });
+      }
+      if (!rel.length) continue;
+      // A local fix posts only when the session knows this exact source
+      // sentence and the epoch authorization still covers this occurrence;
+      // an unknown source sends no text at all.
+      if (!sentenceAuthorized(state, sentence) || (requireKnown && !sessionKnowsSentence(state, sentence.text))) continue;
+      const token = contextToken ?? state.checkSentenceTokens.get(sentence.text) ?? state.doc.suggestions
+        .filter((item) => item.source === "ai" && item.start < sentence.end && sentence.start < item.end)
+        .map((item) => state.suggestionsContext.get(item.id)?.contextToken)
+        .find(Boolean) ?? null;
+      const expected = { learnerId: identity.learnerId, origin: identity.origin };
+      const generationAtSend = identityGeneration;
+      void Promise.resolve(sender({
+        type: "check-memory.applied",
+        before: sentence.text,
+        edits: rel,
+        sourceOccurrence: occurrence,
+        fieldId: state.fieldId,
+        ...(token ? { contextToken: token } : {}),
+        knownEpoch: textEpoch,
+        ...(lastSettingsRevision ? { settingsRevision: lastSettingsRevision } : {}),
+        expectedIdentity: expected,
+      })).then((answer) => {
+        if (!fieldStillValid(state) || identityGeneration !== generationAtSend || !sameIdentity(identity, expected)) return;
+        observeTextEpoch(answer);
+        observeSettingsRevision(answer);
+      }, () => undefined);
+    }
+  }
+
+  function postDismissal(state, suggestion) {
+    const key = suggestion?.decisionKey;
+    if (typeof key !== "string" || !key || !identity || suggestion.source !== "ai") return;
+    state.checkSession.dismiss?.(key);
+    const expected = { learnerId: identity.learnerId, origin: identity.origin };
+    const generationAtSend = identityGeneration;
+    void Promise.resolve(sender({
+      type: "check-memory.dismiss",
+      decisionKey: key,
+      knownEpoch: textEpoch,
+      expectedIdentity: expected,
+    })).then((answer) => {
+      if (!fieldStillValid(state) || identityGeneration !== generationAtSend || !sameIdentity(identity, expected)) return;
+      observeTextEpoch(answer);
+      observeSettingsRevision(answer);
+    }, () => undefined);
   }
 
   function sendDecision(state, suggestion, decision, context) {
@@ -1908,6 +2373,7 @@
     state.doc = G.editorReducer(state.doc, { type: "dismiss", id });
     state.suggestionsContext.delete(id);
     if (applyCard?.suggestion.id === id) closeCard();
+    postDismissal(state, suggestion);
     sendDecision(state, suggestion, "rejected", context);
     requestRender();
   }
@@ -1944,6 +2410,7 @@
       cloudRanges: state.cloudRanges.map((range) => ({ ...range })),
       mutationObserved: false,
       identityGeneration,
+      textEpoch,
     };
     state.pendingApply = pendingApply;
     state.applying = true;
@@ -2008,7 +2475,14 @@
     refreshLearningMatches(state);
     if (context) sendDecision(state, suggestion, "accepted", context);
     scheduleLocal(state);
-    scheduleAutoCheck(state, true);
+    if (pendingApply.identityGeneration === identityGeneration && pendingApply.textEpoch === textEpoch) {
+      deriveAndPostApplied(state, before.text, after.text,
+        [{ start: suggestion.start, end: suggestion.end, replacement: suggestion.replacement }],
+        { post: "known", contextToken: context?.contextToken ?? null });
+    }
+    // An apply never schedules a model check: sentences the derive could not
+    // cover stay pending for the next natural typing pause.
+    scheduleAutoCheck(state);
     requestRender();
     if (state.activeTab === "learning") void loadLearning(state);
     return true;
@@ -2175,6 +2649,10 @@
       const after = readCurrent(state);
       if (after) rememberEdit(state, after, false);
       if (!result?.ok) return;
+      if (after) {
+        try { state.checkSession.derive?.(texts[step], after.text, [{ start: change.start, end: change.newEnd, replacement: texts[step - 1].slice(change.start, change.oldEnd) }]); } catch { /* local undo only */ }
+        applySessionResults(state);
+      }
     }
   }
 
@@ -2201,7 +2679,7 @@
     if (active !== state) {
       if (active) {
         active.intentRanges = [];
-        active.explicitCheck = false;
+        cancelModelCheck(active);
         invalidatePanelWork(active);
       }
       closeCard();
@@ -2213,15 +2691,16 @@
     ui.setNotice(null);
     updatePanel(state);
     if (refresh) {
+      state.focusText = state.text;
       void refreshIdentity(state).then((current) => {
         if (!current || active !== state || !fieldStillValid(state)) return;
         if (state.activeTab === "learning" && panel.isOpen()) void loadLearning(state);
       });
     }
     if (local) scheduleLocal(state);
-    // A normal prefilled field activation checks its sentences too: the
-    // session sends only sentences it has not seen, so nothing repeats.
-    scheduleAutoCheck(state);
+    // Activation never arms the model: it asks memory once for unanswered
+    // sentences the person changed; only a text change or an explicit action
+    // sends a model check.
   }
 
   function onFocus(event) {
@@ -2231,7 +2710,7 @@
     if (unsupported) {
       if (active) {
         active.intentRanges = [];
-        active.explicitCheck = false;
+        cancelModelCheck(active);
       }
       active = null;
       closeCard();
@@ -2241,6 +2720,7 @@
     }
     const state = stateFor(target);
     if (!state) {
+      cancelModelCheck(active);
       active = null;
       panel.setField(null);
       ui.setNotice(null);
@@ -2259,11 +2739,24 @@
         const state = fields.get(next.element);
         if (state) { activate(state); return; }
       }
+      cancelModelCheck(active);
       active = null;
       closeCard();
       panel.setField(null);
       ui.setNotice(null);
     }, 0);
+  }
+
+  // A page can fill in text without an input event, such as a mail page that
+  // opens a shortened quote. It is taken in before the person's own edit, so
+  // the edit covers only what they changed.
+  function absorbPageText(state, snapshot) {
+    if (state.applying || state.composing || snapshot.text === state.text) return;
+    const change = diff(state.text, snapshot.text);
+    for (const { start, end } of sentencesTouched(state.text, snapshot.text, change)) {
+      state.pageSentences.add(snapshot.text.slice(start, end));
+    }
+    rememberEdit(state, snapshot, false);
   }
 
   function onBeforeInput(event) {
@@ -2272,10 +2765,12 @@
     const state = stateFor(target);
     if (!state || state.composing) return;
     const snapshot = readCurrent(state);
-    const caret = snapshot ? F.selectionOffset(state.field, snapshot) : null;
+    if (!snapshot) return;
+    absorbPageText(state, snapshot);
+    const caret = F.selectionOffset(state.field, snapshot);
     state.pendingInput = {
       type: event.inputType, trusted: event.isTrusted === true, caret,
-      text: snapshot?.text, epoch: textEpoch,
+      text: snapshot.text, epoch: textEpoch,
     };
   }
 
@@ -2309,7 +2804,12 @@
     const authorized = event.isTrusted === true && prior?.trusted && prior.type === type &&
       prior.epoch === textEpoch && prior.text === state.text && Number.isInteger(prior.caret) && Number.isInteger(at) &&
       G.attributedTextChange?.(state.text, snapshot.text, { start: prior.caret, end: prior.caret }, at, type);
-    rememberEdit(state, snapshot, trusted && inputTypeAllowed(type), authorized || null);
+    const typed = trusted && inputTypeAllowed(type);
+    // Text the person pasted or dropped in, or a sentence they cut from, is
+    // checked without counting as independent use of words. OS input can also
+    // insert a trusted replacement.
+    const modelEdit = typed || (trusted && CHECKED_NOT_TYPED.has(type));
+    rememberEdit(state, snapshot, typed, authorized || null, modelEdit);
   }
 
   function onCompositionStart(event) {
@@ -2320,6 +2820,7 @@
     activate(state, { refresh: false, local: false });
     const snapshot = readCurrent(state);
     if (!snapshot) return;
+    absorbPageText(state, snapshot);
     state.composing = { before: snapshot.text, trusted: event.isTrusted === true, latest: snapshot };
     state.pendingInput = null;
   }
@@ -2392,7 +2893,7 @@
     mutationObserver = typeof MutationObserver === "function" ? new MutationObserver(onMutations) : null;
     mutationObserver?.observe(document.documentElement, {
       attributes: true, childList: true, subtree: true,
-      attributeFilter: ["type", "data-gloss", "data-gramm", "data-enable-grammarly", "spellcheck", "autocomplete", "readonly", "disabled", "contenteditable", "hidden", "class", "style"],
+      attributeFilter: ["type", "data-gloss", "data-gramm", "data-enable-grammarly", "spellcheck", "autocomplete", "name", "id", "aria-label", "aria-labelledby", "placeholder", "readonly", "disabled", "contenteditable", "hidden", "class", "style"],
     });
   }
 
@@ -2423,6 +2924,7 @@
     statusRequest += 1;
     identityGeneration += 1;
     identity = null;
+    interruptedIdentity = null;
     identityFresh = false;
     dropCheckSessions();
     stopListeners();
@@ -2453,6 +2955,10 @@
     identityFresh = false;
     stopListeners();
     for (const state of [...fields.values()]) {
+      // Keep checkDue/checkPausedUntil: the pending ask-again (for example
+      // after a provider pause) must resume when the page is shown again,
+      // not be thrown away with the hidden page's timers. The run itself
+      // still waits for a fresh identity in resumePage/refreshIdentity.
       invalidatePanelWork(state);
       state.marks = [];
       ui.setLines(state, []);
@@ -2500,8 +3006,8 @@
 
   function onVisibilityChange() {
     if (!enabled) return;
-    if (document.hidden) suspendPage();
-    else resumePage();
+    if (document.hidden) { checkWatch?.setActive(false); suspendPage(); }
+    else { resumePage(); updateWatch(); }
   }
 
   function setEnabled(value, send, handlers) {
@@ -2513,6 +3019,8 @@
     generation += 1;
     statusRequest += 1;
     if (!enabled) {
+      checkWatch?.stop();
+      checkWatch = null;
       if (visibilityListening) document.removeEventListener("visibilitychange", onVisibilityChange);
       visibilityListening = false;
       resetPage();
@@ -2527,9 +3035,18 @@
     try { return F.unsupportedEditorIn(document.activeElement)?.name ?? null; } catch { return null; }
   }
 
+  // Background alarm wake-up (see background.js): re-arm the pending check.
+  // scheduleAutoCheck recomputes the wait from checkDue/checkPausedUntil and
+  // refuses to run without a fresh identity or pending sentences.
+  function resumeAutoCheck() {
+    if (!enabled || document.hidden) return;
+    scheduleAutoCheck(active);
+  }
+
   globalThis.glossWritingChecks = Object.freeze({
     setEnabled,
     refreshLocalChecks,
+    resumeAutoCheck,
     isEnabled: () => enabled,
     unsupportedEditorOnPage,
   });

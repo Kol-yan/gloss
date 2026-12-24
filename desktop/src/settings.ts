@@ -1,5 +1,7 @@
 import { byId, errorMessage, invoke, listen } from "./bridge";
-import { startAutomaticCheck, type CheckWorker } from "./automatic-check";
+import { aiApi } from "./ai-api";
+import { renderCheckLanguages } from "./check-languages";
+import { automaticCheck } from "./checker";
 import { renderDisabledPrograms } from "./disabled-programs";
 import {
   learningJournalExportFailureMessage,
@@ -7,7 +9,7 @@ import {
   learningJournalImportFailureMessage,
   learningJournalImportMessage,
 } from "./learning-journal";
-import { generalStatus, permissionView, tipShift } from "./general-view";
+import { checkAsYouTypeNote, generalStatus, permissionView, tipShift, versionDetails, versionLine } from "./general-view";
 import type { Overview } from "./types";
 import type { ForgetTextsResponse } from "../../src/shared/contracts";
 
@@ -17,7 +19,6 @@ const dictationShortcut = byId<HTMLSelectElement>("dictation-shortcut");
 const dictationMaxDuration = byId<HTMLSelectElement>("dictation-max-duration");
 const dictationLimit = byId<HTMLParagraphElement>("dictation-limit");
 const dictationError = byId<HTMLParagraphElement>("dictation-error");
-const dictationByokNote = byId<HTMLParagraphElement>("dictation-byok-note");
 const resetShortcuts = byId<HTMLButtonElement>("reset-shortcuts");
 const shortcutError = byId<HTMLParagraphElement>("shortcut-error");
 const checkAsYouType = byId<HTMLInputElement>("check-as-you-type");
@@ -33,6 +34,8 @@ const microphoneAllowed = byId<HTMLElement>("microphone-allowed");
 const microphoneNotAsked = byId<HTMLElement>("microphone-not-asked");
 const permissionsCard = byId<HTMLElement>("permissions");
 const accessibilityAlert = byId<HTMLElement>("accessibility-alert");
+const accessibilityError = byId<HTMLParagraphElement>("accessibility-error");
+const checkAsYouTypeNoteEl = byId<HTMLElement>("check-as-you-type-note");
 const accessibilityRow = byId<HTMLElement>("accessibility-row");
 const generalCheckKey = byId<HTMLElement>("general-check-key");
 const generalDictationKey = byId<HTMLElement>("general-dictation-key");
@@ -42,7 +45,12 @@ const keyLive = byId<HTMLParagraphElement>("key-live");
 const status = byId<HTMLParagraphElement>("status");
 const server = byId<HTMLInputElement>("server");
 const copyServer = byId<HTMLButtonElement>("copy-server");
-const version = byId<HTMLSpanElement>("version");
+const version = byId<HTMLElement>("version");
+const engineVersion = byId<HTMLSpanElement>("engine-version");
+const copyVersion = byId<HTMLButtonElement>("copy-version");
+const dictationUnavailableNote = byId<HTMLParagraphElement>("dictation-unavailable-note");
+const checkUnavailableNote = byId<HTMLParagraphElement>("check-unavailable-note");
+
 const learningJournal = byId<HTMLElement>("learning-journal");
 const exportLearningJournal = byId<HTMLButtonElement>("export-learning-journal");
 const importLearningJournal = byId<HTMLButtonElement>("import-learning-journal");
@@ -54,6 +62,8 @@ const forgetTextsButton = byId<HTMLButtonElement>("forget-texts");
 const forgetTextsDialog = byId<HTMLDialogElement>("forget-texts-confirmation");
 const forgetTextsConfirm = byId<HTMLButtonElement>("forget-texts-confirm");
 const forgetTextsCancel = byId<HTMLButtonElement>("forget-texts-cancel");
+const openEditor = byId<HTMLButtonElement>("open-editor");
+const openPractice = byId<HTMLButtonElement>("open-practice");
 
 let os = "";
 let latestOverview: Overview | null = null;
@@ -131,6 +141,8 @@ function renderStatus(overview: Overview) {
 
 function render(overview: Overview) {
   latestOverview = overview;
+  // The engine can answer later than this window opens.
+  if (savedLanguages === null) void syncCheckLanguages();
   os = overview.os;
   checkKey.dataset.value = overview.settings.checkShortcut;
   const isPhysicalKey = ["RightCommand", "RightOption", "RightControl"].includes(overview.settings.dictationShortcut);
@@ -156,7 +168,6 @@ function render(overview: Overview) {
   generalDictationKey.textContent = keys(overview.settings.dictationShortcut);
   dictationMaxDuration.value = String(overview.settings.dictationMaxDurationMinutes);
   dictationLimit.textContent = `Up to ${overview.settings.dictationMaxDurationMinutes} minutes per recording. The server may set a shorter limit.`;
-  dictationByokNote.hidden = overview.account.accessMode !== "byok";
   renderStatus(overview);
   server.value = overview.settings.serverUrl;
   // The whole address shows, never cut: the field is as wide as its text.
@@ -178,15 +189,18 @@ function render(overview: Overview) {
   keyLive.hidden = !overview.account.shortcutPressed;
   // Checking as you type needs the same Accessibility permission anyway.
   checkAsYouType.checked = overview.settings.checkAsYouType;
+  checkAsYouTypeNoteEl.textContent = checkAsYouTypeNote(overview);
+  checkAsYouTypeNoteEl.toggleAttribute("hidden", checkAsYouTypeNoteEl.textContent === "");
   renderDisabledPrograms({
     container: disabledPrograms,
     disabledPrograms: overview.settings.disabledPrograms,
     currentProgram: overview.currentProgram,
+    availablePrograms: overview.availablePrograms,
     onChange: (programs) => {
       if (savingDisabledPrograms) return;
       savingDisabledPrograms = true;
       disabledProgramsError.textContent = "";
-      disabledPrograms.querySelectorAll<HTMLInputElement | HTMLButtonElement>("input, button").forEach((control) => {
+      disabledPrograms.querySelectorAll<HTMLInputElement | HTMLButtonElement | HTMLSelectElement>("input, button, select").forEach((control) => {
         control.disabled = true;
       });
       void invoke<Overview>("save_disabled_programs", { programs })
@@ -201,17 +215,47 @@ function render(overview: Overview) {
     },
   });
   checkAsYouType.closest(".setting-row")?.toggleAttribute("hidden", !mac);
-  version.textContent = `Version ${overview.version}`;
+  version.textContent = versionLine(overview);
+  engineVersion.textContent = overview.engineVersion ? `Engine ${overview.engineVersion}` : "";
+  dictationUnavailableNote.hidden = mac;
+  checkUnavailableNote.hidden = !mac || permission.accessibility === "allowed";
 }
 
-// The Mac checks: Harper runs in a worker of this webview, the shared check
-// pipeline decides what is published, and Rust keeps capture, positions and drawing.
-startAutomaticCheck({
-  invoke,
-  listen,
-  createWorker: () =>
-    new Worker(new URL("./local-checker.worker.ts", import.meta.url), { type: "module" }) as unknown as CheckWorker,
-});
+// Languages to check. The server keeps them, so a change made in the browser
+// shows up here the next time this window is in front.
+const checkLanguages = byId<HTMLElement>("check-languages");
+const checkLanguagesError = byId<HTMLParagraphElement>("check-languages-error");
+let savedLanguages: string[] | null = null;
+let languagesBusy = false;
+
+function showCheckLanguages() {
+  renderCheckLanguages(checkLanguages, savedLanguages ?? [], languagesBusy || savedLanguages === null, (next) => {
+    void syncCheckLanguages(next);
+  });
+}
+
+async function syncCheckLanguages(next?: string[]) {
+  if (languagesBusy) return;
+  languagesBusy = true;
+  if (next) {
+    checkLanguagesError.textContent = "";
+    showCheckLanguages();
+  }
+  try {
+    savedLanguages = (await (next ? aiApi.saveCheckLanguages(next) : aiApi.checkLanguages())).languages;
+    checkLanguagesError.textContent = "";
+    if (next) automaticCheck.settingsChanged();
+  } catch {
+    // Starting up is not an error: the list is read again when the app answers.
+    if (next) checkLanguagesError.textContent = "Couldn't save the languages. Try again.";
+  } finally {
+    languagesBusy = false;
+    showCheckLanguages();
+  }
+}
+
+showCheckLanguages();
+window.addEventListener("focus", () => void syncCheckLanguages());
 
 function selectedDictationShortcut(): string | null {
   if (dictationShortcut.value === "custom") {
@@ -265,9 +309,38 @@ async function run(button: HTMLButtonElement | null, error: HTMLElement | null, 
 }
 
 accessibility.addEventListener("click", () => {
-  void run(accessibility, null, () => invoke<Overview>("open_accessibility_settings"));
+  void run(accessibility, accessibilityError, () => invoke<Overview>("open_accessibility_settings"));
 });
 microphone.addEventListener("click", () => void invoke("open_microphone_settings"));
+openEditor.addEventListener("click", () => void invoke("open_editor"));
+const copySigninLink = byId<HTMLButtonElement>("copy-signin-link");
+const practiceStatus = byId<HTMLElement>("practice-status");
+const signinLinkError = byId<HTMLElement>("signin-link-error");
+let linkCopiedTimer = 0;
+// Success needs no line: the browser window shows itself, and the copy button
+// says "Copied". Only a failure is written under its row.
+async function runPracticeAction(button: HTMLButtonElement, problem: HTMLElement, command: string): Promise<boolean> {
+  button.disabled = true;
+  problem.textContent = "";
+  try {
+    await invoke(command);
+    return true;
+  } catch (failure) {
+    problem.textContent = errorMessage(failure);
+    return false;
+  } finally {
+    button.disabled = false;
+  }
+}
+openPractice.addEventListener("click", () => void runPracticeAction(openPractice, practiceStatus, "open_practice"));
+copySigninLink.addEventListener("click", async () => {
+  if (!(await runPracticeAction(copySigninLink, signinLinkError, "copy_practice_signin_link"))) return;
+  copySigninLink.textContent = "Copied";
+  window.clearTimeout(linkCopiedTimer);
+  linkCopiedTimer = window.setTimeout(() => {
+    copySigninLink.textContent = "Copy sign-in link";
+  }, 1500);
+});
 microphoneAlertButton.addEventListener("click", () => void invoke("open_microphone_settings"));
 
 // "Change" opens the Shortcuts page and focuses its control; recording stays there.
@@ -293,6 +366,18 @@ async function copyServerAddress() {
   }, 1500);
 }
 copyServer.addEventListener("click", () => void copyServerAddress());
+
+let versionCopiedTimer: number | undefined;
+copyVersion.addEventListener("click", () => {
+  if (!latestOverview) return;
+  void navigator.clipboard.writeText(versionDetails(latestOverview)).then(() => "Copied", () => "Could not copy").then((label) => {
+    copyVersion.textContent = label;
+    window.clearTimeout(versionCopiedTimer);
+    versionCopiedTimer = window.setTimeout(() => {
+      copyVersion.textContent = "Copy version";
+    }, 1500);
+  });
+});
 
 // Escape hides the "?" tooltip that is focused or hovered (WCAG 1.4.13);
 // leaving the mark, or leaving its focus, shows it again.

@@ -204,6 +204,7 @@ impl CachedHunk {
             reason: self.reason.clone(),
             meaning_change: self.meaning_change,
             meaning: None,
+            decision_key: None,
             ipa: None,
         })
     }
@@ -1458,6 +1459,7 @@ mod tests {
             reason: String::new(),
             meaning_change: false,
             meaning: None,
+            decision_key: None,
             ipa: None,
         };
         schedule.dismiss_sentence(value);
@@ -1779,6 +1781,7 @@ mod tests {
             reason: "Past simple.".into(),
             meaning_change: false,
             meaning: None,
+            decision_key: None,
             ipa: None,
         }
     }

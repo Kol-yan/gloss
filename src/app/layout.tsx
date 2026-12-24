@@ -1,9 +1,11 @@
 import type { Metadata, Viewport } from "next";
 import { AppHeader } from "@/components/app-header";
 import { AccessBootstrap } from "@/components/invite-required";
+import { resolveMetadataBase } from "@/lib/public-url";
 import "./globals.css";
 
 export const metadata: Metadata = {
+  metadataBase: resolveMetadataBase(),
   title: { default: "gloss", template: "%s · gloss" },
   description: "Check your English writing, then practice the words you want to use.",
 };
@@ -28,7 +30,8 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         </a>
         <AppHeader />
         <AccessBootstrap />
-        <main id="content" className="min-h-0 flex-1 overflow-y-auto">
+        {/* relative: hidden screen-reader text stays inside this scroller, or it gives the page a second scrollbar */}
+        <main id="content" className="relative min-h-0 flex-1 overflow-y-auto">
           {children}
         </main>
       </body>

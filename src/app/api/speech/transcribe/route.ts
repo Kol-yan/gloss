@@ -3,7 +3,7 @@ import { requireLearner } from "@/server/auth/request";
 import { errorResponse, jsonError, jsonOk } from "@/server/http";
 import { transcribeAttempt } from "@/server/practice/speech";
 import { MAX_WAV_BYTES } from "@/server/practice/wav";
-import { providerAccessForLearner } from "@/server/models/access";
+import { providerAccessForRequest } from "@/server/models/access";
 import { BodyTooLargeError, readBoundedBody } from "@/server/bounded-body";
 
 // The multipart envelope adds a little to the audio itself.
@@ -42,7 +42,7 @@ export async function POST(request: Request) {
     }
 
     return jsonOk(TranscribeResponse.parse(await transcribeAttempt(learner, attemptId, audio, {
-      providerAccess: providerAccessForLearner(learner),
+      providerAccess: providerAccessForRequest(learner, request),
     })));
   } catch (error) {
     return errorResponse(error);

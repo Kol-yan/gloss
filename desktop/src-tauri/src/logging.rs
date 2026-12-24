@@ -43,6 +43,17 @@ pub const LOG_BUSY_HOURS_PER_DAY: u128 = 8;
 const ENGINE_LOG_NAME: &str = "engine.log";
 const ENGINE_LOG_MAX_INPUT_LINE_BYTES: usize = 4_096;
 const ENGINE_LOG_REDACTED_LINE: &str = "[gloss] engine output omitted";
+/// Message-byte cap for a fully validated `model request` line. Unknown
+/// lines keep the global [`LOG_LINE_BYTES`] cap.
+const MAX_MODEL_REQUEST_MESSAGE_BYTES: usize = 400;
+
+fn valid_engine_role(role: &str) -> bool {
+    matches!(role, "proofread" | "detect" | "learning")
+}
+
+fn valid_engine_client(client: &str) -> bool {
+    matches!(client, "desktop" | "extension" | "web" | "unknown")
+}
 
 /// The event and available field identity at the point a surface was hidden.
 /// Copy it into the main-thread task so the next reader event cannot change it.
@@ -139,15 +150,23 @@ impl EngineOutputLog {
     }
 
     fn write_output(&self, stream: &str, raw: &[u8], truncated: bool) -> io::Result<()> {
-        let message = if truncated {
-            ENGINE_LOG_REDACTED_LINE.to_owned()
+        // Pair the validated text with its kind: only a line that fully
+        // passed the strict model-request validation may use the longer cap.
+        // A validated request over the message cap is rejected wholesale,
+        // never truncated into a partial-looking line.
+        let (message, is_model_request) = if truncated {
+            (ENGINE_LOG_REDACTED_LINE.to_owned(), false)
         } else {
             let line = String::from_utf8_lossy(raw);
-            safe_engine_line(line.trim()).unwrap_or_else(|| ENGINE_LOG_REDACTED_LINE.to_owned())
+            let line = line.trim();
+            let is_model_request = line.starts_with("[gloss] model request ");
+            safe_engine_line(line)
+                .filter(|message| !is_model_request || message.len() <= MAX_MODEL_REQUEST_MESSAGE_BYTES)
+                .map_or_else(|| (ENGINE_LOG_REDACTED_LINE.to_owned(), false), |message| (message, is_model_request))
         };
         let timestamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
         let mut record = format!("{timestamp} {stream}: {message}\n").into_bytes();
-        if record.len() > LOG_LINE_BYTES as usize {
+        if !is_model_request && record.len() > LOG_LINE_BYTES as usize {
             record.truncate(LOG_LINE_BYTES as usize - 1);
             record.push(b'\n');
         }
@@ -333,6 +352,20 @@ fn exact_request_digits(value: &str) -> Option<()> {
     if !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit()) { Some(()) } else { None }
 }
 
+/// `[gloss] sentence memory migrated=<n> role=<role> client=<client>`:
+/// finite labels and exact digits only, no tail.
+fn safe_sentence_memory_migrated_line(line: &str) -> Option<String> {
+    let raw = line.strip_prefix("[gloss] sentence memory migrated=")?;
+    let (count, rest) = take_request_field(raw, "")?;
+    let (role, rest) = take_request_field(rest, " role=")?;
+    let client = rest.strip_prefix(" client=")?;
+    if !valid_engine_role(role) || !valid_engine_client(client) {
+        return None;
+    }
+    exact_request_digits(count)?;
+    Some(format!("[gloss] sentence memory migrated={count} role={role} client={client}"))
+}
+
 fn safe_engine_line(line: &str) -> Option<String> {
     if let Some(raw) = line.strip_prefix("[gloss] model request ") {
         return safe_model_request_line(raw);
@@ -343,16 +376,20 @@ fn safe_engine_line(line: &str) -> Option<String> {
     }
     if let Some(raw) = line.strip_prefix("[gloss] sentence reuse ") {
         let (role, rest) = take_request_field(raw, "role=")?;
+        let (client, rest) = take_request_field(rest, " client=")?;
         let (cached, rest) = take_request_field(rest, " cached=")?;
         let Some(sent) = rest.strip_prefix(" sent=") else {
             return None;
         };
-        if !matches!(role, "proofread" | "detect" | "learning") {
+        if !valid_engine_role(role) || !valid_engine_client(client) {
             return None;
         }
         exact_request_digits(cached)?;
         exact_request_digits(sent)?;
         return Some(line.to_owned());
+    }
+    if line.starts_with("[gloss] sentence memory migrated=") {
+        return safe_sentence_memory_migrated_line(line);
     }
     if line == "[gloss] unexpected server error" {
         return Some(line.to_owned());
@@ -382,6 +419,9 @@ fn safe_engine_line(line: &str) -> Option<String> {
         }
         return None;
     }
+    if let Some(raw) = line.strip_prefix("[gloss] model failed ") {
+        return safe_model_failed_line(raw);
+    }
     if let Some(raw) = line.strip_prefix("[gloss] model request incomplete: ") {
         let fields: Vec<&str> = raw.split_whitespace().collect();
         if fields.len() == 2 && safe_component(fields[0], 32) && fields[1].bytes().all(|byte| byte.is_ascii_digit()) {
@@ -407,6 +447,45 @@ fn safe_engine_line(line: &str) -> Option<String> {
         }
     }
     None
+}
+
+/// `[gloss] model failed task=<task> route=<primary|fallback> provider=<id>
+/// status=<http|-> code=<code> retry_after_s=<n|-> suppressed=<n>`: one line
+/// per failed model call. Fixed labels and numbers only, never text or keys.
+fn safe_model_failed_line(raw: &str) -> Option<String> {
+    let fields: Vec<&str> = raw.split(' ').collect();
+    if fields.len() != 7 {
+        return None;
+    }
+    let task = fields[0].strip_prefix("task=")?;
+    let route = fields[1].strip_prefix("route=")?;
+    let provider = fields[2].strip_prefix("provider=")?;
+    let status = fields[3].strip_prefix("status=")?;
+    let code = fields[4].strip_prefix("code=")?;
+    let retry = fields[5].strip_prefix("retry_after_s=")?;
+    let suppressed = fields[6].strip_prefix("suppressed=")?;
+    if !["writing", "practice", "dictation"].contains(&task)
+        || !["primary", "fallback"].contains(&route)
+        || !(provider == "-" || safe_component(provider, 32))
+        || !safe_component(code, 40)
+    {
+        return None;
+    }
+    if status != "-" {
+        exact_request_digits(status)?;
+        if !(100..=599).contains(&status.parse::<u16>().ok()?) {
+            return None;
+        }
+    }
+    if retry != "-" {
+        exact_request_digits(retry)?;
+        retry.parse::<u32>().ok()?;
+    }
+    exact_request_digits(suppressed)?;
+    suppressed.parse::<u32>().ok()?;
+    Some(format!(
+        "[gloss] model failed task={task} route={route} provider={provider} status={status} code={code} retry_after_s={retry} suppressed={suppressed}"
+    ))
 }
 
 fn safe_component(value: &str, max_len: usize) -> bool {
@@ -836,6 +915,26 @@ mod tests {
     }
 
     #[test]
+    fn engine_output_keeps_only_well_formed_model_failure_lines() {
+        let good = "[gloss] model failed task=writing route=fallback provider=openrouter status=429 code=http_429 retry_after_s=60 suppressed=3";
+        assert_eq!(safe_engine_line(good).as_deref(), Some(good));
+        let dash = "[gloss] model failed task=writing route=primary provider=groq status=- code=timeout retry_after_s=- suppressed=0";
+        assert_eq!(safe_engine_line(dash).as_deref(), Some(dash));
+        for bad in [
+            "[gloss] model failed task=writing route=primary provider=groq status=429 code=http_429 retry_after_s=60",
+            "[gloss] model failed task=writing route=primary provider=groq status=429 code=http_429 retry_after_s=60 suppressed=0 extra words",
+            "[gloss] model failed task=essay route=primary provider=groq status=429 code=http_429 retry_after_s=60 suppressed=0",
+            "[gloss] model failed task=writing route=other provider=groq status=429 code=http_429 retry_after_s=60 suppressed=0",
+            "[gloss] model failed task=writing route=primary provider=groq status=999 code=http_429 retry_after_s=60 suppressed=0",
+            "[gloss] model failed task=writing route=primary provider=groq status=429 code=bad code retry_after_s=60 suppressed=0",
+            "[gloss] model failed task=writing route=primary provider=groq status=429 code=http_429 retry_after_s=soon suppressed=0",
+            "[gloss] model failed task=writing route=primary provider=groq status=429 code=http_429 retry_after_s=60 suppressed=-1",
+        ] {
+            assert_eq!(safe_engine_line(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
     fn engine_log_rotates_at_its_size_limit_and_keeps_only_the_configured_files() {
         let directory = test_log_directory("rotation");
         let output = EngineOutputLog::new_at(directory.clone(), 128, 3).expect("open private engine log");
@@ -874,11 +973,79 @@ mod tests {
 
     #[test]
     fn sentence_reuse_and_erase_logs_accept_only_bounded_labels_and_counts() {
-        for line in ["[gloss] sentence reuse role=proofread cached=2 sent=1", "[gloss] text erase pending minutes=61"] {
+        for line in [
+            "[gloss] sentence reuse role=proofread client=desktop cached=2 sent=1",
+            "[gloss] sentence reuse role=detect client=extension cached=0 sent=3",
+            "[gloss] text erase pending minutes=61",
+        ] {
             assert_eq!(safe_engine_line(line).as_deref(), Some(line));
             assert_eq!(safe_engine_line(&format!("{line} private text")), None);
         }
-        assert_eq!(safe_engine_line("[gloss] sentence reuse role=unknown cached=2 sent=1"), None);
+        for bad in [
+            "[gloss] sentence reuse role=unknown client=desktop cached=2 sent=1",
+            "[gloss] sentence reuse role=proofread client=evil cached=2 sent=1",
+            "[gloss] sentence reuse role=proofread cached=2 sent=1",
+            "[gloss] sentence reuse role=proofread client=desktop cached=+2 sent=1",
+            "[gloss] sentence reuse role=proofread client=desktop cached=2 sent=-1",
+            "[gloss] sentence reuse role=proofread  client=desktop cached=2 sent=1",
+            "[gloss] sentence reuse role=proofread client=desktop cached=2 sent=1\nleak",
+            "[gloss] sentence reuse role=proofread client=desktop cached=2 sent=1 extra=word",
+        ] {
+            assert_eq!(safe_engine_line(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn sentence_memory_migrated_accepts_only_the_strict_form() {
+        let good = "[gloss] sentence memory migrated=3 role=proofread client=web";
+        assert_eq!(safe_engine_line(good).as_deref(), Some(good));
+        for bad in [
+            "[gloss] sentence memory migrated=3 role=proofread",
+            "[gloss] sentence memory migrated=3 client=web role=proofread",
+            "[gloss] sentence memory migrated=-1 role=proofread client=web",
+            "[gloss] sentence memory migrated=3 role=unknown client=web",
+            "[gloss] sentence memory migrated=3 role=proofread client=evil",
+            "[gloss] sentence memory migrated=3 role=proofread client=web private",
+            "[gloss] sentence memory migrated= role=proofread client=web",
+            "[gloss] sentence memory migrated=3  role=proofread client=web",
+        ] {
+            assert_eq!(safe_engine_line(bad), None, "{bad}");
+        }
+    }
+
+    fn long_valid_model_request(bytes: usize) -> String {
+        let template = "[gloss] model request role=proofread client=desktop sentences=1 provider=groq model=m fallback=0 input_tokens=0 cached_tokens=0 output_tokens=0 status=ok retry_after_s=-";
+        let count = "1".repeat(1 + bytes - template.len());
+        let line = template.replacen("input_tokens=0", &format!("input_tokens={count}"), 1);
+        assert_eq!(line.len(), bytes);
+        assert_eq!(safe_engine_line(&line).as_deref(), Some(line.as_str()));
+        line
+    }
+
+    #[test]
+    fn engine_log_disk_round_trip_keeps_validated_lines_and_redacts_unknown_long_lines() {
+        let directory = test_log_directory("disk-round-trip");
+        let output = EngineOutputLog::new_at(directory.clone(), 1_000_000, 3).expect("open private engine log");
+        let valid260 = long_valid_model_request(260);
+        let unknown300 = "x".repeat(300);
+        assert_eq!(unknown300.len(), 300);
+        let reuse = "[gloss] sentence reuse role=proofread client=desktop cached=2 sent=1";
+        let migrated = "[gloss] sentence memory migrated=3 role=detect client=extension";
+        let valid_max = long_valid_model_request(MAX_MODEL_REQUEST_MESSAGE_BYTES);
+        let over_limit = long_valid_model_request(401);
+        for raw in [valid260.as_str(), unknown300.as_str(), reuse, migrated, valid_max.as_str(), over_limit.as_str()] {
+            output.write_output("stderr", raw.as_bytes(), false).expect("append line");
+        }
+        drop(output);
+        let contents = fs::read_to_string(directory.join(ENGINE_LOG_NAME)).expect("read engine log");
+        assert!(contents.contains(&valid260), "valid 260-byte request kept intact: {contents}");
+        assert!(contents.contains(reuse), "{contents}");
+        assert!(contents.contains(migrated), "{contents}");
+        assert!(contents.contains(&valid_max), "{contents}");
+        assert!(!contents.contains(&unknown300), "unknown long line leaked: {contents}");
+        assert!(!contents.contains(&over_limit), "over-limit request must be rejected: {contents}");
+        assert_eq!(contents.matches(ENGINE_LOG_REDACTED_LINE).count(), 2, "{contents}");
+        let _ = fs::remove_dir_all(directory);
     }
 
     #[test]

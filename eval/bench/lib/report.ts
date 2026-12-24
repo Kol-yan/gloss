@@ -1,7 +1,7 @@
 // Turns per-item records into the Markdown summary. Pure: no I/O.
 import type { BenchRole } from "./datasets";
 import type { RoleResult } from "./roles";
-import { percentile, ratio, totalProofread, type ProofreadScore, VERDICTS } from "./scorers";
+import { percentile, ratio, totalProofread, type ProofreadScore } from "./scorers";
 import type { CallStatus } from "./target";
 
 // The production provider deadline (src/server/models/meta.ts). A call slower
@@ -11,7 +11,8 @@ export const PRODUCTION_DEADLINE_MS = 20_000;
 export interface ItemRecord {
   id: string;
   group: string | null;
-  status: CallStatus | "not_run";
+  // `no_call`: the app answers this item without a model.
+  status: CallStatus | "not_run" | "no_call";
   errorCode: string | null;
   latencyMs: number | null;
   wallMs: number | null;
@@ -88,22 +89,23 @@ export interface Summary {
 
 export function summarize(info: RunInfo, records: ItemRecord[]): Summary {
   const attempted = records.filter((record) => record.status !== "not_run");
-  const ok = attempted.filter((record) => record.status === "ok");
+  const calls = attempted.filter((record) => record.status !== "no_call");
+  const ok = calls.filter((record) => record.status === "ok");
   const latencies = ok.flatMap((record) => (record.latencyMs === null ? [] : [record.latencyMs]));
   const failures = new Map<string, number>();
-  for (const record of attempted) {
+  for (const record of calls) {
     const code = record.status === "ok" ? (record.result?.valid ? null : "unparsable_answer") : record.errorCode ?? record.status;
     if (code) failures.set(code, (failures.get(code) ?? 0) + 1);
   }
   const withUsage = attempted.filter((record) => record.inputTokens !== null);
   const withReported = attempted.filter((record) => record.reportedMicros !== null);
   const accountedMicros = attempted.reduce((n, record) => n + record.accountedMicros, 0);
-  const perItemMicros = attempted.length === 0 ? null : accountedMicros / attempted.length;
+  const perItemMicros = calls.length === 0 ? null : accountedMicros / calls.length;
   const { quality, rows } = qualityOf(info.role, attempted);
   return {
-    attempted: attempted.length,
+    attempted: calls.length,
     ok: ok.length,
-    valid: attempted.filter((record) => record.result?.valid).length,
+    valid: calls.filter((record) => record.result?.valid).length,
     notRun: records.length - attempted.length,
     failures,
     p50: percentile(latencies, 0.5),
@@ -166,30 +168,39 @@ function qualityOf(role: BenchRole, attempted: ItemRecord[]): { quality: string;
       ],
     };
   }
-  const results = attempted.map((record) => ({ record, result: record.result?.role === "evaluation" ? record.result : null }));
-  const acceptable = results.filter(({ result }) => result?.score.acceptable).length;
-  const strict = results.filter(({ result }) => result?.score.strict).length;
-  const falsePasses = results.filter(({ result }) => result?.score.falsePass).length;
-  const groups = [...new Set(attempted.map((record) => record.group ?? "none"))];
-  const byGroup = groups.map((group) => {
-    const inGroup = results.filter(({ record }) => (record.group ?? "none") === group);
-    return `${group} ${inGroup.filter(({ result }) => result?.score.acceptable).length}/${inGroup.length}`;
-  }).join(", ");
-  const matrix = VERDICTS.map((expected) => {
-    const row = results.filter(({ record }) => record.expected === expected);
-    const counts = [...VERDICTS, null].map((got) => row.filter(({ result }) => (result?.verdict ?? null) === got).length);
-    return `${expected}: ${counts.map((n, i) => `${[...VERDICTS, "none"][i]}=${n}`).join(" ")}`;
-  }).join("; ");
-  return {
-    quality: `acceptable ${acceptable}/${attempted.length} (${pct(ratio(acceptable, attempted.length))}), false passes ${falsePasses}`,
-    rows: [
-      ["Verdict acceptable", `${acceptable}/${attempted.length}`],
-      ["Verdict equals the single expected verdict", `${strict}/${attempted.length}`],
-      ["False passes (used_well where it is not acceptable)", `${falsePasses}`],
-      ["Acceptable by group", byGroup || "n/a"],
-      ["Expected → got", matrix],
-    ],
-  };
+  if (role === "practice-output") {
+    const cards = attempted.flatMap((record) => (record.result?.role === "practice-output" ? [{ record, result: record.result }] : []));
+    const acceptable = cards.filter(({ result }) => result.acceptable).length;
+    const falsePasses = cards.filter(({ record, result }) => result.card?.verdict === "pass" && !record.expected.includes("pass")).length;
+    const noExample = cards.filter(({ result }) => result.valid && !result.card?.example).length;
+    return {
+      quality: `acceptable ${acceptable}/${attempted.length} (${pct(ratio(acceptable, attempted.length))}), false passes ${falsePasses}`,
+      rows: [
+        ["Verdict acceptable", `${acceptable}/${attempted.length}`],
+        ["False passes", `${falsePasses}`],
+        ["Cards without an example", `${noExample}`],
+        ["Answered without a model call", `${cards.filter(({ record }) => record.status === "no_call").length}`],
+      ],
+    };
+  }
+  if (role === "practice-pool") {
+    const pools = attempted.flatMap((record) => (record.result?.role === "practice-pool" ? [record.result] : []));
+    const accepted = pools.reduce((total, result) => total + result.accepted.length, 0);
+    const rejected = pools.flatMap((result) => result.rejected);
+    const reasons = new Map<string, number>();
+    for (const { reason } of rejected) reasons.set(reason, (reasons.get(reason) ?? 0) + 1);
+    const usable = pools.filter((result) => result.valid).length;
+    return {
+      quality: `usable rounds ${usable}/${attempted.length}, exercises kept ${accepted}/${accepted + rejected.length}`,
+      rows: [
+        ["Words with a usable round", `${usable}/${attempted.length}`],
+        ["Exercises kept / dropped", `${accepted} / ${rejected.length}`],
+        ["Dropped by reason", [...reasons].map(([reason, count]) => `${reason}=${count}`).join(", ") || "none"],
+        ["Kept without a usable hint", `${pools.flatMap((result) => result.accepted).filter((exercise) => !exercise.hint).length}`],
+      ],
+    };
+  }
+  return { quality: "n/a", rows: [] };
 }
 
 export const COMPARISON_HEADER =
@@ -241,6 +252,8 @@ export function renderReport(info: RunInfo, records: ItemRecord[]): string {
   ];
   for (const [field, value] of speedRows) lines.push(`| ${field} | ${value} |`);
 
+  lines.push(...learnerTexts(records));
+
   const misses = records.filter((record) => record.status !== "not_run" && !isGood(record));
   lines.push("", `## Items that were not fully right (${misses.length})`, "");
   if (misses.length === 0) lines.push("None.");
@@ -254,12 +267,34 @@ export function renderReport(info: RunInfo, records: ItemRecord[]): string {
   return lines.join("\n");
 }
 
+// The texts themselves: a verdict count cannot show whether they read well.
+function learnerTexts(records: ItemRecord[]): string[] {
+  const lines: string[] = [];
+  const cards = records.flatMap((record) => (record.result?.role === "practice-output" && record.result.card ? [{ record, card: record.result.card }] : []));
+  if (cards.length > 0) {
+    lines.push("", "## What the learner reads", "", "| Item | Verdict | Feedback | Got it | Fix | Polish | Example |", "|---|---|---|---|---|---|---|");
+    for (const { record, card } of cards) {
+      lines.push(`| ${record.id} | ${card.verdict} | ${[card.feedback, card.gotIt, card.fix, card.polish, card.example].map((text) => cell(text) || "-").join(" | ")} |`);
+    }
+  }
+  const pools = records.flatMap((record) => (record.result?.role === "practice-pool" ? [{ record, result: record.result }] : []));
+  if (pools.length > 0) {
+    lines.push("", "## Exercises per word", "", "| Word | Kept | Dropped |", "|---|---:|---|");
+    for (const { record, result } of pools) {
+      lines.push(`| ${record.id} | ${result.accepted.length} | ${cell(result.rejected.map((item) => `${item.reason} (step ${item.rung ?? "?"})`).join(", ")) || "-"} |`);
+    }
+  }
+  return lines;
+}
+
 export function isGood(record: ItemRecord): boolean {
   const result = record.result;
+  if (result?.role === "practice-output") return result.acceptable;
+  if (result?.role === "practice-pool") return result.valid && result.rejected.length === 0;
   if (record.status !== "ok" || !result?.valid) return false;
   if (result.role === "proofread") return result.score?.itemCorrect ?? false;
   if (result.role === "dictation") return Boolean(result.score?.wordsPreserved && result.appAccepted && result.score.distance <= 0.05);
-  return result.score.acceptable;
+  return false;
 }
 
 function detail(record: ItemRecord): string {
@@ -280,5 +315,7 @@ function detail(record: ItemRecord): string {
     ].filter(Boolean).join("; ");
     return `${notes}; got: ${result.output ?? ""}`;
   }
-  return `expected ${record.expected}, got ${result.verdict ?? "none"}`;
+  if (result.role === "practice-output") return `expected ${record.expected}, got ${result.card?.verdict ?? "none"}`;
+  if (result.role === "practice-pool") return result.rejected.map((item) => `${item.reason}: ${item.text}`).join("; ");
+  return `expected ${record.expected}`;
 }

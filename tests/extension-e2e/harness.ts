@@ -40,6 +40,11 @@ export type HarnessOptions = {
   loadExtensionWithCdp?: boolean;
 };
 
+// The extension asks the Mac app's port as soon as the browser starts, before
+// a test can close its network. For test browsers that port does not exist, so
+// an app that runs on this Mac cannot change a result.
+export const NO_MAC_APP = "--host-resolver-rules=MAP 127.0.0.1:47931 ~NOTFOUND";
+
 const FIXTURE_HTML = `<!doctype html>
 <html lang="en">
 <head>
@@ -147,7 +152,61 @@ function defaultApiResponse(request: ApiRequest): ApiResponse {
     return { body: { expressions: [{ expression: { text: "quick brown fox", meaning: "a test phrase" } }] } };
   }
   if (request.path === "/api/proofread") {
-    const text = (request.body as { text?: unknown } | null)?.text;
+    const body = request.body as { text?: unknown; sentences?: unknown; memoryOnly?: unknown } | null;
+    // Memory-only lookups omit text and carry sentences only. The default
+    // mock is a warm engine memory: sentences it knows (the "goed" lesson and
+    // the punctuation lesson below) come back answered, every other sentence
+    // index is reported unknown, exactly like the real service.
+    if (body?.memoryOnly === true) {
+      const sentences = body.sentences;
+      if (!Array.isArray(sentences) || !sentences.every((sentence) => typeof sentence === "string")) {
+        return { status: 400, body: { error: { code: "invalid_request" } } };
+      }
+      const joined = sentences.join(" ");
+      const suggestions: Array<Record<string, unknown>> = [];
+      const unknown: number[] = [];
+      let offset = 0;
+      sentences.forEach((sentence, index) => {
+        if (sentence === "I went home") {
+          suggestions.push({
+            id: `fixture-memory-insert-${offset + sentence.length}`,
+            category: "error",
+            start: offset + sentence.length,
+            end: offset + sentence.length,
+            original: "",
+            replacement: ",",
+            reason: "Add punctuation.",
+            meaningChange: false,
+          });
+        } else if (sentence.includes("goed")) {
+          let at = sentence.indexOf("goed");
+          while (at >= 0) {
+            suggestions.push({
+              id: `fixture-memory-${offset + at}`,
+              category: "error",
+              start: offset + at,
+              end: offset + at + 4,
+              original: "goed",
+              replacement: "good",
+              reason: "Use the correct form.",
+              meaningChange: false,
+            });
+            at = sentence.indexOf("goed", at + 4);
+          }
+        } else {
+          unknown.push(index);
+        }
+        offset += sentence.length + 1;
+      });
+      return {
+        body: {
+          textHash: "a".repeat(64),
+          suggestions,
+          unknown,
+        },
+      };
+    }
+    const text = body?.text;
     if (typeof text !== "string") return { status: 400, body: { error: { code: "invalid_request" } } };
     if (text === "I went home") {
       const at = text.length;
@@ -282,6 +341,7 @@ export async function startHarness(options: HarnessOptions = {}): Promise<Harnes
       ...(options.deviceScaleFactor ? { deviceScaleFactor: options.deviceScaleFactor } : {}),
       ...(options.hasTouch ? { hasTouch: true } : {}),
       args: [
+        NO_MAC_APP,
         ...(cdpLoad
           ? ["--enable-unsafe-extension-debugging"]
           : [`--disable-extensions-except=${packagePath}`, `--load-extension=${packagePath}`]),

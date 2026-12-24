@@ -2,7 +2,7 @@ import type { DatabaseSync } from "node:sqlite";
 import type { ModelRequestTelemetry } from "../usage/request-telemetry";
 import type { Reservation } from "./index";
 import { withBudgetedCall, type ProviderCallPolicy } from "./provider-request";
-import type { AppConfig } from "../config";
+import { getConfig, type AppConfig } from "../config";
 import { resolveByokTextRoute, resolveSpeechAccess, type ByokProvider, type ProviderAccess, type TextRoute } from "../models/access";
 import type { MetaChatInput } from "../models/meta";
 import { metaTranscribe, type MetaTranscribeInput } from "../models/meta-asr";
@@ -14,14 +14,15 @@ import { elevenLabsTranscribe } from "../models/elevenlabs-asr";
 import { vercelTranscribe } from "../models/vercel-asr";
 import { asrPrice } from "../models/prices";
 import {
-  ModelHttpError, ModelNotConfiguredError, ModelProviderPausedError, ModelQuotaError, ModelTimeoutError, ModelUnavailableError,
-  TaskModelUnavailableError,
+  ModelHttpError, ModelNotConfiguredError, ModelOutputError, ModelProviderPausedError, ModelQuotaError, ModelTimeoutError,
+  ModelUnavailableError, LocalModelError, TaskModelUnavailableError,
 } from "../models/errors";
 import { getModelDescriptor, getProviderDescriptor, type ProviderId } from "../models/catalog";
 import { listStoredKeys } from "../models/key-store";
 import { validateCustomAddress } from "../models/key-test";
-import { defaultTaskForRole } from "../models/roles";
-import { hasSavedModelPreferences, readModelPreferences, type ModelTask } from "../models/settings";
+import { LOCAL_MODEL_TIMEOUT_MS, LOCAL_PROVIDER, localProblemOf, storedLocalRoute } from "../models/local-model";
+import { defaultTaskForRole, reportedTask } from "../models/roles";
+import { choiceForTask, hasSavedModelPreferences, readModelPreferences, type ModelTask } from "../models/settings";
 import { TextsForgottenError } from "../errors";
 
 export interface ModelCallReservationContext {
@@ -55,6 +56,8 @@ export async function chatWithRoute(
   budget: ModelCallReservationContext,
 ) {
   const selection = budget.textSelection ?? selectTextModelRoute(route, budget.reservation.role, budget.reservation.fundingSource, budget.db);
+  const total = input.totalTimeoutMs === undefined || selection.primary.provider === LOCAL_PROVIDER
+    ? undefined : AbortSignal.timeout(input.totalTimeoutMs);
   const invoke = (candidate: TextRoute, dispatchKind: "primary" | "fallback") => {
     const providerCall: ProviderCallPolicy = {
       provider: candidate.provider,
@@ -63,8 +66,8 @@ export async function chatWithRoute(
       apiKey: candidate.apiKey ?? config.meta.apiKey ?? "",
       price: candidate.price,
       priceKnown: candidate.priceKnown,
-      ...(candidate.provider === "custom" ? { baseUrl: candidate.baseUrl } : {}),
-      task: selection.task,
+      ...(candidate.baseUrl ? { baseUrl: candidate.baseUrl } : {}),
+      task: reportedTask(selection.task),
       jsonSchema: input.jsonSchema,
     };
     return withBudgetedCall(budget.reservation.id, {
@@ -72,15 +75,27 @@ export async function chatWithRoute(
       config,
       providerCall,
       dispatchKind,
-    }, () => openAiCompatibleChat({ ...input, model: candidate.model }, candidate, config));
+    }, () => openAiCompatibleChat({
+      ...input, model: candidate.model,
+      timeoutMs: timeoutFor(candidate, input, budget.reservation.role),
+      ...(total ? { signal: input.signal ? AbortSignal.any([input.signal, total]) : total } : {}),
+    }, candidate, config))
+      .catch((error: unknown) => {
+        logModelFailure(selection.task, dispatchKind, candidate.provider, error);
+        throw error;
+      });
   };
 
   try {
     return await invoke(selection.primary, "primary");
   } catch (error) {
-    if (!isFallbackFailure(error)) throw error;
+    const local = selection.primary.provider === LOCAL_PROVIDER && !(error instanceof ModelOutputError)
+      ? localProblemOf(error) : null;
+    if (!local && !isFallbackFailure(error)) throw error;
     if (budget.reservation.fundingSource !== "byok") throw error;
+    const localError = local && new LocalModelError(local, latencyOf(error));
     if (!selection.fallback) {
+      if (localError) throw localError;
       throw pausedTaskError(selection.task, false, error);
     }
     try {
@@ -89,9 +104,22 @@ export async function chatWithRoute(
       return result;
     } catch (fallbackError) {
       if (fallbackError instanceof TextsForgottenError) throw fallbackError;
-      throw pausedTaskError(selection.task, true, fallbackError);
+      if (localError) throw localError;
+      throw pausedTaskError(selection.task, true, fallbackError, error);
     }
   }
+}
+
+// A local model needs longer: its first answer loads it into memory. Dictated
+// text is the exception. The person waits to see it, and it is inserted as
+// spoken when the clean-up is late.
+function timeoutFor(route: TextRoute, input: MetaChatInput, role: Reservation["role"]): number | undefined {
+  return route.provider === LOCAL_PROVIDER && role !== "dictation_cleanup"
+    ? Math.max(input.timeoutMs ?? 0, LOCAL_MODEL_TIMEOUT_MS) : input.timeoutMs;
+}
+
+function latencyOf(error: unknown): number {
+  return error instanceof ModelTimeoutError || error instanceof ModelHttpError ? error.latencyMs : 0;
 }
 
 export function selectTextModelRoute(
@@ -111,7 +139,7 @@ export function selectTextModelRoute(
   if (route.provider === "meta" && !route.apiKey) {
     return { task: defaultTask, primary: route };
   }
-  if (!route.learnerId || !hasSavedModelPreferences(route.learnerId, db)) {
+  if (!route.learnerId || route.fromBrowser || !hasSavedModelPreferences(route.learnerId, db)) {
     const model = getModelDescriptor(route.provider, route.model);
     if (!model?.verified || !model.tasks.includes(catalogTaskFor(defaultTask))) {
       throw new ModelNotConfiguredError("model_not_selected");
@@ -123,11 +151,11 @@ export function selectTextModelRoute(
   const savedRoleOverride = preferences.roleOverride;
   const task = savedRoleOverride && savedRoleOverride.role === role
     ? savedRoleOverride.task : defaultTask;
-  const primaryChoice = preferences.tasks[task]?.primary;
+  const primaryChoice = choiceForTask(preferences, task).primary;
   if (!primaryChoice) throw new ModelNotConfiguredError("model_not_selected");
   const primary = routeForChoice(primaryChoice, route, task, defaultTask, false, db);
   if (!primary) throw new ModelNotConfiguredError("model_not_selected");
-  const fallbackChoice = preferences.tasks[task].fallback;
+  const fallbackChoice = choiceForTask(preferences, task).fallback;
   // The fallback may live on the same provider (per-model limits make that a
   // real fallback); only the exact same model is excluded.
   const fallback = fallbackChoice &&
@@ -148,13 +176,15 @@ function routeForChoice(
   const currentByok = current as TextRoute & {
     provider: ByokProvider; apiKey: string; connections?: Partial<Record<ByokProvider, string>>;
   };
-  if (provider === "custom") {
-    const custom = currentByok.custom ?? storedCustomRoute(current.learnerId, db);
-    const key = currentByok.connections?.custom ??
-      (currentByok.provider === "custom" ? currentByok.apiKey : undefined);
+  if (provider === "custom" || provider === LOCAL_PROVIDER) {
+    const own = provider === "custom"
+      ? currentByok.custom ?? storedCustomRoute(current.learnerId, db)
+      : currentByok.local ?? (current.learnerId ? storedLocalRoute(current.learnerId, db, getConfig()) : undefined);
+    const key = currentByok.connections?.[provider] ??
+      (currentByok.provider === provider ? currentByok.apiKey : undefined);
     // Any safe name on the saved address routes: the address binding is
     // re-checked, and the key check that stored the models is untouched.
-    if ((task !== "writing" && task !== "practice") || !custom?.baseUrl ||
+    if (task === "dictation" || !own?.baseUrl ||
       !/^[A-Za-z0-9@._:/-]{1,160}$/.test(choice.model)) {
       if (optional) return undefined;
       throw new ModelNotConfiguredError("model_not_selected");
@@ -164,13 +194,13 @@ function routeForChoice(
       throw new ModelNotConfiguredError("missing_key");
     }
     return resolveByokTextRoute(provider, choice.model, current.tier, key,
-      currentByok.connections, currentByok.learnerId, custom);
+      currentByok.connections, currentByok.learnerId, own);
   }
   const descriptor = getProviderDescriptor(provider);
   const model = getModelDescriptor(provider, choice.model);
   // BYOK text choices are not a quality allowlist: the person may use a
   // model catalogued for either text task. Speech-only entries stay speech.
-  const textTask = task === "writing" || task === "practice";
+  const textTask = task !== "dictation";
   const cataloguedWrongTask = model && (!model.verified || (textTask
     ? !model.tasks.some((entry) => entry === "Writing" || entry === "Practice")
     : !model.tasks.includes(catalogTaskFor(task))));
@@ -207,17 +237,20 @@ export function transcribeWithAccess(
 ) {
   const task: ModelTask = "dictation";
   const primary = selectSpeechRoute(input.model, access, task, budget, config);
-  const preferences = access.learnerId && access.apiKey && hasSavedModelPreferences(access.learnerId, budget.db)
+  const preferences = access.learnerId && access.apiKey && !access.fromBrowser && hasSavedModelPreferences(access.learnerId, budget.db)
     ? readModelPreferences(access.learnerId, budget.db)
     : undefined;
-  const fallback = preferences?.tasks[task].fallback
-    ? selectSpeechChoice(preferences.tasks[task].fallback, access, true)
+  const fallback = preferences?.tasks.dictation.fallback
+    ? selectSpeechChoice(preferences.tasks.dictation.fallback, access, true)
     : undefined;
   const invoke = async (candidate: SpeechRoute, dispatchKind: "primary" | "fallback") => {
     return transcribeWithRoute(input, candidate, config, budget, {
       priceKnown: access.apiKey === undefined,
       dispatchKind,
       ...(candidate.provider === "meta" && access.apiKey ? { baseUrl: getProviderDescriptor("meta")?.baseUrl } : {}),
+    }).catch((error: unknown) => {
+      logModelFailure(task, dispatchKind, candidate.provider, error);
+      throw error;
     });
   };
   return invoke(primary, "primary").catch(async (error: unknown) => {
@@ -231,7 +264,7 @@ export function transcribeWithAccess(
       logFallback(task, fallback.provider, fallbackReason(error));
       return result;
     } catch (fallbackError) {
-      throw pausedTaskError(task, true, fallbackError);
+      throw pausedTaskError(task, true, fallbackError, error);
     }
   });
 }
@@ -242,11 +275,30 @@ function isFallbackFailure(error: unknown): boolean {
   return error instanceof ModelHttpError && (error.status === 429 || error.status >= 500 && error.status < 600);
 }
 
-function pausedTaskError(task: ModelTask, fallbackConfigured: boolean, error: unknown): TaskModelUnavailableError {
-  const retryAtMs = error instanceof ModelProviderPausedError ? error.retryAtMs
-    : error instanceof ModelQuotaError ? error.retryAtMs : undefined;
-  return new TaskModelUnavailableError(task, fallbackConfigured, retryAtMs ?? Date.now() + 60_000);
+// How long a route that just failed will keep refusing, when it said so.
+function routeRetryAtMs(error: unknown): number | undefined {
+  return error instanceof ModelProviderPausedError || error instanceof ModelQuotaError ? error.retryAtMs : undefined;
 }
+
+// Both routes refused. Clients wait only until the first route that could
+// answer again: a route with no stated delay may answer within a minute, so
+// one long pause on the other route must not hold the task back for hours.
+function pausedTaskError(
+  task: ModelTask,
+  fallbackConfigured: boolean,
+  error: unknown,
+  primaryError?: unknown,
+): TaskModelUnavailableError {
+  const now = Date.now();
+  const unknownDelay = now + UNKNOWN_RETRY_DELAY_MS;
+  const candidates = [error, ...(primaryError === undefined ? [] : [primaryError])]
+    .map((candidate) => routeRetryAtMs(candidate) ?? unknownDelay);
+  const retryAtMs = Math.max(Math.min(...candidates), now + MIN_RETRY_DELAY_MS);
+  return new TaskModelUnavailableError(reportedTask(task), fallbackConfigured, retryAtMs);
+}
+
+const UNKNOWN_RETRY_DELAY_MS = 60_000;
+const MIN_RETRY_DELAY_MS = 1_000;
 
 function fallbackReason(error: unknown): string {
   if (error instanceof ModelProviderPausedError) return "rate_limited";
@@ -259,6 +311,63 @@ function fallbackReason(error: unknown): string {
 
 function logFallback(task: ModelTask, provider: string, reason: string): void {
   console.info(`[gloss] model fallback task=${task} provider=${provider} reason=${reason}`);
+}
+
+// One line per failed model call, for diagnosis without content: the task,
+// which route and provider failed, the HTTP status, a fixed error code and the
+// retry delay. A busy day cannot flood the log: the same failure is written at
+// most once a minute and the next line counts what was held back.
+export const MODEL_FAILURE_LOG_WINDOW_MS = 60_000;
+const MODEL_FAILURE_LOG_KEYS = 64;
+const failureLog = new Map<string, { at: number; suppressed: number }>();
+
+export function resetModelFailureLog(): void {
+  failureLog.clear();
+}
+
+const SAFE_LABEL = /^[a-z][a-z0-9_-]{0,31}$/;
+const safeLabel = (value: string, fallback: string) => SAFE_LABEL.test(value) ? value : fallback;
+
+function failureCode(error: unknown): string | null {
+  if (error instanceof ModelQuotaError || error instanceof ModelUnavailableError) return safeLabel(error.answerCode, "provider_answer");
+  if (error instanceof ModelProviderPausedError) return error.status === undefined ? "paused" : `http_${error.status}`;
+  if (error instanceof ModelTimeoutError) return error.reason;
+  if (error instanceof ModelHttpError) return `http_${error.status}`;
+  if (error instanceof ModelOutputError) return safeLabel(`output_${error.reason}`, "output_rejected");
+  return null;
+}
+
+function logModelFailure(
+  task: ModelTask,
+  route: "primary" | "fallback",
+  provider: string,
+  error: unknown,
+  now = Date.now(),
+): void {
+  const code = failureCode(error);
+  if (code === null) return;
+  // A remembered pause on the primary only repeats a failure logged when it began.
+  if (error instanceof ModelProviderPausedError && error.status === undefined && route === "primary") return;
+  const status = error instanceof ModelHttpError || error instanceof ModelProviderPausedError
+    ? (error.status === undefined ? "-" : String(error.status)) : "-";
+  const retryAtMs = routeRetryAtMs(error);
+  const retry = retryAtMs === undefined ? "-" : String(Math.max(0, Math.ceil((retryAtMs - now) / 1000)));
+  const label = provider === LOCAL_PROVIDER ? provider : getProviderDescriptor(provider)?.id ?? "-";
+  const key = `${task}|${route}|${label}|${status}|${code}`;
+  const seen = failureLog.get(key);
+  if (seen && now - seen.at < MODEL_FAILURE_LOG_WINDOW_MS) {
+    seen.suppressed += 1;
+    return;
+  }
+  if (!seen && failureLog.size >= MODEL_FAILURE_LOG_KEYS) {
+    const oldest = failureLog.keys().next().value;
+    if (oldest !== undefined) failureLog.delete(oldest);
+  }
+  failureLog.set(key, { at: now, suppressed: 0 });
+  console.warn(
+    `[gloss] model failed task=${task} route=${route} provider=${label} status=${status} code=${code} ` +
+      `retry_after_s=${retry} suppressed=${seen?.suppressed ?? 0}`,
+  );
 }
 
 export function transcribeWithRoute(
@@ -325,12 +434,12 @@ function selectSpeechRoute(
   budget: ModelCallReservationContext,
   config: AppConfig,
 ): SpeechRoute {
-  if (!access.learnerId || !access.apiKey || !hasSavedModelPreferences(access.learnerId, budget.db)) {
+  if (!access.learnerId || !access.apiKey || access.fromBrowser || !hasSavedModelPreferences(access.learnerId, budget.db)) {
     const route = resolveSpeechAccess(access, config);
     return { ...route, model: legacyModel };
   }
   const preferences = readModelPreferences(access.learnerId, budget.db);
-  const choice = selectSpeechChoice(preferences.tasks[task].primary, access, false);
+  const choice = selectSpeechChoice(choiceForTask(preferences, task).primary, access, false);
   if (!choice) throw new ModelNotConfiguredError("model_not_selected");
   return choice;
 }

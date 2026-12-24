@@ -1,6 +1,6 @@
 # gloss desktop
 
-Status: macOS beta; microphone dictation still needs a manual check.
+Status: alpha for Macs with Apple silicon (M1 or newer). Windows and Linux are not released.
 
 A menu-bar app (tray icon on Windows and Linux) that brings gloss to every app
 on your computer:
@@ -9,14 +9,17 @@ on your computer:
   (Control+Option+G; Ctrl+Alt+G on Windows and Linux). A small panel shows the
   suggestions from your gloss server; **Apply** pastes the corrected text over
   your selection.
-- **Push-to-talk dictation.** Hold the **right Option** key (`⌥` on the right
+- **Push-to-talk dictation.** Hold the **right Command** key (`⌘` on the right
   of the keyboard), speak, and let go. The cleaned-up text (punctuation added,
   fillers removed, your words unchanged) is pasted where you are typing. A
   quick tap starts hands-free recording; tap again to stop. Recordings end at
   60 seconds. On Windows and Linux, hold **Ctrl+Alt+D** instead.
 - **Check as you type.** While you type in another app, gloss checks after a
   short pause and shows a small badge with the number of fixes beside the
-  field; click it to open the suggestions and apply them in place.
+  field; click it to open the suggestions and apply them in place. Where the
+  app tells the place of its words, they are underlined too, on every line a
+  fix covers. When the place is not certain (a very large document, or an
+  editor that reports another text than it shows), only the badge stays.
 - **Settings** with the two shortcuts, the permission status, the
   "Check as I type" switch and the local engine address. The app starts its
   own server and uses one learner stored on this computer.
@@ -25,6 +28,12 @@ The app is built with [Tauri 2](https://tauri.app): a Rust core with small web
 views plus the standalone Next.js server and a checksum-verified Node runtime.
 The database, writable server copy and live engine address file live in the
 operating system's application-data folder, outside the signed app bundle.
+Every build has its own server copy of about 100 MB. Once the new server
+answers, the copies of earlier builds are deleted, except one that a running
+process still uses. A server left behind by a crash is stopped at the next
+start, before the new one opens the database.
+Before an update changes the database, the app keeps a copy beside it; see
+[Restore a backup on a Mac](../docs/restore-a-backup.md).
 
 ## Run it on macOS
 
@@ -42,8 +51,11 @@ You need macOS 11 or later, the Xcode command line tools
 2. **Start the desktop app** in development mode:
 
    ```bash
-   npm run tauri dev
+   APPLE_SIGNING_IDENTITY="-" npm run tauri dev
    ```
+
+   The `-` signs the build for this Mac only. Leave it out if you sign with your
+   own certificate.
 
    Tauri builds today's standalone server, stages a matching official Node
    runtime, verifies its published SHA-256 checksum, strips macOS debug symbols
@@ -51,9 +63,11 @@ You need macOS 11 or later, the Xcode command line tools
    separate server process or terminal stays open. The settings
    window opens after the engine answers its health check.
 
-3. **Connect the extension on this computer.** Copy the address under
-   **Local engine** into the extension's server settings. The extension does
-   not discover the app's port automatically yet.
+3. **Connect the extension on this computer.** With its default server
+   setting, the extension connects to the installed Mac app automatically. A
+   development build started with `tauri dev` does not run from an app bundle,
+   so it leaves the browsers alone; use a [bundle](#build-a-bundle) to try the
+   connection. See the [extension setup guide](../extension/README.md#set-up).
 
 4. **Allow Accessibility.** Allow gloss to control your computer for checks
    and the dictation key. The settings window opens the right place; the
@@ -65,44 +79,47 @@ You need macOS 11 or later, the Xcode command line tools
    corrected text on the clipboard instead; **Esc** closes the panel and returns
    you to your app.
 
-6. **Dictate.** Click into a text field and tap the **right Option** key to
+6. **Dictate.** Click into a text field and tap the **right Command** key to
    start or stop, or hold it while speaking and let go to finish. macOS asks
    for microphone access the first time.
 
-The engine starts with a clean environment; it does not read `.env.local` or
-inherit provider keys from the build terminal. Model-backed actions remain
-unavailable until a supported provider-key setup is added. Local rule checks
-and curated practice content stay on the computer.
+The engine starts with a clean environment. It does not load provider
+keys from `.env.local` or the build terminal. Configure your provider in the
+app for model-backed features. macOS Keychain stores provider keys.
 
 ### Build a bundle
 
 ```bash
 cd desktop
-npm run tauri build -- --bundles app,dmg
+APPLE_SIGNING_IDENTITY="-" npm run tauri build -- --bundles app,dmg
 ```
 
 The app and disk image are in `src-tauri/target/<native-target>/release/bundle/`.
 Build on the target architecture. The bundled Node runtime and native server
 modules match that architecture; a universal macOS app is not produced.
+Published releases are built for Apple silicon (M1 or newer) only.
 
 ### Use the build from GitHub Actions
 
 The **Desktop app (macOS)** workflow (`.github/workflows/desktop-macos.yml`)
-builds for the runner's native architecture and can be started by hand.
-Download `gloss-macos-arm64` or `gloss-macos-x64` from the run, unzip it
+builds for Apple silicon and can be started by hand.
+Download `gloss-macos-arm64` from the run, unzip it
 and move `gloss.app` to **Applications**.
 
 Without signing secrets the app is only ad-hoc signed, so macOS refuses to
-open it at first. Either Control-click it and choose **Open**, or remove the
-download quarantine:
+open it at first. Either try to open it once and then choose **Open
+Anyway** in **System Settings → Privacy & Security**, or remove the download
+quarantine:
 
 ```bash
 xattr -dr com.apple.quarantine /Applications/gloss.app
 ```
 
 GitHub's unsigned artifact is ad-hoc signed; after installing a new build,
-turn gloss off and on again in the Accessibility list. The local Tauri config
-uses the `Gloss Local Signing` identity created on the owner's Mac. To sign and
+turn gloss off and on again in the Accessibility list. Without
+`APPLE_SIGNING_IDENTITY`, a local build looks for a certificate named
+`Gloss Local Signing`; create one in Keychain Access to keep the Accessibility
+permission between builds. To sign and
 notarize public releases instead, add the
 repository secrets `APPLE_CERTIFICATE` (base64 `.p12`),
 `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`, `APPLE_ID`,
@@ -125,8 +142,41 @@ hosted-spend ceilings and the AI switch still apply.
 Assets the app needs from macOS settings:
 
 - **Accessibility**: read the selection and paste the corrected text back, and
-  notice the right Option key.
+  notice the dictation key.
 - **Microphone**: dictation.
+
+### Browser extension
+
+While it runs, the app keeps one small file for each browser it finds: Chrome,
+Chromium, Edge, Brave, Arc, Dia, Vivaldi and Firefox. The file names the helper
+`gloss-browser-link` inside the app and the ID of the gloss extension, and the
+browser starts the helper for no other extension
+([native messaging](https://developer.chrome.com/docs/extensions/develop/concepts/native-messaging)).
+The app corrects the file when it was moved, needs no password and touches no
+other file there. The helper passes messages between the extension and the app
+over a socket in the app's folder that only your user can open; the app also
+checks that a browser started its own helper. It keeps nothing on disk, does
+not start the app or keep it running, and ends with the browser.
+
+Port 47931 on this computer answers only that the app runs, and tells an older
+extension that it must be updated. It gives no access.
+
+To remove the files after you delete the app, delete
+`li.gloss.desktop.json` from these folders in `~/Library/Application Support`
+and leave everything else there:
+
+| Browser | Folder |
+|---|---|
+| Chrome | `Google/Chrome/NativeMessagingHosts` |
+| Chromium | `Chromium/NativeMessagingHosts` |
+| Edge | `Microsoft Edge/NativeMessagingHosts` |
+| Brave | `BraveSoftware/Brave-Browser/NativeMessagingHosts` |
+| Arc | `Arc/User Data/NativeMessagingHosts` |
+| Dia | `Dia/User Data/NativeMessagingHosts` |
+| Vivaldi | `Vivaldi/NativeMessagingHosts` |
+| Firefox | `Mozilla/NativeMessagingHosts` |
+
+A file that stays behind does nothing: the browser finds no program to start.
 
 The local engine accepts only loopback traffic. Provider keys are not bundled
 or inherited, and the desktop app does not yet send browser-held keys.
@@ -136,8 +186,11 @@ or inherited, and the desktop app does not yet send browser-held keys.
 - Local session tokens are stored per server in `guest-sessions.json` in the
   app config directory, atomically replaced with Unix permissions `0600`.
   macOS attempts one silent migration of each old Keychain session, skipping
-  anything that requires a prompt. Normal use never reads or writes Keychain.
+  anything that requires a prompt. Provider keys are stored separately in Keychain.
   If the file cannot be saved, the workspace lasts only until the app quits.
+- The gloss extension gets the address and session of the local engine only
+  through the browser, over the [link above](#browser-extension), and keeps them in
+  memory. No page address or text passes over the link.
 - With **Check as I type** enabled, the focused editable field is sent to
   your gloss server after a typing pause. The check shortcut sends the selected
   text. Applied suggestions are recorded as accepted, as in the web editor.
@@ -160,7 +213,8 @@ desktop/
 └── src-tauri/
     ├── tauri.conf.json           windows, bundle, CSP
     ├── Info.plist                microphone purpose, no Dock icon
-    ├── capabilities/             what the windows may call
+    ├── app_commands.rs           every command the windows can call
+    ├── capabilities/             what each window may call, one file per window
     └── src/
         ├── lib.rs                plugins, tray, shortcuts, window events
         ├── api.rs                gloss API client (mirrors src/shared/contracts.ts)
@@ -176,6 +230,9 @@ desktop/
         ├── credentials.rs        per-server session tokens in a user-only file
         ├── settings.rs           settings file and server address rules
         ├── shortcuts.rs          global shortcuts and their labels
+        ├── browser_link/         the link to the browser extension and its browser files
+        ├── browser_ownership.rs, browser_peer.rs  which browsers the extension looks after
+        ├── bin/                  the small helper a browser starts for the extension
         ├── tray.rs, windows.rs   menu-bar icon and window placement
         └── state.rs, commands.rs app state and the commands the windows call
 ```
@@ -193,6 +250,13 @@ desktop/
   the practice route: it needs a practice attempt and returns the raw
   transcript.) Silence is caught before upload; macOS delivers silence while
   microphone access is denied.
+- **Window permissions.** A window can call only the commands its file in
+  `capabilities/` allows; Tauri refuses everything else. Provider keys,
+  learning data and preferences belong to the settings window alone. A new
+  command is added to `app_commands.rs`, to `generate_handler!` in `lib.rs`
+  and to the file of each window that calls it.
+  `tests/desktop-window-commands.test.ts` fails when these lists and the
+  window code differ.
 - **Platforms.** `Platform` covers focus tracking, reading the selection,
   sending Copy and Paste, the clipboard and permissions. macOS implements all
   of it natively. Windows and Linux use the portable fallback (clipboard copy
@@ -236,6 +300,6 @@ contains `test-hook.json` with a `token` field containing a freshly generated
 32-byte random token as 64 hexadecimal digits. Generate it locally with a
 cryptographic random generator. Send the token in the `X-Gloss-Test-Token`
 header for each request to `127.0.0.1:4211`. Requests with an `Origin`
-header are refused, including requests with a valid token. The helper and
-its simulation IPC commands are excluded from release builds. Remove the
-marker when finished.
+header are refused, including requests with a valid token. The helper is
+excluded from release builds, and no window can call its simulations. Remove
+the marker when finished.

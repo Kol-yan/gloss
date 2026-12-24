@@ -145,7 +145,7 @@ pub mod menu {
             }
             if fake::fail_full_items() {
                 let id: MenuId = id.into();
-                if id.as_ref() != "settings" && id.as_ref() != "quit" {
+                if !["settings", "quit", "practice", "my-words"].contains(&id.as_ref()) {
                     return Err(super::Error::MenuError);
                 }
                 return Ok(Self {
@@ -219,7 +219,7 @@ pub mod menu {
             }
             if fake::fail_full_items() {
                 let id: MenuId = id.into();
-                if id.as_ref() != "settings" && id.as_ref() != "quit" {
+                if !["settings", "quit", "practice", "my-words"].contains(&id.as_ref()) {
                     return Err(super::Error::MenuError);
                 }
                 return Ok(Self {

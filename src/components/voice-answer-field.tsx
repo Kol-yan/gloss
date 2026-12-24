@@ -3,14 +3,15 @@
 import Link from "next/link";
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { MicIcon, StopIcon } from "@/components/ui/icons";
+import { useAccess } from "@/features/api/use-access";
 import { startRecording, type RecordingSession } from "@/features/speech/recorder";
 import { MAX_RECORDING_MS, MIN_RECORDING_MS, type Transcribe } from "@/features/speech/types";
 import {
   isVoiceBusy,
   mergeSpoken,
   VOICE_ANSWER_MAX_CHARS,
-  VOICE_FIELD_ERRORS,
   VOICE_SETUP_REASONS,
+  voiceFieldError,
   voiceFieldStep,
   type VoiceFieldEvent,
   type VoiceFieldState,
@@ -54,6 +55,7 @@ export function VoiceAnswerField({
   // Live dictation; when it is not offered the field records, then transcribes.
   liveStart?: LiveStarter;
 }) {
+  const keySource = useAccess().session?.keySource;
   const [state, setState] = useState<VoiceFieldState>(initialState);
   const stateRef = useRef<VoiceFieldState>(initialState);
   const valueRef = useRef(value);
@@ -250,8 +252,8 @@ export function VoiceAnswerField({
       </div>
       {error ? (
         <p id={errorId} className="voice-answer-error" role="alert">
-          {VOICE_FIELD_ERRORS[error]}
-          {VOICE_SETUP_REASONS.has(error) ? <> <Link href="/settings">Open Settings</Link></> : null}
+          {voiceFieldError(error, keySource)}
+          {VOICE_SETUP_REASONS.has(error) && (error !== "model_not_selected" || keySource === "server") ? <> <Link href="/settings">Open Settings</Link></> : null}
         </p>
       ) : null}
     </div>

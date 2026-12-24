@@ -10,19 +10,37 @@
 // Runtime imports are relative on purpose: the desktop Vite build has no "@/"
 // alias. Type-only imports are erased and may use it.
 import type { Suggestion } from "../contracts";
-import { canApply, splitSentences, type Sentence } from "./text";
+import { canApply, plainSpaces, splitSentences, type Sentence } from "./text";
+import { checkedSentenceStarts, DEFAULT_CHECK_LANGUAGES, normalizeCheckLanguages } from "./check-languages";
 import { effectiveEditKey, sortSuggestions } from "./editor-reducer";
 import { correctedText, diffSentenceWords, sameWordsIgnoringPunctuation, whitespaceActionLabel, type WordPart } from "../suggestions/sentence-groups";
 import type { SentenceRange } from "./types";
 import { suggestionKind, type SuggestionKind } from "../suggestions/kinds";
 
 /** The host waits this long after the last edit before it calls take(). */
-export const CHECK_MODEL_PAUSE_MS = 800;
-export const CHECK_SETTLE_IDLE_MS = 2500;
+export const CHECK_PAUSE_MS = 1500;
+/**
+ * An unfinished sentence under the caret waits for this longer pause; finished
+ * sentences and sentences the caret left go out at `CHECK_PAUSE_MS`.
+ */
+export const UNFINISHED_PAUSE_MS = 4000;
+/** Sentences shorter than this are never sent to the model; local checks still run. */
+export const MIN_MODEL_WORDS = 3;
 
-/** A typing pause releases other sentences while the caret sentence settles. */
-export function sentenceSettled(sentence: SentenceRange, caret: number | null, idleMs: number): boolean {
-  return caret === null || caret < sentence.start || caret > sentence.end || idleMs >= CHECK_SETTLE_IDLE_MS;
+// The ending of a sentence as the conservative segmenter in text.ts sees it:
+// terminal punctuation with optional closing quotes or brackets after it.
+const TERMINAL_PUNCTUATION = /[.!?]+["')\]]*$/u;
+
+/**
+ * Whether a sentence may join the model dispatch at this pause. `position.text`
+ * is the sentence as `splitSentences` returned it, `caret` is the caret offset
+ * (null outside the field) and `idleMs` is the time since the last edit.
+ */
+export function sentenceReady(position: Sentence, caret: number | null, idleMs: number): boolean {
+  if (wordTokens(position.text).length < MIN_MODEL_WORDS) return false;
+  if (caret === null || caret < position.start || caret > position.end) return true;
+  if (TERMINAL_PUNCTUATION.test(position.text)) return true;
+  return idleMs >= UNFINISHED_PAUSE_MS;
 }
 
 // Same limits as MAX_DETECT_SENTENCES and MAX_DETECT_TOTAL_TEXT_LENGTH in
@@ -30,6 +48,9 @@ export function sentenceSettled(sentence: SentenceRange, caret: number | null, i
 // tests/shared-check-pipeline.test.ts pins both pairs together.
 export const CHECK_BATCH_MAX_SENTENCES = 8;
 export const CHECK_BATCH_MAX_TEXT_LENGTH = 6000;
+// A cache-only lookup asks about many sentences in one request; keep it within
+// the server and Rust request limits.
+export const CHECK_MEMORY_MAX_SENTENCES = 256;
 
 // A model change that swaps at most this many words per side, in place, is a
 // word correction and keeps its own row. Longer swaps read as a rewrite.
@@ -91,15 +112,40 @@ const TAB_BY_KIND: Record<SuggestionKind, CheckRowTab> = {
 
 /**
  * Tracks which sentences were sent, which answers arrived and which failed.
- * A sentence is identified by its exact text: an unchanged sentence is never
- * sent again, and two copies of one sentence share one answer.
+ * A sentence is identified by its text, whatever kind of space it uses: an
+ * unchanged sentence is never sent again, and two copies of one sentence share
+ * one answer. Sentences outside the chosen languages are never sent.
  */
+/** One applied edit in `derive`, in coordinates of the `before` text. */
+export type AppliedEdit = { start: number; end: number; replacement: string };
+
 export class SentenceCheckSession {
   private readonly answers = new Map<string, SentenceAnswer>();
   private readonly inFlight = new Set<string>();
+  private readonly reading = new Set<string>();
   private readonly failed = new Set<string>();
+  // Decision keys the user dismissed. Session-wide: a dismissed fix stays
+  // hidden in every later result and in answers that arrive late.
+  private readonly dismissed = new Set<string>();
   // Batches handed out and not settled yet. Matched by identity: a copy is stale.
-  private readonly outstanding = new Map<CheckBatch, string[]>();
+  private readonly outstanding = new Map<CheckBatch, { keys: string[]; memoryOnly: boolean }>();
+  private languages: readonly string[] = DEFAULT_CHECK_LANGUAGES;
+
+  /** The languages to check. Answers stay: a language that comes back is not asked again. */
+  setLanguages(languages: readonly string[]): void {
+    this.languages = normalizeCheckLanguages(languages);
+  }
+
+  /** Whether `text` has a sentence that stays unchecked because of its language. */
+  leavesOut(text: string): boolean {
+    const positions = splitSentences(text);
+    return this.covered(positions).size < positions.length;
+  }
+
+  /** Start offsets of the sentences in a chosen language. */
+  private covered(positions: readonly Sentence[]): Set<number> {
+    return checkedSentenceStarts(positions, this.languages);
+  }
 
   /** Reserves the next batch of unchecked sentences, or returns null when none is left.
    * When `isAllowed` is given, sentences it rejects are skipped: they are
@@ -109,52 +155,93 @@ export class SentenceCheckSession {
    * other. The Mac webview passes it at a positive text epoch, where only
    * exact occurrences a fresh action authorized may go out. */
   take(text: string, isAllowed?: (sentence: string, occurrence: number, position: Sentence) => boolean): CheckBatch | null {
+    return this.reserve(text, false, isAllowed);
+  }
+
+  /**
+   * Reserves one cache-only lookup: sentences with no answer, no failure and
+   * no lookup already in flight. It does not apply the model minimum or the
+   * unfinished-sentence pause, because the engine answers from memory and
+   * never calls a model. The occurrence predicate is the same one `take`
+   * uses. The batch fits one request: at most `CHECK_MEMORY_MAX_SENTENCES`
+   * sentences and `CHECK_BATCH_MAX_TEXT_LENGTH` UTF-16 units.
+   */
+  takeMemory(text: string, isAllowed?: (sentence: string, occurrence: number, position: Sentence) => boolean): CheckBatch | null {
+    return this.reserve(text, true, isAllowed);
+  }
+
+  private reserve(
+    text: string,
+    memoryOnly: boolean,
+    isAllowed?: (sentence: string, occurrence: number, position: Sentence) => boolean,
+  ): CheckBatch | null {
     const picked: string[] = [];
     const seen = new Set<string>();
     const occurrences = new Map<string, number>();
+    const maximum = memoryOnly ? CHECK_MEMORY_MAX_SENTENCES : CHECK_BATCH_MAX_SENTENCES;
+    const checkable = memoryOnly ? isCheckable : isModelCheckable;
+    const positions = splitSentences(text);
+    const covered = this.covered(positions);
     let length = 0;
-    for (const position of splitSentences(text)) {
+    for (const position of positions) {
       const { text: sentence } = position;
-      // Document order among the identical sentences, counted before any
-      // skip: Rust authorizes on the same base, including sentences that
-      // never go out.
+      const key = sentenceKey(sentence);
+      // Count every occurrence, including those the reader cannot send.
       const occurrence = occurrences.get(sentence) ?? 0;
       occurrences.set(sentence, occurrence + 1);
-      if (!isCheckable(sentence) || seen.has(sentence) || this.busyOrSettled(sentence)) continue;
+      if (!checkable(sentence) || !covered.has(position.start) || seen.has(key) || this.busyOrSettled(key)) continue;
+      if (memoryOnly && this.reading.has(key)) continue;
       if (isAllowed && !isAllowed(sentence, occurrence, position)) continue;
-      if (picked.length >= CHECK_BATCH_MAX_SENTENCES) break;
+      if (picked.length >= maximum) break;
       const next = length + (picked.length > 0 ? 1 : 0) + sentence.length;
       if (next > CHECK_BATCH_MAX_TEXT_LENGTH) continue;
-      seen.add(sentence);
+      seen.add(key);
       picked.push(sentence);
       length = next;
     }
     if (picked.length === 0) return null;
     const batch: CheckBatch = { text: picked.join(" "), sentences: picked };
-    this.outstanding.set(batch, picked);
-    for (const sentence of picked) this.inFlight.add(sentence);
+    const keys = picked.map(sentenceKey);
+    this.outstanding.set(batch, { keys, memoryOnly });
+    const busy = memoryOnly ? this.reading : this.inFlight;
+    for (const key of keys) busy.add(key);
     return batch;
   }
 
   /**
    * Stores the answer for a batch. Suggestions must be ranges into `batch.text`;
    * each one is kept only when it is valid and lies inside one sentence, and is
-   * rebased to that sentence. Returns false when the batch is stale.
+   * rebased to that sentence. `unknown` holds zero-based indices of sentences
+   * the engine did not know (a cache-only lookup): they leave the in-flight set,
+   * no answer is stored for them, and a later text change may send them.
+   * Returns false when the batch is stale.
    */
-  complete(batch: CheckBatch, suggestions: readonly Suggestion[], textHash?: string): boolean {
-    const keys = this.outstanding.get(batch);
-    if (!keys) return false;
-    const joined = keys.join(" ");
+  complete(
+    batch: CheckBatch,
+    suggestions: readonly Suggestion[],
+    textHash?: string,
+    unknown: readonly number[] = [],
+  ): boolean {
+    const reservation = this.outstanding.get(batch);
+    if (!reservation) return false;
+    const { keys, memoryOnly } = reservation;
+    const unknownIndices = new Set<number>();
+    for (const index of unknown) {
+      if (Number.isInteger(index) && index >= 0 && index < keys.length) unknownIndices.add(index);
+    }
+    const joined = batch.text;
     const offsets = sentenceOffsets(keys);
     const fixes: CachedFix[][] = keys.map(() => []);
     for (const suggestion of suggestions) {
       // Learning items come only from the separate Learning call.
       if (suggestion.origin === "learning" || suggestion.original === suggestion.replacement) continue;
+      // A fix dismissed while this batch was in flight never surfaces.
+      if (suggestion.decisionKey && this.dismissed.has(suggestion.decisionKey)) continue;
       if (!isValidSuggestion(joined, suggestion)) continue;
       const index = offsets.findIndex(
         (offset, i) => suggestion.start >= offset && suggestion.end <= offset + keys[i].length,
       );
-      if (index === -1) continue;
+      if (index === -1 || unknownIndices.has(index)) continue;
       const offset = offsets[index];
       fixes[index].push({
         remoteId: suggestion.id,
@@ -162,9 +249,19 @@ export class SentenceCheckSession {
       });
     }
     keys.forEach((key, index) => {
+      if (memoryOnly) {
+        this.reading.delete(key);
+        // Typing can progress while the memory read is in flight. A late
+        // read cannot replace a newer answer and its action IDs.
+        if (this.answers.has(key)) return;
+      } else {
+        this.inFlight.delete(key);
+      }
+      // An unknown sentence stays new: no answer, no failure, so a later
+      // text change can send it to the model.
+      if (unknownIndices.has(index)) return;
       // A sentence with no fix is still an answer: it is not sent again.
       this.answers.set(key, { fixes: fixes[index], textHash });
-      this.inFlight.delete(key);
       this.failed.delete(key);
     });
     this.outstanding.delete(batch);
@@ -184,25 +281,102 @@ export class SentenceCheckSession {
   /** A deliberate retry only releases failed answers. Successful and
    * in-flight sentences are still shared by the whole session. */
   retryFailed(text: string): void {
-    for (const sentence of splitSentences(text)) this.failed.delete(sentence.text);
+    for (const sentence of splitSentences(text)) this.failed.delete(sentenceKey(sentence.text));
   }
 
-  /** Drops every answer and every outstanding batch, e.g. after an identity, configuration or security change. */
-  reset(): void {
+  /** Drops every answer and every outstanding batch, e.g. after an identity, configuration or security change.
+   * By default dismissals go too (a fresh session); pass `{ keepDismissals: true }`
+   * when only the answers are stale, e.g. after a settings change. */
+  reset(options: { keepDismissals?: boolean } = {}): void {
     this.answers.clear();
     this.inFlight.clear();
+    this.reading.clear();
     this.failed.clear();
     this.outstanding.clear();
+    if (!options.keepDismissals) this.dismissed.clear();
+  }
+
+  /** Hides the fix with this decision key everywhere in the session, including answers already stored. */
+  dismiss(key: string): void {
+    if (!key) return;
+    this.dismissed.add(key);
+    for (const answer of this.answers.values()) {
+      answer.fixes = answer.fixes.filter((fix) => fix.suggestion.decisionKey !== key);
+    }
+  }
+
+  /** Applies dismissal keys learned elsewhere (revision sync). Same effect as dismissing each key. */
+  applyDismissed(keys: readonly string[]): void {
+    for (const key of keys) this.dismiss(key);
+  }
+
+  /**
+   * Stores answers for the whole `after` text derived from the answers of
+   * `before`, after `appliedEdits` (in `before` coordinates, sorted and
+   * non-overlapping) were applied to it. Works for one or several sentences:
+   * every `after` sentence that maps back to an answered `before` sentence
+   * gets that answer rebased through the edits — fixes that overlap an applied
+   * edit are dropped (the applied fix itself), the rest keep their spans
+   * shifted, their remoteId, textHash and decisionKey. Sentences already
+   * known under their `after` text keep their stored answer untouched, so an
+   * undo (derive back with the inverse edits) brings the original answer —
+   * and its fix — back with no new check. Sentences with no answered source
+   * stay unknown and go out with the next dispatch.
+   * Returns false when the edits are invalid, do not produce `after`, or no
+   * sentence could be derived or was already known; true otherwise.
+   */
+  derive(before: string, after: string, appliedEdits: readonly AppliedEdit[]): boolean {
+    const edits = validEdits(before, appliedEdits);
+    if (!edits || applyEdits(before, edits) !== after) return false;
+    const beforeSentences = splitSentences(before);
+    const afterSentences = splitSentences(after);
+    let derivedAny = false;
+    let knownAny = false;
+    for (const target of afterSentences) {
+      if (!isCheckable(target.text)) continue;
+      const targetKey = sentenceKey(target.text);
+      if (this.answers.has(targetKey)) {
+        knownAny = true;
+        continue;
+      }
+      const fixes: CachedFix[] = [];
+      let textHash: string | undefined;
+      let sourced = false;
+      for (const source of beforeSentences) {
+        const answer = this.answers.get(sentenceKey(source.text));
+        if (!answer) continue;
+        const span = mappedSentenceSpan(source, edits);
+        if (span.end <= target.start || span.start >= target.end) continue;
+        sourced = true;
+        textHash ??= answer.textHash;
+        for (const fix of answer.fixes) {
+          if (fix.suggestion.decisionKey && this.dismissed.has(fix.suggestion.decisionKey)) continue;
+          const rebased = rebaseFix(fix, source, target, edits, after);
+          if (rebased) fixes.push(rebased);
+        }
+      }
+      if (!sourced) continue;
+      this.answers.set(targetKey, { fixes, textHash });
+      this.failed.delete(targetKey);
+      this.inFlight.delete(targetKey);
+      this.reading.delete(targetKey);
+      derivedAny = true;
+      knownAny = true;
+    }
+    return knownAny || derivedAny;
   }
 
   /** Counts distinct checkable sentences and the answers already in memory. */
   cacheSummary(text: string): { hits: number; total: number } {
     let hits = 0;
     const seen = new Set<string>();
-    for (const { text: sentence } of splitSentences(text)) {
-      if (!isCheckable(sentence) || seen.has(sentence)) continue;
-      seen.add(sentence);
-      if (this.answers.has(sentence)) hits += 1;
+    const positions = splitSentences(text);
+    const covered = this.covered(positions);
+    for (const { text: sentence, start } of positions) {
+      const key = sentenceKey(sentence);
+      if (!isCheckable(sentence) || !covered.has(start) || seen.has(key)) continue;
+      seen.add(key);
+      if (this.answers.has(key)) hits += 1;
     }
     return { hits, total: seen.size };
   }
@@ -211,20 +385,26 @@ export class SentenceCheckSession {
   results(text: string, eligible: (sentence: Sentence) => boolean = () => true): CheckResult[] {
     const results: CheckResult[] = [];
     const occurrences = new Map<string, number>();
-    for (const position of splitSentences(text)) {
-      const { text: sentence, start } = position;
-      if (!isCheckable(sentence)) continue;
+    const positions = splitSentences(text);
+    const covered = this.covered(positions);
+    for (const position of positions) {
+      const { start } = position;
+      const sentence = sentenceKey(position.text);
+      if (!isCheckable(sentence) || !covered.has(start)) continue;
       const occurrence = occurrences.get(sentence) ?? 0;
       occurrences.set(sentence, occurrence + 1);
       if (!eligible(position)) continue;
       const answer = this.answers.get(sentence);
       if (!answer) continue;
       for (const fix of answer.fixes) {
+        if (fix.suggestion.decisionKey && this.dismissed.has(fix.suggestion.decisionKey)) continue;
         const suggestion: Suggestion = {
           ...fix.suggestion,
           id: occurrenceId(sentence, occurrence, fix.remoteId),
           start: start + fix.suggestion.start,
           end: start + fix.suggestion.end,
+          // The same sentence can hold another kind of space here.
+          original: position.text.slice(fix.suggestion.start, fix.suggestion.end),
         };
         if (!isValidSuggestion(text, suggestion)) continue;
         results.push({ suggestion, remoteId: fix.remoteId, textHash: answer.textHash });
@@ -235,22 +415,27 @@ export class SentenceCheckSession {
 
   /** Sentence ranges of `text` that still wait for an answer: not sent yet, or in flight. */
   pending(text: string, eligible: (sentence: Sentence) => boolean = () => true): SentenceRange[] {
-    return splitSentences(text)
-      .filter(eligible)
-      .filter(({ text: sentence }) => isCheckable(sentence) && !this.answers.has(sentence) && !this.failed.has(sentence))
+    const positions = splitSentences(text);
+    const covered = this.covered(positions);
+    return positions
+      .filter((position) => covered.has(position.start) && eligible(position))
+      .filter(({ text: sentence }) => isCheckable(sentence)
+        && !this.answers.has(sentenceKey(sentence)) && !this.failed.has(sentenceKey(sentence)))
       .map(({ start, end }) => ({ start, end }));
   }
 
-  private busyOrSettled(sentence: string): boolean {
-    return this.answers.has(sentence) || this.inFlight.has(sentence) || this.failed.has(sentence);
+  private busyOrSettled(key: string): boolean {
+    return this.answers.has(key) || this.inFlight.has(key) || this.failed.has(key);
   }
 
   private release(batch: CheckBatch, failed: boolean): void {
-    const keys = this.outstanding.get(batch);
-    if (!keys) return;
+    const reservation = this.outstanding.get(batch);
+    if (!reservation) return;
+    const { keys, memoryOnly } = reservation;
+    const busy = memoryOnly ? this.reading : this.inFlight;
     for (const key of keys) {
-      this.inFlight.delete(key);
-      if (failed) this.failed.add(key);
+      busy.delete(key);
+      if (failed && !memoryOnly && !this.answers.has(key)) this.failed.add(key);
     }
     this.outstanding.delete(batch);
   }
@@ -333,8 +518,19 @@ export function buildCheckRows(text: string, suggestions: readonly Suggestion[])
   return rows.sort((a, b) => byPosition(a.suggestion, b.suggestion));
 }
 
+// What makes two sentences the same one: their text, with any kind of space
+// written as a plain one.
+function sentenceKey(sentence: string): string {
+  return plainSpaces(sentence);
+}
+
 function isCheckable(sentence: string): boolean {
   return HAS_WORD.test(sentence) && sentence.length <= CHECK_BATCH_MAX_TEXT_LENGTH;
+}
+
+// A model check also needs enough words; cache-only lookups do not.
+function isModelCheckable(sentence: string): boolean {
+  return isCheckable(sentence) && wordTokens(sentence).length >= MIN_MODEL_WORDS;
 }
 
 function sentenceOffsets(sentences: readonly string[]): number[] {
@@ -574,6 +770,106 @@ function fnv1a(text: string): string {
     hash = Math.imul(hash, 0x01000193);
   }
   return (hash >>> 0).toString(36);
+}
+
+// --- derive helpers ---------------------------------------------------------
+
+function validEdits(before: string, edits: readonly AppliedEdit[]): AppliedEdit[] | null {
+  let previousEnd = 0;
+  for (const edit of edits) {
+    if (!Number.isInteger(edit.start) || !Number.isInteger(edit.end)) return null;
+    if (edit.start < previousEnd || edit.end < edit.start || edit.end > before.length) return null;
+    if (typeof edit.replacement !== "string") return null;
+    if (!isCodeUnitBoundary(before, edit.start) || !isCodeUnitBoundary(before, edit.end)) return null;
+    previousEnd = edit.end;
+  }
+  return [...edits];
+}
+
+function applyEdits(before: string, edits: readonly AppliedEdit[]): string {
+  let out = "";
+  let at = 0;
+  for (const edit of edits) {
+    out += before.slice(at, edit.start) + edit.replacement;
+    at = edit.end;
+  }
+  return out + before.slice(at);
+}
+
+export function applyCheckMemoryEdits(before: string, edits: readonly AppliedEdit[]): string | null {
+  const validated = validEdits(before, edits);
+  return validated ? applyEdits(before, validated) : null;
+}
+
+export function rebaseCheckMemoryFix(
+  fix: Suggestion, before: string, after: string, edits: readonly AppliedEdit[],
+): Suggestion | null {
+  const from = { index: 0, start: 0, end: before.length, text: before };
+  const to = { index: 0, start: 0, end: after.length, text: after };
+  return rebaseFix({ remoteId: fix.id, suggestion: fix }, from, to, edits, after)?.suggestion ?? null;
+}
+
+// Maps a `before` offset to its `after` offset. A position strictly inside an
+// applied edit has no counterpart (null). `endBias` maps the end of an edit to
+// the end of its replacement; the start maps to the start of the replacement.
+function mapOffset(position: number, edits: readonly AppliedEdit[], endBias = false): number | null {
+  let delta = 0;
+  for (const edit of edits) {
+    if (position < edit.start) return position + delta;
+    if (position === edit.start) return position + delta;
+    if (position < edit.end) return null;
+    if (position === edit.end) {
+      delta += edit.replacement.length - (edit.end - edit.start);
+      if (endBias) return position + delta;
+      continue;
+    }
+    delta += edit.replacement.length - (edit.end - edit.start);
+  }
+  return position + delta;
+}
+
+function mappedSentenceSpan(sentence: Sentence, edits: readonly AppliedEdit[]): { start: number; end: number } {
+  const start = mapOffset(sentence.start, edits);
+  const end = mapOffset(sentence.end, edits, true);
+  // A sentence boundary inside an applied edit clamps to that edit's image.
+  let clampedStart = start;
+  let clampedEnd = end;
+  if (clampedStart === null || clampedEnd === null) {
+    for (const edit of edits) {
+      const imageStart = mapOffset(edit.start, edits);
+      const imageEnd = mapOffset(edit.end, edits, true);
+      if (imageStart === null || imageEnd === null) continue;
+      if (clampedStart === null && sentence.start > edit.start && sentence.start < edit.end) clampedStart = imageStart;
+      if (clampedEnd === null && sentence.end > edit.start && sentence.end < edit.end) clampedEnd = imageEnd;
+    }
+  }
+  return { start: clampedStart ?? sentence.start, end: clampedEnd ?? sentence.end };
+}
+
+function rebaseFix(
+  fix: CachedFix,
+  source: Sentence,
+  target: Sentence,
+  edits: readonly AppliedEdit[],
+  after: string,
+): CachedFix | null {
+  const start = source.start + fix.suggestion.start;
+  const end = source.start + fix.suggestion.end;
+  // The fix itself was applied (or its span was touched): it is consumed.
+  for (const edit of edits) {
+    if (spansConflict({ start, end }, edit)) return null;
+  }
+  const mappedStart = mapOffset(start, edits);
+  const mappedEnd = mapOffset(end, edits, true);
+  if (mappedStart === null || mappedEnd === null) return null;
+  if (mappedStart < target.start || mappedEnd > target.end) return null;
+  const suggestion: Suggestion = {
+    ...fix.suggestion,
+    start: mappedStart - target.start,
+    end: mappedEnd - target.start,
+  };
+  if (!isValidSuggestion(after.slice(target.start, target.end), suggestion)) return null;
+  return { remoteId: fix.remoteId, suggestion };
 }
 
 // Same sentence, same occurrence and same model id give the same id, so a

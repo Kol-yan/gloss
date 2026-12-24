@@ -22,11 +22,11 @@ const DEFAULT_TIMEOUT_MS = 60_000;
 const DEFAULT_MAX_CONSECUTIVE_FAILURES = 5;
 const CONTENT_LIMIT = 4000;
 
-export const USAGE = `Usage: npx tsx eval/bench/run.ts --role <proofread|dictation|evaluation> [options]
+export const USAGE = `Usage: npx tsx eval/bench/run.ts --role <proofread|dictation|practice-output|practice-pool> [options]
 
   --role <name>              Role to benchmark (required).
   --provider <name>          openrouter | meta | openai   (env BENCH_PROVIDER; default openrouter,
-                             or meta for --role evaluation, as in production)
+                             or meta for --role practice-output, as in production)
   --model <id>               Model id or OpenRouter preset (env BENCH_MODEL).
                              Defaults: openrouter @preset/gpt-oss-120b-balanced, meta muse-spark-1.3.
   --base-url <url>           Endpoint for meta/openai (env BENCH_BASE_URL), e.g. https://api.deepseek.com/v1
@@ -114,7 +114,7 @@ export function parseOptions(argv: string[], env: Record<string, string | undefi
   if (!role || !(ROLES as readonly string[]).includes(role)) throw new UsageError(`--role must be one of ${ROLES.join(", ")}`);
   // Defaults mirror production: the fast roles run on the OpenRouter preset,
   // answer evaluation on Meta Muse Spark.
-  const provider = values.provider ?? (env.BENCH_PROVIDER?.trim() || (role === "evaluation" ? "meta" : "openrouter"));
+  const provider = values.provider ?? (env.BENCH_PROVIDER?.trim() || "openrouter");
   if (!(PROVIDERS as readonly string[]).includes(provider)) throw new UsageError(`--provider must be one of ${PROVIDERS.join(", ")}`);
   const model = values.model ?? (env.BENCH_MODEL?.trim() || DEFAULT_MODELS[provider as ProviderKind]);
   if (!model) throw new UsageError(`--model is required for --provider ${provider}`);
@@ -153,7 +153,7 @@ export interface RunDeps {
 
 function itemGroup(role: BenchRole, item: ItemFor<BenchRole>): string | null {
   if (role === "dictation") return null;
-  return (item as ItemFor<"proofread" | "evaluation">).group;
+  return (item as Exclude<ItemFor<BenchRole>, ItemFor<"dictation">>).group;
 }
 
 function expectedOf(role: BenchRole, item: ItemFor<BenchRole>): { expected: string; expectedCount: number } {
@@ -162,7 +162,9 @@ function expectedOf(role: BenchRole, item: ItemFor<BenchRole>): { expected: stri
     return { expected: errors.map((error) => `${error.span} → ${error.fixes[0]}`).join("; "), expectedCount: errors.length };
   }
   if (role === "dictation") return { expected: (item as ItemFor<"dictation">).expected, expectedCount: 0 };
-  return { expected: (item as ItemFor<"evaluation">).expected, expectedCount: 0 };
+  if (role === "practice-output") return { expected: (item as ItemFor<"practice-output">).acceptable.join(" or "), expectedCount: 0 };
+  if (role === "practice-pool") return { expected: "eight usable exercises", expectedCount: 8 };
+  return { expected: "", expectedCount: 0 };
 }
 
 function slug(value: string): string {
@@ -211,6 +213,12 @@ export async function runItems<R extends BenchRole>(input: {
       const index = next++;
       const item = items[index];
       const call = adapter.request(item, tier);
+      if (call === null) {
+        records[index] = { ...records[index], status: "no_call", result: adapter.judge(item, null) };
+        done++;
+        input.progress?.(`[${done}/${items.length}] ${item.id} no_call`);
+        continue;
+      }
       const bound = target.boundMicros(call);
       records[index].boundMicros = bound;
       if (spent + inFlight + bound > input.maxMicros) {
@@ -294,7 +302,10 @@ export async function main(argv = process.argv.slice(2), deps: RunDeps = {}): Pr
 
   const tier = options.tier ?? adapter.defaultTier;
   const maxMicros = Math.floor(options.maxUsd * 1_000_000);
-  const worstCase = items.reduce((total, item) => total + target.boundMicros(adapter.request(item, tier)), 0);
+  const worstCase = items.reduce((total, item) => {
+    const call = adapter.request(item, tier);
+    return call === null ? total : total + target.boundMicros(call);
+  }, 0);
   log(`role=${role} provider=${target.provider} model=${target.model} tier=${tier} items=${items.length}${options.dryRun ? " dry-run" : ""}`);
   log(`worst-case bound for these items ${usd(worstCase)}; hard stop at ${usd(maxMicros)}`);
 

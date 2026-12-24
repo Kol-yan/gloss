@@ -55,8 +55,8 @@ export async function screenshot(page: Page, testInfo: { outputPath: (name: stri
 
 export async function addAndForgetKey(page: Page) {
   await page.goto(appUrl("/settings"));
-  await expect(page.getByRole("textbox", { name: "OpenRouter key" })).toBeVisible();
-  await page.getByRole("textbox", { name: "OpenRouter key" }).fill(["sk", "or", "v1", "e2e-placeholder-key"].join("-"));
+  await expect(page.getByRole("textbox", { name: "Provider key" })).toBeVisible();
+  await page.getByRole("textbox", { name: "Provider key" }).fill(["sk", "or", "v1", "e2e-placeholder-key"].join("-"));
   await page.getByRole("button", { name: "Start with my key" }).click();
   await expect(page.getByRole("status").getByText("Your key is ready.", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Forget key" }).click();

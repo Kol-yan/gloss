@@ -4,6 +4,7 @@
 import { z } from "zod";
 import type { QuotaKind } from "@/shared/contracts";
 import { FAST_MODEL_DEFAULT } from "./models/prices";
+import { validateLocalAddress } from "./models/local-address";
 
 export const QUOTA_PROFILE_NAMES = ["guest", "local", "pilot", "judge", "owner"] as const;
 export type QuotaProfileName = (typeof QUOTA_PROFILE_NAMES)[number];
@@ -11,15 +12,25 @@ export const QuotaProfileNameSchema = z.enum(QUOTA_PROFILE_NAMES);
 
 export type QuotaLimits = Record<QuotaKind, number>;
 
-// Daily per-learner limits. proofread/detect/evaluate count operations;
-// asrSeconds counts seconds of audio. Detector and generator quotas are separate.
+// One round prepares at most eight words. A word usually takes three requests
+// (generation, its check, a translation) and up to seven when a candidate is
+// rejected, so this is the most one full round is expected to spend.
+export const PRACTICE_UNITS_PER_ROUND = 56;
+const TASKS_PER_ROUND = 8;
+const practiceRounds = (rounds: number) => rounds * PRACTICE_UNITS_PER_ROUND;
+
+// Daily per-learner limits. proofread/detect/evaluate/practice count
+// operations; asrSeconds counts seconds of audio. Checking the learner's
+// writing (detect) and preparing practice never use each other's allowance.
 export const QUOTA_PROFILES: Record<QuotaProfileName, QuotaLimits> = {
-  guest: { proofread: 30, detect: 30, evaluate: 3, asrSeconds: 300 },
-  // The local-only guest profile is available only on the operator's loopback server.
-  local: { proofread: 30, detect: 150, evaluate: 3, asrSeconds: 300 },
-  pilot: { proofread: 20, detect: 100, evaluate: 12, asrSeconds: 180 },
-  judge: { proofread: 30, detect: 30, evaluate: 30, asrSeconds: 300 },
-  owner: { proofread: 200, detect: 200, evaluate: 100, asrSeconds: 1800 },
+  guest: { proofread: 30, detect: 30, evaluate: 3, practice: practiceRounds(2), asrSeconds: 300 },
+  // The local-only guest profile is available only on the operator's loopback
+  // server. Its open answers cover the same five rounds as its practice units:
+  // a round holds eight tasks, and any of them can ask for the learner's own words.
+  local: { proofread: 30, detect: 150, evaluate: 5 * TASKS_PER_ROUND, practice: practiceRounds(5), asrSeconds: 300 },
+  pilot: { proofread: 20, detect: 100, evaluate: 12, practice: practiceRounds(5), asrSeconds: 180 },
+  judge: { proofread: 30, detect: 30, evaluate: 30, practice: practiceRounds(5), asrSeconds: 300 },
+  owner: { proofread: 200, detect: 200, evaluate: 100, practice: practiceRounds(10), asrSeconds: 1800 },
 };
 
 export function quotaLimits(profile: QuotaProfileName): QuotaLimits {
@@ -66,7 +77,7 @@ const EnvSchema = z.object({
   TURNSTILE_HOSTNAME: optionalText,
   TELEGRAM_BOT_TOKEN: optionalText,
   TELEGRAM_CHAT_ID: optionalText,
-  GUEST_DAILY_IP_LIMIT: z.preprocess(blankAsUndefined, z.coerce.number().int().min(1).max(50).default(3)),
+  GUEST_DAILY_IP_LIMIT: z.preprocess(blankAsUndefined, z.coerce.number().int().min(1).max(50).optional()),
   DESKTOP_GUEST_HOURLY_LIMIT: z.preprocess(blankAsUndefined, z.coerce.number().int().min(1).max(1000).default(20)),
   DESKTOP_GUEST_HOURLY_IP_LIMIT: z.preprocess(blankAsUndefined, z.coerce.number().int().min(1).max(1000).default(3)),
   GUEST_DAILY_PRACTICE_SESSIONS: z.preprocess(blankAsUndefined, z.coerce.number().int().min(0).max(3).default(3)),
@@ -97,8 +108,23 @@ const EnvSchema = z.object({
   ),
   GLOSSY_MODEL_MOCK: z.preprocess(blankAsUndefined, z.stringbool().default(false)),
   GLOSS_LOCAL_GUEST_ACCESS: z.preprocess(blankAsUndefined, z.stringbool().default(false)),
+  // Addresses of model servers this server may call for its learners, separated
+  // by commas. Empty means none: no visitor can reach the inner network.
+  GLOSS_LOCAL_MODEL_ADDRESSES: z.preprocess(blankAsUndefined, z.string().optional().transform((value, context) => {
+    const addresses = (value ?? "").split(",").map((item) => item.trim()).filter(Boolean).map(validateLocalAddress);
+    if (addresses.includes(null)) {
+      context.addIssue({ code: "custom", message: "use addresses such as http://127.0.0.1:11434/v1, separated by commas" });
+      return z.NEVER;
+    }
+    return [...new Set(addresses as string[])];
+  })),
   GLOSSY_EMBEDDED_LOCAL_MODE: z.preprocess(blankAsUndefined, z.stringbool().default(false)),
+  // The one switch that brings the hosted demo back (onboarding, editor, practice and guest sign-in).
+  GLOSS_DEMO_ROUTES: z.preprocess(blankAsUndefined, z.stringbool().default(false)),
 });
+
+const GUEST_DAILY_IP_LIMIT_DEFAULT = 3;
+const LOCAL_GUEST_DAILY_LIMIT = 50;
 
 export interface AppConfig {
   meta: { apiKey?: string; baseUrl: string; textModel: string; asrModel: string };
@@ -139,6 +165,10 @@ export interface AppConfig {
   // The desktop app's private, single-computer server mode. Unlike local
   // guest access, this has one stable learner and no guest enrollment quotas.
   embeddedLocalMode: boolean;
+  // Model servers in the operator's own network that learners may choose.
+  localModelAddresses: string[];
+  // Explicit opt-in that shows the demo pages and allows guest enrollment on a public site.
+  demoRoutes: boolean;
   // Test-only: simulated model providers answer instead of the real ones (see
   // models/mock-provider.ts). Off unless GLOSSY_MODEL_MOCK=true.
   modelMock: boolean;
@@ -152,6 +182,13 @@ export function isLocalGuestAccessActive(config: AppConfig): boolean {
   } catch {
     return false;
   }
+}
+
+// The public site is a landing page: the demo pages and guest enrollment stay off
+// unless GLOSS_DEMO_ROUTES is set. A private loopback server (the desktop engine or
+// the owner's own server with local guest access) keeps working without the switch.
+export function isDemoEnabled(config: AppConfig): boolean {
+  return config.demoRoutes || isEmbeddedLocalModeActive(config) || isLocalGuestAccessActive(config);
 }
 
 export function isEmbeddedLocalModeActive(config: AppConfig): boolean {
@@ -181,7 +218,7 @@ export function loadConfig(env: Record<string, string | undefined>): AppConfig {
     throw new ConfigError(`Invalid configuration. ${problems.join("; ")}`);
   }
   const v = parsed.data;
-  return {
+  const config: AppConfig = {
     meta: {
       apiKey: v.META_API_KEY,
       baseUrl: v.META_API_BASE_URL.replace(/\/+$/, ""),
@@ -197,7 +234,7 @@ export function loadConfig(env: Record<string, string | undefined>): AppConfig {
     byokTrustProxyHeaders: v.BYOK_TRUST_PROXY_HEADERS,
     turnstile: { siteKey: v.TURNSTILE_SITE_KEY, secretKey: v.TURNSTILE_SECRET_KEY,
       action: v.TURNSTILE_ACTION, hostname: v.TURNSTILE_HOSTNAME },
-    guestDailyIpLimit: v.GUEST_DAILY_IP_LIMIT,
+    guestDailyIpLimit: v.GUEST_DAILY_IP_LIMIT ?? GUEST_DAILY_IP_LIMIT_DEFAULT,
     desktopGuestHourlyLimit: v.DESKTOP_GUEST_HOURLY_LIMIT,
     desktopGuestHourlyIpLimit: v.DESKTOP_GUEST_HOURLY_IP_LIMIT,
     guestDailyPracticeSessions: v.GUEST_DAILY_PRACTICE_SESSIONS,
@@ -217,8 +254,16 @@ export function loadConfig(env: Record<string, string | undefined>): AppConfig {
     publicUrl: v.GLOSSY_PUBLIC_URL.replace(/\/+$/, ""),
     localGuestAccess: v.GLOSS_LOCAL_GUEST_ACCESS,
     embeddedLocalMode: v.GLOSSY_EMBEDDED_LOCAL_MODE,
+    localModelAddresses: v.GLOSS_LOCAL_MODEL_ADDRESSES,
+    demoRoutes: v.GLOSS_DEMO_ROUTES,
     modelMock: v.GLOSSY_MODEL_MOCK,
   };
+  // On your own computer every new browser or private window is a new guest, and
+  // the public cap would lock you out after the third one.
+  if (v.GUEST_DAILY_IP_LIMIT === undefined && isLocalGuestAccessActive(config)) {
+    config.guestDailyIpLimit = LOCAL_GUEST_DAILY_LIMIT;
+  }
+  return config;
 }
 
 // Reads process.env on every call (cheap) so tests and scripts can change it.

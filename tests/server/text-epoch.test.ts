@@ -21,7 +21,7 @@ describe("writing text epoch", () => {
   it("blocks an unseen 501-sentence field after a real conflict and checks only the selected occurrence", async () => {
     const { learner } = login();
     const identity = `http://localhost:${learner.id}`;
-    const sentences = Array.from({ length: 501 }, (_, index) => `W${index.toString().padStart(3, "0")} saw.`);
+    const sentences = Array.from({ length: 501 }, (_, index) => `W${index.toString().padStart(3, "0")} I go.`);
     const hidden = sentences.join(" ");
     expect(hidden.length).toBeLessThan(6000);
     const snapshot = await intentSentences(hidden, hashText);

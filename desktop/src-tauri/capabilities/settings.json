@@ -1,0 +1,37 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "settings",
+  "description": "The settings window: the only one that reaches provider keys, learning data and preferences. It also runs the text check of the whole app.",
+  "windows": [
+    "settings"
+  ],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "allow-ai-settings-request",
+    "allow-check-memory-dismissed",
+    "allow-check-memory-state",
+    "allow-choose-learning-journal",
+    "allow-complete-auto-check",
+    "allow-copy-practice-signin-link",
+    "allow-export-learning-journal",
+    "allow-forget-texts",
+    "allow-get-overview",
+    "allow-import-learning-journal",
+    "allow-note-auto-cache-hit",
+    "allow-open-accessibility-settings",
+    "allow-open-editor",
+    "allow-open-key-page",
+    "allow-open-microphone-settings",
+    "allow-open-practice",
+    "allow-proofread-auto-check",
+    "allow-refresh-account",
+    "allow-resume-shortcuts",
+    "allow-save-dictation-settings",
+    "allow-save-disabled-programs",
+    "allow-save-shortcuts",
+    "allow-set-check-as-you-type",
+    "allow-suspend-shortcuts",
+    "allow-take-pending-settings-page"
+  ]
+}

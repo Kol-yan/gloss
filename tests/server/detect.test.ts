@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { hashText } from "@/lib/text";
 import { DetectResponse } from "@/shared/contracts";
 import { getQuotaUsage, reserve, setAiEnabled } from "@/server/budget";
@@ -297,5 +297,23 @@ describe("sentence detector service", () => {
     expect(parseDetectOutput(JSON.stringify({ sentences: [decision(0), decision(0)] }), 2)).toBeNull();
     expect(parseDetectOutput(JSON.stringify({ sentences: [decision(0, { needs_word_choice: 1.01 })] }), 1)).toBeNull();
     expect(parseDetectOutput(JSON.stringify({ sentences: [decision(0, { needs_correction: -0.01 })] }), 1)).toBeNull();
+  });
+
+  it("logs the client and route label without copying input or provider response text", async () => {
+    const { learner } = login();
+    const input = "A private detector sentence.";
+    const providerText = "An untrusted provider label.";
+    fetchMock.mockResolvedValueOnce(providerReply([decision()], undefined, providerText));
+    const info = vi.spyOn(console, "info").mockImplementation(() => {});
+    try {
+      await detect(learner, await inputFor(input), { client: "desktop" });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(info).toHaveBeenCalledWith("[gloss] sentence reuse role=detect client=desktop cached=0 sent=1");
+      const messages = info.mock.calls.flat().join("\n");
+      expect(messages).not.toContain(input);
+      expect(messages).not.toContain(providerText);
+    } finally {
+      info.mockRestore();
+    }
   });
 });

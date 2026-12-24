@@ -1,6 +1,7 @@
 // The voice answer lives inside the answer field: a microphone in its corner,
 // the spoken words land in the field as text, and the learner checks the
 // answer like any typed one. There is no "confirm the transcript" step.
+import { speechKeyCopy, type KeySource } from "@/shared/provider-key-copy";
 import type { TranscribeResult, VoiceErrorReason } from "./types";
 
 export type VoiceFieldState =
@@ -80,10 +81,17 @@ export const VOICE_FIELD_ERRORS: Record<VoiceErrorReason, string> = {
   transcribe_failed: "We couldn't turn that into text. Try again, or type.",
   limit_reached: "Today's speaking time is used up. Type your answer instead.",
   service_off: "Speech is paused today. Type your answer instead.",
-  provider_key_missing: "Speech needs your AI key. Add it in Settings, or type.",
-  model_not_selected: "Choose a speech model in Settings, or type.",
-  provider_key_rejected: "Your AI key isn't working. Update it in Settings, or type.",
+  provider_key_missing: speechKeyCopy("provider_key_missing").short,
+  model_not_selected: "This server has no speech model. Type your answer instead.",
+  provider_key_rejected: speechKeyCopy("provider_key_rejected").short,
 };
+
+/** The same line, for a learner whose keys are managed in the Mac app. */
+export function voiceFieldError(reason: VoiceErrorReason, keySource?: KeySource): string {
+  if (keySource !== "server") return VOICE_FIELD_ERRORS[reason];
+  if (reason === "provider_key_missing" || reason === "provider_key_rejected") return speechKeyCopy(reason, keySource).short;
+  return reason === "model_not_selected" ? "Choose a speech model in the gloss app, or type." : VOICE_FIELD_ERRORS[reason];
+}
 
 export const VOICE_SETUP_REASONS: ReadonlySet<VoiceErrorReason> = new Set([
   "provider_key_missing", "model_not_selected", "provider_key_rejected",

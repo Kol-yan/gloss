@@ -8,6 +8,7 @@ import type {
   SessionWord,
   StoredWord,
 } from "./types";
+import { seededHash } from "./intake";
 import {
   BRAND_NEW_PER_DAY,
   COMPAT_PRIORITY_SCORE,
@@ -73,6 +74,7 @@ export function reasonFor(word: StoredWord): string {
   }
   if (word.realUseCount === 1) return "You have used this word on your own once, so keep using it.";
   if (word.realUseCount > 1) return "You have used this word on your own more than once, so keep using it.";
+  if (word.knownSince) return "You said you already use this word.";
   if (word.status === "ready") {
     return isKnownButUnused(word)
       ? "You know this word but have not used it on your own yet."
@@ -119,7 +121,7 @@ export function sessionReasonFor(word: StoredWord): string {
 }
 
 export function slotFor(word: StoredWord): SessionSlot {
-  if (word.status === "active") return "keep";
+  if (word.status === "active" || word.knownSince) return "keep";
   if (word.status === "ready") return "activate";
   if (word.status === "learning") return "learn";
   return "activate";
@@ -153,13 +155,36 @@ export function dailyLearnAllowance(
   return left;
 }
 
+export const CEFR_RANK: Record<string, number> = { A2: 0, B1: 1, B2: 2, C1: 3 };
+
 export interface SelectionInput {
   words: readonly StoredWord[];
   brandNewToday: number;
   accuracy: number | null;
   now: Date;
   size?: number;
+  learnerLevel?: string | null;
 }
+
+// General level policy (no per-expression exception list): a starter word
+// below the learner's level that they never started is not offered any more.
+// It covers words added before Word check or before the level changed. Rows are
+// never deleted: a word the learner saved, answered in Word check, practised,
+// rated, moved by hand or used stays, and a skipped word returns by itself if
+// the level goes back down.
+export function isBelowLevelSeed(word: StoredWord, learnerLevel?: string | null): boolean {
+  if (!learnerLevel) return false;
+  const learnerRank = CEFR_RANK[learnerLevel];
+  if (learnerRank === undefined) return false;
+  const entryRank = word.level ? CEFR_RANK[word.level] : undefined;
+  if (entryRank === undefined || entryRank >= learnerRank) return false;
+  if (isUserSaved(word) || word.source !== "starter" || word.wordCheckAnswer !== null) return false;
+  if (word.status !== "learning" || word.touched) return false;
+  return word.answers === 0 && word.correctAnswers === 0 && word.realUseCount === 0 && word.productiveAnswers === 0;
+}
+
+// Backwards-compatible name for the earlier transparent-only rule.
+export const isBelowLevelTransparentSeed = isBelowLevelSeed;
 
 // Fill the 3/3/2 session shape first, then use any remaining seats for due
 // candidates. The tail still respects due time and history caps.
@@ -168,6 +193,7 @@ export function pickWords(input: SelectionInput): SessionWord[] {
   const now = input.now;
   const nowMs = now.getTime();
   const eligible = input.words.filter((word) =>
+    !isBelowLevelSeed(word, input.learnerLevel) &&
     word.status !== "hidden" &&
     isDue(word, nowMs) &&
     (word.dailyShows ?? 0) < MAX_DAILY_SHOWS &&
@@ -245,7 +271,7 @@ export function pickWords(input: SelectionInput): SessionWord[] {
       const candidate = ordered.find((word) => {
         if (!canTake(word) || slotFor(word) !== seat) return false;
         return seat === "activate"
-          ? word.status === "ready" || (word.status === "learning" && word.answers > 0)
+          ? (word.status === "ready" && !word.knownSince) || (word.status === "learning" && word.answers > 0)
           : true;
       });
       if (!candidate) return;
@@ -338,5 +364,9 @@ function compareWords(a: StoredWord, b: StoredWord, ctx: PriorityContext): numbe
   if (a.consecutiveErrors !== b.consecutiveErrors) return b.consecutiveErrors - a.consecutiveErrors;
   if (a.deepKnown !== b.deepKnown) return b.deepKnown - a.deepKnown;
   if (a.bland !== b.bland) return b.bland - a.bland;
+  // Ids are random, so words added together take an order that belongs to the
+  // learner and the word: the same person always gets the same list.
+  const byLearner = seededHash(a.learnerId, a.normalized) - seededHash(b.learnerId, b.normalized);
+  if (byLearner !== 0) return byLearner;
   return a.expressionId < b.expressionId ? -1 : a.expressionId > b.expressionId ? 1 : 0;
 }

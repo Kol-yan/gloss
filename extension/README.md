@@ -11,24 +11,25 @@ the fields you write in:
   see its meaning.
 - **Access**: HTTP and HTTPS sites are enabled at installation. No extra
   permission prompt is needed per site. Turn checks off for a site in the popup.
-- **Writing panel**: focus a supported field to show the gloss button.
-  Device-local checks run on focus and edits. The **AI** tab works with eligible
-  changed sentences; **Learning** matches My words and can send eligible typed-writing
-  evidence as described below.
-- **Check with gloss**: opens the selected text in
-  the gloss editor.
-
-Cloud features talk only to the configured gloss server. Its built-in default
-is `https://gloss.li`, including unpacked installations.
+- **Writing suggestions**: focus a supported field to see local corrections.
+  When connected, gloss can request AI suggestions as you type.
+- **Check with gloss**: opens the selection in the editor when the server
+  provides one.
 
 ## Install
 
-Load the extension, then visit `https://gloss.li` to start your workspace.
+Run `npm ci` at the repository root before packaging the extension.
 
 **Chrome, Edge and other Chromium browsers**
 
-1. From the repository root, run `npm run extension:package`. The command prints
-   the Chrome and Firefox package folders. It bundles the shared writing code
+1. From the repository root, build into an empty folder of your choice:
+
+   ```bash
+   GLOSS_EXTENSION_PACKAGE_OUT="$HOME/gloss-extension" npm run extension:package
+   ```
+
+   The Firefox package goes beside it, to `gloss-extension-firefox`. Without the
+   variable, the command uses a temporary folder and prints its path. It bundles the shared writing code
    and Harper WebAssembly locally; the extension does not load its checker from
    a CDN.
 2. Open `chrome://extensions` and turn on **Developer mode**.
@@ -36,12 +37,10 @@ Load the extension, then visit `https://gloss.li` to start your workspace.
 
 **Firefox (preview, 140 or newer)**
 
-1. Run `npm run extension:package` from the repository root and use the printed
-   Firefox package folder.
+1. Build the package as above.
 2. Open `about:debugging#/runtime/this-firefox`, choose **This Firefox**, then
    choose **Load Temporary Add-on…**.
-3. Select `manifest.json` inside the printed Firefox package folder. For the
-   fixed output, this is `gloss-extension-firefox`, beside `gloss-extension`.
+3. Select `manifest.json` inside `gloss-extension-firefox`.
    The temporary add-on is removed when that Firefox session ends.
 4. Website access can be reviewed in `about:addons` on the add-on's
    **Permissions** tab. If access is turned off there, checks do not run on
@@ -49,26 +48,28 @@ Load the extension, then visit `https://gloss.li` to start your workspace.
 
 ## Set up
 
-1. **Open gloss**: click the toolbar button and choose **Open gloss**, or
-   visit [gloss.li](https://gloss.li). For a local server, open its invite link
-   in this browser and choose **Continue** so the browser has a session. The
-   site starts a workspace automatically when guest enrollment is available;
-   there is no sign-in screen. The popup shows "Open gloss" whenever this
-   browser has no gloss session yet.
-2. **Server address** (only for a self-hosted server): open the extension's
-   settings (popup → **Settings**) → **Advanced**. The default is
-   `https://gloss.li` for every installation. To use a local server, explicitly
-   enter its origin (for the local server command, use
-   `http://127.0.0.1:4173`) and choose **Save address**. Web access is already
-   granted at installation.
-3. Choose **Check connection** under the same panel. It should say
-   "Connected to gloss" with the number of checks left today.
+On-device checks work without a workspace. For AI suggestions or My words,
+choose one of these options.
 
-The server address defaults to `https://gloss.li`, including for local
-installations. To use a self-hosted server, save its origin in the extension
-settings and open that server once in the same browser so it can start your
-session. If AI or Learning cannot reach or use the server, the tab shows one
-short next step; device-local checks remain available.
+- **Mac app.** Start gloss. With the default server setting, the extension
+  connects to it by itself, also when the app starts later than the browser,
+  restarts or moves to another folder. This works in Chrome, Chromium, Edge,
+  Brave, Arc, Dia, Vivaldi and Firefox. A browser installed while the app runs
+  is added within a minute.
+- **Your own server.** Open the editor in the same browser to start a session.
+  In the extension, go to **Settings** → **Advanced**, enter your server
+  address, choose **Save address**, then **Check connection**. For the
+  [quick start](../README.md#run-it-locally) use `http://127.0.0.1:3000`.
+  For `npm run start:local` use `http://127.0.0.1:4173` with private
+  guest access enabled.
+
+With the default or a loopback address, the extension asks the Mac app
+first. If the app is closed, requests can go to the saved address, which
+defaults to `https://gloss.li`. The public site does not create new guest
+workspaces. If the app runs but cannot be used, no request goes elsewhere: the
+extension says **Update gloss for Mac**, **Update the gloss extension** or
+that this browser can't connect. An explicit non-loopback custom address turns
+the Mac app off for the extension.
 
 Pages that were open before the extension was installed or updated need a
 reload before highlighting and checks work there.
@@ -78,52 +79,43 @@ reload before highlighting and checks work there.
 **Add to My words.** The selection is trimmed to one line without surrounding
 punctuation ("serendipity," becomes "serendipity") and may be up to 80
 characters. Saving the same word again, in any case, does not create a
-duplicate. A word saved from a page starts without a meaning; choose
-**Add a meaning** in the toast to give it one. Chromium browsers show the two
-gloss menu items under a "gloss" submenu.
+duplicate. When possible, the extension sends the surrounding sentence
+(up to 200 characters). The server can save that context and use it to
+request a meaning from a model provider. You can also add a meaning yourself.
 
 **Highlight My words.** The switch applies to the current page until it is
 switched off or the page is reloaded. Text in inputs, editable areas, scripts,
 styles, code blocks and similar elements is never marked. A word added while
 highlighting is on appears right away.
 
-**Writing panel.** Focus a supported field to show the gloss button, then open
-the panel to see **Checks**, **AI** and **Learning** tabs. The device-local
-**Checks** tab runs Harper on a focused or edited field after a short pause.
-It checks up to 6,000 characters; in a longer field it checks a window around
-a collapsed caret and skips the check if no caret position is available. A local
-checker failure is reported as unavailable and never sends that text to the cloud.
+**Writing suggestions.** Focus or edit a supported field to run Harper
+locally. Open a marked word or the gloss button to review suggestions.
+When a workspace and provider are available, eligible text can also be
+sent for proofreading automatically after typing pauses.
 
-The detector sends eligible changed sentences after about 800 ms, even while
-the AI tab is closed. Opening the **AI** tab lets gloss request proofreading
-for flagged changed sentences; it does not send the whole field for
-proofreading. Requests are capped at six per minute. The **Learning** tab
-matches My words locally and can ask gloss for
-suggestions on eligible changed sentences. Opening that tab is required for
-remote Learning requests; typed-writing evidence is sent only under the
-conditions described in Privacy.
-
-Only trusted in-field typing and composition edits make a sentence eligible
-for remote detection and proofreading. Initial field text, paste, drop,
-**Apply** and **Undo** do not trigger remote analysis by themselves and never
-count as your own-use. Existing or assisted text may still appear as context in
-a sentence changed by qualifying typing or in qualifying Learning evidence;
-the evidence request marks assisted ranges. AI and Learning work only in
-supported fields in matching HTTP and HTTPS frames; site settings follow the
+Only sentences you changed are sent for proofreading: typed, pasted, dropped in,
+or cut from. A quoted letter, a form the site filled in and every sentence you
+did not touch stay on the page, and a sentence that has an answer is not sent
+again. The window then says **Only your changes were checked.** and offers
+**Check all text**, which sends the rest of the field once. When you type right
+in front of someone else's sentence, the two count as one until yours ends.
+Initial text, paste, drop, **Apply** and **Undo** never count as your own use
+of a word. AI and Learning work only in supported fields in matching HTTP and HTTPS frames; site settings follow the
 top-level tab. Password, read-only, disabled and opted-out fields are
-excluded. The gloss app's own pages use their own checks.
+excluded, and so are fields whose name or label asks for a secret, such as a
+recovery phrase or a private key. The gloss app's own pages use their own checks.
 
-Suggestions appear in the panel and as inline marks. **Apply** uses the field's
-editing command and is accepted only if the field still matches the checked
-text; **Dismiss** hides a suggestion. AI **Apply** and **Dismiss** decisions
-are sent to your configured gloss server. Device-local checks and dismissals
-stay on your device.
+Suggestions appear in the panel and as inline marks. Accepting a suggestion
+uses the field's editing command if the text still matches the check.
+The server receives decisions on AI suggestions. Device-local checks and
+dismissals stay on your device.
 
 ## Permissions
 
 | Permission | Why |
 |---|---|
 | `contextMenus` | The **Add to My words** and **Check with gloss** items. |
+| `nativeMessaging` | Lets the extension connect to gloss for Mac on this computer, and to no other program. |
 | `storage` | Your settings, on this device only. |
 | `http://*/*`, `https://*/*` host permissions | Run content scripts on web pages and send requested cloud features to the configured gloss server, including gloss.li and optional localhost. |
 | Content scripts on `http://*/*` and `https://*/*` | Find supported writing fields in matching frames and, when enabled, highlight My words. Site settings follow the top-level tab. |
@@ -137,20 +129,26 @@ exposed to web pages.
 - **Stored on this device**: the gloss server address, whether writing checks
   are enabled, and the host names where you turned them off. Field text and
   word lists are not stored in extension settings.
-- **Checked on this device**: on focus and after edits, the local Checks tab
+- **Checked on this device**: on focus and after edits, the extension
   sends a text window to Harper in the extension's service worker after a short
   pause. It makes no network request. A local checker error stays local and
   never falls back to a cloud request.
+- **Focus alone sends no field text**: a quoted letter or a form the site filled
+  in stays on the page until you edit the field. Coming back to a field asks the
+  server for saved answers only about sentences you changed there. Fixes the
+  extension still holds in its own memory can show for any text.
+- **The link to gloss for Mac**: the browser starts a small helper from the app
+  for this extension only, by its ID. No other extension, web page or program
+  can use the link. The extension asks it for the address and session of the
+  app's engine, which stay in memory, and says whether it looks after this
+  browser's text fields. No page address or text passes there.
 - **Sent to your configured gloss server**: identity and word-list requests;
-  the word you explicitly add; up to eight eligible changed sentences for
-  detection after trusted typing; flagged changed sentences for AI only while
-  the AI tab is open; Learning requests while Learning is open; and AI
-  suggestion decisions. A Learning evidence request may include up to 6,000
-  characters with assisted-range offsets, only when the field contains a fully
-  typed token. Longer fields use eligible changed sentences instead of the
-  whole field. Initial text, paste, drop, **Apply** and **Undo** do not qualify
-  as typed input. Existing or assisted text may be included as context when
-  separate typed-input rules pass. Requests include your gloss session cookie
+  the word you add and an optional surrounding sentence of up to 200
+  characters, eligible sentences for proofreading, learning requests and
+  AI suggestion decisions. A learning evidence request carries one sentence you
+  changed, with the offsets of parts you did not type, and only when it contains
+  a word you typed in full. The whole field is sent only after
+  **Check all text**. Requests include your gloss session cookie
   and omit the page URL, title and referrer.
 - **Identity**: cloud requests are bound to the learner and server origin
   returned by gloss. A learner change clears personal word and suggestion
@@ -185,10 +183,11 @@ returned to the panel and are never retried through a cloud route.
 | `GET /api/me` | Connection status and the learner/origin identity used to bind later requests. |
 | `GET /api/expressions` | My words for highlighting and Learning matches. |
 | `POST /api/expressions/capture` | **Add to My words** and **Add a meaning**. |
-| `POST /api/detect` | Eligible changed sentences after typing, to find sentences for AI checks. |
-| `POST /api/proofread` | Flagged changed sentences when the AI panel is open. |
+| `POST /api/detect` | Kept for older builds; the current writing suggestions do not send it. |
+| `POST /api/proofread` | Eligible sentences for proofreading after typing. |
+| `GET`, `PUT /api/ai-settings/check-languages` | The languages to check, shown and changed on the settings page. |
 | `POST /api/learning` | Learning suggestions for eligible changed sentences. |
-| `POST /api/expressions/writing` | Typed-writing evidence requested from the Learning tab. |
+| `POST /api/expressions/writing` | Evidence of independent word use. |
 | `POST /api/suggestions/{id}` | Apply (`accepted`) and Dismiss (`rejected`) for AI suggestions. |
 
 Files:
@@ -200,6 +199,7 @@ Files:
 | `lib/extension-api.js`, `lib/extension-api.mjs` | Shared browser API selection and context-menu creation behavior. |
 | `capture.mjs` | Server address rules, words for **Add to My words**, the editor capture URL. |
 | `lib/api.mjs` | Requests to the server and reading their answers. |
+| `lib/native-link.mjs` | The link to gloss for Mac: the engine's address, whose text fields these are, connecting again. |
 | `lib/router.mjs` | Background message handling, caches, pauses, toast wording. |
 | `lib/settings.mjs` | Stored settings and per-site checks. |
 | `lib/status.mjs` | Popup and settings status lines. |
@@ -223,6 +223,7 @@ build an unpacked package or ZIP with:
 ```bash
 npm run extension:package
 npm run extension:zip
+npm run extension:zip -- --store
 ```
 
 Run `npm test` for unit tests and `npm run test:extension:e2e` for the
@@ -241,27 +242,31 @@ from the repository root:
 npm run extension:package -- --replace-fixed-output
 ```
 
-This command clears and rebuilds the two owner-approved sibling output folders.
+This command clears and rebuilds the two sibling output folders.
 The ordinary package command requires both selected output folders to be empty,
 and the replacement flag refuses every other fixed path. Reload Chrome from
 `chrome://extensions`. In Firefox, open
 `about:debugging#/runtime/this-firefox`, choose **This Firefox**, choose
 **Load Temporary Add-on…**, then select `manifest.json` in the Firefox output
 folder. The temporary add-on ends with that Firefox session. Rebuilding at the
-fixed paths keeps the Chrome extension ID and browser settings. The Chrome Web
-Store ZIP remains a separate package.
+fixed paths keeps the browser settings. Every Chrome build has the same permanent
+ID, except the package for the Chrome Web Store, which assigns its own.
 
 ## Store package
 
 ```bash
 npm run extension:package
 npm run extension:zip
+npm run extension:zip -- --store
 ```
 
 The first command builds Chrome and Firefox unpacked packages in sibling
 folders under a temporary directory and prints both paths.
 `npm run extension:zip` builds the Chrome production package,
-then writes a versioned ZIP to a temporary directory and prints its path.
+then writes a versioned ZIP to a temporary directory and prints its path. With
+`--store` the ZIP is for the Chrome Web Store: its manifest has no `key`, and the
+ID from the store must be in the Mac app first
+([how to](../docs/releasing.md#the-extension-id-and-the-chrome-web-store)).
 Both outputs default outside the repository; set `GLOSS_EXTENSION_PACKAGE_OUT`
 or `GLOSS_EXTENSION_ZIP_OUT` to choose another empty package directory or new
 ZIP path outside a Git worktree. To rebuild the same unpacked folder every time, set
@@ -285,17 +290,15 @@ are in `store/`.
 
 ## Verification status
 
-**Current local acceptance.** Extension browser tests package the current
+Extension browser tests package the current
 content scripts, use local fixtures and mock server responses, and check field
 geometry, hover cards, mouse Apply, frame behavior and failure handling. Real
-sites still need a separate manual check; see the task report for exact steps.
+sites still need a separate manual check.
 
-**Current evidence.** The current controller has temporary-profile Chromium
-fixtures with loopback API mocks, including the production closed-shadow UI.
 The packaged MV3 worker lifecycle check exercises local Harper on cold start
 and after a worker restart, and records denied external requests. This is
 fixture evidence; it does not verify a live gloss service, real model replies,
-or an owner-installed browser.
+or a browser in daily use.
 
 ## Known limits
 
@@ -304,25 +307,25 @@ or an owner-installed browser.
   disappears when Firefox quits. It was checked in headless Firefox 161 on
   macOS with local fixtures and a mock server: underlines and the badge in a
   plain textarea and a contenteditable field, the hover card, Accept, the
-  writing panel, and turning a site off. Not checked in Firefox: the Mac app
-  bridge and `gloss://` links, the toolbar popup opened from the toolbar, the
+  writing panel, and turning a site off. Not checked in Firefox: the link to
+  the Mac app and `gloss://` links, the toolbar popup opened from the toolbar, the
   context menu, Windows and Linux, Firefox for Android (declared as 142 or
   newer but never run), and long-running AI checks with a real model. The
   automated extension-loading tests still target Chromium only; the Firefox
   check is a manual script run, and the page looks the same in both browsers
   apart from font rendering and the browser's own scrollbar and resize grip.
-- Owner-installed Chrome, Firefox and Edge behavior has not been verified;
+- Automated tests run in Chromium only. Edge has not been checked, and
   automated Chromium coverage does not exercise the real browser context menu.
 - Content scripts run in matching HTTP and HTTPS frames. Site settings follow
   the top-level tab. Fields inside page-owned closed shadow roots, Ace, Monaco,
   CodeMirror and canvas editors are unsupported.
 - Local checks process at most 6,000 characters. Longer fields are checked in
   a window around a collapsed caret; without a usable caret position they are
-  skipped. Detection, AI proofreading and long-field evidence use at most
-  eight eligible changed sentences per operation. A qualifying Learning
-  evidence request for a field up to 6,000 characters can include the current
-  field text.
+  skipped. AI proofreading sends at most eight sentences per request.
+- Text a page inserts by itself without telling the field (no input event)
+  counts as the page's text, not as yours.
 - The extension uses the gloss session cookie and stores no provider API key.
-  Visitor BYOK workspaces are not supported by the extension.
+  A workspace that uses a key pasted in the web app is not supported by the
+  extension; use the Mac app or a server with its own key.
 - Host-specific rich editors that do not expose ordinary input events and
   accessibility behavior with assistive technology have not been verified.

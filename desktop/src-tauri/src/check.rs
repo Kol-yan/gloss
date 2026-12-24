@@ -159,6 +159,10 @@ pub fn open_field(app: &AppHandle, field: TextField) {
             text_hash: String::new(),
             suggestions: local.clone(),
             quota: QuotaState { used: 0.0, limit: 0.0 },
+            unknown: None,
+            text_epoch: None,
+            decisions_revision: None,
+            settings_revision: None,
         };
         {
             let mut panel = lock(&state.panel);
@@ -433,6 +437,36 @@ pub(crate) async fn proofread_sentences_with_trigger(
     .map(|response| response.0)
 }
 
+/// A memory-only lookup shares the session, epoch and authorization gates
+/// but never reaches a model provider, reserves no budget and is neither
+/// throttled nor held by a caret pause.
+pub(crate) async fn proofread_memory_sentences_with_trigger(
+    state: &AppState,
+    text: &str,
+    sentences: &[String],
+    target_allowed: impl Fn() -> bool,
+    trigger: &'static str,
+    cache_hits: u32,
+    field_token: u64,
+    full_text: &str,
+) -> Result<ProofreadResponse, crate::api::ApiError> {
+    proofread_with_session_mode(
+        state,
+        text,
+        Some(sentences),
+        target_allowed,
+        trigger,
+        0,
+        cache_hits,
+        false,
+        field_token,
+        full_text,
+        true,
+    )
+    .await
+    .map(|response| response.0)
+}
+
 /// A local writing pause never reaches the network or revokes the session.
 /// A private or extension-owned surface may appear while the session resolves;
 /// both must stop dispatch without treating the session as invalid.
@@ -451,6 +485,36 @@ async fn proofread_with_session(
     deliberate: bool,
     field_token: u64,
     full_text: &str,
+) -> Result<(ProofreadResponse, Session), crate::api::ApiError> {
+    proofread_with_session_mode(
+        state,
+        text,
+        sentences,
+        target_allowed,
+        trigger,
+        unfinished,
+        cache_hits,
+        deliberate,
+        field_token,
+        full_text,
+        false,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn proofread_with_session_mode(
+    state: &AppState,
+    text: &str,
+    sentences: Option<&[String]>,
+    target_allowed: impl Fn() -> bool,
+    trigger: &'static str,
+    unfinished: u32,
+    cache_hits: u32,
+    deliberate: bool,
+    field_token: u64,
+    full_text: &str,
+    memory_only: bool,
 ) -> Result<(ProofreadResponse, Session), crate::api::ApiError> {
     let Some(session) = state::working_session(state).await else {
         return Err(crate::api::ApiError::Unauthorized);
@@ -491,9 +555,19 @@ async fn proofread_with_session(
         log::info!("[gloss] check: ambient send held at text epoch {epoch}");
         return Err(proofread_writing_paused());
     }
-    let fresh = deliberate && trigger != "manual";
+    let fresh = !memory_only && deliberate && trigger != "manual" && trigger != "retry";
     match send_proofread_request(
-        state, &session, text, sentences, trigger, unfinished, cache_hits, deliberate, fresh, epoch,
+        state,
+        &session,
+        text,
+        sentences,
+        trigger,
+        unfinished,
+        cache_hits,
+        deliberate,
+        fresh,
+        epoch,
+        memory_only,
     )
     .await
     {
@@ -532,6 +606,7 @@ async fn proofread_with_session(
                 deliberate,
                 fresh,
                 epoch,
+                memory_only,
             )
             .await
             .map(|response| (response, fresh_session))
@@ -563,6 +638,7 @@ async fn proofread_with_session(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn send_proofread_request(
     state: &AppState,
     session: &Session,
@@ -574,13 +650,14 @@ async fn send_proofread_request(
     deliberate: bool,
     fresh: bool,
     epoch: u64,
+    memory_only: bool,
 ) -> crate::api::ApiResult<ProofreadResponse> {
     // At most six automatic sends per sliding minute, shared by every field:
     // a caret sentence held for 2.5s still counts once, when it goes out.
     // Deliberate checks (manual, panel, Check again) are exempt: the person
     // asked for exactly that scope. Over the limit the caller waits for the
     // oldest send to leave the window, exactly like a provider pause.
-    if !deliberate {
+    if !deliberate && !memory_only {
         // A known provider pause stops the attempt before it is recorded,
         // so paused time never fills the automatic window with phantoms.
         #[cfg(target_os = "macos")]
@@ -607,6 +684,7 @@ async fn send_proofread_request(
         cache_hits,
         known_epoch: epoch,
         fresh,
+        memory_only,
     };
     match sentences {
         Some(sentences) => state.client.proofread_sentences(session, text, sentences, meta).await,
@@ -812,7 +890,7 @@ fn run(app: AppHandle, generation: u64, source_app: Option<FocusedApp>) {
             log::info!("[gloss] check: POST /api/proofread failed ({})", error.log_code());
             state::forget_session_if_unauthorized(&app, &error);
             let action = error.is_unauthorized().then_some(PanelAction::OpenSettings);
-            notice(&app, generation, "Couldn't check this text", &error.learner_message(&state.origin()), action);
+            notice(&app, generation, "Couldn't check this text", &state.error_message(&error), action);
         }
     }
 }
@@ -904,6 +982,10 @@ pub fn apply_default_fixes(app: &AppHandle) -> Result<String, String> {
         text_hash: String::new(),
         suggestions: suggestions.clone(),
         quota: QuotaState { used: 0.0, limit: 0.0 },
+        unknown: None,
+        text_epoch: None,
+        decisions_revision: None,
+        settings_revision: None,
     };
     {
         let mut panel = lock(&state.panel);
@@ -1298,6 +1380,7 @@ mod tests {
             reason: String::new(),
             meaning_change: false,
             meaning: None,
+            decision_key: None,
             ipa: None,
         }
     }

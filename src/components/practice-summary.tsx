@@ -1,60 +1,74 @@
-import Link from "next/link";
-import type { PracticeSessionFinishResponse } from "@/shared/contracts";
+import type { PracticeSessionFinishResponse, PracticeSessionFinishWord } from "@/shared/contracts";
+import { exampleSegments } from "@/lib/example-segments";
 import "./practice-summary.css";
 
-// Words practised in the finished round, in session order. Rendered inside the
-// practice end screen below the existing title and summary; it never repeats
-// them, it only lists what happened to each answered word. Every word stays
-// visible: the page scrolls, the list does not.
-export function PracticeSummary({ words }: { words: PracticeSessionFinishResponse["words"] }) {
-  if (!words || words.length === 0) return null;
-  return (
-    <section className="practice-summary" aria-label="Words in this round">
-      <ul className="practice-summary-list">
-        {words.map((entry, index) => {
-          // An unchecked answer never moved anything, so it is shown with its
-          // plain state and a "Not checked" mark instead of any transition.
-          // The position keeps keys unique when one word is asked twice.
-          const moved = entry.checked && entry.beforeStatus !== entry.status;
-          return (
-            <li key={`${index}-${entry.word}`} className="practice-summary-item">
-              <span className="practice-summary-word">{entry.word}</span>
-              <span className="practice-summary-state" data-outcome={entry.outcome}>
-                {stateText(entry, moved)}
-              </span>
-              <span className="practice-summary-return">{returnText(entry.comesBackText)}</span>
-            </li>
-          );
-        })}
-      </ul>
-      <p className="practice-summary-note">Use these words in your writing to make them active.</p>
-      <Link className="practice-summary-link" href="/words">My words</Link>
-    </section>
-  );
-}
+type Mark = "correct" | "almost" | "wrong" | "none";
 
-// One plain line per word: how the answer went, then where the word stands.
-// Older summaries carry no outcome and keep the plain state text.
-function stateText(entry: NonNullable<PracticeSessionFinishResponse["words"]>[number], moved: boolean): string {
-  const place = moved ? `${labelFor(entry.beforeStatus)} → ${labelFor(entry.status)}` : labelFor(entry.status);
-  if (!entry.note) return entry.checked ? place : `${labelFor(entry.status)} · Not checked`;
-  // A skipped or unchecked task moved nothing, so only the note is shown.
-  return entry.checked ? `${entry.note} · ${place}` : entry.note;
-}
+const MARKS: Record<Mark, { label: string; path: string }> = {
+  correct: { label: "Correct", path: "M5 12.5l4.5 4.5L19 7.5" },
+  almost: { label: "Almost", path: "M6 12h12" },
+  wrong: { label: "Not quite", path: "M6 6l12 12M18 6L6 18" },
+  none: { label: "Not counted", path: "M6 12h12" },
+};
 
-function labelFor(status: string): string {
-  if (status === "ready") return "Ready to use";
-  if (status === "active") return "Active";
-  if (status === "hidden") return "Hidden";
-  return "Learning";
+// Older stored summaries carry no outcome; they are shown without a verdict.
+function markFor(entry: PracticeSessionFinishWord): Mark {
+  if (!entry.checked) return "none";
+  if (entry.outcome === "missed") return "wrong";
+  if (entry.outcome === "almost") return "almost";
+  return entry.outcome ? "correct" : "none";
 }
 
 // A word that kept its schedule says so in plain words instead of repeating
 // the system text.
 export const SAME_SCHEDULE_TEXT = "same as before";
-function returnText(text: string): string {
+function dueText(text: string): string {
   if (text === "No schedule change") return SAME_SCHEDULE_TEXT;
-  // "tomorrow", "in 3 days" and "later today" read as a return date.
-  if (/^(tomorrow|later today|in \d+ days)$/.test(text)) return `back ${text}`;
-  return text;
+  if (text === "Comes back next round") return "back next round";
+  if (text === "Hidden from practice") return "hidden";
+  return `back ${text}`;
+}
+
+// What the learner did with the word, then when it returns. Older stored
+// summaries carry only a bare verdict, which the mark already shows.
+const BARE_VERDICTS = new Set(["Correct", "Right, with a hint", "Almost right", "Missed", "Marked as not known"]);
+function resultText(entry: PracticeSessionFinishWord): string {
+  const due = dueText(entry.comesBackText);
+  return entry.note && !BARE_VERDICTS.has(entry.note) ? `${entry.note} \u00B7 ${due}` : due;
+}
+
+// The words of the finished round: verdict, word, what happened and when it is due. A row
+// opens to the meaning and example the learner saw on its answer card.
+export function PracticeSummary({ words }: { words: PracticeSessionFinishResponse["words"] }) {
+  if (!words || words.length === 0) return null;
+  return (
+    <ul className="practice-summary" aria-label="Words in this round">
+      {words.map((entry, index) => {
+        const mark = markFor(entry);
+        const row = (
+          <>
+            <span className="practice-summary-mark" data-mark={mark} role="img" aria-label={MARKS[mark].label}>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d={MARKS[mark].path} /></svg>
+            </span>
+            <span className="practice-summary-word">{entry.word}</span>
+            <span className="practice-summary-return">{resultText(entry)}</span>
+          </>
+        );
+        // The position keeps keys unique when one word is asked twice.
+        return (
+          <li key={`${index}-${entry.word}`} className="practice-summary-item">
+            {entry.meaning || entry.example ? (
+              <details>
+                <summary className="practice-summary-row">{row}</summary>
+                <div className="practice-summary-more">
+                  {entry.meaning ? <span>{entry.meaning}</span> : null}
+                  {entry.example ? <p>{exampleSegments(entry.example, entry.word).map((part, i) => part.target ? <strong key={i}>{part.text}</strong> : <span key={i}>{part.text}</span>)}</p> : null}
+                </div>
+              </details>
+            ) : <div className="practice-summary-row">{row}</div>}
+          </li>
+        );
+      })}
+    </ul>
+  );
 }

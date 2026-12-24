@@ -1,5 +1,7 @@
-//! A problem that lasts until it is fixed: a provider key the provider does
-//! not accept, a missing key, or gloss's own server not answering. The card,
+//! Why the last check did not finish: a provider key the provider does not
+//! accept, a missing key or model, gloss's own server not answering, a version
+//! that no longer fits, or an answer that never came. It lasts until a check
+//! succeeds, so an unchecked text is never shown as a good one. The card,
 //! the suggestion window, the badge and the menu bar icon all read this one
 //! record, so they say the same thing and clear together. A provider pause
 //! has its own deadline and is not stored here.
@@ -13,7 +15,12 @@ use crate::api::ApiError;
 pub enum Kind {
     KeyRejected,
     KeyMissing,
+    NoModel,
+    Quota,
     Offline,
+    CheckFailed,
+    UpdateApp,
+    UpdateServer,
 }
 
 impl Kind {
@@ -21,7 +28,20 @@ impl Kind {
         match self {
             Kind::KeyRejected => "key_rejected",
             Kind::KeyMissing => "key_missing",
+            Kind::NoModel => "no_model",
+            Kind::Quota => "quota",
             Kind::Offline => "offline",
+            Kind::CheckFailed => "check_failed",
+            Kind::UpdateApp | Kind::UpdateServer => "update",
+        }
+    }
+
+    /// Which side is too old, for the shared "update" status line.
+    fn target(self) -> Option<&'static str> {
+        match self {
+            Kind::UpdateApp => Some("update_app"),
+            Kind::UpdateServer => Some("update_server"),
+            _ => None,
         }
     }
 }
@@ -44,19 +64,27 @@ fn provider_name(message: &str) -> Option<String> {
     (!name.is_empty() && name.len() <= 24 && name.split(' ').count() <= 2).then_some(name)
 }
 
-/// What an error means for the person, or None when it is not a lasting
-/// problem (a pause, a quota, a bad answer).
+/// What an error means for the person, or None when nothing went wrong: a
+/// provider pause has its own notice, forgotten texts and a private field are
+/// the person's own choice, and so is AI switched off.
 pub fn classify(error: &ApiError) -> Option<Problem> {
-    match error {
-        ApiError::Network => Some(Problem { kind: Kind::Offline, provider: None }),
-        ApiError::Server { code, message } if code == "provider_key_rejected" => {
-            Some(Problem { kind: Kind::KeyRejected, provider: provider_name(message) })
-        }
-        ApiError::Server { code, .. } if code == "provider_key_missing" => {
-            Some(Problem { kind: Kind::KeyMissing, provider: None })
-        }
-        _ => None,
-    }
+    let kind = match error {
+        // No session means the app's own engine did not answer.
+        ApiError::Network | ApiError::Unauthorized => Kind::Offline,
+        ApiError::ProviderPaused { .. } | ApiError::TextsForgotten { .. } => return None,
+        ApiError::Server { code, message } => match code.as_str() {
+            "writing_paused" | "ai_disabled" => return None,
+            "provider_key_rejected" => {
+                return Some(Problem { kind: Kind::KeyRejected, provider: provider_name(message) });
+            }
+            "provider_key_missing" => Kind::KeyMissing,
+            "model_not_selected" => Kind::NoModel,
+            "quota_exceeded" | "budget_exhausted" => Kind::Quota,
+            _ => Kind::CheckFailed,
+        },
+        _ => Kind::CheckFailed,
+    };
+    Some(Problem { kind, provider: None })
 }
 
 fn lock() -> std::sync::MutexGuard<'static, Option<Problem>> {
@@ -73,6 +101,26 @@ pub fn note(error: &ApiError) -> bool {
     changed
 }
 
+/// The version check: `notice` is one of the two update sentences of
+/// `compat.rs`, or None when the app and its server fit again.
+pub fn note_update(notice: Option<&str>) {
+    let mut current = lock();
+    if let Some(notice) = notice {
+        let kind = if notice == crate::compat::UPDATE_SERVER_NOTICE { Kind::UpdateServer } else { Kind::UpdateApp };
+        *current = Some(Problem { kind, provider: None });
+    } else if current.as_ref().is_some_and(|problem| problem.kind.target().is_some()) {
+        *current = None;
+    }
+}
+
+/// The server answered, though no model was asked: only "offline" is over.
+pub fn clear_offline() {
+    let mut current = lock();
+    if current.as_ref().is_some_and(|problem| problem.kind == Kind::Offline) {
+        *current = None;
+    }
+}
+
 /// A check succeeded: the problem is gone. Returns true when it changed.
 pub fn clear() -> bool {
     lock().take().is_some()
@@ -82,10 +130,13 @@ pub fn active() -> bool {
     lock().is_some()
 }
 
-/// The view-model field the card and window read: null or {kind, provider}.
+/// The view-model field the card and window read: null or {kind, provider,
+/// target}.
 pub fn json() -> serde_json::Value {
     match lock().as_ref() {
-        Some(problem) => serde_json::json!({ "kind": problem.kind.as_str(), "provider": problem.provider }),
+        Some(problem) => serde_json::json!({
+            "kind": problem.kind.as_str(), "provider": problem.provider, "target": problem.kind.target(),
+        }),
         None => serde_json::Value::Null,
     }
 }
@@ -109,11 +160,16 @@ mod tests {
     }
 
     #[test]
-    fn classifies_only_lasting_problems() {
+    fn classifies_every_check_that_did_not_finish() {
         assert_eq!(classify(&ApiError::Network).map(|p| p.kind), Some(Kind::Offline));
         assert_eq!(classify(&server("provider_key_missing", "x")).map(|p| p.kind), Some(Kind::KeyMissing));
-        assert_eq!(classify(&server("quota_exceeded", "x")), None);
-        assert_eq!(classify(&ApiError::BadResponse), None);
+        assert_eq!(classify(&ApiError::Unauthorized).map(|p| p.kind), Some(Kind::Offline));
+        assert_eq!(classify(&server("model_not_selected", "x")).map(|p| p.kind), Some(Kind::NoModel));
+        assert_eq!(classify(&server("quota_exceeded", "x")).map(|p| p.kind), Some(Kind::Quota));
+        assert_eq!(classify(&server("internal", "x")).map(|p| p.kind), Some(Kind::CheckFailed));
+        assert_eq!(classify(&ApiError::BadResponse).map(|p| p.kind), Some(Kind::CheckFailed));
+        assert_eq!(classify(&server("writing_paused", "x")), None);
+        assert_eq!(classify(&server("ai_disabled", "x")), None);
         assert_eq!(classify(&ApiError::ProviderPaused { retry_at_ms: 5, fallback_configured: None }), None);
     }
 
@@ -135,6 +191,22 @@ mod tests {
         assert!(!note(&server("provider_key_rejected", "Groq")), "same problem is not a change");
         assert!(clear());
         assert!(json().is_null());
+        assert!(!active());
+
+        note_update(Some(crate::compat::UPDATE_SERVER_NOTICE));
+        assert_eq!(json()["kind"], "update");
+        assert_eq!(json()["target"], "update_server");
+        note_update(Some(crate::compat::UPDATE_APP_NOTICE));
+        assert_eq!(json()["target"], "update_app");
+        clear_offline();
+        assert!(active(), "an answer from memory does not fix a version");
+        note_update(None);
+        assert!(!active());
+
+        assert!(note(&ApiError::Network));
+        note_update(None);
+        assert!(active(), "fitting versions say nothing about the connection");
+        clear_offline();
         assert!(!active());
     }
 

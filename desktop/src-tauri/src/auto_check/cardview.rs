@@ -437,6 +437,7 @@ mod tests {
             reason: "Correct the sentence".into(),
             meaning_change: false,
             meaning: None,
+            decision_key: None,
             ipa: None,
         }
     }
@@ -505,6 +506,7 @@ Their is many reasons why we should of left earlier.";
             reason: "Correct the sentence".into(),
             meaning_change: false,
             meaning: None,
+            decision_key: None,
             ipa: None,
         });
         let groups = sentence_groups(COUNT_TEXT, &suggestions, |_| false);
@@ -609,6 +611,7 @@ Their is many reasons why we should of left earlier.";
             reason: hunk["reason"].as_str().unwrap_or("").into(),
             meaning_change: hunk["meaningChange"].as_bool().unwrap_or(false),
             meaning: None,
+            decision_key: None,
             ipa: None,
         }
     }

@@ -631,12 +631,8 @@ describe("realtime speech stream bridge", () => {
     const otherCookie = cookieHeader(foreign.sessionToken);
     expect((await poll(stream.sessionId, 0, otherCookie)).status).toBe(404);
     expect((await poll(stream.sessionId, 0, {})).status).toBe(401);
-
-    const crossOrigin = await start(startInput(), {
-      ...cookieHeader(),
-      origin: "https://attacker.example",
-    });
-    expect(crossOrigin.status).toBe(403);
+    // Reading events also counts the dictated words, so another site may not start that read.
+    expect((await poll(stream.sessionId, 0, { ...cookieHeader(), origin: "https://attacker.example" })).status).toBe(403);
   });
 
   it("rejects oversized, out-of-order and over-paced PCM without forwarding the offending frame", async () => {

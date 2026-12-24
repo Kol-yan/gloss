@@ -21,6 +21,7 @@ fn suggestion(start: usize, end: usize, original: &str) -> Suggestion {
         reason: String::new(),
         meaning_change: false,
         meaning: None,
+        decision_key: None,
         ipa: None,
     }
 }

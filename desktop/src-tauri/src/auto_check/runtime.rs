@@ -328,10 +328,6 @@ static PARAMETERIZED_ATTRIBUTE_FIELDS: LazyLock<Mutex<HashSet<u64>>> = LazyLock:
 /// When changed sentences last went to the model, per field; fed on every
 /// keystroke, read after each local check answered.
 static MODEL: LazyLock<Mutex<ModelSchedule>> = LazyLock::new(|| Mutex::new(ModelSchedule::default()));
-/// Last text change per field token (monotonic time). An unfinished sentence
-/// under the caret waits 2.5s of inactivity before it may go out; anything
-/// else goes after the 800ms pause.
-static LAST_TEXT_CHANGE: LazyLock<Mutex<Option<(u64, Instant)>>> = LazyLock::new(|| Mutex::new(None));
 thread_local! {
     // Main thread only: the AppKit subscriptions of the running reader.
     static SUBSCRIPTIONS: RefCell<Option<events::Subscriptions>> = const { RefCell::new(None) };
@@ -945,6 +941,46 @@ const OWNERSHIP_RECHECK: Duration = Duration::from_millis(400);
 /// often. Hiding a window has no observer notification, so the timer is what
 /// finds it; the check reads the source window's metadata only.
 const SOURCE_RECHECK: Duration = Duration::from_millis(250);
+/// A click can move the focus before the window under it reports its final
+/// state. The first look then refuses the badge, and nothing drawn means no
+/// other timer: these looks bring the badge back without a new event.
+const SOURCE_RETRY_DELAYS: [Duration; 6] = [
+    Duration::from_millis(60),
+    Duration::from_millis(120),
+    Duration::from_millis(250),
+    Duration::from_millis(500),
+    Duration::from_millis(1000),
+    Duration::from_millis(2000),
+];
+
+/// Right after a click the app can answer that nothing has focus. No other
+/// notice has to follow, so the focus is read again a few times.
+const FOCUS_RETRY_DELAYS: [Duration; 3] =
+    [Duration::from_millis(150), Duration::from_millis(500), Duration::from_millis(1500)];
+
+/// The next look for a focus that an app in front did not report.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FocusRetry {
+    at: Instant,
+    pid: i32,
+    attempt: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SourceRetry {
+    at: Instant,
+    fixes: usize,
+}
+
+/// Whether a caret notice came with a real scroll. `known_end` is where the
+/// text read last ends. A range with the same start that already reached the
+/// end of the text only follows an edit there; the edit measures by itself.
+fn caret_scrolled(measured: Option<Option<(usize, usize)>>, current: Option<(usize, usize)>, known_end: usize) -> bool {
+    match (measured, current) {
+        (Some(Some((start, length))), Some((now, _))) if start == now && start + length >= known_end => false,
+        (measured, current) => measured != Some(current),
+    }
+}
 
 /// Pure recheck policy for a denied surface: armed on every security clear,
 /// fired once, disarmed by any refresh that runs on an allowed surface.
@@ -1131,6 +1167,11 @@ struct Reader {
     source_window: Option<windows::windows_source::SourceWindow>,
     /// Next recheck of the source window while something is drawn for it.
     source_watch_at: Option<Instant>,
+    /// The badge of a field whose window could not be verified yet: shown as
+    /// soon as a bounded recheck verifies it.
+    source_retry: Option<SourceRetry>,
+    source_retry_attempts: usize,
+    focus_retry: Option<FocusRetry>,
     hover: Hover,
     /// The exact visible word under the pointer when the card was armed.
     /// The open card keeps this anchor through content refreshes.
@@ -1144,6 +1185,10 @@ struct Reader {
     projection_sequence: u64,
     check_started: Instant,
     check_trigger: &'static str,
+    /// Why the reader asked for the current local check: a real focus or a
+    /// text change in the same field. The webview labels model requests
+    /// from this instead of guessing from detach state.
+    check_origin: CheckOrigin,
     check_show: Option<windows::WindowShow>,
     overlay_check_show: Option<windows::WindowShow>,
     /// Dismissed suggestions, remembered by content so they do not come
@@ -1257,6 +1302,9 @@ impl Reader {
             field_pid: None,
             source_window: None,
             source_watch_at: None,
+            source_retry: None,
+            source_retry_attempts: 0,
+            focus_retry: None,
             hover: Hover::default(),
             hover_word: None,
             hover_exit_point: None,
@@ -1267,6 +1315,7 @@ impl Reader {
             projection_sequence: 0,
             check_started: Instant::now(),
             check_trigger: "check-start",
+            check_origin: CheckOrigin::Focus,
             check_show: None,
             overlay_check_show: None,
             dismissals: Dismissals::default(),
@@ -1365,6 +1414,8 @@ impl Reader {
             self.provider_pause_deadline,
             self.test_model_deadline(),
             self.source_watch_at,
+            self.source_retry.map(|retry| retry.at),
+            self.focus_retry.map(|retry| retry.at),
             self.badge_return_recheck_at,
         ]
         .into_iter()
@@ -1452,13 +1503,21 @@ impl Reader {
 
     /// A missing frontmost app gives us no target. Keep the sentence cache
     /// unless a separate protection (such as secure input) actually denies.
-    fn clear_blocked_surface(&mut self) {
+    fn clear_blocked_surface(&mut self, now: Instant) {
         let no_target = self
             .with_state(|state| state.platform.focused_app().is_none() && Self::surface_allowed(state, ""))
             .unwrap_or(false);
         if no_target {
             self.privacy_retry.refreshed();
+            let next = match (self.field.as_ref().and(self.field_pid), self.focus_retry) {
+                (Some(pid), _) => Some((pid, 0)),
+                (None, Some(retry)) if now >= retry.at => Some((retry.pid, retry.attempt + 1)),
+                _ => None,
+            };
             self.clear_drawn(CompactHideReason::FocusLost);
+            if let Some((pid, attempt)) = next {
+                self.arm_focus_retry(pid, attempt, now);
+            }
         } else {
             self.denied_clear();
         }
@@ -1588,6 +1647,7 @@ impl Reader {
                     || state.platform.app_name(frontmost).is_some_and(|name| suppressed(&name))
             })
             .unwrap_or(false);
+        self.focus_retry = None;
         if soft {
             self.soft_detach();
         } else {
@@ -1610,7 +1670,7 @@ impl Reader {
         // their show paths gate themselves, so an idle mouse move costs no
         // privacy check.
         if handle_needs_gate(&event) && self.reading_is_blocked() {
-            self.clear_blocked_surface();
+            self.clear_blocked_surface(now);
             return;
         }
         if self.sync_provider_pause(now) {
@@ -1741,7 +1801,7 @@ impl Reader {
         // A security transition switches the reader off until the surface is
         // allowed again; no timer may draw or measure in between.
         if self.reading_is_blocked() {
-            self.clear_blocked_surface();
+            self.clear_blocked_surface(now);
             return;
         }
         if pause_changed {
@@ -1766,6 +1826,12 @@ impl Reader {
         }
         if self.source_watch_at.is_some_and(|at| now >= at) {
             self.check_source_window(now);
+        }
+        if self.source_retry.is_some_and(|retry| now >= retry.at) {
+            self.retry_source_window(now);
+        }
+        if self.focus_retry.is_some_and(|retry| now >= retry.at) {
+            self.retry_focus(now);
         }
         if self.badge_return_recheck_at.is_some_and(|at| now >= at) {
             self.badge_return_recheck_at = None;
@@ -1838,7 +1904,7 @@ impl Reader {
         }
         // Never observe, probe or read a protected surface.
         if !self.writing_access_allowed() {
-            self.clear_blocked_surface();
+            self.clear_blocked_surface(Instant::now());
             return;
         }
         self.privacy_retry.refreshed();
@@ -2184,7 +2250,12 @@ impl Reader {
         // dismissals so returning to unchanged text needs no model request.
         // Denied and secure surfaces take the hard `security_clear` path.
         let (frame, text_role) = unreadable.unwrap_or((None, false));
+        let lost = self.field.is_some().then_some(self.field_pid).flatten();
         self.clear_current_field(CompactHideReason::FocusLost);
+        let front = self.with_state(|state| state.platform.focused_app().map(|app| app.pid)).flatten();
+        if let Some(pid) = lost.filter(|pid| unreadable.is_none() && front == Some(*pid)) {
+            self.arm_focus_retry(pid, 0, Instant::now());
+        }
         if text_role && self.level() == Some(Level::C) {
             self.show_unavailable(frame);
         }
@@ -2375,25 +2446,29 @@ impl Reader {
         self.badge_return_recheck_at = None;
         let same_element = self.field.as_ref().and_then(|current| same_field_element(current, &field));
         let same_field = same_element == Some(true);
+        let editable_changed =
+            same_field && self.field.as_ref().is_some_and(|current| current.editable != field.editable);
+        let check_focus_changed = !same_field || editable_changed;
         self.hide_context.same_element = same_element;
         // The watcher holds the text it last checked; before any record exists
         // the retained field is the text the learner left, so an edit is still
         // seen on the first read after a return.
-        let previous = self.field.as_ref().filter(|_| same_field).map(|current| {
-            with_watcher(|watcher| {
-                watcher
-                    .field
-                    .as_ref()
-                    .filter(|watched| watched.token == current.token)
-                    .map(|watched| watched.value.clone())
-            })
-            .unwrap_or_else(|| current.value.clone())
-        });
+        let previous =
+            self.field.as_ref().filter(|_| same_field && field.editable && !editable_changed).map(|current| {
+                with_watcher(|watcher| {
+                    watcher
+                        .field
+                        .as_ref()
+                        .filter(|watched| watched.token == current.token)
+                        .map(|watched| watched.value.clone())
+                })
+                .unwrap_or_else(|| current.value.clone())
+            });
         let text_changed = previous.as_ref().is_some_and(|previous| previous != &field.value);
         // A read of the same, unchanged field is not a change: the badge
         // return must survive it, because the source's own activation read
         // can land before or after the confirmed source press.
-        if !same_field || text_changed {
+        if check_focus_changed || text_changed {
             BADGE_RETURN_ARMED.store(false, std::sync::atomic::Ordering::SeqCst);
             set_badge_focus_return(None);
         }
@@ -2405,7 +2480,9 @@ impl Reader {
                 field.slice.is_some()
             );
         }
-        let actions = with_watcher(|watcher| update_focus(watcher, Some((field.value.clone(), field.token)), now));
+        let actions = with_watcher(|watcher| {
+            update_focus(watcher, field.editable.then(|| (field.value.clone(), field.token)), now)
+        });
         // Every keystroke restarts the model pause; the schedule answers
         // after the local check for the same text completes. A fresh focus
         // on a nonempty field arms the model too, so the first text never
@@ -2413,35 +2490,35 @@ impl Reader {
         // only detach the pause: answers and requests in session memory stay.
         #[cfg(test)]
         if self.app.is_none() {
-            let previous_token = (!same_field).then(|| self.field.as_ref().map(|field| field.token)).flatten();
-            apply_focus_pause(
-                &mut lock(&MODEL),
-                previous_token,
-                same_field,
-                text_changed,
-                field.token,
-                &field.value,
-                now,
-            );
+            let mut schedule = lock(&MODEL);
+            let previous_token = self.field.as_ref().map(|field| field.token);
+            if field.editable {
+                apply_focus_pause(
+                    &mut schedule,
+                    previous_token.filter(|_| check_focus_changed),
+                    !check_focus_changed,
+                    text_changed,
+                    field.token,
+                    &field.value,
+                    now,
+                );
+            } else if let Some(token) = previous_token {
+                schedule.detach(token);
+            }
         }
         let lease_changed = self.field.as_ref().is_some_and(|current| current.token != field.token);
-        if text_changed {
-            // AX value changes also come from automation. They settle the
-            // typing timer, but post-forget authorization needs an explicit
-            // check until the source provides trusted input provenance.
-            *lock(&LAST_TEXT_CHANGE) = Some((field.token, now));
-        }
-        if !same_field || text_changed || lease_changed {
+        if check_focus_changed || text_changed || lease_changed {
             self.with_state(|state| crate::text_epoch::clear_authorizations(state));
             if let (Some(app), Some(current)) = (self.app(), self.field.as_ref()) {
                 let _ = app.emit_to("settings", "automatic-check-detach", current.token);
             }
             self.check_started = now;
             self.check_trigger = self.hide_context.trigger.unwrap_or("field-read");
+            self.check_origin = if text_changed { CheckOrigin::Typing } else { CheckOrigin::Focus };
             self.projection_sequence = 0;
             self.overlay_check_show = None;
         }
-        if !same_field {
+        if check_focus_changed {
             self.projection = None;
         }
         if let Some(previous) = previous.as_ref().filter(|_| text_changed) {
@@ -2471,10 +2548,12 @@ impl Reader {
             observation.set_value_target(Some(field.token));
         }
         keep_field(&field);
+        self.focus_retry = None;
         self.field = Some(field);
         self.field_pid = self.front.as_ref().map(|front| front.pid);
         // A new field captures its source window before anything is drawn.
         if !same_field {
+            self.source_retry_attempts = 0;
             self.source_window = self.front.as_ref().and_then(|front| self.capture_source(front.pid));
         }
         if self.field.as_ref().is_some_and(|field| field.dom_backed) {
@@ -2482,7 +2561,7 @@ impl Reader {
         } else {
             self.ownership_retry = PrivacyRetry::default();
         }
-        let line_actions = if !same_field {
+        let line_actions = if check_focus_changed {
             self.marks.clear();
             self.suggestions.clear();
             self.layout = Layout::default();
@@ -2510,7 +2589,7 @@ impl Reader {
         };
         self.apply(line_actions, if text_changed { "source-edited" } else { "source-field-changed" });
         for action in actions {
-            if same_field && action == Action::HideBadge {
+            if !check_focus_changed && action == Action::HideBadge {
                 let retained = self.sentence_groups().len();
                 if retained > 0 {
                     self.set_badge(Some(retained), "source-edited");
@@ -2723,32 +2802,15 @@ impl Reader {
     }
 
     /// One info line per accepted published list, including an empty one.
-    /// `titles` names only the fixed row types; `GLOSS_DEBUG_ROWS=1` appends
-    /// the replacement pairs as one JSON array on the same physical line. The
-    /// raw field text, provider reasons and context are never logged, and a
-    /// fragment containing the whole non-empty field is hidden.
-    fn log_published_suggestions(&self, rows: &[ResolvedRow<'_>], text: &str) {
+    /// `titles` names only the fixed row types. The raw field text, provider
+    /// reasons, context and replacement values are never logged, also with
+    /// `GLOSS_DEBUG_ROWS=1`.
+    fn log_published_suggestions(&self, rows: &[ResolvedRow<'_>]) {
         let fix_all = self.fixable_row_ids(rows).len();
         let titles: Vec<_> = rows.iter().map(|row| published_row_title(row.row)).collect();
         let titles = serde_json::json!(titles);
         let count = rows.len();
-        if std::env::var("GLOSS_DEBUG_ROWS").as_deref() == Ok("1") {
-            let whole_field = text.trim();
-            let pairs: Vec<serde_json::Value> = rows
-                .iter()
-                .map(|row| {
-                    let suggestion = &row.row.suggestion;
-                    serde_json::json!({
-                        "old": published_pair_value(suggestion["original"].as_str().unwrap_or(""), whole_field),
-                        "new": published_pair_value(suggestion["replacement"].as_str().unwrap_or(""), whole_field),
-                    })
-                })
-                .collect();
-            let pairs = serde_json::json!(pairs);
-            log::info!("[gloss] suggestions-published rows={count} fix_all={fix_all} titles={titles} pairs={pairs}");
-        } else {
-            log::info!("[gloss] suggestions-published rows={count} fix_all={fix_all} titles={titles}");
-        }
+        log::info!("[gloss] suggestions-published rows={count} fix_all={fix_all} titles={titles}");
     }
 
     /// The fixable projection ids that still resolve to a visible, not
@@ -2807,16 +2869,9 @@ impl Reader {
         let window = geometry::geometry(field)?.visible?;
         let (start, end) = PositionMap::new(&field.value).raw_range(group.start, group.end)?;
         let offset = field.slice.unwrap_or(0);
-        let pieces = underlines::split_by_lines(
-            start + offset,
-            end + offset,
-            |index| geometry::line_for_index(field, index),
-            |line| geometry::range_for_line(field, line),
-        );
-        let highlights = pieces
+        let highlights = geometry::Pass::new(field)
+            .lines(start + offset, end + offset)
             .into_iter()
-            .take(underlines::MAX_REQUESTS)
-            .filter_map(|(from, to)| geometry::bounds_for_range(field, from, to - from))
             .filter(|rect| rect.width > 0.0 && rect.height > 0.0)
             .map(|rect| overlay::Highlight { rect: underlines::in_window(window, rect) })
             .collect();
@@ -3088,6 +3143,63 @@ impl Reader {
         }
     }
 
+    /// Looks again at a window that could not be verified when its badge was
+    /// due. The focus is read again first, so the badge only comes back for
+    /// the field that is still in front.
+    fn retry_source_window(&mut self, now: Instant) {
+        let Some(retry) = self.source_retry.take() else { return };
+        let Some(token) = self.field.as_ref().map(|field| field.token) else { return };
+        let front = self.with_state(|state| state.platform.focused_app().map(|app| app.pid)).flatten();
+        if front.is_none() || front != self.field_pid {
+            // Between two windows gloss itself can be in front for a moment.
+            // The field is kept, so the next look may find it.
+            self.arm_source_retry(retry.fixes, now);
+            return;
+        }
+        self.refresh();
+        if self.field.as_ref().map(|field| field.token) != Some(token) {
+            return;
+        }
+        if let Some(window) = front.and_then(|pid| self.capture_source(pid)) {
+            self.source_window = Some(window);
+        }
+        if self.source_check() != Some(true) {
+            self.arm_source_retry(retry.fixes, now);
+            return;
+        }
+        self.set_badge(Some(retry.fixes), "source-verified");
+        let actions = self.lines.counted(self.level() == Some(Level::A) && !self.marks.is_empty());
+        self.apply(actions, "source-verified");
+    }
+
+    /// Reads the focus again after an empty answer of the app in front. Only
+    /// that app is asked, and any field that was found meanwhile ends it.
+    fn retry_focus(&mut self, now: Instant) {
+        let Some(retry) = self.focus_retry.take() else { return };
+        let front = self.with_state(|state| state.platform.focused_app().map(|app| app.pid)).flatten();
+        if self.field.is_some() || front != Some(retry.pid) {
+            return;
+        }
+        self.refresh();
+        if self.field.is_none() {
+            self.arm_focus_retry(retry.pid, retry.attempt + 1, now);
+        }
+    }
+
+    fn arm_focus_retry(&mut self, pid: i32, attempt: usize, now: Instant) {
+        self.focus_retry = FOCUS_RETRY_DELAYS.get(attempt).map(|delay| FocusRetry { at: now + *delay, pid, attempt });
+    }
+
+    fn arm_source_retry(&mut self, fixes: usize, now: Instant) {
+        self.source_retry =
+            SOURCE_RETRY_DELAYS.get(self.source_retry_attempts).map(|delay| SourceRetry { at: now + *delay, fixes });
+        if self.source_retry.is_some() {
+            self.source_retry_attempts += 1;
+        } else {
+            log::info!("[gloss] window-show-refused surface=badge reason=unverified-source");
+        }
+    }
+
     /// Selection notice: same-field refresh with no new text never closes
     /// the compact (Chromium reposts selection on focus return); a real
     /// edit closes with `source-edited`.
@@ -3111,7 +3223,8 @@ impl Reader {
         }
         let Some(field) = self.field.as_ref() else { return };
         let Some(current) = geometry::geometry(field) else { return };
-        if self.frame_key.map(|key| key.visible_range) != Some(current.visible_range) {
+        let known_end = field.slice.unwrap_or(0) + field.value.encode_utf16().count();
+        if caret_scrolled(self.frame_key.map(|key| key.visible_range), current.visible_range, known_end) {
             let actions = self.lines.scrolled(now);
             self.apply(actions, "source-scrolled");
         }
@@ -3392,6 +3505,21 @@ impl Reader {
                     Some(Decision::Accepted { token: field.token, before: live_before, after: text.clone() });
                 let before = crate::text::normalize(&field.value);
                 let after = crate::text::normalize(&text);
+                // The exact applied edits (UTF-16 units into `before`): the
+                // server stores the derived answer per sentence after this
+                // verified write, and the webview derives its session answers
+                // from them instead of arming a model dispatch.
+                let mut applied_edits: Vec<crate::api::CheckMemoryAppliedEdit> = pending
+                    .indices
+                    .iter()
+                    .filter_map(|index| self.suggestions.get(*index))
+                    .map(|suggestion| crate::api::CheckMemoryAppliedEdit {
+                        start: suggestion.start,
+                        end: suggestion.end,
+                        replacement: suggestion.replacement.clone(),
+                    })
+                    .collect();
+                applied_edits.sort_by_key(|edit| edit.start);
                 self.suggestions = after_edit::shift_after_write(&before, &after, &self.suggestions, &pending.indices);
                 if let Some(current) = self.field.as_mut() {
                     current.value = text.clone();
@@ -3399,7 +3527,47 @@ impl Reader {
                 *lock(&LAST_FIELD) = self.field.clone();
                 self.marks = marks_for(&text, &self.suggestions);
                 self.refresh_after_edit();
-                self.refresh_current_check();
+                if let Some(app) = self.app() {
+                    // Bound at the proven write: session, epoch, revision,
+                    // generation and this field's grants. At a positive epoch
+                    // only exact authorized occurrences are posted (the
+                    // thread re-checks); twins are enumerated by occurrence.
+                    let mut per_sentence: Vec<(String, u32, Vec<crate::api::CheckMemoryAppliedEdit>)> = Vec::new();
+                    let mut occurrences: std::collections::HashMap<String, u32> = std::collections::HashMap::new();
+                    for sentence in super::ai_schedule::split_sentences(&before) {
+                        let occurrence = {
+                            let entry = occurrences.entry(sentence.text.clone()).or_insert(0);
+                            let value = *entry;
+                            *entry += 1;
+                            value
+                        };
+                        let sentence_start = utf16_offset(&before, sentence.start);
+                        let sentence_end = utf16_offset(&before, sentence.end);
+                        let edits: Vec<crate::api::CheckMemoryAppliedEdit> = applied_edits
+                            .iter()
+                            .filter(|edit| edit.start >= sentence_start && edit.end <= sentence_end)
+                            .map(|edit| crate::api::CheckMemoryAppliedEdit {
+                                start: edit.start - sentence_start,
+                                end: edit.end - sentence_start,
+                                replacement: edit.replacement.clone(),
+                            })
+                            .collect();
+                        if !edits.is_empty() {
+                            per_sentence.push((sentence.text.clone(), occurrence, edits));
+                        }
+                    }
+                    if let Some(bound) = capture_bound_check_memory_posts(&app, field.token) {
+                        spawn_check_memory_posts(app.clone(), bound, per_sentence, Vec::new());
+                    }
+                    if let Some(current) = self.field.as_ref() {
+                        dispatch_local_check_with_applied(
+                            &app,
+                            current,
+                            self.check_started.elapsed(),
+                            LocalCheckApplied { before: before.clone(), edits: applied_edits },
+                        );
+                    }
+                }
                 true
             }
             accept::Applied::Refused(refusal) => {
@@ -3472,6 +3640,16 @@ impl Reader {
                     }
                 }
             }
+            // Remember the dismissals server-side too (by decision key only),
+            // so the same fixes stay hidden in every client. Fire-and-forget:
+            // the local dismissal above already stands on its own.
+            let keys: Vec<String> = dismissed.iter().filter_map(|suggestion| suggestion.decision_key.clone()).collect();
+            if !keys.is_empty()
+                && let (Some(app), Some(field)) = (self.app(), self.field.as_ref())
+                && let Some(bound) = capture_bound_check_memory_posts(&app, field.token)
+            {
+                spawn_check_memory_posts(app, bound, Vec::new(), keys);
+            }
             log::info!("[gloss] as-you-type: card dismissed {} fixes in group {index}", dismissed.len());
         }
         self.refresh_after_edit();
@@ -3493,15 +3671,33 @@ impl Reader {
                 let Some(platform) = self.with_state(|state| state.platform.clone()) else {
                     return false;
                 };
+                let before_undo = crate::text::normalize(&field.value);
                 match accept::apply(platform.as_ref(), &field, &pending) {
                     accept::Applied::Written { text, .. } => {
                         log::info!("[gloss] as-you-type: accepted fix taken back");
+                        let after_undo = crate::text::normalize(&text);
+                        let edits = diff_edit(&before_undo, &after_undo);
                         if let Some(current) = self.field.as_mut() {
                             current.value = text;
                         }
                         *lock(&LAST_FIELD) = self.field.clone();
-                        // The restored sentence is checked again like any edit.
-                        self.refresh();
+                        // Undo derives like an apply (T16): the restored
+                        // sentence answer is already known, so no dispatch
+                        // goes to the model for it and no applied post goes
+                        // to the server (its source is already known there).
+                        // Local checks still run.
+                        if let Some(app) = self.app() {
+                            if let Some(current) = self.field.as_ref() {
+                                dispatch_local_check_with_applied(
+                                    &app,
+                                    current,
+                                    self.check_started.elapsed(),
+                                    LocalCheckApplied { before: before_undo, edits },
+                                );
+                            }
+                        } else {
+                            self.refresh();
+                        }
                         true
                     }
                     accept::Applied::Refused(refusal) => {
@@ -3706,7 +3902,7 @@ impl Reader {
         self.suggestions = self.dismissals.keep(text, suggestions);
         self.marks = marks_for(&field.value, &self.suggestions);
         let rows = self.resolved_rows();
-        self.log_published_suggestions(&rows, text);
+        self.log_published_suggestions(&rows);
         let total = rows.len();
         self.check_show = Some(windows::WindowShow {
             trigger: self.check_trigger,
@@ -3740,7 +3936,7 @@ impl Reader {
             return;
         }
         if let (Some(app), Some(field)) = (self.app(), self.field.as_ref()) {
-            dispatch_local_check(&app, field, self.check_started.elapsed());
+            dispatch_local_check(&app, field, self.check_started.elapsed(), self.check_origin);
         }
     }
 
@@ -3919,32 +4115,18 @@ impl Reader {
         };
         let offset = field.slice.unwrap_or(0);
         let units = offset + field.value.encode_utf16().count();
-        let fixes = visible_fixes(&self.marks, offset, current.visible_range, units);
-        let mut requests = 0usize;
+        let mut fixes = visible_fixes(&self.marks, offset, current.visible_range, units);
+        fixes.truncate(underlines::MAX_FIXES);
+        let mut pass = geometry::Pass::new(&field);
         let layout = underlines::layout(&fixes, units, current.visible, |fix| {
-            let pieces = underlines::split_by_lines(
-                fix.start,
-                fix.end,
-                |index| geometry::line_for_index(&field, index),
-                |line| geometry::range_for_line(&field, line),
-            );
-            let mut rects = Vec::new();
-            for (start, end) in pieces {
-                if requests >= underlines::MAX_REQUESTS {
-                    break;
-                }
-                requests += 1;
-                // No answer counts like a wrong answer.
-                rects.push(geometry::bounds_for_range(&field, start, end - start).unwrap_or(Rect {
-                    x: 0.0,
-                    y: 0.0,
-                    width: 0.0,
-                    height: 0.0,
-                }));
-            }
-            rects
+            let rects = pass.lines(fix.start, fix.end);
+            // No answer counts like a wrong answer.
+            if rects.is_empty() { vec![Rect { x: 0.0, y: 0.0, width: 0.0, height: 0.0 }] } else { rects }
         });
-        self.judge_answers(&layout);
+        let requests = pass.asked();
+        if pass.is_conclusive() {
+            self.judge_answers(&layout);
+        }
         self.layout = layout.clone();
         let lines: Vec<overlay::Line> = match current.visible {
             Some(window) if self.level() == Some(Level::A) => layout
@@ -4069,6 +4251,14 @@ impl Reader {
         // with no text role does not go through here.
         let verified = fixes.is_none() || self.field.is_none() || self.source_check() == Some(true);
         let reason = if fixes.is_some() && !verified { "unverified-source" } else { reason };
+        match fixes {
+            Some(fixes) if !verified => self.arm_source_retry(fixes, Instant::now()),
+            Some(_) => {
+                self.source_retry = None;
+                self.source_retry_attempts = 0;
+            }
+            None => self.source_retry = None,
+        }
         let fixes = fixes.filter(|_| verified);
         #[cfg(test)]
         {
@@ -4312,7 +4502,7 @@ impl Reader {
         // The pending check timer must not read the source while gloss's own
         // key window sits on it: same guard as the activation path, before
         // any app handle or focus read.
-        if self.own_key_now() {
+        if self.own_key_now() || self.field.as_ref().is_some_and(|field| !field.editable) {
             return;
         }
         let Some((pid, own_front, app_name, settings)) = self
@@ -4351,14 +4541,16 @@ impl Reader {
             self.take_field(field, &app_name);
             return;
         }
-        let Some(request) =
-            self.app().and_then(|app| local_check_request(&app, &field, self.check_started.elapsed())).or_else(|| {
+        let Some(request) = self
+            .app()
+            .and_then(|app| local_check_request(&app, &field, self.check_started.elapsed(), self.check_origin))
+            .or_else(|| {
                 // Headless tests run without an app: same request with no
                 // synced epoch, so the dispatch shape stays covered.
                 #[cfg(test)]
                 if self.app.is_none() {
                     let elapsed = self.check_started.elapsed();
-                    return headless_local_check_request(&field, elapsed);
+                    return headless_local_check_request(&field, elapsed, self.check_origin);
                 }
                 None
             })
@@ -4446,6 +4638,8 @@ impl Reader {
         set_badge_focus_return(None);
         self.badge_return_recheck_at = None;
         self.field_pid = None;
+        geometry::forget_runs();
+        self.focus_retry = None;
         self.source_window = None;
         self.source_watch_at = None;
         self.marks.clear();
@@ -4514,7 +4708,7 @@ impl Reader {
         }
         self.field = Some(field.clone());
         if let Some(app) = self.app() {
-            dispatch_local_check(&app, &field, self.check_started.elapsed());
+            dispatch_local_check(&app, &field, self.check_started.elapsed(), self.check_origin);
         }
         keep_field(&field);
         for action in actions {
@@ -4603,6 +4797,14 @@ fn probe_focus(focus: &Focus, read_time: Duration) -> (Verdict, Vec<(&'static st
             }
         }
     };
+    let verdict = probe::judge(&reading);
+    if verdict == Verdict::Level(Level::B)
+        && let Focus::Field(field) = focus
+        && geometry::text_refusal(field).is_some()
+    {
+        // This text gets no lines; the next field of the app still may.
+        return (Verdict::Retry, timings);
+    }
     if let Some(code) = probe::reason_for(&reading) {
         log::info!("[gloss] probe-reading {code}");
         if let Focus::Field(field) = focus {
@@ -4612,7 +4814,7 @@ fn probe_focus(focus: &Focus, read_time: Duration) -> (Verdict, Vec<(&'static st
             }
         }
     }
-    (probe::judge(&reading), timings)
+    (verdict, timings)
 }
 
 /// Emits the diagnostic once per retained field token. `names` is the only
@@ -4706,12 +4908,6 @@ fn published_row_title(row: &CheckRow) -> &'static str {
     }
 }
 
-/// A correction can span the entire field, including a rewrite that only
-/// adds text. Hide any pair value that contains the complete source.
-fn published_pair_value<'a>(value: &'a str, whole_field: &str) -> &'a str {
-    if !whole_field.is_empty() && crate::text::normalize(value).contains(whole_field) { "<hidden>" } else { value }
-}
-
 fn emit_check_reset(app: &AppHandle, generation: u64) {
     let _ = app.emit_to("settings", "automatic-check-reset", generation);
 }
@@ -4733,6 +4929,9 @@ fn canonical_auto_reason(raw: Option<&str>) -> &'static str {
     }
 }
 
+const MAX_AUTO_CHECK_SENTENCES: usize = 8;
+const MAX_MEMORY_ONLY_SENTENCES: usize = 256;
+
 pub async fn proofread_auto_check(
     state: &AppState,
     token: u64,
@@ -4744,11 +4943,13 @@ pub async fn proofread_auto_check(
     cache_hits: u32,
     known_epoch: u64,
     fresh: bool,
+    memory_only: bool,
 ) -> serde_json::Value {
     let deferred = || serde_json::json!({ "status": "deferred" });
     let reason = canonical_auto_reason(reason);
+    let max_sentences = if memory_only { MAX_MEMORY_ONLY_SENTENCES } else { MAX_AUTO_CHECK_SENTENCES };
     if sentences.is_empty()
-        || sentences.len() > 8
+        || sentences.len() > max_sentences
         || batch_text.encode_utf16().count() > 6000
         || batch_text != sentences.join(" ")
         || sentences
@@ -4757,7 +4958,7 @@ pub async fn proofread_auto_check(
     {
         return serde_json::json!({ "status": "failed" });
     }
-    let Some(field) = last_field().filter(|field| field.token == token) else { return deferred() };
+    let Some(field) = last_field().filter(|field| field.token == token && field.editable) else { return deferred() };
     let same_session = || lock(&MODEL).generation() == generation && state.settings().check_as_you_type;
     let allowed =
         || same_session() && state.platform.writing_access_allowed() && state.platform.writing_target_allowed(&field);
@@ -4774,25 +4975,30 @@ pub async fn proofread_auto_check(
             return serde_json::json!({ "status": "failed", "epoch": epoch });
         }
     }
-    let caret = (crate::text::normalize(&field.value) == text)
-        .then(|| crate::check::normalized_insertion_point(&field))
-        .flatten();
-    let unfinished = crate::check::unfinished_in_batch_at_caret(text, sentences, caret);
-    // An unfinished sentence under the caret waits 2.5s of inactivity;
-    // finished sentences go after the 800ms pause the webview already
-    // waited. The wait comes back as a retry hint, so the batch resumes
-    // without a new keystroke and without any HTTP attempt now.
-    if unfinished > 0 {
-        if let Some(retry_at_ms) = caret_hold_retry_at_ms(token) {
-            return serde_json::json!({ "status": "deferred", "retryAtMs": retry_at_ms });
-        }
-    }
+    let caret = if memory_only {
+        None
+    } else {
+        (crate::text::normalize(&field.value) == text)
+            .then(|| crate::check::normalized_insertion_point(&field))
+            .flatten()
+    };
+    let unfinished = if memory_only { 0 } else { crate::check::unfinished_in_batch_at_caret(text, sentences, caret) };
     let model_generation = lock(&MODEL).generation();
     let sent_session = state.session().map(|session| (session.token, session.cookie_name));
-    let result = crate::check::proofread_sentences_with_trigger(
-        state, batch_text, sentences, current, reason, unfinished, cache_hits, fresh, token, text,
-    )
-    .await;
+    let result = if memory_only {
+        crate::check::proofread_memory_sentences_with_trigger(
+            state, batch_text, sentences, current, reason, cache_hits, token, text,
+        )
+        .await
+    } else {
+        // A retry authorizes its exact scope like a deliberate check, but
+        // the fresh flag is reserved for explicit actions that request it.
+        let deliberate = fresh || reason == "retry";
+        crate::check::proofread_sentences_with_trigger(
+            state, batch_text, sentences, current, reason, unfinished, cache_hits, deliberate, token, text,
+        )
+        .await
+    };
     // No stale replies, even on a 409: the session may have been replaced
     // while the request was in flight, and a conflict for another session
     // must not teach this one a new epoch.
@@ -4809,9 +5015,46 @@ pub async fn proofread_auto_check(
         return deferred();
     }
     match result {
-        Ok(response) => {
-            crate::problem::clear();
-            serde_json::json!({ "status": "ready", "suggestions": response.suggestions, "textHash": response.text_hash })
+        Ok(mut response) => {
+            // Check-memory revisions ride on every ready reply when the
+            // server sends them: the webview adopts the epoch and settings
+            // revision, and learns the dismissal revision without a poll.
+            let revisions =
+                (response.text_epoch.take(), response.decisions_revision.take(), response.settings_revision.take());
+            let with_revisions = |mut value: serde_json::Value| {
+                if let Some(epoch) = revisions.0 {
+                    value["textEpoch"] = serde_json::json!(epoch);
+                }
+                if let Some(revision) = revisions.1 {
+                    value["decisionsRevision"] = serde_json::json!(revision);
+                }
+                if let Some(revision) = &revisions.2 {
+                    value["settingsRevision"] = serde_json::json!(revision);
+                }
+                value
+            };
+            if memory_only {
+                crate::problem::clear_offline();
+                let Some(unknown) = response.unknown.as_ref() else {
+                    log::info!("[gloss] as-you-type: memory lookup answer missing unknown");
+                    return serde_json::json!({ "status": "failed" });
+                };
+                if unknown.iter().any(|&index| index >= sentences.len()) {
+                    log::info!("[gloss] as-you-type: memory lookup answer out of range");
+                    return serde_json::json!({ "status": "failed" });
+                }
+                with_revisions(serde_json::json!({
+                    "status": "ready",
+                    "suggestions": response.suggestions,
+                    "textHash": response.text_hash,
+                    "unknown": unknown,
+                }))
+            } else {
+                crate::problem::clear();
+                with_revisions(
+                    serde_json::json!({ "status": "ready", "suggestions": response.suggestions, "textHash": response.text_hash }),
+                )
+            }
         }
         Err(crate::api::ApiError::TextsForgotten { epoch }) => {
             serde_json::json!({ "status": "failed", "epoch": epoch })
@@ -4819,27 +5062,28 @@ pub async fn proofread_auto_check(
         Err(crate::api::ApiError::ProviderPaused { retry_at_ms, .. }) => {
             serde_json::json!({ "status": "deferred", "retryAtMs": retry_at_ms })
         }
-        Err(crate::api::ApiError::Server { code, .. }) if code == "writing_paused" => deferred(),
+        Err(crate::api::ApiError::Server { code, .. }) if code == "writing_paused" => {
+            // Held because the server never told its text epoch: it did not
+            // answer, and the window must not call this text good.
+            if state.session().is_some_and(|session| crate::text_epoch::unreachable(state, &session)) {
+                crate::problem::note(&crate::api::ApiError::Network);
+            }
+            deferred()
+        }
         Err(error) => {
-            log::info!("[gloss] as-you-type: model proofread unavailable");
-            crate::problem::note(&error);
+            if memory_only {
+                log::info!("[gloss] as-you-type: memory lookup unavailable");
+                // The lookup asks no provider, so only the connection counts.
+                if matches!(error, crate::api::ApiError::Network | crate::api::ApiError::Unauthorized) {
+                    crate::problem::note(&error);
+                }
+            } else {
+                log::info!("[gloss] as-you-type: model proofread unavailable");
+                crate::problem::note(&error);
+            }
             serde_json::json!({ "status": "failed" })
         }
     }
-}
-
-/// When an unfinished sentence under the caret may go out: 2.5s after the
-/// last text change of this field. None when the text is older than that
-/// (or predates this run): a caret that just arrived is a focus, not typing.
-fn caret_hold_retry_at_ms(token: u64) -> Option<u64> {
-    const HOLD_MS: u128 = 2500;
-    let (_, changed_at) = lock(&LAST_TEXT_CHANGE).filter(|(changed_token, _)| *changed_token == token)?;
-    let elapsed = changed_at.elapsed();
-    if elapsed.as_millis() >= HOLD_MS {
-        return None;
-    }
-    let wait = Duration::from_millis(HOLD_MS.min(u64::MAX as u128) as u64).saturating_sub(elapsed);
-    Some(unix_deadline_for_monotonic(Instant::now() + wait))
 }
 
 /// A full cache hit serves a new capture without any HTTP attempt. The
@@ -4857,13 +5101,161 @@ pub fn note_auto_cache_hit(token: u64, generation: u64, hits: u32) {
     log::info!("[gloss] cache hits={hits} sent=0");
 }
 
-fn dispatch_local_check(app: &AppHandle, field: &TextField, elapsed: Duration) {
-    if let Some(request) = local_check_request(app, field, elapsed) {
+fn dispatch_local_check(app: &AppHandle, field: &TextField, elapsed: Duration, origin: CheckOrigin) {
+    if let Some(request) = local_check_request(app, field, elapsed, origin) {
         emit_local_check(app, field, request);
     }
 }
 
-fn local_check_request(app: &AppHandle, field: &TextField, elapsed: Duration) -> Option<LocalCheckRequest> {
+/// The post-write-back twin: the local check runs as on a focus request (it
+/// never arms a model dispatch by itself) and carries the applied edits so
+/// the webview derives the changed sentences instead of re-checking them.
+fn dispatch_local_check_with_applied(
+    app: &AppHandle,
+    field: &TextField,
+    elapsed: Duration,
+    applied: LocalCheckApplied,
+) {
+    if let Some(mut request) = local_check_request(app, field, elapsed, CheckOrigin::Focus) {
+        request.applied = Some(applied);
+        emit_local_check(app, field, request);
+    }
+}
+
+/// UTF-16 offset of a byte offset inside `text` (the unit every range on the
+/// wire uses, like the webview and the server).
+fn utf16_offset(text: &str, byte_offset: usize) -> usize {
+    text[..byte_offset.min(text.len())].encode_utf16().count()
+}
+
+/// The single edit that turns `before` into `after` (common prefix/suffix),
+/// in UTF-16 units into `before`; empty when the texts are equal. Used for
+/// undo, where the exact applied span is one changed region.
+fn diff_edit(before: &str, after: &str) -> Vec<crate::api::CheckMemoryAppliedEdit> {
+    if before == after {
+        return Vec::new();
+    }
+    let before_chars: Vec<(usize, char)> = before.char_indices().collect();
+    let after_chars: Vec<(usize, char)> = after.char_indices().collect();
+    let mut prefix = 0;
+    while prefix < before_chars.len() && prefix < after_chars.len() && before_chars[prefix].1 == after_chars[prefix].1 {
+        prefix += 1;
+    }
+    let mut suffix = 0;
+    while suffix < before_chars.len() - prefix
+        && suffix < after_chars.len() - prefix
+        && before_chars[before_chars.len() - 1 - suffix].1 == after_chars[after_chars.len() - 1 - suffix].1
+    {
+        suffix += 1;
+    }
+    let start_byte = before_chars.get(prefix).map(|(at, _)| *at).unwrap_or(before.len());
+    let end_byte = before_chars.get(before_chars.len() - suffix).map(|(at, _)| *at).unwrap_or(before.len());
+    let replacement_end_byte = after_chars.get(after_chars.len() - suffix).map(|(at, _)| *at).unwrap_or(after.len());
+    vec![crate::api::CheckMemoryAppliedEdit {
+        start: utf16_offset(before, start_byte),
+        end: utf16_offset(before, end_byte),
+        replacement: after[start_byte.min(after.len())..replacement_end_byte].to_string(),
+    }]
+}
+
+/// Identity and epoch fenced at the proven action (successful write-back or
+/// dismissal): the exact session, its epoch and gate revision, the model
+/// generation, and the field token the grants were captured for. The post
+/// thread re-verifies all of it before sending anything, so a forget, a
+/// sign-out or a learner switch between capture and thread start drops the
+/// posts instead of uploading pre-forget text under the new identity.
+struct BoundCheckMemoryPosts {
+    session: crate::api::Session,
+    epoch: u64,
+    revision: u64,
+    generation: u64,
+    field_token: u64,
+}
+
+fn capture_bound_check_memory_posts(app: &AppHandle, field_token: u64) -> Option<BoundCheckMemoryPosts> {
+    let state = app.state::<AppState>();
+    let session = state.session()?;
+    if !crate::text_epoch::session_is_current(&state, &session) {
+        return None;
+    }
+    let (epoch, _authorized, revision) = crate::text_epoch::bound_view(&state, &session, field_token)?;
+    Some(BoundCheckMemoryPosts { session, epoch, revision, generation: lock(&MODEL).generation(), field_token })
+}
+
+/// Fire-and-forget check-memory posts (applied/dismissed) on a named thread.
+/// `bound` was captured at the proven action; the thread aborts unless the
+/// live session, epoch, gate revision and generation all still match, and
+/// re-checks each applied occurrence against the live grants at a positive
+/// epoch. Failures are logged by counts only.
+fn spawn_check_memory_posts(
+    app: AppHandle,
+    bound: BoundCheckMemoryPosts,
+    applied: Vec<(String, u32, Vec<crate::api::CheckMemoryAppliedEdit>)>,
+    dismissed_keys: Vec<String>,
+) {
+    if applied.is_empty() && dismissed_keys.is_empty() {
+        return;
+    }
+    let spawned = std::thread::Builder::new().name("gloss-check-memory".into()).spawn(move || {
+        let state = app.state::<AppState>();
+        if !crate::text_epoch::session_is_current(&state, &bound.session) {
+            return;
+        }
+        if lock(&MODEL).generation() != bound.generation {
+            return;
+        }
+        let Some((epoch, authorized, revision)) =
+            crate::text_epoch::bound_view(&state, &bound.session, bound.field_token)
+        else {
+            return;
+        };
+        if epoch != bound.epoch || revision != bound.revision {
+            return;
+        }
+        let mut derived = 0u32;
+        for (before, occurrence, edits) in &applied {
+            if epoch > 0 && !authorized.iter().any(|entry| entry.sentence == *before && entry.occurrence == *occurrence)
+            {
+                continue;
+            }
+            if tauri::async_runtime::block_on(state.client.post_check_memory_applied(
+                &bound.session,
+                epoch,
+                None,
+                before,
+                edits,
+            ))
+            .unwrap_or(false)
+            {
+                derived += 1;
+            }
+        }
+        let mut posted = 0u32;
+        for key in &dismissed_keys {
+            if tauri::async_runtime::block_on(state.client.post_check_memory_dismissed(&bound.session, epoch, key))
+                .is_ok()
+            {
+                posted += 1;
+            }
+        }
+        if derived > 0 || posted > 0 {
+            log::info!("[gloss] check memory: applied derived={derived} dismissed posted={posted}");
+        }
+    });
+    if spawned.is_err() {
+        log::warn!("[gloss] check memory: post thread could not start");
+    }
+}
+
+fn local_check_request(
+    app: &AppHandle,
+    field: &TextField,
+    elapsed: Duration,
+    origin: CheckOrigin,
+) -> Option<LocalCheckRequest> {
+    if !field.editable {
+        return None;
+    }
     let text = &field.value;
     if text.trim().is_empty() || text.chars().count() > MAX_CHARS {
         return None;
@@ -4888,13 +5280,22 @@ fn local_check_request(app: &AppHandle, field: &TextField, elapsed: Duration) ->
         caret: crate::check::normalized_insertion_point(field),
         text_epoch,
         authorized,
+        origin,
+        applied: None,
     })
 }
 
 /// The headless-test twin of `local_check_request`: no app state to sync
 /// the epoch from, so the epoch travels as zero with no authorizations.
 #[cfg(test)]
-fn headless_local_check_request(field: &TextField, elapsed: Duration) -> Option<LocalCheckRequest> {
+fn headless_local_check_request(
+    field: &TextField,
+    elapsed: Duration,
+    origin: CheckOrigin,
+) -> Option<LocalCheckRequest> {
+    if !field.editable {
+        return None;
+    }
     let text = &field.value;
     if text.trim().is_empty() || text.chars().count() > MAX_CHARS {
         return None;
@@ -4913,14 +5314,16 @@ fn headless_local_check_request(field: &TextField, elapsed: Duration) -> Option<
         caret: crate::check::normalized_insertion_point(field),
         text_epoch: 0,
         authorized: Vec::new(),
+        origin,
+        applied: None,
     })
 }
 
 fn emit_local_check(app: &AppHandle, field: &TextField, request: LocalCheckRequest) {
     keep_field(field);
     log::info!("[gloss] as-you-type: local check for {} characters", field.value.chars().count());
-    if let Err(error) = app.emit_to("settings", "automatic-local-check", request) {
-        log::info!("[gloss] as-you-type: local checker is unavailable ({error})");
+    if app.emit_to("settings", "automatic-local-check", request).is_err() {
+        log::info!("[gloss] as-you-type: local checker is unavailable");
     }
 }
 
@@ -4943,6 +5346,33 @@ struct LocalCheckRequest {
     /// The scope of a deliberate check, or sentences a verified human edit
     /// produced here. Bounded, so the event stays small.
     authorized: Vec<crate::text_epoch::AuthorizedSentence>,
+    /// Why this check was asked for, as decided by the reader that knows
+    /// whether the field or its text changed.
+    origin: CheckOrigin,
+    /// Present only right after a verified write-back (accept or undo): the
+    /// exact normalized text before the write and the applied edits in
+    /// document coordinates, so the webview derives its session answers
+    /// instead of arming a new model dispatch. Local checks still run.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    applied: Option<LocalCheckApplied>,
+}
+
+/// The write-back behind a local check request: `before` is the whole
+/// normalized field text before the write; edits are in UTF-16 units into it.
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LocalCheckApplied {
+    before: String,
+    edits: Vec<crate::api::CheckMemoryAppliedEdit>,
+}
+
+/// Why a local check was requested. Serialized in the wire labels the
+/// webview uses for model requests.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+enum CheckOrigin {
+    Focus,
+    Typing,
 }
 
 pub fn complete_check_projection(
@@ -5277,6 +5707,7 @@ mod tests {
                     reason: hunk["reason"].as_str().expect("reason").into(),
                     meaning_change: hunk["meaningChange"].as_bool().unwrap_or(false),
                     meaning: None,
+                    decision_key: None,
                     ipa: None,
                 });
             }
@@ -5585,6 +6016,7 @@ mod tests {
             reason: String::new(),
             meaning_change: false,
             meaning: None,
+            decision_key: None,
             ipa: None,
         }
     }
@@ -5830,6 +6262,7 @@ mod tests {
             reason: "Correct the sentence".into(),
             meaning_change: false,
             meaning: None,
+            decision_key: None,
             ipa: None,
         }
     }
@@ -6431,6 +6864,9 @@ mod reader_key_window_tests {
                 field_pid: Some(100),
                 source_window: None,
                 source_watch_at: None,
+                source_retry: None,
+                source_retry_attempts: 0,
+                focus_retry: None,
                 hover: Hover::default(),
                 hover_word: None,
                 hover_exit_point: None,
@@ -6441,6 +6877,7 @@ mod reader_key_window_tests {
                 projection_sequence: 0,
                 check_started: Instant::now(),
                 check_trigger: "check-start",
+                check_origin: CheckOrigin::Focus,
                 check_show: None,
                 overlay_check_show: None,
                 dismissals: Dismissals::default(),
@@ -6487,6 +6924,7 @@ mod reader_key_window_tests {
                 reason: "Past simple.".into(),
                 meaning_change: false,
                 meaning: None,
+                decision_key: None,
                 ipa: None,
             };
             reader.field = Some(field.clone());
@@ -6636,6 +7074,7 @@ mod reader_key_window_tests {
                 reason: "Past simple.".into(),
                 meaning_change: false,
                 meaning: None,
+                decision_key: None,
                 ipa: None,
             },
             Suggestion {
@@ -6649,6 +7088,7 @@ mod reader_key_window_tests {
                 reason: "Past simple.".into(),
                 meaning_change: false,
                 meaning: None,
+                decision_key: None,
                 ipa: None,
             },
         ];
@@ -6748,6 +7188,7 @@ mod reader_key_window_tests {
             reason: hunks[0].reason.clone(),
             meaning_change: hunks[0].meaning_change,
             meaning: None,
+            decision_key: None,
             ipa: None,
         };
         fix.reader.dismissals.dismiss(&text, &dismissible);
@@ -6961,28 +7402,6 @@ mod reader_key_window_tests {
         fix.nothing();
         assert!(fix.reader.field.is_none());
         assert_ne!(lock(&MODEL).generation(), before, "a lock-class denial resets the session");
-    }
-
-    #[test]
-    fn caret_hold_waits_for_two_and_a_half_seconds_of_inactivity() {
-        let _serial = lock(&SERIAL);
-        let now = Instant::now();
-        *lock(&LAST_TEXT_CHANGE) = None;
-        assert_eq!(caret_hold_retry_at_ms(7), None, "no record means no typing to wait for");
-        *lock(&LAST_TEXT_CHANGE) = Some((7, now));
-        let retry = caret_hold_retry_at_ms(7).expect("a fresh edit holds the caret sentence");
-        let wait_ms = retry.saturating_sub(
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_millis()
-                .min(u64::MAX as u128) as u64,
-        );
-        assert!(wait_ms <= 2500, "the hold ends 2.5s after the edit, got {wait_ms}ms");
-        assert_eq!(caret_hold_retry_at_ms(8), None, "another field is not held");
-        *lock(&LAST_TEXT_CHANGE) = Some((7, now - Duration::from_secs(3)));
-        assert_eq!(caret_hold_retry_at_ms(7), None, "a settled edit goes out");
-        *lock(&LAST_TEXT_CHANGE) = None;
     }
 
     #[test]
@@ -7471,9 +7890,49 @@ mod reader_key_window_tests {
         fix.reader.run_due(due);
         assert_eq!(fix.reader.test_local_requests.len(), 1);
         assert_eq!(fix.reader.test_local_requests[0].text, edited.value);
+        assert_eq!(fix.reader.test_local_requests[0].origin, CheckOrigin::Typing);
         assert_eq!(fix.reader.check_trigger, "AXValueChanged");
         fix.reader.run_due(due);
         assert_eq!(fix.reader.test_local_requests.len(), 1);
+    }
+
+    /// Q3: a read-only field is never handed to the local checker, so it
+    /// can never reach the model either; the same text editable is checked
+    /// exactly once. Numbers only: the field text here is filler.
+    #[test]
+    fn readonly_6281_char_field_makes_no_local_or_model_request_editable_makes_one() {
+        let text: String = std::iter::repeat_n('a', 6279).chain(" a".chars()).collect();
+        assert_eq!(text.chars().count(), 6281);
+
+        let mut fix = Fixture::session(false);
+        let mut field = fix.reader.field.clone().unwrap();
+        field.value = text.clone();
+        field.token = 42;
+        field.editable = false;
+        fix.reader.test_focus_queue.push_back(Focus::Field(field.clone()));
+        fix.reader.verdict.reset();
+        fix.reader.handle(Event::Notice(100, Notice::FocusChanged, Some(NoticeElement::TestField(42))));
+        assert_eq!(fix.reader.field.as_ref().map(|f| f.token), Some(42), "the reader still takes the field");
+        fix.reader.run_due(Instant::now() + Duration::from_secs(60));
+        assert!(fix.reader.test_local_requests.is_empty(), "read-only text makes no local request");
+        assert_eq!(lock(&MODEL).due_at(), None, "read-only text arms no model pause");
+        assert_eq!(fix.reader.check_origin, CheckOrigin::Focus);
+        drop(fix);
+
+        let mut fix = Fixture::session(false);
+        let mut field = fix.reader.field.clone().unwrap();
+        field.value = text;
+        field.token = 42;
+        field.editable = true;
+        fix.reader.test_focus_queue.extend([Focus::Field(field.clone()), Focus::Field(field)]);
+        fix.reader.verdict.reset();
+        fix.reader.handle(Event::Notice(100, Notice::FocusChanged, Some(NoticeElement::TestField(42))));
+        let due = with_watcher(|watcher| watcher.due_at().expect("editable text arms the debounce"));
+        fix.reader.run_due(due);
+        assert_eq!(fix.reader.test_local_requests.len(), 1);
+        assert_eq!(fix.reader.test_local_requests[0].origin, CheckOrigin::Focus);
+        fix.reader.run_due(due + Duration::from_secs(1));
+        assert_eq!(fix.reader.test_local_requests.len(), 1, "no second local request without a change");
     }
 
     #[test]
@@ -7734,6 +8193,190 @@ mod reader_key_window_tests {
         fix.reader.set_badge(Some(2), "test");
         assert_eq!(fix.reader.test_badge_fixes, None);
         assert!(lock(&BADGE_FRAME).is_none());
+    }
+
+    /// A click into another window can be read before that window reports its
+    /// final state. The refused badge comes back by the reader's own timer,
+    /// without waiting for a keystroke or another click.
+    #[test]
+    fn a_badge_refused_right_after_a_click_comes_back_by_itself() {
+        let mut fix = Fixture::session(false);
+        fix.reader.test_source_window_valid = Some(false);
+        fix.reader.set_badge(Some(2), "test");
+        assert_eq!(fix.reader.test_badge_fixes, None);
+        let retry = fix.reader.source_retry.expect("a recheck is armed");
+        assert_eq!(fix.reader.next_deadline().map(|at| at <= retry.at), Some(true));
+
+        fix.reader.test_source_window_valid = Some(true);
+        let field = fix.reader.field.clone().expect("the field stays");
+        fix.reader.test_focus_queue.push_back(Focus::Field(field));
+        fix.reader.run_due(retry.at);
+        assert_eq!(fix.reader.test_badge_fixes, Some(2));
+        assert!(fix.reader.source_retry.is_none());
+    }
+
+    /// Another field of the same app, as a click gives it the focus.
+    fn clicked_field(fix: &Fixture) -> TextField {
+        TextField { token: 42, ..fix.reader.field.clone().expect("a field") }
+    }
+
+    /// One timer turn of the reader loop: every turn asks for a fresh verdict.
+    fn loop_turn(fix: &mut Fixture, now: Instant) {
+        fix.reader.verdict.reset();
+        fix.reader.run_due(now);
+    }
+
+    /// From the read of the clicked field to the answer of its check, all by
+    /// timers and events of the reader.
+    fn check_clicked_field(fix: &mut Fixture, field: &TextField) {
+        assert_eq!(fix.reader.field.as_ref().map(|field| field.token), Some(field.token));
+        // A look far ahead on the test clock can be past the typing pause.
+        if fix.reader.test_local_requests.is_empty() {
+            let due = with_watcher(|watcher| watcher.due_at()).expect("the check is armed");
+            fix.reader.test_focus_queue.push_back(Focus::Field(field.clone()));
+            loop_turn(fix, due);
+        }
+        assert_eq!(fix.reader.test_local_requests.len(), 1, "the clicked field is checked");
+        let (suggestions, projection) = published_fixture();
+        fix.reader.handle(Event::CheckProjection {
+            token: field.token,
+            generation: fix.generation,
+            sequence: 1,
+            text: crate::text::normalize(&field.value),
+            local_suggestions: Vec::new(),
+            suggestions,
+            projection,
+        });
+    }
+
+    /// The whole way of a click into another field: focus notice, read, check,
+    /// answer, a refused badge, then the badge without any further event.
+    #[test]
+    fn a_click_into_another_field_ends_with_its_badge_shown() {
+        let mut fix = Fixture::session(false);
+        let field = clicked_field(&fix);
+        fix.reader.test_source_window_valid = Some(false);
+        fix.reader.test_focus_queue.push_back(Focus::Field(field.clone()));
+        fix.reader.handle(Event::Notice(100, Notice::FocusChanged, Some(NoticeElement::TestField(42))));
+        check_clicked_field(&mut fix, &field);
+        assert_eq!(fix.reader.test_badge_fixes, None, "the window is not verified yet");
+
+        // First gloss itself is in front, then the app again with a window
+        // that needs one more look.
+        for front in [999, 100] {
+            *fix.stub.front.lock().unwrap() = Some(front);
+            if front == 100 {
+                fix.reader.test_focus_queue.push_back(Focus::Field(field.clone()));
+            }
+            let at = fix.reader.source_retry.expect("another look is armed").at;
+            loop_turn(&mut fix, at);
+            assert_eq!(fix.reader.field.as_ref().map(|field| field.token), Some(42), "front {front}");
+            assert_eq!(fix.reader.test_badge_fixes, None);
+        }
+        fix.reader.test_source_window_valid = Some(true);
+        fix.reader.test_focus_queue.push_back(Focus::Field(field.clone()));
+        let at = fix.reader.source_retry.expect("another look is armed").at;
+        loop_turn(&mut fix, at);
+        assert_eq!(fix.reader.test_badge_fixes, Some(4));
+        assert!(fix.reader.source_retry.is_none() && fix.reader.focus_retry.is_none());
+    }
+
+    /// For a moment no app is in front. The field goes, the timer looks for it
+    /// again and never spins on a look that is already due.
+    #[test]
+    fn a_moment_without_a_front_app_still_ends_with_the_badge() {
+        let mut fix = Fixture::session(false);
+        let field = clicked_field(&fix);
+        *fix.stub.front.lock().unwrap() = None;
+        fix.reader.handle(Event::Notice(100, Notice::FocusChanged, None));
+        assert!(fix.reader.field.is_none());
+        let first = fix.reader.focus_retry.expect("the focus is read again").at;
+        loop_turn(&mut fix, first);
+        let second = fix.reader.focus_retry.expect("and once more").at;
+        assert!(second > first);
+        *fix.stub.front.lock().unwrap() = Some(100);
+        fix.reader.test_focus_queue.extend([Focus::Field(field.clone()), Focus::Field(field.clone())]);
+        loop_turn(&mut fix, second);
+        check_clicked_field(&mut fix, &field);
+        assert_eq!(fix.reader.test_badge_fixes, Some(4));
+    }
+
+    /// A lock screen ends the looks: only the privacy recheck may resume.
+    #[test]
+    fn a_denied_surface_ends_the_focus_looks() {
+        let mut fix = Fixture::session(false);
+        fix.nothing();
+        let at = fix.reader.focus_retry.expect("a look is armed").at;
+        fix.stub.allowed.store(false, Ordering::SeqCst);
+        loop_turn(&mut fix, at);
+        assert!(fix.reader.focus_retry.is_none());
+    }
+
+    /// The app says that nothing has focus right after the click and sends no
+    /// second notice when the field is ready.
+    #[test]
+    fn a_click_that_first_reads_as_no_focus_still_ends_with_the_badge() {
+        let mut fix = Fixture::session(false);
+        let field = clicked_field(&fix);
+        fix.reader.test_focus_queue.push_back(Focus::Nothing);
+        fix.reader.handle(Event::Notice(100, Notice::FocusChanged, None));
+        assert!(fix.reader.field.is_none());
+        let first = fix.reader.focus_retry.expect("the focus is read again").at;
+        assert_eq!(fix.reader.next_deadline().map(|at| at <= first), Some(true));
+        fix.reader.test_focus_queue.push_back(Focus::Nothing);
+        loop_turn(&mut fix, first);
+        let second = fix.reader.focus_retry.expect("and once more").at;
+        fix.reader.test_focus_queue.extend([Focus::Field(field.clone()), Focus::Field(field.clone())]);
+        loop_turn(&mut fix, second);
+        assert!(fix.reader.focus_retry.is_none());
+        check_clicked_field(&mut fix, &field);
+        assert_eq!(fix.reader.test_badge_fixes, Some(4));
+    }
+
+    #[test]
+    fn a_focus_that_stays_empty_is_read_three_more_times_at_most() {
+        let mut fix = Fixture::session(false);
+        fix.nothing();
+        for _ in FOCUS_RETRY_DELAYS {
+            let at = fix.reader.focus_retry.expect("a look is armed").at;
+            fix.reader.test_focus_queue.push_back(Focus::Nothing);
+            loop_turn(&mut fix, at);
+        }
+        assert!(fix.reader.focus_retry.is_none());
+        assert!(fix.reader.test_focus_queue.is_empty());
+    }
+
+    /// Another app came to the front: its own events decide, not this timer.
+    #[test]
+    fn a_focus_retry_never_reads_another_app() {
+        let mut fix = Fixture::session(false);
+        fix.nothing();
+        let at = fix.reader.focus_retry.expect("a look is armed").at;
+        *fix.stub.front.lock().unwrap() = Some(300);
+        loop_turn(&mut fix, at);
+        assert!(fix.reader.focus_retry.is_none());
+        assert!(fix.reader.field.is_none());
+    }
+
+    #[test]
+    fn a_window_that_stays_unverified_is_not_polled_forever() {
+        let mut fix = Fixture::session(false);
+        fix.reader.test_source_window_valid = Some(false);
+        for _ in 0..SOURCE_RETRY_DELAYS.len() {
+            fix.reader.set_badge(Some(2), "test");
+            assert!(fix.reader.source_retry.is_some());
+        }
+        fix.reader.set_badge(Some(2), "test");
+        assert!(fix.reader.source_retry.is_none());
+    }
+
+    #[test]
+    fn a_caret_move_or_typing_at_the_end_is_not_a_scroll() {
+        assert!(!caret_scrolled(Some(Some((0, 40))), Some((0, 40)), 40), "a click");
+        assert!(!caret_scrolled(Some(Some((0, 40))), Some((0, 41)), 40), "a typed letter");
+        assert!(caret_scrolled(Some(Some((0, 40))), Some((12, 40)), 90), "a scroll");
+        assert!(caret_scrolled(Some(Some((0, 40))), Some((0, 52)), 90), "more text came into view");
+        assert!(caret_scrolled(None, Some((0, 40)), 40), "nothing was measured yet");
     }
 
     /// A real badge click reaches the reader as: synchronous local mousedown
@@ -8768,6 +9411,7 @@ mod reader_key_window_tests {
                 reason: "provider reason that must stay out of the log".into(),
                 meaning_change: false,
                 meaning: None,
+                decision_key: None,
                 ipa: None,
             };
         let suggestions = vec![
@@ -8793,7 +9437,7 @@ mod reader_key_window_tests {
     }
 
     /// One info line per accepted list, including an empty one, and none for a
-    /// repeated or older sequence. Debug pairs stay off without the variable.
+    /// repeated or older sequence.
     #[test]
     fn project_check_logs_one_published_line_per_accepted_list() {
         const NAME: &str =
@@ -8850,19 +9494,19 @@ mod reader_key_window_tests {
             ],
             "one line per accepted list: {lines:?}"
         );
-        assert!(lines.iter().all(|line| !line.contains("pairs=")), "pairs need GLOSS_DEBUG_ROWS=1: {lines:?}");
+        assert!(lines.iter().all(|line| !line.contains("pairs=")), "no pairs field: {lines:?}");
         assert!(
             lines.iter().all(|line| !line.contains("provider reason") && !line.contains("She go to school.")),
             "the base line carries no provider reason or field text: {lines:?}"
         );
     }
 
-    /// With the debug variable the line gains one JSON `pairs` array on the
-    /// same physical line: a newline stays escaped and the whole field value
-    /// is hidden instead of echoed.
+    /// With the debug variable the line stays exactly counters and fixed
+    /// titles: no row values, field text, provider reason or replacement.
     #[test]
-    fn project_check_debug_rows_logs_pairs_on_one_line_and_hides_the_whole_field() {
-        const NAME: &str = "auto_check::runtime::reader_key_window_tests::project_check_debug_rows_logs_pairs_on_one_line_and_hides_the_whole_field";
+    fn project_check_debug_rows_logs_only_counters_and_titles() {
+        const NAME: &str =
+            "auto_check::runtime::reader_key_window_tests::project_check_debug_rows_logs_only_counters_and_titles";
         if !enter_log_capture_with(NAME, Some("1")) {
             return;
         }
@@ -8874,20 +9518,29 @@ mod reader_key_window_tests {
         log_capture::clear();
         fix.reader.project_check(field.token, fix.generation, 1, &text, Vec::new(), suggestions, projection);
         let lines = log_capture::matching("[gloss] suggestions-published");
-        assert_eq!(lines.len(), 1, "one line: {lines:?}");
+        assert_eq!(
+            lines,
+            vec![
+                "[gloss] suggestions-published rows=4 fix_all=1 titles=[\"Correction\",\"AI suggestion\",\"Word to learn\",\"Sentence rewrite\"]".to_owned(),
+            ],
+            "debug mode keeps the exact counters-and-titles line: {lines:?}"
+        );
         let line = &lines[0];
         assert!(!line.contains('\n'), "the line stays physically one: {line:?}");
-        assert!(line.contains("\\n"), "the newline is escaped, not literal: {line:?}");
-        assert!(!line.contains("provider reason"), "no provider reason: {line:?}");
-        assert!(!line.contains("She go to school."), "the whole field is hidden: {line:?}");
-        let pairs: serde_json::Value =
-            serde_json::from_str(line.split(" pairs=").nth(1).expect("debug pairs follow the counters"))
-                .expect("pairs are one JSON array");
-        let pairs = pairs.as_array().expect("pairs array");
-        assert_eq!(pairs.len(), 4, "one pair per published row: {pairs:?}");
-        assert_eq!(pairs[0], serde_json::json!({ "old": "go", "new": "went" }));
-        assert_eq!(pairs[1]["new"], serde_json::json!("toward\nnow"));
-        assert_eq!(pairs[3]["old"], serde_json::json!("<hidden>"), "the whole field is hidden: {pairs:?}");
-        assert_eq!(pairs[3]["new"], serde_json::json!("<hidden>"), "the rewrite contains the field: {pairs:?}");
+        for value in [
+            "go",
+            "went",
+            "toward",
+            "now",
+            "schools",
+            "It matters.",
+            "provider reason",
+            "She go to school.",
+            "pairs=",
+            "old=",
+            "new=",
+        ] {
+            assert!(!line.contains(value), "the log line must not carry {value:?}: {line:?}");
+        }
     }
 }

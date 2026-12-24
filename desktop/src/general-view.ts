@@ -36,6 +36,17 @@ function microphoneView(access: MicrophoneAccess | undefined): MicrophoneView {
   }
 }
 
+// The Check as I type switch is the user's on/off preference; macOS consent
+// is separate. While consent is off the preference stays saved and checking
+// resumes by itself on grant (the native permission monitor restarts the
+// field watcher), so General only notes that checking is waiting.
+export function checkAsYouTypeNote(
+  overview: Pick<Overview, "os" | "accessibility" | "settings">,
+): string {
+  if (overview.os !== "macos" || overview.accessibility !== "missing" || !overview.settings.checkAsYouType) return "";
+  return "Waiting for Accessibility";
+}
+
 // Only a missing permission needs the person; a platform that does not ask
 // for it has nothing to fix.
 export function permissionView(
@@ -55,4 +66,24 @@ export function tipShift(box: { left: number; right: number; width: number }, wi
   if (box.left < margin) return Math.round(margin - box.left);
   if (box.right > windowWidth - margin) return Math.round(windowWidth - margin - box.right);
   return 0;
+}
+
+// The version line of the sidebar: "gloss 0.1.0 Alpha (build 12)". The channel
+// comes from the build's own version (CARGO_PKG_VERSION via the overview), so
+// nothing is edited by hand for a release. A local build has no build number.
+export function versionLine(overview: Pick<Overview, "version" | "build">): string {
+  const numbers = overview.version.trim().split("-")[0];
+  const channel = /-(alpha|preview|beta|rc)(?:\.|-|$)/i.exec(overview.version.trim())?.[1].toLowerCase();
+  const name = channel === "rc" ? " RC" : channel ? ` ${channel[0].toUpperCase()}${channel.slice(1)}` : "";
+  return `gloss ${numbers}${name}${overview.build ? ` (build ${overview.build})` : ""}`;
+}
+
+// What "Copy version" puts on the clipboard for a bug report: the exact
+// versions, on one line.
+export function versionDetails(overview: Pick<Overview, "version" | "build" | "engineVersion" | "os">): string {
+  return [
+    `gloss ${overview.version}${overview.build ? ` (build ${overview.build})` : ""}`,
+    ...(overview.engineVersion ? [`engine ${overview.engineVersion}`] : []),
+    overview.os === "macos" ? "macOS" : overview.os,
+  ].join(", ");
 }

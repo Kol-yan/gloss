@@ -94,7 +94,7 @@ async function requestMeaning(
 
   const reservation = immediate((tx) => reserve({
     learnerId,
-    kind: "detect",
+    kind: "practice",
     role: "word_meaning",
     requestId: `word-meaning:${expressionId}:${attempt}`,
     units: 1,

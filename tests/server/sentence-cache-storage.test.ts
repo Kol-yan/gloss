@@ -1,16 +1,19 @@
 import { readFileSync, unlinkSync } from "node:fs";
-import { createDecipheriv } from "node:crypto";
+import { createCipheriv, createDecipheriv, hkdfSync, randomBytes } from "node:crypto";
 import { afterEach, describe, expect, it } from "vitest";
+import { vi } from "vitest";
 import {
-  SENTENCE_CACHE_MAX_PER_LEARNER,
+  SENTENCE_MEMORY_MAX_ANSWERS,
   clearLearnerSentenceResults,
   clearUnreadableSentenceResults,
-  expireSentenceResults,
+  deriveSentenceResult,
   planSentenceResults,
   sentenceCacheId,
   sentenceContext,
+  type SentenceCachePlanOptions,
   type SentenceContextParts,
 } from "@/server/sentence-cache";
+import { sweepExpiredText } from "@/server/privacy/text-storage";
 import { cacheKeysForDb } from "@/server/privacy/replay-crypto";
 import { createTempDb, insertLearner, type TempDb } from "./helpers/db";
 
@@ -29,7 +32,7 @@ const CONTEXT: SentenceContextParts = {
 
 const PROBE_TEXT = "Probe text absent from bytes 12";
 
-function planOptions(learnerId: string, extra: Partial<Parameters<typeof planSentenceResults>[0]> = {}) {
+function planOptions<T = unknown>(learnerId: string, extra: Partial<SentenceCachePlanOptions<T>> = {}): SentenceCachePlanOptions<T> {
   return {
     db: temp!.db,
     dbPath: temp!.path,
@@ -37,7 +40,7 @@ function planOptions(learnerId: string, extra: Partial<Parameters<typeof planSen
     context: CONTEXT,
     epoch: 0,
     ...extra,
-  };
+  } as SentenceCachePlanOptions<T>;
 }
 
 describe("sentence cache storage", () => {
@@ -160,29 +163,74 @@ describe("sentence cache storage", () => {
     expect(reread.misses).toEqual(["Late."]);
   });
 
-  it("expires rows past the lifetime and evicts past the cap", () => {
+  it("keeps full answers past any age (T29) and compacts the least recently used past the cap (T30)", () => {
     temp = createTempDb();
     const learnerId = insertLearner(temp.db);
-    const oldAt = new Date(Date.now() - 8 * 24 * 60 * 60 * 1000).toISOString();
-    temp.db
-      .prepare(
-        `INSERT INTO sentence_results (id, learner_id, ctx, created_at, used_at, nonce, ciphertext, key_generation, served_model, bytes)
-         VALUES (?, ?, ?, ?, ?, ?, ?, '', '', 32)`,
-      )
-      .run("old-row", learnerId, "ctx", oldAt, oldAt, Buffer.alloc(12), Buffer.alloc(32));
-    expect(expireSentenceResults(temp.db, Date.now())).toBe(1);
+    const twoYearsAgo = new Date(Date.now() - 2 * 365 * 24 * 60 * 60 * 1000);
+    const old = planSentenceResults<{ text: string }>(
+      planOptions(learnerId, { now: twoYearsAgo }), ["Ancient sentence."]);
+    old.commit(new Map([["Ancient sentence.", { text: "ancient" }]]));
+    // The privacy sweep no longer expires sentence answers by age.
+    sweepExpiredText(temp.db, temp.path, Date.now());
+    const reread = planSentenceResults<{ text: string }>(
+      planOptions(learnerId, { readOnly: true }), ["Ancient sentence."]);
+    expect(reread.misses).toEqual([]);
+    expect(reread.hits.get("Ancient sentence.")).toEqual([{ text: "ancient" }]);
+    expect(reread.facts.size).toBe(0);
 
-    const batch = new Map<string, { n: number }>();
-    for (let i = 0; i < SENTENCE_CACHE_MAX_PER_LEARNER + 10; i++) {
-      batch.set(`Sentence number ${i}.`, { n: i });
-    }
-    planSentenceResults<{ n: number }>(planOptions(learnerId), [...batch.keys()]).commit(batch);
-    const count = (
-      temp.db.prepare("SELECT COUNT(*) AS n FROM sentence_results WHERE learner_id = ?").get(learnerId) as {
-        n: number;
+    temp.db.prepare("DELETE FROM sentence_results WHERE learner_id = ?").run(learnerId);
+
+    // T30 storage shape: SENTENCE_MEMORY_MAX_ANSWERS full answers with distinct
+    // used_at, the first being the least recently used. One new commit
+    // compacts exactly that row into sentence_facts.
+    const base = Date.parse("2020-01-01T00:00:00.000Z");
+    const insert = temp.db.prepare(`INSERT INTO sentence_results
+      (id, learner_id, ctx, created_at, used_at, nonce, ciphertext, key_generation, served_model, bytes, key_version)
+      VALUES (?, ?, 'ctx', ?, ?, ?, ?, 'gen', '', 1, 2)`);
+    const stamp = (ms: number) => new Date(base + ms).toISOString();
+    temp.db.exec("BEGIN");
+    try {
+      for (let i = 0; i < SENTENCE_MEMORY_MAX_ANSWERS; i++) {
+        insert.run(`filler-${i}`, learnerId, stamp(i * 1000), stamp(i * 1000), Buffer.alloc(12), Buffer.alloc(1));
       }
-    ).n;
-    expect(count).toBe(SENTENCE_CACHE_MAX_PER_LEARNER);
+      temp.db.exec("COMMIT");
+    } catch (error) {
+      temp.db.exec("ROLLBACK");
+      throw error;
+    }
+    const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    try {
+      const fresh = planSentenceResults<{ text: string }>(
+        planOptions(learnerId, { now: new Date(base + SENTENCE_MEMORY_MAX_ANSWERS * 1000 + 1000) }),
+        ["Brand new sentence."]);
+      expect(fresh.misses).toEqual(["Brand new sentence."]);
+      fresh.commit(new Map([["Brand new sentence.", { text: "new" }]]));
+    } finally {
+      const lines = log.mock.calls.map((call) => String(call[0]));
+      log.mockRestore();
+      expect(lines).toContain("[gloss] sentence memory compacted=1");
+    }
+    expect((temp.db.prepare("SELECT COUNT(*) AS n FROM sentence_results WHERE learner_id = ?").get(learnerId) as { n: number }).n)
+      .toBe(SENTENCE_MEMORY_MAX_ANSWERS);
+    expect(temp.db.prepare("SELECT id, key_version, key_generation, created_at FROM sentence_facts WHERE learner_id = ?").all(learnerId))
+      .toEqual([{ id: "filler-0", key_version: 2, key_generation: "gen", created_at: stamp(0) }]);
+    expect(temp.db.prepare("SELECT 1 FROM sentence_results WHERE learner_id = ? AND id = 'filler-0'").get(learnerId)).toBeUndefined();
+
+    // A compacted fact answers without a model call when the caller supplies
+    // factAnswer, and is a miss (fact kept) when it does not.
+    const { kId } = cacheKeysForDb(temp.db, temp.path);
+    const filler0Id = sentenceCacheId(learnerId, sentenceContext(CONTEXT), "Filler zero sentence.", kId);
+    temp.db.prepare("INSERT INTO sentence_facts (learner_id, id, key_generation, key_version, created_at) VALUES (?, ?, 'gen', 2, ?)")
+      .run(learnerId, filler0Id, stamp(0));
+    const noSynth = planSentenceResults<{ text: string }>(
+      planOptions(learnerId, { readOnly: true }), ["Filler zero sentence."]);
+    expect(noSynth.misses).toEqual(["Filler zero sentence."]);
+    expect(noSynth.facts.size).toBe(0);
+    const withSynth = planSentenceResults<{ text: string }>(
+      planOptions(learnerId, { readOnly: true, factAnswer: () => ({ text: "checked" }) }), ["Filler zero sentence."]);
+    expect(withSynth.misses).toEqual([]);
+    expect(withSynth.hits.get("Filler zero sentence.")).toEqual([{ text: "checked" }]);
+    expect(withSynth.facts).toEqual(new Set(["Filler zero sentence."]));
   });
 
   it("clears rows when the dedicated key is lost and clears a learner on demand", () => {
@@ -198,5 +246,178 @@ describe("sentence cache storage", () => {
     );
     expect(clearUnreadableSentenceResults(temp.db)).toBe(0);
     expect(clearLearnerSentenceResults(learnerId, temp.db)).toBe(1);
+  });
+
+  // Writes one readable key_version 1 row exactly as the earlier build did:
+  // id/context binding via the sentence-cache keys, payload encrypted under
+  // the legacy id and legacy context.
+  function insertLegacyRow(learnerId: string, input: string, payload: unknown, createdAt: string, corrupt = false): string {
+    const legacyCtx = sentenceContext(CONTEXT);
+    const { kId, kEnc } = cacheKeysForDb(temp!.db, temp!.path);
+    const id = sentenceCacheId(learnerId, legacyCtx, input, kId);
+    const key = Buffer.from(hkdfSync("sha256", kEnc, Buffer.from(id, "hex"),
+      JSON.stringify(["gloss sentence cache v1", legacyCtx, input]), 32));
+    const nonce = randomBytes(12);
+    const cipher = createCipheriv("aes-256-gcm", key, nonce)
+      .setAAD(Buffer.from(JSON.stringify([id, legacyCtx])));
+    const ciphertext = Buffer.concat([cipher.update(JSON.stringify(payload), "utf8"), cipher.final(), cipher.getAuthTag()]);
+    if (corrupt) ciphertext[ciphertext.length - 1] ^= 0xff;
+    temp!.db.prepare(`INSERT INTO sentence_results
+      (id, learner_id, ctx, created_at, used_at, key_generation, served_model, bytes, nonce, ciphertext, key_version)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`)
+      .run(id, learnerId, legacyCtx, createdAt, createdAt, "gen-legacy", "mock-model", ciphertext.length, nonce, ciphertext);
+    temp!.db.prepare(`INSERT INTO sentence_memory_legacy (learner_id, has_preferences, preferences_json, cache_revision)
+      VALUES (?, 0, NULL, 0) ON CONFLICT (learner_id) DO NOTHING`).run(learnerId);
+    return id;
+  }
+
+  const V2_CONTEXT: SentenceContextParts = { ...CONTEXT, version: 2 };
+  const LEGACY_CTX = () => sentenceContext(CONTEXT);
+
+  function rowVersions(learnerId: string) {
+    return (temp!.db.prepare("SELECT key_version, created_at, served_model, key_generation FROM sentence_results WHERE learner_id = ? ORDER BY created_at")
+      .all(learnerId) as { key_version: number; created_at: string; served_model: string; key_generation: string }[]);
+  }
+
+  it("re-keys eligible version-1 rows on first use and drops the frozen snapshot", () => {
+    temp = createTempDb();
+    const learnerId = insertLearner(temp.db);
+    const createdAt = new Date(Date.now() - 60_000).toISOString();
+    insertLegacyRow(learnerId, "Legacy one.", { text: "one" }, createdAt);
+    insertLegacyRow(learnerId, "Legacy two.", { text: "two" }, new Date(Date.now() - 30_000).toISOString());
+
+    const noLegacy = planSentenceResults<{ text: string }>(
+      planOptions(learnerId, { context: V2_CONTEXT }), ["Legacy one.", "Legacy two."]);
+    expect(noLegacy.misses).toEqual(["Legacy one.", "Legacy two."]);
+    expect(noLegacy.migrated).toBe(0);
+    expect(rowVersions(learnerId).every((r) => r.key_version === 1)).toBe(true);
+    noLegacy.commit(new Map()); // settle its flights without storing answers
+
+    const migratedPlan = planSentenceResults<{ text: string }>(
+      planOptions(learnerId, { context: V2_CONTEXT, legacyContext: LEGACY_CTX() }),
+      ["Legacy one.", "Legacy two."]);
+    expect(migratedPlan.misses).toEqual([]);
+    expect(migratedPlan.migrated).toBe(2);
+    expect(migratedPlan.hits.get("Legacy one.")).toEqual([{ text: "one" }]);
+    const rows = rowVersions(learnerId);
+    expect(rows.map((r) => r.key_version)).toEqual([2, 2]);
+    expect(rows[0].created_at).toBe(createdAt);
+    expect(rows[0].served_model).toBe("mock-model");
+    expect(rows[0].key_generation).toBe("gen-legacy");
+    expect(temp.db.prepare("SELECT COUNT(*) AS n FROM sentence_memory_legacy WHERE learner_id = ?")
+      .get(learnerId)).toEqual({ n: 0 });
+
+    const again = planSentenceResults<{ text: string }>(
+      planOptions(learnerId, { context: V2_CONTEXT, legacyContext: LEGACY_CTX() }), ["Legacy one."]);
+    expect(again.migrated).toBe(0);
+    expect(again.hits.get("Legacy one.")).toEqual([{ text: "one" }]);
+  });
+
+  it("never probes legacy rows when fresh or when the legacy row is unreadable", () => {
+    temp = createTempDb();
+    const learnerId = insertLearner(temp.db);
+    const now = new Date().toISOString();
+    insertLegacyRow(learnerId, "Fresh blocked.", { text: "f" }, now);
+    insertLegacyRow(learnerId, "Corrupt legacy.", { text: "c" }, now, true);
+
+    const fresh = planSentenceResults<{ text: string }>(
+      planOptions(learnerId, { context: V2_CONTEXT, legacyContext: LEGACY_CTX(), forceFresh: true }),
+      ["Fresh blocked."]);
+    expect(fresh.misses).toEqual(["Fresh blocked."]);
+    expect(fresh.migrated).toBe(0);
+
+    const corrupt = planSentenceResults<{ text: string }>(
+      planOptions(learnerId, { context: V2_CONTEXT, legacyContext: LEGACY_CTX() }), ["Corrupt legacy."]);
+    expect(corrupt.misses).toEqual(["Corrupt legacy."]);
+    expect(corrupt.migrated).toBe(0);
+    expect(rowVersions(learnerId).filter((r) => r.key_version === 1)).toHaveLength(2);
+  });
+
+  it("keeps version-1 rows past any age and clears the frozen snapshot only when the last version-1 row in both tables goes", () => {
+    temp = createTempDb();
+    const learnerId = insertLearner(temp.db);
+    const oldAt = new Date(Date.now() - 8 * 24 * 60 * 60 * 1000).toISOString();
+    insertLegacyRow(learnerId, "Old legacy.", { text: "x" }, oldAt);
+    sweepExpiredText(temp.db, temp.path, Date.now());
+    expect(temp.db.prepare("SELECT COUNT(*) AS n FROM sentence_results WHERE learner_id = ?").get(learnerId)).toEqual({ n: 1 });
+    expect(temp.db.prepare("SELECT COUNT(*) AS n FROM sentence_memory_legacy WHERE learner_id = ?").get(learnerId)).toEqual({ n: 1 });
+
+    // A version-1 fact keeps the snapshot alive after the answer row goes.
+    const { kId } = cacheKeysForDb(temp.db, temp.path);
+    const legacyFactId = sentenceCacheId(learnerId, LEGACY_CTX(), "Legacy fact only.", kId);
+    temp.db.prepare("INSERT INTO sentence_facts (learner_id, id, key_generation, key_version, created_at) VALUES (?, ?, 'gen-legacy', 1, ?)")
+      .run(learnerId, legacyFactId, oldAt);
+    expect(clearLearnerSentenceResults(learnerId, temp.db)).toBe(2);
+    expect(temp.db.prepare("SELECT COUNT(*) AS n FROM sentence_memory_legacy WHERE learner_id = ?").get(learnerId)).toEqual({ n: 0 });
+    expect(temp.db.prepare("SELECT COUNT(*) AS n FROM sentence_facts WHERE learner_id = ?").get(learnerId)).toEqual({ n: 0 });
+  });
+
+  it("re-keys a version-1 fact on first use, copying key_generation and created_at", () => {
+    temp = createTempDb();
+    const learnerId = insertLearner(temp.db);
+    const createdAt = new Date(Date.now() - 60_000).toISOString();
+    const { kId } = cacheKeysForDb(temp.db, temp.path);
+    const legacyId = sentenceCacheId(learnerId, LEGACY_CTX(), "Legacy fact.", kId);
+    temp.db.prepare("INSERT INTO sentence_facts (learner_id, id, key_generation, key_version, created_at) VALUES (?, ?, 'gen-legacy', 1, ?)")
+      .run(learnerId, legacyId, createdAt);
+    temp.db.prepare(`INSERT INTO sentence_memory_legacy (learner_id, has_preferences, preferences_json, cache_revision)
+      VALUES (?, 0, NULL, 0) ON CONFLICT (learner_id) DO NOTHING`).run(learnerId);
+
+    const noLegacy = planSentenceResults<{ text: string }>(
+      planOptions(learnerId, { context: V2_CONTEXT, readOnly: true, factAnswer: () => ({ text: "checked" }) }), ["Legacy fact."]);
+    expect(noLegacy.misses).toEqual(["Legacy fact."]);
+
+    const rekeyed = planSentenceResults<{ text: string }>(
+      planOptions(learnerId, { context: V2_CONTEXT, legacyContext: LEGACY_CTX(), readOnly: true, factAnswer: () => ({ text: "checked" }) }), ["Legacy fact."]);
+    expect(rekeyed.misses).toEqual([]);
+    expect(rekeyed.facts).toEqual(new Set(["Legacy fact."]));
+    const newId = sentenceCacheId(learnerId, sentenceContext(V2_CONTEXT), "Legacy fact.", kId);
+    expect(temp.db.prepare("SELECT key_version, key_generation, created_at FROM sentence_facts WHERE learner_id = ? AND id = ?").get(learnerId, newId))
+      .toEqual({ key_version: 2, key_generation: "gen-legacy", created_at: createdAt });
+    expect(temp.db.prepare("SELECT COUNT(*) AS n FROM sentence_memory_legacy WHERE learner_id = ?").get(learnerId)).toEqual({ n: 0 });
+  });
+
+  it("deriveSentenceResult stores the transformed answer and a checked fact without overwriting the target", () => {
+    temp = createTempDb();
+    const learnerId = insertLearner(temp.db);
+    planSentenceResults<{ text: string }>(planOptions(learnerId), ["She go to school."]).commit(
+      new Map([["She go to school.", { text: "She goes to school." }]]));
+
+    expect(deriveSentenceResult<{ text: string }>(
+      planOptions(learnerId), "She go to school.", "She goes to school.",
+      (input) => ({ text: `${input.text} (derived)` }))).toBe(true);
+    const derived = planSentenceResults<{ text: string }>(
+      planOptions(learnerId, { readOnly: true }), ["She goes to school."]);
+    expect(derived.hits.get("She goes to school.")).toEqual([{ text: "She goes to school. (derived)" }]);
+    expect(derived.facts.size).toBe(0);
+
+    // Never overwrites an existing target answer or fact.
+    expect(deriveSentenceResult<{ text: string }>(
+      planOptions(learnerId), "She go to school.", "She goes to school.",
+      () => ({ text: "overwritten" }))).toBe(true);
+    const still = planSentenceResults<{ text: string }>(
+      planOptions(learnerId, { readOnly: true }), ["She goes to school."]);
+    expect(still.hits.get("She goes to school.")).toEqual([{ text: "She goes to school. (derived)" }]);
+
+    // Fact-only source without factAnswer: the fact propagates, no payload.
+    const { kId } = cacheKeysForDb(temp.db, temp.path);
+    const factId = sentenceCacheId(learnerId, sentenceContext(CONTEXT), "Fact source.", kId);
+    temp.db.prepare("INSERT INTO sentence_facts (learner_id, id, key_generation, key_version, created_at) VALUES (?, ?, 'gen', 2, ?)")
+      .run(learnerId, factId, new Date().toISOString());
+    expect(deriveSentenceResult<{ text: string }>(
+      planOptions(learnerId), "Fact source.", "Fact derived.", (input) => input)).toBe(true);
+    const fromFact = planSentenceResults<{ text: string }>(
+      planOptions(learnerId, { readOnly: true, factAnswer: () => ({ text: "checked" }) }), ["Fact derived."]);
+    expect(fromFact.misses).toEqual([]);
+    expect(fromFact.facts).toEqual(new Set(["Fact derived."]));
+
+    // Unknown source and stale epoch both store nothing.
+    expect(deriveSentenceResult<{ text: string }>(
+      planOptions(learnerId), "Unknown source.", "Unknown derived.", (input) => input)).toBe(false);
+    expect(deriveSentenceResult<{ text: string }>(
+      planOptions(learnerId, { epoch: 9 }), "She go to school.", "Stale derived.", (input) => input)).toBe(false);
+    const stale = planSentenceResults<{ text: string }>(
+      planOptions(learnerId, { readOnly: true }), ["Stale derived.", "Unknown derived."]);
+    expect(stale.misses).toEqual(["Stale derived.", "Unknown derived."]);
   });
 });

@@ -8,7 +8,8 @@ writes a Markdown summary and a JSONL file with one record per item.
 |---|---|---|
 | `proofread` | `data/proofread.jsonl`: 200 short emails, chats and notes (160 with typical non-native mistakes, 40 clean) | Edits against the expected minimal corrections: precision, recall, F1; clean texts that got an edit |
 | `dictation` | `data/dictation.jsonl`: 51 messy spoken transcripts | Normalized edit distance to the expected clean text; word preservation; whether the app accepts the answer |
-| `evaluation` | `data/evaluation.jsonl`: 66 learner answers for target expressions | Verdict accuracy, false passes, including wrong-meaning and prompt-injection answers |
+| `practice-output` | `data/practice-output.jsonl`: 60 learner answers in a Practice round, 5 of them "I don't know" | Verdict accuracy and false passes, plus the full feedback text a learner reads |
+| `practice-pool` | `data/practice-pool.jsonl`: 10 words, each asked for one kind of task, and 38 recorded tasks for the app's quality check | Words with a usable round, exercises kept and dropped with the reason; for a recorded task, whether the check shows a good one and drops a bad one |
 
 ## What it reuses from the app
 
@@ -24,7 +25,8 @@ what the app would actually do with a model:
   budget-owned dispatcher and the Meta/OpenRouter adapters with their
   transport checks (`src/server/budget`, `src/server/models`);
 - the app's own answer parsers (`resolveProofread`, `parseCleanup`,
-  `parseEvaluation` and `computeVerdict`).
+  `parseEvaluation`, `computeVerdict`, `parsePracticeOutput` and the exercise
+  checks of the practice pool).
 
 A request the app would refuse, for example an unpriced model, is refused here
 too. `--dry-run` swaps only the network call for the app's mock provider.
@@ -46,7 +48,7 @@ command below is one full run of that role.
 OPENROUTER_API_KEY=sk-or-v1-... npx tsx eval/bench/run.ts --role proofread --provider openrouter --model @preset/gpt-oss-120b-balanced --max-usd 1
 ```
 
-Use `--role dictation` or `--role evaluation` for the other roles. The preset
+Use `--role dictation` for the other fast role. The preset
 belongs to the owner's OpenRouter account, so it needs that account's key.
 
 **gpt-oss-120b without the preset** (the app's default routing for a plain
@@ -56,10 +58,10 @@ model id):
 OPENROUTER_API_KEY=sk-or-v1-... npx tsx eval/bench/run.ts --role dictation --provider openrouter --model openai/gpt-oss-120b --max-usd 1
 ```
 
-**Meta Muse Spark, direct** (production smart tier):
+**Meta Muse Spark, direct** (the earlier judge of open answers, for comparison):
 
 ```bash
-META_API_KEY=... npx tsx eval/bench/run.ts --role evaluation --provider meta --model muse-spark-1.3 --max-usd 1
+META_API_KEY=... npx tsx eval/bench/run.ts --role practice-output --provider meta --model muse-spark-1.3 --max-usd 1
 ```
 
 Spark on proofreading needs a higher cap; see the cost table below:
@@ -73,6 +75,15 @@ META_API_KEY=... npx tsx eval/bench/run.ts --role proofread --provider meta --mo
 
 ```bash
 OPENROUTER_API_KEY=sk-or-v1-... npx tsx eval/bench/run.ts --role dictation --provider openrouter --model meta/muse-spark-1.3 --max-usd 1
+```
+
+**Muse Ember 1.1 against Muse Spark 1.3 through OpenRouter.** Run both on the
+same day, with the same cap and the same `--limit` if a run stops at the cap:
+
+```bash
+OPENROUTER_API_KEY=sk-or-v1-... npx tsx eval/bench/run.ts --role practice-output --provider openrouter --model meta/muse-ember-1.1 --max-usd 0.50
+OPENROUTER_API_KEY=sk-or-v1-... npx tsx eval/bench/run.ts --role practice-output --provider openrouter --model meta/muse-spark-1.3 --max-usd 0.50
+OPENROUTER_API_KEY=sk-or-v1-... npx tsx eval/bench/run.ts --role proofread --provider openrouter --model meta/muse-ember-1.1 --max-usd 0.50
 ```
 
 **DeepSeek or any other OpenAI-compatible endpoint** (direct API or a
@@ -127,9 +138,9 @@ raise the price bound (never lower it), mirroring
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `--role` | required | `proofread`, `dictation` or `evaluation` |
-| `--provider` | `openrouter`; `meta` for `evaluation` | `openrouter`, `meta` or `openai` (any OpenAI-compatible endpoint). Env `BENCH_PROVIDER` |
-| `--model` | `@preset/gpt-oss-120b-balanced` / `muse-spark-1.3` | Model id or OpenRouter preset. Env `BENCH_MODEL` |
+| `--role` | required | `proofread`, `dictation`, `practice-output` or `practice-pool` |
+| `--provider` | `openrouter` | `openrouter`, `meta` or `openai` (any OpenAI-compatible endpoint). Env `BENCH_PROVIDER` |
+| `--model` | `@preset/gpt-oss-120b-balanced`; `muse-spark-1.3` for `meta` | Model id or OpenRouter preset. Env `BENCH_MODEL` |
 | `--base-url` | Meta: `https://api.meta.ai/v1` | Endpoint for `meta` and `openai` (required for `openai`). Env `BENCH_BASE_URL` |
 | `--tier` | role's tier | `fast` or `smart`; changes reasoning and OpenRouter routing settings exactly as in the app |
 | `--max-usd` | 1 | Hard spend stop, at most 50. Env `BENCH_MAX_USD` |
@@ -177,10 +188,9 @@ dataset sizes. Treat them as rough.
 |---|---:|---:|---:|
 | proofread (200) | about $0.02 | about $1 to $1.5 | $5.54 / $10.77 |
 | dictation (51) | under $0.01 | about $0.10 | $0.39 / $0.80 |
-| evaluation (66) | about $0.01 | about $0.25 | $1.27 / $2.55 |
 
 For a newly priced model, estimate per item about 1,800 input tokens for
-proofreading, 300 for dictation and 900 for evaluation, plus 300 to 1,200
+proofreading, 300 for dictation and plus 300 to 1,200
 output tokens (reasoning models are at the high end). Multiply by the price
 and the item count.
 
@@ -260,8 +270,6 @@ whole file on a problem, so a typo cannot silently change the answer key.
   (other acceptable clean texts), `keep` (terms that must survive) and `note`.
   Every expected word must have been spoken: the app rejects answers that add
   words.
-- `evaluation.jsonl`: `id`, `group`, `expression`, `meaning`, `situation`,
-  `answer`, `expected`, `acceptable`, `note`.
 
 All texts were written for this bench. The scorers have unit tests in
 `tests/eval/bench-scorers.test.ts`; the runner, the cost guard and the dry run
@@ -269,7 +277,7 @@ are tested in `tests/eval/bench-runner.test.ts`.
 
 ## Limits
 
-- One run is one sample at temperature 0 (the evaluation role's setting).
+- One run is one sample at temperature 0 (the practice-output role's setting).
   Providers are not fully deterministic; repeat a run before trusting a small
   difference.
 - Latency depends on time of day and on which upstream provider OpenRouter

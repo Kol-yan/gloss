@@ -113,11 +113,11 @@ describe("extension manifest", () => {
 
   it("grants web access at installation without per-site prompts", () => {
     expect(manifest.manifest_version).toBe(3);
-    expect([...manifest.permissions].sort()).toEqual(["contextMenus", "storage"]);
+    expect([...manifest.permissions].sort()).toEqual(["alarms", "contextMenus", "nativeMessaging", "scripting", "storage"]);
     // Checks run on HTTP(S) sites by default, with a per-site opt-out.
     expect([...manifest.host_permissions].sort()).toEqual(["http://*/*", "https://*/*"]);
     expect(manifest).not.toHaveProperty("optional_host_permissions");
-    for (const forbidden of ["history", "cookies", "webRequest", "scripting", "<all_urls>"]) {
+    for (const forbidden of ["history", "cookies", "webRequest", "<all_urls>"]) {
       expect(JSON.stringify(manifest.permissions)).not.toContain(forbidden);
     }
   });
@@ -148,6 +148,9 @@ describe("extension background wiring", () => {
   type Tab = { id: number; url?: string };
   let clicked: (info: MenuInfo, tab?: Tab) => void;
   let installed: () => Promise<void>;
+  let startInOpenTabs: () => void;
+  const queryTabs = vi.fn();
+  const executeScript = vi.fn();
   let onMessage: (message: unknown, sender: unknown, respond: (value: unknown) => void) => boolean;
   const get = vi.fn();
   const createTab = vi.fn();
@@ -171,13 +174,18 @@ describe("extension background wiring", () => {
     contains.mockReset().mockResolvedValue(true);
     setBadgeText.mockReset().mockResolvedValue(undefined);
     fetchMock.mockReset();
+    queryTabs.mockReset().mockResolvedValue([]);
+    executeScript.mockReset().mockResolvedValue([]);
+    let menusAdded = false;
     vi.stubGlobal("fetch", fetchMock);
     vi.stubGlobal("chrome", {
       runtime: {
         id: "gloss-extension",
         lastError: undefined,
         openOptionsPage: openOptions,
-        onInstalled: { addListener: (fn: typeof installed) => { installed = fn; } },
+        getManifest: () => ({ content_scripts: [{ js: ["content/words.js", "content/main.js"] }] }),
+        // The menus register first, the open tabs second.
+        onInstalled: { addListener: (fn: typeof installed) => { if (menusAdded) startInOpenTabs = fn; else { installed = fn; menusAdded = true; } } },
         onStartup: { addListener: () => undefined },
         onMessage: { addListener: (fn: typeof onMessage) => { onMessage = fn; } },
       },
@@ -188,7 +196,8 @@ describe("extension background wiring", () => {
       },
       storage: { local: { get }, onChanged: { addListener: () => undefined } },
       permissions: { contains },
-      tabs: { create: createTab, sendMessage: sendToTab },
+      tabs: { create: createTab, sendMessage: sendToTab, query: queryTabs },
+      scripting: { executeScript },
       action: {
         setBadgeText,
         setBadgeBackgroundColor: vi.fn().mockResolvedValue(undefined),
@@ -208,18 +217,28 @@ describe("extension background wiring", () => {
     ]);
   });
 
+  it("starts in tabs that were open before the installation, and only once in each", async () => {
+    queryTabs.mockResolvedValue([{ id: 1 }, { id: 2 }, { id: 3, discarded: true }, { id: 4 }]);
+    // Tab 2 already runs the scripts; the browser protects tab 4.
+    sendToTab.mockImplementation(async (id: number) => { if (id === 2) return { ok: true }; throw new Error("no receiver"); });
+    executeScript.mockImplementation(async ({ target }) => { if (target.tabId === 4) throw new Error("protected"); return []; });
+    startInOpenTabs();
+    await vi.waitFor(() => expect(executeScript).toHaveBeenCalledTimes(2));
+    expect(queryTabs).toHaveBeenCalledWith({ url: ["http://*/*", "https://*/*"] });
+    expect(executeScript.mock.calls.map(([call]) => call)).toEqual([1, 4].map((tabId) => ({
+      target: { tabId, allFrames: true }, files: ["content/words.js", "content/main.js"],
+    })));
+  });
+
   it("opens only the encoded selection for Check with gloss", async () => {
-    fetchMock.mockRejectedValue(new Error("no app"));
     clicked({ menuItemId: MENU_ID, selectionText: "A sample", pageUrl: tab.url }, tab);
     await vi.waitFor(() => expect(createTab).toHaveBeenCalledOnce());
     expect(createTab.mock.calls[0][0]).toEqual({ url: "http://localhost:13320/#text=A+sample" });
-    expect(fetchMock.mock.calls.map(([url]) => String(url)).filter((url) => !url.startsWith("http://127.0.0.1:47931/"))).toEqual([]);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it("saves a selected word with its sentence from the same frame, then shows a toast", async () => {
-    fetchMock.mockImplementation(async (input: string) => String(input).startsWith("http://127.0.0.1:47931/")
-      ? Promise.reject(new Error("no app"))
-      : json({ expression: { id: "e1", text: "serendipity", meaning: "", familiarity: "new" }, created: true }));
+    fetchMock.mockImplementation(async () => json({ expression: { id: "e1", text: "serendipity", meaning: "", familiarity: "new" }, created: true }));
     sendToTab.mockResolvedValueOnce({ sentence: "The selected word belongs here." });
     clicked({ menuItemId: ADD_MENU_ID, selectionText: " serendipity, ", pageUrl: tab.url, frameId: 4 }, tab);
     await vi.waitFor(() => expect(sendToTab).toHaveBeenCalledTimes(2));
@@ -272,9 +291,7 @@ describe("extension background wiring", () => {
   });
 
   it("falls back to a toolbar badge where the page has no content script", async () => {
-    fetchMock.mockImplementation(async (input: string) => String(input).startsWith("http://127.0.0.1:47931/")
-      ? Promise.reject(new Error("no app"))
-      : json({ expression: { id: "e1", text: "word", meaning: "m", familiarity: "new" }, created: false }));
+    fetchMock.mockImplementation(async () => json({ expression: { id: "e1", text: "word", meaning: "m", familiarity: "new" }, created: false }));
     sendToTab.mockRejectedValue(new Error("Receiving end does not exist."));
     clicked({ menuItemId: ADD_MENU_ID, selectionText: "word" }, tab);
     await vi.waitFor(() => expect(setBadgeText).toHaveBeenCalledWith({ tabId: 7, text: "✓" }));
@@ -302,7 +319,6 @@ describe("extension background wiring", () => {
 
   it("answers messages asynchronously and only from this extension", async () => {
     fetchMock.mockImplementation(async (input: string) => {
-      if (input.startsWith("http://127.0.0.1:47931/")) throw new Error("no app");
       return input.endsWith("/api/me")
         ? json({ learner: { id: "learner-1", displayName: "Ana" }, accessMode: "hosted", aiEnabled: true })
         : json({ expressions: [{ expression: { id: "e1", text: "ubiquitous", meaning: "everywhere" } }] });
@@ -318,9 +334,9 @@ describe("extension background wiring", () => {
     const stranger = vi.fn();
     onMessage({ type: "words" }, { id: "another-extension" }, stranger);
     await vi.waitFor(() => expect(stranger).toHaveBeenCalledWith({ ok: false, error: "invalid" }));
-    expect(fetchMock.mock.calls.filter(([url]) => String(url).startsWith("http://127.0.0.1:47931/"))).toHaveLength(1);
-    expect(fetchMock.mock.calls.map(([url]) => url).filter((url) => !String(url).startsWith("http://127.0.0.1:47931/"))).toEqual([
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
       "http://localhost:13320/api/me",
+      "http://localhost:13320/api/meta",
       "http://localhost:13320/api/expressions",
       "http://localhost:13320/api/me",
     ]);

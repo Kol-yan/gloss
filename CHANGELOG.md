@@ -5,35 +5,41 @@ desktop app have their own changelogs in
 [extension/CHANGELOG.md](extension/CHANGELOG.md) and
 [desktop/CHANGELOG.md](desktop/CHANGELOG.md).
 
-## Unreleased
+## 0.1.0-alpha.1
+
+The first alpha. You run gloss on your own computer or server, or inside the
+Mac app; [gloss.li](https://gloss.li) has the downloads and install steps.
 
 ### Features
 
-* **Editor.** Write in English and get grammar and punctuation checks right in
-  your browser; your text is not uploaded for these.
-* **AI checks.** After a short pause, sentences that need a fix are flagged.
-  The **AI** tab, or **Check with AI**, shows corrections and up to three
-  expressions worth learning, each with a one-line meaning.
-* **Dictation in the editor.** Speak instead of typing; punctuation is added
+* **Editor.** Write and get spelling, grammar and punctuation checks
+  on your device, without an account or a key.
+* **AI checks.** With a model provider connected, changed sentences are checked
+  after a short pause. Press **Check with AI** to ask for a check yourself.
+* **Languages to check.** English is always on. Add French, German, Italian,
+  Portuguese, Russian or Spanish in **Settings**; those are checked by AI only.
+* **Dictation in the editor.** Speak instead of typing. Punctuation is added
   and fillers are dropped, but your own words are kept.
-* **Keep this expression.** Accepting an expression lets you add it to your
-  practice list and say how well you already know it.
-* **Practice rounds.** Short rounds that move from recognition to recall:
-  choose the meaning, choose the expression that fits, fill the gap, then type
-  the expression from memory for a situation. A hint is there when you need it.
-* **Spoken answers.** Answer a practice task by voice and confirm the
-  transcript before it is judged. Recordings are never stored.
-* **Spaced review.** A correct answer from memory without a hint schedules the
-  next review later; other answers bring the word back sooner.
-* **My words.** Every saved word or expression with its evidence: used with
-  help, written and spoken attempts, from memory and hint used. Words can be
-  played aloud, with their US pronunciation where it is known.
-* **Getting started.** Pick your English level, take a short word check, and
-  start with a set of words chosen for you.
-* **No sign-in.** The first visit starts a guest workspace with a daily
-  allowance. Invite links raise it, and adding your own OpenRouter key in
-  **Settings** removes the usage quotas.
-* **Browser extension and desktop app support.** The server saves words from
-  the browser extension and gives the desktop app its own guest workspace.
-* **Self-hosting.** One Docker image with a SQLite database, daily and period
-  spend caps, and optional Telegram alerts when spending nears the cap.
+* **My words.** Save words and phrases from your own writing. See what each
+  one means, how it sounds, how well you know it and which come **Next up**.
+* **Practice.** Short rounds that move from recognizing a word to recalling it
+  from memory, with hints when you need them. After correct answers a word
+  comes back in 1, 3, 7 and 14 days. When the model is late or off, the round
+  goes on with ready-made tasks.
+* **Grammar from your own mistakes.** Correct the same mistake three times in
+  14 days, and practice offers a short exercise on it.
+* **Active words.** A word becomes Active only after you use it yourself on two
+  days, at least three days apart. Accepted suggestions do not count.
+* **Getting started.** Pick your English level (A2 to C1), take a short word
+  check and choose a language for translations.
+* **Your own AI key.** Add your OpenRouter key in **Settings**: one key covers
+  checks, dictation and a whole practice round. Or set provider keys on your
+  server.
+* **Local models.** On your own server, use a model from Ollama or LM Studio for
+  checking text, preparing practice and checking answers. It needs no key and
+  does not count towards spend caps. The server's owner lists the allowed
+  addresses.
+* **Forget my texts.** Delete stored writing checks and suggestions in
+  **Settings**.
+* **Self-hosting.** Build one Docker image with a SQLite database, daily and
+  period spend caps, and optional Telegram alerts as spending nears the cap.

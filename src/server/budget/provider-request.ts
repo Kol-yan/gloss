@@ -18,6 +18,7 @@ import type { AppConfig } from "../config";
 import { mockProviderFetch } from "../models/mock-provider";
 import { createPinnedCustomFetcher, validateCustomAddress } from "../models/key-test";
 import { listStoredKeys } from "../models/key-store";
+import { allowedLocalAddress, createLocalFetcher, LOCAL_PROVIDER, localAuthorization, localRoute } from "../models/local-model";
 import {
   asrCostMicros,
   asrPrice,
@@ -42,6 +43,7 @@ import { usagePriceForProviderModel } from "../usage/prices";
 import { recordModelUsage } from "../usage/counter";
 import {
   defaultTaskForRole,
+  reportedTask,
   KEY_CHECK_SPEECH_ROLE_NAME,
   KEY_CHECK_TEXT_ROLE_NAME,
   MODEL_CHECK_ROLE_NAME,
@@ -91,11 +93,14 @@ interface BudgetedCallContext {
 const calls = new AsyncLocalStorage<BudgetedCallContext>();
 const CHAT_MAX_TOKENS = 4096;
 const CHAT_MIN_TOKENS = 2048;
+const REASONING_EFFORTS: ReadonlySet<unknown> = new Set(["minimal", "low", "medium", "high", "xhigh", "max"]);
 const MAX_AUDIO_SECONDS = 60;
 const MAX_RETRY_AFTER_MS = 24 * 60 * 60 * 1000;
 const MAX_PROVIDER_PAUSES = 2048;
 const providerPauses = new Map<string, number>();
-export const PRACTICE_QUALITY_MAX_COST_MICROS = 10_000;
+// Leaves room for the check's rules and a long exercise at the bound price;
+// a real check costs a small fraction of this.
+export const PRACTICE_QUALITY_MAX_COST_MICROS = 20_000;
 export const PRACTICE_TRANSLATION_MAX_COST_MICROS = 10_000;
 export const WORD_MEANING_MAX_COST_MICROS = 10_000;
 export const KEY_CHECK_TEXT_MAX_COST_MICROS = 10_000;
@@ -107,10 +112,10 @@ const ROLE_CONTRACTS: Record<string, { kind: string; operation: ModelOperation; 
   detect: { kind: "detect", operation: "chat", maxTokens: 2048 },
   learning: { kind: "detect", operation: "chat", maxTokens: 2048 },
   build_practice: { kind: "evaluate", operation: "chat", maxTokens: 4096 },
-  practice_pool: { kind: "detect", operation: "chat", maxTokens: 4096 },
-  practice_quality: { kind: "detect", operation: "chat", maxTokens: 2048 },
-  practice_translation: { kind: "detect", operation: "chat", maxTokens: 2048, maxCostMicros: PRACTICE_TRANSLATION_MAX_COST_MICROS },
-  word_meaning: { kind: "detect", operation: "chat", maxTokens: 2048, maxCostMicros: WORD_MEANING_MAX_COST_MICROS },
+  practice_pool: { kind: "practice", operation: "chat", maxTokens: 4096 },
+  practice_quality: { kind: "practice", operation: "chat", maxTokens: 2048 },
+  practice_translation: { kind: "practice", operation: "chat", maxTokens: 2048, maxCostMicros: PRACTICE_TRANSLATION_MAX_COST_MICROS },
+  word_meaning: { kind: "practice", operation: "chat", maxTokens: 2048, maxCostMicros: WORD_MEANING_MAX_COST_MICROS },
   evaluate_attempt: { kind: "evaluate", operation: "chat", maxTokens: 4096 },
   practice_output: { kind: "evaluate", operation: "chat", maxTokens: 4096 },
   dictation_cleanup: { kind: "proofread", operation: "chat", maxTokens: 2048 },
@@ -198,7 +203,8 @@ export async function sendProviderRequest(
   const started = performance.now();
   const elapsed = () => Math.round(performance.now() - started);
   const send = context.deps.config.modelMock ? mockProviderFetch
-    : context.deps.providerCall.provider === "custom" ? createPinnedCustomFetcher() : fetch;
+    : context.deps.providerCall.provider === "custom" ? createPinnedCustomFetcher()
+      : context.deps.providerCall.provider === LOCAL_PROVIDER ? createLocalFetcher() : fetch;
 
   let response: Response;
   try {
@@ -251,7 +257,10 @@ export async function sendProviderRequest(
       !context.deps.config.modelMock) {
       retryAtMs = rememberProviderPause(context.deps.providerCall, retryAfter);
     }
-    if (status === 429 || status >= 500 && status < 600) markFallbackEligibleForRetry(context);
+    // A local server answers 400 or 404 when the model is not there: nothing
+    // was generated, and the fallback may answer.
+    const localRefusal = context.deps.providerCall.provider === LOCAL_PROVIDER && status !== 401 && status !== 403;
+    if (localRefusal || status === 429 || status >= 500 && status < 600) markFallbackEligibleForRetry(context);
     const quota = documentedQuotaAnswer(
       context.deps.providerCall.provider, status, errorText, response.headers, context.deps.providerCall.operation,
     );
@@ -263,7 +272,7 @@ export async function sendProviderRequest(
       throw new ModelQuotaError(context.deps.providerCall.provider, quota, status, latencyMs, retryAtMs);
     }
     if (retryAtMs !== undefined) {
-      throw new ModelProviderPausedError(context.deps.providerCall.provider, retryAtMs);
+      throw new ModelProviderPausedError(context.deps.providerCall.provider, retryAtMs, status);
     }
     const unavailable = documentedAvailabilityAnswer(context.deps.providerCall.provider, status, errorText);
     if (unavailable) {
@@ -458,7 +467,7 @@ function recordTransportUsage(
   let envelope: unknown;
   try { envelope = JSON.parse(bodyText); } catch { /* Count an unmetered successful response as unknown. */ }
   const policy = context.deps.providerCall;
-  const format = getProviderDescriptor(policy.provider)?.usageFormat;
+  const format = policy.provider === LOCAL_PROVIDER ? "openai" : getProviderDescriptor(policy.provider)?.usageFormat;
   const price = usagePriceForProviderModel(policy.provider, policy.model);
   let usage: UsageRecord | null = null;
   if (envelope !== undefined && isRecord(envelope) && policy.operation === "asr") {
@@ -470,7 +479,7 @@ function recordTransportUsage(
   recordModelUsage({
     learnerId: context.deps.reservation.learnerId,
     provider: policy.provider,
-    task: policy.task ?? defaultTaskForRole(context.deps.reservation.role ?? ""),
+    task: policy.task ?? reportedTask(defaultTaskForRole(context.deps.reservation.role ?? "")),
     model: policy.model,
     usage,
     now: new Date(),
@@ -539,7 +548,8 @@ async function inspectRequest(
   const elevenLabsAsr = policy.provider === "elevenlabs" && policy.operation === "asr";
   if (elevenLabsAsr) {
     if (headers.get("xi-api-key") !== policy.apiKey) throw new ProviderRequestBlockedError();
-  } else if (headers.get("authorization") !== `Bearer ${policy.apiKey}`) {
+  } else if (headers.get("authorization") !==
+    (policy.provider === LOCAL_PROVIDER ? localAuthorization(policy.apiKey).Authorization ?? null : `Bearer ${policy.apiKey}`)) {
     throw new ProviderRequestBlockedError();
   }
   const openRouterCompatible = getProviderDescriptor(policy.provider)?.protocol === "openrouter-compatible";
@@ -774,8 +784,7 @@ function validateChatPayload(payload: Record<string, unknown>, policy: ProviderC
     !Number.isFinite(payload.temperature) || payload.temperature < 0 || payload.temperature > 2)) {
     throw new ProviderRequestBlockedError();
   }
-  if (payload.reasoning_effort !== undefined &&
-    !["minimal", "low", "medium", "high", "xhigh", "max"].includes(String(payload.reasoning_effort))) {
+  if (payload.reasoning_effort !== undefined && !REASONING_EFFORTS.has(payload.reasoning_effort)) {
     throw new ProviderRequestBlockedError();
   }
   if (!Array.isArray(payload.messages) || payload.messages.length === 0 || payload.messages.length > 8 ||
@@ -824,7 +833,8 @@ function validateChatPayload(payload: Record<string, unknown>, policy: ProviderC
       if (probe && provider.allow_fallbacks !== false) throw new ProviderRequestBlockedError();
     }
     if (payload.reasoning_effort !== undefined || !isRecord(payload.reasoning) ||
-      Object.keys(payload.reasoning).length !== 1 || payload.reasoning.enabled !== true) {
+      Object.keys(payload.reasoning).length !== 1 ||
+      (payload.reasoning.enabled !== true && !REASONING_EFFORTS.has(payload.reasoning.effort))) {
       throw new ProviderRequestBlockedError();
     }
     if (payload.usage !== undefined && (!isRecord(payload.usage) ||
@@ -910,6 +920,11 @@ function expectedProviderUrl(policy: ProviderCallPolicy, config: AppConfig, fund
     if (policy.operation !== "chat" || !baseUrl || baseUrl !== policy.baseUrl) {
       throw new ProviderRequestBlockedError();
     }
+    return `${baseUrl}/chat/completions`;
+  }
+  if (policy.provider === LOCAL_PROVIDER) {
+    const baseUrl = allowedLocalAddress(policy.baseUrl, config);
+    if (policy.operation !== "chat" || !baseUrl || baseUrl !== policy.baseUrl) throw new ProviderRequestBlockedError();
     return `${baseUrl}/chat/completions`;
   }
   const baseUrl = getProviderDescriptor(policy.provider)?.baseUrl;
@@ -1114,6 +1129,13 @@ function resolveCanonicalPolicy(
     throw new ProviderRequestBlockedError();
   }
   providerKey(policy.apiKey, policy.provider);
+  if (policy.provider === LOCAL_PROVIDER) {
+    // Only the learner's own saved address, and only while it is still allowed.
+    const saved = localRoute(listStoredKeys(learnerId, { db }), config);
+    if (policy.operation !== "chat" || policy.priceKnown !== false || !saved || saved.baseUrl !== policy.baseUrl ||
+      !isModelName(policy.model)) throw new ProviderRequestBlockedError();
+    return { kind: "text", inputUsdPerMTok: 0, outputUsdPerMTok: 0 };
+  }
   const descriptor = getProviderDescriptor(policy.provider);
   if (!descriptor?.enabled || !descriptor.verified) throw new ProviderRequestBlockedError();
   if (policy.operation === "chat" && descriptor.protocol === "unknown") {

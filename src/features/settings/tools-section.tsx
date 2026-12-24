@@ -1,33 +1,54 @@
+"use client";
+
 import { BrandName } from "@/components/brand";
 import { buttonClasses } from "@/components/ui/button";
+import { useAccess } from "@/features/api/use-access";
 import { ToolIcon } from "@/features/onboarding/tool-icon";
 
 const BROWSER_EXTENSION_URL = "https://github.com/Kol-yan/gloss#browser-extension";
 const DESKTOP_APP_URL = "https://github.com/Kol-yan/gloss#desktop-app";
 
-const TOOLS = [
-  {
-    title: "Browser extension",
-    icon: "browser" as const,
-    description: "Check your writing on the sites you already use. Save a word from the page without opening this tab.",
-    points: ["Writing checks on every site", "Right-click a word to add it", "Your saved words highlighted"],
-    href: BROWSER_EXTENSION_URL,
-    action: "Add to Chrome",
-  },
-  {
-    title: "Desktop app",
-    icon: "laptop" as const,
-    description: "Keep gloss beside your work in every app on your Mac, with dictation that writes down what you say.",
-    points: ["Checks in every app", "Dictation, tidied up"],
-    href: DESKTOP_APP_URL,
-    action: "Download for Mac",
-  },
-];
+type ToolCard = {
+  title: string;
+  icon: "browser" | "laptop";
+  description: string;
+  points: string[];
+  href: string;
+  action: string;
+  // Set only on a positive server signal that the tool is already in use.
+  // Absence of a signal never becomes a "not installed" claim or status.
+  inUseNote: string | null;
+};
 
 // The invitation lives here after onboarding, so people can install the
 // companion apps whenever they are ready. Both links point to the public
-// install notes, the same addresses onboarding uses.
+// install notes, the same addresses onboarding uses. A tool that a reliable
+// signal shows is already in use (the embedded Mac engine serves this
+// session, or the extension has recorded a check for this learner) gets a
+// status line instead of a download prompt; with no signal the download
+// link stays, without asserting the tool is missing.
 export function ToolsSection() {
+  const { session } = useAccess();
+  const tools: ToolCard[] = [
+    {
+      title: "Browser extension",
+      icon: "browser",
+      description: "Check your writing on the sites you already use. Save a word from the page without opening this tab.",
+      points: ["Writing checks on every site", "Right-click a word to add it", "Your saved words highlighted"],
+      href: BROWSER_EXTENSION_URL,
+      action: "Add to Chrome",
+      inUseNote: session?.extensionUsed ? "Your extension has checked writing for this workspace." : null,
+    },
+    {
+      title: "Desktop app",
+      icon: "laptop",
+      description: "Keep gloss beside your work in every app on your Mac, with dictation that writes down what you say.",
+      points: ["Checks in every app", "Dictation, tidied up"],
+      href: DESKTOP_APP_URL,
+      action: "Download for Mac",
+      inUseNote: session?.localDesktop ? "You are using the Mac app right now." : null,
+    },
+  ];
   return (
     <section id="tools" aria-labelledby="tools-title" className="mx-auto flex w-full min-w-0 max-w-xl scroll-mt-24 flex-col gap-4">
       <header className="flex flex-col gap-1">
@@ -39,7 +60,7 @@ export function ToolsSection() {
         </p>
       </header>
       <div className="grid min-w-0 gap-3 sm:grid-cols-2">
-        {TOOLS.map((tool) => (
+        {tools.map((tool) => (
           <article
             key={tool.title}
             className="flex min-w-0 flex-col gap-3 rounded-card border border-line bg-card p-5 shadow-card"
@@ -59,14 +80,18 @@ export function ToolsSection() {
                 </li>
               ))}
             </ul>
-            <a
-              href={tool.href}
-              target="_blank"
-              rel="noreferrer"
-              className={buttonClasses("secondary", "sm", "mt-auto self-start")}
-            >
-              {tool.action}
-            </a>
+            {tool.inUseNote ? (
+              <p className="mt-auto self-start text-sm font-semibold text-ink" role="status">{tool.inUseNote}</p>
+            ) : (
+              <a
+                href={tool.href}
+                target="_blank"
+                rel="noreferrer"
+                className={buttonClasses("secondary", "sm", "mt-auto self-start")}
+              >
+                {tool.action}
+              </a>
+            )}
           </article>
         ))}
       </div>

@@ -1,5 +1,3 @@
-import type { Evaluation } from "@/features/practice/types";
-
 // Why a voice attempt could not continue. None of these is the learner's fault.
 export type VoiceErrorReason =
   | "mic_blocked"
@@ -16,20 +14,6 @@ export type VoiceErrorReason =
   | "provider_key_missing"
   | "model_not_selected"
   | "provider_key_rejected";
-
-export type VoiceView =
-  | { kind: "idle" }
-  // Waiting for the browser's microphone permission prompt.
-  | { kind: "starting" }
-  | { kind: "recording"; elapsedMs: number }
-  // Audio is being converted and turned into text.
-  | { kind: "processing" }
-  // The learner reads and may edit the transcript before anything is scored.
-  // `typed` marks an answer the learner writes instead of recording it.
-  | { kind: "confirm"; transcript: string; typed?: boolean }
-  | { kind: "checking"; transcript: string }
-  | { kind: "feedback"; transcript: string; evaluation: Evaluation }
-  | { kind: "error"; reason: VoiceErrorReason; lastTranscript?: string };
 
 export type TranscribeResult =
   | { ok: true; text: string }

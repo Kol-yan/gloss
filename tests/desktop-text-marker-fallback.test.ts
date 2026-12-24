@@ -287,7 +287,18 @@ afterEach(() => {
   }
 });
 
-it("maps contenteditable UTF-16 ranges through text markers", () => {
+function rustcPresent(): boolean {
+  try {
+    execFileSync("rustc", ["--version"], { stdio: "pipe", timeout: 10_000 });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// Rust is needed only for the Mac app, so a checkout without it skips this
+// replay. In CI a missing compiler must fail loudly instead.
+it.skipIf(!process.env.CI && !rustcPresent())("maps contenteditable UTF-16 ranges through text markers", () => {
   const temporaryDir = mkdtempSync(join(tmpdir(), "gloss-text-marker-replay-"));
   temporaryDirs.push(temporaryDir);
   const sourcePath = join(temporaryDir, "replay.rs");
@@ -325,7 +336,11 @@ it("uses marker rectangles as the no-guess fallback for probe and underline geom
     expect(macos).toContain(`"${name}"`);
   }
   expect(probe).toContain("geometry::bounds_for_range");
-  expect(runtime).toContain("geometry::bounds_for_range(&field");
+  // Underlines take one box per visual line, with the same marker fallback.
+  expect(runtime).toContain("geometry::Pass::new(&field)");
+  expect(functionBody(macos, "marker_lines")).toContain("marker_bounds_for_element");
+  // A marker range counts only when it holds the text of the field.
+  expect(markerAdapter).toContain("AXStringForTextMarkerRange");
   expect(probe).toContain("log_parameterized_attribute_names_once");
   expect(runtime).toContain("geometry::parameterized_attribute_names(field)");
 });

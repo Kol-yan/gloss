@@ -4,6 +4,7 @@ import { MAX_TEXT_LENGTH, type Suggestion } from "../src/shared/contracts";
 import {
   CHECK_DETACH_EVENT,
   CHECK_RESET_EVENT,
+  CHECK_RETRY_EVENT,
   LOCAL_CHECK_EVENT,
   projectCheck,
   startAutomaticCheck,
@@ -150,19 +151,26 @@ function harness(proofread: (args: Record<string, unknown>) => unknown = () => (
   const flush = async () => {
     for (let round = 0; round < 25; round += 1) await new Promise((resolve) => setImmediate(resolve));
   };
-  const runTimers = () => {
-    for (let guard = 0; guard < 20 && queue.size > 0; guard += 1) {
+  const runTimers = (through = Number.POSITIVE_INFINITY) => {
+    for (let guard = 0; guard < 60 && queue.size > 0; guard += 1) {
       const [id, next] = [...queue.entries()].sort((a, b) => a[1].at - b[1].at || a[0] - b[0])[0];
+      if (next.at > through) break;
       queue.delete(id);
       clock = Math.max(clock, next.at);
       next.run();
     }
+  };
+  const advance = (ms: number) => {
+    const through = clock + ms;
+    runTimers(through);
+    clock = through;
   };
   return {
     calls,
     emit,
     flush,
     runTimers,
+    advance,
     pendingTimers: () => queue.size,
     now: () => clock,
     stop,
@@ -170,12 +178,14 @@ function harness(proofread: (args: Record<string, unknown>) => unknown = () => (
       .filter((call) => call.command === "complete_auto_check")
       .map((call) => call.args as unknown as Publish),
     proofreads: () => calls.filter((call) => call.command === "proofread_auto_check"),
+    modelProofreads: () => calls.filter((call) => call.command === "proofread_auto_check" && call.args.memoryOnly !== true),
+    memoryProofreads: () => calls.filter((call) => call.command === "proofread_auto_check" && call.args.memoryOnly === true),
     cacheHitNotes: () => calls.filter((call) => call.command === "note_auto_cache_hit"),
   };
 }
 
-function localRequest(text: string, over: Partial<{ token: number; generation: number; elapsedMs: number }> = {}) {
-  return { token: 5, generation: 1, text, elapsedMs: 900, ...over };
+function localRequest(text: string, over: Partial<{ token: number; generation: number; elapsedMs: number; origin: "focus" | "typing"; caret: number }> = {}) {
+  return { token: 5, generation: 1, text, elapsedMs: 900, origin: "typing", ...over };
 }
 
 describe("the Mac check on the owner sample with four trailing spaces", () => {
@@ -237,14 +247,14 @@ describe("the Mac check on the owner sample with four trailing spaces", () => {
     h.runTimers();
     await h.flush();
     expect(h.proofreads()).toHaveLength(1);
-    expect(h.proofreads()[0].args.reason).toBe("focus");
+    expect(h.proofreads()[0].args.reason).toBe("typing");
     expect(h.cacheHitNotes()).toHaveLength(0);
 
     // The same capture in another field: every sentence is already
     // answered, so no HTTP attempt goes out and one bounded numeric call
     // reports the full hit.
-    h.emit(LOCAL_CHECK_EVENT, localRequest(TEXT, { token: 6 }));
-    h.runTimers();
+    h.emit(LOCAL_CHECK_EVENT, localRequest(TEXT, { token: 6, origin: "focus", elapsedMs: 0 }));
+    h.advance(10_000);
     await h.flush();
 
     expect(h.proofreads()).toHaveLength(1);
@@ -349,7 +359,7 @@ describe("the Mac check on the owner sample with four trailing spaces", () => {
     const unchanged = "She go to work yesterday and buyed a apple.";
     const added = "This is a brand new sentence.";
     const nextText = `${unchanged} ${added}`;
-    h.emit(LOCAL_CHECK_EVENT, localRequest(nextText, { elapsedMs: 220 }));
+    h.emit(LOCAL_CHECK_EVENT, localRequest(nextText, { elapsedMs: 220, origin: "typing" }));
     h.runTimers();
     await h.flush();
 
@@ -360,8 +370,39 @@ describe("the Mac check on the owner sample with four trailing spaces", () => {
     expect(fresh.args.text).toBe(nextText);
     expect(fresh.args.batchText).toBe(added);
     expect(fresh.args.sentences).not.toContain(unchanged);
+    // The detach before this request must not relabel typing as focus.
+    expect(fresh.args.reason).toBe("typing");
     // The cached answer for the unchanged sentence is still shown.
     expect(h.publishes().at(-1)?.suggestions.some((s) => s.id.startsWith("ai-"))).toBe(true);
+    h.stop.dispose();
+  });
+
+  it("labels a return to a field with unanswered text as focus", async () => {
+    const h = harness();
+    h.emit(LOCAL_CHECK_EVENT, localRequest(TEXT, { origin: "focus" }));
+    await h.flush();
+    h.emit(CHECK_DETACH_EVENT, 5);
+    await h.flush();
+    h.emit(LOCAL_CHECK_EVENT, localRequest("", { token: 6, origin: "focus" }));
+    await h.flush();
+    h.emit(CHECK_DETACH_EVENT, 6);
+    expect(h.modelProofreads()).toHaveLength(0);
+    h.emit(LOCAL_CHECK_EVENT, localRequest(TEXT, { token: 5, origin: "focus" }));
+    h.runTimers();
+    await h.flush();
+    // T2/T4: a return to unanswered text gets one memory-only lookup, never a model due time.
+    expect(h.modelProofreads()).toHaveLength(0);
+    expect(h.memoryProofreads().length).toBeGreaterThanOrEqual(1);
+    for (const call of h.memoryProofreads()) expect(call.args).toMatchObject({ reason: "focus", memoryOnly: true });
+    h.stop.dispose();
+  });
+
+  it("ignores a local request with an unknown origin", async () => {
+    const h = harness();
+    h.emit(LOCAL_CHECK_EVENT, { ...localRequest(TEXT), origin: "bogus" });
+    await h.flush();
+    expect(h.publishes()).toHaveLength(0);
+    expect(h.proofreads()).toHaveLength(0);
     h.stop.dispose();
   });
 
@@ -402,6 +443,196 @@ describe("the Mac check on the owner sample with four trailing spaces", () => {
     await h.flush();
     expect(h.proofreads()).toEqual([]);
     expect(h.publishes()).not.toHaveLength(0);
+    h.stop.dispose();
+  });
+});
+
+
+describe("wave 2 dispatch policy (Mac harness)", () => {
+  const STD = "I has a cat. She go to school. We was happy.";
+  const STD_SENTENCES = ["I has a cat.", "She go to school.", "We was happy."];
+
+  it("T1: typing s in a finished sentence sends only it at 1500 ms, nothing more by 5000 ms", async () => {
+    const h = harness();
+    h.emit(LOCAL_CHECK_EVENT, localRequest(STD, { elapsedMs: 0 }));
+    await h.flush(); h.advance(1500); await h.flush();
+    expect(h.modelProofreads()).toHaveLength(1);
+    const changed = "I has a cat. She go to schools. We was happy.";
+    const caret = changed.indexOf("schools") + "schools".length;
+    h.emit(LOCAL_CHECK_EVENT, localRequest(changed, { elapsedMs: 0, caret }));
+    await h.flush(); h.advance(1499); await h.flush();
+    expect(h.modelProofreads()).toHaveLength(1);
+    h.advance(1); await h.flush();
+    expect(h.modelProofreads()).toHaveLength(2);
+    expect(h.modelProofreads()[1].args.sentences).toEqual(["She go to schools."]);
+    h.advance(3500); await h.flush();
+    expect(h.modelProofreads()).toHaveLength(2);
+    h.stop.dispose();
+  });
+
+  it("T2/T3/T4: focus away and back and caret-only moves send no model call and no proofread HTTP", async () => {
+    const h = harness();
+    h.emit(LOCAL_CHECK_EVENT, localRequest(STD, { origin: "focus", elapsedMs: 0 }));
+    await h.flush();
+    expect(h.memoryProofreads()).toHaveLength(1);
+    h.emit(CHECK_DETACH_EVENT, 5); await h.flush();
+    h.emit(LOCAL_CHECK_EVENT, localRequest(STD, { origin: "focus", elapsedMs: 0 }));
+    await h.flush();
+    h.emit(LOCAL_CHECK_EVENT, localRequest(STD, { caret: 3, elapsedMs: 0 }));
+    await h.flush(); h.advance(10_000); await h.flush();
+    expect(h.proofreads()).toHaveLength(1);
+    h.emit(LOCAL_CHECK_EVENT, localRequest("", { token: 6, origin: "focus", elapsedMs: 0 }));
+    await h.flush();
+    h.emit(LOCAL_CHECK_EVENT, localRequest(STD, { origin: "focus", elapsedMs: 0 }));
+    await h.flush(); h.advance(10_000); await h.flush();
+    expect(h.modelProofreads()).toHaveLength(0);
+    expect(h.proofreads()).toHaveLength(1);
+    h.stop.dispose();
+  });
+
+  it("T5: typing the standard text sends exactly one model call with three sentences", async () => {
+    const h = harness();
+    for (let i = 1; i <= STD.length; i += 1) {
+      const text = STD.slice(0, i);
+      h.emit(LOCAL_CHECK_EVENT, localRequest(text, { elapsedMs: 0, caret: text.length }));
+      await h.flush();
+      if (i < STD.length) {
+        h.advance(200);
+        await h.flush();
+      }
+    }
+    h.advance(1499); await h.flush();
+    expect(h.modelProofreads()).toHaveLength(0);
+    h.advance(1); await h.flush();
+    expect(h.modelProofreads()).toHaveLength(1);
+    expect(h.modelProofreads()[0].args.sentences).toEqual(STD_SENTENCES);
+    h.stop.dispose();
+  });
+
+  it("T6: unfinished caret sentence waits until 4000 ms with no edit", async () => {
+    const h = harness();
+    const text = "She go to school. My brother have two";
+    h.emit(LOCAL_CHECK_EVENT, localRequest(text, { elapsedMs: 0, caret: text.length }));
+    await h.flush(); h.advance(1500); await h.flush();
+    expect(h.modelProofreads().map((c) => c.args.sentences)).toEqual([["She go to school."]]);
+    h.advance(2499); await h.flush();
+    expect(h.modelProofreads()).toHaveLength(1);
+    h.advance(1); await h.flush();
+    expect(h.modelProofreads().map((c) => c.args.sentences)).toEqual([
+      ["She go to school."],
+      ["My brother have two"],
+    ]);
+    h.stop.dispose();
+  });
+
+  it("T6b: typing cats. at 3000 ms moves the unfinished sentence to the next 1500 ms pause", async () => {
+    const h = harness();
+    const text = "She go to school. My brother have two";
+    h.emit(LOCAL_CHECK_EVENT, localRequest(text, { elapsedMs: 0, caret: text.length }));
+    await h.flush(); h.advance(1500); await h.flush();
+    expect(h.modelProofreads().map((c) => c.args.sentences)).toEqual([["She go to school."]]);
+    h.advance(1500); await h.flush();
+    expect(h.modelProofreads()).toHaveLength(1);
+    const t6b = `${text} cats.`;
+    h.emit(LOCAL_CHECK_EVENT, localRequest(t6b, { elapsedMs: 0, caret: t6b.length }));
+    await h.flush(); h.advance(1000); await h.flush();
+    expect(h.modelProofreads()).toHaveLength(1);
+    h.advance(500); await h.flush();
+    expect(h.modelProofreads().map((c) => c.args.sentences)).toEqual([
+      ["She go to school."],
+      ["My brother have two cats."],
+    ]);
+    h.stop.dispose();
+  });
+
+  it("T7: a two-word sentence is never sent to the model", async () => {
+    const h = harness();
+    h.emit(LOCAL_CHECK_EVENT, localRequest("Thanks again.", { elapsedMs: 0 }));
+    await h.flush(); h.advance(5000); await h.flush();
+    expect(h.modelProofreads()).toHaveLength(0);
+    expect(h.publishes().length).toBeGreaterThan(0);
+    h.stop.dispose();
+  });
+
+  it("T8: pasting 41 sentences sends six 8-sentence batches (8,8,8,8,8,1) at the kept batch gate", async () => {
+    const h = harness();
+    const sentences = Array.from({ length: 41 }, (_, i) => `Sentence number ${i} has four.`);
+    const text = sentences.join(" ");
+    h.emit(LOCAL_CHECK_EVENT, localRequest(text, { elapsedMs: 0 }));
+    await h.flush(); h.advance(1500); await h.flush();
+    expect(h.modelProofreads().map((c) => (c.args.sentences as unknown[]).length)).toEqual([8, 8, 8, 8, 8, 1]);
+    h.stop.dispose();
+  });
+
+  it("T9: focus on 12 unknown sentences sends one memory-only HTTP and no model; typing then sends 8+4", async () => {
+    const h = harness((args) => args.memoryOnly === true
+      ? { status: "ready", suggestions: [], textHash: "h", unknown: (args.sentences as unknown[]).map((_, i) => i) }
+      : { status: "ready", suggestions: [], textHash: "h" });
+    const sentences = Array.from({ length: 12 }, (_, i) => `Field sentence ${i} is here.`);
+    const text = sentences.join(" ");
+    h.emit(LOCAL_CHECK_EVENT, localRequest(text, { origin: "focus", elapsedMs: 0 }));
+    await h.flush(); h.advance(10_000); await h.flush();
+    expect(h.memoryProofreads()).toHaveLength(1);
+    expect(h.memoryProofreads()[0].args.sentences).toEqual(sentences);
+    expect(h.modelProofreads()).toHaveLength(0);
+    const changed = text.replace(/here\.(?=[^.]*$)/u, "heres.");
+    h.emit(LOCAL_CHECK_EVENT, localRequest(changed, { elapsedMs: 0, caret: changed.length }));
+    await h.flush(); h.advance(1500); await h.flush();
+    expect(h.modelProofreads().map((c) => (c.args.sentences as unknown[]).length)).toEqual([8, 4]);
+    expect(h.modelProofreads().at(-1)?.args.sentences).toContain(sentences[11].replace("here.", "heres."));
+    h.stop.dispose();
+  });
+
+  it("T11: deliberate retry resends only the failed sentences, without fresh", async () => {
+    let call = 0;
+    const h = harness(() => {
+      call += 1;
+      if (call === 2) return { status: "failed" };
+      return { status: "ready", suggestions: [], textHash: "h" };
+    });
+    h.emit(LOCAL_CHECK_EVENT, localRequest("I has a cat.", { elapsedMs: 0 }));
+    await h.flush(); h.advance(1500); await h.flush();
+    expect(h.modelProofreads()).toHaveLength(1);
+    expect(h.modelProofreads()[0].args.sentences).toEqual(["I has a cat."]);
+    const text = "I has a cat. She go to school. We was happy.";
+    h.emit(LOCAL_CHECK_EVENT, localRequest(text, { elapsedMs: 0 }));
+    await h.flush(); h.advance(1500); await h.flush();
+    expect(h.modelProofreads()).toHaveLength(2);
+    expect(h.modelProofreads()[1].args.sentences).toEqual(["She go to school.", "We was happy."]);
+    h.emit(CHECK_RETRY_EVENT, 5);
+    await h.flush(); h.runTimers(); await h.flush();
+    expect(h.modelProofreads()).toHaveLength(3);
+    expect(h.modelProofreads()[2].args.sentences).toEqual(["She go to school.", "We was happy."]);
+    expect(h.modelProofreads()[2].args).not.toHaveProperty("fresh");
+    expect(h.modelProofreads()[2].args).not.toHaveProperty("memoryOnly");
+    h.stop.dispose();
+  });
+
+  it("T12 (Mac): the same text in a second field of the same session sends nothing", async () => {
+    const h = harness();
+    h.emit(LOCAL_CHECK_EVENT, localRequest(STD, { elapsedMs: 0 }));
+    await h.flush(); h.advance(1500); await h.flush();
+    expect(h.modelProofreads()).toHaveLength(1);
+    h.emit(LOCAL_CHECK_EVENT, localRequest("", { token: 6, origin: "focus", elapsedMs: 0 }));
+    await h.flush(); h.advance(5000); await h.flush();
+    expect(h.proofreads()).toHaveLength(1);
+    h.emit(LOCAL_CHECK_EVENT, localRequest(STD, { token: 6, elapsedMs: 0 }));
+    await h.flush(); h.advance(5000); await h.flush();
+    expect(h.proofreads()).toHaveLength(1);
+    expect(h.modelProofreads()).toHaveLength(1);
+    h.stop.dispose();
+  });
+
+  it("T26: after a restart, focus sends exactly one memory-only HTTP and shows the fixes", async () => {
+    const h = harness((args) => args.memoryOnly === true
+      ? { status: "ready", suggestions: modelAnswers(), textHash: "fixture-hash", unknown: [] }
+      : { status: "ready", suggestions: [], textHash: "h" });
+    h.emit(LOCAL_CHECK_EVENT, localRequest(TEXT, { origin: "focus", elapsedMs: 0 }));
+    await h.flush(); h.advance(5000); await h.flush();
+    expect(h.memoryProofreads()).toHaveLength(1);
+    expect(h.memoryProofreads()[0].args.sentences).toHaveLength(3);
+    expect(h.modelProofreads()).toHaveLength(0);
+    expect(h.publishes().at(-1)?.suggestions.some((s) => s.source === "ai")).toBe(true);
     h.stop.dispose();
   });
 });

@@ -11,7 +11,7 @@ import { fillSavedWordMeaning } from "@/server/learning/word-meaning";
 import { addSavedWordToOpenRound } from "@/server/practice/sessions";
 import { baseFormForSavedExpression } from "@/server/learning/priority/frequency-bands";
 import { hasDisplayedMeaning } from "@/server/learning/words";
-import { providerAccessForLearner } from "@/server/models/access";
+import { providerAccessForRequest } from "@/server/models/access";
 import { replayHashForDb } from "@/server/privacy/replay-crypto";
 import { sweepExpiredText, textEpoch } from "@/server/privacy/text-storage";
 import { toExpression } from "@/server/practice/expressions";
@@ -131,7 +131,7 @@ export async function POST(request: Request) {
 
     if (result.shouldFillMeaning && !hasDisplayedMeaning(result.expression.text, result.expression.meaning)) {
       try {
-        const providerAccess = providerAccessForLearner(learner);
+        const providerAccess = providerAccessForRequest(learner, request);
         scheduleAfterResponse(async () => {
           await fillSavedWordMeaning(learner.id, result.expression.id, { providerAccess });
           joinOpenRound(learner.id, result.expression.id);

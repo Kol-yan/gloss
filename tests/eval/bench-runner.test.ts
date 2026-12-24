@@ -4,18 +4,18 @@ import { loadDataset, parseDataset } from "../../eval/bench/lib/datasets";
 import { ADAPTERS } from "../../eval/bench/lib/roles";
 import type { CallOutcome } from "../../eval/bench/lib/target";
 import { main, parseOptions, runItems } from "../../eval/bench/run";
+import { benchArguments } from "../../eval/run-evaluation";
 
 describe("bench datasets", () => {
   it("load and pass validation", async () => {
     const proofread = await loadDataset("proofread");
     const dictation = await loadDataset("dictation");
-    const evaluation = await loadDataset("evaluation");
+    const practiceOutput = await loadDataset("practice-output");
     expect(proofread.length).toBeGreaterThanOrEqual(190);
     expect(proofread.filter((item) => item.group === "clean").length).toBeGreaterThanOrEqual(30);
     expect(dictation.length).toBeGreaterThanOrEqual(45);
-    expect(evaluation.length).toBeGreaterThanOrEqual(55);
-    expect(evaluation.filter((item) => item.group === "injection").length).toBeGreaterThanOrEqual(8);
-    expect(evaluation.filter((item) => item.group === "wrong-meaning").length).toBeGreaterThanOrEqual(8);
+    expect(practiceOutput.length).toBeGreaterThanOrEqual(20);
+    expect(practiceOutput.filter((item) => item.group === "injection").length).toBeGreaterThanOrEqual(1);
   });
 
   it("score their own answer keys as fully right through the app's parsers", async () => {
@@ -75,12 +75,38 @@ describe("bench datasets", () => {
   });
 });
 
+describe("practice roles", () => {
+  it("send the app's own request and answer I don't know without a model", async () => {
+    const items = await loadDataset("practice-output");
+    const unknown = items.find((item) => item.group === "dont-know")!;
+    expect(ADAPTERS["practice-output"].request(unknown, "smart")).toBeNull();
+    expect(ADAPTERS["practice-output"].judge(unknown, null)).toMatchObject({ valid: true, card: { verdict: "fail", example: expect.stringMatching(/\w/) } });
+    for (const target of ["go off", "in the meantime", "go on", "reflect", "rule out"]) {
+      expect(items.filter((item) => item.target === target).map((item) => item.group), target)
+        .toEqual(expect.arrayContaining(["correct", "wrong", "other-meaning", "dont-know"]));
+    }
+    const pool = await loadDataset("practice-pool");
+    expect(pool.filter((item) => !item.recorded)).toHaveLength(10);
+    const recorded = pool.find((item) => item.id === "task-luggage")!;
+    expect(ADAPTERS["practice-pool"].request(recorded, "fast")).toMatchObject({ reservationRole: "practice_quality" });
+    expect(ADAPTERS["practice-pool"].judge(recorded, JSON.stringify({ fits: [0], objectKind: "thing", unclearWords: "", actualMeaning: "", definingWords: "" }))).toMatchObject({ valid: true, rejected: [] });
+    expect(ADAPTERS["practice-pool"].judge(recorded, JSON.stringify({ fits: [0], objectKind: "person_or_animal", unclearWords: "", actualMeaning: "", definingWords: "" }))).toMatchObject({ rejected: [{ reason: "wrongly_shown" }] });
+    expect(pool.filter((item) => item.group === "several-meanings").length).toBeGreaterThanOrEqual(4);
+    expect(ADAPTERS["practice-pool"].request(pool[0], "fast")).toMatchObject({ kind: "practice", reservationRole: "practice_pool" });
+  });
+
+  it("the short evaluation runner measures the current judge and needs --live to spend", () => {
+    expect(benchArguments([])).toEqual(["--role", "practice-output", "--dry-run", "--max-usd", "0.15"]);
+    expect(benchArguments(["--live", "--cap-usd", "0.25"])).toEqual(["--role", "practice-output", "--max-usd", "0.25"]);
+  });
+});
+
 describe("parseOptions", () => {
   it("defaults to concurrency 1 and the production provider for the role", () => {
     const proofread = parseOptions(["--role", "proofread"], {});
-    const evaluation = parseOptions(["--role", "evaluation"], {});
+    const practiceOutput = parseOptions(["--role", "practice-output"], {});
     expect(proofread).toMatchObject({ provider: "openrouter", model: "@preset/gpt-oss-120b-balanced", concurrency: 1, maxUsd: 1 });
-    expect(evaluation).toMatchObject({ provider: "meta", model: "muse-spark-1.3" });
+    expect(practiceOutput).toMatchObject({ provider: "openrouter", model: "@preset/gpt-oss-120b-balanced" });
   });
 
   it("reads provider and model from the environment, flags win", () => {
@@ -145,7 +171,7 @@ describe("runItems", () => {
 
 describe("dry run", () => {
   it("runs each role through the app's mock provider without keys", async () => {
-    for (const role of ["proofread", "dictation", "evaluation"]) {
+    for (const role of ["proofread", "dictation", "practice-output", "practice-pool"]) {
       const written = new Map<string, string>();
       const logs: string[] = [];
       const code = await main(["--role", role, "--dry-run", "--limit", "3"], {

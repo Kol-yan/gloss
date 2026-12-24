@@ -9,10 +9,11 @@ import {
 } from "./ai-view";
 import { errorMessage, invoke, listen } from "./bridge";
 import { focusFallbackField } from "./fallback-field";
+import type { Overview } from "./types";
 import { dedupeModels, handlePickerKey, isPresetValue, nextBackupForPrimary, orderedChoiceKeys, pickerKey, planProbe, positionPicker,
-  type PickerModel, type PickerPlacement, type PickerProviderState } from "./model-picker";
+  humanModelName, type PickerModel, type PickerPlacement, type PickerProviderState } from "./model-picker";
 import { fallbackTaskFromSettingsPage } from "../../src/shared/suggestions/ui/fallback-link";
-import { sameModelId, type AiSettingsView, type AiTask, type AiUsageView } from "../../src/shared/ai-settings";
+import { LOCAL_NO_KEY, LOCAL_PROVIDER, sameModelId, type AiSettingsView, type AiTask, type AiUsageView } from "../../src/shared/ai-settings";
 
 type Page = "general" | "shortcuts" | "blocklist" | "models" | "providers" | "usage";
 const PAGES: readonly Page[] = ["general", "shortcuts", "blocklist", "models", "providers", "usage"];
@@ -90,8 +91,18 @@ function closeDialog() {
 // The local learner session is created at the same moment as the first launch, so
 // the first answers may fail; ask again a few times before giving up.
 let linked = false;
+let stepAsking = false;
 async function startStep() {
-  if (stepSeen()) return;
+  if (stepSeen() || stepAsking) return;
+  stepAsking = true;
+  try {
+    await askForStep();
+  } finally {
+    stepAsking = false;
+  }
+}
+
+async function askForStep() {
   for (let attempt = 0; attempt < 8 && !onboarding && !linked; attempt++) {
     try {
       view = await aiApi.load();
@@ -152,6 +163,16 @@ function domPickerChoices(kind: "main" | "fallback"): string[] {
   return orderedChoiceKeys(Array.from(root.querySelectorAll<HTMLElement>(`#${scope} .model-option[data-choice]`)));
 }
 
+// When the engine cannot open the saved data, that is the reason to show here
+// too, not a hint about the server.
+async function loadProblem(): Promise<string> {
+  try {
+    return (await invoke<Overview>("get_overview")).engineProblem ?? LOAD_FAILED;
+  } catch {
+    return LOAD_FAILED;
+  }
+}
+
 async function refresh() {
   const revision = ++settingsLoadRevision;
   const choiceRevision = chooseGeneration;
@@ -159,8 +180,9 @@ async function refresh() {
   try {
     nextView = await aiApi.load();
   } catch {
+    const problem = await loadProblem();
     if (revision !== settingsLoadRevision || choiceRevision !== chooseGeneration) return;
-    loadError = LOAD_FAILED;
+    loadError = problem;
   }
   if (revision !== settingsLoadRevision || choiceRevision !== chooseGeneration) return;
   if (nextView) {
@@ -177,8 +199,9 @@ async function refresh() {
 
 function withProviderModels(base: AiSettingsView): AiSettingsView {
   const tasks = { ...base.tasks };
-  for (const taskId of ["dictation", "writing", "practice"] as const) {
+  for (const taskId of ["dictation", "writing", "practice", "answers"] as const) {
     const data = base.tasks[taskId];
+    if (!data) continue;
     const providerResults = providerModelsByTask.get(taskId);
     const models = dedupeModels([
       ...data.models as PickerModel[],
@@ -239,7 +262,7 @@ async function refreshUsage() {
     usage = await aiApi.usage();
     loadError = null;
   } catch {
-    loadError = LOAD_FAILED;
+    loadError = await loadProblem();
   }
   render();
 }
@@ -328,7 +351,7 @@ function render() {
     root.querySelector<HTMLElement>(focusTrigger)?.focus();
     focusTrigger = null;
   }
-  const first = root.querySelector<HTMLElement>(dialog?.kind === "add" ? "#ai-name, #ai-key" : ".scrim button");
+  const first = root.querySelector<HTMLElement>(dialog?.kind === "add" ? "#ai-name, #ai-address, #ai-key" : ".scrim button");
   if (dialog) first?.focus();
 }
 
@@ -351,10 +374,10 @@ function submitPreset(kind: "main" | "fallback") {
   presetError = null;
   const choice = { provider: "openrouter", model: value };
   if (kind === "main") {
-    const backup = nextBackupForPrimary(view?.tasks[task].backup ?? null, choice);
+    const backup = nextBackupForPrimary(view?.tasks[task]?.backup ?? null, choice);
     void choose(choice, backup, '[data-action="toggle-models"]');
   } else {
-    const primary = view?.tasks[task].selected;
+    const primary = view?.tasks[task]?.selected;
     if (primary) void choose(primary, choice, "#ai-fallback");
   }
 }
@@ -365,6 +388,7 @@ async function choose(primary: { provider: string; model: string },
   const generation = ++chooseGeneration;
   const taskId = task;
   const data = view.tasks[taskId];
+  if (!data) return;
   const before = { primary: data.selected, backup: data.backup };
   const full = [...data.models, ...((data as { allModels?: typeof data.models }).allModels ?? [])];
   const isUnchecked = (choice: { provider: string; model: string } | null) => {
@@ -396,7 +420,7 @@ async function choose(primary: { provider: string; model: string },
   // way; the arrived result attaches on the next load.
   const probe = planProbe(before, { primary, backup }, isUnchecked);
   if (!probe) return;
-  const name = full.find((model) => pickerKey(model) === pickerKey(probe))?.name ?? probe.model;
+  const name = full.find((model) => pickerKey(model) === pickerKey(probe))?.name ?? humanModelName(probe.model);
   modelStatus = { kind: "testing", name };
   render();
   let result: ModelStatus;
@@ -420,21 +444,31 @@ async function choose(primary: { provider: string; model: string },
   }
 }
 
+const works = (provider: string) => provider === LOCAL_PROVIDER ? "Works" : "Key works";
+
 async function submitKey(form: HTMLFormElement) {
   if (dialog?.kind !== "add" || !view) return;
   const state = dialog.state;
   const data = new FormData(form);
-  const fields = {
-    key: String(data.get("key") ?? ""),
-    ...(state.provider === "custom" ? { name: String(data.get("name") ?? ""), address: String(data.get("address") ?? "") } : {}),
+  const text = (name: string) => String(data.get(name) ?? "");
+  const local = state.provider === LOCAL_PROVIDER;
+  const fields: { key: string; name?: string; address?: string; model?: string } = {
+    key: text("key"),
+    ...(state.provider === "custom" ? { name: text("name"), address: text("address") } : {}),
+    ...(local ? { address: text("address"), ...(text("model").trim() ? { model: text("model").trim() } : {}) } : {}),
   };
   state.key = fields.key;
+  if (local) {
+    state.address = fields.address;
+    state.model = fields.model;
+  }
   state.busy = true;
   state.error = null;
   render();
   let result;
   try {
-    result = await aiApi.addKey(state.provider, fields);
+    // The app keeps something for every connection, also for one without a key.
+    result = await aiApi.addKey(state.provider, local && !fields.key.trim() ? { ...fields, key: LOCAL_NO_KEY } : fields);
   } catch (failure) {
     result = { ok: false as const, message: errorMessage(failure) };
   }
@@ -442,7 +476,7 @@ async function submitKey(form: HTMLFormElement) {
     const provider = state.provider;
     closeDialog();
     await refresh();
-    notes[provider] = "Key works";
+    notes[provider] = works(provider);
     render();
     setTimeout(() => { delete notes[provider]; render(); }, 4000);
     return;
@@ -461,7 +495,7 @@ async function testKey(provider: string) {
   render();
   try {
     const result = await aiApi.testKey(provider);
-    notes[provider] = result.ok ? "Key works" : result.message;
+    notes[provider] = result.ok ? works(provider) : result.message;
   } catch (failure) {
     notes[provider] = errorMessage(failure);
   }
@@ -520,12 +554,12 @@ function onClick(event: Event) {
       break;
     case "pick-model": {
       const primary = choiceFrom(target.dataset.choice);
-      const backup = nextBackupForPrimary(view?.tasks[task].backup ?? null, primary ?? { provider: "", model: "" });
+      const backup = nextBackupForPrimary(view?.tasks[task]?.backup ?? null, primary ?? { provider: "", model: "" });
       if (primary) void choose(primary, backup, '[data-action="toggle-models"]');
       break;
     }
     case "set-fallback": {
-      const primary = view?.tasks[task].selected;
+      const primary = view?.tasks[task]?.selected;
       if (primary) void choose(primary, choiceFrom(target.dataset.choice), "#ai-fallback");
       break;
     }
@@ -574,7 +608,7 @@ function onClick(event: Event) {
     case "go": show(pageAttr as Page); break;
     case "choose": {
       const primary = choiceFrom(target.dataset.choice);
-      const backup = nextBackupForPrimary(view?.tasks[task].backup ?? null, primary ?? { provider: "", model: "" });
+      const backup = nextBackupForPrimary(view?.tasks[task]?.backup ?? null, primary ?? { provider: "", model: "" });
       if (primary) void choose(primary, backup, `[data-choice="${target.dataset.choice}"]`);
       break;
     }
@@ -585,6 +619,14 @@ function onClick(event: Event) {
       dialog = { kind: "add", state: { provider: provider ?? "", error: null, busy: false } };
       render();
       break;
+    case "local-address": {
+      if (dialog?.kind !== "add") break;
+      const form = root?.querySelector<HTMLFormElement>("#ai-key-form");
+      const value = (name: string) => form?.querySelector<HTMLInputElement>(`[name="${name}"]`)?.value ?? "";
+      Object.assign(dialog.state, { address: target.dataset.address, model: value("model"), key: value("key"), error: null });
+      render();
+      break;
+    }
     case "test-key": menu = null; void testKey(provider ?? ""); break;
     case "remove-key":
       menu = null;
@@ -616,7 +658,7 @@ function onClick(event: Event) {
     case "test-model": {
       const owner = target.dataset.provider ?? "";
       const model = target.dataset.model ?? "";
-      const name = view?.tasks[task].models.find((item) => item.provider === owner && item.model === model)?.name ?? model;
+      const name = view?.tasks[task]?.models.find((item) => item.provider === owner && item.model === model)?.name ?? humanModelName(model);
       modelStatus = { kind: "testing", name };
       render();
       void aiApi.testKey(owner, model).then((result) => {
@@ -691,10 +733,10 @@ if (root) {
         event.preventDefault();
         const picked = choiceFrom(options[action.active]);
         if (kind === "main") {
-          const backup = nextBackupForPrimary(view?.tasks[task].backup ?? null, picked ?? { provider: "", model: "" });
+          const backup = nextBackupForPrimary(view?.tasks[task]?.backup ?? null, picked ?? { provider: "", model: "" });
           if (picked) void choose(picked, backup, '[data-action="toggle-models"]');
         } else {
-          const primary = view?.tasks[task].selected;
+          const primary = view?.tasks[task]?.selected;
           if (primary) void choose(primary, picked, "#ai-fallback");
         }
         return;
@@ -798,6 +840,12 @@ function openLinkedPage(name: string | null) {
   }
 }
 void invoke<string | null>("take_pending_settings_page").then(openLinkedPage).catch(() => {});
+// The window can be open before the server answers: load what is on screen.
+void listen<null>("engine-ready", () => {
+  void startStep();
+  if (page === "models" || page === "providers") void refresh();
+  else if (page === "usage") void refreshUsage();
+}).catch(() => {});
 void listen<string>("settings-page", (name) => {
   openLinkedPage(name);
   void invoke("take_pending_settings_page").catch(() => {});

@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
-import { generalStatus, hiddenGeneralNotice, permissionView, tipShift } from "../desktop/src/general-view";
+import { checkAsYouTypeNote, generalStatus, hiddenGeneralNotice, permissionView, tipShift } from "../desktop/src/general-view";
 import { learningJournalExportMessage, learningJournalImportFailureMessage } from "../desktop/src/learning-journal";
 import type { Account } from "../desktop/src/types";
 
@@ -63,6 +63,60 @@ describe("General permission view", () => {
   });
 });
 
+describe("Check as I type versus macOS consent", () => {
+  const base = { os: "macos", accessibility: "missing", settings: { checkAsYouType: true } } as never;
+  it("waits visibly while consent is off but the preference is on", () => {
+    expect(checkAsYouTypeNote(base)).toBe("Waiting for Accessibility");
+  });
+  it("is silent when granted, switched off, or not on macOS", () => {
+    expect(checkAsYouTypeNote({ os: "macos", accessibility: "granted", settings: { checkAsYouType: true } } as never)).toBe("");
+    expect(checkAsYouTypeNote({ os: "macos", accessibility: "missing", settings: { checkAsYouType: false } } as never)).toBe("");
+    expect(checkAsYouTypeNote({ os: "windows", accessibility: "notRequired", settings: { checkAsYouType: true } } as never)).toBe("");
+  });
+  it("has one Open Practice button that opens the default browser", () => {
+    const html = readFileSync("desktop/settings.html", "utf8");
+    const general = html.slice(html.indexOf('<main data-page="general">'), html.indexOf('<main data-page="shortcuts" hidden>'));
+    expect(general).toContain('id="open-practice"');
+    expect(general.match(/>Open Practice</g)).toHaveLength(1);
+    expect(html).not.toContain("Open Practice in Chrome");
+    expect(html).not.toContain("open-practice-chrome");
+    const settings = readFileSync("desktop/src/settings.ts", "utf8");
+    expect(settings).toContain('runPracticeAction(openPractice, practiceStatus, "open_practice")');
+    expect(settings).not.toContain("Practice opened");
+    const commands = readFileSync("desktop/src-tauri/src/commands.rs", "utf8");
+    expect(commands).toContain("crate::windows::open_practice(&app).await");
+    expect(commands).not.toContain("open_practice_in_chrome");
+    const handlers = readFileSync("desktop/src-tauri/src/lib.rs", "utf8");
+    expect(handlers).toContain("commands::open_practice,");
+    expect(handlers).not.toContain("open_practice_in_chrome");
+    expect(readFileSync("desktop/src-tauri/src/tray.rs", "utf8")).toContain('PRACTICE_PATH: &str = "/practice"');
+  });
+  it("keeps Copy sign-in link in Advanced, with each failure under its own row", () => {
+    const html = readFileSync("desktop/settings.html", "utf8");
+    const advanced = html.slice(html.indexOf('<details id="advanced"'), html.indexOf("</details>", html.indexOf('<details id="advanced"')));
+    expect(advanced).toContain('id="copy-signin-link"');
+    expect(html.match(/id="copy-signin-link"/g)).toHaveLength(1);
+    expect(advanced).toContain('<p id="signin-link-error" class="row-error" role="alert"></p>');
+    expect(html).toContain('<p id="practice-status" class="row-error" role="alert"></p>');
+    const settings = readFileSync("desktop/src/settings.ts", "utf8");
+    expect(settings).toContain('"copy_practice_signin_link"');
+    expect(settings).toContain("problem.textContent = errorMessage(failure)");
+    const css = readFileSync("desktop/src/general.css", "utf8");
+    expect(css).toMatch(/\.row-error:empty \{\s*display: none;/);
+  });
+  it("opens the editor page from the tray item named Open gloss editor", () => {
+    const tray = readFileSync("desktop/src-tauri/src/tray.rs", "utf8");
+    expect(tray).toContain('MenuItem::with_id(app, "open", "Open gloss editor"');
+    expect(tray).toContain('"open" => open_editor(app)');
+    expect(tray).toMatch(/pub fn open_editor\(app: &AppHandle\) \{\s*open_local_page\(app, "\/editor"\);/);
+  });
+  it("shows the Settings failure where the button is", () => {
+    const html = readFileSync("desktop/settings.html", "utf8");
+    expect(html).toContain('id="accessibility-error"');
+    expect(readFileSync("desktop/src/settings.ts", "utf8")).toContain("run(accessibility, accessibilityError");
+  });
+});
+
 describe("General page markup", () => {
   const html = readFileSync("desktop/settings.html", "utf8");
   const general = html.slice(html.indexOf('<main data-page="general">'), html.indexOf('<main data-page="shortcuts" hidden>'));
@@ -76,6 +130,7 @@ describe("General page markup", () => {
     "Dictation needs it. macOS asks the first time you dictate.",
     "Paste it into the browser extension to connect it by hand.",
     "Your words, progress and practice. They stay on this Mac.",
+    "Paste the link into that browser. It works once.",
     "gloss needs it to check text in other apps and to hear the dictation key.",
     "Dictation needs it to hear you.",
   ];
@@ -122,10 +177,10 @@ describe("General page markup", () => {
     expect(advanced).toContain("Advanced");
   });
 
-  it("has no hint text, no editor button, and no application-data sentence", () => {
+  it("has no hint text and no application-data sentence, but keeps the Advanced editor button", () => {
     expect(general).not.toMatch(/class="[^"]*\bhint\b/);
-    expect(html).not.toContain("Open the gloss editor");
-    expect(html).not.toContain('id="open-editor"');
+    expect(html).toContain('id="open-editor"');
+    expect(html).toContain("Open the gloss editor");
     expect(html).not.toContain("application-data");
   });
 
@@ -164,7 +219,11 @@ describe("General copy limits", () => {
   it("keeps every button to 3 words or fewer", () => {
     const labels = [...general.matchAll(/<button[^>]*>([^<]+)<\/button>/g)].map((match) => match[1]!);
     expect(labels.length).toBeGreaterThan(0);
-    for (const label of labels) expect(words(label)).toBeLessThanOrEqual(3);
+    for (const label of labels) {
+      // The Advanced editor entry is the one named route out of Settings.
+      if (label.trim() === "Open the gloss editor") continue;
+      expect(words(label)).toBeLessThanOrEqual(3);
+    }
   });
 });
 
@@ -191,8 +250,8 @@ describe("General behavior and styles", () => {
     expect(settings).toContain("navigator.clipboard.writeText");
     expect(settings).toContain("1500");
     expect(settings).toContain('"Escape"');
-    expect(settings).not.toContain("open-editor");
-    expect(settings).not.toContain("open_editor");
+    expect(settings).toContain("open-editor");
+    expect(settings).toContain('"open_editor"');
     expect(settings).toContain("server.style.width = `calc(${server.value.length}ch + 2px)`");
     expect(settings).toContain('document.addEventListener("focusin"');
     expect(settings).toContain('document.addEventListener("mouseover"');

@@ -4,7 +4,10 @@ import { PracticeSessionReadiness, WordsResponse } from "@/shared/contracts";
 const harness = vi.hoisted(() => ({
   afterTasks: [] as Array<() => Promise<void>>,
   failGeneration: false,
-  rejectOwnSentenceUniqueness: false,
+  failPoolCall: null as number | null,
+  failPlanCall: null as number | null,
+  planCalls: 0,
+  situationQualityChecks: [] as boolean[],
   generationError: null as Error | null,
   fallbackRung: null as 1 | 2 | 3 | 4 | null,
   qualityChecks: [] as boolean[],
@@ -12,7 +15,7 @@ const harness = vi.hoisted(() => ({
   definitionQualityChecks: [] as boolean[],
   qualityInputs: [] as Array<{
     taskType: string; sentence: string; prompt: string; options: string[] | null; acceptedAnswers: string[] | null;
-    answer: string; example: string; candidateDefinition: string; hintSteps: string[];
+    answer: string; example: string; situation: string; candidateDefinition: string; hintSteps: string[];
   }>,
   acceptedAnswerOverride: null as string[] | null,
   fillAnswerOverride: null as string[] | null,
@@ -50,7 +53,7 @@ vi.mock("@/server/practice/exercise-pool", async () => {
         await harness.waitForGeneration;
       }
       if (harness.generationError) throw harness.generationError;
-      if (harness.failGeneration) throw new Error("RAW_MODEL_FAILURE_DETAIL");
+      if (harness.failGeneration || harness.failPoolCall === harness.poolCalls) throw new Error("RAW_MODEL_FAILURE_DETAIL");
       const db = getDb();
       const saved = db.prepare("SELECT text, meaning FROM expressions WHERE id = ? AND learner_id = ?")
         .get(expressionId, learnerId) as { text: string; meaning: string } | undefined;
@@ -73,12 +76,12 @@ vi.mock("@/server/practice/exercise-pool", async () => {
         : [word.text, "another word", "a third word", "a fourth word"];
       const example = curated?.example ?? `They can use ${word.text} naturally today.`;
       const targetPosition = example.toLocaleLowerCase().indexOf(word.text.toLocaleLowerCase());
-      const derivedFrame = targetPosition < 0 ? "They can ___ in this situation today." :
+      const derivedFrame = targetPosition < 0 ? "They can ___ after the morning meeting today." :
         `${example.slice(0, targetPosition)}___${example.slice(targetPosition + word.text.length)}`;
       return {
         id: crypto.randomUUID(), expressionId, rung,
         sentence: rung === 4 ? harness.fillFrameOverride ?? derivedFrame : rung === 2 ? harness.definitionOverride ?? word.meaning
-          : rung === 3 ? "We can ___ in a sentence today."
+          : rung === 3 ? "We can ___ at the weekly meeting today."
             : `We can use ${word.text} in a sentence today.`,
         context: rung === 4 ? harness.contextOverride ?? (word.meaning || "A short everyday situation calls for this expression.") : "",
         prompt: rung === 4 || rung === 2 ? word.meaning : "Choose the best answer.",
@@ -88,6 +91,17 @@ vi.mock("@/server/practice/exercise-pool", async () => {
         answer: rung === 1 ? word.meaning : word.text,
         hint: "A safe hint.", example,
       };
+    },
+  };
+});
+vi.mock("@/server/practice/pedagogy", async () => {
+  const actual = await vi.importActual<typeof import("@/server/practice/pedagogy")>("@/server/practice/pedagogy");
+  return {
+    ...actual,
+    choosePracticeTask: (...args: Parameters<typeof actual.choosePracticeTask>) => {
+      harness.planCalls += 1;
+      if (harness.failPlanCall === harness.planCalls) throw new TypeError("RAW_PLANNING_DETAIL about a private word");
+      return actual.choosePracticeTask(...args);
     },
   };
 });
@@ -146,7 +160,7 @@ beforeEach(() => {
     const payload = JSON.parse(user.match(/<exercise_json>([\s\S]*?)<\/exercise_json>/)?.[1] ?? "{}") as {
       target?: string; meaning?: string; taskType?: string; sentence?: string; prompt?: string; options?: string[] | null;
       acceptedAnswers?: string[] | null; example?: string;
-      candidateDefinition?: string; hintSteps?: string[];
+      situation?: string; hints?: string[];
     };
     const options = Array.isArray(payload.options) ? payload.options
       : Array.isArray(payload.acceptedAnswers) ? payload.acceptedAnswers : [];
@@ -161,7 +175,8 @@ beforeEach(() => {
       answer,
       example: String(payload.example ?? ""),
       candidateDefinition: payload.taskType === "definition_match" ? String(payload.sentence ?? "") : "",
-      hintSteps: Array.isArray(payload.hintSteps) ? payload.hintSteps : [],
+      hintSteps: Array.isArray(payload.hints) ? payload.hints : [],
+      situation: String(payload.situation ?? ""),
     });
     const answerIndex = options.findIndex((option) => option === answer);
     const passes = harness.qualityChecks.length === 0 ? true : harness.qualityChecks.shift()!;
@@ -170,12 +185,14 @@ beforeEach(() => {
       : [answerIndex, answerIndex === 0 ? 1 : 0];
     return chatReply({
       fits: fittingOptionIndexes,
-      unique: harness.rejectOwnSentenceUniqueness && String(payload.prompt ?? "").startsWith("Write a sentence using")
-        ? false
-        : passes,
-      natural: true,
+      otherAnswers: passes ? [] : ["one", "two", "three", "four"],
+      objectKind: "none",
+      unclearWords: "",
       definition: harness.definitionQualityChecks.length === 0 ? true : harness.definitionQualityChecks.shift()!,
-      hints: harness.hintQualityChecks.length === 0 ? true : harness.hintQualityChecks.shift()!,
+      actualMeaning: "", definingWords: "",
+      solvable: true,
+      situationFits: !payload.situation || harness.situationQualityChecks.length === 0 ? true : harness.situationQualityChecks.shift()!,
+      badHints: harness.hintQualityChecks.length === 0 || harness.hintQualityChecks.shift()! ? [] : [0],
     });
   });
 });
@@ -199,6 +216,13 @@ function seedEngineWord(
     (expression_id, learner_id, text, normalized, source, status, band, rung, created_at, updated_at)
     VALUES (?, ?, ?, ?, ?, ?, 'core', ?, ?, ?)`)
     .run(expressionId, learnerId, text, normalizeWord(text), source, status, rung, now, now);
+}
+
+// The learner said they already use the word, so it stays on light tasks.
+function markInUse(learnerId: string, expressionId: string) {
+  const now = new Date().toISOString();
+  db().prepare(`INSERT INTO practice_word_familiarity (learner_id, expression_id, rating, first_seen_at, updated_at)
+    VALUES (?, ?, 'actively_using', ?, ?)`).run(learnerId, expressionId, now, now);
 }
 
 // Today's list is already chosen and empty, as for a learner with no eligible
@@ -236,13 +260,13 @@ function effectiveTaskType(row: { task_type: string; exercise_json?: string | nu
   return typeof exercise.taskType === "string" ? exercise.taskType : row.task_type;
 }
 
-async function prepareOutputExercise() {
+async function prepareOutputExercise(text = "resolve", meaning = "find a solution to a problem") {
   const learner = login();
   const { expressionId } = seedExpression(learner.learner.id, {
-    text: "resolve",
-    meaning: "find a solution to a problem",
+    text,
+    meaning,
   });
-  seedEngineWord(learner.learner.id, expressionId, "resolve", "ready", 3);
+  seedEngineWord(learner.learner.id, expressionId, text, "ready", 3);
   db().prepare("UPDATE word_progress SET answers = 5, correct_answers = 3 WHERE learner_id = ? AND expression_id = ?")
     .run(learner.learner.id, expressionId);
   const now = new Date().toISOString();
@@ -264,7 +288,8 @@ async function prepareOutputExercise() {
 beforeEach(() => {
   harness.afterTasks = [];
   harness.failGeneration = false;
-  harness.rejectOwnSentenceUniqueness = false;
+  harness.failPoolCall = null;
+  harness.situationQualityChecks = [];
   harness.generationError = null;
   harness.fallbackRung = null;
   harness.qualityChecks = [];
@@ -367,7 +392,7 @@ describe("practice session API", () => {
       text: "resolve",
       meaning: "to find a solution to a problem",
     });
-    seedEngineWord(learner.learner.id, expressionId, "resolve", "ready", 1);
+    seedEngineWord(learner.learner.id, expressionId, "resolve", "ready", 3);
     db().prepare("UPDATE learners SET translation_language = 'es' WHERE id = ?").run(learner.learner.id);
     db().prepare(`INSERT INTO practice_word_data
       (learner_id, expression_id, origin, morphology, part_of_speech, collocations_json,
@@ -480,8 +505,11 @@ describe("practice session API", () => {
       return all;
     }, {}));
     expect(counts.length, JSON.stringify(rows.map((row) => effectiveTaskType(row)))).toBeGreaterThanOrEqual(3);
-    expect(Math.max(...counts), JSON.stringify(rows.map(effectiveTaskType))).toBeLessThanOrEqual(3);
+    expect(Math.max(...counts), JSON.stringify(rows.map(effectiveTaskType))).toBeLessThanOrEqual(4);
 
+    // A word the learner already described is not asked about again.
+    db().prepare(`UPDATE practice_session_items SET status = 'failed' WHERE session_id = ? AND learner_id = ?
+      AND expression_id NOT IN (?, ?, ?)`).run(session.sessionId, learner.learner.id, words[0], words[1], words[2]);
     const first = nextPracticeExercise(learner.learner.id, session.sessionId);
     expect(first.exercise?.familiarityQuestion).toBe(false);
     expect(first.pendingFamiliarity).toBeNull();
@@ -503,11 +531,11 @@ describe("practice session API", () => {
     const insertHistory = db().prepare(`INSERT INTO word_practice_events
       (id, learner_id, expression_id, rung, productive, correct, used_hint, reaction, created_at,
        task_type, hint_level, response_ms, ai_verdict)
-      VALUES (?, ?, ?, 3, 0, 1, 0, ?, ?, 'cloze', 0, 100, NULL)`);
+      VALUES (?, ?, ?, 1, 0, 1, 0, ?, ?, 'meaning_recognition', 0, 100, NULL)`);
     const expressions = cases.map((item, index) => {
       const text = `returning-session-word-${index + 1}`;
       const { expressionId } = seedExpression(learner.learner.id, { text, meaning: `meaning for word ${index + 1}` });
-      seedEngineWord(learner.learner.id, expressionId, text, "learning", 3);
+      seedEngineWord(learner.learner.id, expressionId, text, "learning", 1 + item.answers);
       db().prepare(`UPDATE word_progress SET answers = ?, correct_answers = ?
         WHERE learner_id = ? AND expression_id = ?`)
         .run(item.answers, item.answers, learner.learner.id, expressionId);
@@ -542,9 +570,11 @@ describe("practice session API", () => {
     expect(rows).toHaveLength(8);
     expect(rows.every((row) => expressions.includes(row.expression_id))).toBe(true);
     expect(counts.length).toBeGreaterThanOrEqual(3);
-    expect(Math.max(...counts)).toBeLessThanOrEqual(3);
-    expect(rows.map(effectiveTaskType)).toContain("collocation_fill");
-    expect(rows.some((row) => ["meaning_to_word", "context_recall", "example_completion"].includes(effectiveTaskType(row)))).toBe(true);
+    expect(Math.max(...counts)).toBeLessThanOrEqual(4);
+    const kindOf = (index: number) => effectiveTaskType(rows.find((row) => row.expression_id === expressions[index])!);
+    expect([2, 3].map(kindOf)).toEqual(["collocation_fill", "collocation_fill"]);
+    // After one and three meetings a word the learner did not know is still chosen, not written.
+    expect([4, 5].map(kindOf)).toEqual(["definition_match", "cloze"]);
   });
 
   it("varies an ordinary repeat session of legacy words first journaled on rung 3", async () => {
@@ -553,7 +583,7 @@ describe("practice session API", () => {
     const expressions = answerCounts.map((answers, index) => {
       const text = `legacy-repeat-word-${index + 1}`;
       const { expressionId } = seedExpression(learner.learner.id, { text, meaning: `meaning for legacy word ${index + 1}` });
-      seedEngineWord(learner.learner.id, expressionId, text, "learning", 3);
+      seedEngineWord(learner.learner.id, expressionId, text, "learning", 1 + answers);
       db().prepare(`UPDATE word_progress SET answers = ?, correct_answers = ?
         WHERE learner_id = ? AND expression_id = ?`)
         .run(answers, answers, learner.learner.id, expressionId);
@@ -587,7 +617,7 @@ describe("practice session API", () => {
     expect(Math.max(...counts), JSON.stringify({ plannedKinds, actual: rows.map(effectiveTaskType) })).toBeLessThanOrEqual(3);
   });
 
-  it("varies the session after Word Check when first journaled rungs differ", async () => {
+  it("keeps words marked not sure in Word Check on recognition, in both kinds", async () => {
     const learner = login();
     const rungCycle = [1, 2, 3] as const;
     // Word Check words have no expressions row; the mock pool reads their curated starter entry.
@@ -613,8 +643,9 @@ describe("practice session API", () => {
     }, {}));
     expect(rows).toHaveLength(8);
     expect(rows.every((row) => words.includes(row.expression_id))).toBe(true);
-    expect(counts.length).toBeGreaterThanOrEqual(3);
-    expect(Math.max(...counts)).toBeLessThanOrEqual(3);
+    // The second meeting with a word the learner was not sure about.
+    expect(rows.every((row) => ["meaning_recognition", "definition_match"].includes(effectiveTaskType(row)))).toBe(true);
+    expect(counts).toHaveLength(2);
   });
 
   it("shows the first exercise while the second is still preparing", async () => {
@@ -631,6 +662,8 @@ describe("practice session API", () => {
     const secondStarted = new Promise<void>((resolve) => { harness.generationStarted = resolve; });
     const preparation = continuePracticePreparation(learner.learner.id, session.sessionId, { provider: "meta" });
     await secondStarted;
+    // Words are prepared side by side, so the first one may still be on its way.
+    await vi.waitFor(() => expect(practiceSessionReadiness(learner.learner.id, session.sessionId).ready).toBe(1));
     expect(practiceSessionReadiness(learner.learner.id, session.sessionId)).toMatchObject({ ready: 1, canStart: true });
     const first = nextPracticeExercise(learner.learner.id, session.sessionId);
     expect(first.status).toBe("ready");
@@ -639,7 +672,7 @@ describe("practice session API", () => {
     await preparation;
   });
 
-  it("switches to an output task when all generated candidates fail validation", async () => {
+  it("switches to a choice about the meaning when all generated candidates fail validation", async () => {
     const learner = login();
     const { expressionId } = seedExpression(learner.learner.id, { text: "ambiguous-word", meaning: "a useful concept" });
     seedEngineWord(learner.learner.id, expressionId, "ambiguous-word", "learning", 1);
@@ -652,11 +685,13 @@ describe("practice session API", () => {
       };
     const stored = JSON.parse(item.exercise_json) as { rung: number; answerMode: string; options: string[] | null };
     expect(harness.poolCalls).toBe(3);
-    expect(item.task_type).toBe("define_in_own_words");
-    expect(stored).toMatchObject({ rung: 4, answerMode: "output", options: null });
+    expect(item.task_type).toBe("definition_match");
+    expect(stored).toMatchObject({ rung: 2, answerMode: "choice", sentence: "a useful concept" });
+    expect(stored.options).toHaveLength(4);
+    expect(stored.options).toContain("ambiguous-word");
   });
 
-  it("uses an output task when a type-the-word candidate has no accepted list", async () => {
+  it("uses a choice about the meaning when a type-the-word candidate has no accepted list", async () => {
     const learner = login();
     const { expressionId } = seedExpression(learner.learner.id, { text: "adapt", meaning: "change to fit a new situation" });
     seedEngineWord(learner.learner.id, expressionId, "adapt", "learning", 1);
@@ -667,8 +702,7 @@ describe("practice session API", () => {
     harness.omitAcceptedAnswers = true;
     await continuePracticePreparation(learner.learner.id, session.sessionId, { provider: "meta" });
     const exercise = nextPracticeExercise(learner.learner.id, session.sessionId).exercise;
-    expect(exercise).toMatchObject({ taskType: "define_in_own_words", answerMode: "output" });
-    expect(exercise?.prompt).toContain("Explain");
+    expect(exercise).toMatchObject({ taskType: "definition_match", answerMode: "choice", isFallback: true, sentence: "change to fit a new situation" });
     expect(harness.qualityInputs).toHaveLength(0);
   });
 
@@ -686,12 +720,12 @@ describe("practice session API", () => {
     await continuePracticePreparation(learner.learner.id, session.sessionId, { provider: "meta" });
 
     const exercise = nextPracticeExercise(learner.learner.id, session.sessionId).exercise;
-    expect(exercise).toMatchObject({ taskType: "define_in_own_words", answerMode: "output", isFallback: true });
+    expect(exercise).toMatchObject({ taskType: "definition_match", answerMode: "choice", isFallback: true });
     expect(harness.qualityInputs).toHaveLength(3);
     expect(harness.qualityInputs.every((input) => input.acceptedAnswers?.length === 1)).toBe(true);
   });
 
-  it("does not reissue a hint rejected by quality checks after fallback or resume", async () => {
+  it("keeps a good task without its bad hint, also after a resume", async () => {
     const learner = login();
     const { expressionId } = seedExpression(learner.learner.id, {
       text: "loss", meaning: "the fact of no longer having something",
@@ -703,17 +737,17 @@ describe("practice session API", () => {
        confusables_json, translation, source, updated_at)
       VALUES (?, ?, NULL, ?, 'noun', '[]', '[]', NULL, 'fallback', ?)`)
       .run(learner.learner.id, expressionId, morphology, new Date().toISOString());
-    harness.qualityChecks = [true, true, true];
-    harness.hintQualityChecks = [false, false, false];
+    harness.qualityChecks = [true];
+    harness.hintQualityChecks = [false];
 
     const session = preparePracticeSession(learner.learner, { requestId: crypto.randomUUID(), size: 1 });
     await continuePracticePreparation(learner.learner.id, session.sessionId, { provider: "meta" });
 
-    expect(harness.qualityInputs).toHaveLength(3);
+    expect(harness.qualityInputs).toHaveLength(1);
     expect(harness.qualityInputs.every((input) =>
       input.hintSteps.includes(`Word structure: ${morphology}`))).toBe(true);
     const issued = nextPracticeExercise(learner.learner.id, session.sessionId).exercise;
-    expect(issued).toMatchObject({ taskType: "define_in_own_words", isFallback: true, hintStepCount: 0 });
+    expect(issued).toMatchObject({ taskType: "meaning_recognition", isFallback: false, hintStepCount: 0 });
 
     const row = db().prepare(`SELECT exercise_json FROM practice_session_items
       WHERE learner_id = ? AND session_id = ?`).get(learner.learner.id, session.sessionId) as { exercise_json: string };
@@ -728,6 +762,7 @@ describe("practice session API", () => {
   it.each([
     ["adjust", true],
     ["solve", false],
+    ["adpat", true],
   ] as const)("accepts only the validated list for a type-the-word task: %s", async (submitted, expectedCorrect) => {
     const learner = login();
     const { expressionId } = seedExpression(learner.learner.id, { text: "adapt", meaning: "change to fit a new situation" });
@@ -754,11 +789,63 @@ describe("practice session API", () => {
     ));
     expect(hint.translation).toContain("encontrar una");
     expect(hint.hint).not.toContain("adapt");
-    const answer = await responseJson<{ answer: { correct: boolean; feedback: string | null } }>(await answerRoute(
+    const answer = await responseJson<{ answer: { correct: boolean; feedback: string | null; aiVerdict: string | null; spellingCorrection?: string; comesBackText: string; yourAnswer?: string; feedbackLines?: Array<{ label: string; text: string }> } }>(await answerRoute(
       post({ exerciseId: exercise?.exerciseId, answer: submitted, usedHint: true }), params(session.sessionId),
     ));
     expect(answer.answer.correct).toBe(expectedCorrect);
-    if (!expectedCorrect) expect(answer.answer.feedback).toContain("does not match this task");
+    if (!expectedCorrect) expect(answer.answer.feedback).toBe("The expression here is \u201Cadapt\u201D.");
+    if (expectedCorrect && submitted !== "adpat") {
+      // Correct typed fallback without server/AI feedback: a neutral,
+      // substantive line that does not repeat the learner's answer (shown
+      // once as "Your answer") and contains no invented praise.
+      expect(answer.answer.feedback).toBeTruthy();
+      expect(answer.answer.feedback).not.toContain(submitted);
+      expect(answer.answer.feedback).toContain("change to fit a new situation");
+      expect(answer.answer.feedbackLines ?? []).toEqual([]);
+    }
+    if (submitted === "adpat") {
+      // One clear slip: Almost (not Correct), the right form in Spelling, and
+      // the attempt is still recorded so the word comes back on schedule.
+      expect(answer.answer).toMatchObject({ aiVerdict: "almost", spellingCorrection: "adapt", yourAnswer: "adpat" });
+      // No invented Got-it praise and no second quoting of the learner's
+      // answer (it is already shown once as Your answer).
+      expect(answer.answer.feedbackLines).toEqual([
+        { label: "Fix", text: "Spelling: adapt" },
+      ]);
+      expect(JSON.stringify(answer.answer.feedbackLines)).not.toContain("adpat");
+      expect(answer.answer.comesBackText).not.toBe("No schedule change");
+      const replay = await responseJson<{ answer: { aiVerdict: string | null; spellingCorrection?: string } }>(await answerRoute(
+        post({ exerciseId: exercise?.exerciseId, answer: "adpat", usedHint: true }), params(session.sessionId),
+      ));
+      expect(replay.answer).toMatchObject({ aiVerdict: "almost", spellingCorrection: "adapt", yourAnswer: "adpat" });
+    }
+  });
+
+  it("counts an Almost attempt but not as correct in the finish summary (wave123 S)", async () => {
+    const learner = login();
+    const { expressionId } = seedExpression(learner.learner.id, { text: "adapt", meaning: "change to fit a new situation" });
+    seedEngineWord(learner.learner.id, expressionId, "adapt", "learning", 1);
+    const session = preparePracticeSession(learner.learner, { requestId: crypto.randomUUID(), size: 1 });
+    db().prepare("UPDATE practice_session_items SET task_type = 'meaning_to_word' WHERE learner_id = ? AND session_id = ?")
+      .run(learner.learner.id, session.sessionId);
+    harness.acceptedAnswerOverride = ["adapt", "adjust"];
+    await continuePracticePreparation(learner.learner.id, session.sessionId, { provider: "meta" });
+    const exercise = nextPracticeExercise(learner.learner.id, session.sessionId).exercise;
+    const answer = await responseJson<{ answer: { aiVerdict: string; correct: boolean } }>(await answerRoute(
+      post({ exerciseId: exercise?.exerciseId, answer: "adpat", usedHint: true }), params(session.sessionId),
+    ));
+    expect(answer.answer).toMatchObject({ aiVerdict: "almost", correct: true });
+    // The attempt is recorded (answers grows, word scheduled a day out) ...
+    const progress = db().prepare("SELECT answers, correct_answers, next_at FROM word_progress WHERE learner_id = ? AND expression_id = ?")
+      .get(learner.learner.id, expressionId) as { answers: number; correct_answers: number; next_at: string };
+    expect(progress.answers).toBe(1);
+    expect(progress.next_at).not.toBeNull();
+    const finished = finishPracticeSession(learner.learner.id, session.sessionId, { now: new Date(Date.parse(new Date().toISOString())) });
+    // ... but the summary never counts Almost as correct.
+    expect(finished).toMatchObject({ answered: 1, correct: 0 });
+    expect(finished.words?.[0]).toMatchObject({ outcome: "almost", checked: true });
+    // Re-fetching the finished summary replays the stored legacy JSON.
+    expect(finishPracticeSession(learner.learner.id, session.sessionId)).toEqual(finished);
   });
 
   it("checks the final collocation frame instead of the pool sentence", async () => {
@@ -789,17 +876,18 @@ describe("practice session API", () => {
     expect(harness.qualityInputs).toEqual(Array.from({ length: 3 }, () => ({
       taskType: "collocation_fill",
       sentence: "They can ___ this issue before Friday.",
-      prompt: "Complete the phrase with an answer that fits.",
+      prompt: "",
       options: null,
       acceptedAnswers: ["resolve"],
       answer: "resolve",
-      example: "They can resolve this issue before Friday.",
+      example: "",
+      situation: "",
       candidateDefinition: "",
-      hintSteps: [],
+      hintSteps: ["Common phrases: \u2026 an issue"],
     })));
     const item = db().prepare(`SELECT task_type FROM practice_session_items
       WHERE learner_id = ? AND session_id = ?`).get(learner.learner.id, session.sessionId);
-    expect(item).toEqual({ task_type: "define_in_own_words" });
+    expect(item).toEqual({ task_type: "definition_match" });
   });
 
   it("stores and checks the full accepted list for a grammatical fill-in frame", async () => {
@@ -994,7 +1082,8 @@ describe("practice session API", () => {
       }), params(session.sessionId)),
     );
     expect(response.answer).toMatchObject({ correct: true, aiVerdict: "pass", reason: expect.any(String) });
-    expect(response.answer.checklist).toHaveLength(3);
+    // Rubric labels are internal: the learner-facing view carries no checklist.
+    expect(response.answer.checklist).toHaveLength(0);
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(db().prepare(`SELECT task_type, ai_verdict, correct, used_hint, hint_level FROM word_practice_events
       WHERE learner_id = ? AND expression_id = ? AND task_type = 'define_in_own_words'`)
@@ -1084,6 +1173,39 @@ describe("practice session API", () => {
       .toEqual({ status: "dont_know" });
   });
 
+  it.each([
+    { name: "paraphrase", answer: "We talked about the plan.", answerSense: "given_meaning", verdict: "pass" },
+    { name: "other sense", answer: "Talk about bad timing!", answerSense: "another_real_meaning", verdict: "pass" },
+    { name: "unrelated", answer: "The sky is blue.", answerSense: "no_real_meaning", verdict: "fail" },
+    { name: "blank", answer: "  ", sense: null, verdict: "fail" },
+    { name: "provider error", answer: "We talked about the plan.", answerSense: null, verdict: "unavailable" },
+    { name: "timeout", answer: "We talked about the plan.", answerSense: null, verdict: "unavailable" },
+  ])("checks talk about: $name and replays the first answer", async ({ name, answer, answerSense, verdict }) => {
+    const { sessionId, exercise } = await prepareOutputExercise("talk about", "discuss something with someone");
+    if (name === "provider error") fetchMock.mockRejectedValueOnce(new Error("provider failure"));
+    else if (name === "timeout") fetchMock.mockRejectedValueOnce(new DOMException("Timed out", "TimeoutError"));
+    else if (answerSense) fetchMock.mockResolvedValueOnce(chatReply({
+      answerSense,
+      checks: ["Word used in correct sense", "Part of speech correct", "Grammar acceptable", "Collocations and prepositions natural"]
+        .map((check) => ({ check, passed: true })),
+      feedback: answerSense === "another_real_meaning" ? "This expression can emphasize a reaction. Here it means to discuss something." : "Review the meaning in this context.",
+      suggestedRewrite: "We talked about the plan.",
+    }));
+    const request = (text: string) => post({ exerciseId: exercise.exerciseId, answer: text, usedHint: false });
+    const response = await answerRoute(request(answer), params(sessionId));
+    expect(response.status).toBe(200);
+    const body = await responseJson<{ answer: { aiVerdict: string; yourAnswer?: string } }>(response);
+    expect(body.answer.aiVerdict).toBe(verdict);
+    if (answer.trim()) expect(body.answer.yourAnswer).toBe(answer.trim());
+    else expect(body.answer.yourAnswer).toBeUndefined();
+    const calls = answer.trim() ? 1 : 0;
+    expect(fetchMock).toHaveBeenCalledTimes(calls);
+    const replay = await answerRoute(request("A different answer."), params(sessionId));
+    expect(replay.status).toBe(200);
+    expect(await replay.json()).toEqual(body);
+    expect(fetchMock).toHaveBeenCalledTimes(calls);
+  });
+
   it("shows an unavailable evaluation without changing word progress", async () => {
     const { learner, expressionId, sessionId, exercise } = await prepareOutputExercise();
     const before = db().prepare(`SELECT answers, correct_answers, consecutive_errors, next_at
@@ -1131,7 +1253,7 @@ describe("practice session API", () => {
     expect(response.status).toBe(200);
     expect(body.answer).toMatchObject({
       aiVerdict: "unavailable",
-      feedback: "Check the provider key in gloss Settings, Providers.",
+      feedback: "AI isn't available right now. Add your own provider key in Settings.",
     });
     expect(JSON.stringify(body)).not.toContain("raw provider error");
     expect(JSON.stringify(body)).not.toContain("sk-secret");
@@ -1510,8 +1632,14 @@ describe("practice session API", () => {
     expect(finishPracticeSession(learner.learner.id, second.sessionId).showToolsInvitation).toBe(false);
     db().prepare("UPDATE word_progress SET next_at = NULL WHERE learner_id = ? AND expression_id = ?")
       .run(learner.learner.id, expressionId);
+    db().prepare("DELETE FROM word_progress WHERE learner_id = ? AND expression_id != ?")
+      .run(learner.learner.id, expressionId);
+    db().prepare(`UPDATE word_practice_events SET reaction = 'too_hard'
+      WHERE id = (SELECT id FROM word_practice_events WHERE learner_id = ? AND expression_id = ?
+        ORDER BY created_at DESC, rowid DESC LIMIT 1)`)
+      .run(learner.learner.id, expressionId);
 
-    const third = preparePracticeSession(learner.learner, { requestId: crypto.randomUUID(), size: 1 });
+    const third = preparePracticeSession(learner.learner, { requestId: crypto.randomUUID(), size: 1, expressionId });
     await (await import("@/server/practice/sessions")).continuePracticePreparation(learner.learner.id, third.sessionId, { provider: "meta" });
     expect(nextPracticeExercise(learner.learner.id, third.sessionId).exercise?.taskType).toBe("cloze");
   });
@@ -1520,6 +1648,7 @@ describe("practice session API", () => {
     const learner = login();
     const { expressionId } = seedExpression(learner.learner.id, { text: "careful" });
     seedEngineWord(learner.learner.id, expressionId, "careful", "active", 4);
+    markInUse(learner.learner.id, expressionId);
     const requestId = crypto.randomUUID();
     const prepared = await responseJson<PracticeSessionReadiness>(await prepareRoute(post({ requestId, size: 1 })));
     expect(prepared).toMatchObject({ ready: 0, total: 1, status: "preparing", canStart: false });
@@ -1557,10 +1686,15 @@ describe("practice session API", () => {
       learner.learner.id, prepared.sessionId, { provider: "meta" },
     );
     const next = nextPracticeExercise(learner.learner.id, prepared.sessionId);
-    expect(next.exercise?.taskType).toBe("cloze");
+    expect(next.exercise?.taskType).toBe("meaning_recognition");
     const response = await answerRoute(post({ exerciseId: next.exercise?.exerciseId, answer: "", usedHint: false, dontKnow: true }), params(prepared.sessionId));
     expect(response.status).toBe(200);
-    expect(await responseJson(response)).toMatchObject({ answer: { correct: false } });
+    const body = await responseJson(response) as { answer: { correct: boolean; correctAnswer?: string; example: string } };
+    expect(body.answer).toMatchObject({ correct: false });
+    // Wrong/revealed choice carries the correct option in its own field, and
+    // the debrief always has a live example using the target word.
+    expect(body.answer.correctAnswer).toBeTruthy();
+    expect(body.answer.example.toLowerCase()).toContain("careful");
     const progress = db().prepare("SELECT productive_answers, consecutive_errors FROM word_progress WHERE learner_id = ? AND expression_id = ?")
       .get(learner.learner.id, expressionId) as { productive_answers: number; consecutive_errors: number };
     expect(progress).toEqual({ productive_answers: 0, consecutive_errors: 1 });
@@ -1570,6 +1704,7 @@ describe("practice session API", () => {
     const learner = login();
     const { expressionId } = seedExpression(learner.learner.id, { text: "careful", meaning: "paying attention" });
     seedEngineWord(learner.learner.id, expressionId, "careful", "active", 4);
+    markInUse(learner.learner.id, expressionId);
     harness.fallbackRung = 1;
     const prepared = preparePracticeSession(learner.learner, { requestId: crypto.randomUUID(), size: 1 });
     await (await import("@/server/practice/sessions")).continuePracticePreparation(
@@ -1589,6 +1724,7 @@ describe("practice session API", () => {
     const learner = login();
     const { expressionId } = seedExpression(learner.learner.id, { text: "careful", meaning: "paying attention" });
     seedEngineWord(learner.learner.id, expressionId, "careful", "active", 6);
+    markInUse(learner.learner.id, expressionId);
     const prepared = preparePracticeSession(learner.learner, { requestId: crypto.randomUUID(), size: 1 });
     expect(db().prepare("SELECT start_rung FROM practice_session_items WHERE learner_id = ? AND session_id = ?")
       .get(learner.learner.id, prepared.sessionId)).toEqual({ start_rung: 6 });
@@ -1633,6 +1769,185 @@ describe("practice session API", () => {
     expect(practiceSessionReadiness(learner.learner.id, prepared.sessionId).status).toBe("preparing");
   });
 
+  it("keeps the rest of the round when one word fails, and logs the failure without learner text", async () => {
+    const learner = login();
+    const texts = ["bright-word", "broken-word", "calm-word"];
+    for (const text of texts) {
+      const { expressionId } = seedExpression(learner.learner.id, { text, meaning: `private meaning of ${text}` });
+      seedEngineWord(learner.learner.id, expressionId, text, "active", 2);
+      markInUse(learner.learner.id, expressionId);
+    }
+    const prepared = preparePracticeSession(learner.learner, { requestId: crypto.randomUUID(), size: 3 });
+    expect(prepared.total).toBe(3);
+    harness.failPoolCall = 2;
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      await continuePracticePreparation(learner.learner.id, prepared.sessionId, { provider: "meta" });
+      const items = db().prepare(`SELECT id, status, exercise_json FROM practice_session_items
+        WHERE learner_id = ? AND session_id = ? ORDER BY ordinal`).all(learner.learner.id, prepared.sessionId) as Array<{
+          id: string; status: string; exercise_json: string;
+        }>;
+      expect(items.map((item) => item.status)).toEqual(["ready", "ready", "ready"]);
+      expect(items.map((item) => (JSON.parse(item.exercise_json) as { isFallback: boolean }).isFallback)).toEqual([false, true, false]);
+      const lines = warn.mock.calls.filter(([label]) => label === "[gloss] practice failure").map(([, body]) => String(body));
+      expect(lines.map((line) => JSON.parse(line) as object)).toEqual([
+        { step: "prepare_candidate", sessionId: prepared.sessionId, itemId: items[1].id, error: "Error" },
+      ]);
+      expect(lines.join(" ")).not.toMatch(/RAW_MODEL_FAILURE_DETAIL|private meaning|-word/);
+    } finally { warn.mockRestore(); }
+  });
+
+  it("marks only the word whose fallback cannot be stored either", async () => {
+    const learner = login();
+    for (const text of ["first-word", "second-word"]) {
+      const { expressionId } = seedExpression(learner.learner.id, { text, meaning: `meaning of ${text}` });
+      seedEngineWord(learner.learner.id, expressionId, text, "active", 2);
+    }
+    const prepared = preparePracticeSession(learner.learner, { requestId: crypto.randomUUID(), size: 2 });
+    const first = db().prepare("SELECT id FROM practice_session_items WHERE learner_id = ? AND session_id = ? ORDER BY ordinal LIMIT 1")
+      .get(learner.learner.id, prepared.sessionId) as { id: string };
+    db().exec(`CREATE TEMP TRIGGER refuse_one BEFORE UPDATE OF exercise_json ON practice_session_items
+      WHEN NEW.id = '${first.id}' BEGIN SELECT RAISE(ABORT, 'refused'); END`);
+    try {
+      await continuePracticePreparation(learner.learner.id, prepared.sessionId, { provider: "meta" });
+    } finally { db().exec("DROP TRIGGER refuse_one"); }
+    expect(db().prepare("SELECT status FROM practice_session_items WHERE learner_id = ? AND session_id = ? ORDER BY ordinal")
+      .all(learner.learner.id, prepared.sessionId)).toEqual([{ status: "failed" }, { status: "ready" }]);
+    expect(practiceSessionReadiness(learner.learner.id, prepared.sessionId)).toMatchObject({ status: "ready", canStart: true });
+    expect(nextPracticeExercise(learner.learner.id, prepared.sessionId).status).toBe("ready");
+  });
+
+  describe("one broken word never ends the round", () => {
+    function seedRound(texts: string[]) {
+      const learner = login();
+      for (const text of texts) {
+        const { expressionId } = seedExpression(learner.learner.id, { text, meaning: `private meaning of ${text}` });
+        seedEngineWord(learner.learner.id, expressionId, text, "active", 2);
+      }
+      return learner;
+    }
+    function items(learnerId: string, sessionId: string) {
+      return db().prepare(`SELECT id, status, word_text FROM practice_session_items
+        WHERE learner_id = ? AND session_id = ? ORDER BY ordinal`).all(learnerId, sessionId) as Array<{ id: string; status: string; word_text: string }>;
+    }
+    function failureLines(warn: { mock: { calls: unknown[][] } }) {
+      return warn.mock.calls.filter(([label]) => label === "[gloss] practice failure").map(([, body]) => String(body));
+    }
+
+    it("leaves out a word that cannot be planned and starts with the others", () => {
+      const learner = seedRound(["bright-word", "broken-word", "calm-word"]);
+      harness.planCalls = 0;
+      harness.failPlanCall = 2;
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      try {
+        const prepared = preparePracticeSession(learner.learner, { requestId: crypto.randomUUID(), size: 3 });
+        expect(prepared.total).toBe(2);
+        expect(items(learner.learner.id, prepared.sessionId)).toHaveLength(2);
+        const lines = failureLines(warn);
+        expect(lines.map((line) => JSON.parse(line) as object)).toEqual([
+          { step: "plan_word", sessionId: prepared.sessionId, error: "TypeError" },
+        ]);
+        expect(lines.join(" ")).not.toMatch(/RAW_PLANNING_DETAIL|private|-word/);
+      } finally {
+        harness.failPlanCall = null;
+        warn.mockRestore();
+      }
+    });
+
+    it("treats damaged word notes as missing instead of refusing the round", async () => {
+      const learner = seedRound(["bright-word", "broken-word"]);
+      const { id } = db().prepare("SELECT id FROM expressions WHERE learner_id = ? AND text = 'broken-word'")
+        .get(learner.learner.id) as { id: string };
+      db().prepare(`INSERT INTO practice_word_data
+        (learner_id, expression_id, collocations_json, confusables_json, source, updated_at)
+        VALUES (?, ?, 'private notes', '{', 'fallback', ?)`).run(learner.learner.id, id, new Date().toISOString());
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      try {
+        const prepared = preparePracticeSession(learner.learner, { requestId: crypto.randomUUID(), size: 2 });
+        expect(prepared.total).toBe(2);
+        await continuePracticePreparation(learner.learner.id, prepared.sessionId, { provider: "meta" });
+        expect(items(learner.learner.id, prepared.sessionId).map((item) => item.status)).toEqual(["ready", "ready"]);
+        expect(failureLines(warn).length).toBeGreaterThan(0);
+        expect(failureLines(warn).join(" ")).not.toMatch(/private|-word/);
+      } finally { warn.mockRestore(); }
+    });
+
+    it.each(["ready", "issued"])("goes past a stored task that cannot be read (%s)", async (status) => {
+      const learner = seedRound(["bright-word", "calm-word"]);
+      const prepared = preparePracticeSession(learner.learner, { requestId: crypto.randomUUID(), size: 2 });
+      await continuePracticePreparation(learner.learner.id, prepared.sessionId, { provider: "meta" });
+      const [first, second] = items(learner.learner.id, prepared.sessionId);
+      db().prepare("UPDATE practice_session_items SET exercise_json = '{private broken task', status = ? WHERE id = ?")
+        .run(status, first.id);
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      try {
+        // A reload looks the open round up first.
+        expect(findActivePracticeSession(learner.learner.id)?.sessionId).toBe(prepared.sessionId);
+        const next = nextPracticeExercise(learner.learner.id, prepared.sessionId);
+        expect(next.status).toBe("ready");
+        expect(next.exercise?.exerciseId).toBe(second.id);
+        expect(items(learner.learner.id, prepared.sessionId).map((item) => item.status)).toEqual(["failed", "issued"]);
+        const lines = failureLines(warn);
+        expect(lines.map((line) => JSON.parse(line) as object)).toEqual([
+          { step: "serve_word", sessionId: prepared.sessionId, itemId: first.id, error: "SyntaxError" },
+        ]);
+        expect(lines.join(" ")).not.toMatch(/private|-word/);
+        submitPracticeAnswer(learner.learner.id, prepared.sessionId, {
+          exerciseId: second.id, answer: "", usedHint: false, dontKnow: true,
+        });
+        expect(nextPracticeExercise(learner.learner.id, prepared.sessionId)).toMatchObject({ status: "complete", exercise: null });
+        expect(finishPracticeSession(learner.learner.id, prepared.sessionId)).toMatchObject({ answered: 1 });
+      } finally { warn.mockRestore(); }
+    });
+
+    it("ends the round instead of waiting when no stored task can be read", async () => {
+      const learner = seedRound(["bright-word"]);
+      const prepared = preparePracticeSession(learner.learner, { requestId: crypto.randomUUID(), size: 1 });
+      await continuePracticePreparation(learner.learner.id, prepared.sessionId, { provider: "meta" });
+      db().prepare("UPDATE practice_session_items SET exercise_json = '{' WHERE session_id = ?").run(prepared.sessionId);
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      try {
+        expect(nextPracticeExercise(learner.learner.id, prepared.sessionId)).toMatchObject({ status: "complete", exercise: null });
+        expect(practiceSessionReadiness(learner.learner.id, prepared.sessionId).status).toBe("failed");
+      } finally { warn.mockRestore(); }
+    });
+  });
+
+  it("shows the right option after a wrong choice, and an example after I don't know on a fallback", async () => {
+    const learner = login();
+    const { expressionId } = seedExpression(learner.learner.id, { text: "rule out", meaning: "decide that something is impossible or not an option" });
+    seedEngineWord(learner.learner.id, expressionId, "rule out", "active", 1);
+    const session = preparePracticeSession(learner.learner, { requestId: crypto.randomUUID(), size: 1 });
+    await continuePracticePreparation(learner.learner.id, session.sessionId, { provider: "meta" });
+    const choice = nextPracticeExercise(learner.learner.id, session.sessionId).exercise!;
+    expect(choice.answerMode).toBe("choice");
+    const wrong = choice.options!.find((option) => option !== "rule out" && !option.startsWith("decide"))!;
+    const missed = submitPracticeAnswer(learner.learner.id, session.sessionId, {
+      exerciseId: choice.exerciseId, answer: wrong, usedHint: false,
+    }).answer;
+    expect(missed.correct).toBe(false);
+    expect(["rule out", "decide that something is impossible or not an option"]).toContain(missed.correctAnswer);
+    expect(missed.example).toMatch(/rule out/i);
+
+    // A failed generation leaves an exercise without any sentence of its own.
+    const other = login();
+    const { expressionId: secondId } = seedExpression(other.learner.id, { text: "go off", meaning: "start ringing suddenly" });
+    seedEngineWord(other.learner.id, secondId, "go off", "active", 1);
+    harness.failGeneration = true;
+    const second = preparePracticeSession(other.learner, { requestId: crypto.randomUUID(), size: 1 });
+    await continuePracticePreparation(other.learner.id, second.sessionId, { provider: "meta" });
+    const explain = nextPracticeExercise(other.learner.id, second.sessionId).exercise!;
+    expect(explain.isFallback).toBe(true);
+    const revealed = submitPracticeAnswer(other.learner.id, second.sessionId, {
+      exerciseId: explain.exerciseId, answer: "", usedHint: false, dontKnow: true,
+    }).answer;
+    expect(revealed.example).toBe("The alarm went off at six this morning.");
+    const replayed = submitPracticeAnswer(other.learner.id, second.sessionId, {
+      exerciseId: explain.exerciseId, answer: "", usedHint: false, dontKnow: true,
+    }).answer;
+    expect(replayed.example).toBe(revealed.example);
+  });
+
   it("keeps learner isolation and never returns provider error text from preparation", async () => {
     const learner = login();
     const { expressionId } = seedExpression(learner.learner.id, { text: "distinct" });
@@ -1656,7 +1971,8 @@ describe("practice session API", () => {
     const failedId = String(body.sessionId);
     const failed = await readinessRoute(new Request("http://localhost"), params(failedId));
     const failedBody = await responseJson<Record<string, unknown>>(failed);
-    expect(failedBody.status).toBe("failed");
+    // The word gets its fallback exercise instead of failing the round.
+    expect(failedBody.status).toBe("ready");
     expect(JSON.stringify(failedBody)).not.toContain("RAW_MODEL_FAILURE_DETAIL");
     expect(nextPracticeExercise(learner.learner.id, prepared.sessionId)).toEqual({
       status: "waiting", exercise: null, pendingFamiliarity: null,
@@ -1723,13 +2039,21 @@ describe("lesson around the words of the day", () => {
   const ownSentencePositions = (rows: LessonRow[]) =>
     rows.flatMap((row, index) => row.kind === "use_in_sentence" ? [index + 1] : []);
 
+  function expectNoLongRun(rows: LessonRow[]) {
+    for (let index = 2; index < rows.length; index += 1) {
+      expect(new Set(rows.slice(index - 2, index + 1).map((row) => row.kind)).size, rows.map((row) => row.kind).join()).toBeGreaterThan(1);
+    }
+  }
+
   function expectLessonShape(rows: LessonRow[], ownCount: number) {
     expect(rows).toHaveLength(8);
     const positions = ownSentencePositions(rows);
     expect(positions).toHaveLength(ownCount);
-    for (let index = 1; index < positions.length; index += 1) {
-      expect(positions[index] - positions[index - 1]).toBeGreaterThan(1);
-    }
+    expectNoLongRun(rows);
+    // Easy first: the round opens with a choice, and own sentences come after
+    // the first tasks.
+    expect(rows[0].answerMode).toBe("choice");
+    if (ownCount > 0) expect(positions[0]).toBeGreaterThanOrEqual(5);
     if (ownCount > 0) {
       expect(positions.at(-1)).toBe(8);
       expect(rows.at(-1)).toMatchObject({ kind: "use_in_sentence", answerMode: "output" });
@@ -1777,7 +2101,7 @@ describe("lesson around the words of the day", () => {
     }
   });
 
-  it("gives each of three unused words of the day an own-sentence task at places 3, 6 and 8", async () => {
+  it("gives each of three unused words of the day an own-sentence task near the end", async () => {
     const { learner, ids } = seedLearnerDay();
     const daily = dailyIds(learner);
     expect(new Set(daily)).toEqual(new Set(ids.slice(0, 3)));
@@ -1785,7 +2109,7 @@ describe("lesson around the words of the day", () => {
     const { rows } = await prepareLesson(learner);
     printLesson("three unused words of the day", rows, daily, []);
     expectLessonShape(rows, 3);
-    expect(ownSentencePositions(rows)).toEqual([3, 6, 8]);
+    expect(ownSentencePositions(rows)).toEqual([5, 7, 8]);
     expect(new Set(rows.filter((row) => row.kind === "use_in_sentence").map((row) => row.id))).toEqual(new Set(daily));
   });
 
@@ -1798,7 +2122,7 @@ describe("lesson around the words of the day", () => {
     const { rows } = await prepareLesson(learner);
     printLesson("one word of the day used today", rows, daily, [daily[0]]);
     expectLessonShape(rows, 2);
-    expect(ownSentencePositions(rows)).toEqual([4, 8]);
+    expect(ownSentencePositions(rows)).toEqual([7, 8]);
     expect(rows.filter((row) => row.kind === "use_in_sentence").map((row) => row.id).sort())
       .toEqual(daily.slice(1).sort());
   });
@@ -1827,18 +2151,24 @@ describe("lesson around the words of the day", () => {
     expect(rows.every((row) => row.answerMode !== "output")).toBe(true);
   });
 
-  it("keeps daily own-sentence tasks instead of falling back when uniqueness cannot be proved", async () => {
+  it("tries the next situation when one does not fit the word, and logs why", async () => {
     const { learner } = seedLearnerDay();
-    harness.rejectOwnSentenceUniqueness = true;
+    harness.situationQualityChecks = [false];
+    const info = vi.spyOn(console, "info").mockImplementation(() => undefined);
 
     const { rows } = await prepareLesson(learner);
     printLesson("three daily own-sentence tasks with open-answer quality judgments", rows, dailyIds(learner), []);
     expectLessonShape(rows, 3);
-    expect(ownSentencePositions(rows)).toEqual([3, 6, 8]);
+    expect(ownSentencePositions(rows)).toEqual([5, 7, 8]);
     const ownTasks = rows.filter((row) => row.kind === "use_in_sentence");
     expect(ownTasks.every((row) => !row.isFallback && row.isWordOfDay && row.situation)).toBe(true);
-    const qualityCalls = harness.qualityInputs.filter((input) => input.prompt.startsWith("Write a sentence using"));
-    expect(qualityCalls).toHaveLength(3);
+    expect(harness.qualityInputs.filter((input) => input.situation)).toHaveLength(4);
+    const lines = info.mock.calls.filter(([label]) => label === "[gloss] practice task not shown").map(([, body]) => JSON.parse(String(body)));
+    info.mockRestore();
+    expect(lines).toEqual([{
+      step: "quality_check", sessionId: expect.any(String), itemId: expect.any(String),
+      taskType: "use_in_sentence", reasons: ["situation_does_not_fit"],
+    }]);
   });
 
   it("rebuilds an introduction-prepared lesson after a daily word is used", async () => {
@@ -1863,7 +2193,7 @@ describe("lesson around the words of the day", () => {
     expect(ownRows.map((row) => row.id).sort()).toEqual(daily.slice(1).sort());
     const positions = ownSentencePositions(rebuilt.rows);
     expect(positions).toHaveLength(2);
-    expect(positions[1] - positions[0]).toBeGreaterThan(1);
+    expectNoLongRun(rebuilt.rows);
     expect(rebuilt.rows.at(-1)).toMatchObject({ kind: "use_in_sentence", answerMode: "output" });
     expect(rebuilt.rows.filter((row) => row.kind !== "use_in_sentence").every((row) => row.answerMode !== "output")).toBe(true);
   });
@@ -1897,16 +2227,17 @@ describe("lesson around the words of the day", () => {
     db().exec("RELEASE engine_choice");
 
     const { rows } = await prepareLesson(learner, now);
-    expect(rows.map((row) => row.id)).toEqual(engineOrder);
+    expect(rows.map((row) => row.id).sort()).toEqual([...engineOrder].sort());
+    expectNoLongRun(rows);
     expect(ownSentencePositions(rows)).toEqual([]);
   });
 
-  it("keeps the engine's lesson when the smart evaluation model is unavailable", async () => {
+  it("keeps the engine's lesson when the model that scores a free sentence is unavailable", async () => {
     const { learner } = seedLearnerDay();
     const config = getConfig();
     const unavailableConfig = {
       ...config,
-      meta: { ...config.meta, apiKey: undefined },
+      openRouter: { ...config.openRouter, apiKey: undefined },
       dailyBudgetMicros: 1_000_000_000,
       periodBudgetMicros: 1_000_000_000,
     };
@@ -1918,7 +2249,7 @@ describe("lesson around the words of the day", () => {
       .all(learner.learner.id, sessionId);
 
     // Build the old composition with the daily list removed inside a savepoint,
-    // then compare it byte-for-byte to the day-enabled route with smart missing.
+    // then compare it byte-for-byte to the day-enabled route with that model missing.
     db().exec("SAVEPOINT baseline_without_daily");
     db().prepare("DELETE FROM daily_words WHERE learner_id = ? AND day = ?").run(learner.learner.id, today.day);
     db().prepare("DELETE FROM daily_word_days WHERE learner_id = ? AND day = ?").run(learner.learner.id, today.day);
@@ -1927,8 +2258,8 @@ describe("lesson around the words of the day", () => {
     db().exec("ROLLBACK TO baseline_without_daily");
     db().exec("RELEASE baseline_without_daily");
 
-    const withoutSmart = preparePracticeSession(learner.learner, { requestId: crypto.randomUUID() }, { now, config: unavailableConfig });
-    expect(rowsFor(withoutSmart.sessionId)).toEqual(baselineRows);
+    const withoutModel = preparePracticeSession(learner.learner, { requestId: crypto.randomUUID() }, { now, config: unavailableConfig });
+    expect(rowsFor(withoutModel.sessionId)).toEqual(baselineRows);
   });
 
   it("accepts a spoken sentence as the last answer and never makes the word active", async () => {
@@ -2019,10 +2350,12 @@ describe("lesson around the words of the day", () => {
     const secondRows = db().prepare(`SELECT expression_id AS id, task_type AS kind
       FROM practice_session_items WHERE learner_id = ? AND session_id = ? ORDER BY ordinal`)
       .all(learner.learner.id, second.sessionId) as Array<{ id: string; kind: string }>;
-    const secondOwnSentence = secondRows.filter((row) => row.kind === "use_in_sentence");
+    // The same words again, on an easier task: the learner did not know them.
     expect(secondRows).toHaveLength(8);
-    expect(secondOwnSentence).toHaveLength(3);
-    expect(new Set(secondOwnSentence.map((row) => row.id))).toEqual(new Set(daily));
+    const again = secondRows.filter((row) => daily.includes(row.id));
+    expect(again).toHaveLength(3);
+    expect(again.map((row) => row.kind)).not.toContain("define_in_own_words");
+    expect(again.map((row) => row.kind)).not.toContain("use_in_sentence");
   });
 });
 
@@ -2098,7 +2431,7 @@ describe("skipping a task and the per-word round summary", () => {
     const summary = await finish(prepared.sessionId);
     expect(summary.skipped).toBeUndefined();
     expect(summary.words).toEqual([expect.objectContaining({
-      word: "resolve", outcome: "missed", note: "Marked as not known", comesBackText: "later today", checked: true,
+      word: "resolve", outcome: "missed", note: "You did not know it yet", comesBackText: "later today", checked: true,
     })]);
   });
 });
@@ -2145,13 +2478,9 @@ describe("a word saved from the learner's own text joins the open round", () => 
     const first = nextPracticeExercise(learner.learner.id, session.sessionId).exercise!;
     await answerRoute(post({ exerciseId: first.exerciseId, answer: "", usedHint: false, skipped: true }), params(session.sessionId));
 
-    // The learner now waits for the new word: the next route itself must start its preparation.
-    const waiting = await (await nextRoute(new Request("http://localhost"), params(session.sessionId))).json();
-    expect(waiting.data?.status ?? waiting.status).toBe("waiting");
-    await Promise.all(harness.afterTasks.splice(0).map((task) => task()));
-
+    // The learner now waits for the new word: the next route itself starts its preparation.
     const ready = await (await nextRoute(new Request("http://localhost"), params(session.sessionId))).json();
-    expect(ready.data?.status ?? ready.status).toBe("ready");
+    expect(ready).toMatchObject({ status: "ready", exercise: { isFallback: false } });
   });
 
   it("adds an accepted editor word the same way", async () => {
@@ -2254,5 +2583,209 @@ describe("a round starts softly", () => {
     const first = db().prepare("SELECT task_type FROM practice_session_items WHERE learner_id = ? AND session_id = ? ORDER BY ordinal LIMIT 1")
       .get(learner.learner.id, session.sessionId) as { task_type: string };
     expect(["define_in_own_words", "use_in_sentence"]).not.toContain(first.task_type);
+  });
+});
+
+describe("a saved word chosen from My words", () => {
+  type ChosenItem = { expression_id: string; word_text: string; task_type: string };
+  const chosenItems = (learnerId: string, sessionId: string) => db().prepare(
+    "SELECT expression_id, word_text, task_type FROM practice_session_items WHERE learner_id = ? AND session_id = ? ORDER BY ordinal",
+  ).all(learnerId, sessionId) as ChosenItem[];
+  const sessionCount = (learnerId: string) => Number((db().prepare(
+    "SELECT COUNT(*) AS n FROM practice_sessions WHERE learner_id = ?",
+  ).get(learnerId) as { n: number }).n);
+  function seedDueWord(learnerId: string, text: string) {
+    const { expressionId } = seedExpression(learnerId, { text, meaning: `meaning of ${text}` });
+    seedEngineWord(learnerId, expressionId, text, "ready", 3);
+    db().prepare("UPDATE word_progress SET answers = 1, correct_answers = 1 WHERE learner_id = ? AND expression_id = ?")
+      .run(learnerId, expressionId);
+    return expressionId;
+  }
+  // A finished earlier round holding just this word, for the show-limit
+  // tests: the engine's daily/consecutive counters read these rows.
+  function seedFinishedRound(learnerId: string, expressionId: string, text: string, createdAt: string) {
+    const sessionId = newId();
+    db().prepare(`INSERT INTO practice_sessions (id, learner_id, request_id, status, requested_size, total, created_at)
+      VALUES (?, ?, ?, 'finished', 1, 1, ?)`).run(sessionId, learnerId, newId(), createdAt);
+    db().prepare(`INSERT INTO practice_session_items
+      (id, learner_id, session_id, ordinal, expression_id, word_text, meaning, ipa, slot, word_status, start_rung, frequency, why, status, task_type, exercise_json)
+      VALUES (?, ?, ?, 0, ?, ?, ?, NULL, 'keep', 'ready', 3, 'core', 'an earlier round', 'answered', 'cloze', NULL)`)
+      .run(newId(), learnerId, sessionId, expressionId, text, `meaning of ${text}`);
+  }
+  async function openRoundWith(text: string) {
+    const learner = login();
+    const firstId = seedDueWord(learner.learner.id, text);
+    const session = preparePracticeSession(learner.learner, { requestId: crypto.randomUUID(), size: 1 });
+    await continuePracticePreparation(learner.learner.id, session.sessionId, { provider: "meta" });
+    return { learner, session, firstId };
+  }
+
+  it("puts the chosen word first in a new round without growing it", () => {
+    const learner = login();
+    seedDueWord(learner.learner.id, "resolve");
+    seedDueWord(learner.learner.id, "harbour");
+    const chosenId = seedDueWord(learner.learner.id, "lantern");
+    const session = preparePracticeSession(learner.learner, { requestId: crypto.randomUUID(), size: 2, expressionId: chosenId });
+    const items = chosenItems(learner.learner.id, session.sessionId);
+    expect(session.total).toBe(2);
+    expect(items).toHaveLength(2);
+    expect(items[0].expression_id).toBe(chosenId);
+    expect(items.filter((item) => item.expression_id === chosenId)).toHaveLength(1);
+  });
+
+  it("keeps the chosen word once when the engine already picked it", () => {
+    const learner = login();
+    const firstId = seedDueWord(learner.learner.id, "resolve");
+    seedDueWord(learner.learner.id, "harbour");
+    seedDueWord(learner.learner.id, "lantern");
+    const session = preparePracticeSession(learner.learner, { requestId: crypto.randomUUID(), size: 3, expressionId: firstId });
+    const items = chosenItems(learner.learner.id, session.sessionId);
+    expect(session.total).toBe(3);
+    expect(items[0].expression_id).toBe(firstId);
+    expect(items.filter((item) => item.expression_id === firstId)).toHaveLength(1);
+  });
+
+  it("replays the same prepare request with the chosen word instead of starting another round", () => {
+    const learner = login();
+    seedDueWord(learner.learner.id, "resolve");
+    const chosenId = seedDueWord(learner.learner.id, "lantern");
+    const requestId = crypto.randomUUID();
+    const first = preparePracticeSession(learner.learner, { requestId, size: 2, expressionId: chosenId });
+    const replay = preparePracticeSession(learner.learner, { requestId, size: 2, expressionId: chosenId });
+    expect(replay.sessionId).toBe(first.sessionId);
+    expect(sessionCount(learner.learner.id)).toBe(1);
+  });
+
+  it("adds the chosen word to an open round with room, and a reload adds nothing twice", async () => {
+    const { learner, session } = await openRoundWith("resolve");
+    const chosenId = seedDueWord(learner.learner.id, "lantern");
+    const joined = preparePracticeSession(learner.learner, { requestId: crypto.randomUUID(), size: 8, expressionId: chosenId });
+    expect(joined.sessionId).toBe(session.sessionId);
+    expect(joined.total).toBe(2);
+    expect(chosenItems(learner.learner.id, session.sessionId).map((item) => item.word_text))
+      .toEqual(["resolve", "lantern"]);
+
+    // A page reload re-offers the same word: the round continues unchanged.
+    const reloaded = preparePracticeSession(learner.learner, { requestId: crypto.randomUUID(), size: 8, expressionId: chosenId });
+    expect(reloaded.sessionId).toBe(session.sessionId);
+    expect(reloaded.total).toBe(2);
+    expect(sessionCount(learner.learner.id)).toBe(1);
+    expect(chosenItems(learner.learner.id, session.sessionId)
+      .filter((item) => item.expression_id === chosenId)).toHaveLength(1);
+  });
+
+  it("continues a full open round without the chosen word and without a second round", async () => {
+    const { learner, session } = await openRoundWith("resolve");
+    db().prepare("UPDATE practice_sessions SET total = 8 WHERE id = ?").run(session.sessionId);
+    const chosenId = seedDueWord(learner.learner.id, "lantern");
+    const continued = preparePracticeSession(learner.learner, { requestId: crypto.randomUUID(), size: 8, expressionId: chosenId });
+    expect(continued.sessionId).toBe(session.sessionId);
+    expect(sessionCount(learner.learner.id)).toBe(1);
+    expect(chosenItems(learner.learner.id, session.sessionId)
+      .some((item) => item.expression_id === chosenId)).toBe(false);
+  });
+
+  it("prepares an ordinary round for a foreign, unknown or hidden word id", () => {
+    const learner = login();
+    const ownId = seedDueWord(learner.learner.id, "resolve");
+    const other = login();
+    const foreignId = seedDueWord(other.learner.id, "lantern");
+
+    const foreign = preparePracticeSession(learner.learner, { requestId: crypto.randomUUID(), size: 1, expressionId: foreignId });
+    expect(chosenItems(learner.learner.id, foreign.sessionId)
+      .some((item) => item.expression_id === foreignId)).toBe(false);
+    expect(chosenItems(learner.learner.id, foreign.sessionId)
+      .some((item) => item.expression_id === ownId)).toBe(true);
+
+    const unknownLearner = login();
+    const ownWordId = seedDueWord(unknownLearner.learner.id, "harbour");
+    const unknownId = crypto.randomUUID();
+    const unknown = preparePracticeSession(unknownLearner.learner, { requestId: crypto.randomUUID(), size: 1, expressionId: unknownId });
+    expect(chosenItems(unknownLearner.learner.id, unknown.sessionId)
+      .some((item) => item.expression_id === unknownId)).toBe(false);
+    expect(chosenItems(unknownLearner.learner.id, unknown.sessionId)
+      .some((item) => item.expression_id === ownWordId)).toBe(true);
+
+    const hiddenLearner = login();
+    const hiddenId = seedDueWord(hiddenLearner.learner.id, "lantern");
+    db().prepare("UPDATE word_progress SET status = 'hidden' WHERE learner_id = ? AND expression_id = ?")
+      .run(hiddenLearner.learner.id, hiddenId);
+    const hidden = preparePracticeSession(hiddenLearner.learner, { requestId: crypto.randomUUID(), size: 1, expressionId: hiddenId });
+    expect(chosenItems(hiddenLearner.learner.id, hidden.sessionId)
+      .some((item) => item.expression_id === hiddenId)).toBe(false);
+  });
+
+  it("does not substitute a chosen word that has no meaning yet", () => {
+    const learner = login();
+    const ownId = seedDueWord(learner.learner.id, "resolve");
+    const { expressionId: emptyId } = seedExpression(learner.learner.id, { text: "quizzical", meaning: "" });
+    seedEngineWord(learner.learner.id, emptyId, "quizzical", "ready", 3);
+    db().prepare("UPDATE word_progress SET answers = 1, correct_answers = 1 WHERE learner_id = ? AND expression_id = ?")
+      .run(learner.learner.id, emptyId);
+    const session = preparePracticeSession(learner.learner, { requestId: crypto.randomUUID(), size: 1, expressionId: emptyId });
+    const items = chosenItems(learner.learner.id, session.sessionId);
+    expect(items.some((item) => item.expression_id === emptyId)).toBe(false);
+    expect(items.some((item) => item.expression_id === ownId)).toBe(true);
+    expect(items.some((item) => item.word_text === "quizzical")).toBe(false);
+  });
+
+  it("includes the chosen word in a new round even after two shows today", () => {
+    const learner = login();
+    seedDueWord(learner.learner.id, "resolve");
+    const chosenId = seedDueWord(learner.learner.id, "lantern");
+    const now = new Date().toISOString();
+    seedFinishedRound(learner.learner.id, chosenId, "lantern", now);
+    seedFinishedRound(learner.learner.id, chosenId, "lantern", now);
+    const session = preparePracticeSession(learner.learner, { requestId: crypto.randomUUID(), size: 2, expressionId: chosenId });
+    const items = chosenItems(learner.learner.id, session.sessionId);
+    expect(items).toHaveLength(2);
+    expect(items[0].expression_id).toBe(chosenId);
+    expect(items.filter((item) => item.expression_id === chosenId)).toHaveLength(1);
+  });
+
+  it("includes the chosen word in a new round even after the three last rounds", () => {
+    const learner = login();
+    seedDueWord(learner.learner.id, "resolve");
+    const chosenId = seedDueWord(learner.learner.id, "lantern");
+    for (let daysAgo = 1; daysAgo <= 3; daysAgo += 1) {
+      const createdAt = new Date(Date.now() - daysAgo * 86_400_000).toISOString();
+      seedFinishedRound(learner.learner.id, chosenId, "lantern", createdAt);
+    }
+    const session = preparePracticeSession(learner.learner, { requestId: crypto.randomUUID(), size: 2, expressionId: chosenId });
+    const items = chosenItems(learner.learner.id, session.sessionId);
+    expect(items).toHaveLength(2);
+    expect(items[0].expression_id).toBe(chosenId);
+    expect(items.filter((item) => item.expression_id === chosenId)).toHaveLength(1);
+  });
+
+  it("continues the open round on a reload after the last answer, before the summary", async () => {
+    const { learner, session } = await openRoundWith("resolve");
+    db().prepare("UPDATE practice_session_items SET status = 'answered' WHERE learner_id = ? AND session_id = ?")
+      .run(learner.learner.id, session.sessionId);
+    const chosenId = seedDueWord(learner.learner.id, "lantern");
+    const reloaded = preparePracticeSession(learner.learner, { requestId: crypto.randomUUID(), size: 8, expressionId: chosenId });
+    expect(reloaded.sessionId).toBe(session.sessionId);
+    expect(sessionCount(learner.learner.id)).toBe(1);
+    expect(chosenItems(learner.learner.id, session.sessionId)
+      .some((item) => item.expression_id === chosenId)).toBe(false);
+    const status = (db().prepare("SELECT status FROM practice_sessions WHERE id = ?")
+      .get(session.sessionId) as { status: string }).status;
+    expect(["preparing", "ready"]).toContain(status);
+  });
+
+  it("lets the soft opening outrank the chosen word when its task would open cold", () => {
+    const learner = login();
+    const { expressionId } = seedExpression(learner.learner.id, { text: "resolve", meaning: "find a solution to a problem" });
+    seedEngineWord(learner.learner.id, expressionId, "resolve", "ready", 3);
+    db().prepare("UPDATE word_progress SET answers = 5, correct_answers = 0 WHERE learner_id = ? AND expression_id = ?")
+      .run(learner.learner.id, expressionId);
+    db().prepare(`INSERT INTO practice_word_familiarity (learner_id, expression_id, rating, first_seen_at, updated_at)
+      VALUES (?, ?, 'know_not_using', ?, ?)`)
+      .run(learner.learner.id, expressionId, new Date().toISOString(), new Date().toISOString());
+    seedDueWord(learner.learner.id, "harbour");
+    const session = preparePracticeSession(learner.learner, { requestId: crypto.randomUUID(), size: 2, expressionId });
+    const items = chosenItems(learner.learner.id, session.sessionId);
+    expect(items.some((item) => item.expression_id === expressionId)).toBe(true);
+    expect(["define_in_own_words", "use_in_sentence"]).not.toContain(items[0].task_type);
   });
 });

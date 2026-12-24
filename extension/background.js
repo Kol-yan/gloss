@@ -10,15 +10,16 @@ import {
   prepareWord,
 } from "./capture.mjs";
 import { createApi, isLoopbackOrigin } from "./lib/api.mjs";
+import { extensionVersion } from "./lib/compat.mjs";
 import {
-  discoverLocalEngine,
   MAC_APP_PROVIDERS_URL,
   MAC_APP_WRITING_FALLBACK_URL,
   macAppResponding,
+  macAppWithoutLink,
   resolveSettingsTarget,
   waitForMacApp,
 } from "./lib/open-settings.mjs";
-import { createBrowserOwnership } from "./lib/browser-ownership.mjs";
+import { createNativeLink } from "./lib/native-link.mjs";
 import { createRouter, saveToast, selectionToast } from "./lib/router.mjs";
 import {
   DEFAULT_SETTINGS,
@@ -41,10 +42,26 @@ const TEST_BOOT_ID = TEST_RUNTIME ? crypto.randomUUID() : null;
 // never in storage. A short lifetime makes a stopped engine fall back to the
 // configured server at the next operation.
 const ENGINE_TTL_MS = 5_000;
-// { at, origin, sessionToken }; origin is null when no engine answered.
-let engineCache = { at: 0, origin: null, sessionToken: null };
+// origin is null when no engine answered; problem then says why the app that
+// runs cannot be used, if it does.
+const NO_ENGINE = Object.freeze({ at: 0, origin: null, sessionToken: null, problem: null });
+let engineCache = NO_ENGINE;
 let engineProbe = null;
 let engineGeneration = 0;
+
+// The only way to the Mac app. It is open while the browser switch is on, which
+// also tells the app to stay out of this browser (see lib/native-link.mjs).
+const macLink = createNativeLink({
+  runtime: ext.runtime,
+  storage: ext.storage.local,
+  appWithoutLink: () => macAppWithoutLink((...args) => globalThis.fetch(...args)),
+  onChange: () => {
+    // The app started, quit or needs an update: the next operation sees it,
+    // and an error from before no longer holds checks back.
+    forgetEngine();
+    router.reset();
+  },
+});
 
 async function readStoredSettings() {
   return readSettings(await ext.storage.local.get({ ...DEFAULT_SETTINGS, checksOffSites: [], checksPausedSites: {} }));
@@ -60,14 +77,12 @@ async function currentEngine() {
   if (Date.now() - engineCache.at < ENGINE_TTL_MS) return engineCache;
   if (!engineProbe) {
     const generation = engineGeneration;
-    const probe = discoverLocalEngine()
+    const probe = macLink.current()
       .then((found) => {
         // A settings change while the probe was running wins: never publish
         // an address or token for a server the learner already replaced.
         if (generation === engineGeneration) {
-          engineCache = found
-            ? { at: Date.now(), origin: found.origin, sessionToken: found.sessionToken }
-            : { at: Date.now(), origin: null, sessionToken: null };
+          engineCache = { at: Date.now(), ...found };
         }
         return engineCache;
       })
@@ -81,12 +96,12 @@ async function currentEngine() {
 
 function forgetEngine() {
   engineGeneration += 1;
-  engineCache = { at: 0, origin: null, sessionToken: null };
+  engineCache = NO_ENGINE;
   engineProbe = null;
 }
 
 // The router talks to `appOrigin`, so a discovered engine is presented as the
-// effective server for this and later operations. The bridge is re-checked on
+// effective server for this and later operations. The app is asked again on
 // every call while a non-loopback server is configured: the in-memory engine
 // answer expires after a few seconds, and a stale fallback would disagree with
 // the freshly probed address that resolveOrigin hands to the next request.
@@ -100,6 +115,13 @@ async function getSettings(stored) {
     if (fresh) return { ...settings, appOrigin: fresh };
   }
   return settings;
+}
+
+// For a check on this device: it needs no engine, so it never waits for one.
+async function getKnownSettings() {
+  const settings = await readStoredSettings();
+  const { origin } = macLink.known();
+  return origin && engineDiscoveryAllowed(settings.appOrigin) ? { ...settings, appOrigin: origin } : settings;
 }
 
 // A click that only opens a page still needs the current engine address;
@@ -121,10 +143,13 @@ async function resolveOrigin(expectedOrigin) {
 
     if (engineDiscoveryAllowed(configured)) {
       // Without access to the configured address there is nothing to try; do
-      // not probe the app's bridge either.
+      // not ask the app either.
       const configuredGranted = await ext.permissions.contains({ origins: [originPermission(configured)] });
       if (!configuredGranted) return { error: "not_allowed" };
       const engine = await currentEngine();
+      // The Mac app runs but cannot be reached: say what to do about it rather
+      // than send the text to another server.
+      if (engine.problem) return { error: engine.problem };
       const effective = engine.origin ?? configured;
       // A request started for one server keeps that server for the operation.
       if (expectedOrigin && expectedOrigin !== effective) return { error: "settings" };
@@ -141,21 +166,53 @@ async function resolveOrigin(expectedOrigin) {
   }
 }
 
-const api = createApi({
+// Without an account on the saved server, the next step is not to sign in there
+// but to open the app that is installed here.
+async function whoIsAsking(context) {
+  const answer = await serverApi.me(context);
+  return !answer?.ok && ["signed_out", "unavailable"].includes(answer?.error) && macLink.waitingForApp()
+    ? { ...answer, error: "app_closed" } : answer;
+}
+
+const serverApi = createApi({
   fetch: (...args) => globalThis.fetch(...args),
   resolveOrigin,
   randomId: () => crypto.randomUUID(),
+  version: extensionVersion(ext.runtime.getManifest?.()),
+  platform: ext.runtime.getURL?.("")?.startsWith("moz-extension:") ? "firefox" : "chrome",
 });
-const router = createRouter({ api, extensionId: ext.runtime.id, getSettings, randomToken: () => crypto.randomUUID(), epochStorage: ext.storage.local });
+const api = { ...serverApi, me: whoIsAsking };
+// A one-shot alarm at the shortened pause end: it survives this service
+// worker stopping (about 30 s idle) and wakes the worker to nudge open
+// pages, whose own timers may be throttled. The page timer remains the
+// primary driver; the alarm is only the backup wake-up.
+const PAUSE_RECHECK_ALARM = "gloss-pause-recheck";
+function armPauseRecheck(until) {
+  try {
+    ext.alarms?.create(PAUSE_RECHECK_ALARM, { when: until });
+  } catch {
+    // No alarms API (or a past time): the page timer still resumes the check.
+  }
+}
+ext.alarms?.onAlarm?.addListener((alarm) => {
+  if (alarm?.name !== PAUSE_RECHECK_ALARM) return;
+  void ext.tabs.query({}).then((tabs) => {
+    for (const tab of tabs ?? []) {
+      if (Number.isInteger(tab?.id) && tab.id >= 0) {
+        ext.tabs.sendMessage(tab.id, { type: "resume-check" }).catch(() => undefined);
+      }
+    }
+  }).catch(() => undefined);
+});
 
-// The Mac app learns that this browser belongs to the extension from one local
-// socket, open only while the browser switch is on (see lib/browser-ownership.mjs).
-const browserOwnership = createBrowserOwnership({
-  runtime: ext.runtime,
-  storage: ext.storage.local,
-  createSocket: (url, protocol) => new WebSocket(url, protocol),
+const router = createRouter({
+  api, extensionId: ext.runtime.id, getSettings, getKnownSettings, randomToken: () => crypto.randomUUID(), epochStorage: ext.storage.local,
+  sessionStorage: ext.storage.session,
+  sendToTab: (tabId, frameId, message) => ext.tabs.sendMessage(tabId, message, { frameId }),
+  onPauseUntil: armPauseRecheck,
 });
-void browserOwnership.loadSwitch();
+
+void macLink.loadSwitch();
 
 async function createMenus() {
   try {
@@ -319,6 +376,8 @@ async function respond(message, sender) {
     return writeDictionaryWordOperation(message.word, "add");
   }
 
+  if (message?.type === "check-languages" && !optionsPage(sender)) return { ok: false, error: "invalid" };
+
   if (message?.type === "settings.write") return writeSettings(message, sender);
 
   // The writing panel reports a lasting problem: the dot on the toolbar icon
@@ -413,7 +472,26 @@ async function writeSettings(message, sender) {
   return result;
 }
 
+// The browser adds content scripts only to pages opened after the
+// installation. Tabs that are already open get the same packaged scripts here;
+// without them nothing would check those pages until a reload, because the Mac
+// app leaves this browser to the extension.
+async function startInOpenTabs() {
+  const files = ext.runtime.getManifest?.().content_scripts?.[0]?.js;
+  if (!files || !ext.scripting) return;
+  const tabs = await ext.tabs.query({ url: ["http://*/*", "https://*/*"] });
+  await Promise.all(tabs.map(async (tab) => {
+    if (!Number.isSafeInteger(tab.id) || tab.discarded) return;
+    // A page that answers has the scripts (Firefox adds them by itself).
+    const present = await ext.tabs.sendMessage(tab.id, { type: "page-state" }, { frameId: 0 }).then(Boolean, () => false);
+    if (present) return;
+    // Pages the browser protects, such as its store, refuse; they stay as they are.
+    await ext.scripting.executeScript({ target: { tabId: tab.id, allFrames: true }, files }).catch(() => undefined);
+  }));
+}
+
 ext.runtime.onInstalled.addListener(createMenus);
+ext.runtime.onInstalled.addListener(() => void startInOpenTabs().catch(() => undefined));
 ext.runtime.onStartup?.addListener(createMenus);
 ext.contextMenus.onClicked.addListener((info, tab) => {
   if (info.menuItemId === ADD_MENU_ID) void addSelection(info, tab).catch(() => undefined);
@@ -431,9 +509,9 @@ ext.storage.onChanged.addListener((changes, area) => {
     // A new server choice must not keep a token or address from the old one.
     forgetEngine();
   }
-  // Only the browser switch moves the Mac app's socket; site and pause changes do not.
+  // Only the browser switch decides whose fields these are; site and pause changes do not.
   if (Object.hasOwn(changes ?? {}, "checksEnabled")) {
-    browserOwnership.setSwitch(changes.checksEnabled?.newValue);
+    macLink.setSwitch(changes.checksEnabled?.newValue);
   }
   if (["appOrigin", "checksEnabled", "checksOffSites", "checksPausedSites"].some((key) => Object.hasOwn(changes ?? {}, key))) {
     router.reset();

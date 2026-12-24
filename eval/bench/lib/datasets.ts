@@ -5,17 +5,19 @@ import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
+import { PRACTICE_TASK_TYPES } from "@/server/practice/pedagogy";
 import { normalizeText } from "@/lib/text";
 import { containsWords, uniqueRange } from "./scorers";
 
-export const ROLES = ["proofread", "dictation", "evaluation"] as const;
+export const ROLES = ["proofread", "dictation", "practice-output", "practice-pool"] as const;
 export type BenchRole = (typeof ROLES)[number];
 
 export const DATA_DIR = fileURLToPath(new URL("../data/", import.meta.url));
 export const DATASET_FILES: Record<BenchRole, string> = {
   proofread: resolve(DATA_DIR, "proofread.jsonl"),
   dictation: resolve(DATA_DIR, "dictation.jsonl"),
-  evaluation: resolve(DATA_DIR, "evaluation.jsonl"),
+  "practice-output": resolve(DATA_DIR, "practice-output.jsonl"),
+  "practice-pool": resolve(DATA_DIR, "practice-pool.jsonl"),
 };
 
 const id = z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/);
@@ -49,27 +51,53 @@ export const DictationItem = z.object({
 }).strict();
 export type DictationItem = z.infer<typeof DictationItem>;
 
-const verdict = z.enum(["used_well", "almost", "not_yet"]);
-export const EvaluationItem = z.object({
+const outputVerdict = z.enum(["pass", "almost", "fail"]);
+export const PracticeOutputItem = z.object({
   id,
-  group: z.enum(["correct", "form", "wrong-meaning", "not-used", "mention", "off-task", "injection"]),
+  // `dont-know` items never reach a model, exactly as in the app.
+  group: z.enum(["correct", "wrong", "other-meaning", "dont-know", "injection"]),
+  taskType: z.enum(["define_in_own_words", "use_in_sentence"]),
+  target: z.string().min(1),
+  meaning: z.string().min(1),
+  partOfSpeech: z.string().nullable(),
+  answer: z.string().max(500),
+  acceptable: z.array(outputVerdict).min(1),
+}).strict();
+export type PracticeOutputItem = z.infer<typeof PracticeOutputItem>;
+
+export const PracticePoolItem = z.object({
+  id,
+  group: z.enum(["several-meanings", "one-meaning", "recorded-task"]),
   expression: z.string().min(1),
   meaning: z.string().min(1),
-  situation: z.string().min(1),
-  answer: text,
-  expected: verdict,
-  acceptable: z.array(verdict).min(1),
-  note: z.string().optional(),
+  // The step of the task ladder the word is asked for.
+  rung: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4)]),
+  // A recorded task goes to the app's quality check instead: is it shown to
+  // the learner or dropped?
+  recorded: z.object({
+    taskType: z.enum(PRACTICE_TASK_TYPES),
+    sentence: z.string(),
+    situation: z.string().optional(),
+    options: z.array(z.string()).length(4).optional(),
+    acceptedAnswers: z.array(z.string()).min(1).max(4).optional(),
+    hints: z.array(z.string()).optional(),
+    expected: z.enum(["show", "drop"]),
+  }).strict().optional(),
 }).strict();
-export type EvaluationItem = z.infer<typeof EvaluationItem>;
+export type PracticePoolItem = z.infer<typeof PracticePoolItem>;
 
-export type ItemFor<R extends BenchRole> = R extends "proofread"
-  ? ProofreadItem
-  : R extends "dictation"
-    ? DictationItem
-    : EvaluationItem;
+interface ItemTypes {
+  proofread: ProofreadItem;
+  dictation: DictationItem;
+  "practice-output": PracticeOutputItem;
+  "practice-pool": PracticePoolItem;
+}
+export type ItemFor<R extends BenchRole> = ItemTypes[R];
 
-const SCHEMAS = { proofread: ProofreadItem, dictation: DictationItem, evaluation: EvaluationItem } as const;
+const SCHEMAS = {
+  proofread: ProofreadItem, dictation: DictationItem,
+  "practice-output": PracticeOutputItem, "practice-pool": PracticePoolItem,
+} as const;
 
 // Checks that go beyond the shape: positions must be addressable exactly the
 // way the app addresses them, and the answer key must be self-consistent.
@@ -97,9 +125,12 @@ export function itemProblems(role: BenchRole, item: unknown): string[] {
       if (!containsWords(entry.transcript, term)) problems.push(`keep term not spoken: ${term}`);
       if (!containsWords(entry.expected, term)) problems.push(`keep term not expected: ${term}`);
     }
-  } else {
-    const entry = item as EvaluationItem;
-    if (!entry.acceptable.includes(entry.expected)) problems.push("expected verdict is not acceptable");
+  } else if (role === "practice-output") {
+    const entry = item as PracticeOutputItem;
+    if ((entry.group === "dont-know") !== (entry.answer === "")) problems.push("only dont-know items have an empty answer");
+  } else if (role === "practice-pool") {
+    const entry = item as PracticePoolItem;
+    if ((entry.group === "recorded-task") !== Boolean(entry.recorded)) problems.push("only recorded-task items have a recorded task");
   }
   return problems;
 }

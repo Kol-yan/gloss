@@ -3,10 +3,9 @@
 #
 # usage: commitlint-push.sh <sha before the push> <sha after the push> <baseline sha>
 #
-# History up to the baseline was published before the rules were enforced and
-# is never rewritten, so it is not linted: a push whose range starts before
-# the baseline is linted from the baseline on. A push that creates a branch
-# (all-zero "before") has no range and is skipped.
+# Older commits predate enforcement, including some in the first push.
+# If the push starts at or before the baseline, check only commits after it.
+# Skip branch creation because an all-zero "before" provides no range.
 set -euo pipefail
 
 before="${1:?sha before the push}"

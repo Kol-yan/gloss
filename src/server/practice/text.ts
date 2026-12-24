@@ -1,3 +1,5 @@
+import { matchExpressions } from "@/shared/suggestions/expression-matches";
+
 // Text matching helpers for practice. "Normalized" means lowercase letters and
 // digits separated by single spaces, so punctuation, case and spacing do not
 // hide an expression.
@@ -13,6 +15,11 @@ export function containsPhrase(text: string, phrase: string): boolean {
   const needle = normalizeForMatch(phrase);
   if (!needle) return false;
   return ` ${normalizeForMatch(text)} `.includes(` ${needle} `);
+}
+
+// The same, with the word forms the app knows ("went off", "reflects").
+export function containsPhraseForm(text: string, phrase: string): boolean {
+  return containsPhrase(text, phrase) || matchExpressions(text, [{ id: "", text: phrase, meaning: "", familiarity: "new" }]).length > 0;
 }
 
 function words(text: string): string[] {

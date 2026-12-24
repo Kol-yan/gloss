@@ -1,74 +1,101 @@
+/* The words of a finished round. The list never scrolls on its own; the page
+   makes room for every row. */
 .practice-summary {
-  display: flex;
-  flex-direction: column;
-  gap: 0.5rem;
   width: 100%;
-  margin-top: 1.25rem;
-}
-
-/* Rows read as three aligned columns: word, its move, when it comes back.
-   The list never scrolls on its own; the page makes room for every row. */
-.practice-summary-list {
-  list-style: none;
   margin: 0;
   padding: 0;
-  display: flex;
-  flex-direction: column;
-}
-
-.practice-summary-item {
-  display: grid;
-  grid-template-columns: minmax(6rem, 1.1fr) minmax(8.5rem, 1.4fr) max-content;
-  align-items: baseline;
-  column-gap: 0.75rem;
-  padding: 0.4rem 0;
+  list-style: none;
   border-top: 1px solid var(--color-line);
 }
 
-.practice-summary-item:last-child {
+.practice-summary-item {
   border-bottom: 1px solid var(--color-line);
 }
 
+.practice-summary-row {
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr) fit-content(62%);
+  align-items: center;
+  column-gap: 14px;
+  min-height: 60px;
+  font-size: 19px;
+  list-style: none;
+}
+
+summary.practice-summary-row {
+  cursor: pointer;
+}
+
+summary.practice-summary-row::-webkit-details-marker {
+  display: none;
+}
+
+summary.practice-summary-row:focus-visible {
+  border-radius: 8px;
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+.practice-summary-mark {
+  display: grid;
+  width: 28px;
+  height: 28px;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--color-ink-muted);
+  color: var(--color-on-accent);
+}
+
+.practice-summary-mark[data-mark="correct"] { background: var(--color-success); }
+.practice-summary-mark[data-mark="almost"] { background: var(--color-caution); }
+.practice-summary-mark[data-mark="wrong"] { background: var(--color-error); }
+
+.practice-summary-mark svg {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 3;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
 .practice-summary-word {
-  font-weight: 600;
   min-width: 0;
+  font-weight: 700;
   overflow-wrap: anywhere;
 }
 
-.practice-summary-state,
 .practice-summary-return {
-  font-size: 0.875rem;
-  min-width: 0;
+  color: var(--color-ink-muted);
+  font-size: 16px;
+  text-align: right;
+}
+
+/* On a phone the word keeps its own line and the note goes under it. */
+@media (max-width: 560px) {
+  .practice-summary-row {
+    grid-template-columns: 28px minmax(0, 1fr);
+    padding: 12px 0;
+  }
+
+  .practice-summary-return {
+    grid-column: 2;
+    text-align: left;
+  }
+}
+
+.practice-summary-more {
+  padding: 0 0 18px 42px;
+  font-size: 17px;
+  overflow-wrap: anywhere;
+}
+
+.practice-summary-more p {
+  margin: 4px 0 0;
   color: var(--color-ink-muted);
 }
 
-.practice-summary-return {
-  text-align: right;
-  /* "Comes back next round" never wraps, on any width. */
-  white-space: nowrap;
-}
-
-.practice-summary-note {
-  margin: 0.25rem 0 0;
-  font-size: 0.875rem;
-}
-
-.practice-summary-link {
-  font-size: 0.875rem;
-  text-decoration: underline;
-  width: fit-content;
-}
-
-@media (max-width: 520px) {
-  .practice-summary-item {
-    grid-template-columns: minmax(0, 1fr) auto;
-    grid-template-areas:
-      "word return"
-      "state state";
-    row-gap: 0.1rem;
-  }
-
-  .practice-summary-word { grid-area: word; }
-  .practice-summary-return { grid-area: return; }
-  .practice-summary-state { grid-area: state; }
+.practice-summary-more strong {
+  color: var(--color-accent-strong);
 }

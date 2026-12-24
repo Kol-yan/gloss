@@ -22,11 +22,15 @@ export function TranslationLanguageSettings() {
     () => null,
   );
   const [languageOverride, setLanguage] = useState<string | null>(null);
+  // A saved language wins as stored (including an explicit "en"). With no
+  // saved language, an English browser hint means no translation rather
+  // than preselecting translation into the language being learned.
+  const browserHint = normalizeLanguageCode(browserLocale);
   const language = languageOverride ?? (savedLanguage === NO_TRANSLATION
     ? NO_TRANSLATION
     : savedLanguage
       ? normalizeLanguageCode(savedLanguage)
-      : normalizeLanguageCode(browserLocale));
+      : browserHint === "en" ? NO_TRANSLATION : browserHint);
   const [pending, setPending] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
 

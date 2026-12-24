@@ -534,6 +534,18 @@
     target.append(line);
   }
 
+  // The empty window says that only changes were checked; one click checks the
+  // text that was in the field before.
+  function checkAllButton(target) {
+    const note = target.querySelector(".gs-empty .gs-empty-note");
+    if (!note || model.canCheckAll !== true) return;
+    const button = element("button", { class: "gs-pill", type: "button", "data-focus": "check-all" }, "Check all text");
+    button.style.alignSelf = "center";
+    button.addEventListener("mousedown", (event) => event.preventDefault());
+    button.addEventListener("click", () => handlers.onCheckAll?.());
+    note.after(button);
+  }
+
   // Sentences the AI detector flagged and nobody analyzed yet. Each one is
   // checked only on a click, as before; nothing runs on its own here.
   function flagRows(box) {
@@ -692,7 +704,8 @@
       index: compactIndex,
       view: compactView ? "one" : "list",
       status: lastAction(),
-      checking: model.scanning === true,
+      checking: model.scanning === true || model.waiting === true,
+      notChecked: model.notChecked || "",
       emptyText: model.checksNotice || "",
       hasExtras: hasExtras(),
     }, {
@@ -722,6 +735,7 @@
       onPreview: (id) => handlers.onCompactPreview?.(id),
       renderExtras,
     });
+    checkAllButton(rail);
     // At the bottom of the one-suggestion window and of the list alike.
     statusLineBlock(rail);
     if (focused) {

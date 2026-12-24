@@ -7,6 +7,8 @@ import {
   ERROR_INTERVAL_DAYS,
   ERRORS_TO_STEP_DOWN,
   FIRST_PRODUCTIVE_RUNG,
+  KNOWN_CHECK_DAYS,
+  MISSES_TO_LOWER_FAMILIARITY,
   REAL_USE_DAYS_GAP,
   REAL_USES_TO_ACTIVE,
   RUNG_MAX,
@@ -33,8 +35,16 @@ function addDays(from: Date, days: number): string {
   return new Date(from.getTime() + days * DAY_MS).toISOString();
 }
 
+// An answer about familiarity stops counting after this many misses since it was
+// given: the word is treated as "seen before" and gets easy tasks again. Only
+// real use or the learner's own answer calls a word "in use".
+export function familiarityAfterMisses<T extends string>(rating: T, misses: number): T | "seen_in_context" {
+  const knewIt = rating === "know_not_using" || rating === "actively_using";
+  return knewIt && misses >= MISSES_TO_LOWER_FAMILIARITY ? "seen_in_context" : rating;
+}
+
 // The next rung after a correct unassisted answer. Rung 1 is the entry rung;
-// assistance does not lift it.
+// assistance does not lift it. Practice picks the task by this rung.
 export function nextRungUp(rung: number): number {
   if (!Number.isFinite(rung)) return DEFAULT_RUNG;
   const current = clampRung(rung);
@@ -74,7 +84,10 @@ export function applyReaction(word: StoredWord, reaction: Reaction | undefined |
     case "not_relevant":
       return { status: "hidden", rung: clampRung(word.rung) };
     case "too_hard":
-      return { status: word.status, rung: nextRungDown(word.rung) };
+      return {
+        status: word.knownSince && word.status !== "active" ? "learning" : word.status,
+        rung: nextRungDown(word.rung),
+      };
     case "too_easy":
       return {
         status: word.status === "active" ? "active" : "ready",
@@ -83,6 +96,25 @@ export function applyReaction(word: StoredWord, reaction: Reaction | undefined |
     default:
       return { status: word.status, rung: clampRung(word.rung) };
   }
+}
+
+// "I use it" in practice: the word leaves learning and returns only for a rare
+// check. It is a self-report, so it never makes a word Active.
+export function markKnown(word: StoredWord, now: Date): Outcome & { knownSince: string; comesBackAt: string } {
+  return {
+    status: word.status === "active" ? "active" : "ready",
+    rung: Math.max(clampRung(word.rung), FIRST_PRODUCTIVE_RUNG),
+    knownSince: now.toISOString(),
+    comesBackAt: addDays(now, KNOWN_CHECK_DAYS),
+  };
+}
+
+// Whether a word the learner said they use keeps that state after an answer or
+// a reaction. A wrong answer or "too hard" puts it back into learning.
+export function staysKnown(word: StoredWord, input: Pick<AnswerInput, "correct" | "reaction">): boolean {
+  if (!word.knownSince) return false;
+  if (input.reaction === "too_hard" || input.reaction === "not_relevant") return false;
+  return input.correct || input.reaction != null;
 }
 
 // This remains a cumulative count for reporting. It does not activate words.
@@ -102,6 +134,7 @@ export function statusAfterAnswer(
   errorsAfter: number,
 ): WordStatus {
   if (outcome.status === "hidden") return "hidden";
+  if (word.knownSince && word.status !== "active" && !staysKnown(word, input)) return "learning";
 
   // The existing two-error demotion is the only practice transition out of
   // Active. Past real-use evidence is retained, but answers cannot reactivate.
@@ -118,7 +151,7 @@ export function statusAfterAnswer(
 }
 
 function successfulUnhintedAnswer(input: AnswerInput): boolean {
-  return input.correct && !input.usedHint && input.reaction == null;
+  return input.correct && !input.usedHint && input.aiVerdict !== "almost" && input.reaction == null;
 }
 
 export function comebackAfter(
@@ -128,9 +161,10 @@ export function comebackAfter(
   now: Date,
 ): string {
   if (outcome.status === "hidden") return addDays(now, 0);
+  if (staysKnown(word, input)) return addDays(now, KNOWN_CHECK_DAYS);
 
   // A miss comes back within the hour so the next round can try it again;
-  // a hinted right answer waits the usual first interval.
+  // a hinted or almost right answer waits the usual first interval.
   if (!input.correct && input.reaction == null) return addMinutes(now, MISS_RETURN_MINUTES);
   if (!successfulUnhintedAnswer(input)) return addDays(now, ERROR_INTERVAL_DAYS);
   if (outcome.status === "active") return addDays(now, ACTIVE_SUCCESS_INTERVAL_DAYS);
@@ -140,8 +174,10 @@ export function comebackAfter(
   return addDays(now, SUCCESS_INTERVAL_DAYS[intervalIndex]);
 }
 
-// One recorded answer. The engine persists the trailing unhinted-correct
-// streak; a wrong or hinted answer resets it there. Practice never activates.
+// One recorded answer. Only a clean right answer raises the rung: with a hint or
+// a slip ("almost") it stays, a miss or "I don't know" lowers it. The engine
+// persists the trailing unhinted-correct streak; a wrong or hinted answer resets
+// it there. Practice never activates.
 export function recordAnswer(
   input: AnswerInput,
   word: StoredWord,
@@ -159,7 +195,7 @@ export function recordAnswer(
   let rung = reacted.rung;
   if (reacted.rung === rung0) {
     if (input.correct) {
-      if (!input.usedHint) rung = nextRungUp(rung0);
+      if (!input.usedHint && input.aiVerdict !== "almost") rung = nextRungUp(rung0);
     } else if (input.reaction !== "too_hard") {
       rung = nextRungDown(rung0);
     }

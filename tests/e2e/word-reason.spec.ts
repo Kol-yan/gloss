@@ -124,10 +124,12 @@ test("reason popover stays inside a phone viewport at both edges", async ({ page
   await page.setViewportSize({ width: 1280, height: 800 });
   await expect(bubble).toBeVisible();
   await page.setViewportSize({ width: 360, height: 740 });
-  const resized = await bubbleBox(page);
-  expect(resized, "resized bubble box").not.toBeNull();
-  expect(resized!.x).toBeGreaterThanOrEqual(0);
-  expect(resized!.x + resized!.width).toBeLessThanOrEqual(360);
+  // The bubble repositions on resize through a state update, so poll the
+  // geometry until the new placement lands instead of reading it once.
+  await expect.poll(async () => {
+    const resized = await bubbleBox(page);
+    return resized !== null && resized.x >= 0 && resized.x + resized.width <= 360;
+  }, { message: "resized bubble should settle inside the 360px viewport" }).toBe(true);
   await page.keyboard.press("Escape");
 });
 

@@ -1,10 +1,12 @@
 import { getModelDescriptor, getProviderDescriptor } from "../models/catalog";
 import { MODEL_CHECK_SPEECH_ROLE_NAME, ROLE_DEFAULT_TASK } from "../models/roles";
 
-// Which product sent a model-backed request. The label comes from the optional
-// X-Gloss-Client header and is the only client metadata stored with a check
-// run. Any other header value becomes "unknown", so arbitrary header text never
-// reaches the database or the logs.
+// Which product sent a model-backed request, from the optional X-Gloss-Client
+// header: `desktop/0.1.0-alpha.1 (macos-arm64)`, or only `desktop` from a client
+// that does not send its version. The product label is the only client metadata
+// stored with a check run; the version and platform are dropped here. Any other
+// header value becomes "unknown", so arbitrary header text never reaches the
+// database or the logs.
 export const MODEL_REQUEST_CLIENT_HEADER = "X-Gloss-Client";
 
 export const MODEL_REQUEST_CLIENTS = ["desktop", "extension", "web", "unknown"] as const;
@@ -17,10 +19,11 @@ export interface ModelRequestTelemetry {
   sentences: number;
 }
 
+const CLIENT_HEADER_SHAPE = /^([a-z]+)(?:\/\d[0-9A-Za-z.-]{0,63}(?: \([a-z0-9-]{1,32}\))?)?$/;
+
 export function modelRequestClient(value: string | null): ModelRequestClient {
-  return (MODEL_REQUEST_CLIENTS as readonly string[]).includes(value ?? "")
-    ? (value as ModelRequestClient)
-    : "unknown";
+  const label = CLIENT_HEADER_SHAPE.exec(value ?? "")?.[1];
+  return MODEL_REQUEST_CLIENTS.find((client) => client === label) ?? "unknown";
 }
 
 export type ModelRequestStatus = "ok" | "provider_limit" | "local_limit" | "error";

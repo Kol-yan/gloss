@@ -17,24 +17,24 @@ export const LEARNING_ROLE = { tier: "fast", maxTokens: 2048, temperature: 0 } a
   maxTokens: number;
   temperature: number;
 };
-export const BUILD_PRACTICE_ROLE = { tier: "fast", maxTokens: 4096, temperature: 0.7 } as const satisfies {
+// Practice prepares and checks tasks while a person waits. The jobs are short,
+// so little reasoning is enough and the output budget is never spent on it.
+export const PRACTICE_GENERATION_ROLE = { tier: "fast", maxTokens: 4096, reasoningEffort: "low", temperature: 0.2 } as const satisfies {
   tier: ModelTier;
   maxTokens: number;
+  reasoningEffort: string;
   temperature: number;
 };
-export const PRACTICE_GENERATION_ROLE = { tier: "fast", maxTokens: 4096, temperature: 0.2 } as const satisfies {
+export const PRACTICE_QUALITY_ROLE = { tier: "fast", maxTokens: 2048, reasoningEffort: "low", temperature: 0 } as const satisfies {
   tier: ModelTier;
   maxTokens: number;
+  reasoningEffort: string;
   temperature: number;
 };
-export const PRACTICE_QUALITY_ROLE = { tier: "fast", maxTokens: 2048, temperature: 0 } as const satisfies {
+export const PRACTICE_TRANSLATION_ROLE = { tier: "fast", maxTokens: 2048, reasoningEffort: "low", temperature: 0 } as const satisfies {
   tier: ModelTier;
   maxTokens: number;
-  temperature: number;
-};
-export const PRACTICE_TRANSLATION_ROLE = { tier: "fast", maxTokens: 2048, temperature: 0 } as const satisfies {
-  tier: ModelTier;
-  maxTokens: number;
+  reasoningEffort: string;
   temperature: number;
 };
 export const WORD_MEANING_ROLE = { tier: "fast", maxTokens: 2048, temperature: 0 } as const satisfies {
@@ -84,33 +84,32 @@ export const MODEL_CHECK_ROLE = {
   temperature: number;
 };
 
-export const EVALUATE_ATTEMPT_ROLE = {
-  tier: "smart",
-  maxTokens: 4096,
-  reasoningEffort: "low",
-  temperature: 0,
-} as const satisfies { tier: ModelTier; maxTokens: number; reasoningEffort: string; temperature: number };
-
+// The learner waits for this verdict, so it runs on the fast tier. The extra
+// reasoning tells another real meaning of a word from a wrong answer.
 export const PRACTICE_OUTPUT_ROLE = {
-  tier: "smart",
+  tier: "fast",
   maxTokens: 4096,
-  reasoningEffort: "low",
+  reasoningEffort: "medium",
   temperature: 0,
 } as const satisfies { tier: ModelTier; maxTokens: number; reasoningEffort: string; temperature: number };
 
-export type ModelTask = "dictation" | "writing" | "practice";
+export type ModelTask = "dictation" | "writing" | "practice" | "answers";
+
+// Usage rows and client messages know three tasks; checking answers is practice.
+export type ReportedTask = Exclude<ModelTask, "answers">;
+export function reportedTask(task: ModelTask): ReportedTask {
+  return task === "answers" ? "practice" : task;
+}
 
 export const ROLE_DEFAULT_TASK: Readonly<Record<string, ModelTask>> = Object.freeze({
   proofread: "writing",
   detect: "writing",
   learning: "writing",
-  build_practice: "practice",
   practice_pool: "practice",
   practice_quality: "practice",
   practice_translation: "practice",
   word_meaning: "writing",
-  evaluate_attempt: "practice",
-  practice_output: "practice",
+  practice_output: "answers",
   dictation_cleanup: "writing",
   [KEY_CHECK_TEXT_ROLE_NAME]: "writing",
   [KEY_CHECK_SPEECH_ROLE_NAME]: "dictation",

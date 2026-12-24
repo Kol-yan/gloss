@@ -7,19 +7,20 @@
 // exact payloads Rust sends.
 import type { Suggestion } from "../../src/shared/contracts";
 import {
-  CHECK_MODEL_PAUSE_MS,
-  CHECK_SETTLE_IDLE_MS,
+  CHECK_PAUSE_MS,
+  UNFINISHED_PAUSE_MS,
   SentenceCheckSession,
   buildCheckRows,
   fixAllCandidates,
   mergeCheckSuggestions,
-  sentenceSettled,
+  sentenceReady,
   type CheckBatch,
   type CheckRow,
   type CheckSuggestion,
 } from "../../src/shared/writing/check-pipeline";
 import type { SentenceRange } from "../../src/shared/writing/types";
-import { splitSentences } from "../../src/shared/writing/text";
+import { checkLanguagesFromRevision } from "../../src/shared/writing/check-languages";
+import { splitSentences, type Sentence } from "../../src/shared/writing/text";
 import { completeThirdPersonNegativePair, verifyLocalFix } from "../../src/shared/writing/local-fixes";
 
 export const LOCAL_CHECK_EVENT = "automatic-local-check";
@@ -35,11 +36,26 @@ export const CHECK_RETRY_EVENT = "automatic-check-retry";
  * the identical sentences of the field. Both are absent on older readers, which
  * means the epoch-zero path. */
 export type AuthorizedSentence = { sentence: string; occurrence: number };
+export type CheckOrigin = "focus" | "typing";
+
+/** The verified write-back behind a local request (accept or undo): the
+ * whole normalized text before the write and the applied edits in its
+ * coordinates. The session derives the changed sentences from it. */
+export type LocalCheckApplied = {
+  before: string;
+  edits: { start: number; end: number; replacement: string }[];
+};
+
 export type LocalCheckRequest = {
   token: number;
   generation: number;
   text: string;
   elapsedMs: number;
+  applied?: LocalCheckApplied;
+  /** Why Rust asked for this check, decided where the field and text
+   * change are known. Absent on older readers: the scope then falls back
+   * to telling a refocus from a text change itself. */
+  origin?: CheckOrigin;
   caret?: number;
   textEpoch?: number;
   authorized?: AuthorizedSentence[];
@@ -49,9 +65,10 @@ export type LocalCheckRequest = {
 export function parseLocalCheckRequest(payload: unknown): LocalCheckRequest | null {
   if (typeof payload !== "object" || payload === null) return null;
   const request = payload as Record<string, unknown>;
-  const { token, generation, text, elapsedMs, caret, textEpoch, authorized } = request;
+  const { token, generation, text, elapsedMs, caret, textEpoch, authorized, origin, applied } = request;
   if (!Number.isSafeInteger(token) || !Number.isSafeInteger(generation)) return null;
   if (typeof text !== "string" || typeof elapsedMs !== "number" || !Number.isFinite(elapsedMs) || elapsedMs < 0) return null;
+  if (origin !== undefined && origin !== "focus" && origin !== "typing") return null;
   if (caret !== undefined && (typeof caret !== "number" || !Number.isSafeInteger(caret) || caret < 0 || caret > text.length)) return null;
   if (textEpoch !== undefined && (!Number.isSafeInteger(textEpoch) || (textEpoch as number) < 0)) return null;
   if (authorized !== undefined
@@ -62,15 +79,35 @@ export function parseLocalCheckRequest(payload: unknown): LocalCheckRequest | nu
         || !Number.isSafeInteger(candidate.occurrence)
         || (candidate.occurrence as number) < 0;
     }))) return null;
+  if (applied !== undefined && !parseApplied(applied, text)) return null;
   return {
     token: token as number,
     generation: generation as number,
     text,
     elapsedMs,
+    ...(applied === undefined ? {} : { applied: applied as LocalCheckApplied }),
+    ...(origin === undefined ? {} : { origin: origin as CheckOrigin }),
     ...(caret === undefined ? {} : { caret }),
     ...(textEpoch === undefined ? {} : { textEpoch: textEpoch as number }),
     ...(authorized === undefined ? {} : { authorized: authorized as AuthorizedSentence[] }),
   };
+}
+
+function parseApplied(value: unknown, text: string): boolean {
+  if (typeof value !== "object" || value === null) return false;
+  const applied = value as Partial<LocalCheckApplied>;
+  if (typeof applied.before !== "string" || !Array.isArray(applied.edits) || applied.edits.length === 0) return false;
+  let previousEnd = 0;
+  for (const edit of applied.edits) {
+    if (typeof edit !== "object" || edit === null) return false;
+    const { start, end, replacement } = edit as { start?: unknown; end?: unknown; replacement?: unknown };
+    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end)) return false;
+    if ((start as number) < previousEnd || (end as number) < (start as number) || (end as number) > applied.before.length) return false;
+    if (typeof replacement !== "string") return false;
+    previousEnd = end as number;
+  }
+  void text;
+  return true;
 }
 
 export type GenerationGate = {
@@ -109,7 +146,9 @@ export type CheckWorker = {
 
 export type LocalChecker = {
   /** Harper findings for `text`. Resolves with [] when the worker cannot
-   * answer, so the caller always has something to publish. */
+   * answer, so the caller always has something to publish. One check runs at
+   * a time and only the newest waits: a text replaced while waiting is never
+   * checked and resolves with []. */
   check(text: string): Promise<Suggestion[]>;
   verify(text: string): Promise<Suggestion[] | null>;
   /** Stops the worker and releases every waiting check with []. */
@@ -169,12 +208,38 @@ export function createLocalChecker(createWorker: () => CheckWorker): LocalChecke
     });
   }
 
+  // Typing in a long text asks for checks faster than they finish. Without
+  // this limit the worker works through every old version of the text first.
+  type Check = { text: string; resolve: (suggestions: Suggestion[]) => void };
+  let checking = false;
+  let next: Check | null = null;
+
+  function run({ text, resolve }: Check): void {
+    checking = true;
+    void verify(text).then((found) => {
+      checking = false;
+      resolve(found ?? []);
+      const waitingCheck = next;
+      next = null;
+      if (waitingCheck) run(waitingCheck);
+    });
+  }
+
   return {
-    async check(text) {
-      return await verify(text) ?? [];
+    check(text) {
+      return new Promise((resolve) => {
+        if (!checking) {
+          run({ text, resolve });
+          return;
+        }
+        next?.resolve([]);
+        next = { text, resolve };
+      });
     },
     verify,
     dispose() {
+      next?.resolve([]);
+      next = null;
       const stopping = worker;
       worker = null;
       stopping?.terminate();
@@ -184,7 +249,10 @@ export function createLocalChecker(createWorker: () => CheckWorker): LocalChecke
 }
 
 export type ProofreadOutcome =
-  | { status: "ready"; suggestions: Suggestion[]; textHash: string }
+  | {
+      status: "ready"; suggestions: Suggestion[]; textHash: string; unknown?: number[];
+      textEpoch?: number; decisionsRevision?: number; settingsRevision?: string;
+    }
   | { status: "deferred"; retryAtMs?: number }
   | { status: "failed"; epoch?: number };
 
@@ -196,9 +264,29 @@ export function parseProofreadOutcome(value: unknown): ProofreadOutcome {
   if (typeof value !== "object" || value === null) return { status: "failed" };
   const answer = value as Record<string, unknown>;
   if (answer.status === "ready") {
-    return Array.isArray(answer.suggestions) && typeof answer.textHash === "string"
-      ? { status: "ready", suggestions: answer.suggestions as Suggestion[], textHash: answer.textHash }
-      : { status: "failed" };
+    if (!Array.isArray(answer.suggestions) || typeof answer.textHash !== "string") return { status: "failed" };
+    const unknown = answer.unknown;
+    if (unknown !== undefined
+      && (!Array.isArray(unknown) || unknown.some((index) => !Number.isSafeInteger(index) || (index as number) < 0))) {
+      return { status: "failed" };
+    }
+    const revision = (value: unknown): number | undefined =>
+      typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+    const { textEpoch, decisionsRevision, settingsRevision } = answer;
+    if ((textEpoch !== undefined && revision(textEpoch) === undefined)
+      || (decisionsRevision !== undefined && revision(decisionsRevision) === undefined)
+      || (settingsRevision !== undefined && typeof settingsRevision !== "string")) {
+      return { status: "failed" };
+    }
+    return {
+      status: "ready",
+      suggestions: answer.suggestions as Suggestion[],
+      textHash: answer.textHash,
+      ...(unknown === undefined ? {} : { unknown: unknown as number[] }),
+      ...(textEpoch === undefined ? {} : { textEpoch: textEpoch as number }),
+      ...(decisionsRevision === undefined ? {} : { decisionsRevision: decisionsRevision as number }),
+      ...(settingsRevision === undefined ? {} : { settingsRevision: settingsRevision as string }),
+    };
   }
   if (answer.status === "deferred") {
     return typeof answer.retryAtMs === "number" && Number.isFinite(answer.retryAtMs)
@@ -209,6 +297,41 @@ export function parseProofreadOutcome(value: unknown): ProofreadOutcome {
   return epoch === undefined || (typeof epoch === "number" && Number.isSafeInteger(epoch) && epoch >= 0)
     ? { status: "failed", ...(epoch === undefined ? {} : { epoch }) }
     : { status: "failed" };
+}
+
+/** How often the attached field re-reads the check-memory state while it
+ * shows model fixes, so a dismissal made elsewhere hides within this long. */
+export const DECISIONS_POLL_MS = 10_000;
+
+export type CheckMemoryStateAnswer = { textEpoch: number; decisionsRevision: number; settingsRevision?: string };
+export type CheckMemoryDismissedAnswer = CheckMemoryStateAnswer & { keys: string[] };
+
+function parseRevisionState(value: unknown): CheckMemoryStateAnswer | null {
+  if (typeof value !== "object" || value === null) return null;
+  const answer = value as Record<string, unknown>;
+  const { textEpoch, decisionsRevision, settingsRevision } = answer;
+  if (typeof textEpoch !== "number" || !Number.isSafeInteger(textEpoch) || textEpoch < 0) return null;
+  if (typeof decisionsRevision !== "number" || !Number.isSafeInteger(decisionsRevision) || decisionsRevision < 0) return null;
+  if (settingsRevision !== undefined && typeof settingsRevision !== "string") return null;
+  return {
+    textEpoch,
+    decisionsRevision,
+    ...(settingsRevision === undefined ? {} : { settingsRevision }),
+  };
+}
+
+/** Reads the answer of `check_memory_state`; null for anything else. */
+export function parseCheckMemoryState(value: unknown): CheckMemoryStateAnswer | null {
+  return parseRevisionState(value);
+}
+
+/** Reads the answer of `check_memory_dismissed`; null for anything else. */
+export function parseCheckMemoryDismissed(value: unknown): CheckMemoryDismissedAnswer | null {
+  const state = parseRevisionState(value);
+  if (!state || typeof value !== "object" || value === null) return null;
+  const keys = (value as Record<string, unknown>).keys;
+  if (!Array.isArray(keys) || keys.some((key) => typeof key !== "string")) return null;
+  return { ...state, keys: keys as string[] };
 }
 
 /** A counter that only goes up. Rust refuses a `complete_auto_check` whose
@@ -324,7 +447,9 @@ type Scope = {
   // False after a soft detach: no new model request, nothing published.
   attached: boolean;
   busy: boolean;
-  dueAt: number;
+  askingModel: boolean;
+  // Null when no paid model check is armed: focus and refocus never set it.
+  dueAt: number | null;
   editedAt: number;
   caret: number | null;
   timer: unknown;
@@ -335,22 +460,35 @@ type Scope = {
   // sentences mapped to their indices among the identical sentences.
   epoch: number;
   authorized: Map<string, Set<number>>;
-  // Set by a deliberate retry of this exact scope: the next batch goes out
-  // with fresh:true and re-authorizes. Consumed by the batch.
-  freshNext: boolean;
+  // Check-memory revisions last adopted by this scope: the dismissal
+  // revision the poll starts from, the settings revision answers were
+  // computed under, and when the state was last read (null: never).
+  decisionsRevision: number | null;
+  // Highest reply/state revision seen but not yet applied: dismissed keys
+  // between decisionsRevision and this are still owed a fetch.
+  seenDecisionsRevision: number | null;
+  settingsRevision: string | null;
+  lastDecisionsReadAt: number | null;
+  decisionsTimer: unknown;
+  decisionsBusy: boolean;
 };
 
 /** Starts the Mac check in the settings webview. Returns a handle whose
  * dispose stops the worker and the listeners. */
-export function startAutomaticCheck(deps: AutomaticCheckDeps): { dispose(): void } {
+export function startAutomaticCheck(deps: AutomaticCheckDeps): { dispose(): void; settingsChanged(): void } {
   const timers: CheckTimers = { ...browserTimers, ...deps.timers };
   const gate = createGenerationGate();
   const checker = createLocalChecker(deps.createWorker);
   const session = new SentenceCheckSession();
+  // Focus memory lookups already made for a field token and text version.
+  // Cleared on a generation reset or a text-epoch advance.
+  const memoryLookups = new Map<number, string>();
   let generation = -1;
   let pausedUntil = 0;
   let scope: Scope | null = null;
   let disposed = false;
+  let settingsReadAt: number | null = null;
+  let settingsReading = false;
 
   const call = <T>(command: string, args: Record<string, unknown>): Promise<T> => {
     try {
@@ -365,9 +503,140 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): { dispose(): void
     target.timer = null;
   }
 
+  function stopDecisionsTimer(target: Scope): void {
+    if (target.decisionsTimer !== null) timers.clearTimer(target.decisionsTimer);
+    target.decisionsTimer = null;
+  }
+
+  /** Adopts revisions carried on a proofread reply or a state read. A changed
+   * settings revision drops the session answers (dismissals stay) so the
+   * next lookup asks memory under the new settings and never the model. */
+  function noteRevisions(
+    target: Scope,
+    answer: { textEpoch?: number; decisionsRevision?: number; settingsRevision?: string },
+  ): boolean {
+    let settingsChanged = false;
+    if (answer.textEpoch !== undefined && answer.textEpoch > target.epoch) adoptEpoch(target, answer.textEpoch);
+    if (answer.decisionsRevision !== undefined) {
+      // A reply revision is authoritative only as the first baseline (the
+      // server filtered that reply itself). Once fixes are on screen, a
+      // newer revision is merely seen: the keys behind it are fetched by
+      // the poll before the applied revision may advance.
+      if (target.decisionsRevision === null) target.decisionsRevision = answer.decisionsRevision;
+      target.seenDecisionsRevision = Math.max(target.seenDecisionsRevision ?? 0, answer.decisionsRevision);
+      target.lastDecisionsReadAt = timers.now();
+    }
+    if (answer.settingsRevision !== undefined) {
+      if (target.settingsRevision !== null && target.settingsRevision !== answer.settingsRevision) {
+        settingsChanged = true;
+        session.reset({ keepDismissals: true });
+        memoryLookups.delete(target.token);
+        target.cacheCounted = false;
+      }
+      target.settingsRevision = answer.settingsRevision;
+      session.setLanguages(checkLanguagesFromRevision(answer.settingsRevision));
+    }
+    return settingsChanged;
+  }
+
+  /** Learns the languages to check. Replies carry them, but a sentence that is
+   * left out gets no reply, so a text with such a sentence asks for them; this
+   * also catches a change made in the browser. */
+  async function readSettings(target: Scope, force = false): Promise<void> {
+    if (settingsReading || target.text === null || (!force && !session.leavesOut(target.text))) return;
+    if (!force && settingsReadAt !== null && timers.now() - settingsReadAt < DECISIONS_POLL_MS) return;
+    settingsReading = true;
+    const epoch = target.epoch;
+    try {
+      const state = parseCheckMemoryState(await call("check_memory_state", {}).catch(() => null));
+      if (!state || disposed || scope !== target || target.epoch !== epoch) return;
+      settingsReadAt = timers.now();
+      const before = target.settingsRevision;
+      noteRevisions(target, { settingsRevision: state.settingsRevision });
+      if (target.settingsRevision === before || !target.attached || target.text === null) return;
+      // The added language is read from memory now; a model check still
+      // needs typing, as for any text.
+      memoryLookups.delete(target.token);
+      if (target.dueAt === null) await lookupMemory(target, target.text);
+      if (scope !== target) return;
+      scheduleModel(target);
+      publish(target);
+    } finally {
+      settingsReading = false;
+    }
+  }
+
+  function showsModelFixes(target: Scope): boolean {
+    if (target.text === null) return false;
+    return session.results(target.text, eligibleFor(target, target.text) ?? (() => true))
+      .some(({ suggestion }) => suggestion.source === "ai");
+  }
+
+  /** Arms the next state read one poll interval after the last one, while the
+   * attached field shows model fixes. Stopped as soon as none are shown. */
+  function updateDecisionsPolling(target: Scope): void {
+    if (scope !== target || !target.attached || target.decisionsBusy) return;
+    if (!showsModelFixes(target)) {
+      stopDecisionsTimer(target);
+      return;
+    }
+    if (target.decisionsTimer !== null) return;
+    const pending = target.seenDecisionsRevision !== null
+      && target.seenDecisionsRevision > (target.decisionsRevision ?? 0);
+    const last = target.lastDecisionsReadAt;
+    const delay = last === null ? 0 : pending
+      ? Math.max(0, last + 1000 - timers.now())
+      : Math.max(0, last + DECISIONS_POLL_MS - timers.now());
+    target.decisionsTimer = timers.setTimer(() => {
+      target.decisionsTimer = null;
+      void pollDecisions(target);
+    }, delay);
+  }
+
+  async function pollDecisions(target: Scope): Promise<void> {
+    if (disposed || target.decisionsBusy || scope !== target || !target.attached || !showsModelFixes(target)) return;
+    target.decisionsBusy = true;
+    target.lastDecisionsReadAt = timers.now();
+    const epochAtStart = target.epoch;
+    try {
+      const state = parseCheckMemoryState(await call("check_memory_state", {}).catch(() => null));
+      // A forget/epoch change during the read discards the late answer:
+      // its revision belongs to the forgotten texts.
+      if (!state || scope !== target || !target.attached || target.epoch !== epochAtStart) return;
+      const text = target.text;
+      const knownBefore = target.decisionsRevision ?? 0;
+      const settingsChanged = noteRevisions(target, state);
+      const wanted = Math.max(state.decisionsRevision, target.seenDecisionsRevision ?? 0);
+      if (wanted > knownBefore) {
+        const dismissed = parseCheckMemoryDismissed(
+          await call("check_memory_dismissed", { since: knownBefore }).catch(() => null),
+        );
+        if (scope !== target || !target.attached || target.epoch !== epochAtStart) return;
+        if (dismissed) {
+          session.applyDismissed(dismissed.keys);
+          target.decisionsRevision = dismissed.decisionsRevision;
+          target.seenDecisionsRevision = Math.max(target.seenDecisionsRevision ?? dismissed.decisionsRevision, dismissed.decisionsRevision);
+          noteRevisions(target, { settingsRevision: dismissed.settingsRevision });
+        }
+        // On failure the applied revision stays at knownBefore: the next
+        // poll retries the same since instead of skipping the keys.
+      }
+      if (settingsChanged && text !== null && scope === target && target.text === text) {
+        await lookupMemory(target, text);
+      }
+    } finally {
+      target.decisionsBusy = false;
+      if (scope === target && target.attached) publish(target);
+    }
+  }
+
   function open(token: number, generation: number): Scope {
     if (scope && scope.token === token && scope.generation === generation) return scope;
-    if (scope) stopTimer(scope);
+    const previous = scope?.generation === generation ? scope : null;
+    if (scope) {
+      stopTimer(scope);
+      stopDecisionsTimer(scope);
+    }
     scope = {
       token,
       generation,
@@ -377,15 +646,21 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): { dispose(): void
       ticket: 0,
       attached: true,
       busy: false,
-      dueAt: 0,
+      askingModel: false,
+      dueAt: null,
       editedAt: 0,
       caret: null,
       timer: null,
       modelReason: "focus",
       cacheCounted: false,
-      epoch: 0,
+      epoch: previous?.epoch ?? 0,
       authorized: new Map(),
-      freshNext: false,
+      decisionsRevision: previous?.decisionsRevision ?? null,
+      seenDecisionsRevision: previous?.seenDecisionsRevision ?? null,
+      settingsRevision: previous?.settingsRevision ?? null,
+      lastDecisionsReadAt: previous?.lastDecisionsReadAt ?? null,
+      decisionsTimer: null,
+      decisionsBusy: false,
     };
     return scope;
   }
@@ -397,11 +672,16 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): { dispose(): void
     if (scope !== target || !target.attached || target.text === null || target.locals === null) return;
     const text = target.text;
     // At a positive epoch unauthorized sentences wait for an explicit
-    // check: they must not read as "checking" meanwhile.
+    // check: they must not read as "checking" meanwhile. Only sentences a
+    // paid model check can send count as waiting; focus never marks rows
+    // checking.
     const eligible = eligibleFor(target, text);
-    const pendingRanges = pausedUntil > timers.now()
+    const waitingModel = target.dueAt !== null || target.askingModel;
+    const pendingEligible = (position: Sentence): boolean =>
+      sentenceReady(position, null, 0) && (!eligible || eligible(position));
+    const pendingRanges = !waitingModel || pausedUntil > timers.now()
       ? []
-      : session.pending(text, eligible ?? (() => true));
+      : session.pending(text, pendingEligible);
     const projection = projectCheck(
       text,
       target.locals,
@@ -419,13 +699,12 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): { dispose(): void
       pendingRanges,
     }, nextPublishSequence());
     void call("complete_auto_check", { ...args }).catch(() => undefined);
+    updateDecisionsPolling(target);
   }
 
   async function askModel(target: Scope, text: string, batch: CheckBatch, cacheHits: number): Promise<ProofreadOutcome> {
-    // knownEpoch travels on every batch; fresh only on a deliberate check
-    // of an exact scope (the retry below). Anything else is ambient.
-    const fresh = target.freshNext;
-    target.freshNext = false;
+    // knownEpoch travels on every batch; explicit retry authorizes its
+    // exact scope by reason and never sends `fresh`.
     try {
       const answer = await call("proofread_auto_check", {
         token: target.token,
@@ -439,11 +718,28 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): { dispose(): void
         reason: target.modelReason,
         cacheHits,
         knownEpoch: target.epoch,
-        ...(fresh ? { fresh: true } : {}),
       });
       return parseProofreadOutcome(answer);
     } catch {
-      target.freshNext = fresh;
+      return { status: "failed" };
+    }
+  }
+
+  async function askMemory(target: Scope, text: string, batch: CheckBatch, epoch: number): Promise<ProofreadOutcome> {
+    try {
+      const answer = await call("proofread_auto_check", {
+        token: target.token,
+        generation: target.generation,
+        text,
+        batchText: batch.text,
+        sentences: batch.sentences,
+        reason: "focus",
+        cacheHits: 0,
+        knownEpoch: epoch,
+        memoryOnly: true,
+      });
+      return parseProofreadOutcome(answer);
+    } catch {
       return { status: "failed" };
     }
   }
@@ -475,26 +771,106 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): { dispose(): void
     return (position) => allowed(position.text, occurrenceIndex(text, position.text, position.start));
   }
 
+  /** Adopts a newer text epoch monotonically, dropping every answer from
+   * the forgotten texts and any focus lookup already made. */
+  function adoptEpoch(target: Scope, epoch: number): void {
+    if (epoch <= target.epoch) return;
+    target.epoch = epoch;
+    target.authorized.clear();
+    target.dueAt = null;
+    stopTimer(target);
+    target.cacheCounted = false;
+    session.reset();
+    memoryLookups.clear();
+    if (scope && scope !== target && epoch > scope.epoch) {
+      scope.epoch = epoch;
+      scope.authorized.clear();
+      scope.dueAt = null;
+      stopTimer(scope);
+      scope.cacheCounted = false;
+    }
+  }
+
+  /** One memory-only lookup when a field gains focus: sentences without an
+   * answer in this session, answered by the engine from memory and never
+   * sent to a model. Once per field and text version. */
+  async function lookupMemory(target: Scope, text: string): Promise<void> {
+    if (disposed || target.text !== text) return;
+    if (memoryLookups.get(target.token) === text) return;
+    const cache = target.cacheCounted ? null : session.cacheSummary(text);
+    const batch = session.takeMemory(text, allowedFor(target));
+    if (!batch) {
+      if (cache && cache.hits > 0 && cache.hits === cache.total) {
+        target.cacheCounted = true;
+        void call("note_auto_cache_hit", {
+          token: target.token, generation: target.generation, hits: cache.hits,
+        }).catch(() => undefined);
+      }
+      return;
+    }
+    memoryLookups.set(target.token, text);
+    target.cacheCounted = true;
+    const sentEpoch = target.epoch;
+    const outcome = await askMemory(target, text, batch, sentEpoch);
+    if (disposed || target.generation !== generation) return;
+    if (outcome.status === "ready") {
+      if (sentEpoch !== target.epoch
+        || (sentEpoch > 0 && (scope !== target || !target.attached || target.text !== text))
+        || outcome.unknown === undefined
+        || outcome.unknown.some((index) => index >= batch.sentences.length)) {
+        session.defer(batch);
+      } else {
+        noteRevisions(target, outcome);
+        session.complete(batch, outcome.suggestions, outcome.textHash, outcome.unknown);
+      }
+    } else if (outcome.status === "deferred") {
+      session.defer(batch);
+    } else {
+      if (outcome.epoch !== undefined && outcome.epoch > target.epoch) adoptEpoch(target, outcome.epoch);
+      session.defer(batch);
+    }
+    if (scope) publish(scope);
+  }
+
+  /** Whether an allowed pending sentence is only waiting for the unfinished
+   * caret pause and will be ready at `UNFINISHED_PAUSE_MS`. */
+  function hasWaitingUnfinished(target: Scope, text: string, idle: number): boolean {
+    const pending = session.pending(text, eligibleFor(target, text));
+    if (pending.length === 0) return false;
+    const waiting = new Set(pending.map((range) => `${range.start}:${range.end}`));
+    return splitSentences(text).some((position) =>
+      waiting.has(`${position.start}:${position.end}`)
+      && sentenceReady(position, target.caret, UNFINISHED_PAUSE_MS)
+      && !sentenceReady(position, target.caret, idle));
+  }
+
   // An answer may outlive the field it came from. Only an unchanged session
   // can keep it, and publish matches its sentence text against the current field.
   async function drain(target: Scope): Promise<void> {
-    if (target.busy) return;
+    if (target.busy || target.dueAt === null) return;
     target.busy = true;
     try {
-      while (scope === target && target.attached && target.text !== null
-        && timers.now() >= Math.max(target.dueAt, pausedUntil)) {
+      while (scope === target && target.attached && target.text !== null && target.dueAt !== null) {
+        if (timers.now() < Math.max(target.dueAt, pausedUntil)) break;
+        const now = timers.now();
         const text = target.text;
         // A batch that just answered must not inflate cache reuse in this capture.
         const cache = target.cacheCounted ? null : session.cacheSummary(text);
         const allowed = allowedFor(target);
-        const idle = timers.now() - target.editedAt;
+        const idle = now - target.editedAt;
+        const retry = target.modelReason === "retry";
         const batch = session.take(text, (sentence, occurrence, position) =>
           (!allowed || allowed(sentence, occurrence)) &&
-          (target.freshNext || sentenceSettled(position, target.caret, idle)));
+          (retry || sentenceReady(position, target.caret, idle)));
         if (!batch) {
-          if (idle < CHECK_SETTLE_IDLE_MS && session.pending(text, eligibleFor(target, text)).length > 0) {
-            target.dueAt = target.editedAt + CHECK_SETTLE_IDLE_MS;
+          // The only second send in one typing pause is the unfinished caret
+          // sentence reaching UNFINISHED_PAUSE_MS; otherwise the paid check
+          // is done and only rows a model can send stay pending.
+          if (!retry && idle < UNFINISHED_PAUSE_MS && hasWaitingUnfinished(target, text, idle)) {
+            target.dueAt = target.editedAt + UNFINISHED_PAUSE_MS;
             scheduleModel(target);
+          } else {
+            target.dueAt = null;
           }
           if (cache && cache.hits > 0 && cache.hits === cache.total) {
             target.cacheCounted = true;
@@ -506,12 +882,15 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): { dispose(): void
         }
         target.cacheCounted = true;
         const sentEpoch = target.epoch;
+        target.askingModel = true;
         const outcome = await askModel(target, text, batch, cache?.hits ?? 0);
+        target.askingModel = false;
         if (disposed || target.generation !== generation) return;
         if (outcome.status === "ready") {
           if (sentEpoch !== target.epoch || (sentEpoch > 0 && (scope !== target || !target.attached || target.text !== text))) {
             session.defer(batch);
           } else {
+            noteRevisions(target, outcome);
             session.complete(batch, outcome.suggestions, outcome.textHash);
           }
         } else if (outcome.status === "deferred") {
@@ -520,8 +899,14 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): { dispose(): void
           // The pause asked us to wait: the next attempt resumes, it does
           // not repeat the typing that filled the batch.
           if (scope && (outcome.retryAtMs !== undefined || scope.text !== text)) {
-            scope.modelReason = "resume";
-            scheduleModel(scope);
+            if (scope.dueAt !== null) {
+              scope.modelReason = "resume";
+              scheduleModel(scope);
+            }
+          } else if (target.dueAt !== null) {
+            // No retry hint: no paid check remains armed.
+            target.dueAt = null;
+            stopTimer(target);
           }
           return;
         } else {
@@ -529,11 +914,9 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): { dispose(): void
           // answer from the forgotten texts and wait for a fresh qualifying
           // action instead of retrying the interrupted batch.
           if (outcome.epoch !== undefined && outcome.epoch > target.epoch) {
-            target.epoch = outcome.epoch;
-            session.reset();
+            adoptEpoch(target, outcome.epoch);
           }
           target.authorized.clear();
-          target.freshNext = false;
           session.fail(batch);
         }
         if (scope && scope !== target) scheduleModel(scope);
@@ -546,7 +929,7 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): { dispose(): void
 
   function scheduleModel(target: Scope): void {
     stopTimer(target);
-    if (!target.attached) return;
+    if (!target.attached || target.dueAt === null) return;
     const delay = Math.max(0, Math.max(target.dueAt, pausedUntil) - timers.now());
     target.timer = timers.setTimer(() => {
       target.timer = null;
@@ -557,9 +940,13 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): { dispose(): void
 
   function resetSession(next: number): void {
     if (generation === next) return;
-    if (scope) stopTimer(scope);
+    if (scope) {
+      stopTimer(scope);
+      stopDecisionsTimer(scope);
+    }
     scope = null;
     session.reset();
+    memoryLookups.clear();
     generation = next;
   }
 
@@ -591,35 +978,54 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): { dispose(): void
     const isNewScope = !scope || scope.token !== request.token || scope.generation !== request.generation;
     const target = open(request.token, request.generation);
     const focused = isNewScope || !target.attached;
-    if (focused) {
+    const textChanged = target.text !== request.text;
+    // An explicit origin from Rust wins: a text change in the same field
+    // arrives after a detach, and guessing from `attached` would mislabel
+    // it as a focus. Only an actual text change can arm a paid model check.
+    const newGrant = (request.textEpoch ?? 0) > 0 && request.authorized?.some(
+      ({ sentence, occurrence }) => !target.authorized.get(sentence)?.has(occurrence),
+    );
+    // A verified write-back (accept or undo) derives the changed sentences
+    // from the applied edits: no model dispatch is armed for them, while the
+    // local check below still runs for the new text.
+    const epoch = request.textEpoch ?? 0;
+    if (epoch > target.epoch) adoptEpoch(target, epoch);
+    if (request.applied && epoch === target.epoch) session.derive(request.applied.before, request.text, request.applied.edits);
+    const typing = !request.applied && (request.origin === "typing" ? textChanged || newGrant : request.origin === undefined && !focused && textChanged);
+    const focus = !typing && (request.applied !== undefined || request.origin === "focus" || (request.origin === undefined && focused));
+    if (focus) {
       target.modelReason = "focus";
+      target.dueAt = null;
+      stopTimer(target);
+      target.cacheCounted = false;
+    } else if (typing) {
+      target.modelReason = "typing";
       target.cacheCounted = false;
     }
     // The epoch travels with every request: an advance drops every answer
     // from the forgotten texts, and the authorization set is always the
     // reader's current one for this field.
-    const epoch = request.textEpoch ?? 0;
-    if (epoch > target.epoch) {
-      session.reset();
-      target.epoch = epoch;
-      target.freshNext = false;
-    }
     adoptAuthorized(target, epoch === target.epoch ? request.authorized ?? [] : []);
     target.attached = true;
     target.ticket += 1;
     const ticket = target.ticket;
-    target.editedAt = timers.now() - request.elapsedMs;
-    target.dueAt = target.editedAt + CHECK_MODEL_PAUSE_MS;
     target.caret = request.caret ?? null;
-    if (target.text !== request.text) {
+    if (textChanged) {
       target.text = request.text;
       target.locals = null;
       target.verified.clear();
       target.cacheCounted = false;
-      // Changed text in the same field is typing; a refocus keeps focus.
-      if (!focused) target.modelReason = "typing";
     }
-    scheduleModel(target);
+    if (typing) {
+      memoryLookups.delete(target.token);
+      target.editedAt = timers.now() - request.elapsedMs;
+      target.dueAt = target.editedAt + CHECK_PAUSE_MS;
+      scheduleModel(target);
+    } else if (focus) {
+      stopTimer(target);
+    }
+    if (focus) void lookupMemory(target, request.text).catch(() => undefined);
+    void readSettings(target).catch(() => undefined);
     if (target.locals === null) {
       const locals = request.text.trim() === "" ? [] : await checker.check(request.text);
       // A newer request (or a reset) took over while the worker was busy.
@@ -654,6 +1060,7 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): { dispose(): void
     const target = scope;
     if (disposed || typeof payload !== "number" || !target || target.token !== payload) return;
     stopTimer(target);
+    stopDecisionsTimer(target);
     target.attached = false;
   }
 
@@ -666,12 +1073,13 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): { dispose(): void
     listenSafely(CHECK_RETRY_EVENT, (token) => {
       if (scope?.attached && scope.token === token && scope.text !== null) {
         // A deliberate retry of this exact scope: it re-authorizes the
-        // scope's sentences and the next batch goes out with fresh:true.
-        // The reader still enforces its own epoch and provenance again.
+        // scope's sentences and sends only the unanswered ones immediately,
+        // without `fresh` and without the unfinished-sentence hold. The
+        // reader enforces its own epoch and authorization again.
         session.retryFailed(scope.text);
         adoptAuthorized(scope, authorizedOccurrences(scope.text));
-        scope.freshNext = true;
         scope.modelReason = "retry";
+        scope.dueAt = timers.now();
         scheduleModel(scope);
       }
     }),
@@ -686,12 +1094,21 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): { dispose(): void
   }
 
   return {
+    /** The languages were just changed in this window. */
+    settingsChanged() {
+      settingsReadAt = null;
+      if (scope) void readSettings(scope, true).catch(() => undefined);
+    },
     dispose() {
       if (disposed) return;
       disposed = true;
-      if (scope) stopTimer(scope);
+      if (scope) {
+        stopTimer(scope);
+        stopDecisionsTimer(scope);
+      }
       scope = null;
       session.reset();
+      memoryLookups.clear();
       checker.dispose();
       for (const subscription of subscriptions) void subscription.then((stop) => stop?.());
     },

@@ -1,4 +1,4 @@
-import type { NextResponse } from "next/server";
+import { NextRequest, type NextResponse } from "next/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError, MeResponse } from "@/shared/contracts";
 
@@ -7,9 +7,12 @@ vi.mock("next/headers", async () => (await import("./helpers/app")).nextHeadersM
 import { GET as availabilityRoute, POST as guestRoute } from "@/app/api/access/guest/route";
 import { POST as desktopGuestRoute } from "@/app/api/access/guest/desktop/route";
 import { POST as localDesktopRoute } from "@/app/api/access/local/desktop/route";
+import { POST as handoffRoute } from "@/app/api/access/local/desktop/handoff/route";
+import { GET as handoffOpenRoute } from "@/app/api/access/local/desktop/open/route";
 import { guestClientIpHash, createGuestSession } from "@/server/auth/guest";
 import { findLearnerBySessionToken, getSessionCookieName, SESSION_TTL_SECONDS } from "@/server/auth/sessions";
 import { getConfig } from "@/server/config";
+import { proxy } from "@/proxy";
 import { getQuotaUsage, reserve } from "@/server/budget";
 import { learnerStatus } from "@/server/auth/status";
 import { errorResponse } from "@/server/http";
@@ -17,6 +20,9 @@ import { QuotaExceededError, RateLimitedError } from "@/server/errors";
 import { getDb } from "@/server/db";
 import { TODAY_FREE_CHECKS_USED_UP } from "@/shared/quota-messages";
 import { fetchMock, installApp, session } from "./helpers/app";
+
+// Guest enrollment is off on a public site unless the demo switch is on; these tests cover the enrolling server.
+process.env.GLOSS_DEMO_ROUTES = "true";
 
 installApp();
 
@@ -81,6 +87,7 @@ function cleanupGuestLearners() {
   db.prepare("DELETE FROM guest_enrollments").run();
   db.prepare(`DELETE FROM learners WHERE quota_profile IN ('guest', 'local')`).run();
   db.prepare("DELETE FROM settings WHERE key = 'embedded_local_learner_id'").run();
+  db.prepare("DELETE FROM settings WHERE key LIKE 'embedded_browser_handoff:%'").run();
 }
 
 describe("guest access", () => {
@@ -227,7 +234,7 @@ describe("guest access", () => {
     crossSite.headers.set("origin", "https://other.example");
     crossSite.headers.set("sec-fetch-site", "cross-site");
 
-    expect((await guestRoute(crossSite)).status).toBe(403);
+    expect(proxy(new NextRequest(crossSite))?.status).toBe(403);
     expect((await guestRoute(request({ unexpected: true }))).status).toBe(400);
     expect((await guestRoute(new Request("http://localhost:3000/api/access/guest", { method: "POST" }))).status).toBe(400);
     expect(Number(getDb().prepare("SELECT COUNT(*) AS n FROM guest_enrollments").get()?.n)).toBe(0);
@@ -247,7 +254,7 @@ describe("guest access", () => {
       expect(response.status).toBe(503);
       const error = ApiError.parse(await response.json());
       expect(error.error.code).toBe("ai_disabled");
-      expect(error.error.message).toContain("Add your own OpenRouter key");
+      expect(error.error.message).toContain("Add your own provider key");
       expect(fetchMock).not.toHaveBeenCalled();
       expect(Number(getDb().prepare("SELECT COUNT(*) AS n FROM guest_enrollments").get()?.n)).toBe(0);
     });
@@ -261,6 +268,7 @@ describe("guest access", () => {
       TURNSTILE_ACTION: "guest_access",
       TURNSTILE_HOSTNAME: "localhost",
       BYOK_TRUST_PROXY_HEADERS: "true",
+      GLOSSY_PUBLIC_URL: "https://gloss.example",
     }, async () => {
       fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({
         success: true, action: "guest_access", hostname: "localhost",
@@ -454,7 +462,7 @@ describe("desktop guest access", () => {
     const crossSite = desktopRequest();
     crossSite.headers.set("origin", "https://other.example");
     crossSite.headers.set("sec-fetch-site", "cross-site");
-    expect((await desktopGuestRoute(crossSite)).status).toBe(403);
+    expect(proxy(new NextRequest(crossSite))?.status).toBe(403);
     expect((await desktopGuestRoute(new Request("http://localhost:3000/api/access/guest/desktop", {
       method: "POST",
       body: JSON.stringify({ unexpected: true }),
@@ -528,7 +536,7 @@ describe("guest access without Turnstile in production", () => {
       DESKTOP_GUEST_HOURLY_LIMIT: "1",
       DESKTOP_GUEST_HOURLY_IP_LIMIT: "1",
     }, async () => {
-      expect(await (await availabilityRoute()).json()).toEqual({ siteKey: null, available: true });
+      expect(await (await availabilityRoute()).json()).toEqual({ siteKey: null, available: true, localDesktop: true });
 
       const before = Number(getDb().prepare("SELECT COUNT(*) AS n FROM sessions").get()?.n);
       const missingSecret = await localDesktopRoute(localRequest("/api/access/local/desktop", origin, host));
@@ -560,11 +568,139 @@ describe("guest access without Turnstile in production", () => {
       expect(ApiError.parse(await web.json()).error.code).toBe("ai_disabled");
 
       expect(first).toMatchObject({ accessMode: "byok", learner: { displayName: "You" } });
-      expect(first.quotas.proofread.unlimited).toBe(true);
+      expect(first.quotas.proofread?.unlimited).toBe(true);
       expect(fetchMock).not.toHaveBeenCalled();
       expect(Number(getDb().prepare("SELECT COUNT(*) AS n FROM learners WHERE quota_profile = 'local'").get()?.n)).toBe(1);
       expect(enrollmentCount()).toBe(0);
       expect(Number(getDb().prepare("SELECT COUNT(*) AS n FROM sessions").get()?.n)).toBe(sessionsBeforeGuestRoute);
+    });
+  });
+
+  it("hands the embedded local session to a fresh browser through a one-time code", async () => {
+    const origin = "http://127.0.0.1:4377";
+    const host = "127.0.0.1:4377";
+    const launchSecret = "test-only-launch-secret";
+    await withEnv({
+      ...productionEnv(origin),
+      GLOSSY_EMBEDDED_LOCAL_MODE: "true",
+      GLOSSY_EMBEDDED_LOCAL_SECRET: launchSecret,
+    }, async () => {
+      const handoffRequest = (body: unknown, headers: Record<string, string> = {}) => new Request(`${origin}/api/access/local/desktop/handoff`, {
+        method: "POST",
+        body: JSON.stringify(body),
+        headers: { "content-type": "application/json", origin, "sec-fetch-site": "same-origin", host, ...headers },
+      });
+      const openRequest = (query: string) => new Request(`${origin}/api/access/local/desktop/open?${query}`, {
+        headers: { host },
+      });
+
+      // Without the launch secret nothing is minted and no learner appears.
+      expect((await handoffRoute(handoffRequest({ to: "/practice" }))).status).toBe(403);
+      expect((await handoffRoute(handoffRequest({ to: "/practice" }, { "x-gloss-local-secret": "wrong-launch-secret" }))).status).toBe(403);
+      expect((await handoffRoute(handoffRequest({ to: "https://example.com" }, { "x-gloss-local-secret": launchSecret }))).status).toBe(400);
+      expect(Number(getDb().prepare("SELECT COUNT(*) AS n FROM learners WHERE quota_profile = 'local'").get()?.n)).toBe(0);
+
+      const minted = await handoffRoute(handoffRequest({ to: "/practice" }, { "x-gloss-local-secret": launchSecret }));
+      expect(minted.status).toBe(200);
+      const { code } = await minted.json() as { code: string };
+      expect(code).toMatch(/^[A-Za-z0-9_-]{43}$/);
+
+      // The browser exchange sets the ordinary session cookie for the same
+      // learner the desktop session route creates, then redirects onward.
+      const opened = await handoffOpenRoute(openRequest(`code=${code}&to=/practice`)) as NextResponse;
+      expect(opened.status).toBe(303);
+      expect(opened.headers.get("location")).toBe(`http://${host}/practice`);
+      const cookie = opened.cookies.get("glossy_session")?.value ?? "";
+      const learner = findLearnerBySessionToken(cookie);
+      expect(learner?.quotaProfile).toBe("local");
+
+      // The code is single-use, and a tampered target never signs anyone in.
+      expect((await handoffOpenRoute(openRequest(`code=${code}&to=/practice`))).status).toBe(403);
+
+      const second = await handoffRoute(handoffRequest({ to: "/practice" }, { "x-gloss-local-secret": launchSecret }));
+      const { code: secondCode } = await second.json() as { code: string };
+      expect((await handoffOpenRoute(openRequest(`code=${secondCode}&to=/editor`))).status).toBe(403);
+
+      // An expired code is refused and removed.
+      const third = await handoffRoute(handoffRequest({ to: "/expressions" }, { "x-gloss-local-secret": launchSecret }));
+      const { code: thirdCode } = await third.json() as { code: string };
+      const { hashToken } = await import("@/server/auth/tokens");
+      getDb().prepare("UPDATE settings SET value = ? WHERE key = ?").run(
+        JSON.stringify({ to: "/expressions", expiresAt: new Date(Date.now() - 1000).toISOString() }),
+        `embedded_browser_handoff:${hashToken(thirdCode)}`,
+      );
+      expect((await handoffOpenRoute(openRequest(`code=${thirdCode}&to=/expressions`))).status).toBe(403);
+      expect(getDb().prepare("SELECT COUNT(*) AS n FROM settings WHERE key LIKE 'embedded_browser_handoff:%'").get()).toEqual({ n: 0 });
+    });
+  });
+
+  it("signs in two clean isolated browser contexts, each with a fresh code, and refuses repeats", async () => {
+    const origin = "http://127.0.0.1:4377";
+    const host = "127.0.0.1:4377";
+    const launchSecret = "test-only-launch-secret";
+    await withEnv({
+      ...productionEnv(origin),
+      GLOSSY_EMBEDDED_LOCAL_MODE: "true",
+      GLOSSY_EMBEDDED_LOCAL_SECRET: launchSecret,
+    }, async () => {
+      const mint = async () => {
+        const minted = await handoffRoute(new Request(`${origin}/api/access/local/desktop/handoff`, {
+          method: "POST",
+          body: JSON.stringify({ to: "/practice" }),
+          headers: { "content-type": "application/json", origin, "sec-fetch-site": "same-origin", host, "x-gloss-local-secret": launchSecret },
+        }));
+        expect(minted.status).toBe(200);
+        return (await minted.json() as { code: string }).code;
+      };
+      // Each context is a clean cookie jar: it starts with no session and
+      // no provider key, exactly like a new browser profile.
+      const redeem = async (code: string, jar: { cookie?: string }) => {
+        const req = new Request(`${origin}/api/access/local/desktop/open?code=${code}&to=/practice`, {
+          headers: { host, ...(jar.cookie ? { cookie: `glossy_session=${jar.cookie}` } : {}) },
+        });
+        return handoffOpenRoute(req) as Promise<NextResponse>;
+      };
+
+      const contextA: { cookie?: string } = {};
+      const codeA = await mint();
+      const openedA = await redeem(codeA, contextA);
+      expect(openedA.status).toBe(303);
+      const locationA = openedA.headers.get("location") ?? "";
+      expect(locationA).toBe(`http://${host}/practice`);
+      expect(locationA).not.toContain("code=");
+      contextA.cookie = openedA.cookies.get("glossy_session")?.value;
+      expect(contextA.cookie).toBeTruthy();
+      // The engine is a production build on plain http: Safari drops a Secure
+      // cookie there, and the link would sign nobody in.
+      expect(openedA.headers.get("set-cookie")).toMatch(/; HttpOnly/i);
+      expect(openedA.headers.get("set-cookie")).not.toMatch(/; Secure/i);
+      const learnerA = findLearnerBySessionToken(contextA.cookie ?? "");
+      expect(learnerA?.quotaProfile).toBe("local");
+      // Repeating the same link never signs in again.
+      expect((await redeem(codeA, contextA)).status).toBe(403);
+
+      // A second clean context needs its own fresh code and its own cookie;
+      // it lands on the same local learner without any provider key.
+      const contextB: { cookie?: string } = {};
+      const codeB = await mint();
+      expect(codeB).not.toBe(codeA);
+      const openedB = await redeem(codeB, contextB);
+      expect(openedB.status).toBe(303);
+      expect(openedB.headers.get("location") ?? "").not.toContain("code=");
+      contextB.cookie = openedB.cookies.get("glossy_session")?.value;
+      expect(contextB.cookie).toBeTruthy();
+      expect(contextB.cookie).not.toBe(contextA.cookie);
+      expect(findLearnerBySessionToken(contextB.cookie ?? "")?.id).toBe(learnerA?.id);
+
+      // An expired fresh link is refused in the clean context too.
+      const codeC = await mint();
+      const { hashToken } = await import("@/server/auth/tokens");
+      getDb().prepare("UPDATE settings SET value = ? WHERE key = ?").run(
+        JSON.stringify({ to: "/practice", expiresAt: new Date(Date.now() - 1000).toISOString() }),
+        `embedded_browser_handoff:${hashToken(codeC)}`,
+      );
+      expect((await redeem(codeC, contextB)).status).toBe(403);
+      expect(getDb().prepare("SELECT COUNT(*) AS n FROM settings WHERE key LIKE 'embedded_browser_handoff:%'").get()).toEqual({ n: 0 });
     });
   });
 

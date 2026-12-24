@@ -328,7 +328,7 @@ describe("shared suggestions ui", () => {
   it("keeps the desktop stylesheet equal to the shared suggestion stylesheet", () => {
     // The desktop cannot inject the shared CSS string (CSP), so it links a
     // generated file; regenerate it with desktop/scripts/sync-suggestion-css.mjs.
-    expect(readFileSync("desktop/src/suggestion-ui.css", "utf8")).toBe(`${SUGGESTION_UI_CSS}\n`);
+    expect(readFileSync("desktop/src/suggestion-ui.css", "utf8").replace(/^.*gloss-tokens:(begin|end).*\n/gm, "")).toBe(`${SUGGESTION_UI_CSS}\n`);
   });
 
   it("keeps the local sentence row with a quiet Checking state while the model answers", () => {

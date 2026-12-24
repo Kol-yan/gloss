@@ -1,9 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
-  arrangeLesson,
   includeWordsOfTheDay,
   ownSentenceCapacity,
-  ownSentencePositions,
   planLesson,
 } from "@/server/practice/composition";
 import type { SessionWord } from "@/server/learning/priority/types";
@@ -25,53 +23,6 @@ function ids(words: readonly SessionWord[]): string[] {
 }
 
 describe("lesson composition", () => {
-  it("places own-sentence tasks at 8, 4-8 and 3-6-8", () => {
-    expect(ownSentencePositions(8, 0)).toEqual([]);
-    expect(ownSentencePositions(8, 1)).toEqual([8]);
-    expect(ownSentencePositions(8, 2)).toEqual([4, 8]);
-    expect(ownSentencePositions(8, 3)).toEqual([3, 6, 8]);
-  });
-
-  it("keeps positions ordered, spaced and ending on the last task", () => {
-    for (let size = 1; size <= 8; size += 1) {
-      for (let count = 0; count <= 4; count += 1) {
-        const positions = ownSentencePositions(size, count);
-        expect(positions).toHaveLength(Math.min(count, ownSentenceCapacity(size)));
-        expect([...positions].sort((a, b) => a - b)).toEqual(positions);
-        for (const position of positions) {
-          expect(position).toBeGreaterThanOrEqual(1);
-          expect(position).toBeLessThanOrEqual(size);
-        }
-        if (positions.length > 0) {
-          expect(positions[positions.length - 1]).toBe(size);
-        }
-        for (let index = 1; index < positions.length; index += 1) {
-          expect(positions[index] - positions[index - 1]).toBeGreaterThan(1);
-        }
-      }
-    }
-  });
-
-  it("puts own-sentence items at positions 3, 6 and 8", () => {
-    const lesson = arrangeLesson(["q1", "q2", "q3", "q4", "q5"], ["o1", "o2", "o3"]);
-    expect(lesson).toHaveLength(8);
-    expect(lesson.map((slot) => slot.item)).toEqual(["q1", "q2", "o1", "q3", "q4", "o2", "q5", "o3"]);
-    expect(lesson.map((slot) => slot.ownSentence)).toEqual(
-      [false, false, true, false, false, true, false, true],
-    );
-  });
-
-  it("returns quick items unchanged when there are no own-sentence items", () => {
-    const quick = ["q1", "q2", "q3", "q4", "q5", "q6", "q7", "q8"];
-    const lesson = arrangeLesson(quick, []);
-    expect(lesson.map((slot) => slot.item)).toEqual(quick);
-    expect(lesson.every((slot) => !slot.ownSentence)).toBe(true);
-  });
-
-  it("rejects more own-sentence items than fit", () => {
-    expect(() => arrangeLesson(["q1"], ["o1", "o2"])).toThrow(RangeError);
-  });
-
   it("replaces the last activate picks with missing daily words", () => {
     const picked = [
       word("a1"), word("a2"), word("a3"),

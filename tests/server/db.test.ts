@@ -43,6 +43,8 @@ describe("openDatabase", () => {
         "evaluations",
         "evidence_events",
         "expressions",
+        "fix_decision_rate",
+        "fix_decisions",
         "grammar_points",
         "grammar_rewrite_tasks",
         "guest_enrollments",
@@ -70,6 +72,8 @@ describe("openDatabase", () => {
         "practice_word_data",
         "practice_word_familiarity",
         "schema_migrations",
+        "sentence_facts",
+        "sentence_memory_legacy",
         "sentence_results",
         "sessions",
         "settings",
@@ -126,6 +130,13 @@ describe("openDatabase", () => {
       "0037_model_usage_roles.sql",
       "0038_text_erasure.sql",
       "0039_sentence_results.sql",
+      "0040_sentence_key_upgrade.sql",
+      "0041_sentence_facts.sql",
+      "0042_fix_decisions.sql",
+      "0043_practice_exercise_sense_context.sql",
+      "0044_practice_quota.sql",
+      "0045_check_languages.sql",
+      "0046_known_words.sql",
     ]);
     const again = openDatabase(temp.path);
     expect(migrate(again)).toEqual([]);
@@ -166,6 +177,13 @@ describe("openDatabase", () => {
         "0037_model_usage_roles.sql",
         "0038_text_erasure.sql",
         "0039_sentence_results.sql",
+        "0040_sentence_key_upgrade.sql",
+        "0041_sentence_facts.sql",
+        "0042_fix_decisions.sql",
+        "0043_practice_exercise_sense_context.sql",
+        "0044_practice_quota.sql",
+        "0045_check_languages.sql",
+        "0046_known_words.sql",
       ]);
       expect(migrate(db, source)).toEqual([]);
       expect(db.prepare("SELECT id, quota_profile FROM learners WHERE id = ?").get(learnerId))
@@ -250,6 +268,13 @@ describe("openDatabase", () => {
         "0037_model_usage_roles.sql",
         "0038_text_erasure.sql",
         "0039_sentence_results.sql",
+        "0040_sentence_key_upgrade.sql",
+        "0041_sentence_facts.sql",
+        "0042_fix_decisions.sql",
+        "0043_practice_exercise_sense_context.sql",
+        "0044_practice_quota.sql",
+        "0045_check_languages.sql",
+        "0046_known_words.sql",
       ]);
       expect(db.prepare("SELECT * FROM guest_enrollments").get()).toEqual({
         id: "old-guest", ip_hash: "network-hash", created_at: "2026-11-04T12:00:00.000Z", source: "web",
@@ -326,6 +351,13 @@ describe("openDatabase", () => {
         "0037_model_usage_roles.sql",
         "0038_text_erasure.sql",
         "0039_sentence_results.sql",
+        "0040_sentence_key_upgrade.sql",
+        "0041_sentence_facts.sql",
+        "0042_fix_decisions.sql",
+        "0043_practice_exercise_sense_context.sql",
+        "0044_practice_quota.sql",
+        "0045_check_languages.sql",
+        "0046_known_words.sql",
       ]);
       const preserved = db.prepare("SELECT * FROM evidence_events WHERE id = 'old'").get() as Record<string, unknown>;
       expect(preserved).toMatchObject({ ...before as object, document_id: null });
@@ -410,6 +442,13 @@ describe("openDatabase", () => {
         "0037_model_usage_roles.sql",
         "0038_text_erasure.sql",
         "0039_sentence_results.sql",
+        "0040_sentence_key_upgrade.sql",
+        "0041_sentence_facts.sql",
+        "0042_fix_decisions.sql",
+        "0043_practice_exercise_sense_context.sql",
+        "0044_practice_quota.sql",
+        "0045_check_languages.sql",
+        "0046_known_words.sql",
       ]);
       const learnerColumnsAfter = db.prepare("PRAGMA table_info(learners)").all() as { name: string }[];
       expect(learnerColumnsAfter.slice(0, learnerColumnsBefore.length)).toEqual(learnerColumnsBefore);
@@ -418,7 +457,8 @@ describe("openDatabase", () => {
       expect(learnerColumnsAfter.map((column) => column.name)).toContain("learning_event_sequence");
       expect(db.prepare("SELECT * FROM learners WHERE id = 'preserved'").get())
         .toEqual({ ...(learnerBefore as Record<string, unknown>), onboarding_completed_at: null, translation_language: null,
-          learning_device_id: expect.stringMatching(/^[0-9a-f]{32}$/), learning_event_sequence: 0, text_epoch: 0 });
+          learning_device_id: expect.stringMatching(/^[0-9a-f]{32}$/), learning_event_sequence: 0, text_epoch: 0,
+          decisions_revision: 0, check_languages: "" });
       expect(db.prepare("SELECT * FROM invites WHERE label = 'Stored invite'").get()).toEqual(inviteBefore);
       expect(db.prepare("SELECT * FROM sessions WHERE learner_id = 'preserved'").get()).toEqual(sessionBefore);
       expect(db.prepare(`SELECT id, learner_id, kind, request_id, units, max_cost_micros, actual_cost_micros,
@@ -426,7 +466,8 @@ describe("openDatabase", () => {
         .toEqual(reservationBefore);
       expect(db.prepare("SELECT role FROM usage_reservations WHERE id = 'reservation'").get())
         .toEqual({ role: "unknown" });
-      expect(db.prepare("SELECT * FROM word_progress WHERE expression_id = 'word'").get()).toEqual(wordBefore);
+      expect(db.prepare("SELECT * FROM word_progress WHERE expression_id = 'word'").get())
+        .toEqual({ ...wordBefore, known_since: null });
       expect(db.prepare("SELECT * FROM practice_sessions WHERE id = 'practice'").get()).toEqual(practiceBefore);
       const practiceItemAfter = db.prepare("SELECT * FROM practice_session_items WHERE id = 'practice-item'").get();
       expect(practiceItemAfter).toMatchObject(itemBefore as Record<string, unknown>);
@@ -450,6 +491,8 @@ describe("openDatabase", () => {
           { name: "learners_learning_device_identity_insert" },
           { name: "practice_word_familiarity_learning_journal_insert" },
           { name: "reservations_funding_immutable" },
+          { name: "sentence_facts_legacy_cleanup" },
+          { name: "sentence_results_legacy_cleanup" },
           { name: "word_practice_events_learning_journal_insert" },
           { name: "word_practice_events_learning_journal_reaction" },
           { name: "word_progress_learning_identity_insert" },
@@ -546,6 +589,13 @@ describe("openDatabase", () => {
         "0037_model_usage_roles.sql",
         "0038_text_erasure.sql",
         "0039_sentence_results.sql",
+        "0040_sentence_key_upgrade.sql",
+        "0041_sentence_facts.sql",
+        "0042_fix_decisions.sql",
+        "0043_practice_exercise_sense_context.sql",
+        "0044_practice_quota.sql",
+        "0045_check_languages.sql",
+        "0046_known_words.sql",
       ]);
 
       const row = db.prepare("SELECT * FROM check_runs WHERE id = 'run-old'").get() as Record<string, unknown>;
@@ -664,6 +714,13 @@ describe("openDatabase", () => {
         "0037_model_usage_roles.sql",
         "0038_text_erasure.sql",
         "0039_sentence_results.sql",
+        "0040_sentence_key_upgrade.sql",
+        "0041_sentence_facts.sql",
+        "0042_fix_decisions.sql",
+        "0043_practice_exercise_sense_context.sql",
+        "0044_practice_quota.sql",
+        "0045_check_languages.sql",
+        "0046_known_words.sql",
       ]);
       const row = db.prepare("SELECT * FROM check_runs WHERE id = 'pre-routing-run'").get() as Record<string, unknown>;
       expect(row).toMatchObject({
@@ -711,7 +768,7 @@ describe("migrate", () => {
     }
   });
 
-  it("applies files in name order and rolls back a failing file completely", () => {
+  it("applies files in name order and rolls back the whole update when one fails", () => {
     const dir = mkdtempSync(path.join(tmpdir(), "glossy-mig-"));
     const migrations = path.join(dir, "m");
     mkdirSync(migrations);
@@ -724,6 +781,10 @@ describe("migrate", () => {
     const db = new DatabaseSync(":memory:");
     try {
       expect(() => migrate(db, migrations)).toThrow();
+      expect(tableNames(db)).toEqual(["schema_migrations"]);
+      expect(db.prepare("SELECT name FROM schema_migrations").all()).toEqual([]);
+      rmSync(path.join(migrations, "0003_bad.sql"));
+      expect(migrate(db, migrations)).toEqual(["0001_a.sql", "0002_b.sql"]);
       expect(tableNames(db)).toEqual(["a", "b", "schema_migrations"]);
       expect(db.prepare("SELECT name FROM schema_migrations ORDER BY rowid").all()).toEqual([
         { name: "0001_a.sql" },

@@ -147,6 +147,16 @@ fn attach_tray(app: &AppHandle, content: &MenuContent) -> tauri::Result<TrayHand
     }
     // Menu errors were handled above. Icon creation itself can still fail.
     let tray = builder.build(app)?;
+    log::info!(
+        "[gloss] menu: tray icon attached ({})",
+        if full {
+            "full menu"
+        } else if root.is_some() {
+            "minimal menu"
+        } else {
+            "icon only"
+        }
+    );
 
     Ok(TrayHandles { tray, root, full })
 }
@@ -183,6 +193,8 @@ fn menu_event_handler() -> impl Fn(&AppHandle, tauri::menu::MenuEvent) + Send + 
         "snooze-app" => snooze_front_program(app),
         "reset-badge" => windows::reset_badge_place(app),
         "open" => open_editor(app),
+        "practice" => open_local_page(app, "/practice"),
+        "my-words" => open_local_page(app, "/expressions"),
         "settings" => windows::show_settings(app),
         "quit" => app.exit(0),
         _ => {}
@@ -280,6 +292,16 @@ fn refresh_on_main(app: &AppHandle) {
     }
 }
 
+/// The server inside the app calls its only person "You": there is no account
+/// to name, so the row says that gloss works.
+fn signed_in_text(name: Option<&str>) -> String {
+    match name {
+        Some("You") => "gloss is ready".to_string(),
+        Some(name) => format!("Signed in as {name}"),
+        None => "Signed in".to_string(),
+    }
+}
+
 fn menu_content(app: &AppHandle) -> MenuContent {
     let state = app.state::<AppState>();
     let stored = state.settings();
@@ -288,9 +310,10 @@ fn menu_content(app: &AppHandle) -> MenuContent {
     let front = lock(&state.current_program).clone();
 
     let words = crate::daily_words::current_snapshot(app);
+    let starting = *lock(&state.engine_problem) == Some(crate::engine::STARTING_NOTICE);
     let status_text = match (account.signed_in, account.display_name.clone()) {
-        (true, Some(name)) => format!("Signed in as {name}"),
-        (true, None) => "Signed in".to_string(),
+        (true, name) => signed_in_text(name.as_deref()),
+        (false, _) if starting => "Starting\u{2026}".to_string(),
         (false, _) => "Not signed in".to_string(),
     };
     let dictate_text = if recording {
@@ -429,6 +452,8 @@ fn build_items(app: &AppHandle, content: &MenuContent) -> tauri::Result<Vec<Menu
     }
     let dictate = MenuItem::with_id(app, DICTATE_ITEM, content.dictate.as_str(), true, None::<&str>)?;
     let open = MenuItem::with_id(app, "open", "Open gloss editor", true, None::<&str>)?;
+    let practice = MenuItem::with_id(app, "practice", "Practice", true, None::<&str>)?;
+    let my_words = MenuItem::with_id(app, "my-words", "My words", true, None::<&str>)?;
     let settings_item = MenuItem::with_id(app, "settings", "Settings…", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit gloss", true, None::<&str>)?;
     // `menu_content` always fills or clears both app rows together; an
@@ -450,14 +475,22 @@ fn build_items(app: &AppHandle, content: &MenuContent) -> tauri::Result<Vec<Menu
     items.push(MenuItemKind::MenuItem(dictate));
     items.push(MenuItemKind::Predefined(separator2));
     items.push(MenuItemKind::MenuItem(open));
+    items.push(MenuItemKind::MenuItem(practice));
+    items.push(MenuItemKind::MenuItem(my_words));
     items.push(MenuItemKind::MenuItem(settings_item));
     items.push(MenuItemKind::Predefined(separator3));
     items.push(MenuItemKind::MenuItem(quit));
     Ok(items)
 }
 
+/// Row ids of the minimal menu, in order. Practice and My words stay here
+/// even though they need no Accessibility consent, so the minimal menu is a
+/// recovery path, not a dead end.
+pub(crate) const MINIMAL_MENU_IDS: &[&str] = &["practice", "my-words", "settings", "quit"];
+
 /// The minimal menu attached when the full menu cannot be built: it always
-/// starts gloss with an icon and a working menu of Settings and Quit gloss.
+/// starts gloss with an icon and a working menu. Practice and My words work
+/// without Accessibility consent; Settings and Quit gloss close it.
 /// The rows about the app in front, as (id, text): turn gloss off there,
 /// turn it off for an hour, and put a dragged badge back. None when the
 /// toggle and snooze rows are not paired.
@@ -478,9 +511,16 @@ pub(crate) fn app_section(content: &MenuContent) -> Option<Vec<(&'static str, &s
 }
 
 fn build_minimal_items(app: &AppHandle) -> tauri::Result<Vec<MenuItemKind<tauri::Wry>>> {
+    let practice = MenuItem::with_id(app, "practice", "Practice", true, None::<&str>)?;
+    let my_words = MenuItem::with_id(app, "my-words", "My words", true, None::<&str>)?;
     let settings_item = MenuItem::with_id(app, "settings", "Settings…", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit gloss", true, None::<&str>)?;
-    Ok(vec![MenuItemKind::MenuItem(settings_item), MenuItemKind::MenuItem(quit)])
+    Ok(vec![
+        MenuItemKind::MenuItem(practice),
+        MenuItemKind::MenuItem(my_words),
+        MenuItemKind::MenuItem(settings_item),
+        MenuItemKind::MenuItem(quit),
+    ])
 }
 
 fn front_app_name(app: &AppHandle) -> Option<String> {
@@ -596,11 +636,20 @@ fn show(app: &AppHandle, title: Option<&str>, icon: &[u8]) {
     }
 }
 
+/// The local pages the tray opens in the browser. The root is the public
+/// landing, so the editor, practice and saved-words pages are named directly.
+pub(crate) fn local_page_url(origin: &str, path: &str) -> String {
+    format!("{}{path}", origin.trim_end_matches('/'))
+}
+
+pub(crate) const PRACTICE_PATH: &str = "/practice";
+
 pub fn open_editor(app: &AppHandle) {
-    let origin = app.state::<AppState>().origin();
-    if app.opener().open_url(format!("{origin}/"), None::<&str>).is_err() {
-        log::warn!("could not open the editor in the browser");
-    }
+    open_local_page(app, "/editor");
+}
+
+pub(crate) fn open_local_page(app: &AppHandle, path: &str) {
+    windows::open_local_page(app, path);
 }
 
 #[cfg(test)]
@@ -626,6 +675,22 @@ mod tests {
             reset_badge: false,
             check_shortcut: "Cmd+Shift+K".into(),
         }
+    }
+
+    #[test]
+    fn the_minimal_menu_keeps_practice_and_my_words_without_accessibility() {
+        // Practice and My words do not need Accessibility consent, so the
+        // recovery menu must offer them before Settings and Quit.
+        assert_eq!(MINIMAL_MENU_IDS, &["practice", "my-words", "settings", "quit"]);
+    }
+
+    #[test]
+    fn tray_local_pages_point_at_editor_practice_and_my_words() {
+        let origin = "http://127.0.0.1:4173";
+        assert_eq!(local_page_url(origin, "/editor"), "http://127.0.0.1:4173/editor");
+        assert_eq!(local_page_url(origin, "/practice"), "http://127.0.0.1:4173/practice");
+        assert_eq!(local_page_url(origin, "/expressions"), "http://127.0.0.1:4173/expressions");
+        assert_eq!(local_page_url("http://127.0.0.1:4173/", "/editor"), "http://127.0.0.1:4173/editor");
     }
 
     #[test]
@@ -820,6 +885,13 @@ mod tests {
         assert!(gate.needs_rebuild(&word_changed));
         gate.record(word_changed);
         assert_eq!(gate.rebuilds, 3);
+    }
+
+    #[test]
+    fn the_only_person_on_this_mac_is_not_shown_as_an_account() {
+        assert_eq!(signed_in_text(Some("You")), "gloss is ready");
+        assert_eq!(signed_in_text(Some("Sam")), "Signed in as Sam");
+        assert_eq!(signed_in_text(None), "Signed in");
     }
 
     #[test]

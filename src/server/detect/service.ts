@@ -10,7 +10,9 @@ import {
   type DetectRequest,
   type DetectResponse as DetectResponseType,
 } from "@/shared/contracts";
-import { hashText, normalizeText, splitSentences } from "@/lib/text";
+import { hashText, normalizeText, plainSpaces, splitSentences } from "@/lib/text";
+import { sentencesInLanguages } from "@/shared/writing/check-languages";
+import { readCheckLanguages } from "../proofread/check-languages";
 import type { Learner } from "../auth/sessions";
 import { getQuotaUsage, markUnknown, releaseUndispatchedReservation, reserve, settle, type Reservation } from "../budget";
 import { getConfig, type AppConfig } from "../config";
@@ -23,8 +25,8 @@ import { resolveProviderAccess, resolveTextRoute, type ProviderAccess, type Text
 import { chatWithRoute, selectTextModelRoute } from "../models/dispatch";
 import { settledTextCostMicros } from "../models/prices";
 import { DETECT_ROLE } from "../models/roles";
-import { planSentenceResults, sentenceContext } from "../sentence-cache";
-import { modelSettingsSnapshot } from "../models/settings";
+import { planSentenceResults } from "../sentence-cache";
+import { sentenceContexts } from "../sentence-cache/context";
 import { canonicalizeRanges } from "@/shared/writing/sentence-detect";
 import { requireRunEpoch, requireTextEpoch } from "../privacy/text-epoch";
 import { sweepExpiredText } from "../privacy/text-storage";
@@ -45,6 +47,10 @@ interface NormalizedSentence {
   hash: string;
   text: string;
   localRanges: DetectLocalRange[];
+}
+
+function inputKey({ text, localRanges }: NormalizedSentence): string {
+  return JSON.stringify([plainSpaces(text), localRanges]);
 }
 
 export async function detect(
@@ -80,21 +86,25 @@ export async function detect(
   const route = resolveTextRoute(access, config, DETECT_ROLE.tier);
   const selection = selectTextModelRoute(route, "detect", access.apiKey === undefined ? "hosted" : "byok", db);
   const planned = selection.primary;
-  const contextFor = () => sentenceContext({
-    version: 1, provider: planned.provider, model: planned.model, mode: "detect",
-    extra: JSON.stringify([buildDetectMessages([])[0].content, DETECT_JSON_SCHEMA, planned.baseUrl,
-      access.apiKey === undefined ? null : modelSettingsSnapshot(db, learner.id)]),
-  });
-  const context = contextFor();
-  const inputs = new Map(sentences.map((sentence) => [JSON.stringify([sentence.text, sentence.localRanges]), sentence]));
+  const contexts = sentenceContexts(db, learner.id, "detect", access.apiKey !== undefined, {
+    provider: planned.provider, model: planned.model, mode: "detect",
+  }, [buildDetectMessages([])[0].content, DETECT_JSON_SCHEMA, planned.baseUrl]);
+  // Sentences outside the learner's languages are answered here with zeros.
+  const covered = sentencesInLanguages(sentences.map(({ text }) => text), readCheckLanguages(learner.id, db));
+  const inputs = new Map(sentences.flatMap((sentence, index) => covered[index]
+    ? [[inputKey(sentence), { ...sentence, text: plainSpaces(sentence.text) }] as const] : []));
+  const keys = [...inputs.keys()];
   const reuse = planSentenceResults<Omit<DetectDecision, "sentence_index">>({
-    db, learnerId: learner.id, epoch, context, now: deps.now,
-    stillCurrent: () => contextFor() === context,
-  }, [...inputs.keys()]);
+    db, learnerId: learner.id, epoch, ...contexts, now: deps.now,
+    factAnswer: () => ({ needs_correction: 0, needs_clarity: 0, needs_word_choice: 0 }),
+  }, keys);
   const sent = reuse.misses.length;
-  const cached = sentences.length - sent;
+  const cached = keys.length - sent;
   const messages = buildDetectMessages(reuse.misses.map((key) => inputs.get(key)!));
   const telemetry: ModelRequestTelemetry = { client: deps.client ?? "unknown", sentences: sent };
+  if (reuse.migrated > 0) {
+    console.info(`[gloss] sentence memory migrated=${reuse.migrated} role=detect client=${telemetry.client}`);
+  }
   const runId = crypto.randomUUID();
   const started = performance.now();
   let reservation: Reservation | undefined;
@@ -139,16 +149,18 @@ export async function detect(
       settledCostMicros = settledTextCostMicros(planned.price, result.usage, maxCostMicros);
       requireTextEpoch(learner.id, epoch, db);
       const answers = parseDetectOutput(result.content, sent);
-      if (!answers) throw new ModelOutputError("invalid_output", result.usage, result.latencyMs, result.servingProvider);
+      if (!answers) throw new ModelOutputError("invalid_output", result.usage, result.latencyMs, result.servingProvider, result.answeredBy.provider);
       reuse.commit(new Map(reuse.misses.map((key, index) => {
         const { needs_correction, needs_clarity, needs_word_choice } = answers[index];
         return [key, { needs_correction, needs_clarity, needs_word_choice }];
       })), sanitizeModelRequestModel(result.answeredBy.provider, result.answeredBy.model));
     }
 
-    const answers = await reuse.results();
+    const found = await reuse.results();
+    const answers = sentences.map((sentence, index) => covered[index]
+      ? found[keys.indexOf(inputKey(sentence))] : { needs_correction: 0, needs_clarity: 0, needs_word_choice: 0 });
     requireTextEpoch(learner.id, epoch, db);
-    if (contextFor() !== context || answers.some((answer) => answer === null)) throw new ConflictError();
+    if (!contexts.stillCurrent() || answers.some((answer) => answer === null)) throw new ConflictError();
     const latencyMs = result?.latencyMs ?? Math.round(performance.now() - started);
     const response = immediate((tx) => {
       requireTextEpoch(learner.id, epoch, tx);
@@ -167,11 +179,11 @@ export async function detect(
     }, db);
 
     console.info("[gloss] detect served", JSON.stringify({
-      provider: result?.servingProvider ?? "unknown",
+      provider: result?.answeredBy.provider ?? planned.provider,
       model: sanitizeModelRequestModel(result?.answeredBy.provider ?? planned.provider, result?.answeredBy.model ?? planned.model),
       latencyMs, settledCostMicros,
     }));
-    console.info(`[gloss] sentence reuse role=detect cached=${cached} sent=${sent}`);
+    console.info(`[gloss] sentence reuse role=detect client=${telemetry.client} cached=${cached} sent=${sent}`);
     return response;
   } catch (error) {
     const latencyMs = result?.latencyMs ?? (error instanceof ModelHttpError || error instanceof ModelTimeoutError ||
@@ -187,8 +199,8 @@ export async function detect(
       }
     }
     console.info("[gloss] detect failed", JSON.stringify({
-      provider: result?.servingProvider ?? planned.provider,
-      model: planned.model, latencyMs,
+      provider: result?.answeredBy.provider ?? planned.provider,
+      model: sanitizeModelRequestModel(planned.provider, planned.model), latencyMs,
       settledCostMicros: result ? settledCostMicros : error instanceof ModelHttpError ? 0 : null,
       maxCostMicros,
       status: error instanceof ModelTimeoutError ? "unknown" : "failed",

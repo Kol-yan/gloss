@@ -45,7 +45,10 @@ describe("onboarding screens", () => {
   it("prefers a saved translation language and falls back to the browser language", () => {
     expect(resolveTranslationLanguage("fr-CA", "de-DE")).toBe("fr");
     expect(resolveTranslationLanguage(null, "de-DE")).toBe("de");
-    expect(resolveTranslationLanguage(undefined, undefined)).toBe("en");
+    expect(resolveTranslationLanguage(undefined, undefined)).toBe(NO_TRANSLATION_LANGUAGE);
+    expect(resolveTranslationLanguage(null, "en-US")).toBe(NO_TRANSLATION_LANGUAGE);
+    // An explicitly saved English preference is a valid old setting and is kept.
+    expect(resolveTranslationLanguage("en", "de-DE")).toBe("en");
     expect(resolveTranslationLanguage(NO_TRANSLATION_LANGUAGE, "de-DE")).toBe(NO_TRANSLATION_LANGUAGE);
   });
   it("uses real words and examples, accessible answers, and no invented IPA", () => {

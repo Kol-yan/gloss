@@ -1,28 +1,52 @@
 /* Colours follow the web app's tokens (src/app/globals.css). */
 :root {
-  color-scheme: light dark;
+  /* gloss-tokens:begin desktop-light (generated from brand/tokens.json by brand/generate.mjs; edit the JSON) */
   --paper: #f4efe7;
+  --paper-deep: #efe7db;
+  --card: #fffdf8;
   --surface: #fffaf3;
-  --card: #fffdf9;
+  --white: #fffdf8;
   --ink: #203139;
   --ink-muted: #51656e;
   --line: #d6cec1;
+  --line-strong: #7d8a8f;
   --accent: #0d7a72;
   --accent-strong: #0a665f;
   --accent-soft: #d6efe8;
   --on-accent: #ffffff;
-  --error: #a03a26;
-  --error-soft: #fbe9e4;
-  --caution: #7a4708;
-  --caution-soft: #fbefd9;
-  --info: #2b5a8a;
-  --info-soft: #e4eef8;
   --success: #0b5a43;
   --success-soft: #e3f5ec;
+  --caution: #7a4708;
+  --caution-soft: #fbefd9;
+  --error: #a03a26;
+  --error-soft: #fbe9e4;
+  --info: #2b5a8a;
+  --info-soft: #e4eef8;
+  --info-mark: #3b78b5;
+  --neutral: #3f525a;
+  --neutral-soft: #e8e6e1;
+  --caution-mark: #b9690f;
+  --error-mark: #b8402a;
+  --font-sans: "Avenir Next", "Segoe UI", "Helvetica Neue", ui-sans-serif, system-ui, sans-serif;
+  --radius-chip: 0.5rem;
+  --radius-control: 0.75rem;
+  --radius-field: 1rem;
+  --radius-tile: 1.25rem;
+  --radius-card: 1.75rem;
+  --gradient-paper: linear-gradient(180deg, var(--paper), var(--paper-deep));
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+  /* gloss-tokens:end desktop-light */
+  color-scheme: light dark;
+  --radius: var(--radius-control);
   --line-soft: #e6dfd3;
   --dot: #3fae6a;
-  --radius: 0.75rem;
-  font-family: -apple-system, BlinkMacSystemFont, "Avenir Next", "Segoe UI", "Helvetica Neue", system-ui, sans-serif;
+  font-family: var(--font-sans);
   font-size: 14px;
   line-height: 1.45;
   color: var(--ink);
@@ -31,24 +55,27 @@
 
 @media (prefers-color-scheme: dark) {
   :root {
+    /* gloss-tokens:begin desktop-dark (generated from brand/tokens.json by brand/generate.mjs; edit the JSON) */
     --paper: #162127;
+    --paper-deep: #11191d;
     --surface: #1c2a31;
     --card: #20313a;
     --ink: #eef2f1;
     --ink-muted: #a9b8bd;
     --line: #36505a;
-    --accent: #3bb5a9;
-    --accent-strong: #5fcbbf;
-    --accent-soft: #1e4744;
-    --on-accent: #0b1f1d;
-    --error: #ff9b85;
-    --error-soft: #4a2620;
-    --caution: #f3c27a;
-    --caution-soft: #463416;
-    --info: #9cc3ef;
-    --info-soft: #1f3550;
+    --accent: #8fd9cf;
+    --accent-strong: #a2e4db;
+    --accent-soft: #203e3b;
+    --on-accent: #102629;
     --success: #8fd9b6;
     --success-soft: #1d3d31;
+    --caution: #f3c27a;
+    --caution-soft: #463416;
+    --error: #ff9b85;
+    --error-soft: #4a2620;
+    --info: #9cc3ef;
+    --info-soft: #1f3550;
+    /* gloss-tokens:end desktop-dark */
     --line-soft: #2b4049;
     --dot: #5fcf8c;
   }
@@ -202,23 +229,23 @@ label {
 
 .settings {
   min-height: 100vh;
-  background: radial-gradient(circle at 12% 0%, #fffdf8 0%, var(--paper) 55%, #efe7db 100%);
+  background: radial-gradient(circle at 12% 0%, var(--card) 0%, var(--paper) 55%, var(--paper-deep) 100%);
 }
 
 .settings main {
   max-width: 30rem;
   margin: 0 auto;
-  padding: 1.6rem 1.5rem 1.2rem;
+  padding: var(--space-6) var(--space-6) var(--space-4);
   display: grid;
-  gap: 0.9rem;
+  gap: var(--space-3);
   align-content: start;
 }
 
 .settings .brand {
   display: flex;
-  gap: 0.75rem;
+  gap: var(--space-3);
   align-items: center;
-  padding-bottom: 0.35rem;
+  padding-bottom: var(--space-1);
 }
 
 .settings .brand-tile {
@@ -245,9 +272,9 @@ label {
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: 1.1rem;
-  padding: 1rem 1.1rem;
+  padding: var(--space-4);
   display: grid;
-  gap: 0.35rem;
+  gap: var(--space-1);
   box-shadow: 0 18px 40px -34px rgba(32, 49, 57, 0.24);
 }
 
@@ -508,7 +535,7 @@ label {
   width: 1.14rem;
   height: 1.14rem;
   border-radius: 50%;
-  background: #fffdf8;
+  background: var(--white);
   box-shadow: 0 1px 3px rgba(32, 49, 57, 0.25);
   transition: transform 150ms ease;
 }
@@ -615,7 +642,7 @@ label {
   max-height: calc(100vh - 2rem);
   overflow: auto;
   margin: auto;
-  padding: 1.1rem 1.2rem;
+  padding: var(--space-4) var(--space-5);
   border: 1px solid var(--line);
   border-radius: 1rem;
   background: var(--card);
@@ -952,24 +979,11 @@ html:has(body.dictation-island) {
   gap: 10px;
 }
 
-.island-app-icon {
+.island-mark {
   display: block;
   width: 20px;
   height: 20px;
   flex: none;
-  object-fit: contain;
-  border-radius: 5px;
-}
-
-.island-app-icon-fallback:not([hidden]) {
-  display: grid;
-  flex: none;
-  place-items: center;
-  background: var(--accent-soft);
-  color: var(--accent-strong);
-  font-family: Georgia, serif;
-  font-size: 15px;
-  line-height: 1;
 }
 
 .island-status {
@@ -1335,7 +1349,8 @@ html:has(body.dictation-island) {
 .settings .shell {
   display: grid;
   grid-template-columns: 188px minmax(0, 1fr);
-  min-height: 100vh;
+  grid-template-rows: minmax(0, 1fr);
+  height: 100vh;
 }
 
 .settings .side {
@@ -1348,8 +1363,10 @@ html:has(body.dictation-island) {
   gap: 2px;
 }
 
+/* Only the page scrolls: the menu and the version under it stay in place. */
 .settings .content {
   min-width: 0;
+  overflow-y: auto;
 }
 
 .settings .content main {
@@ -1604,6 +1621,7 @@ html:has(body.dictation-island) {
 
 .settings .logo.p-soniox { background: #1d2b64; }
 .settings .logo.p-elevenlabs { background: #0b0b0c; }
+.settings .logo.p-local,
 .settings .logo.p-custom { background: var(--surface); color: var(--ink); }
 
 .settings .mname {
@@ -2423,6 +2441,20 @@ html:has(body.dictation-island) {
   font-size: 14px;
 }
 
+.settings .usage-card .usage-memory {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 16px;
+  row-gap: 4px;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.settings .usage-memory span span {
+  margin-left: 3px;
+  white-space: nowrap;
+}
+
 /* Usage, second block: tokens per operation under the provider costs. Each
    operation shows its name and provider, then its counts, then four figures
    (four columns; two below 560 px). Numbers never wrap; a long provider name
@@ -2586,6 +2618,29 @@ html:has(body.dictation-island) {
 
 .settings label.f:first-child {
   margin-top: 0;
+}
+
+/* A label with its "?" on one line, and the two known programs above them. */
+.settings .f-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 12px 0 6px;
+}
+
+.settings .f-line label.f {
+  margin: 0;
+}
+
+.settings .presets {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.settings .ai-page .presets button.btn[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: var(--accent-soft);
 }
 
 .settings .pop input[type="text"],

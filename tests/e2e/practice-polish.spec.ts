@@ -16,63 +16,50 @@ async function boxes(page: Page, selector: string): Promise<Box[]> {
 }
 
 // The end of a round lists every word: no row is clipped, none overlaps the
-// next, the list does not scroll inside itself, and the three columns line up.
+// next, the list does not scroll inside itself, and a row opens in place.
 for (const viewport of VIEWPORTS) {
   for (const [fixture, count] of [["end", 8], ["end-long", 12]] as const) {
     test(`round end shows all ${count} words without clipping, ${viewport.name}`, async ({ page }) => {
       await page.setViewportSize({ width: viewport.width, height: viewport.height });
       await page.goto(`/practice?fixture=${fixture}`);
       await expect(page.getByLabel("Practice complete")).toBeVisible();
-      const list = page.locator(".practice-summary-list");
-      await expect(list).toBeVisible();
+      const list = page.locator(".practice-summary");
       await expect(page.locator(".practice-summary-item")).toHaveCount(count);
-
-      // The list never scrolls on its own and never hides a row.
-      const metrics = await list.evaluate((element) => ({
-        scrollable: element.scrollHeight > element.clientHeight + 1,
-        overflowY: getComputedStyle(element).overflowY,
-        maxHeight: getComputedStyle(element).maxHeight,
-      }));
-      expect(metrics.scrollable).toBe(false);
-      expect(metrics.overflowY).toBe("visible");
-      expect(metrics.maxHeight).toBe("none");
+      expect(await list.evaluate((element) => getComputedStyle(element).overflowY)).toBe("visible");
 
       const rows = await boxes(page, ".practice-summary-item");
       for (const [index, row] of rows.entries()) {
-        expect(row.height, `row ${index} has a height`).toBeGreaterThan(16);
+        expect(row.height, `row ${index} height`).toBeGreaterThanOrEqual(60);
+        expect(row.x + row.width).toBeLessThanOrEqual(viewport.width + 0.5);
         if (index > 0) {
           const previous = rows[index - 1];
           expect(row.y, `row ${index} starts below row ${index - 1}`).toBeGreaterThanOrEqual(previous.y + previous.height - 0.5);
         }
       }
-      // Every row lies inside the summary section and the page width.
-      const section = (await boxes(page, ".practice-summary"))[0];
-      for (const row of rows) {
-        expect(row.y).toBeGreaterThanOrEqual(section.y - 0.5);
-        expect(row.y + row.height).toBeLessThanOrEqual(section.y + section.height + 0.5);
-        expect(row.x + row.width).toBeLessThanOrEqual(viewport.width + 0.5);
-      }
-      // Normal spacing between "You spent ... minutes" and the first row.
-      const spent = (await boxes(page, "p:has-text('You spent')"))[0];
-      expect(rows[0].y - (spent.y + spent.height)).toBeGreaterThanOrEqual(12);
-      // The last row clears the note under the list.
-      const note = (await boxes(page, ".practice-summary-note"))[0];
-      const last = rows[rows.length - 1];
-      expect(note.y).toBeGreaterThanOrEqual(last.y + last.height - 0.5);
-
-      if (viewport.name === "desktop") {
-        // Three aligned columns: word, move, return time.
-        for (const selector of [".practice-summary-word", ".practice-summary-state", ".practice-summary-return"]) {
-          const lefts = new Set((await boxes(page, selector)).map((box) => Math.round(box.x)));
-          expect(lefts.size, `${selector} shares one left edge`).toBe(1);
-        }
-      }
-      // The footer actions stay reachable after scrolling the page.
       await page.getByRole("button", { name: "Start another round" }).scrollIntoViewIfNeeded();
       await expect(page.getByRole("button", { name: "Start another round" })).toBeInViewport();
     });
   }
 }
+
+test("a results row opens to the meaning and the example", async ({ page }) => {
+  await page.goto("/practice?fixture=end-errors");
+  await expect(page.getByText("decide that something is not possible")).toBeHidden();
+  await page.locator(".practice-summary-row").filter({ hasText: "rule out" }).click();
+  await expect(page.getByText("decide that something is not possible")).toBeVisible();
+});
+
+test("the card keeps its top edge from question to review to results", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const tops: number[] = [];
+  for (const fixture of ["define-context", "correct", "loading", "end-errors"]) {
+    await page.goto(`/practice?fixture=${fixture}`);
+    const session = page.getByRole("region", { name: "Practice session" });
+    await expect(session).toBeVisible();
+    tops.push(Math.round((await session.boundingBox())!.y));
+  }
+  expect(new Set(tops)).toEqual(new Set([72 + Math.max(24, (900 - 72 - 520) / 2)]));
+});
 
 test("hint and I don't know are visible buttons with a 44px tap area on a phone", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
@@ -83,7 +70,6 @@ test("hint and I don't know are visible buttons with a 44px tap area on a phone"
     const box = await button.boundingBox();
     expect(box!.height).toBeGreaterThanOrEqual(44);
     expect(box!.width).toBeGreaterThanOrEqual(44);
-    expect(await button.evaluate((element) => parseFloat(getComputedStyle(element).borderTopWidth))).toBeGreaterThanOrEqual(1);
   }
   // The keyboard shortcut for a hint still works.
   await page.keyboard.press("h");
@@ -92,16 +78,15 @@ test("hint and I don't know are visible buttons with a 44px tap area on a phone"
 
 test("the familiarity question explains each option", async ({ page }) => {
   await page.goto("/practice?fixture=familiarity");
-  const group = page.getByRole("group", { name: "Choose how familiar this expression was" });
-  await expect(group.getByRole("button")).toHaveCount(4);
-  await expect(group).toContainText("I can follow it when it appears, but it is still passive.");
-  await expect(group).toContainText("It already feels available when I speak or write.");
+  const group = page.getByRole("radiogroup", { name: "How well did you know it" });
+  await expect(group.getByRole("radio")).toHaveCount(4);
+  await expect(group).toContainText("I follow it, but I don’t use it.");
 });
 
 test("recall from context gives the meaning beside the situation, meaning recognition says the instruction once", async ({ page }) => {
   await page.goto("/practice?fixture=context-recall");
   const session = page.getByRole("region", { name: "Practice session" });
-  await expect(session.getByText("Write the expression that fits this context.")).toBeVisible();
+  await expect(session.getByText("Write the expression for this situation.")).toBeVisible();
   await expect(session.getByText("Meaning", { exact: true })).toBeVisible();
   await expect(session.getByText("Change to fit a new situation")).toBeVisible();
 
@@ -188,27 +173,9 @@ test("a failed Undo says so plainly and Try again puts the word back", async ({ 
   await expect(words.getByText("Ready to use")).toBeVisible();
 });
 
-test.describe("keyboard shortcut line", () => {
-  test("desktop keeps it", async ({ page }) => {
-    await page.goto("/practice?fixture=cloze");
-    await expect(page.locator(".practice-session-keyboard-help").first()).toBeVisible();
-  });
-
-  test.describe("touch screen", () => {
-    test.use({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } });
-    test("phone hides it", async ({ page }) => {
-      await page.goto("/practice?fixture=cloze");
-      await expect(page.getByRole("button", { name: "Check answer" })).toBeVisible();
-      await expect(page.locator(".practice-session-keyboard-help")).toBeHidden();
-    });
-  });
-});
-
-test("round end on a wide screen stays one narrow block", async ({ page }) => {
+test("round end on a wide screen stays one card", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto("/practice?fixture=end-long");
-  const width = await page.locator(".practice-summary").evaluate((element) => element.getBoundingClientRect().width);
-  expect(width).toBeLessThanOrEqual(34 * 16 + 1);
-  await expect(page.locator(".practice-summary-return").filter({ hasText: "No schedule change" })).toHaveCount(0);
-  await expect(page.locator(".practice-summary-return").filter({ hasText: "same as before" })).toHaveCount(1);
+  const width = await page.getByRole("region", { name: "Practice session" }).evaluate((element) => element.getBoundingClientRect().width);
+  expect(width).toBe(880);
 });

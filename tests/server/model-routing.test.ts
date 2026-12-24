@@ -670,6 +670,7 @@ describe("BYOK task routes and documented quota fallback", () => {
       ["groq", "openai/gpt-oss-120b"],
       ["openrouter", "openai/gpt-oss-20b"],
       ["openrouter", "openai/gpt-oss-120b"],
+      ["openrouter", "meta/muse-ember-1.1"],
       ["openrouter", "meta/muse-spark-1.3"],
       ["meta", "muse-spark-1.3"],
       ["gemini-compatible", "gemini-3.8-flash"],

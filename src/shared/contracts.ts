@@ -1,11 +1,16 @@
 // Request and response contracts shared by the browser and the server.
 // Every API handler validates its input with these schemas, and the client
 // parses responses with them, so a mismatch fails loudly instead of silently.
+import { LOCAL_PROBLEMS } from "./local-model-copy";
 import { z } from "zod";
 import { MAX_IPA_LENGTH } from "@/lib/pronunciation";
+import { CHECK_LANGUAGES } from "@/shared/writing/check-languages";
 
 export const MAX_TEXT_LENGTH = 6000;
 export const MAX_DETECT_SENTENCES = 8;
+// A memory-only lookup sends only sentences and never reaches the model, so
+// one request can carry a larger ready batch than a model-checked request.
+export const MAX_MEMORY_ONLY_SENTENCES = 256;
 export const MAX_DETECT_TOTAL_TEXT_LENGTH = 6000;
 export const MAX_DETECT_LOCAL_RANGES = 32;
 
@@ -18,12 +23,14 @@ export type SuggestionCategory = z.infer<typeof SuggestionCategory>;
 // the device; "ai" suggestions come from a cloud model call.
 export const SuggestionSource = z.enum(["local", "ai"]);
 export type SuggestionSource = z.infer<typeof SuggestionSource>;
+const DecisionKey = z.string().regex(/^[a-f0-9]{64}$/);
 
 export const Suggestion = z.object({
   id: z.string(),
   source: SuggestionSource,
   // Saved-list proposals come exclusively from the separate Learning call.
   origin: z.literal("learning").optional(),
+  decisionKey: DecisionKey.optional(),
   category: SuggestionCategory,
   // UTF-16 indices into the normalized text the suggestion was computed for.
   start: z.number().int().nonnegative(),
@@ -46,23 +53,108 @@ export type Suggestion = z.infer<typeof Suggestion>;
 
 const TextEpoch = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 
-export const ProofreadRequest = z.object({
+export const CheckMemoryState = z.object({
+  textEpoch: TextEpoch,
+  decisionsRevision: TextEpoch,
+  settingsRevision: z.string(),
+});
+export type CheckMemoryState = z.infer<typeof CheckMemoryState>;
+
+// Languages to check: one setting for the website, the extension and the Mac
+// app. English is always on. `settingsRevision` carries the added codes too
+// (see src/shared/writing/check-languages.ts).
+const CheckLanguageCode = z.enum(CHECK_LANGUAGES.map(({ code }) => code));
+export const CheckLanguagesRequest = z.object({
+  languages: z.array(CheckLanguageCode).max(CHECK_LANGUAGES.length),
+}).strict();
+export const CheckLanguagesResponse = CheckMemoryState.extend({
+  languages: z.array(CheckLanguageCode),
+  // What a person can choose from; the extension has no list of its own.
+  available: z.array(z.object({ code: CheckLanguageCode, label: z.string() })),
+});
+export type CheckLanguagesResponse = z.infer<typeof CheckLanguagesResponse>;
+
+export const CheckMemoryDismissed = CheckMemoryState.pick({ textEpoch: true, decisionsRevision: true }).extend({
+  keys: z.array(DecisionKey),
+});
+export type CheckMemoryDismissed = z.infer<typeof CheckMemoryDismissed>;
+
+export const CheckMemoryDismissRequest = z.object({ knownEpoch: TextEpoch, decisionKey: DecisionKey }).strict();
+export const CheckMemoryAppliedRequest = z.object({
+  knownEpoch: TextEpoch,
+  settingsRevision: z.string().max(64).optional(),
+  before: z.string().min(1).max(MAX_TEXT_LENGTH),
+  edits: z.array(z.object({
+    start: z.number().int().min(0).max(MAX_TEXT_LENGTH),
+    end: z.number().int().min(0).max(MAX_TEXT_LENGTH),
+    replacement: z.string().max(MAX_TEXT_LENGTH),
+  }).strict()).min(1).max(64),
+}).strict();
+export type CheckMemoryAppliedRequest = z.infer<typeof CheckMemoryAppliedRequest>;
+
+const ProofreadRequestFields = {
   // Client-generated idempotency key: a retried request with the same id
   // returns the stored result instead of calling the model again.
   requestId: z.uuid(),
   knownEpoch: TextEpoch.optional(),
   fresh: z.boolean().optional(),
-  text: z.string().min(1).max(MAX_TEXT_LENGTH),
   // The desktop can supply the exact changed sentences it selected. This
   // keeps server sentence numbering aligned with the desktop sentence cache.
   sentences: z.array(z.string().min(1).max(MAX_TEXT_LENGTH).refine((sentence) => sentence.trim() === sentence))
-    .min(1).max(MAX_DETECT_SENTENCES).optional(),
-}).superRefine((request, context) => {
-  if (request.sentences && request.text !== request.sentences.join(" ")) {
-    context.addIssue({ code: "custom", path: ["sentences"], message: "Sentences must match the request text." });
+    .min(1).max(MAX_MEMORY_ONLY_SENTENCES).optional(),
+  text: z.string().min(1).max(MAX_TEXT_LENGTH).optional(),
+};
+const ProofreadRequestBase = z.object({ ...ProofreadRequestFields, memoryOnly: z.boolean().optional() });
+const LearningRequestBase = z.object(ProofreadRequestFields).strict();
+
+function normalRequestProblems(request: {
+  text?: string;
+  sentences?: string[];
+}): { path: "text" | "sentences"; message: string }[] {
+  if (request.text === undefined) return [{ path: "text", message: "Text is required." }];
+  if (!request.sentences) return [];
+  if (request.sentences.length > MAX_DETECT_SENTENCES) {
+    return [{ path: "sentences", message: `At most ${MAX_DETECT_SENTENCES} sentences can be sent to the model.` }];
   }
-});
+  if (request.text !== request.sentences.join(" ")) {
+    return [{ path: "sentences", message: "Sentences must match the request text." }];
+  }
+  return [];
+}
+
+// Memory-only lookups may omit text: the sentences are the whole request and
+// their joined text is derived here. Older servers require text and reject
+// them safely. A normal request keeps its text and explicit sentence limit.
+export const ProofreadRequest = ProofreadRequestBase.superRefine((request, context) => {
+  if (request.memoryOnly) {
+    if (request.fresh) {
+      context.addIssue({ code: "custom", path: ["fresh"], message: "fresh cannot be combined with memoryOnly." });
+    }
+    if (!request.sentences) {
+      context.addIssue({ code: "custom", path: ["sentences"], message: "Sentences are required for a memory-only lookup." });
+      return;
+    }
+    const joined = request.sentences.join(" ");
+    if (joined.length > MAX_TEXT_LENGTH) {
+      context.addIssue({ code: "custom", path: ["sentences"], message: "Memory-only sentences exceed the text limit." });
+    }
+    if (request.text !== undefined && request.text !== joined) {
+      context.addIssue({ code: "custom", path: ["sentences"], message: "Sentences must match the request text." });
+    }
+    return;
+  }
+  for (const issue of normalRequestProblems(request)) {
+    context.addIssue({ code: "custom", path: [issue.path], message: issue.message });
+  }
+}).transform((request) => ({ ...request, text: request.text ?? request.sentences?.join(" ") ?? "" }));
 export type ProofreadRequest = z.infer<typeof ProofreadRequest>;
+// Learning has no memory-only lookup.
+export const LearningRequest = LearningRequestBase.superRefine((request, context) => {
+  for (const issue of normalRequestProblems(request)) {
+    context.addIssue({ code: "custom", path: [issue.path], message: issue.message });
+  }
+}).transform((request) => ({ ...request, text: request.text ?? request.sentences?.join(" ") ?? "" }));
+export type LearningRequest = z.infer<typeof LearningRequest>;
 
 export const DetectLocalRange = z.object({
   start: z.number().int().nonnegative(),
@@ -84,7 +176,9 @@ export const DetectRequest = z.object({
 }).strict();
 export type DetectRequest = z.infer<typeof DetectRequest>;
 
-export const QuotaKind = z.enum(["proofread", "detect", "evaluate", "asrSeconds"]);
+// `detect` pays for checking the learner's writing; `practice` for preparing
+// practice (exercises, their checks, translations and word meanings).
+export const QuotaKind = z.enum(["proofread", "detect", "evaluate", "practice", "asrSeconds"]);
 export type QuotaKind = z.infer<typeof QuotaKind>;
 
 export const QuotaState = z.object({
@@ -99,6 +193,15 @@ export const ProofreadResponse = z.object({
   checkRunId: z.string(),
   textHash: z.string(),
   suggestions: z.array(Suggestion),
+  // Zero-based positions, in request sentence order, of sentences a
+  // memory-only lookup could not answer from memory. Present on every
+  // memory-only answer and absent otherwise.
+  unknown: z.array(z.number().int().nonnegative()).optional(),
+  sentenceMemory: z.array(z.object({
+    index: z.number().int().nonnegative(),
+    source: z.enum(["fact", "derived"]),
+  })).optional(),
+  ...CheckMemoryState.partial().shape,
   // Proofread quota after this check, so the editor can show checks left.
   quota: QuotaState,
 });
@@ -143,15 +246,53 @@ export const MeResponse = z.object({
     translationLanguage: z.string().nullable().optional(),
   }),
   accessMode: z.enum(["hosted", "byok"]),
+  // Where the key that pays for cloud checks lives. "hosted": the operator
+  // pays. "server": the learner's keys are saved on the server (always so for
+  // the Mac app's engine), so the website never asks for one. "browser": the
+  // learner still brings a key in this browser.
+  keySource: z.enum(["browser", "server", "hosted"]),
   textEpoch: TextEpoch.optional(),
+  decisionsRevision: TextEpoch.optional(),
+  settingsRevision: z.string().optional(),
   // False when the kill switch is off, the hosted budget is spent or its
   // fast-tier key is unavailable. Local checking keeps working either way.
   aiEnabled: z.boolean(),
-  quotas: z.record(QuotaKind, QuotaState),
+  // True only for the embedded local (Mac app) engine: provider keys are owned
+  // by the app and synced to the server, so the browser must never ask for one.
+  localDesktop: z.boolean().optional(),
+  // True only after a writing check recorded by the browser extension for
+  // this learner. Absent/false means "no such check recorded", never
+  // "the extension is not installed": only a positive record is a signal.
+  extensionUsed: z.boolean().optional(),
+  // Server-owned provider readiness for this learner. Hosted mirrors aiEnabled;
+  // BYOK requires the kill switch on and a usable provider key: a saved one, or
+  // for keySource "browser" the one this very request brought. The website adds
+  // what it knows about its own key (src/features/api/access-store.ts).
+  aiReady: z.boolean().optional(),
+  // Per-task model readiness (separate from the aggregate aiReady flag):
+  // a Groq key can make Practice ready while writing has no usable model,
+  // and vice versa. `reason` names the one recovery step for that task.
+  aiTasks: z.object({
+    writing: z.object({ ready: z.boolean(), provider: z.string().nullable(), model: z.string().nullable(), reason: z.enum(["missing_key", "model_not_selected", "ai_disabled"]).nullable() }),
+    practice: z.object({ ready: z.boolean(), provider: z.string().nullable(), model: z.string().nullable(), reason: z.enum(["missing_key", "model_not_selected", "ai_disabled"]).nullable() }),
+  }).optional(),
+  // Partial: a server one release older or newer may count other kinds.
+  quotas: z.partialRecord(QuotaKind, QuotaState),
   // AI checking quota for connection-status UIs; always mirrors the detect quota.
   checkQuota: QuotaState.optional(),
 });
 export type MeResponse = z.infer<typeof MeResponse>;
+
+// What OpenRouter said about a key just entered on the website. A key it
+// refuses is not accepted at all. "unverified": it could not be asked, so the
+// key is used as it is. "no_credit": the key works, its spending limit is used up.
+export const KeyCheck = z.enum(["valid", "no_credit", "unverified"]);
+export type KeyCheck = z.infer<typeof KeyCheck>;
+
+// POST /api/access/byok. The key arrives in a header, is checked with one free
+// request and is neither stored nor logged.
+export const ByokAccessResponse = MeResponse.extend({ keyCheck: KeyCheck.optional() });
+export type ByokAccessResponse = z.infer<typeof ByokAccessResponse>;
 
 export const ForgetTextsResponse = z.object({
   operationId: z.number().int().positive(),
@@ -202,32 +343,6 @@ export type CreateExpressionRequest = z.infer<typeof CreateExpressionRequest>;
 
 export const CreateExpressionResponse = z.object({ expression: Expression });
 export type CreateExpressionResponse = z.infer<typeof CreateExpressionResponse>;
-
-// POST /api/practice/tasks
-export const CreateTaskRequest = z.object({
-  requestId: z.uuid(),
-  expressionId: z.string(),
-  kind: PracticeKind,
-});
-export type CreateTaskRequest = z.infer<typeof CreateTaskRequest>;
-
-export const PracticeTask = z.object({
-  id: z.string(),
-  expressionId: z.string(),
-  kind: PracticeKind,
-  cue: CueLevel,
-  // Null when the cue is hidden.
-  expression: z.string().nullable(),
-  // Null while the target is hidden, even when the stored expression has IPA.
-  ipa: z.string().max(MAX_IPA_LENGTH).nullable().optional(),
-  meaning: z.string(),
-  situation: z.string(),
-  // Shown only on request for hidden tasks; using it is recorded.
-  hint: z.string(),
-  // Server-issued id for the learner's answer to this task.
-  attemptId: z.string(),
-});
-export type PracticeTask = z.infer<typeof PracticeTask>;
 
 // POST /api/speech/transcribe — multipart form with fields `attemptId` and
 // `audio` (RIFF/WAVE, mono, 16-bit PCM, 16 or 24 kHz, at most 60 seconds).
@@ -337,34 +452,6 @@ export type SpeechStreamStopRequest = z.infer<typeof SpeechStreamStopRequest>;
 export const SpeechStreamControlResponse = z.object({ status: z.enum(["stopping", "cancelled"]) });
 export type SpeechStreamControlResponse = z.infer<typeof SpeechStreamControlResponse>;
 
-// POST /api/practice/attempts/{attemptId}. For voice tasks `answer` is the
-// transcript as confirmed by the learner; the server compares it with the
-// raw transcript it stored and records substantial edits.
-export const SubmitAttemptRequest = z.object({
-  answer: z.string().trim().min(1).max(1000),
-  hintUsed: z.boolean(),
-});
-export type SubmitAttemptRequest = z.infer<typeof SubmitAttemptRequest>;
-
-export const Evaluation = z.object({
-  attemptId: z.string(),
-  // Revealed by a scored verdict; empty for unavailable hidden-cue feedback.
-  target: z.string(),
-  ipa: z.string().max(MAX_IPA_LENGTH).nullable().optional(),
-  verdict: Verdict,
-  // Short feedback for the learner.
-  message: z.string(),
-  // A corrected version of the learner's sentence, when one helps.
-  correction: z.string().nullable(),
-  targetUsed: z.boolean(),
-  transcriptEdited: z.boolean(),
-  // Human label such as "Tomorrow" or "In 3 days"; null if nothing scheduled.
-  nextPracticeLabel: z.string().nullable(),
-  // Id for another try at the same task; null when no retry is offered.
-  retryAttemptId: z.string().nullable(),
-});
-export type Evaluation = z.infer<typeof Evaluation>;
-
 // GET /api/expressions
 export const HistoryEntryKind = z.enum([
   "assisted_use",
@@ -402,6 +489,11 @@ export type ExpressionsResponse = z.infer<typeof ExpressionsResponse>;
 export const PracticeSessionPrepareRequest = z.object({
   requestId: z.uuid(),
   size: z.number().int().min(1).max(8).optional(),
+  // The saved word the learner chose to practise now (My words button). It
+  // joins an open round when there is room, or takes the place of the last
+  // engine-picked word in a new round. A foreign, hidden or unknown id is
+  // ignored: an ordinary round is prepared.
+  expressionId: z.uuid().optional(),
 }).strict();
 export type PracticeSessionPrepareRequest = z.infer<typeof PracticeSessionPrepareRequest>;
 
@@ -552,6 +644,24 @@ export const PracticeSessionAnswerView = z.object({
   availableFeedbackActions: z.array(PracticeFeedbackAction),
   // Additive: set when the learner skipped this task instead of answering it.
   skipped: z.boolean().optional(),
+  // Additive: the learner revealed the answer with "I don't know" instead of answering.
+  dontKnow: z.boolean().optional(),
+  // Additive, prepared for wave 119: echoed learner text and a real spelling
+  // correction, rendered by the UI only when the server actually sends them.
+  yourAnswer: z.string().max(500).optional(),
+  // Additive: server-built Got it / Fix / Polish lines quoting the learner's
+  // real answer. Absent on old journal rows, which replay without them.
+  feedbackLines: z.array(z.object({
+    label: z.enum(["Got it", "Fix", "Polish"]),
+    text: z.string().max(500),
+  }).strict()).max(3).optional(),
+  spellingCorrection: z.string().max(500).optional(),
+  // Additive: other contextual senses of a polysemous word, shown in the
+  // debrief after the learner answered in the sense the task set.
+  otherSenses: z.array(z.string().max(160)).max(6).optional(),
+  // Additive: the correct option for a wrong choice answer. Sent only on the
+  // after-check answer view — never on the exercise shown before checking.
+  correctAnswer: z.string().max(500).optional(),
 }).strict();
 export type PracticeSessionAnswerView = z.infer<typeof PracticeSessionAnswerView>;
 
@@ -607,6 +717,10 @@ export const PracticeSessionFinishWord = z.object({
   // Additive: how the answer went, in plain words ("Correct", "Skipped").
   outcome: z.enum(["correct", "hinted", "almost", "missed", "skipped", "unchecked"]).optional(),
   note: z.string().max(60).optional(),
+  // Additive: what the finished screen shows when a row is opened, taken from
+  // the stored answer. Absent for words that were never answered.
+  meaning: z.string().max(500).optional(),
+  example: z.string().max(500).optional(),
 }).strict();
 export type PracticeSessionFinishWord = z.infer<typeof PracticeSessionFinishWord>;
 
@@ -640,8 +754,6 @@ export const PracticeSessionFinishResponse = z.object({
 export type PracticeSessionFinishResponse = z.infer<typeof PracticeSessionFinishResponse>;
 
 export const MAX_LEARNING_EXPRESSIONS = 30;
-export const LearningRequest = ProofreadRequest.strict();
-export type LearningRequest = z.infer<typeof LearningRequest>;
 export const LearningResponse = z.object({ suggestions: z.array(Suggestion).max(2), quota: QuotaState }).strict();
 export type LearningResponse = z.infer<typeof LearningResponse>;
 
@@ -1149,6 +1261,18 @@ export type TranslationLanguageResponse = z.infer<typeof TranslationLanguageResp
 export const OnboardingCompletionRequest = z.object({}).strict();
 export const OnboardingCompletionResponse = z.object({ completed: z.literal(true) }).strict();
 
+// GET /api/meta: which server this is and which clients it works with. Loose
+// on purpose: a newer server may add fields that an older client ignores.
+export const MetaResponse = z.object({
+  server: z.string().min(1).max(64),
+  api: z.number().int().positive(),
+  minClient: z.object({
+    desktop: z.string().min(1).max(64),
+    extension: z.string().min(1).max(64),
+  }),
+});
+export type MetaResponse = z.infer<typeof MetaResponse>;
+
 // ---------------------------------------------------------------------------
 
 export const ApiErrorCode = z.enum([
@@ -1195,6 +1319,8 @@ export const ApiError = z.object({
     // The provider's display name, only on provider_key_rejected, so the
     // app can say "Groq key not working". Never a provider message.
     provider: z.string().min(1).max(40).optional(),
+    // Only on model_unavailable from a model on the person's own computer.
+    localProblem: z.enum(LOCAL_PROBLEMS).optional(),
   }),
 });
 export type ApiError = z.infer<typeof ApiError>;

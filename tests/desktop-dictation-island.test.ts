@@ -113,7 +113,7 @@ function measureFakeWords(text: string): { width: number; height: number } {
 
 async function createIslandHarness() {
   const ids = [
-    "island", "app-icon", "app-icon-fallback", "island-status", "island-bottom", "island-recording-meta", "island-elapsed",
+    "island", "island-status", "island-bottom", "island-recording-meta", "island-elapsed",
     "island-limit", "island-today", "island-wave", "island-own-uses", "island-transcript", "island-actions", "island-stop",
     "island-cancel", "island-status-action", "island-status-why", "island-measure",
   ];
@@ -204,14 +204,36 @@ async function createIslandHarness() {
 }
 
 describe("dictation island states", () => {
-  it("D.1 shows only the receiving app icon, elapsed time, live level, and interim words while recording", async () => {
+  it("M.1 draws the gloss round mark in every phase and never the receiving app's icon", async () => {
+    // Cause of the wrong icon (a failed take showed another app's icon): the pill used to
+    // set an <img> to state.appIcon, the icon of the app receiving the text, which the
+    // backend sends in every phase, and to a Georgia pilcrow when there was none.
+    const html = readFileSync("desktop/dictation.html", "utf8");
+    expect(html).toContain('<img id="island-mark" class="island-mark" src="/brand/logo.svg"');
+    expect(html).not.toContain("app-icon");
+    expect(html).not.toContain("\u00b6");
+    expect(html).not.toMatch(/&para;/);
+    const source = readFileSync("desktop/src/island.ts", "utf8");
+    expect(source).not.toMatch(/appIcon|app-icon|\.src\s*=/);
+    expect(readFileSync("desktop/src/styles.css", "utf8")).not.toMatch(/island-app-icon|Georgia/);
+    const logo = readFileSync("desktop/public/brand/logo.svg", "utf8");
+    expect(logo).toContain("<circle");
+
+    const phases: IslandPhase[] = ["starting", "recording", "processing", "inserted", "copied", "error", "cancelled"];
+    const island = await createIslandHarness();
+    phases.forEach((phase, index) => {
+      island.receive(islandState(index + 1, phase, { appIcon: "data:image/png;base64,abc", text: "words" }));
+      expect(island.body.dataset.phase).toBe(phase);
+    });
+  });
+
+  it("D.1 shows only the elapsed time, live level, and interim words while recording", async () => {
     const island = await createIslandHarness();
     island.receive(islandState(1, "recording", {
-      appIcon: "data:image/png;base64,abc", text: "private partial transcript", level: 0.8, elapsedMs: 4000,
+      text: "private partial transcript", level: 0.8, elapsedMs: 4000,
     }));
 
     expect(island.body.dataset.phase).toBe("recording");
-    expect(island.elements.get("app-icon")?.hidden).toBe(false);
     expect(island.elements.get("island-elapsed")?.textContent).toBe("00:04");
     expect(island.elements.get("island-wave")?.hidden).toBe(false);
     expect(island.bars.some((bar) => bar.style.transform !== "scaleY(0.12)")).toBe(true);
@@ -350,7 +372,7 @@ describe("dictation island states", () => {
 
   it("P.1 keeps one bottom row with the mark, timer, level and hover buttons under the text", async () => {
     const html = readFileSync("desktop/dictation.html", "utf8");
-    const order = ["island-transcript", "island-bottom", "app-icon", "island-recording-meta", "island-actions", "island-stop", "island-cancel"];
+    const order = ["island-transcript", "island-bottom", "island-mark", "island-recording-meta", "island-actions", "island-stop", "island-cancel"];
     let last = -1;
     for (const id of order) {
       const at = html.indexOf(`id="${id}"`);
@@ -709,15 +731,18 @@ describe("dictation settings", () => {
   it("saves shortcut and duration atomically and restores controls after failure", async () => {
     const ids = [
       "check-key", "dictation-key", "dictation-shortcut", "dictation-max-duration", "dictation-limit",
-      "dictation-error", "dictation-byok-note", "reset-shortcuts", "shortcut-error", "check-as-you-type",
+      "dictation-error", "reset-shortcuts", "shortcut-error", "check-as-you-type",
       "disabled-programs", "disabled-programs-error", "permissions", "accessibility-alert", "accessibility",
       "accessibility-row", "accessibility-status", "microphone", "microphone-alert", "microphone-alert-button",
       "microphone-row", "microphone-allowed", "microphone-not-asked", "key-live", "status",
       "general-check-key", "general-dictation-key", "change-check-key", "change-dictation-key",
       "advanced", "server", "copy-server", "learning-journal", "export-learning-journal", "import-learning-journal",
       "learning-journal-status", "learning-import-confirmation", "learning-import-confirm", "learning-import-cancel",
-      "forget-texts", "forget-texts-confirmation", "forget-texts-confirm", "forget-texts-cancel",
-      "version",
+      "forget-texts", "forget-texts-confirmation", "forget-texts-confirm", "forget-texts-cancel", "open-editor",
+      "version", "accessibility-error", "check-as-you-type-note", "open-practice",
+      "copy-signin-link", "practice-status", "signin-link-error",
+      "engine-version", "copy-version", "dictation-unavailable-note", "check-unavailable-note",
+      "check-languages", "check-languages-error",
     ];
     const elements = new Map(ids.map((id) => [id, mockElement()]));
     elements.get("dictation-shortcut")!.options = ["rightCommand", "rightOption", "rightControl", "custom"].map((value) => ({
@@ -743,20 +768,26 @@ describe("dictation settings", () => {
     const calls: Array<{ command: string; args?: Record<string, unknown> }> = [];
     const source = readFileSync("desktop/src/settings.ts", "utf8")
       .replace(/^import .* from "\.\/bridge";\n/m, "")
-      .replace(/^import .* from "\.\/automatic-check";\n/m, "")
+      .replace(/^import .* from "\.\/checker";\n/m, "")
       .replace(/^import \{ renderDisabledPrograms \} from "\.\/disabled-programs";\n/m, "")
+      .replace(/^import \{ aiApi \} from "\.\/ai-api";\n/m, "")
+      .replace(/^import \{ renderCheckLanguages \} from "\.\/check-languages";\n/m, "")
       .replace(/^import \{\n[\s\S]*?\} from "\.\/learning-journal";\n/m, "")
-      .replace(/^import \{ generalStatus, permissionView, tipShift \} from "\.\/general-view";\n/m, "")
+      .replace(/^import \{[^}]*\} from "\.\/general-view";\n/m, "")
       .replace(/^import type \{ Overview \} from "\.\/types";\n/m, "")
       .replace(/^import type \{ ForgetTextsResponse \} from "[^"]+";\n/m, "")
       .replaceAll("import.meta.url", '"http://localhost"');
     runInNewContext(ts.transpile(source, { target: ts.ScriptTarget.ES2022 }), {
       byId: (id: string) => elements.get(id),
-      startAutomaticCheck: () => undefined,
+      automaticCheck: undefined,
       generalStatus,
+      checkAsYouTypeNote: () => "",
       permissionView,
       tipShift,
+      versionLine: () => "", versionDetails: () => "",
       renderDisabledPrograms: () => undefined,
+      renderCheckLanguages: () => undefined,
+      aiApi: { checkLanguages: async () => ({ languages: ["en"] }) },
       learningJournalExportFailureMessage: () => "Export failed.",
       learningJournalExportMessage: () => "Saved.",
       learningJournalImportFailureMessage: () => "Import failed.",
@@ -839,7 +870,6 @@ describe("dictation settings", () => {
       command: "save_dictation_settings", args: { dictation: "RightCommand", maxDurationMinutes: 30 },
     });
     expect(duration.value).toBe("30");
-    expect(elements.get("dictation-byok-note")?.hidden).toBe(false);
   });
 });
 
@@ -851,7 +881,7 @@ it("configures the island as non-focusing, scoped, bundled, and resizable to rea
   expect(island).not.toHaveProperty("minHeight");
   expect(readFileSync("desktop/src-tauri/Cargo.toml", "utf8")).not.toContain("macos-private-api");
 
-  const capability = JSON.parse(readFileSync("desktop/src-tauri/capabilities/default.json", "utf8"));
+  const capability = JSON.parse(readFileSync("desktop/src-tauri/capabilities/dictation.json", "utf8"));
   expect(capability.windows).toContain("dictation");
   expect(readFileSync("desktop/vite.config.js", "utf8")).toContain('dictation: page("dictation")');
   const islandHtml = readFileSync("desktop/dictation.html", "utf8");
@@ -866,7 +896,6 @@ it("configures the island as non-focusing, scoped, bundled, and resizable to rea
   for (const value of ["RightCommand", "RightOption", "RightControl", "5", "15", "30", "custom"]) {
     expect(settingsHtml).toContain(`value="${value}"`);
   }
-  expect(settingsHtml).toContain("Recognize after stopping");
   const rustWindows = readFileSync("desktop/src-tauri/src/windows.rs", "utf8");
   expect(rustWindows).toContain("window.set_size(LogicalSize::new(frame.logical_size.0, frame.logical_size.1))");
     expect(rustWindows).toContain("island_logical_size((1600, 1000), 2.0), (440.0, 152.0)");

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { build, type Plugin } from "esbuild";
-import { checkVersion, firefoxManifest, referencedFiles, storeManifest } from "../../scripts/extension-package";
+import { buildVersion, firefoxManifest, referencedFiles, storeManifest } from "../../scripts/extension-package";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const SOURCE_EXTENSION = path.join(ROOT, "extension");
@@ -22,9 +22,10 @@ function fixedOutputDirectory(browser: ExtensionBrowser): string {
   const chrome = path.resolve(configured);
   return browser === "firefox" ? `${chrome}-firefox` : chrome;
 }
-// A public key fixes Chromium's unpacked local ID. It is added only to the
-// owner-approved fixed-output build; the store package keeps its source manifest.
-const FIXED_OUTPUT_EXTENSION_KEY = "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA57uKGxGh18/lHbuwERAH4GO/vKnbdkOPTdej663X5AeXYFVNtvRiJe3/rdQx3VztvbVzabj1amhOW10Gjfr7B57gJ8jggjBoulG5ZlWx4eioFCiPq27+O7f+foRzWX7y0BE7mJPMnAMc2Qh0F/tqkrB1QF6MBkcpdeTdlqIGJXPV90ZmtFEG4cJXgP87Vw8rOKee/2LdLosKdKDNZksiHtc5O/t0Fb2CpMzyh2QA7HAp25FUBxkoIhiPtQYFs7x9JjzqSciMe/HxLsk6lWrLB+y128XhL2GRwyuwfcdPebrTgIJVqCWSjD9/AtFnpLopnVTD101nWF+AfZ28xToXRQIDAQAB";
+// A public key gives every Chrome build the same permanent ID, whichever folder
+// it is loaded from. The Mac app hands its session to that ID only. A store
+// assigns its own ID, so the store package has no key.
+const EXTENSION_KEY = "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA57uKGxGh18/lHbuwERAH4GO/vKnbdkOPTdej663X5AeXYFVNtvRiJe3/rdQx3VztvbVzabj1amhOW10Gjfr7B57gJ8jggjBoulG5ZlWx4eioFCiPq27+O7f+foRzWX7y0BE7mJPMnAMc2Qh0F/tqkrB1QF6MBkcpdeTdlqIGJXPV90ZmtFEG4cJXgP87Vw8rOKee/2LdLosKdKDNZksiHtc5O/t0Fb2CpMzyh2QA7HAp25FUBxkoIhiPtQYFs7x9JjzqSciMe/HxLsk6lWrLB+y128XhL2GRwyuwfcdPebrTgIJVqCWSjD9/AtFnpLopnVTD101nWF+AfZ28xToXRQIDAQAB";
 
 export type ExtensionBrowser = "chrome" | "firefox";
 export type BuildPackageOptions = {
@@ -33,8 +34,10 @@ export type BuildPackageOptions = {
   testHarness?: boolean;
   testRuntime?: boolean;
   browser?: ExtensionBrowser;
+  // The package for the Chrome Web Store, which refuses a manifest with a key.
+  storeListing?: boolean;
 };
-export type BuildPackagesOptions = Omit<BuildPackageOptions, "browser"> & { firefoxOutputDirectory?: string };
+export type BuildPackagesOptions = Omit<BuildPackageOptions, "browser" | "storeListing"> & { firefoxOutputDirectory?: string };
 
 function isInside(parent: string, child: string): boolean {
   const relative = path.relative(parent, child);
@@ -132,11 +135,11 @@ async function copyRuntimeFiles(source: string, destination: string): Promise<vo
 export function packageManifest(
   source: Record<string, unknown>,
   testHarness: boolean,
-  fixedOutput = false,
+  permanentId = false,
   browser: ExtensionBrowser = "chrome",
 ) {
   const manifest = (browser === "firefox" ? firefoxManifest(source) : storeManifest(source)) as Record<string, unknown>;
-  if (fixedOutput && browser === "chrome") manifest.key = FIXED_OUTPUT_EXTENSION_KEY;
+  if (permanentId && browser === "chrome") manifest.key = EXTENSION_KEY;
   const contentScripts = manifest.content_scripts as { js?: string[] }[];
   if (contentScripts?.[0]) {
     const scripts = contentScripts[0].js ?? [];
@@ -162,10 +165,10 @@ export async function buildExtensionPackage(options: BuildPackageOptions = {}): 
   const manifest = packageManifest(
     rawManifest,
     Boolean(options.testHarness),
-    options.replaceFixedOutput === true,
+    options.storeListing !== true,
     browser,
   );
-  manifest.version = checkVersion(manifest.version);
+  manifest.version = buildVersion(rawManifest);
   await writeFile(path.join(outputDirectory, "manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`);
 
   const buildOptions = {
@@ -201,7 +204,10 @@ export async function buildExtensionPackage(options: BuildPackageOptions = {}): 
     build({ ...buildOptions, entryPoints: [path.join(SOURCE_EXTENSION, "packaging/writing-api.ts")], format: "iife", outfile: path.join(outputDirectory, "writing-shared.js") }),
     build({
       ...buildOptions,
-      define: { "globalThis.__GLOSS_TEST_RUNTIME__": options.testRuntime ? "true" : "false" },
+      define: {
+        "globalThis.__GLOSS_TEST_RUNTIME__": options.testRuntime ? "true" : "false",
+        "globalThis.__GLOSS_EXTENSION_VERSION__": JSON.stringify(rawManifest.version_name),
+      },
       plugins: [browserFsGuard, localCheckerAlias],
       entryPoints: [path.join(SOURCE_EXTENSION, "background.js")],
       format: "esm",

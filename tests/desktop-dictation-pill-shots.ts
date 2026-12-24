@@ -63,6 +63,12 @@ const BACKDROP_CSS =
   `${BACKDROP_SELECTOR}{background:#d9dde3 !important}` +
   `@media (prefers-color-scheme: dark){${BACKDROP_SELECTOR}{background:#2b2f36 !important}}`;
 
+// A stand-in for the receiving app's icon (a purple square). The backend sends one in every state;
+// the pill must not draw it. The old pill drew it, in the failed state too, which is the defect.
+const FAKE_APP_ICON =
+  "data:image/svg+xml;base64," +
+  Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect width="64" height="64" rx="14" fill="#7b3fe4"/><text x="32" y="44" font-size="34" text-anchor="middle" fill="#fff" font-family="Arial">N</text></svg>').toString("base64");
+
 interface TestState {
   recordingId: number;
   phase: string;
@@ -71,7 +77,7 @@ interface TestState {
   elapsedMs: number;
   maxDurationSeconds: number;
   appName: string;
-  appIcon: null;
+  appIcon: string | null;
   mode: "stream";
   anchor: null;
   todayWords?: Array<{ text: string; usedToday: boolean }>;
@@ -89,7 +95,7 @@ function state(phase: string, text: string, extra: Partial<TestState> = {}, id =
     elapsedMs: 3000,
     maxDurationSeconds: 300,
     appName: "Notes",
-    appIcon: null,
+    appIcon: FAKE_APP_ICON,
     mode: "stream",
     anchor: null,
     ...extra,
@@ -336,7 +342,7 @@ const SPECS: ShotSpec[] = [
     text: ONE_LINE,
     run: async (p, id) => {
       await speak(p, id, WORDS_FEW, 40);
-      await deliver(p, state("error", WORDS_FEW, { errorDetail: "Check your connection and try again." }, id));
+      await deliver(p, state("error", WORDS_FEW, { errorDetail: "The recording did not work out." }, id));
     },
   },
   {
@@ -527,6 +533,7 @@ async function main(): Promise<void> {
     if (url === "/dictation.html") return send("text/html", html);
     if (url === "/src/styles.css") return send("text/css", css);
     if (url === "/src/island.ts") return send("text/javascript", bundle);
+    if (url === "/brand/logo.svg") return send("image/svg+xml", readFileSync("desktop/public/brand/logo.svg"));
     if (url === "/compare") return send("text/html", compareHtml);
     if (url.startsWith("/refs/") && /^\/refs\/[\w.-]+\.png$/.test(url)) return send("image/png", readFileSync(join(REFS, url.slice(6))));
     if (url.startsWith("/shots/")) {

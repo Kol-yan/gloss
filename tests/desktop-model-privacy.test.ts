@@ -69,7 +69,8 @@ describe("hard privacy boundaries erase the shared model memory", () => {
 
   it("AX field changes and detaches retire grants without inferring human input from the caret", () => {
     const field = fnBody(runtime, "take_field");
-    expect(field).toMatch(/if !same_field \|\| text_changed \|\| lease_changed\s*\{\s*self\.with_state\(\|state\| crate::text_epoch::clear_authorizations\(state\)\)/);
+    expect(field).toContain("let check_focus_changed = !same_field || editable_changed;");
+    expect(field).toMatch(/if check_focus_changed \|\| text_changed \|\| lease_changed\s*\{\s*self\.with_state\(\|state\| crate::text_epoch::clear_authorizations\(state\)\)/);
     expect(field).not.toContain("authorize_occurrences");
     expect(fnBody(runtime, "clear_current_field")).toContain("crate::text_epoch::clear_authorizations");
   });

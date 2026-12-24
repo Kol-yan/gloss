@@ -28,8 +28,6 @@ declare global {
 }
 
 const island = byId<HTMLElement>("island");
-const appIcon = byId<HTMLImageElement>("app-icon");
-const appIconFallback = byId<HTMLSpanElement>("app-icon-fallback");
 const status = byId<HTMLParagraphElement>("island-status");
 const ownUses = byId<HTMLDivElement>("island-own-uses");
 const recordingMeta = byId<HTMLDivElement>("island-recording-meta");
@@ -215,15 +213,9 @@ function scheduleDismiss(state: IslandState, delay: number) {
 function render(state: IslandState) {
   island.style.visibility = "";
   document.body.dataset.phase = state.phase;
-  if (state.appIcon) {
-    appIcon.src = state.appIcon;
-    appIcon.hidden = false;
-    appIconFallback.hidden = true;
-  } else {
-    appIcon.removeAttribute("src");
-    appIcon.hidden = true;
-    appIconFallback.hidden = false;
-  }
+  // The mark in the markup is the gloss round mark in every phase. The pill
+  // never draws the receiving app's icon: the backend still sends one, and
+  // showing it made a failed take look like another app's message.
 
   let delay: number | undefined;
   statusPage = null;

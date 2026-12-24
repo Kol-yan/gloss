@@ -16,6 +16,7 @@ use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 use url::Url;
@@ -33,6 +34,26 @@ pub const EMBEDDED_LOCAL_SECRET_ENV: &str = "GLOSSY_EMBEDDED_LOCAL_SECRET";
 pub const MAX_AUTOMATIC_RESTARTS: u32 = 2;
 pub const ENGINE_UNAVAILABLE_NOTICE: &str =
     "The local gloss engine could not start. Restart gloss; if it still will not start, reinstall the app.";
+
+/// Shown where the settings pages wait for the server.
+pub const STARTING_NOTICE: &str = "gloss is starting.";
+
+/// The database was changed by a newer gloss. Reinstalling the same version
+/// cannot help, so the sentence names the one thing that does.
+pub const NEWER_DATABASE_NOTICE: &str =
+    "A newer version of gloss created your saved data. Install the latest gloss to open it. Nothing was changed.";
+pub const BACKUP_FAILED_NOTICE: &str =
+    "gloss could not back up your data before an update. Free up some disk space, then restart gloss.";
+
+// How the server says why it stopped before it was ready (src/server/start.ts).
+const NEWER_DATABASE_EXIT_CODE: i32 = 78;
+const BACKUP_FAILED_EXIT_CODE: i32 = 74;
+
+/// The app quits within three seconds: this grace, then a kill.
+pub const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
+/// A killed process is gone at once; this only bounds the wait for it.
+const KILL_WAIT: Duration = Duration::from_millis(500);
+const EXIT_POLL_INTERVAL: Duration = Duration::from_millis(20);
 
 const HEALTH_PATH: &str = "/api/health";
 const HEALTH_POLL_INTERVAL: Duration = Duration::from_millis(75);
@@ -59,18 +80,52 @@ pub struct EnginePaths {
     pub environment: Vec<(OsString, OsString)>,
 }
 
+/// How a silent but living server is noticed, and when its past crashes stop
+/// counting against it.
+#[derive(Debug, Clone)]
+pub struct HealthPolicy {
+    /// Between two pings while the server answers. After a missed ping the
+    /// supervisor asks again on its next round.
+    pub interval: Duration,
+    pub timeout: Duration,
+    /// This many misses in a row mean the server hangs. One long database
+    /// step or a wake from sleep misses one or two.
+    pub misses: u32,
+    /// A run this long clears the used restarts.
+    pub stable_after: Duration,
+}
+
+impl Default for HealthPolicy {
+    fn default() -> Self {
+        Self {
+            interval: Duration::from_secs(10),
+            timeout: Duration::from_secs(3),
+            misses: 4,
+            stable_after: Duration::from_secs(10 * 60),
+        }
+    }
+}
+
 /// Supervisor timing and port choices. A preferred port of zero lets the
 /// operating system choose a free port.
 #[derive(Debug, Clone)]
 pub struct EngineOptions {
     pub preferred_port: u16,
     pub startup_timeout: Duration,
+    /// How long the server may take to finish after it was asked to, before
+    /// it is killed. Quitting the app waits this long at most.
     pub shutdown_grace: Duration,
+    pub health: HealthPolicy,
 }
 
 impl Default for EngineOptions {
     fn default() -> Self {
-        Self { preferred_port: 0, startup_timeout: Duration::from_secs(30), shutdown_grace: Duration::from_secs(5) }
+        Self {
+            preferred_port: 0,
+            startup_timeout: Duration::from_secs(30),
+            shutdown_grace: SHUTDOWN_GRACE,
+            health: HealthPolicy::default(),
+        }
     }
 }
 
@@ -84,7 +139,13 @@ pub enum EngineError {
     Exited(ExitStatus),
     Timeout(Duration),
     Port(io::Error),
+    /// The database belongs to a newer version; the server left it alone.
+    NewerDatabase,
+    /// The server could not copy the database, so it did not update it.
+    BackupFailed,
     RestartLimit,
+    /// The app is quitting, so nothing is started any more.
+    Closing,
 }
 
 impl fmt::Display for EngineError {
@@ -98,7 +159,29 @@ impl fmt::Display for EngineError {
                 write!(formatter, "the embedded server did not become ready within {} seconds", timeout.as_secs())
             }
             Self::Port(error) => write!(formatter, "could not choose a loopback port: {error}"),
+            Self::NewerDatabase => formatter.write_str("the database was created by a newer version"),
+            Self::BackupFailed => formatter.write_str("the database could not be copied before an update"),
             Self::RestartLimit => formatter.write_str("the embedded server reached its automatic restart limit"),
+            Self::Closing => formatter.write_str("the app is quitting"),
+        }
+    }
+}
+
+impl EngineError {
+    fn from_exit(status: ExitStatus) -> Self {
+        match status.code() {
+            Some(NEWER_DATABASE_EXIT_CODE) => Self::NewerDatabase,
+            Some(BACKUP_FAILED_EXIT_CODE) => Self::BackupFailed,
+            _ => Self::Exited(status),
+        }
+    }
+
+    /// The sentence for a failure the person can fix, if this is one.
+    fn data_notice(&self) -> Option<&'static str> {
+        match self {
+            Self::NewerDatabase => Some(NEWER_DATABASE_NOTICE),
+            Self::BackupFailed => Some(BACKUP_FAILED_NOTICE),
+            _ => None,
         }
     }
 }
@@ -107,36 +190,152 @@ impl std::error::Error for EngineError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::AppData(error) | Self::Log(error) | Self::Spawn(error) | Self::Port(error) => Some(error),
-            Self::Exited(_) | Self::Timeout(_) | Self::RestartLimit => None,
+            Self::Exited(_)
+            | Self::Timeout(_)
+            | Self::NewerDatabase
+            | Self::BackupFailed
+            | Self::RestartLimit
+            | Self::Closing => None,
         }
     }
 }
 
+/// The server process itself, shared by the supervisor thread and the quit
+/// path. The lock is only ever held for a moment, never while something waits
+/// for the server, so the app can quit in the middle of a start or a restart.
+#[derive(Default)]
+pub struct EngineProcess {
+    slot: Mutex<ProcessSlot>,
+}
+
+#[derive(Default)]
+struct ProcessSlot {
+    child: Option<Child>,
+    closing: bool,
+}
+
+enum ProcessState {
+    Running,
+    Exited(ExitStatus),
+    Gone,
+}
+
+impl EngineProcess {
+    fn slot(&self) -> MutexGuard<'_, ProcessSlot> {
+        self.slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// True once the app is quitting.
+    pub fn is_closing(&self) -> bool {
+        self.slot().closing
+    }
+
+    /// The one exit path of the app: no server starts after this call, and the
+    /// running one is asked to finish, then killed after `grace`.
+    pub fn shut_down(&self, grace: Duration) {
+        self.slot().closing = true;
+        self.stop(grace);
+    }
+
+    /// Asks the server to finish, so it closes its database, and kills it only
+    /// when it does not within `grace`. The child stays in the slot until it is
+    /// gone: quitting while the supervisor stops a hanging server waits for
+    /// that server too, instead of leaving it behind.
+    fn stop(&self, grace: Duration) {
+        let asked = match self.slot().child.as_ref() {
+            Some(child) => request_exit(child),
+            None => return,
+        };
+        if asked && self.wait_until_gone(grace) {
+            return;
+        }
+        if let Some(child) = self.slot().child.as_mut() {
+            let _ = child.kill();
+        }
+        self.wait_until_gone(KILL_WAIT);
+    }
+
+    fn wait_until_gone(&self, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        while matches!(self.state(), ProcessState::Running) {
+            if Instant::now() >= deadline {
+                return false;
+            }
+            thread::sleep(EXIT_POLL_INTERVAL);
+        }
+        true
+    }
+
+    /// Reads the process and reaps it when it has exited.
+    fn state(&self) -> ProcessState {
+        let mut slot = self.slot();
+        let Some(child) = slot.child.as_mut() else { return ProcessState::Gone };
+        match child.try_wait() {
+            Ok(None) => ProcessState::Running,
+            Ok(Some(status)) => {
+                slot.child = None;
+                ProcessState::Exited(status)
+            }
+            Err(_) => {
+                slot.child = None;
+                ProcessState::Gone
+            }
+        }
+    }
+}
+
+/// Sends SIGTERM. False when the system has no such request (Windows).
+#[cfg(unix)]
+fn request_exit(child: &Child) -> bool {
+    unsafe extern "C" {
+        fn kill(pid: i32, signal: i32) -> i32;
+    }
+    const SIGTERM: i32 = 15;
+    let Ok(pid) = i32::try_from(child.id()) else { return false };
+    // SAFETY: a plain system call without pointers. The child is not reaped
+    // yet, so its process id cannot belong to another process.
+    unsafe { kill(pid, SIGTERM) == 0 }
+}
+
+#[cfg(not(unix))]
+fn request_exit(_child: &Child) -> bool {
+    false
+}
+
 /// Keeps one standalone server process alive. The app injects paths once, calls
-/// `start` at launch, `ensure_running` when it notices the engine is gone, and
-/// `stop` when the app quits.
+/// `start` at launch and `monitor_once` every few seconds from the same
+/// background thread; the quit path stops the shared [`EngineProcess`].
 pub struct EmbeddedEngine {
     paths: EnginePaths,
     options: EngineOptions,
-    child: Option<Child>,
+    process: Arc<EngineProcess>,
+    ready_since: Option<Instant>,
+    last_ping: Option<Instant>,
+    missed_pings: u32,
     origin: Option<String>,
     restarts_used: u32,
     launch_attempts: u32,
     local_secret: String,
     output_log: Option<EngineOutputLog>,
+    /// Why the last launch could not use the saved data.
+    data_notice: Option<&'static str>,
 }
 
 impl EmbeddedEngine {
-    pub fn new(paths: EnginePaths, options: EngineOptions) -> Self {
+    pub fn new(paths: EnginePaths, options: EngineOptions, process: Arc<EngineProcess>, local_secret: String) -> Self {
         Self {
             paths,
             options,
-            child: None,
+            process,
+            ready_since: None,
+            last_ping: None,
+            missed_pings: 0,
             origin: None,
             restarts_used: 0,
             launch_attempts: 0,
-            local_secret: new_local_secret(),
+            local_secret,
             output_log: None,
+            data_notice: None,
         }
     }
 
@@ -149,11 +348,17 @@ impl EmbeddedEngine {
         self.launch()
     }
 
-    /// Starts the engine again after it exited, up to
-    /// [`MAX_AUTOMATIC_RESTARTS`] times after the initial launch.
+    /// Starts the engine again after it exited or stopped answering, up to
+    /// [`MAX_AUTOMATIC_RESTARTS`] times until it runs stably again.
     pub fn ensure_running(&mut self) -> Result<(), EngineError> {
-        if self.is_running() {
+        if self.answers() {
             return Ok(());
+        }
+        // A server that hangs still holds the port and the database.
+        self.stop();
+        // A newer database stays newer: another launch would only repeat it.
+        if self.data_notice == Some(NEWER_DATABASE_NOTICE) {
+            return Err(EngineError::NewerDatabase);
         }
         if self.restarts_used >= MAX_AUTOMATIC_RESTARTS {
             return Err(EngineError::RestartLimit);
@@ -162,52 +367,70 @@ impl EmbeddedEngine {
         self.launch().map(|_| ())
     }
 
+    /// What to tell the person while the engine is down. It stays plain and
+    /// never includes a path or a process error.
+    pub fn notice(&self) -> &'static str {
+        self.data_notice.unwrap_or(ENGINE_UNAVAILABLE_NOTICE)
+    }
+
+    /// The part of [`Self::notice`] that is about the saved data.
+    pub fn data_notice(&self) -> Option<&'static str> {
+        self.data_notice
+    }
+
+    /// The folder of the server copy this engine runs.
+    pub fn server_dir(&self) -> &Path {
+        &self.paths.server_dir
+    }
+
     /// The actual `http://127.0.0.1:<port>` the server was last ready on.
     pub fn origin(&self) -> Option<&str> {
         self.origin.as_deref()
     }
 
-    /// Per-app-launch credential shared only with the standalone engine.
-    pub fn local_secret(&self) -> &str {
-        &self.local_secret
-    }
-
     /// Whether the child process is still running. This reaps an exited child.
     pub fn is_running(&mut self) -> bool {
-        let exited = match self.child.as_mut() {
-            Some(child) => match child.try_wait() {
-                Ok(None) => return true,
-                Ok(Some(_)) | Err(_) => true,
-            },
-            None => false,
-        };
-        if exited {
-            self.child = None;
-            self.origin = None;
+        if matches!(self.process.state(), ProcessState::Running) {
+            return true;
         }
+        self.origin = None;
         false
     }
 
-    /// Stops the child and waits for it to be reaped.
-    pub fn stop(&mut self) {
-        self.origin = None;
-        let Some(mut child) = self.child.take() else { return };
-        let _ = child.kill();
-        let deadline = Instant::now() + self.options.shutdown_grace;
-        loop {
-            match child.try_wait() {
-                Ok(Some(_)) => return,
-                Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(20)),
-                Ok(None) => {
-                    let _ = child.wait();
-                    return;
-                }
-                Err(_) => {
-                    let _ = child.wait();
-                    return;
-                }
+    /// Whether the process runs and still answers. Asks its health endpoint at
+    /// most once per [`HealthPolicy::interval`]; only [`HealthPolicy::misses`]
+    /// silent answers in a row count as a hang.
+    pub fn answers(&mut self) -> bool {
+        if !self.is_running() {
+            return false;
+        }
+        let Some(origin) = self.origin.clone() else { return false };
+        let due =
+            self.missed_pings > 0 || self.last_ping.is_none_or(|last| last.elapsed() >= self.options.health.interval);
+        if due && self.missed_pings < self.options.health.misses {
+            self.last_ping = Some(Instant::now());
+            if ping(&origin, &self.local_secret, self.options.health.timeout) {
+                self.missed_pings = 0;
+            } else {
+                self.missed_pings += 1;
+                log::warn!("embedded engine missed health check {}", self.missed_pings);
             }
         }
+        if self.missed_pings >= self.options.health.misses {
+            return false;
+        }
+        if self.missed_pings == 0
+            && self.ready_since.is_some_and(|since| since.elapsed() >= self.options.health.stable_after)
+        {
+            self.restarts_used = 0;
+        }
+        true
+    }
+
+    /// Stops the child: asks it first, kills it after the grace.
+    pub fn stop(&mut self) {
+        self.origin = None;
+        self.process.stop(self.options.shutdown_grace);
     }
 
     /// Automatic restarts already used, for the app's status view.
@@ -224,14 +447,26 @@ impl EmbeddedEngine {
         self.launch_attempts += 1;
         let port = select_port(self.options.preferred_port)?;
         let database = self.prepare_database()?;
-        let mut child = self.spawn(port, &database)?;
+        let process = Arc::clone(&self.process);
+        {
+            // Under the lock, so quitting either sees this child or stops it
+            // from being born.
+            let mut slot = process.slot();
+            if slot.closing {
+                return Err(EngineError::Closing);
+            }
+            slot.child = Some(self.spawn(port, &database)?);
+        }
         let origin = loopback_origin(port);
-        if let Err(error) = wait_until_healthy(&mut child, &origin, &self.local_secret, self.options.startup_timeout) {
-            let _ = child.kill();
-            let _ = child.wait();
+        if let Err(error) = wait_until_healthy(&process, &origin, &self.local_secret, self.options.startup_timeout) {
+            process.stop(self.options.shutdown_grace);
+            self.data_notice = error.data_notice();
             return Err(error);
         }
-        self.child = Some(child);
+        self.data_notice = None;
+        self.missed_pings = 0;
+        self.ready_since = Some(Instant::now());
+        self.last_ping = self.ready_since;
         self.origin = Some(origin.clone());
         Ok(origin)
     }
@@ -301,11 +536,12 @@ impl Drop for EmbeddedEngine {
     }
 }
 
-fn loopback_origin(port: u16) -> String {
+pub fn loopback_origin(port: u16) -> String {
     format!("http://{LOOPBACK_HOST}:{port}")
 }
 
-fn new_local_secret() -> String {
+/// Per-app-launch credential shared only with the standalone engine.
+pub fn new_local_secret() -> String {
     format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple())
 }
 
@@ -343,18 +579,31 @@ fn select_port(preferred: u16) -> Result<u16, EngineError> {
     }
 }
 
-fn wait_until_healthy(child: &mut Child, origin: &str, secret: &str, timeout: Duration) -> Result<(), EngineError> {
-    let deadline = Instant::now() + timeout;
+/// One health request: the server answers a fresh challenge with this launch's
+/// secret, so another program on the port never counts.
+fn ping(origin: &str, secret: &str, timeout: Duration) -> bool {
     let challenge = new_local_secret();
-    let health_path = format!("{HEALTH_PATH}?challenge={challenge}");
+    http_request(origin, "GET", &format!("{HEALTH_PATH}?challenge={challenge}"), None, timeout)
+        .is_ok_and(|response| response.status == 200 && health_proof_matches(&response.body, &challenge, secret))
+}
+
+fn wait_until_healthy(
+    process: &EngineProcess,
+    origin: &str,
+    secret: &str,
+    timeout: Duration,
+) -> Result<(), EngineError> {
+    let deadline = Instant::now() + timeout;
     loop {
-        if let Ok(Some(status)) = child.try_wait() {
-            return Err(EngineError::Exited(status));
+        match process.state() {
+            ProcessState::Running => {}
+            // Only the quit path stops the child during a start.
+            _ if process.is_closing() => return Err(EngineError::Closing),
+            ProcessState::Exited(status) => return Err(EngineError::from_exit(status)),
+            ProcessState::Gone => return Err(EngineError::Closing),
         }
-        if let Ok(response) = http_request(origin, "GET", &health_path, None, HEALTH_REQUEST_TIMEOUT) {
-            if response.status == 200 && health_proof_matches(&response.body, &challenge, secret) {
-                return Ok(());
-            }
+        if ping(origin, secret, HEALTH_REQUEST_TIMEOUT) {
+            return Ok(());
         }
         if Instant::now() >= deadline {
             return Err(EngineError::Timeout(timeout));
@@ -474,35 +723,41 @@ fn invalid_input(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
 
-/// User-facing guidance stays plain and never includes a path or process error.
-pub fn learner_notice() -> &'static str {
-    ENGINE_UNAVAILABLE_NOTICE
-}
-
 /// What one monitor iteration observed. The app's monitor loop and the
 /// regression tests share this function, so the tested path is the shipped one.
 pub enum MonitorOutcome {
-    /// The child was still running; nothing had to be done.
+    /// The server still answers; nothing had to be done.
     Running,
     /// The engine was restarted; the value is the new loopback origin.
     Recovered(String),
     /// The engine stayed down and the plain learner notice was delivered
     /// through the app's notice sink.
     NoticeDelivered,
+    /// The app is quitting; the monitor ends.
+    Closing,
 }
 
-/// One iteration of the production monitor: restart a dead engine within the
-/// retry bound, otherwise deliver the plain notice through `notify`. The app's
-/// background loop calls this every few seconds; `stop_engine` (app exit) sets
-/// the stopping flag first so no restart is attempted while quitting.
-pub fn monitor_once(engine: &mut EmbeddedEngine, notify: &mut dyn FnMut(&str)) -> MonitorOutcome {
-    if engine.is_running() {
+/// One iteration of the production monitor: restart a dead or hanging engine
+/// within the retry bound, otherwise deliver the plain notice through
+/// `notify`. The app's background loop calls this every few seconds; `offline`
+/// runs before a restart, while the server does not answer.
+pub fn monitor_once(
+    engine: &mut EmbeddedEngine,
+    offline: &mut dyn FnMut(),
+    notify: &mut dyn FnMut(&str),
+) -> MonitorOutcome {
+    if engine.process.is_closing() {
+        return MonitorOutcome::Closing;
+    }
+    if engine.answers() {
         return MonitorOutcome::Running;
     }
+    offline();
     match engine.ensure_running() {
         Ok(()) => MonitorOutcome::Recovered(engine.origin().unwrap_or_default().to_owned()),
+        Err(_) if engine.process.is_closing() => MonitorOutcome::Closing,
         Err(_) => {
-            notify(learner_notice());
+            notify(engine.notice());
             MonitorOutcome::NoticeDelivered
         }
     }
@@ -510,8 +765,8 @@ pub fn monitor_once(engine: &mut EmbeddedEngine, notify: &mut dyn FnMut(&str)) -
 
 /// The shared production exit path: stop the child and reap it. Called from
 /// the app's exit handler and exercised by the regression tests.
-pub fn shutdown_for_exit(engine: &mut EmbeddedEngine) {
-    engine.stop();
+pub fn shutdown_for_exit(process: &EngineProcess) {
+    process.shut_down(SHUTDOWN_GRACE);
 }
 
 #[cfg(test)]
@@ -526,6 +781,11 @@ mod tests {
     const STUB_ENV: &str = "GLOSS_ENGINE_TEST_STUB";
     const FAIL_ENV: &str = "GLOSS_ENGINE_TEST_FAIL";
     const NO_PROOF_ENV: &str = "GLOSS_ENGINE_TEST_NO_PROOF";
+    /// The stub stops answering for good once a file named "hang" appears in
+    /// its working folder.
+    const HANG_ENV: &str = "GLOSS_ENGINE_TEST_HANG";
+    /// The stub ignores SIGTERM.
+    const DEAF_ENV: &str = "GLOSS_ENGINE_TEST_DEAF";
 
     #[test]
     fn health_readiness_exposes_the_loopback_origin() {
@@ -569,12 +829,12 @@ mod tests {
 
         let preferred = preferred_port_from_origin(Some(&previous_origin), 43180);
         assert_eq!(preferred, previous_port);
-        let mut second = EmbeddedEngine::new(
+        let mut second = new_engine(
             first.paths.clone(),
             EngineOptions {
                 preferred_port: preferred,
                 startup_timeout: Duration::from_secs(5),
-                shutdown_grace: Duration::from_secs(2),
+                ..EngineOptions::default()
             },
         );
         let next_origin = second.start().expect("restart on the remembered free port");
@@ -678,7 +938,7 @@ mod tests {
         let (mut engine, root) = test_engine("embedded_server_stub", &[(STUB_ENV, "1")], 0);
         let origin = engine.start().expect("the stub server should become ready");
         let port: u16 = origin.rsplit_once(':').expect("origin port").1.parse().expect("numeric port");
-        if let Some(child) = engine.child.as_mut() {
+        if let Some(child) = engine.process.slot().child.as_mut() {
             let _ = child.kill();
         }
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -696,13 +956,13 @@ mod tests {
             thread::sleep(Duration::from_millis(100));
         }
         let mut notices: Vec<String> = Vec::new();
-        match monitor_once(&mut engine, &mut |notice| notices.push(notice.to_owned())) {
+        match monitor_once(&mut engine, &mut || {}, &mut |notice| notices.push(notice.to_owned())) {
             MonitorOutcome::Recovered(_) => {}
             _ => panic!("the shared monitor entry point restarts the crashed stub"),
         }
         assert!(notices.is_empty(), "no notice while a restart succeeds");
         assert!(engine.is_running(), "the restarted stub is alive");
-        shutdown_for_exit(&mut engine);
+        shutdown_for_exit(&engine.process);
         assert!(!engine.is_running(), "the shared exit path reaps the child");
         let _ = fs::remove_dir_all(root);
     }
@@ -715,7 +975,7 @@ mod tests {
             assert!(engine.ensure_running().is_err());
         }
         let mut notices: Vec<String> = Vec::new();
-        match monitor_once(&mut engine, &mut |notice| notices.push(notice.to_owned())) {
+        match monitor_once(&mut engine, &mut || {}, &mut |notice| notices.push(notice.to_owned())) {
             MonitorOutcome::NoticeDelivered => {}
             _ => panic!("the shared monitor entry point delivers the notice after the restart bound"),
         }
@@ -728,7 +988,7 @@ mod tests {
         let (mut engine, root) = test_engine("embedded_server_stub", &[(STUB_ENV, "1")], 0);
         let origin = engine.start().expect("the stub server should become ready");
         let port: u16 = origin.rsplit_once(':').expect("origin port").1.parse().expect("numeric port");
-        shutdown_for_exit(&mut engine);
+        shutdown_for_exit(&engine.process);
         assert!(!engine.is_running(), "the shared exit path reaps the child");
         assert!(engine.origin().is_none());
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -746,79 +1006,76 @@ mod tests {
     }
 
     /// Guards the production wiring in `lib.rs` that headless tests cannot
-    /// execute: the app's setup closure must launch the embedded server and
-    /// start the engine monitor, the monitor callback must publish the notice
-    /// into `account.notice` with `state::publish` on the
-    /// `MonitorOutcome::NoticeDelivered` branch, and the exact
-    /// `ExitRequested { code: Some(_) } | Exit` arm must stop the engine.
-    /// Removing any of those call sites fails this test. The checks match
-    /// semantic call sites in whitespace-stripped source, not formatting.
+    /// execute: setup builds the menu bar icon and only then hands the server
+    /// to its own thread, that thread starts and watches it, a spent retry
+    /// bound stores and publishes the notice, and the exact
+    /// `ExitRequested { code: Some(_) } | Exit` arm stops the server. Removing
+    /// any of those call sites fails this test. The checks match semantic call
+    /// sites in whitespace-stripped source, not formatting.
     fn assert_production_wiring_connected(source: &str) {
-        let lib: String = source.chars().filter(|c| !c.is_whitespace()).collect();
-        let setup = lib.split(".setup(|app|").nth(1).expect("the app has a setup closure");
-        let setup = setup.split(".on_window_event").next().expect("the setup closure ends");
-        assert!(setup.contains("engine.start()"), "setup launches the embedded server");
-        assert!(setup.contains("start_engine_monitor("), "setup starts the engine monitor");
-        let monitor = lib.split("fnstart_engine_monitor(").nth(1).expect("the app has an engine monitor loop");
-        let monitor = monitor.split("fnstop_engine(").next().expect("the monitor loop ends");
-        for site in ["monitor_once(engine", "NoticeDelivered", "state::publish"] {
-            assert!(monitor.contains(site), "the monitor loop wires {site}");
+        fn body<'a>(lib: &'a str, start: &str, end: &str) -> &'a str {
+            let tail = lib.split(start).nth(1).unwrap_or_else(|| panic!("lib.rs has {start}"));
+            tail.split(end).next().unwrap_or_else(|| panic!("{start} ends at {end}"))
         }
-        let callback_at = monitor.find("monitor_once(engine").expect("the monitor callback");
-        let callback_tail = &monitor[callback_at..];
-        let callback_end = callback_tail.find("MonitorOutcome::Running").expect("the callback result match");
-        let callback = &callback_tail[..callback_end];
-        assert!(
-            callback.contains("account.notice=Some(notice.into())"),
-            "the monitor callback stores its notice in account state"
-        );
-        let delivered =
-            monitor.split("MonitorOutcome::NoticeDelivered=>").nth(1).expect("the monitor's exhausted-retry outcome");
-        let delivered = delivered.split('}').next().expect("the end of the outcome match");
-        assert!(delivered.contains("Ok(String::new())"), "the exhausted-retry outcome reaches the notice branch");
-        let notice_branch = monitor.split("Ok(_)=>").nth(1).expect("the published notice branch");
-        let notice_branch = notice_branch.split("Err(error)=>").next().expect("the end of the notice branch");
-        assert!(
-            notice_branch.contains("account.notice=Some(engine::learner_notice().into())")
-                && notice_branch.contains("state::publish(&app)"),
-            "the exhausted-retry notice is published to the app state"
-        );
-        let exit = lib
-            .split("ExitRequested{code:Some(_),..}|RunEvent::Exit=>")
-            .nth(1)
-            .expect("the app handles the real exit arm");
-        let exit = exit.split("RunEvent::Opened").next().expect("the exit arm ends");
+        let lib: String = source.chars().filter(|c| !c.is_whitespace()).collect();
+        let setup = body(&lib, ".setup(move|app|", ".on_window_event");
+        let icon = setup.find("tray::build(").expect("setup builds the menu bar icon");
+        let start = setup.find("start_engine(handle.clone()").expect("setup starts the engine thread");
+        assert!(icon < start, "the icon comes before the server");
+        for blocking in ["engine_paths(", "engine.start()", "thread::sleep"] {
+            assert!(!setup.contains(blocking), "setup never waits for {blocking}");
+        }
+        let thread = body(&lib, "fnstart_engine(", "fnengine_started(");
+        for site in ["thread::spawn", "engine.start()", "engine_started(&app", "monitor_engine(&app"] {
+            assert!(thread.contains(site), "the engine thread wires {site}");
+        }
+        let prune = "engine_cleanup::prune_in_background(";
+        let started = body(thread, "matchengine.start(){", "Err(EngineError::Closing)");
+        assert!(started.contains(prune), "old copies go after the new server answered");
+        assert_eq!(thread.matches(prune).count(), 1, "and never after a failed start");
+        let paths = body(&lib, "fnengine_paths(", "fnplatform_engine_environment(");
+        assert!(paths.contains("engine_orphans::stop_orphans_and_log("), "a left server is stopped first");
+        assert!(!paths.contains("engine_cleanup::"), "nothing is removed before the new server runs");
+        let monitor = body(&lib, "fnmonitor_engine(", "fnstop_engine(");
+        let once = body(monitor, "monitor_once(engine", "matchoutcome");
+        assert!(once.contains("mark_engine_offline(app)"), "checks stop asking a server that is down");
+        assert!(once.contains("account.notice=Some(notice.into())"), "the callback stores its notice");
+        let delivered = monitor.split("MonitorOutcome::NoticeDelivered=>").nth(1).expect("the spent retry bound");
+        assert!(delivered.contains("state::publish(app)"), "the stored notice is published to the app state");
+        let exit = body(&lib, "ExitRequested{code:Some(_),..}|RunEvent::Exit=>", "RunEvent::Opened");
         assert!(exit.contains("stop_engine("), "the exit arm stops the engine");
     }
+
     #[test]
     fn production_wiring_call_sites_stay_connected() {
         assert_production_wiring_connected(include_str!("lib.rs"));
     }
+
     #[test]
     fn production_wiring_guard_rejects_disconnected_call_sites() {
         let source = include_str!("lib.rs");
-        let without_start = source.replacen("engine.start()", "engine.start_removed()", 1);
-        let without_monitor =
-            source.replacen("start_engine_monitor(handle.clone())", "start_engine_monitor_removed(handle.clone())", 1);
-        let without_exit = source.replacen("stop_engine(app)", "stop_engine_removed(app)", 1);
-        let without_callback_notice =
-            source.replacen("account.notice = Some(notice.into())", "account.notice = None", 1);
-
-        let notice_start = source.find("Ok(_) =>").expect("the exhausted-retry notice branch");
-        let publish_start = notice_start
-            + source[notice_start..].find("state::publish(&app)").expect("the notice branch publishes app state");
-        let mut without_notice_publish = source.to_owned();
-        without_notice_publish
-            .replace_range(publish_start..publish_start + "state::publish(&app)".len(), "state::publish_removed(&app)");
-
+        let delivered = source.find("MonitorOutcome::NoticeDelivered =>").expect("the spent retry bound");
+        let mut without_publish = source.to_owned();
+        let publish = delivered + source[delivered..].find("state::publish(app)").expect("the published notice");
+        without_publish.replace_range(publish..publish + "state::publish(app)".len(), "state::publish_removed(app)");
+        let swap = |from: &str, to: &str| {
+            assert!(source.contains(from), "lib.rs has {from}");
+            source.replacen(from, to, 1)
+        };
+        let in_monitor = {
+            let monitor = source.find("fn monitor_engine(").expect("the monitor");
+            let (head, tail) = source.split_at(monitor);
+            format!("{head}{}", tail.replacen("account.notice = Some(notice.into())", "account.notice = None", 1))
+        };
         for (connection, mutated) in [
-            ("engine startup", without_start),
-            ("monitor startup", without_monitor),
-            ("app exit", without_exit),
-            ("monitor callback notice", without_callback_notice),
-            ("notice publication", without_notice_publish),
+            ("engine thread", swap("start_engine(handle.clone()", "start_engine_removed(handle.clone()")),
+            ("engine start", swap("engine.start()", "engine.start_removed()")),
+            ("monitor", swap("monitor_engine(&app", "monitor_engine_removed(&app")),
+            ("app exit", swap("stop_engine(app)", "stop_engine_removed(app)")),
+            ("a waiting setup", swap("tray::build(&handle)?;", "thread::sleep(WAIT); tray::build(&handle)?;")),
+            ("monitor callback notice", in_monitor),
+            ("notice publication", without_publish),
         ] {
-            assert_ne!(mutated, source, "the {connection} mutation must alter lib.rs");
             assert!(
                 std::panic::catch_unwind(|| assert_production_wiring_connected(&mutated)).is_err(),
                 "the wiring guard rejects a missing {connection} connection"
@@ -828,12 +1085,163 @@ mod tests {
 
     #[test]
     fn startup_failures_have_plain_recovery_guidance() {
-        let notice = learner_notice();
+        let notice = ENGINE_UNAVAILABLE_NOTICE;
         assert!(notice.starts_with("The local gloss engine could not start."));
         assert!(notice.contains("Restart gloss"));
         assert!(notice.contains("reinstall the app"));
         assert!(!notice.contains("localhost:"));
         assert_eq!(MAX_AUTOMATIC_RESTARTS, 2);
+    }
+
+    #[test]
+    fn a_newer_database_is_explained_at_once_and_never_retried() {
+        let (mut engine, root) = test_engine("failing_server_stub", &[(FAIL_ENV, "78")], 0);
+        let started = Instant::now();
+        assert!(matches!(engine.start(), Err(EngineError::NewerDatabase)));
+        assert!(started.elapsed() < engine.options.startup_timeout, "no waiting for the startup timeout");
+        assert_eq!(engine.notice(), NEWER_DATABASE_NOTICE);
+        let mut notices: Vec<String> = Vec::new();
+        for _ in 0..3 {
+            assert!(matches!(
+                monitor_once(&mut engine, &mut || {}, &mut |notice| notices.push(notice.to_owned())),
+                MonitorOutcome::NoticeDelivered
+            ));
+        }
+        assert_eq!(notices, vec![NEWER_DATABASE_NOTICE.to_owned(); 3]);
+        assert_eq!(engine.launch_attempts(), 1);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_failed_backup_keeps_its_own_notice_after_the_retries() {
+        let (mut engine, root) = test_engine("failing_server_stub", &[(FAIL_ENV, "74")], 0);
+        assert!(matches!(engine.start(), Err(EngineError::BackupFailed)));
+        let mut notices: Vec<String> = Vec::new();
+        for _ in 0..=MAX_AUTOMATIC_RESTARTS {
+            monitor_once(&mut engine, &mut || {}, &mut |notice| notices.push(notice.to_owned()));
+        }
+        assert_eq!(notices.last().map(String::as_str), Some(BACKUP_FAILED_NOTICE));
+        assert_eq!(engine.launch_attempts(), 1 + MAX_AUTOMATIC_RESTARTS);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    /// The quit path runs on another thread than the start, as in the app.
+    fn quit_during_start(environment: &[(&str, &str)]) -> (Duration, Result<String, EngineError>) {
+        let (mut engine, root) = test_engine("embedded_server_stub", environment, 0);
+        engine.options.startup_timeout = Duration::from_secs(30);
+        let process = Arc::clone(&engine.process);
+        let start = thread::spawn(move || {
+            let result = engine.start();
+            (result, engine.launch_attempts(), engine.ensure_running())
+        });
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while process.slot().child.is_none() {
+            assert!(Instant::now() < deadline, "the server process starts");
+            thread::sleep(Duration::from_millis(5));
+        }
+        thread::sleep(Duration::from_millis(300));
+        let quitting = Instant::now();
+        shutdown_for_exit(&process);
+        let took = quitting.elapsed();
+        let (result, attempts, again) = start.join().expect("the start thread ends");
+        assert_eq!(attempts, 1);
+        assert!(matches!(again, Err(EngineError::Closing)), "nothing starts once the app is quitting");
+        assert!(process.slot().child.is_none());
+        let _ = fs::remove_dir_all(root);
+        (took, result)
+    }
+
+    #[test]
+    fn quitting_during_a_start_does_not_wait_for_the_server() {
+        let (took, result) = quit_during_start(&[(STUB_ENV, "1"), (NO_PROOF_ENV, "1")]);
+        assert!(matches!(result, Err(EngineError::Closing)));
+        assert!(took < Duration::from_secs(3), "quit took {took:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn quitting_kills_a_server_that_ignores_the_request_within_three_seconds() {
+        let (took, result) = quit_during_start(&[(STUB_ENV, "1"), (NO_PROOF_ENV, "1"), (DEAF_ENV, "1")]);
+        assert!(matches!(result, Err(EngineError::Closing)));
+        assert!(took >= SHUTDOWN_GRACE, "it was asked first: {took:?}");
+        assert!(took < Duration::from_secs(3), "quit took {took:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stopping_asks_the_server_before_killing_it() {
+        use std::os::unix::process::ExitStatusExt;
+        let mut child = Command::new("/bin/sleep").arg("30").spawn().expect("start a process");
+        assert!(request_exit(&child));
+        let status = child.wait().expect("the exit status");
+        assert_eq!(status.signal(), Some(15), "SIGTERM ended it, not SIGKILL");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn quitting_while_a_hanging_server_is_stopped_leaves_no_process_behind() {
+        let (mut engine, root) = test_engine("embedded_server_stub", &[(STUB_ENV, "1"), (DEAF_ENV, "1")], 0);
+        engine.start().expect("the stub server becomes ready");
+        let process = Arc::clone(&engine.process);
+        let supervisor = thread::spawn(move || engine.stop());
+        thread::sleep(Duration::from_millis(200));
+        assert!(process.slot().child.is_some(), "the supervisor still waits for the server");
+        let quitting = Instant::now();
+        shutdown_for_exit(&process);
+        assert!(process.slot().child.is_none(), "the app ends only after the server is gone");
+        assert!(quitting.elapsed() < Duration::from_secs(3));
+        supervisor.join().expect("the supervisor ends");
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_hanging_server_is_noticed_and_restarted() {
+        let (mut engine, root) = test_engine("embedded_server_stub", &[(STUB_ENV, "1"), (HANG_ENV, "1")], 0);
+        engine.options.health = HealthPolicy {
+            interval: Duration::ZERO,
+            timeout: Duration::from_millis(200),
+            misses: 3,
+            stable_after: Duration::from_secs(600),
+        };
+        engine.start().expect("the stub server becomes ready");
+        let hung = root.join("server").join("hang");
+        assert!(matches!(monitor_once(&mut engine, &mut || {}, &mut |_| {}), MonitorOutcome::Running));
+        fs::write(&hung, "").expect("make the server hang");
+
+        let mut offline = 0;
+        for _ in 0..2 {
+            assert!(
+                matches!(monitor_once(&mut engine, &mut || offline += 1, &mut |_| {}), MonitorOutcome::Running),
+                "one slow answer is not a hang"
+            );
+        }
+        assert_eq!(offline, 0);
+        assert!(engine.is_running(), "the process itself is alive");
+        fs::remove_file(&hung).expect("the next server answers");
+        // The hung stub keeps its silence; only a new process reads the file.
+        let outcome = monitor_once(&mut engine, &mut || offline += 1, &mut |_| {});
+        assert!(matches!(outcome, MonitorOutcome::Recovered(_)));
+        assert_eq!(offline, 1);
+        assert_eq!(engine.restarts_used(), 1);
+        assert!(matches!(monitor_once(&mut engine, &mut || {}, &mut |_| {}), MonitorOutcome::Running));
+        engine.stop();
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_stable_run_clears_the_used_restarts() {
+        let (mut engine, root) = test_engine("embedded_server_stub", &[(STUB_ENV, "1")], 0);
+        engine.options.health.stable_after = Duration::from_secs(600);
+        engine.start().expect("the stub server becomes ready");
+        engine.restarts_used = MAX_AUTOMATIC_RESTARTS;
+        assert!(engine.answers());
+        assert_eq!(engine.restarts_used(), MAX_AUTOMATIC_RESTARTS, "a young server keeps the count");
+        engine.options.health.stable_after = Duration::ZERO;
+        assert!(engine.answers());
+        assert_eq!(engine.restarts_used(), 0);
+        assert_eq!(HealthPolicy::default().stable_after, Duration::from_secs(600));
+        engine.stop();
+        let _ = fs::remove_dir_all(root);
     }
 
     /// Serves the endpoints the supervisor and the app exercise. It runs only
@@ -846,20 +1254,31 @@ mod tests {
         serve_stub();
     }
 
-    /// Exits immediately so the supervisor sees a failed launch. It runs only
-    /// when a test spawns this binary with `FAIL_ENV` set.
+    /// Exits immediately with the code in `FAIL_ENV`, so the supervisor sees a
+    /// failed launch. It runs only when a test spawns this binary with it set.
     #[test]
     fn failing_server_stub() {
-        if env::var_os(FAIL_ENV).is_some() {
-            process::exit(1);
+        if let Ok(code) = env::var(FAIL_ENV) {
+            process::exit(code.parse().expect("a numeric exit code"));
         }
     }
 
     fn serve_stub() -> ! {
+        #[cfg(unix)]
+        if env::var_os(DEAF_ENV).is_some() {
+            unsafe extern "C" {
+                fn signal(signal: i32, handler: usize) -> usize;
+            }
+            // SAFETY: 1 is SIG_IGN; no handler code runs.
+            unsafe { signal(15, 1) };
+        }
         let port: u16 = env::var("PORT").expect("the supervisor sets PORT").parse().expect("numeric PORT");
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).expect("bind the stub server");
         for stream in listener.incoming() {
             let Ok(mut stream) = stream else { continue };
+            if env::var_os(HANG_ENV).is_some() && Path::new("hang").exists() {
+                thread::sleep(Duration::from_secs(60));
+            }
             let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
             let mut raw = Vec::new();
             let mut buffer = [0u8; 1024];
@@ -953,12 +1372,13 @@ mod tests {
                 .collect(),
         };
         fs::create_dir_all(&paths.server_dir).expect("create the test server directory");
-        let options = EngineOptions {
-            preferred_port,
-            startup_timeout: Duration::from_secs(5),
-            shutdown_grace: Duration::from_secs(2),
-        };
-        (EmbeddedEngine::new(paths, options), root)
+        let options =
+            EngineOptions { preferred_port, startup_timeout: Duration::from_secs(5), ..EngineOptions::default() };
+        (new_engine(paths, options), root)
+    }
+
+    fn new_engine(paths: EnginePaths, options: EngineOptions) -> EmbeddedEngine {
+        EmbeddedEngine::new(paths, options, Arc::default(), new_local_secret())
     }
 
     fn test_filter(name: &str) -> String {
@@ -1336,12 +1756,9 @@ mod production_path_tests {
             app_data_dir: data,
             environment: mock_model_environment(),
         };
-        let options = EngineOptions {
-            preferred_port: 0,
-            startup_timeout: Duration::from_secs(60),
-            shutdown_grace: Duration::from_secs(10),
-        };
-        (EmbeddedEngine::new(paths, options), root)
+        let options =
+            EngineOptions { preferred_port: 0, startup_timeout: Duration::from_secs(60), ..EngineOptions::default() };
+        (EmbeddedEngine::new(paths, options, super::Arc::default(), super::new_local_secret()), root)
     }
 
     fn json_body(response: &Response) -> serde_json::Value {
@@ -1421,7 +1838,7 @@ mod production_path_tests {
 
         // The real local-learner route backing the embedded app; only the
         // format-only mock configuration is present, with no live provider call.
-        let launch_secret = engine.local_secret().to_owned();
+        let launch_secret = engine.local_secret.clone();
         let refused_session = raw_request(
             &origin,
             "POST",
@@ -1587,7 +2004,7 @@ mod production_path_tests {
         // The same shared production exit path the app runs on quit.
         let port: u16 = origin.rsplit_once(':').expect("origin port").1.parse().expect("numeric port");
         let child_gone = {
-            shutdown_for_exit(&mut engine);
+            shutdown_for_exit(&engine.process);
             !engine.is_running() && engine.origin().is_none()
         };
         assert!(child_gone, "the exit path reaps the child");
@@ -1611,7 +2028,7 @@ mod production_path_tests {
     #[cfg(test)]
     impl EmbeddedEngine {
         fn kill_child_uncleanly_for_test(&mut self) {
-            if let Some(child) = self.child.as_mut() {
+            if let Some(child) = self.process.slot().child.as_mut() {
                 let _ = child.kill();
             }
         }
@@ -1653,7 +2070,7 @@ mod production_path_tests {
         engine.kill_child_uncleanly_for_test();
         wait_until_down(&mut engine, origin_port(&origin));
         let mut notices: Vec<String> = Vec::new();
-        let first = monitor_once(&mut engine, &mut |notice| notices.push(notice.to_owned()));
+        let first = monitor_once(&mut engine, &mut || {}, &mut |notice| notices.push(notice.to_owned()));
         let origin = match first {
             super::MonitorOutcome::Recovered(origin) => origin,
             _ => panic!("the monitor restarts the crashed engine"),
@@ -1664,7 +2081,7 @@ mod production_path_tests {
         // Crash #2 after readiness: the second restart also succeeds.
         engine.kill_child_uncleanly_for_test();
         wait_until_down(&mut engine, origin_port(&origin));
-        let second = monitor_once(&mut engine, &mut |notice| notices.push(notice.to_owned()));
+        let second = monitor_once(&mut engine, &mut || {}, &mut |notice| notices.push(notice.to_owned()));
         let origin = match second {
             super::MonitorOutcome::Recovered(origin) => origin,
             _ => panic!("the monitor restarts the crashed engine a second time"),
@@ -1678,7 +2095,7 @@ mod production_path_tests {
         // sink instead of restarting.
         engine.kill_child_uncleanly_for_test();
         wait_until_down(&mut engine, origin_port(&origin));
-        match monitor_once(&mut engine, &mut |notice| notices.push(notice.to_owned())) {
+        match monitor_once(&mut engine, &mut || {}, &mut |notice| notices.push(notice.to_owned())) {
             super::MonitorOutcome::NoticeDelivered => {}
             _ => panic!("the monitor notices the crash after the restart bound"),
         }
@@ -1689,8 +2106,74 @@ mod production_path_tests {
         assert!(matches!(engine.ensure_running(), Err(EngineError::RestartLimit)), "the bound holds");
 
         // Reap whatever the monitor left behind; the exit path is shared.
-        shutdown_for_exit(&mut engine);
+        shutdown_for_exit(&engine.process);
         assert!(!engine.is_running(), "the exit path reaps the child");
+        let _ = fs::remove_dir_all(root);
+    }
+
+    /// The whole path of a downgrade: the real server meets a database with a
+    /// migration it does not know.
+    #[test]
+    fn production_server_refuses_a_newer_database_and_says_so() {
+        let Some((node, server_dir)) = production_layout() else { return };
+        let (mut engine, root) = production_engine(&node, &server_dir, "newer");
+        engine.start().expect("the real standalone server becomes ready");
+        engine.stop();
+        let database = root.join("data").join("glossy.db");
+        let changed = std::process::Command::new(&node)
+            .args(["-e", "const { DatabaseSync } = require('node:sqlite'); const db = new DatabaseSync(process.argv[1]); db.exec(\"INSERT INTO schema_migrations VALUES ('9001_future.sql', 'now')\"); db.close();"])
+            .arg(&database)
+            .status()
+            .expect("run Node");
+        assert!(changed.success());
+        let before = fs::read(&database).expect("read the database");
+        assert!(matches!(engine.start(), Err(EngineError::NewerDatabase)));
+        assert_eq!(engine.notice(), super::NEWER_DATABASE_NOTICE);
+        assert!(fs::read(&database).expect("read the database again") == before, "the database is untouched");
+        let _ = fs::remove_dir_all(root);
+    }
+
+    /// Quitting right after a write, with a browser connection still open: the
+    /// real server ends within the promised time and its database is whole.
+    #[test]
+    fn production_exit_is_quick_and_keeps_the_database_whole() {
+        let Some((node, server_dir)) = production_layout() else { return };
+        let (mut engine, root) = production_engine(&node, &server_dir, "exit");
+        let starting = Instant::now();
+        let origin = engine.start().expect("the real standalone server becomes ready");
+        eprintln!("the real server was ready after {:?}", starting.elapsed());
+        let address = SocketAddr::from((Ipv4Addr::LOCALHOST, origin_port(&origin)));
+        let mut open = TcpStream::connect_timeout(&address, Duration::from_secs(5)).expect("a browser connection");
+        open.write_all(b"GET /api/health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: keep-alive\r\n\r\n")
+            .expect("ask over the kept connection");
+        assert!(open.read(&mut [0u8; 512]).expect("an answer") > 0);
+        let secret = engine.local_secret.clone();
+        let session = raw_request(
+            &origin,
+            "POST",
+            "/api/access/local/desktop",
+            &[
+                ("Origin", &origin_header(&origin)),
+                ("Content-Type", "application/json"),
+                ("X-Gloss-Local-Secret", &secret),
+            ],
+            Some(b"{}"),
+        );
+        assert_eq!(session.status, 200);
+
+        let quitting = Instant::now();
+        shutdown_for_exit(&engine.process);
+        let took = quitting.elapsed();
+        eprintln!("the real server was gone after {took:?}");
+        assert!(took < Duration::from_secs(3), "quit took {took:?}");
+        assert!(!engine.is_running());
+
+        let check = std::process::Command::new(&node)
+            .args(["-e", "const { DatabaseSync } = require('node:sqlite'); const db = new DatabaseSync(process.argv[1]); console.log(db.prepare('PRAGMA integrity_check').get().integrity_check, db.prepare('SELECT count(*) AS n FROM learners').get().n);"])
+            .arg(root.join("data").join("glossy.db"))
+            .output()
+            .expect("run Node");
+        assert_eq!(String::from_utf8_lossy(&check.stdout).trim(), "ok 1");
         let _ = fs::remove_dir_all(root);
     }
 

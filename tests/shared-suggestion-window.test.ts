@@ -546,6 +546,14 @@ describe("suggestion window empty state", () => {
     expect(box.textContent).toContain("No suggestions in this text.");
   });
 
+  it("says why the text was not checked and never that all is good", () => {
+    const box = root();
+    drawWindow(box, { items: [], index: 0, notChecked: "gloss could not reach its server." });
+    expect(box.textContent).toContain("gloss could not reach its server.");
+    expect(box.textContent).not.toContain("All good");
+    expect(box.textContent).not.toContain("No suggestions in this text.");
+  });
+
   it("says checking instead of all good while text is checked", () => {
     const box = root();
     drawWindow(box, { items: [], index: 0, checking: true });

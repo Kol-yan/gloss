@@ -577,6 +577,23 @@ impl Platform for MacPlatform {
             .and_then(|running| running.localizedName().map(|name| name.to_string()))
     }
 
+    fn running_app_names(&self) -> Vec<String> {
+        let own_pid = std::process::id() as i32;
+        let mut names: Vec<String> = NSWorkspace::sharedWorkspace()
+            .runningApplications()
+            .iter()
+            .filter(|app| {
+                app.processIdentifier() != own_pid
+                    && app.activationPolicy() == objc2_app_kit::NSApplicationActivationPolicy::Regular
+            })
+            .filter_map(|app| app.localizedName().map(|name| name.to_string()))
+            .filter(|name| !name.trim().is_empty())
+            .collect();
+        names.sort_by_key(|name| name.to_lowercase());
+        names.dedup();
+        names
+    }
+
     fn app_presentation(&self, app: FocusedApp) -> AppPresentation {
         let Some(running) = NSRunningApplication::runningApplicationWithProcessIdentifier(app.pid) else {
             return AppPresentation::default();
@@ -1294,9 +1311,13 @@ unsafe fn copy_attribute(element: &AXUIElement, name: &'static str) -> Option<CF
 /// origin at the top left of the main screen, y growing down.
 pub(crate) mod text_geometry {
     use std::path::Path;
+    use std::rc::Rc;
+    use std::time::Instant;
 
     use objc2_app_kit::NSRunningApplication;
-    use objc2_application_services::{AXError, AXTextMarkerRange, AXUIElement, AXValue, AXValueType};
+    use objc2_application_services::{
+        AXCopyMultipleAttributeOptions, AXError, AXTextMarkerRange, AXUIElement, AXValue, AXValueType,
+    };
     use objc2_core_foundation::{
         CFArray, CFBoolean, CFNumber, CFRange, CFRetained, CFString, CFType, CGPoint, CGRect, CGSize,
     };
@@ -1310,7 +1331,10 @@ pub(crate) mod text_geometry {
         is_foreign_pid, is_plain_text_role, is_true, live_meta, node_is_secure, node_is_terminal, read_if_text,
         register, root_is_self, text_access_allowed_now, writing_fallback, writing_target_allowed_now,
     };
-    use crate::auto_check::underlines::{Rect, intersect};
+    use crate::auto_check::text_runs::{
+        Budget, Node, Refusal, Runs, Tree, measured, same_text, still_answers, stopwatch, visual_lines, whole_text,
+    };
+    use crate::auto_check::underlines::{Rect, intersect, split_by_lines};
     use crate::platform::TextField;
 
     /// Text up to this many UTF-16 units is read whole and marked.
@@ -1701,22 +1725,287 @@ pub(crate) mod text_geometry {
         }
     }
 
-    /// `AXBoundsForRange` for one UTF-16 range of the field.
+    /// The box around one UTF-16 range of the field. A range that wraps gets
+    /// one box around all of it, so underlines use [`Pass`] instead.
     pub fn bounds_for_range(field: &TextField, start: usize, length: usize) -> Option<Rect> {
         if !writing_target_allowed_now(field) {
             return None;
         }
         let element = element_for(field.token)?;
+        let _ = unsafe { element.set_messaging_timeout(MESSAGING_TIMEOUT) };
+        if let Some(rect) = native_bounds(&element, start, length) {
+            return Some(rect);
+        }
+        match text_runs_of(field, &element) {
+            Ok(runs) => runs.extent(&mut AxTree, start, start.checked_add(length)?),
+            Err(refusal) if refusal.is_about_the_text() => None,
+            // SAFETY: the element is retained for the synchronous calls.
+            Err(_) => unsafe { marker_bounds_for_element(field, &element, start, length) },
+        }
+    }
+
+    fn native_bounds(element: &AXUIElement, start: usize, length: usize) -> Option<Rect> {
+        let range = CFRange { location: isize::try_from(start).ok()?, length: isize::try_from(length).ok()? };
         // SAFETY: the range value outlives the call; the answer is checked.
+        unsafe { parameterized(element, "AXBoundsForRange", ax_range_value(range)?.as_ref()) }
+            .and_then(rect_from_ax_value)
+    }
+
+    /// One drawing pass over a field: many ranges, one walk of its text runs
+    /// and a bounded number of requests.
+    pub struct Pass<'a> {
+        field: &'a TextField,
+        element: Option<CFRetained<AXUIElement>>,
+        /// Set once the field itself had no answer and its runs did.
+        runs: Option<Rc<Runs<CFRetained<AXUIElement>>>>,
+        refusal: Option<Refusal>,
+        budget: Budget,
+        started: Instant,
+    }
+
+    impl<'a> Pass<'a> {
+        pub fn new(field: &'a TextField) -> Self {
+            let element = element_for(field.token);
+            if let Some(element) = element.as_deref() {
+                // SAFETY: the element is retained.
+                let _ = unsafe { element.set_messaging_timeout(MESSAGING_TIMEOUT) };
+            }
+            Self { field, element, runs: None, refusal: None, budget: Budget::default(), started: Instant::now() }
+        }
+
+        /// Rectangles asked for so far.
+        pub fn asked(&self) -> usize {
+            self.budget.asked
+        }
+
+        /// Whether missing lines say something about the app: not when this
+        /// one text was refused or the pass ended before all was asked.
+        pub fn is_conclusive(&mut self) -> bool {
+            self.refusal.is_none() && self.budget.take(0, self.started.elapsed())
+        }
+
+        /// The boxes of a range, one per visual line. Empty when there is any
+        /// doubt about the place of a part of it.
+        pub fn lines(&mut self, start: usize, end: usize) -> Vec<Rect> {
+            if end <= start || !self.budget.take(0, self.started.elapsed()) || !writing_target_allowed_now(self.field) {
+                return Vec::new();
+            }
+            let Some(element) = self.element.clone() else { return Vec::new() };
+            if self.runs.is_none() {
+                if let Some(lines) = self.native_lines(&element, start, end) {
+                    return lines;
+                }
+                match text_runs_of(self.field, &element) {
+                    Ok(runs) => self.runs = Some(runs),
+                    Err(refusal) if refusal.is_about_the_text() => {
+                        self.refusal = Some(refusal);
+                        return Vec::new();
+                    }
+                    Err(_) => return self.marker_lines(&element, start, end),
+                }
+            }
+            let Some(runs) = self.runs.clone() else { return Vec::new() };
+            let mut tree = Counted { tree: AxTree, budget: &mut self.budget, started: self.started };
+            runs.lines(&mut tree, start, end).unwrap_or_default()
+        }
+
+        /// The field's own answer, one box per visual line.
+        fn native_lines(&mut self, element: &AXUIElement, start: usize, end: usize) -> Option<Vec<Rect>> {
+            let mut answers = Vec::new();
+            let pieces = split_by_lines(
+                start,
+                end,
+                |index| {
+                    let line = line_of(element, index);
+                    answers.push(line);
+                    line
+                },
+                |line| range_of_line(element, line),
+            );
+            let told = pieces.len() > 1 || matches!(answers[..], [Some(first), Some(last)] if first == last);
+            let (budget, started) = (&mut self.budget, self.started);
+            let mut ask = |start: usize, length: usize| {
+                budget.take(1, started.elapsed()).then(|| native_bounds(element, start, length)).flatten()
+            };
+            if told {
+                return pieces.into_iter().map(|(from, to)| ask(from, to - from)).collect();
+            }
+            // The app does not tell its lines: a box around two lines would
+            // put the underline below words that are not marked.
+            let offset = self.field.slice.unwrap_or(0);
+            let letters = measured(&self.field.value, start.checked_sub(offset)?, end.checked_sub(offset)?);
+            visual_lines(&letters, |at, length| ask(at + offset, length))
+        }
+
+        fn marker_lines(&mut self, element: &AXUIElement, start: usize, end: usize) -> Vec<Rect> {
+            let offset = self.field.slice.unwrap_or(0);
+            let (Some(from), Some(to)) = (start.checked_sub(offset), end.checked_sub(offset)) else {
+                return Vec::new();
+            };
+            let (field, budget, started) = (self.field, &mut self.budget, self.started);
+            visual_lines(&measured(&field.value, from, to), |at, length| {
+                if !budget.take(MARKER_REQUESTS, started.elapsed()) {
+                    return None;
+                }
+                // SAFETY: the element is retained for the synchronous calls.
+                unsafe { marker_bounds_for_element(field, element, at + offset, length) }
+            })
+            .unwrap_or_default()
+        }
+    }
+
+    /// One answer by text markers takes about this many requests.
+    const MARKER_REQUESTS: usize = 8;
+
+    /// The live accessibility tree.
+    struct AxTree;
+
+    /// Counts the rectangles of one pass and stops answering at its end.
+    struct Counted<'a> {
+        tree: AxTree,
+        budget: &'a mut Budget,
+        started: Instant,
+    }
+
+    impl Tree for AxTree {
+        type Id = CFRetained<AXUIElement>;
+
+        fn open(&mut self, id: &Self::Id) -> Node<Self::Id> {
+            // SAFETY: the node is retained by the walk; values are checked.
+            // The text is asked of text runs only, never of a control.
+            unsafe {
+                let _ = id.set_messaging_timeout(MESSAGING_TIMEOUT);
+                let (role, children) = role_and_children(id);
+                match role.as_deref() {
+                    Some("AXStaticText") => {
+                        Node::Run { text: string_attribute(id, "AXValue").unwrap_or_default(), marker: false }
+                    }
+                    Some("AXListMarker") => {
+                        let text = string_attribute(id, "AXValue").unwrap_or_default();
+                        Node::Run { text, marker: true }
+                    }
+                    Some("AXTextField" | "AXTextArea" | "AXComboBox" | "AXButton") => Node::Control,
+                    _ => Node::Group(children),
+                }
+            }
+        }
+
+        fn bounds(&mut self, id: &Self::Id, start: usize, length: usize) -> Option<Rect> {
+            native_bounds(id, start, length)
+        }
+    }
+
+    impl Tree for Counted<'_> {
+        type Id = CFRetained<AXUIElement>;
+
+        fn open(&mut self, id: &Self::Id) -> Node<Self::Id> {
+            self.tree.open(id)
+        }
+
+        fn bounds(&mut self, id: &Self::Id, start: usize, length: usize) -> Option<Rect> {
+            if !self.budget.take(1, self.started.elapsed()) {
+                return None;
+            }
+            self.tree.bounds(id, start, length)
+        }
+    }
+
+    /// The last walk of a field, see `still_answers`.
+    struct RunCache {
+        token: u64,
+        text: String,
+        slice: Option<usize>,
+        at: Instant,
+        found: Result<Rc<Runs<CFRetained<AXUIElement>>>, Refusal>,
+    }
+
+    thread_local! {
+        static RUNS: std::cell::RefCell<Option<RunCache>> = const { std::cell::RefCell::new(None) };
+    }
+
+    /// Rich web editors answer `AXBoundsForRange` with an empty rectangle on
+    /// the field itself and correctly on the text runs inside it.
+    fn text_runs_of(field: &TextField, element: &AXUIElement) -> Result<Rc<Runs<CFRetained<AXUIElement>>>, Refusal> {
+        RUNS.with_borrow_mut(|cache| {
+            let mut logged = None;
+            if let Some(kept) = cache.as_ref().filter(|kept| kept.token == field.token) {
+                let same = kept.text == field.value && kept.slice == field.slice;
+                logged = kept.found.as_ref().err().copied();
+                if still_answers(logged, same, kept.at.elapsed()) {
+                    return kept.found.clone();
+                }
+            }
+            let started = Instant::now();
+            let found = walk(field, element).map(Rc::new);
+            let took = started.elapsed();
+            match &found {
+                Ok(runs) => log::debug!("[gloss] text runs: {} nodes in {} ms", runs.nodes, took.as_millis()),
+                Err(refusal) if refusal.is_about_the_text() && logged != Some(*refusal) => {
+                    let units = field.value.encode_utf16().count();
+                    log::info!("{}", refusal.log_line(units, field.slice.is_some(), took));
+                }
+                Err(_) => {}
+            }
+            let answer = found.clone();
+            *cache = Some(RunCache {
+                token: field.token,
+                text: field.value.clone(),
+                slice: field.slice,
+                at: Instant::now(),
+                found,
+            });
+            answer
+        })
+    }
+
+    fn walk(field: &TextField, element: &AXUIElement) -> Result<Runs<CFRetained<AXUIElement>>, Refusal> {
+        // SAFETY: the caller retains the authorized field element.
+        let read = || unsafe { string_attribute(element, "AXValue") };
+        let text = whole_text(&field.value, field.slice, read)?;
+        let elapsed = stopwatch();
+        let (_, roots) = unsafe { role_and_children(element) };
+        Runs::collect(&mut AxTree, roots, &text, elapsed)
+    }
+
+    /// Whether the last walk of this field refused its text. That says
+    /// nothing about the app, so the app's level must not follow from it.
+    pub fn text_refusal(field: &TextField) -> Option<Refusal> {
+        RUNS.with_borrow(|cache| {
+            let kept = cache.as_ref().filter(|kept| kept.token == field.token)?;
+            kept.found.as_ref().err().copied().filter(|refusal| refusal.is_about_the_text())
+        })
+    }
+
+    /// Lets the text of the last walk go together with its field.
+    pub fn forget_runs() {
+        RUNS.with_borrow_mut(|cache| *cache = None);
+    }
+
+    /// The role and the children of a node, in one request.
+    unsafe fn role_and_children(element: &AXUIElement) -> (Option<String>, Vec<CFRetained<AXUIElement>>) {
+        let names = [CFString::from_static_str("AXRole"), CFString::from_static_str("AXChildren")];
+        let names = CFArray::from_retained_objects(&names);
+        let mut values: *const CFArray = std::ptr::null();
+        // SAFETY: the names and the out pointer live through the call; on
+        // success it holds a +1 array with one value for each name.
         unsafe {
-            let _ = element.set_messaging_timeout(MESSAGING_TIMEOUT);
-            let native = isize::try_from(start)
-                .ok()
-                .zip(isize::try_from(length).ok())
-                .and_then(|(location, length)| ax_range_value(CFRange { location, length }))
-                .and_then(|range| parameterized(&element, "AXBoundsForRange", range.as_ref()))
-                .and_then(rect_from_ax_value);
-            native.or_else(|| marker_bounds_for_element(&element, start, length))
+            let status = element.copy_multiple_attribute_values(
+                names.as_opaque(),
+                AXCopyMultipleAttributeOptions(0),
+                NonNull::from(&mut values),
+            );
+            let Some(values) = NonNull::new(values.cast_mut()).filter(|_| status == AXError::Success) else {
+                return (None, Vec::new());
+            };
+            let values: CFRetained<CFArray<CFType>> = CFRetained::cast_unchecked(CFRetained::from_raw(values));
+            let role = values.get(0).and_then(|role| role.downcast::<CFString>().ok()).map(|role| role.to_string());
+            let children = values
+                .get(1)
+                .and_then(|children| children.downcast::<CFArray>().ok())
+                .map(|children| CFRetained::cast_unchecked::<CFArray<CFType>>(children))
+                .map(|children| children.iter().filter_map(|child| child.downcast::<AXUIElement>().ok()).collect())
+                .unwrap_or_default();
+            (role, children)
         }
     }
 
@@ -1746,7 +2035,16 @@ pub(crate) mod text_geometry {
         }
     }
 
-    unsafe fn marker_bounds_for_element(element: &AXUIElement, start: usize, length: usize) -> Option<Rect> {
+    /// The box of a range by its place in the whole page. The page counts its
+    /// own characters, so the text found there must be the text of the field.
+    unsafe fn marker_bounds_for_element(
+        field: &TextField,
+        element: &AXUIElement,
+        start: usize,
+        length: usize,
+    ) -> Option<Rect> {
+        let from = start.checked_sub(field.slice.unwrap_or(0))?;
+        let (expected, _) = utf16_slice(&field.value, from, from.checked_add(length)?)?;
         // SAFETY: the retained element is valid for the synchronous metadata
         // and marker calls below.
         let _ = unsafe { element.set_messaging_timeout(MESSAGING_TIMEOUT) };
@@ -1788,7 +2086,11 @@ pub(crate) mod text_geometry {
             },
             |start_marker, end_marker| unsafe { unordered_text_marker_range(&document, start_marker, end_marker) },
             |range| {
-                // SAFETY: the range object is retained through both calls.
+                // SAFETY: the range object is retained through every call.
+                let found = unsafe { parameterized(&document, "AXStringForTextMarkerRange", &range) }?;
+                if !same_text(&found.downcast::<CFString>().ok()?.to_string(), &expected) {
+                    return None;
+                }
                 let value = unsafe { parameterized(&document, "AXBoundsForTextMarkerRange", &range) }?;
                 rect_from_ax_value(value)
             },
@@ -1846,13 +2148,14 @@ pub(crate) mod text_geometry {
         if !writing_target_allowed_now(field) {
             return None;
         }
-        let element = element_for(field.token)?;
+        line_of(&*element_for(field.token)?, index)
+    }
+
+    fn line_of(element: &AXUIElement, index: usize) -> Option<usize> {
+        let number = CFNumber::new_isize(index as isize);
         // SAFETY: the number outlives the call; the answer is checked.
-        unsafe {
-            let number = CFNumber::new_isize(index as isize);
-            let value = parameterized(&element, "AXLineForIndex", number.as_ref())?;
-            value.downcast::<CFNumber>().ok()?.as_i64().filter(|line| *line >= 0).map(|line| line as usize)
-        }
+        let value = unsafe { parameterized(element, "AXLineForIndex", number.as_ref()) }?;
+        value.downcast::<CFNumber>().ok()?.as_i64().filter(|line| *line >= 0).map(|line| line as usize)
     }
 
     /// `AXRangeForLine`: the UTF-16 `(location, length)` of a visual line.
@@ -1860,15 +2163,17 @@ pub(crate) mod text_geometry {
         if !writing_target_allowed_now(field) {
             return None;
         }
-        let element = element_for(field.token)?;
+        range_of_line(&*element_for(field.token)?, line)
+    }
+
+    fn range_of_line(element: &AXUIElement, line: usize) -> Option<(usize, usize)> {
+        let number = CFNumber::new_isize(line as isize);
         // SAFETY: the number outlives the call; the answer is checked.
-        unsafe {
-            let number = CFNumber::new_isize(line as isize);
-            let value = parameterized(&element, "AXRangeForLine", number.as_ref())?;
-            let value = value.downcast::<AXValue>().ok()?;
-            let range = ax_range(&value)?;
-            Some((range.location.max(0) as usize, range.length.max(0) as usize))
-        }
+        let range = unsafe {
+            let value = parameterized(element, "AXRangeForLine", number.as_ref())?.downcast::<AXValue>().ok()?;
+            ax_range(&value)?
+        };
+        Some((range.location.max(0) as usize, range.length.max(0) as usize))
     }
 
     /// Frames of all active screens, in the same coordinates as Accessibility.

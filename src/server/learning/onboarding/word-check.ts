@@ -21,8 +21,8 @@ import { newId } from "../../ids";
 import { InvalidRequestError } from "../../errors";
 import { starterSet } from "../starter";
 import type { StarterEntry } from "../starter/entries";
-import { entryRung, estimateBand, normalizeWord, wordCheckOutcome } from "../priority/intake";
-import { DEFAULT_LEVEL, WORD_CHECK_ANSWER_WEIGHTS, WORD_CHECK_MIX, WORD_CHECK_SIZE } from "../priority/settings";
+import { entryRung, estimateBand, normalizeWord, seededHash, starterFrequency, wordCheckOutcome } from "../priority/intake";
+import { DEFAULT_LEVEL, WORD_CHECK_ANSWER_WEIGHTS, WORD_CHECK_LEVEL_TOLERANCE, WORD_CHECK_MIX, WORD_CHECK_NEED_WEIGHTS, WORD_CHECK_SIZE } from "../priority/settings";
 import { appendLearningEvent } from "../events";
 import type { CefrLevel as StarterLevel, FrequencyBand } from "../starter/entries";
 
@@ -30,7 +30,7 @@ import type { CefrLevel as StarterLevel, FrequencyBand } from "../starter/entrie
 export type WordCheckAnswer = "use" | "know_unused" | "not_sure" | "new";
 export type CefrLevel = StarterLevel;
 
-export { DEFAULT_LEVEL, WORD_CHECK_SIZE };
+export { DEFAULT_LEVEL, WORD_CHECK_SIZE, seededHash };
 
 // Lowest to highest. Written out rather than imported so the level order the
 // estimate depends on is visible where it is used.
@@ -109,37 +109,51 @@ export function roundLevels(level: CefrLevel): { level: CefrLevel; share: number
 // learner gets another order.
 const BAND_RANK: Record<FrequencyBand, number> = { core: 0, common: 1, uncommon: 2, rare: 3 };
 
-// FNV-1a over the seed and the value. Stable across runs and processes.
-export function seededHash(seed: string, value: string): number {
-  let hash = 0x811c9dc5;
-  for (const char of `${seed}\u0000${value}`) {
-    hash ^= char.codePointAt(0) ?? 0;
-    hash = Math.imul(hash, 0x01000193) >>> 0;
-  }
-  return hash >>> 0;
-}
-
 function queueKey(entry: StarterEntry): string {
   return `${entry.tags[0]}|${entry.text.includes(" ") ? "expression" : "word"}`;
 }
 
-export function usefulnessOrder(entries: readonly StarterEntry[], learnerId: string): StarterEntry[] {
+// How much each queue needs practice, from the learner's Word check answers:
+// the mean of WORD_CHECK_NEED_WEIGHTS over the answers it received.
+export function wordCheckNeeds(learnerId: string, db: DatabaseSync = getDb()): Map<string, number> {
+  const totals = new Map<string, { sum: number; count: number }>();
+  const byText = starterSet().byText;
+  for (const { text, answer } of readAnswered(db, learnerId)) {
+    const entry = byText.get(text);
+    if (!entry) continue;
+    const total = totals.get(queueKey(entry)) ?? { sum: 0, count: 0 };
+    total.sum += WORD_CHECK_NEED_WEIGHTS[answer];
+    total.count += 1;
+    totals.set(queueKey(entry), total);
+  }
+  return new Map([...totals].map(([key, { sum, count }]) => [key, sum / count]));
+}
+
+// `needs` puts the queues the learner needs most first inside each turn; it
+// never outweighs frequency or the mix of topics and kinds.
+export function usefulnessOrder(
+  entries: readonly StarterEntry[],
+  learnerId: string,
+  needs: ReadonlyMap<string, number> = new Map(),
+): StarterEntry[] {
   const turns = new Map<string, number>();
   const ranked = [...entries]
     .sort((a, b) => seededHash(learnerId, a.text) - seededHash(learnerId, b.text))
     .map((entry) => {
-      const slot = `${entry.band}|${queueKey(entry)}`;
+      const band = starterFrequency(entry);
+      const slot = `${band}|${queueKey(entry)}`;
       const turn = turns.get(slot) ?? 0;
       turns.set(slot, turn + 1);
       return {
         entry,
-        band: BAND_RANK[entry.band],
+        band: BAND_RANK[band],
         turn,
+        need: needs.get(queueKey(entry)) ?? 0,
         queue: seededHash(learnerId, queueKey(entry)),
         text: seededHash(learnerId, entry.text),
       };
     });
-  ranked.sort((a, b) => a.band - b.band || a.turn - b.turn || a.queue - b.queue || a.text - b.text);
+  ranked.sort((a, b) => a.band - b.band || a.turn - b.turn || b.need - a.need || a.queue - b.queue || a.text - b.text);
   return ranked.map((item) => item.entry);
 }
 
@@ -397,7 +411,8 @@ export function recordTranslationLanguage(
 //   "not_sure"     -> level - 1 (met, not known)
 //   "new"          -> level - 2 (not met)
 //
-// The mean of all answered words, rounded down and clamped to A2..C1, is
+// The mean of all answered words, rounded down with a small tolerance
+// (WORD_CHECK_LEVEL_TOLERANCE) and clamped to A2..C1, is
 // the estimate. It is cumulative: a second round averages over both rounds, so
 // the estimate refines itself without a stored history. No answers yet means
 // DEFAULT_LEVEL. The rule is deliberately coarse - it separates adjacent
@@ -417,8 +432,8 @@ export function estimateLevel(
   }
   if (!count) return DEFAULT_LEVEL;
   const mean = total / count;
-  // Rounded down: a mean of 2.99 is B2, not C1. Clamped to the range.
-  const index = Math.max(0, Math.min(3, Math.floor(mean)));
+  // Rounded down after the tolerance: 1.8 is B2, 1.79 is B1. Clamped to the range.
+  const index = Math.max(0, Math.min(3, Math.floor(mean + WORD_CHECK_LEVEL_TOLERANCE)));
   return LEVELS[index];
 }
 
@@ -427,8 +442,15 @@ export function estimateLevel(
 // of starting over. The round row is authoritative for the current answer: a
 // correction updates it and the level estimate, while the word row keeps the
 // first answer that decided the word's practice state.
-function readAnswered(db: DatabaseSync, learnerId: string): { level: CefrLevel; answer: WordCheckAnswer }[] {
-  const out: { level: CefrLevel; answer: WordCheckAnswer }[] = [];
+//
+// The level is the entry's current curated level. The stored copy only serves a
+// word that has left the set, so a corrected level corrects the estimate too.
+function readAnswered(
+  db: DatabaseSync,
+  learnerId: string,
+): { text: string; level: CefrLevel; answer: WordCheckAnswer }[] {
+  const out: { text: string; level: CefrLevel; answer: WordCheckAnswer }[] = [];
+  const byText = starterSet().byText;
   const seen = new Set<string>();
   // The round rows first: they hold the latest answer given to the word,
   // including "I use it" words that have no word row and corrections made by
@@ -441,11 +463,11 @@ function readAnswered(db: DatabaseSync, learnerId: string): { level: CefrLevel; 
     )
     .all(learnerId) as unknown as { text: string; level: string; answer: string }[]) {
     const key = normalizeWord(row.text);
-    if (seen.has(key) || !isCefrLevel(row.level)) continue;
+    const level = byText.get(key)?.level ?? row.level;
     const answer = asAnswer(row.answer);
-    if (!answer) continue;
+    if (!answer || seen.has(key) || !isCefrLevel(level)) continue;
     seen.add(key);
-    out.push({ level: row.level, answer });
+    out.push({ text: key, level, answer });
   }
   // Then word rows without a round row, for example a word that entered
   // through Word check before round rows were introduced.
@@ -453,10 +475,12 @@ function readAnswered(db: DatabaseSync, learnerId: string): { level: CefrLevel; 
     .prepare("SELECT text, level, word_check_answer AS answer FROM word_progress WHERE learner_id = ? AND word_check_answer IS NOT NULL")
     .all(learnerId) as unknown as { text: string; level: string; answer: string }[]) {
     const key = normalizeWord(row.text);
+    if (!isCefrLevel(row.level)) continue;
+    const level = byText.get(key)?.level ?? row.level;
     const answer = asAnswer(row.answer);
-    if (!answer || seen.has(key) || !isCefrLevel(row.level)) continue;
+    if (!answer || seen.has(key)) continue;
     seen.add(key);
-    out.push({ level: row.level, answer });
+    out.push({ text: key, level, answer });
   }
   return out;
 }
@@ -666,7 +690,7 @@ function writeAnswer(
     text.trim(),
     normalized,
     outcome.status,
-    entry?.band ?? estimateBand(text, entry?.tags),
+    entry ? starterFrequency(entry) : estimateBand(text),
     entryRung(outcome.status),
     isDeep ? 1 : 0,
     null,

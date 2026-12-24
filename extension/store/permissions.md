@@ -11,17 +11,31 @@ Manifest entries covered:
 | Entry | Where | Justified below |
 |---|---|---|
 | `contextMenus` | `permissions` | yes |
+| `nativeMessaging` | `permissions` | yes |
+| `scripting` | `permissions` | yes |
 | `storage` | `permissions` | yes |
 | `http://*/*`, `https://*/*` | `host_permissions` | yes (one field in the form) |
 | `http://*/*`, `https://*/*` | `content_scripts.matches` | same field as the host permissions |
 
-The extension asks for nothing else: no `tabs`, `activeTab`, `scripting`,
+The extension asks for nothing else: no `tabs`, `activeTab`,
 `cookies`, `history`, `webRequest` or `<all_urls>`.
 
 ## contextMenus
 
 ```text
 Adds two items to the right-click menu when text is selected: "Add to My words", which saves the selected word or short phrase to the user's gloss word list, and "Check with gloss", which opens the selected text in the gloss editor. The items appear only for a text selection and do nothing until the user clicks one.
+```
+
+## nativeMessaging
+
+```text
+Connects the extension to the user's own gloss for Mac app (host name li.gloss.desktop), if it is installed on the same computer. The app then runs the AI checks with the user's own provider key. Over this channel the extension receives the local address and session of the app and tells the app that the extension is checking text in this browser, so the app does not check the same fields. No page address, page content or typed text is sent over it, and no other native program is contacted.
+```
+
+## scripting
+
+```text
+Starts the extension's own packaged content scripts, the same files the manifest lists, in the HTTP and HTTPS tabs that were already open when the extension was installed or updated. Without it those tabs would have no writing checks until the user reloads them. Only files from the package are used; no code is built from strings or downloaded.
 ```
 
 ## storage
@@ -33,7 +47,7 @@ Stores the extension's own settings on this device with chrome.storage.local: th
 ## Host permissions (`http://*/*`, `https://*/*`)
 
 ```text
-The extension's single purpose is to check English writing in text fields on the websites where the user writes, so its content script runs in matching HTTP and HTTPS frames. It checks supported fields in the top-level tab's site setting. On focus and edits it runs device-local Harper checks. After trusted typing it sends eligible changed sentences to the gloss server for detection; AI proofreading runs only for flagged sentences while the AI tab is open. The extension also marks the user's saved words on a page after the user switches highlighting on in the popup, and shows a confirmation after "Add to My words". The background service worker calls the configured gloss server (https://gloss.li by default, or a self-hosted gloss server the user enters in settings) with the user's gloss session. It does not send page addresses or titles, and sends field text only for the cloud features described in the data disclosure. Checks can be turned off per site in the popup or for all sites in settings. Password fields, structured fields with autocomplete hints, read-only fields, and fields that opt out are never read.
+The extension's single purpose is to check English writing in text fields on the websites where the user writes, so its content script runs in matching HTTP and HTTPS frames. It checks supported fields in the top-level tab's site setting. On focus and edits it runs device-local Harper checks. After the user edits a field it sends only the sentences the user changed to the gloss server for proofreading; the rest of the field is sent only when the user chooses "Check all text". The extension also marks the user's saved words on a page after the user switches highlighting on in the popup, and shows a confirmation after "Add to My words". The background service worker calls the configured gloss server (https://gloss.li by default, or a self-hosted gloss server the user enters in settings) with the user's gloss session. It does not send page addresses or titles, and sends field text only for the cloud features described in the data disclosure. Checks can be turned off per site in the popup or for all sites in settings. Password fields, structured fields with autocomplete hints, read-only fields, and fields that opt out are never read.
 ```
 
 ### Why `http://*/*` stays, and why there is no separate localhost entry

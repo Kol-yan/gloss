@@ -10,6 +10,7 @@ import type { MeResponse } from "@/shared/contracts";
 const ME: MeResponse = {
   learner: { id: "l1", displayName: "Alex" },
   accessMode: "hosted",
+  keySource: "hosted",
   aiEnabled: true,
   quotas: { proofread: { used: 1, limit: 20 }, detect: { used: 0, limit: 20 }, evaluate: { used: 0, limit: 30 }, asrSeconds: { used: 0, limit: 600 } },
 };

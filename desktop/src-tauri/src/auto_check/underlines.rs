@@ -15,8 +15,8 @@ pub const THICKNESS: f64 = 2.0;
 /// Shortest line, so a mark under a single period stays visible (the
 /// extension uses the same minimum).
 pub const MIN_WIDTH: f64 = 6.0;
-/// Most line rectangles asked for in one redraw.
-pub const MAX_REQUESTS: usize = 60;
+/// Most fixes measured in one redraw.
+pub const MAX_FIXES: usize = 60;
 /// A long fix is cut into at most this many visual lines.
 pub const MAX_LINES_PER_FIX: usize = 12;
 /// How far from a line a point still counts as a hit, in points.

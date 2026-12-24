@@ -1,15 +1,19 @@
 // Tests a key with one call to its own provider: the models list, which every
 // supported address documents. The key is sent to that address and nowhere else.
 import { lookup as dnsLookup } from "node:dns/promises";
+import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
 import { isIP } from "node:net";
 import type { AiKeyResult } from "@/shared/ai-settings";
+import type { KeyCheck } from "@/shared/contracts";
 import { isConnectionKey } from "@/shared/provider-key";
+import { getConfig } from "../config";
 import { AiDisabledError, BudgetExhaustedError, QuotaExceededError } from "../errors";
 import {
   ModelHttpError, ModelNotConfiguredError, ModelQuotaError, ModelTimeoutError, ModelUnavailableError,
 } from "./errors";
 import { getProviderDescriptor } from "./catalog";
+import { isNonPublicAddress } from "./local-address";
 import { screenProviderTestPath } from "./screen-providers";
 
 export const KEY_FAILED_MESSAGE = "That key did not work.";
@@ -17,36 +21,17 @@ export const KEY_UNCHECKED_MESSAGE = "The provider could not complete the check 
 export const KEY_MODEL_ACCESS_MESSAGE = "This key cannot access the model.";
 export const KEY_CREDIT_MESSAGE = "This provider has no credit available.";
 export const KEY_PROVIDER_UNREACHABLE_MESSAGE = "This provider is unreachable right now.";
-export const KEY_NO_MODEL_MESSAGE = "This provider has no model Gloss can test.";
+export const KEY_NO_MODEL_MESSAGE = "This provider has no model gloss can test.";
 export const KEY_BYOK_REQUIRED_MESSAGE = "Switch to your provider keys to test this key.";
-export const KEY_BUDGET_MESSAGE = "The Gloss model check is currently out of budget.";
+export const KEY_BUDGET_MESSAGE = "The gloss model check is currently out of budget.";
 export const KEY_AI_DISABLED_MESSAGE = "AI checks are turned off right now.";
 const TEST_TIMEOUT_MS = 10_000;
 const MAX_CUSTOM_MODELS = 8;
 
-type Fetcher = (url: string, init: RequestInit) => Promise<Response>;
-export type HostResolver = (host: string) => Promise<string[]>;
+export { isNonPublicAddress };
 
-// True for loopback, private, link-local, shared, documentation, multicast and
-// reserved addresses, in IPv4 and IPv6 (including IPv4-mapped forms).
-export function isNonPublicAddress(address: string): boolean {
-  const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(address);
-  if (mapped) return isNonPublicAddress(mapped[1]!);
-  if (isIP(address) === 4) {
-    const [a, b] = address.split(".").map(Number) as [number, number];
-    return a === 0 || a === 10 || a === 127 || a >= 224 || (a === 100 && b >= 64 && b <= 127) ||
-      (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && (b === 168 || b === 0)) ||
-      (a === 198 && (b === 18 || b === 19 || b === 51)) || (a === 203 && b === 0);
-  }
-  if (isIP(address) === 6) {
-    const lower = address.toLowerCase();
-    if (lower === "::" || lower === "::1") return true;
-    const first = parseInt(lower.split(":")[0] || "0", 16);
-    return (first & 0xfe00) === 0xfc00 || (first & 0xffc0) === 0xfe80 || (first & 0xff00) === 0xff00 ||
-      lower.startsWith("2001:db8");
-  }
-  return true;
-}
+export type Fetcher = (url: string, init: RequestInit) => Promise<Response>;
+export type HostResolver = (host: string) => Promise<string[]>;
 
 // A custom address must be a public https address: no credentials, no local
 // or private host names, no address literals of any kind. The host is
@@ -63,7 +48,7 @@ export function validateCustomAddress(raw: string): string | null {
   return `https://${host}${url.pathname.replace(/\/+$/, "")}`;
 }
 
-const defaultResolver: HostResolver = async (host) =>
+export const defaultResolver: HostResolver = async (host) =>
   (await dnsLookup(host, { all: true })).map((entry) => entry.address);
 
 async function resolvesPublic(host: string, resolver: HostResolver): Promise<boolean> {
@@ -76,22 +61,36 @@ async function resolvesPublic(host: string, resolver: HostResolver): Promise<boo
 // The connection uses the address checked by this resolver, and rejects the
 // request if any current DNS answer is private or reserved.
 export function createPinnedCustomFetcher(resolver: HostResolver = defaultResolver): Fetcher {
+  return createPinnedFetcher(resolver, ["https:"], (address) => !isNonPublicAddress(address));
+}
+
+export function createPinnedFetcher(
+  resolver: HostResolver,
+  protocols: readonly string[],
+  allowed: (address: string, protocol: string) => boolean,
+): Fetcher {
   return (url, init) => new Promise<Response>((resolve, reject) => {
     const target = new URL(url);
-    if (target.protocol !== "https:" || !["GET", "POST"].includes(init.method ?? "GET") ||
+    if (!protocols.includes(target.protocol) || !["GET", "POST"].includes(init.method ?? "GET") ||
       (init.body !== undefined && init.body !== null && typeof init.body !== "string")) {
       reject(new TypeError("Unsupported custom provider request"));
       return;
     }
-    const request = httpsRequest(target, {
+    // Node resolves names only: an address written out is checked here.
+    const literal = target.hostname.replace(/^\[|\]$/g, "");
+    if (isIP(literal) !== 0 && !allowed(literal, target.protocol)) {
+      reject(new Error("Address is not allowed"));
+      return;
+    }
+    const request = (target.protocol === "https:" ? httpsRequest : httpRequest)(target, {
       method: init.method ?? "GET",
       headers: Object.fromEntries(new Headers(init.headers).entries()),
       signal: init.signal ?? undefined,
       lookup: (host, lookupOptions, callback) => {
         resolver(host).then((addresses) => {
-          const safe = addresses.filter((address) => !isNonPublicAddress(address));
+          const safe = addresses.filter((address) => allowed(address, target.protocol));
           if (!safe.length || safe.length !== addresses.length) {
-            callback(new Error("Address is not public"), "", 4);
+            callback(new Error("Address is not allowed"), "", 4);
             return;
           }
           // Newer Node versions ask for every address (all: true).
@@ -221,6 +220,17 @@ export async function testProviderKeyDetailed(provider: string, key: string, opt
   } catch {
     return { ok: false, message: KEY_PROVIDER_UNREACHABLE_MESSAGE };
   }
+}
+
+/** Asks OpenRouter about a key from the website: its free key-information
+ * request. Only a clear refusal is "rejected"; no answer is "unverified". */
+export async function checkOpenRouterKey(key: string, options: TestOptions = {}): Promise<KeyCheck | "rejected"> {
+  // The simulated provider knows every key, and a test never leaves the computer.
+  if (getConfig().modelMock && !options.fetcher) return "valid";
+  const outcome = await testProviderKeyDetailed("openrouter", key, options);
+  if (outcome.ok) return "valid";
+  if (outcome.message === KEY_FAILED_MESSAGE) return "rejected";
+  return outcome.message === KEY_CREDIT_MESSAGE ? "no_credit" : "unverified";
 }
 
 export async function testProviderKey(provider: string, key: string, options: TestOptions = {}): Promise<AiKeyResult> {

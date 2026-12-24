@@ -6,6 +6,7 @@
 
 import type { FrequencyBand, WordSource, WordStatus } from "./types";
 import { frequencyBandFromTable } from "./frequency-bands";
+import type { StarterEntry } from "../starter/entries";
 
 export type WordCheckAnswer = "use" | "know_unused" | "not_sure" | "new";
 
@@ -70,6 +71,24 @@ export function estimateBandFromRule(normalized: string, tags: readonly string[]
   const letters = normalized.replace(/[^a-z]/g, "").length;
   const score = 2 + (dailyTag ? 1 : 0) + (letters <= 7 ? 1 : 0);
   return score >= 4 ? "core" : score === 3 ? "common" : "uncommon";
+}
+
+// FNV-1a over the seed and the value. Stable across runs and processes.
+export function seededHash(seed: string, value: string): number {
+  let hash = 0x811c9dc5;
+  for (const char of `${seed}\u0000${value}`) {
+    hash ^= char.codePointAt(0) ?? 0;
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return hash >>> 0;
+}
+
+// How common a starter entry is, for choosing what comes first. The corpus table
+// answers for single words. An expression keeps its curated band, because the
+// table only knows its parts ("touch base" is rarer than "touch" and "base").
+export function starterFrequency(entry: Pick<StarterEntry, "text" | "band">): FrequencyBand {
+  if (entry.text.includes(" ")) return entry.band;
+  return frequencyBandFromTable(normalizeWord(entry.text)) ?? entry.band;
 }
 
 // The generated Google Books Ngram table answers first; the documented

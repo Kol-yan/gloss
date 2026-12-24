@@ -6,22 +6,24 @@ import {
   type AiChoice, type AiModelView, type AiProviderView, type AiSettingsView, type AiTask, type AiUsageView,
 } from "@/shared/ai-settings";
 import { getDb } from "../db";
-import { readDailyModelUsage, readMonthlyRoleModelUsage } from "../usage/counter";
-import { getModelScreenInfo, MODEL_CATALOG, PROVIDER_CATALOG } from "./catalog";
+import { readDailyModelUsage, readMonthlyAnsweredFromMemory, readMonthlyRoleModelUsage } from "../usage/counter";
+import { getModelScreenInfo, isRetiredFor, MODEL_CATALOG, PROVIDER_CATALOG } from "./catalog";
 import {
   KEY_CHECK_SPEECH_ROLE_NAME, KEY_CHECK_TEXT_ROLE_NAME, MODEL_CHECK_ROLE_NAME, MODEL_CHECK_SPEECH_ROLE_NAME,
 } from "./roles";
 import { listStoredKeys, readProviderKey, type KeyStoreOptions, type StoredKeyInfo } from "./key-store";
 import { SCREEN_PROVIDERS } from "./screen-providers";
 import {
-  defaultModelPreferences, hasSavedModelPreferences, MODEL_TASKS, readModelPreferences, saveModelPreferences,
-  type LearnerModelPreferences,
+  ALL_MODEL_TASKS, choiceForTask, defaultModelPreferences, hasSavedModelPreferences, readModelPreferences, saveModelPreferences,
+  type LearnerModelPreferences, type TaskModelChoice,
 } from "./settings";
 import {
   discoverProviderModels, discoverProviderModelsWithStatus, filterDiscoveredForTask,
-  hasCachedProviderModelForTask, hasCachedProviderModelList, keyFingerprint, MODEL_ID_PATTERN, type ProviderModelFetcher,
+  hasCachedProviderModelForTask, hasCachedProviderModelList, keyFingerprint, MODEL_ID_PATTERN, prettyName, type ProviderModelFetcher,
 } from "./provider-model-list";
 import { validateCustomAddress } from "./key-test";
+import { LOCAL_PROVIDER, localAddressChoices, localModelsAllowed, localRoute } from "./local-model";
+import { getConfig, type AppConfig } from "../config";
 
 function hasStoredCustom(stored: readonly StoredKeyInfo[]): boolean {
   const custom = stored.find((key) => key.provider === CUSTOM_PROVIDER);
@@ -29,13 +31,26 @@ function hasStoredCustom(stored: readonly StoredKeyInfo[]): boolean {
 }
 
 export const CUSTOM_PROVIDER = "custom";
+const LOCAL_NAME = "Local model";
+
+// The saved address of a provider that has its own, for reading its list.
+function ownAddress(key: StoredKeyInfo): string | undefined {
+  return key.provider === CUSTOM_PROVIDER || key.provider === LOCAL_PROVIDER ? key.address ?? undefined : undefined;
+}
+
+// Rows this server may use now: a local connection counts only while its
+// address is still allowed.
+function usableKeys(learnerId: string, db: DatabaseSync, config: AppConfig = getConfig()): StoredKeyInfo[] {
+  const stored = listStoredKeys(learnerId, { db });
+  return localRoute(stored, config) ? stored : stored.filter((key) => key.provider !== LOCAL_PROVIDER);
+}
 const CATALOG_TASK = {
-  dictation: "Dictation", writing: "Writing", practice: "Practice",
+  dictation: "Dictation", writing: "Writing", practice: "Practice", answers: "Practice",
 } as const satisfies Record<AiTask, (typeof MODEL_CATALOG)[number]["tasks"][number]>;
 
 export function providerName(provider: string): string {
   return PROVIDER_CATALOG.find((item) => item.id === provider)?.name ??
-    (provider === CUSTOM_PROVIDER ? "OpenAI-compatible" : provider);
+    (provider === CUSTOM_PROVIDER ? "OpenAI-compatible" : provider === LOCAL_PROVIDER ? LOCAL_NAME : provider);
 }
 
 export interface ProviderSettingsModels {
@@ -51,12 +66,16 @@ function catalogTaskFor(task: AiTask): (typeof MODEL_CATALOG)[number]["tasks"][n
 }
 
 // What the person can choose for a task: verified catalog models whose
-// provider key is saved for this learner.
-function modelsFor(task: AiTask, stored: readonly StoredKeyInfo[]): AiModelView[] {
+// provider key is saved for this learner. A model retired for the task is
+// listed only for the person whose saved choice it is.
+function modelsFor(task: AiTask, stored: readonly StoredKeyInfo[], saved?: TaskModelChoice): AiModelView[] {
   const added = new Set(stored.map((key) => key.provider));
   const catalogTask = CATALOG_TASK[task];
+  const isSaved = (item: AiChoice) => [saved?.primary, saved?.fallback].some((choice) =>
+    choice?.provider === item.provider && choice.model === item.model);
   const catalogModels = MODEL_CATALOG
     .filter((item) => {
+      if (isRetiredFor(item.provider, item.model, catalogTask) && !isSaved(item)) return false;
       const provider = PROVIDER_CATALOG.find((candidate) => candidate.id === item.provider);
       return item.verified && item.tasks.includes(catalogTask) && added.has(item.provider) &&
         provider?.verified && provider.enabled;
@@ -78,10 +97,10 @@ function modelsFor(task: AiTask, stored: readonly StoredKeyInfo[]): AiModelView[
       };
     });
   const customModels = task === "dictation" ? [] : stored
-    .filter((key) => key.provider === CUSTOM_PROVIDER)
+    .filter((key) => key.provider === CUSTOM_PROVIDER || key.provider === LOCAL_PROVIDER)
     .flatMap((key) => key.models.map((model): AiModelView => ({
-      provider: CUSTOM_PROVIDER,
-      providerName: key.label || "OpenAI-compatible",
+      provider: key.provider,
+      providerName: key.label || providerName(key.provider),
       model,
       name: model,
       recommended: false,
@@ -122,7 +141,9 @@ function providerServes(id: string): string {
   return [text ? "Text" : "", tasks.has("Dictation") ? "Dictation" : ""].filter(Boolean).join(" · ");
 }
 
-function providerViews(added: ReadonlySet<string>, custom: StoredKeyInfo | undefined): AiProviderView[] {
+function providerViews(added: ReadonlySet<string>, stored: readonly StoredKeyInfo[]): AiProviderView[] {
+  const custom = stored.find((key) => key.provider === CUSTOM_PROVIDER);
+  const local = stored.find((key) => key.provider === LOCAL_PROVIDER);
   const views = SCREEN_PROVIDERS.map((provider): AiProviderView => ({
     id: provider.id,
     name: provider.name,
@@ -147,17 +168,34 @@ function providerViews(added: ReadonlySet<string>, custom: StoredKeyInfo | undef
     more: true,
     keyPage: "",
   });
+  if (localModelsAllowed(getConfig())) {
+    views.push({
+      id: LOCAL_PROVIDER,
+      name: LOCAL_NAME,
+      group: "Text",
+      recommended: false,
+      serves: "Text",
+      phrase: "Ollama, LM Studio",
+      tooltip: "A model that runs on your own computer. Your text stays there, and nothing is charged.",
+      keyAdded: Boolean(local),
+      more: true,
+      keyPage: "",
+      addresses: localAddressChoices(getConfig()),
+      ...(local?.address ? { address: local.address } : {}),
+    });
+  }
   return views;
 }
 
 export function buildSettingsView(learnerId: string, options: KeyStoreOptions = {}): AiSettingsView {
   const db = options.db ?? getDb();
-  const stored = listStoredKeys(learnerId, { db });
+  const stored = usableKeys(learnerId, db);
   const added = new Set(stored.map((key) => key.provider));
   const prefs = readModelPreferences(learnerId, db);
   const tasks = {} as AiSettingsView["tasks"];
-  for (const task of MODEL_TASKS) {
-    const models = modelsFor(task, stored);
+  for (const task of ALL_MODEL_TASKS) {
+    const choice = choiceForTask(prefs, task);
+    const models = modelsFor(task, stored, choice);
     // A saved choice stays offered while its provider key is connected, even
     // when gloss has no catalog entry for that model: bring-your-own-key
     // means the person may use any model of their own provider. A custom
@@ -167,7 +205,6 @@ export function buildSettingsView(learnerId: string, options: KeyStoreOptions = 
     const offers = (choice: AiChoice | undefined) => choice !== undefined &&
       (models.some((model) => model.provider === choice.provider && model.model === choice.model) ||
         (choice.provider === CUSTOM_PROVIDER ? customStored : added.has(choice.provider)));
-    const choice = prefs.tasks[task];
     tasks[task] = {
       models,
       selected: offers(choice.primary) ? choice.primary : null,
@@ -185,7 +222,7 @@ export function buildSettingsView(learnerId: string, options: KeyStoreOptions = 
         : [],
     };
   }
-  return { providers: providerViews(added, stored.find((key) => key.provider === CUSTOM_PROVIDER)), tasks };
+  return { providers: providerViews(added, stored), tasks };
 }
 
 export class InvalidChoiceError extends Error {}
@@ -202,11 +239,11 @@ export function saveTaskChoice(
   options: KeyStoreOptions = {},
 ): void {
   const db = options.db ?? getDb();
-  const stored = listStoredKeys(learnerId, { db });
+  const stored = usableKeys(learnerId, db);
   const models = modelsFor(task, stored);
   const connected = new Set(stored.map((key) => key.provider));
   const prefs = readModelPreferences(learnerId, db);
-  const previous = prefs.tasks[task];
+  const previous = choiceForTask(prefs, task);
   const retained = (choice: AiChoice) => [previous.primary, previous.fallback].some((saved) =>
     saved?.provider === choice.provider && saved.model === choice.model && connected.has(choice.provider));
   const offered = (choice: AiChoice) => {
@@ -216,6 +253,9 @@ export function saveTaskChoice(
     if (knownModel && !knownModel.tasks.includes(CATALOG_TASK[task])) return false;
     if (models.some((model) => model.provider === choice.provider && model.model === choice.model)) return true;
     if (retained(choice)) return true;
+    // Any name works on the person's own server: its list may leave out models
+    // that are not in memory.
+    if (choice.provider === LOCAL_PROVIDER) return task !== "dictation" && connected.has(LOCAL_PROVIDER);
     const key = stored.find((item) => item.provider === choice.provider);
     const apiKey = key && readProviderKey(learnerId, choice.provider, { ...options, db });
     if (choice.provider === "openrouter" && choice.model.startsWith("@preset/")) {
@@ -238,19 +278,29 @@ export function saveTaskChoice(
   if (backup && (!offered(backup) || (backup.provider === primary.provider && sameModelId(backup, primary)))) {
     throw new InvalidChoiceError();
   }
-  prefs.tasks[task] = { primary: { ...primary }, ...(backup ? { fallback: { ...backup } } : {}) };
+  const next = { primary: { ...primary }, ...(backup ? { fallback: { ...backup } } : {}) };
+  // Checking answers with exactly the Practice choice means following it.
+  if (task === "answers" && sameChoice(next, prefs.tasks.practice)) delete prefs.tasks.answers;
+  else prefs.tasks[task] = next;
   saveModelPreferences(learnerId, prefs, { db, now: options.now });
+}
+
+function sameChoice(left: TaskModelChoice, right: TaskModelChoice): boolean {
+  const id = (choice: AiChoice | undefined) => choice ? `${choice.provider}|${choice.model}` : "";
+  return id(left.primary) === id(right.primary) && id(left.fallback) === id(right.fallback);
 }
 
 // After a key is added or removed, every task keeps a main model that its
 // providers can serve: the first offered model replaces a missing one.
-export function settleChoices(learnerId: string, options: KeyStoreOptions = {}): void {
+// `adding` is a connection the Mac app stores right after this answer.
+export function settleChoices(learnerId: string, options: KeyStoreOptions = {}, adding?: StoredKeyInfo): void {
   const db = options.db ?? getDb();
-  const stored = listStoredKeys(learnerId, { db });
+  const saved = usableKeys(learnerId, db);
+  const stored = adding ? [...saved.filter((key) => key.provider !== adding.provider), adding] : saved;
   const prefs: LearnerModelPreferences = hasSavedModelPreferences(learnerId, db)
     ? readModelPreferences(learnerId, db) : defaultModelPreferences();
   let changed = false;
-  for (const task of MODEL_TASKS) {
+  for (const task of ALL_MODEL_TASKS) {
     const models = modelsFor(task, stored);
     const connected = new Set(stored.map((key) => key.provider));
     const customStored = hasStoredCustom(stored);
@@ -258,7 +308,12 @@ export function settleChoices(learnerId: string, options: KeyStoreOptions = {}):
       (models.some((model) => model.provider === choice.provider && model.model === choice.model) ||
         (choice.provider === CUSTOM_PROVIDER ? customStored : connected.has(choice.provider)));
     const current = prefs.tasks[task];
-    if (!offers(current.primary) && models[0]) {
+    // "answers" without a choice of its own follows Practice.
+    if (!current) continue;
+    if (task === "answers" && !offers(current.primary)) {
+      delete prefs.tasks.answers;
+      changed = true;
+    } else if (!offers(current.primary) && models[0]) {
       prefs.tasks[task] = { primary: { provider: models[0].provider, model: models[0].model } };
       changed = true;
     } else if (current.fallback && (!offers(current.fallback) ||
@@ -322,17 +377,19 @@ export async function buildSettingsViewWithDiscovery(
     const apiKey = readProviderKey(learnerId, key.provider, { ...options, db });
     if (!apiKey) return { key, fingerprint: "", models: [] };
     const models = await discoverProviderModels(key.provider, apiKey, {
-      ...options, learnerId, customBaseUrl: key.provider === CUSTOM_PROVIDER ? key.address ?? undefined : undefined,
+      ...options, learnerId, customBaseUrl: ownAddress(key),
     });
     return { key, fingerprint: keyFingerprint(apiKey), models };
   }));
-  for (const task of MODEL_TASKS) {
-    const known = new Set(view.tasks[task].models.map((row) => `${row.provider}\n${row.model}`));
+  for (const task of ALL_MODEL_TASKS) {
+    const data = view.tasks[task];
+    if (!data) continue;
+    const known = new Set(data.models.map((row) => `${row.provider}\n${row.model}`));
     const extra: AiModelView[] = [];
     // Discovery speaks the catalog's task names; settings tasks are lowercase.
     const catalogTask = catalogTaskFor(task);
     const fingerprints = new Map(connections.map(({ key, fingerprint }) => [key.provider, fingerprint]));
-    for (const row of view.tasks[task].models) {
+    for (const row of data.models) {
       const fingerprint = fingerprints.get(row.provider);
       const verdict = fingerprint && row.checked === false
         ? readCheckResult(learnerId, fingerprint, row.provider, row.model) : undefined;
@@ -341,7 +398,7 @@ export async function buildSettingsViewWithDiscovery(
     for (const { key, models: providerModels, fingerprint } of connections) {
       const discovered = filterDiscoveredForTask(providerModels, catalogTask);
       for (const item of discovered) {
-        if (known.has(`${key.provider}\n${item.id}`)) continue;
+        if (known.has(`${key.provider}\n${item.id}`) || isRetiredFor(key.provider, item.id, catalogTask)) continue;
         known.add(`${key.provider}\n${item.id}`);
         extra.push({
           provider: key.provider,
@@ -375,7 +432,7 @@ export async function buildSettingsViewWithDiscovery(
         provider: choice.provider,
         providerName: choice.provider === CUSTOM_PROVIDER && key?.label ? key.label : providerName(choice.provider),
         model: choice.model,
-        name: choice.model,
+        name: prettyName(choice.model),
         recommended: false,
         phrase: "",
         tooltip: "",
@@ -385,26 +442,23 @@ export async function buildSettingsViewWithDiscovery(
         ...(verdict ? { checkResult: verdict } : {}),
       };
     };
-    for (const choice of [view.tasks[task].selected, view.tasks[task].backup]) {
+    for (const choice of [data.selected, data.backup]) {
       const row = ensureRow(choice);
       // The short list carries the row; the full list derives from it below.
       if (row) {
-        if (choice === view.tasks[task].selected) view.tasks[task].models.push(row);
+        if (choice === data.selected) data.models.push(row);
         else extra.push(row);
       }
     }
-    view.tasks[task] = { ...view.tasks[task], allModels: [...view.tasks[task].models, ...extra] };
+    data.allModels = [...data.models, ...extra];
     // The fallback picker offers the same full list minus the selected
     // primary itself, so unchecked and same-provider models are pickable.
-    const selected = view.tasks[task].selected;
+    const selected = data.selected;
     if (selected) {
-      view.tasks[task] = {
-        ...view.tasks[task],
-        fallbackModels: view.tasks[task].allModels!
-          .filter((row) => !(row.provider === selected.provider && sameModelId(row, selected)))
-          .map((row) => ({ ...row, sameModel: sameModelId(row, selected) }))
-          .sort((left, right) => Number(right.sameModel) - Number(left.sameModel)),
-      };
+      data.fallbackModels = data.allModels
+        .filter((row) => !(row.provider === selected.provider && sameModelId(row, selected)))
+        .map((row) => ({ ...row, sameModel: sameModelId(row, selected) }))
+        .sort((left, right) => Number(right.sameModel) - Number(left.sameModel));
     }
   }
   return view;
@@ -420,7 +474,7 @@ export async function buildProviderSettingsModels(
   offset = 0,
 ): Promise<ProviderSettingsModels | null> {
   const db = options.db ?? getDb();
-  const key = listStoredKeys(learnerId, { db }).find((item) => item.provider === provider);
+  const key = usableKeys(learnerId, db).find((item) => item.provider === provider);
   if (!key) return null;
   const apiKey = readProviderKey(learnerId, provider, { ...options, db });
   if (!apiKey) {
@@ -429,10 +483,12 @@ export async function buildProviderSettingsModels(
   const discovery = await discoverProviderModelsWithStatus(provider, apiKey, {
     ...options,
     learnerId,
-    customBaseUrl: provider === CUSTOM_PROVIDER ? key.address ?? undefined : undefined,
+    customBaseUrl: ownAddress(key),
   });
   const fingerprint = keyFingerprint(apiKey);
-  const eligible = filterDiscoveredForTask(discovery.models, catalogTaskFor(task));
+  const catalogTask = catalogTaskFor(task);
+  const eligible = filterDiscoveredForTask(discovery.models, catalogTask)
+    .filter((item) => !isRetiredFor(provider, item.id, catalogTask));
   const models = eligible.slice(offset, offset + SETTINGS_MODELS_PAGE_SIZE).map((item) => ({
       provider,
       providerName: provider === CUSTOM_PROVIDER && key.label ? key.label : providerName(provider),
@@ -476,6 +532,7 @@ export function buildUsageView(learnerId: string, now: Date = new Date(), db: Da
     totals.set(row.provider, entry);
   }
   return {
+    answeredFromMemory: readMonthlyAnsweredFromMemory(learnerId, month, { db }),
     month,
     rows: [...totals.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([provider, entry]) => ({
       provider,

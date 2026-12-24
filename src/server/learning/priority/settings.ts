@@ -18,6 +18,8 @@ export const ACTIVE_SUCCESS_INTERVAL_DAYS = SUCCESS_INTERVAL_DAYS[3];
 export const REAL_USES_TO_ACTIVE = 2;
 export const REAL_USE_DAYS_GAP = 3;
 export const ERRORS_TO_STEP_DOWN = 2;
+// Misses since the learner said how well they know a word that lower the answer.
+export const MISSES_TO_LOWER_FAMILIARITY = 3;
 
 // A 3/3/2 session preserves the current balance of activation, learning and
 // maintenance work. Daily and streak caps limit repetition; these exact caps
@@ -46,10 +48,16 @@ export const WEAK_MIN_ANSWERS = 4;
 export const ACCURACY_WINDOW = 20;
 export const REPLENISH_PER_DAY = 5;
 export const REPLENISH_LEARNING_BELOW = 8;
-// Starter intake stays near the learner's level. Lower-level entries may be
-// at most one CEFR band below and at most 10% of the learner's starter rows.
-export const STARTER_INTAKE_MAX_LEVELS_BELOW = 1;
-export const STARTER_INTAKE_MAX_BELOW_LEVEL_SHARE = 0.1;
+// Starter intake takes words of the learner's level and never one below it.
+// When the level runs out, it continues this many levels above.
+export const STARTER_INTAKE_LEVELS_ABOVE = 1;
+// How much a topic and kind (word or expression) needs practice, by the Word
+// check answers given to it. Words the learner knows but does not use, or half
+// knows, pull their topic forward; words already in use push it back.
+export const WORD_CHECK_NEED_WEIGHTS = { use: -1, know_unused: 1, not_sure: 1, new: 0.5 } as const;
+// A word the learner says they already use leaves learning and comes back only
+// for a rare check, this many days after the last look at it.
+export const KNOWN_CHECK_DAYS = 30;
 
 // Saved words should receive a first task within a week when the learner
 // practises daily and the incoming queue fits the session and daily limits.
@@ -142,12 +150,26 @@ export const WORD_CHECK_MIX: Record<CefrLevel, { level: CefrLevel; share: number
     { level: "C1", share: 18 },
   ],
 };
+// The least entries a level needs in the starter set: its largest share of a
+// Word check round plus a month of new words at the daily pace.
+export const STARTER_LEVEL_DAYS = 30;
+export function starterLevelMinimum(level: CefrLevel): number {
+  const largestShare = Math.max(...Object.values(WORD_CHECK_MIX).flat()
+    .filter((row) => row.level === level).map((row) => row.share));
+  return largestShare + STARTER_LEVEL_DAYS * BRAND_NEW_PER_DAY;
+}
 export const WORD_CHECK_ANSWER_WEIGHTS = {
   use: 1,
   know_unused: 0,
   not_sure: -1,
   new: -2,
 } as const;
+// A mean this close below the next level counts as that level. The mean of 24
+// answers varies by about a fifth of a level by chance alone, so rounding
+// strictly down placed four in ten simulated learners one level too low
+// (eval/sim/first-words). At a quarter, "new to me" for a whole C1 round would
+// already read as B1.
+export const WORD_CHECK_LEVEL_TOLERANCE = 0.2;
 
 // Kept only for the existing priorityScore export. The selector uses explicit
 // ordering rules, so these compatibility coefficients do not decide sessions.

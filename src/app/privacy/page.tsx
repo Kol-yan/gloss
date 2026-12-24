@@ -8,7 +8,7 @@ export const metadata: Metadata = {
   description: "What the gloss website, browser extension and desktop app send, keep and never do with your text.",
 };
 
-const UPDATED = "5 November 2026";
+const UPDATED = "22 December 2026";
 const ISSUES = "https://github.com/Kol-yan/gloss/issues";
 
 function Section({ id, title, children }: { id: string; title: string; children: ReactNode }) {
@@ -24,9 +24,8 @@ function List({ children }: { children: ReactNode }) {
   return <ul className="flex list-disc flex-col gap-1.5 pl-5">{children}</ul>;
 }
 
-// The policy covers the hosted service at gloss.li. It must stay true to the
-// code: what each client sends is described in extension/store/data-disclosure.md
-// and desktop/README.md, and what the server keeps in ARCHITECTURE.md.
+// Every claim below is backed by code; the map is in extension/store/data-disclosure.md,
+// desktop/README.md and ARCHITECTURE.md. Change a claim only together with the code.
 export default function PrivacyPage() {
   return (
     <article className="mx-auto flex w-full max-w-2xl flex-col gap-7 px-4 py-8 text-base leading-relaxed text-ink sm:py-12">
@@ -34,111 +33,103 @@ export default function PrivacyPage() {
         <p className="eyebrow">Privacy</p>
         <h1 className="text-3xl font-semibold tracking-tight">Your text, your words</h1>
         <p className="text-ink-muted">
-          This page explains what <BrandName /> does with your data on the website gloss.li, in the browser
-          extension and in the desktop app. Last updated {UPDATED}.
+          What the <BrandName /> website, the Mac app and the browser extension do with your data. Last updated {UPDATED}.
         </p>
       </header>
 
       <Section id="short" title="In short">
         <List>
-          <li>We use your text only to check your writing and to keep your word list and practice.</li>
-          <li>Third-party AI model providers process the text to return suggestions.</li>
-          <li>We do not store the full text you check. We keep the suggestions and your choices.</li>
-          <li>We do not sell your data, show ads or use tracking or analytics tools.</li>
-          <li>There is no sign-in. Your workspace is tied to a cookie in your browser or a file in the desktop app.</li>
-        </List>
-      </Section>
-
-      <Section id="workspace" title="Your workspace">
-        <p>
-          The first time you open gloss.li, the site starts a free guest workspace and sets a session cookie
-          (<code>glossy_session</code>). The cookie is renewed when you use gloss and expires after 365 days without use.
-          To limit how many free workspaces one network can start, we keep a one-way hash of your IP address and the
-          time. The site may show a Cloudflare Turnstile check to tell people from bots; Cloudflare processes that
-          check under its own privacy policy.
-        </p>
-        <p>In your workspace we keep:</p>
-        <List>
-          <li>My words: the words and phrases you save, their meanings and your practice progress;</li>
-          <li>for each writing check: a hash and the length of the text, the model used, the time and cost, and each
-            suggestion (the short original fragment, the replacement and its reason) with your choice to apply or dismiss it;</li>
-          <li>practice: the tasks, your written answers, the transcript of spoken answers and the feedback;</li>
-          <li>usage counts for the daily allowance.</li>
-        </List>
-        <p>Audio is never stored. Server logs do not contain your text.</p>
-      </Section>
-
-      <Section id="models" title="AI models and your own key">
-        <p>
-          Third-party AI model providers process the text to return suggestions, practice tasks, feedback and
-          transcripts. They receive only the text or audio needed for that request, not your workspace or who you are.
-          We ask providers not to keep or train on the data where the routing service allows it.
-        </p>
-        <List>
-          <li><strong>Free guest access:</strong> requests go out with the keys of the gloss operator, within daily limits.</li>
-          <li><strong>Your own OpenRouter key:</strong> you can add it in Settings. The key is stored only in your browser.
-            For each request it passes through the gloss server to OpenRouter and is never saved on the server.
-            OpenRouter&apos;s terms apply and it charges your account.</li>
+          <li>The website has no sign-in, sets no cookies and uses no tracking or analytics tools.</li>
+          <li>Grammar and punctuation checks run on your device.</li>
+          <li>Text goes to an AI model provider only for the checks that need one, and only to the provider you chose.</li>
+          <li>We do not sell your data or show ads.</li>
         </List>
       </Section>
 
       <Section id="website" title="Website">
         <p>
-          The editor runs its first grammar and punctuation checks in your browser. When you pause typing or ask for a
-          cloud check, the changed sentences go to the gloss server. If you add your own key, it is kept in your
-          browser&apos;s local storage until you remove it.
+          The pages at gloss.li are plain pages. The download buttons ask GitHub for the newest release from our server and
+          send you to GitHub to download it; GitHub&apos;s privacy policy applies from there.
         </p>
+      </Section>
+
+      <Section id="app" title="Mac app">
+        <List>
+          <li>The app runs its own gloss engine on your computer. It accepts only requests from your computer and keeps
+            your words and progress in the app&apos;s data folder.</li>
+          <li><strong>Check as I type</strong> sends the text of the field you are typing in to that engine after a pause.
+            The check shortcut sends the text you selected.</li>
+          <li>Checks that use an AI model go from the engine straight to the provider you set up, with your own key.
+            They receive only the text or audio needed for that request.</li>
+          <li>Your provider keys are kept in the macOS Keychain, not in files and not on any gloss server.</li>
+          <li>Dictation records only while you hold the key or until you stop it. The audio stays in memory, goes to the
+            engine on your computer as a WAV file and from there to the speech provider you chose. It is not written to disk.</li>
+          <li>Before an update changes how your data is stored, the app copies it in the same folder and keeps the last
+            three copies. They hold your words, progress and settings, and the short phrases of your grammar rules, but not
+            the text of your checks, the sentences you corrected or your keys. A word you delete stays in the copies made
+            before that.</li>
+          <li>To read a selection or paste a fix, the app may use the clipboard for a moment and then puts your previous
+            clipboard back.</li>
+          <li>It asks for Accessibility (to read the selection, paste the fix and notice the dictation key) and Microphone
+            (for dictation).</li>
+        </List>
       </Section>
 
       <Section id="extension" title="Browser extension">
         <List>
-          <li>While checks are on for a site, the text of the field you are typing in is sent to the gloss server
-            after you pause typing.</li>
-          <li>Password fields, fields for names, emails, card numbers and one-time codes, and read-only fields are never read.</li>
-          <li><strong>Add to My words</strong> sends the word you selected. Apply and Dismiss send your choice.</li>
-          <li>Highlighting My words downloads your word list and marks it on the page in your browser. Page text is not sent.</li>
-          <li>No page address or title is sent. The extension stores only its settings on your device: the server
-            address, whether checks are on, and the sites where you turned them off.</li>
-          <li><strong>Check with gloss</strong> opens the editor with the selected text in the page address, so your
-            browser history may keep it.</li>
+          <li>Grammar and punctuation checks run inside the extension. They make no network request.</li>
+          <li>Other checks can send eligible text after you pause typing. With the default or a loopback
+            address, the extension looks for the Mac app first. If it cannot find the app, requests can
+            go to the saved server address, which defaults to gloss.li. Page addresses and titles are not sent.</li>
+          <li>The extension skips a field when its name, id, aria-label or placeholder attribute marks it as a password,
+            token, secret, API key, one-time or verification code, card number, CVV, IBAN, SSN or PIN. It does not read
+            the visible label text next to a field. It also skips a field with any autocomplete hint other than on or off
+            (names and emails, for example), read-only and disabled fields, fields that carry a data-gloss, data-gramm or
+            data-enable-grammarly opt-out, and every input that is not plain text, such as email, number or search.
+            A plain text input with spellcheck off is skipped too; a text area or an editable block with spellcheck off is not.</li>
+          <li><strong>Add to My words</strong> sends the word or phrase you selected and, when available,
+            the surrounding sentence (up to 200 characters). The server can save that sentence with the
+            word and send both to a model provider to suggest a meaning. Apply and Dismiss send your choice.</li>
+          <li>The extension stores only its settings and your local dictionary on your device: the server address, whether
+            checks are on and the sites where you turned them off.</li>
+          <li><strong>Check with gloss</strong> puts the selected text in the address of a new tab, so your browser
+            history may keep it.</li>
         </List>
       </Section>
 
-      <Section id="desktop" title="Desktop app">
+      <Section id="server" title="What a gloss server keeps">
+        <p>
+          This applies to the engine inside the Mac app and to any server you run yourself. Other operators decide for
+          themselves what their server keeps.
+        </p>
         <List>
-          <li>The app starts its own guest workspace and keeps the session in a file in its settings folder that only
-            your user account can read.</li>
-          <li>With <strong>Check as I type</strong> on, the text of the field you are typing in is sent after a pause.
-            The check shortcut sends the text you selected.</li>
-          <li>Dictation records only while you hold the key or until you stop it. The audio stays in memory, is sent to
-            the gloss server for transcription and is not written to disk or stored.</li>
-          <li>To read a selection or paste a fix, the app may use the clipboard for a moment and then puts your
-            previous clipboard back.</li>
-          <li>The app&apos;s logs do not contain your text, transcripts or session.</li>
+          <li>For each writing check: a hash and the length of the text, the model used, the time and cost,
+            whether it came from the website, the extension or the Mac app, and each suggestion with your choice to apply
+            or dismiss it.</li>
+          <li>The Mac app and the extension also tell the server their version and the system or browser they run in. The
+            server does not save that.</li>
+          <li>The readable text of a suggestion (the original fragment, the replacement and the reason) is erased after 24 hours.</li>
+          <li>A separate encrypted cache can reuse sentence check results for up to seven days.
+            Expired entries are removed during cleanup.</li>
+          <li>Your words and phrases, their meanings and your practice progress stay until you delete them.</li>
+          <li>A guest session lasts 365 days. To limit new guest sessions, a server keeps a one-way hash of the
+            visitor&apos;s network address and the time.</li>
         </List>
       </Section>
 
       <Section id="choices" title="Your choices">
         <List>
-          <li>Turn checks off for one site in the extension popup, or everywhere in its settings or the desktop app&apos;s settings.</li>
-          <li>Remove your own key in Settings at any time.</li>
-          <li>Clearing the gloss cookie, removing the extension or deleting the app&apos;s session file disconnects you
-            from the workspace.</li>
-          <li>To have your workspace deleted, open an issue at{" "}
+          <li>Turn checks off for one site in the extension popup, or everywhere in its settings or the app&apos;s settings.</li>
+          <li>Remove a provider key in the app&apos;s settings at any time.</li>
+          <li>Delete the saved text of your checks with Forget my texts, or remove the app&apos;s data folder to delete everything it holds.</li>
+          <li>For anything else, or to have data on a gloss server we run deleted, open an issue at{" "}
             <a href={ISSUES} className="font-semibold text-accent-strong underline underline-offset-3">github.com/Kol-yan/gloss/issues</a>{" "}
-            without posting any of your text. We will reply with a private way to identify the workspace and then delete it.</li>
+            without posting any of your text.</li>
         </List>
       </Section>
 
-      <Section id="other" title="Other servers, children and changes">
-        <p>
-          gloss is open source. If you use a gloss server that someone else runs, that operator decides what it keeps
-          and this page does not apply to it. gloss is not meant for children under 13. If this page changes, the date
-          above changes with it.
-        </p>
-      </Section>
-
       <p className="text-sm text-ink-muted">
+        gloss is open source and is not meant for children under 13. If this page changes, the date above changes with it.{" "}
         <Link href="/" className="font-semibold text-accent-strong underline underline-offset-3">Back to gloss</Link>
       </p>
     </article>

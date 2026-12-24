@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { createByokSession } from "@/server/auth/byok";
 import { normalizeProviderAudioUsage, normalizeProviderUsage } from "@/server/usage";
 import { usagePriceForProviderModel } from "@/server/usage/prices";
-import { readDailyModelUsage, readMonthlyRoleModelUsage, recordModelUsage } from "@/server/usage/counter";
+import { readDailyModelUsage, readMonthlyAnsweredFromMemory, readMonthlyRoleModelUsage, recordModelUsage } from "@/server/usage/counter";
 import { createTempDb } from "./helpers/db";
 
 // A provider answer with 1,700 input (1,200 cached), 250 visible and 50 reasoning output.
@@ -374,6 +374,11 @@ describe("daily model usage", () => {
       const price = usagePriceForProviderModel("openrouter", "meta/muse-voice-transcribe-1.0");
       expect(price?.audio).toMatchObject({ microsPerSecond: 50, status: "known" });
       expect(usagePriceForProviderModel("openrouter", "meta/muse-spark-1.3")).toBeUndefined();
+      expect(usagePriceForProviderModel("openrouter", "meta/muse-ember-1.1")?.rates).toMatchObject({
+        freshInput: { microsPerMillionTokens: 70_000, status: "estimated" },
+        cacheRead: { microsPerMillionTokens: 2_000, status: "estimated" },
+        output: { microsPerMillionTokens: 350_000, status: "estimated" },
+      });
       const usage = normalizeProviderAudioUsage("openrouter", {
         text: "Hello", usage: { seconds: 2, cost: 0.0001 },
       }, price);
@@ -405,5 +410,53 @@ describe("daily model usage", () => {
     } finally {
       temp.cleanup();
     }
+  });
+});
+
+describe("answered from memory counter", () => {
+  function run(temp: ReturnType<typeof createTempDb>, learnerId: string, table: "check_runs" | "detect_runs", input: { status?: string; cached?: number; at?: string; epoch?: number; seq: number }) {
+    if (table === "check_runs") {
+      temp.db.prepare(`INSERT INTO check_runs (id, learner_id, request_id, text_hash, text_length, provider, model, status, created_at, text_epoch, cached_sentences, sent_sentences)
+        VALUES (?, ?, ?, '', 0, 'mock', 'mock-model', ?, ?, ?, ?, 0)`)
+        .run(`run-${learnerId}-${input.seq}`, learnerId, `req-${learnerId}-${input.seq}`, input.status ?? "ok", input.at ?? "2026-11-10T12:00:00.000Z", input.epoch ?? 0, input.cached ?? 0);
+    } else {
+      const status = input.status ?? "ok";
+      temp.db.prepare(`INSERT INTO detect_runs (id, learner_id, request_id, fingerprint, provider, model, status, created_at, text_epoch, cached_sentences, sent_sentences, response_json)
+        VALUES (?, ?, ?, '', 'mock', 'mock-model', ?, ?, ?, ?, 0, ?)`)
+        .run(`drun-${learnerId}-${input.seq}`, learnerId, `dreq-${learnerId}-${input.seq}`, status, input.at ?? "2026-11-10T12:00:00.000Z", input.epoch ?? 0, input.cached ?? 0, status === "ok" ? "{}" : null);
+    }
+  }
+
+  it("sums answered check and detect runs in the UTC month, excluding other statuses, other learners and other months", () => {
+    const temp = createTempDb();
+    try {
+      const a = createByokSession({ db: temp.db }).learner;
+      const b = createByokSession({ db: temp.db }).learner;
+      run(temp, a.id, "check_runs", { cached: 3, seq: 1 });
+      run(temp, a.id, "detect_runs", { cached: 4, seq: 2 });
+      run(temp, a.id, "check_runs", { cached: 9, status: "pending", seq: 3 });
+      run(temp, a.id, "check_runs", { cached: 9, status: "failed", seq: 4 });
+      run(temp, a.id, "detect_runs", { cached: 9, status: "unknown", seq: 5 });
+      run(temp, a.id, "check_runs", { cached: 9, at: "2026-10-31T23:59:59.999Z", seq: 6 });
+      run(temp, a.id, "check_runs", { cached: 9, at: "2026-12-01T00:00:00.000Z", seq: 7 });
+      run(temp, b.id, "check_runs", { cached: 9, seq: 8 });
+      expect(readMonthlyAnsweredFromMemory(a.id, "2026-11", { db: temp.db })).toBe(7);
+      expect(readMonthlyAnsweredFromMemory(b.id, "2026-11", { db: temp.db })).toBe(9);
+      expect(readMonthlyAnsweredFromMemory(a.id, "2026-10", { db: temp.db })).toBe(9);
+    } finally { temp.cleanup(); }
+  });
+
+  it("is zero with no runs, and keeps the numeric count after Forget my texts", async () => {
+    const temp = createTempDb();
+    try {
+      const { forgetTexts } = await import("@/server/privacy/text-storage");
+      const a = createByokSession({ db: temp.db }).learner;
+      expect(readMonthlyAnsweredFromMemory(a.id, "2026-11", { db: temp.db })).toBe(0);
+      run(temp, a.id, "check_runs", { cached: 5, seq: 1 });
+      expect(readMonthlyAnsweredFromMemory(a.id, "2026-11", { db: temp.db })).toBe(5);
+      forgetTexts(a.id, temp.db, temp.path);
+      // Usage counts are retained across Forget, like the daily totals.
+      expect(readMonthlyAnsweredFromMemory(a.id, "2026-11", { db: temp.db })).toBe(5);
+    } finally { temp.cleanup(); }
   });
 });

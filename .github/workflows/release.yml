@@ -11,8 +11,12 @@
 # then publishes them, so a release is never visible without its files.
 #
 # Run it by hand with a tag to publish a release that already has its version
-# and changelog entry on the chosen branch (the first 1.0.0 releases), or to
-# attach the downloads again. Manual runs do not need the variable.
+# and changelog entry on the chosen branch (the first alphas), or to attach the
+# downloads again. Manual runs do not need the variable. docs/releasing.md has
+# the steps.
+#
+# The run number of this workflow is the build number of every download. It
+# must only grow, so do not rename or recreate this file.
 name: Release
 
 on:
@@ -21,21 +25,22 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Release tag to publish, such as desktop-v1.0.0
+        description: Release tag to publish, such as desktop-v0.1.0-alpha.1
         type: string
         required: true
 
 permissions:
   contents: read
 
-concurrency:
-  group: release-${{ github.ref }}
-  cancel-in-progress: false
-
 jobs:
   plan:
     # Without RELEASES_ENABLED a push to main skips this whole workflow.
     if: github.event_name == 'workflow_dispatch' || vars.RELEASES_ENABLED == 'true'
+    # Only this job runs one at a time: a release that waits for approval must
+    # not hold back or cancel the runs after it.
+    concurrency:
+      group: release-${{ github.ref }}-${{ inputs.tag || 'push' }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -58,6 +63,26 @@ jobs:
           manifest-file: .release-please-manifest.json
           target-branch: ${{ github.ref_name }}
 
+      # Release-please writes the full version into version_name; the numeric
+      # version next to it follows here. Each update of the release pull request
+      # replaces the branch, so this runs after each one.
+      - uses: actions/checkout@v6
+        if: steps.release.outputs.prs_created == 'true'
+        with:
+          ref: ${{ fromJSON(steps.release.outputs.pr || '{}').headBranchName }}
+          token: ${{ secrets.RELEASE_PLEASE_TOKEN }}
+
+      - name: Set the extension's numeric version in the release pull request
+        if: steps.release.outputs.prs_created == 'true'
+        run: |
+          node scripts/sync-extension-version.mjs
+          if ! git diff --quiet -- extension/manifest.json; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git commit -m "chore(extension): set the numeric version" -- extension/manifest.json
+            git push
+          fi
+
       - uses: actions/checkout@v6
         if: github.event_name == 'workflow_dispatch'
 
@@ -67,22 +92,22 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag }}
         run: |
-          if [[ ! "$TAG" =~ ^(web|extension|desktop)-v([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
-            echo "::error::Expected a tag like web-v1.0.0, extension-v1.0.0 or desktop-v1.0.0"
+          if [[ ! "$TAG" =~ ^(web|extension|desktop)-v([0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[0-9]+)?)$ ]]; then
+            echo "::error::Expected a tag like web-v0.1.0 or desktop-v0.1.0-alpha.1"
             exit 1
           fi
           component="${BASH_REMATCH[1]}"
           version="${BASH_REMATCH[2]}"
           case "$component" in
-            web) dir=.; version_file=package.json ;;
-            extension) dir=extension; version_file=extension/manifest.json ;;
-            desktop) dir=desktop; version_file=desktop/package.json ;;
+            web) dir=.; version_file=package.json; field=version ;;
+            extension) dir=extension; version_file=extension/manifest.json; field=version_name ;;
+            desktop) dir=desktop; version_file=desktop/package.json; field=version ;;
           esac
 
           if gh release view "$TAG" > /dev/null 2>&1; then
             echo "Release $TAG exists; attaching the downloads again."
           else
-            if [ "$(jq -r .version "$version_file")" != "$version" ]; then
+            if [ "$(jq -r ".$field" "$version_file")" != "$version" ]; then
               echo "::error::$version_file on $GITHUB_REF_NAME does not say $version"
               exit 1
             fi
@@ -92,11 +117,11 @@ jobs:
                 if (found) exit
                 heading = $0
                 sub(/^## \[?/, "", heading)
-                if (index(heading, ver) == 1 && substr(heading, length(ver) + 1, 1) ~ /[] ]/) { found = 1; next }
+                if (index(heading, ver) == 1 && substr(heading, length(ver) + 1, 1) ~ /^[] ]?$/) { found = 1; next }
               }
               found { print }
             ' "$dir/CHANGELOG.md" > notes.md
-            if [ ! -s notes.md ]; then
+            if ! grep -q '[^[:space:]]' notes.md; then
               echo "::error::$dir/CHANGELOG.md has no entry for $version"
               exit 1
             fi
@@ -118,6 +143,7 @@ jobs:
     uses: ./.github/workflows/desktop-macos.yml
     with:
       release_tag: ${{ needs.plan.outputs.desktop_tag }}
+      build: ${{ github.run_number }}
     secrets: inherit
     permissions:
       contents: write
@@ -132,6 +158,7 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       TAG: ${{ needs.plan.outputs.extension_tag }}
+      GLOSS_BUILD: ${{ github.run_number }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -150,9 +177,10 @@ jobs:
       - name: Package the extension
         run: |
           version="${TAG#extension-v}"
-          test "$(jq -r .version extension/manifest.json)" = "$version"
+          test "$(jq -r .version_name extension/manifest.json)" = "$version"
           zip_path="$RUNNER_TEMP/gloss-extension-${version}.zip"
           GLOSS_EXTENSION_ZIP_OUT="$zip_path" npm run extension:zip
+          test "$(unzip -p "$zip_path" manifest.json | jq -r .version)" = "${version%%-*}.${GLOSS_BUILD}"
           unzip -l "$zip_path"
           if unzip -l "$zip_path" | grep -q 'writing-local-checker'; then
             echo "::error::The zip holds the test stub of the checker"
@@ -164,10 +192,13 @@ jobs:
           gh release upload "$TAG" "release/gloss-extension-${version}.zip" --clobber
 
   # Every release was created as a draft. It becomes visible only after all
-  # downloads are attached; if a job above failed, the draft stays hidden.
+  # downloads are attached and a reviewer of the "release" environment approves;
+  # if a job above failed, the draft stays hidden. A push that released nothing
+  # skips this job, so it never asks for an approval.
   publish:
     needs: [plan, desktop, extension]
-    if: always() && needs.plan.result == 'success' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
+    if: always() && needs.plan.outputs.released == 'true' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
+    environment: release
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -177,11 +208,14 @@ jobs:
       GH_REPO: ${{ github.repository }}
     steps:
       # Downloads are linked per product from the website, so no release is
-      # marked as GitHub's latest one.
+      # marked as GitHub's latest one. A version with a suffix is a pre-release;
+      # release-please marks every 0.x version as one, so the flag is always set.
       - name: Publish the releases
         env:
           TAGS: ${{ needs.plan.outputs.web_tag }} ${{ needs.plan.outputs.extension_tag }} ${{ needs.plan.outputs.desktop_tag }}
         run: |
           for tag in $TAGS; do
-            gh release edit "$tag" --draft=false --latest=false
+            prerelease=false
+            if [[ "$tag" == *-v*-* ]]; then prerelease=true; fi
+            gh release edit "$tag" --draft=false --latest=false --prerelease="$prerelease"
           done

@@ -1,13 +1,22 @@
-import { mkdirSync } from "node:fs";
+import { mkdirSync, statSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { getConfig } from "../config";
-import { migrate } from "./migrate";
+import { getConfig, isEmbeddedLocalModeActive } from "../config";
+import { SERVER_VERSION } from "../version";
+import { backUpDatabase } from "./backup";
+import { migrate, refuseNewerDatabase } from "./migrate";
 import { runImmediate } from "./transaction";
+
+export interface OpenOptions {
+  migrationsDir?: string;
+  // Copy an existing database before new migrations change it, and put this
+  // version in the name of the copy.
+  backupVersion?: string;
+}
 
 // Opens a connection with the standard pragmas and applies pending migrations.
 // This is also the way tests open a fresh database at a temporary path.
-export function openDatabase(filePath: string): DatabaseSync {
+export function openDatabase(filePath: string, { migrationsDir, backupVersion }: OpenOptions = {}): DatabaseSync {
   const isMemory = filePath === ":memory:";
   // The path is operator configuration read at run time, not an app asset:
   // keep the bundler from tracing the whole project for it.
@@ -20,6 +29,7 @@ export function openDatabase(filePath: string): DatabaseSync {
   // it to WAL). SQLite reports "database is locked" for that race without
   // consulting busy_timeout, so the whole open is retried.
   return retryWhileLocked(() => {
+    if (!isMemory) refuseNewerFile(resolved, migrationsDir);
     const db = new DatabaseSync(resolved);
     try {
       // busy_timeout first: the later statements may have to wait for another
@@ -31,13 +41,30 @@ export function openDatabase(filePath: string): DatabaseSync {
       // learner text does not linger in free pages. Old journal images leave
       // the file only through the truncating checkpoint in text-storage.ts.
       db.exec("PRAGMA secure_delete = ON");
-      migrate(db);
+      migrate(db, migrationsDir, {
+        beforeUpdate: isMemory || backupVersion === undefined
+          ? undefined
+          : (lastApplied) => backUpDatabase(resolved, backupVersion, lastApplied),
+      });
       return db;
     } catch (error) {
       db.close();
       throw error;
     }
   });
+}
+
+// Looks through a read-only connection, because closing a writable one folds
+// the write-ahead log into a file this version must not touch.
+function refuseNewerFile(resolved: string, migrationsDir?: string): void {
+  if (!statSync(/*turbopackIgnore: true*/ resolved, { throwIfNoEntry: false })?.size) return;
+  const db = new DatabaseSync(resolved, { readOnly: true });
+  try {
+    db.exec("PRAGMA busy_timeout = 5000");
+    refuseNewerDatabase(db, migrationsDir);
+  } finally {
+    db.close();
+  }
 }
 
 const SQLITE_BUSY = 5;
@@ -63,7 +90,11 @@ const globalForDb = globalThis as typeof globalThis & { __glossyDb?: DatabaseSyn
 
 export function getDb(): DatabaseSync {
   if (!globalForDb.__glossyDb) {
-    globalForDb.__glossyDb = openDatabase(getConfig().databasePath);
+    const config = getConfig();
+    // Inside the Mac app nobody else backs the database up before an update;
+    // the operator of a server does (see SELF_HOSTING.md).
+    globalForDb.__glossyDb = openDatabase(config.databasePath,
+      isEmbeddedLocalModeActive(config) ? { backupVersion: SERVER_VERSION } : {});
   }
   return globalForDb.__glossyDb;
 }

@@ -1,7 +1,7 @@
 /* Use one paper palette across extension controls, following the system theme. */
 :root {
-  color-scheme: light dark;
-  font-family: "Avenir Next", "Segoe UI", "Helvetica Neue", system-ui, sans-serif;
+  /* gloss-tokens:begin popup-light (generated from brand/tokens.json by brand/generate.mjs; edit the JSON) */
+  --font-sans: "Avenir Next", "Segoe UI", "Helvetica Neue", ui-sans-serif, system-ui, sans-serif;
   --paper: #f4efe7;
   --card: #fffdf8;
   --ink: #203139;
@@ -11,6 +11,9 @@
   --accent-strong: #0a665f;
   --accent-soft: #d6efe8;
   --on-accent: #ffffff;
+  /* gloss-tokens:end popup-light */
+  font-family: var(--font-sans);
+  color-scheme: light dark;
   --switch-off: #b9c2c0;
   color: var(--ink);
   background: var(--paper);
@@ -37,6 +40,8 @@ p { margin: 0; }
 .account { margin-top: 14px; color: var(--ink); font-weight: 600; }
 .note { margin-top: 3px; color: var(--ink-muted); font-size: 13px; }
 .note:empty { display: none; }
+
+.version { margin-top: 16px; color: var(--ink-muted); font-size: 12px; }
 
 .open-row { margin-top: 12px; }
 .open-row[hidden] { display: none; }
@@ -74,7 +79,7 @@ input[role="switch"]:disabled { cursor: default; opacity: 0.45; }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    color-scheme: dark;
+    /* gloss-tokens:begin popup-dark (generated from brand/tokens.json by brand/generate.mjs; edit the JSON) */
     --paper: #18272c;
     --card: #203139;
     --ink: #e9efed;
@@ -84,6 +89,8 @@ input[role="switch"]:disabled { cursor: default; opacity: 0.45; }
     --accent-strong: #a2e4db;
     --accent-soft: #203e3b;
     --on-accent: #102629;
+    /* gloss-tokens:end popup-dark */
+    color-scheme: dark;
     --switch-off: #637776;
   }
 }

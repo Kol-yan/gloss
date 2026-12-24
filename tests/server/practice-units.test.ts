@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest";
-import { computeVerdict, parseEvaluation, tidyMessage } from "@/server/practice/evaluation";
 import { dayLabel, nextPracticeLabel } from "@/server/practice/labels";
 import {
   buildHint,
@@ -33,6 +32,14 @@ describe("labels", () => {
     expect(nextPracticeLabel(new Date("2026-11-02T23:00:00Z"), NOW)).toBe("Today");
     expect(nextPracticeLabel(new Date("2026-11-03T15:00:00Z"), NOW)).toBe("Tomorrow");
     expect(nextPracticeLabel(new Date("2026-11-05T15:00:00Z"), NOW)).toBe("In 3 days");
+  });
+
+  it("never promises \"Tomorrow\" for a return minutes away across UTC midnight", () => {
+    const beforeMidnight = new Date("2026-12-21T23:58:00Z");
+    expect(nextPracticeLabel(new Date("2026-12-22T00:08:00Z"), beforeMidnight)).toBe("Today");
+    expect(nextPracticeLabel(new Date("2026-12-22T00:00:00Z"), beforeMidnight)).toBe("Today");
+    // Beyond the imminent hour the next UTC calendar day is honestly "Tomorrow".
+    expect(nextPracticeLabel(new Date("2026-12-22T23:58:00Z"), beforeMidnight)).toBe("Tomorrow");
   });
 });
 
@@ -190,35 +197,6 @@ describe("transcript editing", () => {
   });
 });
 
-describe("evaluation helpers", () => {
-  it("maps the three target facts to a verdict", () => {
-    const verdict = (target_used: boolean, meaning_correct: boolean, form_correct: boolean) =>
-      computeVerdict({ target_used, meaning_correct, form_correct });
-    expect(verdict(true, true, true)).toBe("used_well");
-    expect(verdict(true, true, false)).toBe("almost");
-    expect(verdict(true, false, true)).toBe("not_yet");
-    expect(verdict(true, false, false)).toBe("not_yet");
-    // A fluent answer that avoids the target never scores.
-    expect(verdict(false, true, true)).toBe("not_yet");
-    expect(verdict(false, false, false)).toBe("not_yet");
-  });
-
-  it("parses evaluation output strictly for booleans and leniently for text", () => {
-    const ok = { task_completed: true, target_used: true, meaning_correct: true, form_correct: true };
-    expect(parseEvaluation(JSON.stringify({ ...ok, message: "Nice.", correction: "" }))).toMatchObject(ok);
-    expect(parseEvaluation(JSON.stringify(ok))).toMatchObject({ message: "", correction: "" });
-    expect(parseEvaluation(JSON.stringify({ ...ok, target_used: "yes" }))).toBeNull();
-    expect(parseEvaluation(JSON.stringify({ target_used: true }))).toBeNull();
-    expect(parseEvaluation("nope")).toBeNull();
-  });
-
-  it("limits the message to 200 characters and supplies a default", () => {
-    expect(tidyMessage("word ".repeat(100), "almost").length).toBeLessThanOrEqual(200);
-    expect(tidyMessage("", "used_well")).toMatch(/Well done/);
-    expect(tidyMessage("  Short   and  kind. ", "almost")).toBe("Short and kind.");
-  });
-});
-
 describe("situation helpers", () => {
   it("detects an expression in a situation regardless of case and punctuation", () => {
     const expression = "unlikely to happen";
@@ -235,7 +213,7 @@ describe("situation helpers", () => {
   });
 
   it("never returns a template that contains the expression", () => {
-    for (const expression of ["reply in one or two sentences", "a colleague asks", "hello", "x"]) {
+    for (const expression of ["tell a friend", "a real moment", "what could you say", "life", "hello", "x"]) {
       expect(leaksExpression(templateSituation(expression), expression)).toBe(false);
     }
   });

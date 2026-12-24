@@ -45,7 +45,10 @@ export type WindowModel = {
   /** Something is still being checked: the empty window says so instead of
    * claiming all is good. */
   checking?: boolean;
-  /** Replaces the all-good note, for example when checks are unavailable. */
+  /** The text was not fully checked: one sentence that says why. The empty
+   * window shows it and never claims that all is good. */
+  notChecked?: string;
+  /** Replaces the note under "All good". */
   emptyText?: string;
   /** The host has list-only sections (statuses, sentences to check, words,
    * dismissed suggestions): Show more stays reachable for them. */
@@ -227,6 +230,8 @@ function emptyState(model: WindowModel, toggle: () => void): Element {
   box.setAttribute("role", "status");
   if (model.checking) {
     box.append(uiIcon("ring", "gs-ic gs-spin"), el("p", "gs-empty-note", "Checking your text…"));
+  } else if (model.notChecked) {
+    box.append(uiIcon("info", "gs-ic gs-notchecked-ic"), el("p", "gs-empty-note", model.notChecked));
   } else {
     box.append(uiIcon("checkCircle", "gs-ic gs-allgood-ic"), el("p", "gs-allgood", "All good"));
     box.append(el("p", "gs-empty-note", model.emptyText || "No suggestions in this text."));

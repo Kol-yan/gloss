@@ -56,9 +56,9 @@ async function advancePractice(page: Page): Promise<void> {
   await page.getByRole("button", { name: "I don't know" }).click();
   await page.getByRole("button", { name: "Continue" }).click();
 
-  const familiarity = page.getByRole("button", { name: "New to me" });
-  const checkAnswer = page.getByRole("button", { name: "Check answer" });
-  const summary = page.getByRole("heading", { name: /\d+ of \d+ answers correct/ });
+  const familiarity = page.getByRole("radio", { name: /New to me/ });
+  const checkAnswer = page.getByRole("button", { name: /^Check/ });
+  const summary = page.getByRole("heading", { name: /\d+ of \d+ correct/ });
   await expect(familiarity.or(checkAnswer).or(summary)).toBeVisible();
   if (await familiarity.isVisible()) {
     await familiarity.click();
@@ -71,30 +71,26 @@ test("a learner with no due words gets an empty practice session", async ({ edit
   await expect(page).toHaveURL("/practice");
   // Onboarding's known vocabulary leaves room for starter words. Finish those
   // first so the next visit really has no words due today.
-  await expect(page.getByRole("button", { name: "Check answer" })).toBeVisible();
+  await expect(page.getByRole("button", { name: /^Check/ })).toBeVisible();
   for (let i = 0; i < 8; i += 1) {
     await advancePractice(page);
-    const summary = page.getByRole("heading", { name: /\d+ of \d+ answers correct/ });
-    await expect(page.getByRole("button", { name: "Check answer" }).or(summary)).toBeVisible();
+    const summary = page.getByRole("heading", { name: /\d+ of \d+ correct/ });
+    await expect(page.getByRole("button", { name: /^Check/ }).or(summary)).toBeVisible();
     if (await summary.isVisible()) break;
   }
-  await expect(page.getByRole("heading", { name: /\d+ of \d+ answers correct/ })).toBeVisible();
-  await expect(page.getByText(/You spent .+ in this round\./)).toBeVisible();
-  const completedTitle = await page.getByRole("heading", { name: /\d+ of \d+ answers correct/ }).innerText();
+  await expect(page.getByRole("heading", { name: /\d+ of \d+ correct/ })).toBeVisible();
   await expect(page).toHaveURL("/practice");
+  // A new visit after a finished round starts a new one; nothing is due.
   await page.goto("/practice");
-  await expect(page.getByRole("heading", { name: completedTitle, exact: true })).toBeVisible();
-  await expect(page.getByText("You spent less than a minute in this round.")).toBeVisible();
-  await expect(page).toHaveURL("/practice");
-  await expect(page.getByRole("button", { name: "Start another round" })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Start another round" })).toBeDisabled();
+  await expect(page.getByRole("heading", { name: "Nothing to practice right now" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Start another round" })).toHaveCount(0);
   expect(await page.evaluate(async () => {
     const response = await fetch("/api/practice/sessions");
     if (!response.ok) throw new Error("Could not check for a resumed practice session");
     return (await response.json() as { session: unknown }).session;
   })).toBeNull();
 
-  await page.getByRole("link", { name: "Back to writing" }).click();
+  await page.getByRole("link", { name: "Done" }).click();
   await expect(editor.text).toBeVisible();
 });
 
@@ -103,7 +99,7 @@ test("practises a saved expression and gets feedback", async ({ editor, page }) 
 
   // Practice can start at any task rung the learner is due for.
   const session = page.getByRole("region", { name: "Practice session" });
-  await expect(page.getByRole("button", { name: "Check answer" })).toBeVisible();
+  await expect(page.getByRole("button", { name: /^Check/ })).toBeVisible();
   const current = await activeExercise(page);
   const item = savedPracticeItem(current.sessionId, current.exerciseId);
   const answer = current.answerMode === "output"
@@ -114,15 +110,15 @@ test("practises a saved expression and gets feedback", async ({ editor, page }) 
   } else {
     await page.getByRole("textbox", { name: "Your answer" }).fill(answer);
   }
-  await page.getByRole("button", { name: "Check answer" }).click();
+  await page.getByRole("button", { name: /^Check/ }).click();
 
   await expect(session).toContainText("Correct");
   await expect(session).toContainText(item.meaning);
   await expect(page.getByRole("button", { name: "Continue" })).toBeVisible();
   await page.getByRole("button", { name: "Continue" }).click();
-  const familiarity = page.getByRole("button", { name: "Seen it before" });
-  const checkAnswer = page.getByRole("button", { name: "Check answer" });
+  const familiarity = page.getByRole("radio", { name: /Seen it before/ });
+  const checkAnswer = page.getByRole("button", { name: /^Check/ });
   await expect(familiarity.or(checkAnswer)).toBeVisible();
   if (await familiarity.isVisible()) await familiarity.click();
-  await expect(page.getByRole("button", { name: "Check answer" })).toBeVisible();
+  await expect(page.getByRole("button", { name: /^Check/ })).toBeVisible();
 });

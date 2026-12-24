@@ -126,6 +126,13 @@ pub fn known_epoch(state: &AppState, session: &Session) -> u64 {
     gate.epoch.unwrap_or(0)
 }
 
+/// True when ambient sends wait because the server has not answered yet, not
+/// because the person asked to forget their texts.
+pub fn unreachable(state: &AppState, session: &Session) -> bool {
+    let gate = lock(&state.text_epoch);
+    bound(&gate, session) && gate.epoch.is_none() && !gate.forgetting
+}
+
 /// Sync the epoch for this session through `/api/me`, at most one HTTP call
 /// per session: the token or origin change resets first, so a new learner
 /// always re-syncs and re-binds. Returns the synced epoch, or `None` when
@@ -289,6 +296,35 @@ pub fn request_view(state: &AppState, session: &Session, field_token: u64) -> (u
         .map(|entry| AuthorizedSentence { sentence: entry.sentence.clone(), occurrence: entry.occurrence })
         .collect();
     (epoch, authorized)
+}
+
+/// The bound privacy view for one field: `(epoch, authorized, revision)`, or
+/// `None` when the gate is unbound, forgetting, or the epoch is unknown.
+/// Check-memory posts capture this at the action that proved the write and
+/// re-verify epoch+revision inside their thread, so a forget (which bumps
+/// the revision and clears grants) or a learner/session switch can never
+/// receive text or keys captured before it.
+pub fn bound_view(
+    state: &AppState,
+    session: &Session,
+    field_token: u64,
+) -> Option<(u64, Vec<AuthorizedSentence>, u64)> {
+    let gate = lock(&state.text_epoch);
+    if !bound(&gate, session) || gate.forgetting {
+        return None;
+    }
+    let epoch = gate.epoch?;
+    let authorized = if epoch == 0 {
+        Vec::new()
+    } else {
+        gate.authorized
+            .iter()
+            .filter(|entry| entry.token == field_token)
+            .take(MAX_AUTHORIZED_PER_REQUEST)
+            .map(|entry| AuthorizedSentence { sentence: entry.sentence.clone(), occurrence: entry.occurrence })
+            .collect()
+    };
+    Some((epoch, authorized, gate.revision))
 }
 
 /// Whether this exact batch may go out on an ambient trigger: the epoch is

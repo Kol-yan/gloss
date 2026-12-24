@@ -19,8 +19,8 @@ type DomNode = { nodeName?: string; attributes?: string[]; children?: DomNode[];
 function isBlockedLocalDiscovery(request: { url: string; method: string; serviceWorker: boolean }): boolean {
   try {
     const url = new URL(request.url);
-    return request.serviceWorker && request.method === "GET"
-      && url.hostname === "127.0.0.1" && url.pathname === "/connection";
+    return request.serviceWorker && (request.method === "GET" || request.method === "POST")
+      && url.hostname === "127.0.0.1" && (url.pathname === "/connection" || url.pathname === "/");
   } catch {
     return false;
   }

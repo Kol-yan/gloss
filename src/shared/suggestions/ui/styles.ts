@@ -10,8 +10,9 @@ import { DIFF_MARK_CSS } from "./card";
 import { STATUS_LINE_CSS } from "./status-line";
 
 export const SUGGESTION_TOKENS = {
-  surface: "#ffffff",
-  border: "#e3e0da",
+  /* gloss-tokens:begin suggestion-tokens */
+  surface: "#fffdf8",
+  border: "#d6cec1",
   hair: "#eeebe6",
   ink: "#203139",
   muted: "#51656e",
@@ -22,13 +23,14 @@ export const SUGGESTION_TOKENS = {
   fixBgHover: "#d6efe8",
   ins: "#0b5a43",
   del: "#a03a26",
-  err: "#b42318",
+  err: "#a03a26",
   underlineCheck: "#b8402a",
   underlineAi: "#3b78b5",
   underlineLearn: "#0d7a72",
   underlineWait: "#b9c2c5",
   radius: "14px",
   radiusFix: "8px",
+  /* gloss-tokens:end suggestion-tokens */
 } as const;
 
 const T = SUGGESTION_TOKENS;
@@ -144,6 +146,7 @@ export const SUGGESTION_UI_CSS = [
   ".gs-notice { font-size: 12px; font-weight: 600; color: var(--gs-del); }",
   ".gs-empty { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 12px 0 8px; text-align: center; }",
   ".gs-empty .gs-allgood-ic { width: 28px; height: 28px; color: var(--gs-brand); }",
+  ".gs-empty .gs-notchecked-ic { width: 24px; height: 24px; color: var(--gs-muted); }",
   ".gs-empty .gs-spin { width: 20px; height: 20px; color: var(--gs-brand); }",
   ".gs-allgood { font-size: 15px; font-weight: 700; }",
   ".gs-empty-note { font-size: 13px; color: var(--gs-muted); }",

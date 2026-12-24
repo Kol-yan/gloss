@@ -306,7 +306,7 @@ describe("provider catalog and custom transport", () => {
           [...(inGroups.has("Dictation") ? ["dictation"] : []), ...(inGroups.has("Text") ? ["writing", "practice"] : [])];
         for (const task of tasks) {
           const view = await handleGetSettings(learner, options).json() as AiSettingsView;
-          const rows = view.tasks[task as keyof AiSettingsView["tasks"]].models;
+          const rows = view.tasks[task as keyof AiSettingsView["tasks"]]!.models;
           const primary = rows.find((m) => m.provider === id);
           const backup = rows.find((m) => m.provider === "groq");
           expect(primary, `${id} ${task}`).toBeDefined();
@@ -315,8 +315,8 @@ describe("provider catalog and custom transport", () => {
           }), learner, options);
           expect(saved.status, `${id} ${task}`).toBe(200);
           const back = (await handleGetSettings(learner, options).json() as AiSettingsView).tasks[task as keyof AiSettingsView["tasks"]];
-          expect(back.selected).toEqual({ provider: id, model: primary!.model });
-          expect(back.backup).toEqual({ provider: "groq", model: backup!.model });
+          expect(back?.selected).toEqual({ provider: id, model: primary!.model });
+          expect(back?.backup).toEqual({ provider: "groq", model: backup!.model });
         }
         handleRemoveKey(learner, id, options);
         const after = await handleGetSettings(learner, options).json() as AiSettingsView;
@@ -456,5 +456,39 @@ describe("provider catalog and custom transport", () => {
     const one = await new Promise<unknown[]>((res) => lookup!("models.example.com", {}, (_e, a, f) => res([a, f])));
     expect(one).toEqual(["93.184.216.35", 4]);
     vi.doUnmock("node:https");
+  });
+});
+
+describe("usage memory line", () => {
+  const row = { provider: "groq", providerName: "Groq", costMicros: 1000, requests: 12, priceUnknown: false, unpricedRequests: 0 };
+
+  it("shows the formatted count with the sentences unit next to requests", () => {
+    const html = renderUsage({ month: "2026-11", rows: [row], answeredFromMemory: 1234 });
+    const visible = visibleText(html);
+    expect(visible).toContain("Answered from memory");
+    expect(visible).toContain("12 requests");
+    expect(visible).toContain("1,234 sentences");
+    expect(html.indexOf("Answered from memory")).toBeGreaterThan(html.indexOf("Groq"));
+    expect(visible).toMatch(/12 requests\s+Answered from memory\s+1,234 sentences/);
+  });
+
+  it("shows nothing for a legacy view without the field", () => {
+    const html = renderUsage({ month: "2026-11", rows: [row] });
+    expect(html).not.toContain("Answered from memory");
+  });
+
+  it("still shows the line in a memory-only month with no provider rows", () => {
+    const html = renderUsage({ month: "2026-11", rows: [], answeredFromMemory: 1 });
+    const visible = visibleText(html);
+    expect(visible).toContain("Answered from memory");
+    expect(visible).toContain("November 2026");
+    expect(visible).toContain("0 requests");
+    expect(visible).toContain("1 sentence");
+    expect(visible).not.toContain("No usage this month yet");
+  });
+
+  it("shows zero sentences when the field is present and zero", () => {
+    const html = renderUsage({ month: "2026-11", rows: [row], answeredFromMemory: 0 });
+    expect(visibleText(html)).toContain("0 sentences");
   });
 });

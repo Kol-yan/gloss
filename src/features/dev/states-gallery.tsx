@@ -6,29 +6,14 @@ import { FLOW_TEXT, SAMPLE_SUGGESTIONS, SAMPLE_TEXT, sampleCheckFlow, sampleChec
 import type { CheckStatus } from "@/features/editor/types";
 import { ExpressionsScreen } from "@/features/expressions/expressions-screen";
 import { SAMPLE_HISTORY, SAMPLE_NEXT_UP } from "@/features/expressions/fixtures";
-import {
-  SAMPLE_ANSWER,
-  SAMPLE_EVALUATIONS,
-  SAMPLE_HIDDEN_TASK,
-  SAMPLE_VOICE_TASK,
-  SAMPLE_WRITTEN_TASK,
-  sampleSubmit,
-} from "@/features/practice/fixtures";
-import { TryYourselfCard } from "@/features/practice/try-yourself-card";
-import type { Familiarity, PracticeOffer, Verdict } from "@/features/practice/types";
-import { WrittenPractice } from "@/features/practice/written-practice";
-import { SAMPLE_VOICE_VIEWS } from "@/features/speech/fixtures";
-import type { TranscribeResult } from "@/features/speech/types";
-import { VoicePractice } from "@/features/speech/voice-practice";
-import { VoiceTaskView, type VoiceHandlers } from "@/features/speech/voice-view";
+import { TryYourselfCard } from "@/features/editor/try-yourself-card";
+import type { Familiarity, PracticeOffer } from "@/features/editor/practice-offer";
 
 const TABS = [
   { id: "empty", label: "Empty editor" },
   { id: "editor", label: "Editor with suggestions" },
   { id: "flow", label: "Sentence flow" },
   { id: "try", label: "Try it yourself" },
-  { id: "written", label: "Written feedback" },
-  { id: "speech", label: "Speech states" },
   { id: "history", label: "My words" },
 ] as const;
 type TabId = (typeof TABS)[number]["id"];
@@ -159,88 +144,6 @@ function FlowDemo({ phone }: { phone: boolean }) {
   );
 }
 
-type WrittenState = "answering" | "hidden" | Verdict;
-
-const WRITTEN_STATES: ReadonlyArray<{ id: WrittenState; label: string }> = [
-  { id: "answering", label: "Answering" },
-  { id: "hidden", label: "Answering (expression hidden)" },
-  { id: "used_well", label: "Used well" },
-  { id: "almost", label: "Almost" },
-  { id: "not_yet", label: "Not yet" },
-  { id: "unavailable", label: "Couldn't check" },
-];
-
-function WrittenDemo({ phone }: { phone: boolean }) {
-  const [state, setState] = useState<WrittenState>("almost");
-  const verdict = state === "answering" || state === "hidden" ? null : state;
-  return (
-    <>
-      <Chips label="State" options={WRITTEN_STATES} value={state} onChange={setState} />
-      <Stage phone={phone}>
-        <WrittenPractice
-          key={state}
-          task={state === "hidden" ? SAMPLE_HIDDEN_TASK : SAMPLE_WRITTEN_TASK}
-          submit={sampleSubmit}
-          initial={verdict ? { answer: SAMPLE_ANSWER, evaluation: SAMPLE_EVALUATIONS[verdict] } : undefined}
-          onContinue={() => setState("answering")}
-        />
-      </Stage>
-    </>
-  );
-}
-
-const LIVE_ID = "live";
-
-// Stands in for speech-to-text so the real recording flow can be tried with a microphone.
-async function sampleTranscribe(): Promise<TranscribeResult> {
-  await new Promise((resolve) => setTimeout(resolve, 1200));
-  return { ok: true, text: SAMPLE_ANSWER };
-}
-
-function SpeechDemo({ phone }: { phone: boolean }) {
-  const [id, setId] = useState<string>("recording");
-  const [last, setLast] = useState("");
-  const options = [...SAMPLE_VOICE_VIEWS.map((v) => ({ id: v.id, label: v.label })), { id: LIVE_ID, label: "Live (uses your microphone)" }];
-  const selected = SAMPLE_VOICE_VIEWS.find((v) => v.id === id);
-
-  const handlers: VoiceHandlers = {
-    onStart: () => setLast("Start"),
-    onStop: () => setLast("Stop"),
-    onCancel: () => setLast("Cancel"),
-    onConfirm: () => setLast("Confirm"),
-    onRecordAgain: () => setLast("Record again"),
-    onTypeInstead: () => setLast("Type instead"),
-    onCheckAgain: () => setLast("Try again (check)"),
-    onShowHint: () => setLast("Need a hint?"),
-    onContinue: () => setLast("Continue"),
-    onSkip: () => setLast("Skip"),
-  };
-
-  return (
-    <>
-      <Chips label="State" options={options} value={id} onChange={(next) => { setId(next); setLast(""); }} />
-      <p className="text-sm text-ink-muted" aria-live="polite">
-        {selected
-          ? `Static state. ${last ? `Last button pressed: ${last}.` : "Buttons only report here."}`
-          : "Real recording flow with a made-up transcript. Your browser will ask for the microphone."}
-      </p>
-      <Stage phone={phone}>
-        {selected ? (
-          <VoiceTaskView task={SAMPLE_VOICE_TASK} view={selected.view} hintShown={false} {...handlers} />
-        ) : (
-          <VoicePractice
-            task={SAMPLE_VOICE_TASK}
-            transcribe={sampleTranscribe}
-            submit={sampleSubmit}
-            onContinue={() => setId("idle")}
-            onSkip={() => setId("idle")}
-          />
-        )}
-      </Stage>
-    </>
-  );
-}
-
 function TryDemo() {
   const [result, setResult] = useState("");
   return (
@@ -349,10 +252,6 @@ export function StatesGallery() {
           <FlowDemo phone={phone} />
         ) : tab === "try" ? (
           <TryDemo />
-        ) : tab === "written" ? (
-          <WrittenDemo phone={phone} />
-        ) : tab === "speech" ? (
-          <SpeechDemo phone={phone} />
         ) : (
           <Stage phone={phone} scroll>
             <ExpressionsScreen items={SAMPLE_HISTORY} nextUp={SAMPLE_NEXT_UP} />

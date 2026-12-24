@@ -5,14 +5,12 @@ vi.mock("next/headers", async () => (await import("./helpers/app")).nextHeadersM
 import { POST as onboardingLevel } from "@/app/api/onboarding/level/route";
 import { POST as onboardingWordCheck } from "@/app/api/onboarding/word-check/route";
 import { POST as onboardingComplete } from "@/app/api/onboarding/complete/route";
-import { POST as practiceAttempt } from "@/app/api/practice/attempts/[attemptId]/route";
 import { POST as familiarity } from "@/app/api/practice/sessions/[sessionId]/familiarity/route";
 import { POST as feedback } from "@/app/api/practice/sessions/[sessionId]/feedback/route";
 import { POST as reactions } from "@/app/api/practice/sessions/[sessionId]/reactions/route";
 import { POST as answers } from "@/app/api/practice/sessions/[sessionId]/answers/route";
 import { POST as hint } from "@/app/api/practice/sessions/[sessionId]/hint/route";
 import { POST as practiceSessions } from "@/app/api/practice/sessions/route";
-import { POST as practiceTasks } from "@/app/api/practice/tasks/route";
 import { POST as suggestion } from "@/app/api/suggestions/[id]/route";
 import { POST as expressions } from "@/app/api/expressions/route";
 import { POST as expressionsWriting } from "@/app/api/expressions/writing/route";
@@ -132,18 +130,12 @@ interface Case {
 }
 
 function learnerCases(): Case[] {
-  const attempt = "00000000-0000-4000-8000-000000000001";
   const sess = "00000000-0000-4000-8000-000000000002";
   const sug = "00000000-0000-4000-8000-000000000003";
   return [
     { name: "POST /api/onboarding/level", url: "http://localhost:3000/api/onboarding/level", call: (r) => onboardingLevel(r) },
     { name: "POST /api/onboarding/word-check", url: "http://localhost:3000/api/onboarding/word-check", call: (r) => onboardingWordCheck(r) },
     { name: "POST /api/onboarding/complete", url: "http://localhost:3000/api/onboarding/complete", call: (r) => onboardingComplete(r) },
-    {
-      name: "POST /api/practice/attempts/[attemptId]",
-      url: `http://localhost:3000/api/practice/attempts/${attempt}`,
-      call: (r) => practiceAttempt(r, { params: Promise.resolve({ attemptId: attempt }) }),
-    },
     {
       name: "POST /api/practice/sessions/[sessionId]/familiarity",
       url: `http://localhost:3000/api/practice/sessions/${sess}/familiarity`,
@@ -170,7 +162,6 @@ function learnerCases(): Case[] {
       call: (r) => hint(r, { params: Promise.resolve({ sessionId: sess }) }),
     },
     { name: "POST /api/practice/sessions", url: "http://localhost:3000/api/practice/sessions", call: (r) => practiceSessions(r) },
-    { name: "POST /api/practice/tasks", url: "http://localhost:3000/api/practice/tasks", call: (r) => practiceTasks(r) },
     {
       name: "POST /api/suggestions/[id]",
       url: `http://localhost:3000/api/suggestions/${sug}`,

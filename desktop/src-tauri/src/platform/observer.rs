@@ -5,8 +5,11 @@
 //! away and the app leaving the front. The callback hands plain data to the
 //! closure, so the checking logic never touches AppKit types.
 
+use std::mem::ManuallyDrop;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr::NonNull;
 
+use objc2::MainThreadMarker;
 use objc2_application_services::{AXError, AXObserver, AXUIElement};
 use objc2_core_foundation::{CFRetained, CFRunLoop, CFRunLoopSource, CFString, kCFRunLoopCommonModes};
 
@@ -91,7 +94,7 @@ pub(crate) fn same_field_element(left: u64, right: u64) -> Option<bool> {
 
 /// One installed observer for one application process.
 pub struct Observation {
-    observer: CFRetained<AXObserver>,
+    observer: ManuallyDrop<CFRetained<AXObserver>>,
     run_loop_source: CFRetained<CFRunLoopSource>,
     context: *mut std::ffi::c_void,
     value_target: Option<CFRetained<AXUIElement>>,
@@ -99,6 +102,7 @@ pub struct Observation {
 
 // The reader owns subscription changes. Only delivery and teardown use the
 // main run loop, and the refcon is immutable until the run loop detaches it.
+// A drop on another thread never frees the refcon, see `tear_down`.
 unsafe impl Send for Observation {}
 
 impl Observation {
@@ -174,18 +178,37 @@ pub(crate) fn observe(pid: i32, handler: impl Fn(Notice, NoticeElement) + Send +
     };
     let modes = unsafe { kCFRunLoopCommonModes };
     run_loop.add_source(Some(&run_loop_source), modes);
-    Some(Observation { observer, run_loop_source, context, value_target: None })
+    Some(Observation { observer: ManuallyDrop::new(observer), run_loop_source, context, value_target: None })
 }
 
 impl Drop for Observation {
     fn drop(&mut self) {
+        self.tear_down(MainThreadMarker::new().is_some());
+    }
+}
+
+impl Observation {
+    /// The callback runs on the main thread, so only there it is certain that
+    /// no call is using the context. The reader hands an old observation to
+    /// the main thread, but the app may be quitting or the reader may have
+    /// panicked: then the source is only detached, and the observer and its
+    /// context stay allocated. A few lost bytes are better than a crash.
+    fn tear_down(&mut self, on_main_thread: bool) {
         let modes = unsafe { kCFRunLoopCommonModes };
         if let Some(run_loop) = CFRunLoop::main() {
             run_loop.remove_source(Some(&self.run_loop_source), modes);
         }
-        // Free the callback context handed to the observer in `observe`.
-        drop(unsafe { Box::from_raw(self.context.cast::<Context>()) });
-        let _ = self.observer.clone();
+        if !on_main_thread {
+            log::debug!("[gloss] as-you-type: an observer was let go outside the main thread");
+            return;
+        }
+        // SAFETY: called once, from `drop`. The source is detached and no
+        // callback can be running, so nothing uses the observer or the box
+        // that `observe` made.
+        unsafe {
+            ManuallyDrop::drop(&mut self.observer);
+            drop(Box::from_raw(self.context.cast::<Context>()));
+        }
     }
 }
 
@@ -212,12 +235,72 @@ extern "C-unwind" fn callback(
     // SAFETY: AX lends the subject for this callback. Retain it before
     // handing it to the reader so the queued comparison stays valid.
     let element = unsafe { CFRetained::retain(element) };
-    (context.handler)(notice, NoticeElement::Native(NoticeHandle(element)));
+    // A panic must not unwind through the system's run loop. The panic hook
+    // has already logged where it happened.
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        (context.handler)(notice, NoticeElement::Native(NoticeHandle(element)));
+    }));
 }
 
 #[cfg(test)]
 mod tests {
-    use super::Notice;
+    use std::sync::Arc;
+
+    use super::*;
+
+    fn context(handler: impl Fn(Notice, NoticeElement) + Send + 'static) -> *mut std::ffi::c_void {
+        Box::into_raw(Box::new(Context { handler: Box::new(handler) })).cast()
+    }
+
+    /// An observer of this test process, attached to the main run loop the
+    /// way `observe` does it, without a subscription.
+    fn observation(context: *mut std::ffi::c_void) -> Observation {
+        let mut out: *mut AXObserver = std::ptr::null_mut();
+        // SAFETY: as in `observe`.
+        let status = unsafe { AXObserver::create(std::process::id() as i32, Some(callback), NonNull::from(&mut out)) };
+        assert_eq!(status, AXError::Success);
+        let observer = unsafe { CFRetained::from_raw(NonNull::new(out).expect("an observer")) };
+        let run_loop_source = unsafe { observer.run_loop_source() };
+        let modes = unsafe { kCFRunLoopCommonModes };
+        CFRunLoop::main().expect("a main run loop").add_source(Some(&run_loop_source), modes);
+        Observation { observer: ManuallyDrop::new(observer), run_loop_source, context, value_target: None }
+    }
+
+    /// Tests run outside the main thread, like the reader thread.
+    #[test]
+    fn a_drop_outside_the_main_thread_keeps_what_a_running_callback_uses() {
+        assert!(MainThreadMarker::new().is_none());
+        let used = Arc::new(());
+        let held = Arc::clone(&used);
+        let context = context(move |_, _| drop(Arc::clone(&held)));
+        let observation = observation(context);
+        let source = observation.run_loop_source.clone();
+        drop(observation);
+        assert_eq!(Arc::strong_count(&used), 2, "the context is still allocated");
+        let attached = CFRunLoop::main().unwrap().contains_source(Some(&source), unsafe { kCFRunLoopCommonModes });
+        assert!(!attached, "but no new callback can start");
+    }
+
+    #[test]
+    fn the_main_thread_frees_the_context() {
+        let used = Arc::new(());
+        let held = Arc::clone(&used);
+        let mut observation = ManuallyDrop::new(observation(context(move |_, _| drop(Arc::clone(&held)))));
+        observation.tear_down(true);
+        assert_eq!(Arc::strong_count(&used), 1);
+    }
+
+    #[test]
+    fn a_panic_in_the_handler_does_not_unwind_into_the_run_loop() {
+        let context = context(|_, _| panic!("a test panic"));
+        let observation = observation(context);
+        let element = unsafe { AXUIElement::new_application(std::process::id() as i32) };
+        let name = CFString::from_static_str(Notice::FocusChanged.notification_name());
+        let call = catch_unwind(AssertUnwindSafe(|| {
+            callback(NonNull::from(&**observation.observer), NonNull::from(&*element), NonNull::from(&*name), context)
+        }));
+        assert!(call.is_ok());
+    }
 
     #[test]
     fn subscriptions_use_the_sdk_notification_names() {

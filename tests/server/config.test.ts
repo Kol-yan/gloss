@@ -25,6 +25,14 @@ describe("loadConfig", () => {
     expect(loadConfig({ OWNER_FUNDED_UNTIL: "" }).ownerFundedUntil).toBeUndefined();
   });
 
+  it("lets a private loopback server sign in more guests, and no other server", () => {
+    const local = { GLOSS_LOCAL_GUEST_ACCESS: "true", GLOSSY_PUBLIC_URL: "http://127.0.0.1:3000" };
+    expect(loadConfig(local).guestDailyIpLimit).toBe(50);
+    expect(loadConfig({ ...local, GUEST_DAILY_IP_LIMIT: "2" }).guestDailyIpLimit).toBe(2);
+    expect(loadConfig({ ...local, GLOSSY_PUBLIC_URL: "https://gloss.example" }).guestDailyIpLimit).toBe(3);
+    expect(loadConfig({ ...local, TURNSTILE_SITE_KEY: "site" }).guestDailyIpLimit).toBe(3);
+  });
+
   it("treats blank values as unset", () => {
     const config = loadConfig({ META_API_KEY: "", AI_ENABLED: "", DAILY_BUDGET_USD: " " });
     expect(config.meta.apiKey).toBeUndefined();
@@ -124,11 +132,11 @@ describe("fast-tier configuration", () => {
 
 describe("quota profiles", () => {
   it("matches the documented limits", () => {
-    expect(QUOTA_PROFILES.guest).toEqual({ proofread: 30, detect: 30, evaluate: 3, asrSeconds: 300 });
-    expect(QUOTA_PROFILES.local).toEqual({ proofread: 30, detect: 150, evaluate: 3, asrSeconds: 300 });
-    expect(QUOTA_PROFILES.pilot).toEqual({ proofread: 20, detect: 100, evaluate: 12, asrSeconds: 180 });
-    expect(QUOTA_PROFILES.judge).toEqual({ proofread: 30, detect: 30, evaluate: 30, asrSeconds: 300 });
-    expect(quotaLimits("owner")).toEqual({ proofread: 200, detect: 200, evaluate: 100, asrSeconds: 1800 });
+    expect(QUOTA_PROFILES.guest).toEqual({ proofread: 30, detect: 30, evaluate: 3, practice: 112, asrSeconds: 300 });
+    expect(QUOTA_PROFILES.local).toEqual({ proofread: 30, detect: 150, evaluate: 40, practice: 280, asrSeconds: 300 });
+    expect(QUOTA_PROFILES.pilot).toEqual({ proofread: 20, detect: 100, evaluate: 12, practice: 280, asrSeconds: 180 });
+    expect(QUOTA_PROFILES.judge).toEqual({ proofread: 30, detect: 30, evaluate: 30, practice: 280, asrSeconds: 300 });
+    expect(quotaLimits("owner")).toEqual({ proofread: 200, detect: 200, evaluate: 100, practice: 560, asrSeconds: 1800 });
     expect(loadConfig({ GLOSS_LOCAL_GUEST_ACCESS: "true" }).dailyBudgetMicros).toBe(5_000_000);
   });
 

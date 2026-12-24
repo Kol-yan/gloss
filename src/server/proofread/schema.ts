@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { Suggestion } from "../../shared/contracts";
 import { parseModelJson } from "../models/json";
 import { PROOFREAD_ROLE } from "../models/roles";
 
@@ -112,6 +113,7 @@ export type RawImprovement = z.infer<typeof RawImprovement>;
 export interface ProofreadOutput {
   corrections: RawCorrection[];
   improvements: RawImprovement[];
+  rebased?: Suggestion[];
 }
 
 const Envelope = z.object({

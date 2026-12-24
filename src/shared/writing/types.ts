@@ -1,7 +1,7 @@
 import type { Suggestion } from "@/shared/contracts";
 import type { AiTask } from "@/shared/ai-settings";
 
-export type ProviderPause = { retryAt: number; task: AiTask; fallbackConfigured: boolean };
+export type ProviderPause = { retryAt: number; task: Exclude<AiTask, "answers">; fallbackConfigured: boolean };
 
 // What the check button and its status line show.
 //   idle         ready to check
@@ -40,5 +40,5 @@ export const NO_RECHECK: RecheckSentences = () => {};
 // `audio` is a RIFF/WAVE recording; `text` is ready to insert.
 export type DictationOutcome =
   | { ok: true; text: string }
-  | { ok: false; reason: "quota" | "unavailable" | "failed" };
+  | { ok: false; reason: "quota" | "unavailable" | "failed" | "key_rejected" };
 export type Dictate = (audio: Blob, signal?: AbortSignal) => Promise<DictationOutcome>;

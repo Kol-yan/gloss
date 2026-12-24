@@ -2,7 +2,8 @@ import { DatabaseSync } from "node:sqlite";
 import { getConfig } from "../config";
 import { getDb } from "../db/connection";
 import { runImmediate } from "../db/transaction";
-import { clearLearnerSentenceResults, clearUnreadableSentenceResults, expireSentenceResults } from "../sentence-cache";
+import { clearLearnerSentenceResults, clearUnreadableSentenceResults } from "../sentence-cache";
+import { clearLearnerFixDecisions, clearUnreadableFixDecisions } from "../sentence-cache/decisions";
 import { textEpoch } from "./text-epoch";
 export { textEpoch } from "./text-epoch";
 import { cacheKeysForDb, replayHash } from "./replay-crypto";
@@ -135,6 +136,7 @@ export function forgetTexts(
       "UPDATE detect_runs SET fingerprint = ?, response_json = ? WHERE learner_id = ? AND status = 'ok'",
     ).run("", ERASED_RESPONSE_JSON, learnerId);
     clearLearnerSentenceResults(learnerId, db);
+    clearLearnerFixDecisions(learnerId, db);
     const opId = nextOp(db, "forget", at);
     const info = db
       .prepare(
@@ -189,8 +191,7 @@ export function sweepExpiredText(
 ): SweepResult {
   const changed = runImmediate(db, () => {
     const fragments = sweepExpiredTextInner(db, now);
-    const results = expireSentenceResults(db, now);
-    if (fragments + results === 0) return false;
+    if (fragments === 0) return false;
     markErasePending(db, nextOp(db, "sweep", nowIso(now)), nowIso(now));
     return true;
   });
@@ -310,7 +311,7 @@ export function startTextStorage(
   sweepExpiredText(db, dbPath, Date.now());
   upgradeTextStorage(db, dbPath);
   runImmediate(db, () => {
-    if (clearUnreadableSentenceResults(db) === 0) return;
+    if (clearUnreadableSentenceResults(db) + clearUnreadableFixDecisions(db) === 0) return;
     const now = nowIso();
     markErasePending(db, nextOp(db, "sweep", now), now);
   });

@@ -1,16 +1,18 @@
 import { PROVIDER_KEY_MESSAGE } from "@/shared/provider-key";
+import type { LocalProblem } from "@/shared/local-model-copy";
+import { setupMessage } from "@/shared/provider-key-copy";
 // Typed browser requests. Credentials are attached only to explicit cloud calls;
 // shared response schemas keep malformed results out of the interface.
 import { z } from "zod";
-import { forgetProviderKey, getAccessSnapshot, getRequestProviderKey, isProviderKey, saveProviderKey, setCurrentSession } from "./access-store";
+import { forgetProviderKey, getAccessSnapshot, getRequestProviderKey, isProviderKey, noteProviderKeyAnswer, saveProviderKey, setCurrentSession } from "./access-store";
 import { publishTextPrivacy } from "./text-privacy-events";
+import { clearDraft } from "@/features/editor/draft";
 import {
   ApiError,
-  modelSetupErrorMessage,
+  ByokAccessResponse,
   CreateExpressionResponse,
   DetectResponse,
   DictationResponse,
-  Evaluation,
   EdgeWordsResponse,
   ExpressionsResponse,
   ForgetTextsResponse,
@@ -22,18 +24,18 @@ import {
   LearningResponse,
   WritingEvidenceResponse,
   MeResponse,
-  PracticeTask,
   ProofreadResponse,
   SuggestionDecisionResponse,
   TranscribeResponse,
+  CheckLanguagesResponse,
+  CheckMemoryState,
+  CheckMemoryDismissed,
   WordsResponse,
   WordStatusResponse,
   type ApiErrorCode,
   type CreateExpressionRequest,
   type DetectSentenceRequest,
-  type PracticeKind,
   type RecordMistakeRequest,
-  type SubmitAttemptRequest,
   type SuggestionDecision,
   type WritingEvidenceRequest,
 } from "@/shared/contracts";
@@ -52,6 +54,8 @@ export type ApiFailure = {
   // Present on 409 texts_forgotten: the server's current text epoch. Cloud
   // answers from older epochs must be dropped synchronously.
   textEpoch?: number;
+  // Why a model on the person's own computer did not answer; `message` says it.
+  localProblem?: LocalProblem;
 };
 export type ApiResult<T> = { ok: true; data: T } | ApiFailure;
 
@@ -63,10 +67,12 @@ const GuestAccessResponse = z.object({
   siteKey: z.string().nullable(),
   available: z.boolean(),
   action: z.string().max(32).regex(/^[A-Za-z0-9_-]+$/).optional(),
+  localDesktop: z.boolean().optional(),
 }).strict();
 export type GuestBootstrapResult =
   | { kind: "ready" }
   | { kind: "turnstile"; siteKey: string; action?: string }
+  | { kind: "local_desktop" }
   | { kind: "unavailable"; message?: string };
 let sessionEpoch = 0;
 let meRequest: Promise<ApiResult<MeResponse>> | null = null;
@@ -117,15 +123,16 @@ async function call<S extends z.ZodType>(path: string, init: RequestInit, schema
   if (!response.ok) {
     const parsed = ApiError.safeParse(body);
     if (parsed.success) {
-      const { code, message, retryAt, task, fallbackConfigured, textEpoch } = parsed.data.error;
+      const { code, message, retryAt, task, fallbackConfigured, textEpoch, localProblem } = parsed.data.error;
       return {
         ok: false,
         code,
-        message: modelSetupErrorMessage(code) ?? message,
+        message: setupMessage(code, getAccessSnapshot().session?.keySource) ?? message,
         ...(retryAt === undefined ? {} : { retryAt }),
         ...(task === undefined ? {} : { task }),
         ...(fallbackConfigured === undefined ? {} : { fallbackConfigured }),
         ...(textEpoch === undefined ? {} : { textEpoch }),
+        ...(localProblem === undefined ? {} : { localProblem }),
       };
     }
     return { ok: false, code: "internal", message: GENERIC_MESSAGE };
@@ -180,6 +187,7 @@ export function bootstrapGuestAccess(): Promise<GuestBootstrapResult> {
       return getAccessSnapshot().session ? { kind: "ready" } : { kind: "unavailable" };
     }
     if (!access.ok || !access.data.available) return { kind: "unavailable" };
+    if (access.data.localDesktop) return { kind: "local_desktop" };
     if (access.data.siteKey) return {
       kind: "turnstile",
       siteKey: access.data.siteKey,
@@ -232,10 +240,13 @@ async function paidCall<S extends z.ZodType>(path: string, init: RequestInit, sc
   const key = getRequestProviderKey();
   const headers = new Headers(init.headers);
   if (key) headers.set(PROVIDER_HEADER, key);
-  return call(path, { ...init, headers }, schema, key);
+  const result = await call(path, { ...init, headers }, schema, key);
+  if (!result.ok && result.code === "provider_key_rejected") noteProviderKeyAnswer(true);
+  else if (result.ok && !path.startsWith("/api/check-memory/")) noteProviderKeyAnswer(false);
+  return result;
 }
 
-export async function enrollByok(value: string): Promise<ApiResult<MeResponse>> {
+export async function enrollByok(value: string): Promise<ApiResult<ByokAccessResponse>> {
   const key = value.trim();
   if (!isProviderKey(key)) {
     return { ok: false, code: "invalid_request", message: PROVIDER_KEY_MESSAGE };
@@ -249,12 +260,13 @@ export async function enrollByok(value: string): Promise<ApiResult<MeResponse>> 
     const init = postJson({});
     const headers = new Headers(init.headers);
     headers.set(PROVIDER_HEADER, key);
-    const result = await call("/api/access/byok", { ...init, headers }, MeResponse, key);
+    const result = await call("/api/access/byok", { ...init, headers }, ByokAccessResponse, key);
     if (result.ok) {
       sessionEpoch += 1;
       meRequest = null;
-      if (result.data.accessMode === "byok") saveProviderKey(key);
-      setCurrentSession(result.data);
+      const { keyCheck, ...session } = result.data;
+      if (session.keySource === "browser") saveProviderKey(key, keyCheck);
+      setCurrentSession(session);
     }
     return result;
   });
@@ -265,6 +277,7 @@ export async function signOut() {
   if (result.ok) {
     sessionEpoch += 1;
     meRequest = null;
+    clearDraft();
     forgetProviderKey();
     setCurrentSession(null);
   }
@@ -282,6 +295,8 @@ export type CloudCheckOptions = {
   learnerId: string;
   knownEpoch?: number;
   fresh?: boolean;
+  sentences?: string[];
+  memoryOnly?: boolean;
 };
 
 export function proofreadGated(
@@ -296,6 +311,8 @@ export function proofreadGated(
       text,
       ...(options.knownEpoch !== undefined ? { knownEpoch: options.knownEpoch } : {}),
       ...(options.fresh ? { fresh: true } : {}),
+      ...(options.sentences && options.sentences.length > 0 ? { sentences: options.sentences } : {}),
+      ...(options.memoryOnly ? { memoryOnly: true } : {}),
     }),
     ProofreadResponse,
   );
@@ -321,6 +338,62 @@ export function detectGated(
       sentences,
     }),
     DetectResponse,
+  );
+}
+
+/** Saves the languages writing checks cover, for every app of this learner. */
+export function saveCheckLanguages(languages: readonly string[]) {
+  return call("/api/ai-settings/check-languages", { ...postJson({ languages }), method: "PUT" }, CheckLanguagesResponse);
+}
+
+// Check-memory endpoints (wave 4): revisions and dismissal keys travel
+// without any text except the applied post, whose `before` is one sentence
+// the learner's own applied fix touched. Every call is learner-gated the
+// same way as proofread: the epoch fence travels, and the caller re-checks
+// currency after the await.
+
+/** `GET /api/check-memory/state`: both revisions and the epoch, no text. */
+export function checkMemoryStateGated(options: CloudCheckOptions) {
+  const headers = new Headers();
+  headers.set("x-gloss-learner", options.learnerId);
+  return call("/api/check-memory/state", { method: "GET", headers }, CheckMemoryState);
+}
+
+/** `GET /api/check-memory/dismissed?since=N`: keys dismissed since a revision. */
+export function checkMemoryDismissedGated(since: number, options: CloudCheckOptions) {
+  const headers = new Headers();
+  headers.set("x-gloss-learner", options.learnerId);
+  return call(`/api/check-memory/dismissed?since=${encodeURIComponent(String(since))}`, { method: "GET", headers }, CheckMemoryDismissed);
+}
+
+/** `POST /api/check-memory/dismissed`: remember one dismissal by decision key. */
+export function postCheckMemoryDismissedGated(decisionKey: string, options: CloudCheckOptions) {
+  return paidCall(
+    "/api/check-memory/dismissed",
+    learnerPostJson(options.learnerId, {
+      knownEpoch: options.knownEpoch ?? 0,
+      decisionKey,
+    }),
+    CheckMemoryState,
+  );
+}
+
+/** `POST /api/check-memory/applied`: one previously checked sentence changed
+ * by applied fixes; ranges are relative to that sentence. */
+export function postCheckMemoryAppliedGated(
+  before: string,
+  edits: Array<{ start: number; end: number; replacement: string }>,
+  options: CloudCheckOptions & { settingsRevision?: string },
+) {
+  return paidCall(
+    "/api/check-memory/applied",
+    learnerPostJson(options.learnerId, {
+      knownEpoch: options.knownEpoch ?? 0,
+      ...(options.settingsRevision === undefined ? {} : { settingsRevision: options.settingsRevision }),
+      before,
+      edits,
+    }),
+    z.object({ derived: z.boolean() }),
   );
 }
 
@@ -417,10 +490,6 @@ export function recordWritingEvidence(input: WritingEvidenceRequest) {
   return call("/api/expressions/writing", postJson(input), WritingEvidenceResponse);
 }
 
-export function createTask(expressionId: string, kind: PracticeKind, requestId: string = newRequestId()) {
-  return paidCall("/api/practice/tasks", postJson({ requestId, expressionId, kind }), PracticeTask);
-}
-
 // `audio` must be RIFF/WAVE mono 16-bit PCM (see src/features/speech/wav.ts).
 export function transcribe(attemptId: string, audio: Blob, signal?: AbortSignal) {
   const form = new FormData();
@@ -434,10 +503,6 @@ export function dictate(audio: Blob, signal?: AbortSignal) {
   const form = new FormData();
   form.set("audio", audio, "dictation.wav");
   return paidCall("/api/speech/dictate", { method: "POST", body: form, signal }, DictationResponse);
-}
-
-export function submitAttempt(attemptId: string, request: SubmitAttemptRequest) {
-  return paidCall(`/api/practice/attempts/${encodeURIComponent(attemptId)}`, postJson(request), Evaluation);
 }
 
 export function isUnauthorized(failure: ApiFailure): boolean {
@@ -484,6 +549,7 @@ export function forgetTexts() {
   const learnerId = getAccessSnapshot().session?.learner.id ?? forgetScope?.learnerId ?? null;
   const scope = forgetScope?.learnerId === learnerId ? forgetScope : null;
   scope?.hold();
+  clearDraft();
   if (learnerId) publishTextPrivacy(learnerId, null);
   return (async () => {
     const body = { requestId: newRequestId() };

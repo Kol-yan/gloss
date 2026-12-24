@@ -1,17 +1,22 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Suggestion } from "@/shared/contracts";
 import {
   buildCheckRows,
   CHECK_BATCH_MAX_SENTENCES,
   CHECK_BATCH_MAX_TEXT_LENGTH,
-  CHECK_MODEL_PAUSE_MS,
+  CHECK_MEMORY_MAX_SENTENCES,
+  CHECK_PAUSE_MS,
   fixAllCandidates,
   mergeCheckSuggestions,
+  MIN_MODEL_WORDS,
   SentenceCheckSession,
+  sentenceReady,
+  UNFINISHED_PAUSE_MS,
   type CheckBatch,
 } from "@/shared/writing/check-pipeline";
 import { createDoc, editorReducer } from "@/shared/writing/editor-reducer";
-import { MAX_DETECT_SENTENCES, MAX_DETECT_TOTAL_TEXT_LENGTH } from "@/shared/contracts";
+import { MAX_DETECT_SENTENCES, MAX_DETECT_TOTAL_TEXT_LENGTH, MAX_MEMORY_ONLY_SENTENCES } from "@/shared/contracts";
+import { splitSentences } from "@/shared/writing/text";
 import { whitespaceActionLabel } from "@/shared/suggestions/sentence-groups";
 import fixture from "./fixtures/sentence-proofread-response.json";
 
@@ -83,8 +88,11 @@ function take(session: SentenceCheckSession, text: string): CheckBatch {
 }
 
 describe("sentence check session", () => {
-  it("uses an 800 ms pause before the host asks for a batch", () => {
-    expect(CHECK_MODEL_PAUSE_MS).toBe(800);
+  it("uses the wave-2 pauses and the three-word model minimum", () => {
+    expect(CHECK_PAUSE_MS).toBe(1500);
+    expect(UNFINISHED_PAUSE_MS).toBe(4000);
+    expect(MIN_MODEL_WORDS).toBe(3);
+    expect(CHECK_MEMORY_MAX_SENTENCES).toBe(MAX_MEMORY_ONLY_SENTENCES);
   });
 
   it("keeps its batch limits equal to the contract limits", () => {
@@ -162,7 +170,8 @@ describe("sentence check session", () => {
     expect(take(session, many).sentences).toEqual(["Sentence 9 is here.", "Sentence 10 is here."]);
 
     // Capital letters after each period: a lowercase start would join the three into one sentence.
-    const long = [`${"A".repeat(2500)}.`, `${"B".repeat(2500)}.`, `${"C".repeat(2500)}.`].join(" ");
+    // Each sentence carries three words so the model minimum lets it through.
+    const long = ["A", "B", "C"].map((letter) => `${letter.repeat(2494)} one two.`).join(" ");
     const longSession = new SentenceCheckSession();
     const longFirst = take(longSession, long);
     expect(longFirst.text.length).toBeLessThanOrEqual(6000);
@@ -262,6 +271,379 @@ describe("sentence check session", () => {
     for (const result of results) {
       expect(sample.text.slice(result.suggestion.start, result.suggestion.end)).toBe(result.suggestion.original);
     }
+  });
+});
+
+describe("sentence readiness", () => {
+  const positionOf = (text: string, index = 0) => splitSentences(text)[index];
+
+  it("releases a finished sentence at the caret and an unfinished one only after the longer pause", () => {
+    const finished = positionOf("She go to school.");
+    const unfinished = positionOf("She go to school");
+    const middle = finished.start + 4;
+    expect(sentenceReady(finished, middle, 0)).toBe(true);
+    expect(sentenceReady(unfinished, unfinished.end, 0)).toBe(false);
+    expect(sentenceReady(unfinished, unfinished.end, UNFINISHED_PAUSE_MS - 1)).toBe(false);
+    expect(sentenceReady(unfinished, unfinished.end, UNFINISHED_PAUSE_MS)).toBe(true);
+    expect(sentenceReady(unfinished, null, 0)).toBe(true);
+    expect(sentenceReady(unfinished, unfinished.start - 1, 0)).toBe(true);
+    expect(sentenceReady(unfinished, unfinished.end + 1, 0)).toBe(true);
+  });
+
+  it("accepts terminal punctuation followed by quotes or brackets", () => {
+    const quoted = positionOf('She said "we should leave now."');
+    const bracketed = positionOf("He agreed (reluctantly.)");
+    expect(quoted.text.endsWith('."')).toBe(true);
+    expect(bracketed.text.endsWith(".)")).toBe(true);
+    expect(sentenceReady(quoted, quoted.end, 0)).toBe(true);
+    expect(sentenceReady(bracketed, bracketed.end, 0)).toBe(true);
+  });
+
+  it("never releases a sentence below the model minimum", () => {
+    const short = positionOf("Thanks again.");
+    const exact = positionOf("We was happy.");
+    expect(sentenceReady(short, null, 10000)).toBe(false);
+    expect(sentenceReady(exact, exact.end, 0)).toBe(true);
+  });
+
+  it("keeps short sentences out of take but lets local checks see them", () => {
+    const session = new SentenceCheckSession();
+    expect(session.take("Thanks again.")).toBeNull();
+    expect(session.take("We was happy.")).not.toBeNull();
+  });
+});
+
+describe("cache-only lookups", () => {
+  it("takes short and unfinished sentences without the model minimum or pause", () => {
+    const session = new SentenceCheckSession();
+    const text = "Thanks again. We was happy. My brother have two";
+    const batch = session.takeMemory(text);
+    expect(batch?.sentences).toEqual(["Thanks again.", "We was happy.", "My brother have two"]);
+    expect(batch?.text).toBe(text);
+  });
+
+  it("skips answered, failed and already in-flight sentences and stays within its limits", () => {
+    const session = new SentenceCheckSession();
+    session.complete(take(session, "We was happy."), [], "h");
+    session.fail(take(session, "My brother have two"));
+    const text = "Thanks again. We was happy. My brother have two";
+    const first = session.takeMemory(text);
+    expect(first?.sentences).toEqual(["Thanks again."]);
+    expect(session.takeMemory(text)).toBeNull();
+    session.complete(first!, [], "h");
+
+    const many = Array.from({ length: 300 }, (_, i) => `S${i} x y.`).join(" ");
+    const chunk = session.takeMemory(many);
+    expect(chunk?.sentences).toHaveLength(CHECK_MEMORY_MAX_SENTENCES);
+    expect(chunk!.text.length).toBeLessThanOrEqual(CHECK_BATCH_MAX_TEXT_LENGTH);
+  });
+
+  it("uses the same occurrence predicate as take", () => {
+    const session = new SentenceCheckSession();
+    const text = "Their is here. Their is here.";
+    expect(session.takeMemory(text, (_sentence, occurrence) => occurrence === 1)?.sentences).toEqual(["Their is here."]);
+  });
+
+  it("keeps unknown sentences new and drops them from in-flight", () => {
+    const session = new SentenceCheckSession();
+    const text = "Alpha beta gamma. Delta epsilon zeta.";
+    const batch = session.takeMemory(text);
+    expect(batch?.sentences).toEqual(["Alpha beta gamma.", "Delta epsilon zeta."]);
+    expect(session.complete(batch!, [], "h", [1])).toBe(true);
+    expect(session.cacheSummary(text)).toEqual({ hits: 1, total: 2 });
+    expect(take(session, text).sentences).toEqual(["Delta epsilon zeta."]);
+  });
+
+  it("allows a model dispatch while a memory lookup is pending and preserves its newer answer", () => {
+    const session = new SentenceCheckSession();
+    const text = "Alpha beta gamma.";
+    const lookup = session.takeMemory(text)!;
+    const model = take(session, text);
+    session.complete(model, [fix("model", "ai", 0, "Alpha", "One")]);
+    session.complete(lookup, [fix("memory", "ai", 0, "Alpha", "Two")]);
+    expect(session.results(text).map(({ remoteId }) => remoteId)).toEqual(["model"]);
+    expect(session.take(text)).toBeNull();
+  });
+
+  it("ignores suggestions and out-of-range unknown indices for a cache-only batch", () => {
+    const session = new SentenceCheckSession();
+    const text = "Alpha beta gamma. Delta epsilon zeta.";
+    const batch = session.takeMemory(text)!;
+    const answer = fix("ai-alpha", "ai", 0, "Alpha", "One");
+    expect(session.complete(batch, [answer], "h", [1, 7, -1])).toBe(true);
+    expect(session.results(text).map((r) => r.remoteId)).toEqual(["ai-alpha"]);
+  });
+});
+
+describe("dispatch counts with fake timers", () => {
+  const STANDARD = "I has a cat. She go to school. We was happy.";
+
+  function typingHost(session: SentenceCheckSession) {
+    const calls: CheckBatch[] = [];
+    let text = "";
+    let caret: number | null = null;
+    let lastEdit = 0;
+    let timers: ReturnType<typeof setTimeout>[] = [];
+    const fire = () => {
+      const idle = Date.now() - lastEdit;
+      const ready = new Set(
+        splitSentences(text).filter((position) => sentenceReady(position, caret, idle)).map((p) => p.start),
+      );
+      for (;;) {
+        const batch = session.take(text, (_sentence, _occurrence, position) => ready.has(position.start));
+        if (!batch) break;
+        calls.push(batch);
+        session.complete(batch, [], "h");
+      }
+    };
+    const arm = () => {
+      for (const timer of timers) clearTimeout(timer);
+      timers = [CHECK_PAUSE_MS, UNFINISHED_PAUSE_MS].map((ms) => setTimeout(fire, ms));
+    };
+    return {
+      calls,
+      type(next: string, gapMs = 0) {
+        if (gapMs > 0) vi.advanceTimersByTime(gapMs);
+        text = next;
+        caret = text.length;
+        lastEdit = Date.now();
+        arm();
+      },
+      advance(ms: number) {
+        vi.advanceTimersByTime(ms);
+      },
+    };
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(0);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("T1: one call at the pause for the changed sentence the caret left", () => {
+    const session = new SentenceCheckSession();
+    session.complete(take(session, STANDARD), [], "h");
+    const host = typingHost(session);
+    host.type("I has a cat. She go to schools. We was happy.");
+    host.advance(CHECK_PAUSE_MS - 1);
+    expect(host.calls).toHaveLength(0);
+    host.advance(1);
+    expect(host.calls).toHaveLength(1);
+    expect(host.calls[0].sentences).toEqual(["She go to schools."]);
+    host.advance(3500);
+    expect(host.calls).toHaveLength(1);
+  });
+
+  it("T5: typing the three standard sentences sends one call with all three", () => {
+    const session = new SentenceCheckSession();
+    const host = typingHost(session);
+    for (let i = 1; i <= STANDARD.length; i += 1) {
+      host.type(STANDARD.slice(0, i), i === 1 ? 0 : 200);
+    }
+    host.advance(CHECK_PAUSE_MS);
+    expect(host.calls).toHaveLength(1);
+    expect(host.calls[0].sentences).toEqual(["I has a cat.", "She go to school.", "We was happy."]);
+  });
+
+  it("T6: the finished sentence goes at the pause and the unfinished caret sentence at 4000 ms", () => {
+    const session = new SentenceCheckSession();
+    const host = typingHost(session);
+    host.type("She go to school. My brother have two");
+    host.advance(CHECK_PAUSE_MS);
+    expect(host.calls.map((call) => call.sentences)).toEqual([["She go to school."]]);
+    host.advance(UNFINISHED_PAUSE_MS - CHECK_PAUSE_MS);
+    expect(host.calls.map((call) => call.sentences)).toEqual([
+      ["She go to school."],
+      ["My brother have two"],
+    ]);
+  });
+
+  it("T6b: typing at 3000 ms cancels the 4000 ms dispatch and sends the completed sentence after the new pause", () => {
+    const session = new SentenceCheckSession();
+    const host = typingHost(session);
+    host.type("She go to school. My brother have two");
+    host.advance(CHECK_PAUSE_MS);
+    expect(host.calls).toHaveLength(1);
+    host.advance(3000 - CHECK_PAUSE_MS);
+    host.type("She go to school. My brother have two cats.");
+    host.advance(1000);
+    expect(host.calls).toHaveLength(1);
+    host.advance(500);
+    expect(host.calls.map((call) => call.sentences)).toEqual([
+      ["She go to school."],
+      ["My brother have two cats."],
+    ]);
+  });
+
+  it("T7: a two-word sentence sends nothing however long the pause", () => {
+    const session = new SentenceCheckSession();
+    const host = typingHost(session);
+    host.type("Thanks again.");
+    host.advance(5000);
+    expect(host.calls).toHaveLength(0);
+  });
+
+  it("T8: a paste of 41 sentences goes out in six batches of eight", () => {
+    const session = new SentenceCheckSession();
+    const host = typingHost(session);
+    const pasted = Array.from({ length: 41 }, (_, i) => `Sentence number ${i + 1} has four words.`).join(" ");
+    host.type(pasted);
+    host.advance(CHECK_PAUSE_MS);
+    expect(host.calls).toHaveLength(6);
+    expect(host.calls.map((call) => call.sentences.length)).toEqual([8, 8, 8, 8, 8, 1]);
+    expect(host.calls.flatMap((call) => call.sentences)).toHaveLength(41);
+    host.advance(UNFINISHED_PAUSE_MS);
+    expect(host.calls).toHaveLength(6);
+  });
+});
+
+describe("check memory: dismissals and derive (T13-T16)", () => {
+  const STANDARD = "I has a cat. She go to school. We was happy.";
+  const key = (n: number) => n.toString(16).padStart(64, "0");
+  const at = (text: string, word: string) => text.indexOf(word);
+
+  function completeStandard(session: SentenceCheckSession): void {
+    const batch = take(session, STANDARD);
+    expect(batch.sentences).toEqual(["I has a cat.", "She go to school.", "We was happy."]);
+    const fixes = [
+      fix("m-has", "ai", at(STANDARD, "has"), "has", "have", { decisionKey: key(1) }),
+      fix("m-go", "ai", at(STANDARD, "go"), "go", "goes", { decisionKey: key(2) }),
+      fix("m-school", "ai", at(STANDARD, "school"), "school", "schools", { decisionKey: key(3) }),
+      fix("m-was", "ai", at(STANDARD, "was"), "was", "were", { decisionKey: key(4) }),
+    ];
+    expect(session.complete(batch, fixes, "hash-std")).toBe(true);
+  }
+
+  function dispatches(session: SentenceCheckSession, text: string): string[][] {
+    const sent: string[][] = [];
+    for (let batch = session.take(text); batch; batch = session.take(text)) {
+      sent.push(batch.sentences);
+      session.complete(batch, [], "h");
+    }
+    return sent;
+  }
+
+  it("T13 precise: one dispatch with only sentence 2, sentence 1 fix hidden, late answers filtered", () => {
+    const session = new SentenceCheckSession();
+    completeStandard(session);
+    session.dismiss(key(1));
+    const edited = STANDARD.replace("school.", "schools.");
+    const sent = dispatches(session, edited);
+    expect(sent).toEqual([["She go to schools."]]);
+    const results = session.results(edited).map(({ suggestion }) => suggestion.replacement);
+    expect(results).not.toContain("have");
+    expect(results).toContain("were");
+
+    // A late answer carrying a dismissed key never surfaces.
+    const session2 = new SentenceCheckSession();
+    const batch = take(session2, edited);
+    session2.dismiss(key(2));
+    expect(session2.complete(batch, [
+      fix("late-go", "ai", at(edited, "go"), "go", "goes", { decisionKey: key(2) }),
+    ], "h")).toBe(true);
+    expect(session2.results(edited)).toEqual([]);
+    session2.applyDismissed([key(4)]);
+    expect(session2.results(edited)).toEqual([]);
+  });
+
+  it("T14: applying a model fix derives with zero dispatches and the other fixes shifted", () => {
+    const session = new SentenceCheckSession();
+    completeStandard(session);
+    const after = STANDARD.replace("She go ", "She goes ");
+    const edit = { start: at(STANDARD, "go"), end: at(STANDARD, "go") + 2, replacement: "goes" };
+    expect(session.derive(STANDARD, after, [edit])).toBe(true);
+    expect(session.take(after)).toBeNull();
+    const results = session.results(after);
+    const replacements = results.map(({ suggestion }) => suggestion.replacement);
+    expect(replacements).not.toContain("goes"); // the applied fix is consumed in sentence 2
+    expect(replacements).toEqual(expect.arrayContaining(["have", "schools", "were"]));
+    const school = results.find(({ suggestion }) => suggestion.replacement === "schools")!;
+    expect(school.suggestion.start).toBe(at(after, "school"));
+    expect(school.remoteId).toBe("m-school");
+    expect(school.textHash).toBe("hash-std");
+    const was = results.find(({ suggestion }) => suggestion.replacement === "were")!;
+    expect(was.suggestion.start).toBe(at(after, "was"));
+  });
+
+  it("T15: applying a local fix in a model-checked sentence derives with zero dispatches", () => {
+    const session = new SentenceCheckSession();
+    completeStandard(session);
+    const after = STANDARD.replace("We was ", "We were ");
+    const edit = { start: at(STANDARD, "was"), end: at(STANDARD, "was") + 3, replacement: "were" };
+    expect(session.derive(STANDARD, after, [edit])).toBe(true);
+    expect(session.take(after)).toBeNull();
+    const replacements = session.results(after).map(({ suggestion }) => suggestion.replacement);
+    expect(replacements).toEqual(expect.arrayContaining(["have", "goes", "schools"]));
+    expect(replacements.filter((r) => r === "were")).toHaveLength(0); // the model was->were fix was consumed by the local apply
+  });
+
+  it("T16: undoing an applied fix derives back with zero dispatches and the fix shows again", () => {
+    const session = new SentenceCheckSession();
+    completeStandard(session);
+    const after = STANDARD.replace("She go ", "She goes ");
+    expect(session.derive(STANDARD, after, [
+      { start: at(STANDARD, "go"), end: at(STANDARD, "go") + 2, replacement: "goes" },
+    ])).toBe(true);
+    expect(session.take(after)).toBeNull();
+    expect(session.results(after).some(({ suggestion }) => suggestion.replacement === "goes" && suggestion.original === "go")).toBe(false);
+
+    const undo = [{ start: at(after, "goes"), end: at(after, "goes") + 4, replacement: "go" }];
+    expect(session.derive(after, STANDARD, undo)).toBe(true);
+    expect(session.take(STANDARD)).toBeNull();
+    const go = session.results(STANDARD).find(({ suggestion }) => suggestion.original === "go")!;
+    expect(go.suggestion.replacement).toBe("goes");
+    expect(go.suggestion.start).toBe(at(STANDARD, "go"));
+    expect(go.suggestion.decisionKey).toBe(key(2));
+  });
+
+  it("derive rejects edits that do not produce the after text and stores nothing", () => {
+    const session = new SentenceCheckSession();
+    completeStandard(session);
+    const after = STANDARD.replace("She go ", "She goes ");
+    expect(session.derive(STANDARD, after, [
+      { start: at(STANDARD, "go"), end: at(STANDARD, "go") + 2, replacement: "went" },
+    ])).toBe(false);
+    expect(session.derive(STANDARD, after, [
+      { start: at(STANDARD, "was"), end: at(STANDARD, "was") + 3, replacement: "were" },
+      { start: at(STANDARD, "go"), end: at(STANDARD, "go") + 2, replacement: "goes" },
+    ])).toBe(false);
+    expect(session.take(after)?.sentences).toEqual(["She goes to school."]);
+  });
+
+  it("derive handles several applied edits across sentences in one call", () => {
+    const session = new SentenceCheckSession();
+    completeStandard(session);
+    const after = STANDARD.replace("I has ", "I have ").replace("We was ", "We were ");
+    const first = at(STANDARD, "has");
+    const second = at(STANDARD, "was");
+    expect(session.derive(STANDARD, after, [
+      { start: first, end: first + 3, replacement: "have" },
+      { start: second, end: second + 3, replacement: "were" },
+    ])).toBe(true);
+    expect(session.take(after)).toBeNull();
+    const replacements = session.results(after).map(({ suggestion }) => suggestion.replacement);
+    expect(replacements).toEqual(expect.arrayContaining(["goes", "schools"]));
+    expect(replacements).not.toContain("have");
+  });
+
+  it("reset clears dismissals by default and keeps them with keepDismissals", () => {
+    const session = new SentenceCheckSession();
+    completeStandard(session);
+    session.applyDismissed([key(1), key(4)]);
+    expect(session.results(STANDARD).map(({ suggestion }) => suggestion.replacement)).not.toContain("have");
+    session.reset({ keepDismissals: true });
+    completeStandard(session);
+    const kept = session.results(STANDARD).map(({ suggestion }) => suggestion.replacement);
+    expect(kept).not.toContain("have");
+    expect(kept).not.toContain("were");
+    expect(kept).toContain("goes");
+    session.reset();
+    completeStandard(session);
+    expect(session.results(STANDARD).map(({ suggestion }) => suggestion.replacement)).toContain("have");
   });
 });
 

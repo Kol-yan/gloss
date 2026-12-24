@@ -54,6 +54,27 @@ describe("modelRequestClient", () => {
   });
 });
 
+describe("X-Gloss-Client with a version and a platform", () => {
+  it("reads the product and drops the rest", () => {
+    expect(modelRequestClient("desktop/0.1.0-alpha.1 (macos-arm64)")).toBe("desktop");
+    expect(modelRequestClient("extension/0.1.0-alpha.1 (chrome)")).toBe("extension");
+    expect(modelRequestClient("extension/0.1.0.12")).toBe("extension");
+    for (const bad of ["desktop/", "desktop/latest", "phone/1.0.0", "desktop/1.0.0 (a b)", "desktop/1.0.0 (x) more", "desktop/1.0.0\n", `desktop/${"1".repeat(80)}`]) {
+      expect(modelRequestClient(bad), bad).toBe("unknown");
+    }
+  });
+
+  it("stores only the product with a check", async () => {
+    login();
+    fetchMock.mockResolvedValueOnce(chatReply({ corrections: [], improvements: [] }, usageWithCache(0)));
+    const body = proofreadBody();
+    expect((await send(proofreadRoute, "/api/proofread", body, "desktop/7.7.7-alpha.7 (macos-arm64)")).status).toBe(200);
+    expect(runFor(body.requestId)).toMatchObject({ client: "desktop" });
+    expect(allStoredText()).not.toContain("7.7.7");
+    expect(allStoredText()).not.toContain("macos-arm64");
+  });
+});
+
 describe("X-Gloss-Client on model-backed routes", () => {
   it("logs a hosted quota refusal once without adding a provider attempt", async () => {
     const { learner } = login("pilot");
@@ -92,8 +113,10 @@ describe("X-Gloss-Client on model-backed routes", () => {
     const info = vi.spyOn(console, "info").mockImplementation(() => {});
     try {
       const statuses: number[] = [];
+      // The web route treats its legacy fresh bit as a no-op, so attempts that
+      // must reach the provider again come from another client.
       for (let attempt = 0; attempt < 3; attempt += 1) {
-        statuses.push((await send(proofreadRoute, "/api/proofread", { ...proofreadBody(), fresh: true }, "web")).status);
+        statuses.push((await send(proofreadRoute, "/api/proofread", { ...proofreadBody(), fresh: true }, "desktop")).status);
       }
       // The public route reports an unavailable model for the provider's 429.
       expect(statuses).toEqual([200, 503, 200]);

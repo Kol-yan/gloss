@@ -47,7 +47,8 @@ it("captures real source input before the compact has opened", () => {
   expect(from).toBeGreaterThanOrEqual(0);
   const start = source.slice(from, source.indexOf("\n}\n", from));
   // A source click must cancel our pending press even in a badge-only session.
-  expect(start.match(/if lock\(&LAST_FIELD\)\.is_none\(\) \{ return; \}/gu)).toHaveLength(2);
+  // rustfmt may put the early return on its own lines.
+  expect(start.match(/if lock\(&LAST_FIELD\)\.is_none\(\)\s*\{\s*return;\s*\}/gu)).toHaveLength(2);
   expect(start).not.toContain("if !compact_is_open()");
   expect(start.match(/Event::SourcePressed \{ pid, at \}/gu)).toHaveLength(2);
 });
@@ -322,6 +323,7 @@ ${targetReader}
 struct TextField {
     token: u64,
     value: String,
+    editable: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -507,7 +509,7 @@ impl Reader {
         *lock(&BADGE_COUNT) = Some(3);
         Self {
             hide_context: HideContext::default(),
-            field: Some(TextField { token: 7, value: "She go to school.".to_owned() }),
+            field: Some(TextField { token: 7, value: "She go to school.".to_owned(), editable: true }),
             compact_open,
             hover: HoverShell { token: None },
             cards: CardShell { token: Some(3) },
@@ -586,6 +588,9 @@ impl Reader {
         BADGE_RETURN_ARMED.store(false, std::sync::atomic::Ordering::SeqCst);
         set_badge_focus_return(None);
     }
+
+    /// The later looks for a lost focus are timers; native tests cover them.
+    fn arm_focus_retry(&mut self, _pid: i32, _attempt: usize, _now: Instant) {}
 
     fn level(&self) -> Option<Level> {
         Some(Level::C)
@@ -883,7 +888,7 @@ function dragReturnScenario(fixture: DragReturnFixture): string {
     let drag_started = Instant::now();
     let mut returned = Reader::session(false);
     returned.cards.token = None;
-    returned.field = Some(TextField { token: ${fixture.fieldToken}, value: "She go to school.".to_owned() });
+    returned.field = Some(TextField { token: ${fixture.fieldToken}, value: "She go to school.".to_owned(), editable: true });
     returned.field_pid = Some(${fixture.sourcePid});
     returned.observed = Some(${fixture.sourcePid});
     *lock(&BADGE_COUNT) = Some(${fixture.badgeCount});
@@ -934,7 +939,7 @@ function badgeClickReturnScenario(
     let drawn_lines = lines.shown();
     let mut clicked = Reader::session(false);
     clicked.cards.token = Some(3);
-    clicked.field = Some(TextField { token: ${fixture.fieldToken}, value: "She go to school.".to_owned() });
+    clicked.field = Some(TextField { token: ${fixture.fieldToken}, value: "She go to school.".to_owned(), editable: true });
     clicked.field_pid = Some(${fixture.sourcePid});
     clicked.observed = Some(${fixture.sourcePid});
     *lock(&BADGE_COUNT) = Some(${fixture.badgeCount});
@@ -1068,7 +1073,7 @@ function sameWindowTargetChangeScenario(
     check("an absent AX target stays distinct from a known target", matches!(absent, Focus::Nothing));
     let mut changed = Reader::session(false);
     changed.cards.token = None;
-    changed.field = Some(TextField { token: ${fixture.fieldToken}, value: "She go to school.".to_owned() });
+    changed.field = Some(TextField { token: ${fixture.fieldToken}, value: "She go to school.".to_owned(), editable: true });
     changed.field_pid = Some(${fixture.sourcePid});
     changed.observed = Some(${fixture.sourcePid});
     *lock(&BADGE_COUNT) = Some(${fixture.badgeCount});

@@ -3,7 +3,7 @@
 // list), fed by the Rust "compact-view" model. It owns only the selected
 // row, the view and the quiet Fixed / Dismissed line; whether and when the
 // window opens or closes stays with the Rust side.
-import { appendWindowStatus } from "./status-view";
+import { appendWindowStatus, windowStatus } from "./status-view";
 import {
   renderFixAllSection,
   renderSuggestionWindow,
@@ -43,6 +43,12 @@ export type CompactWindow = {
   hide(): void;
   isOpen(): boolean;
 };
+
+/** The window moves by its header; the buttons in it keep their clicks. */
+function markDragRegion(host: Element): void {
+  const head = [...host.children].find((child) => child.getAttribute("class")?.split(" ").includes("gs-head"));
+  head?.setAttribute("data-tauri-drag-region", "deep");
+}
 
 export function createCompactWindow(env: CompactEnv): CompactWindow {
   const setTimer = env.setTimer ?? ((run: () => void, ms: number) => setTimeout(run, ms));
@@ -175,8 +181,10 @@ export function createCompactWindow(env: CompactEnv): CompactWindow {
       status,
       checking: model.checking || items.some((item) => item.checking === true),
       failedId: model.failed ?? undefined,
+      notChecked: windowStatus(model, true)?.reason,
     }, undoable ? handlers : { ...handlers, onUndo: undefined });
     appendWindowStatus(env.host, model, true, env.send);
+    markDragRegion(env.host);
     env.fit();
   }
 

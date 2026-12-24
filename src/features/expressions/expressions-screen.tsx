@@ -5,8 +5,8 @@ import { useEffect, useId, useRef, useState } from "react";
 import { buttonClasses } from "@/components/ui/button";
 import { VocabularyPronunciation } from "@/components/vocabulary-pronunciation";
 import { WordReason } from "@/components/word-reason";
-import { VerdictBadge } from "@/features/practice/feedback-panel";
-import type { GrammarPoint, HistoryEntry, HistoryEntryKind, LearningWord, NextUpList, WordStatus, WordsQuery } from "@/shared/contracts";
+import { CheckIcon, CrossIcon, DashIcon, TildeIcon } from "@/components/ui/icons";
+import type { GrammarPoint, HistoryEntry, HistoryEntryKind, LearningWord, NextUpList, Verdict, WordStatus, WordsQuery } from "@/shared/contracts";
 import { GrammarPoints, WordsTabs, type WordsTab } from "./grammar-points";
 import { NextUp } from "./next-up";
 
@@ -16,6 +16,32 @@ export const STAGE_LABEL: Record<WordStatus, string> = {
   active: "Active",
   hidden: "Hidden",
 };
+
+// Verdicts differ by glyph and wording as well as colour. "Couldn't check" is
+// neutral: when the model fails, that is never presented as the learner's miss.
+const VERDICT_LABEL: Record<Verdict, string> = {
+  used_well: "Used well",
+  almost: "Almost",
+  not_yet: "Not yet",
+  unavailable: "Couldn't check",
+};
+
+const VERDICT_STYLE: Record<Verdict, { className: string; Icon: typeof CheckIcon }> = {
+  used_well: { className: "bg-success-soft text-success", Icon: CheckIcon },
+  almost: { className: "bg-caution-soft text-caution", Icon: TildeIcon },
+  not_yet: { className: "bg-error-soft text-error", Icon: CrossIcon },
+  unavailable: { className: "bg-neutral-soft text-neutral", Icon: DashIcon },
+};
+
+function VerdictBadge({ verdict }: { verdict: Verdict }) {
+  const { className, Icon } = VERDICT_STYLE[verdict];
+  return (
+    <span className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-sm font-bold ${className}`}>
+      <Icon size={16} />
+      {VERDICT_LABEL[verdict]}
+    </span>
+  );
+}
 
 const KIND_LABEL: Record<HistoryEntryKind, string> = {
   assisted_use: "Used with help",
@@ -246,58 +272,59 @@ export function ExpressionsScreen({
             const toggle = () => setExpanded(rowExpanded ? null : { id: expression.id, queryKey });
             return (
               <li key={expression.id} className="min-w-0">
-                <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-start gap-2 py-3 sm:gap-4">
-                  <div className="min-w-0">
-                    <div className="flex min-w-0 flex-wrap items-center gap-x-1 gap-y-1">
-                      <button
-                        type="button"
-                        aria-expanded={rowExpanded}
-                        aria-controls={detailsId}
-                        aria-describedby={`${metaId}-${index}`}
-                        onClick={toggle}
-                        className="min-w-0 rounded-chip py-0.5 text-left"
-                      >
-                        <span className="[overflow-wrap:anywhere] text-lg font-semibold leading-snug">{expression.text}</span>
-                      </button>
-                      <WordReason reason={item.reason} className="shrink-0" />
-                      <div
-                        id={`${metaId}-${index}`}
-                        onClick={toggle}
-                        className="flex w-full min-w-0 cursor-pointer items-center gap-2 rounded-chip text-left sm:ml-auto sm:w-auto sm:shrink-0"
-                      >
-                        <span className="rounded-full bg-surface px-2.5 py-1 text-xs font-semibold text-ink-muted">
-                          {STAGE_LABEL[item.status]}
-                        </span>
-                        {frequencyLabel(item.frequency) ? (
-                          <span className="text-xs text-ink-muted">{frequencyLabel(item.frequency)}</span>
-                        ) : null}
-                        <span aria-hidden="true" className="inline-flex items-center gap-1 text-xs font-semibold text-ink-muted">
-                          <span className={`inline-block transition-transform ${rowExpanded ? "rotate-180" : ""}`}>▾</span>
-                          Details
-                        </span>
-                      </div>
-                    </div>
-                    <div className="mt-1.5 flex min-w-0 items-center gap-3">
-                      <p className="shrink-0 text-xs text-ink-muted">
-                        Used on your own: <span className="font-semibold text-ink">{progress} of {item.activeProgress.requiredUses}</span>
-                      </p>
-                      <span
-                        role="progressbar"
-                        aria-label={`${expression.text} progress to active use`}
-                        aria-valuemin={0}
-                        aria-valuemax={item.activeProgress.requiredUses}
-                        aria-valuenow={progress}
-                        className="h-1.5 min-w-8 flex-1 overflow-hidden rounded-full bg-line/60"
-                      >
-                        <span
-                          className="block h-full rounded-full bg-accent transition-[width]"
-                          style={{ width: `${(progress / item.activeProgress.requiredUses) * 100}%` }}
-                        />
-                      </span>
-                    </div>
+                {/* Fixed tracks, so state, Details, transcription and Listen sit in the same place in every row. */}
+                <div className="grid min-w-0 grid-cols-1 items-center gap-x-4 gap-y-1.5 py-3 sm:grid-cols-[minmax(0,1fr)_12rem_13rem]">
+                  <div className="flex min-w-0 items-center gap-x-1">
+                    <button
+                      type="button"
+                      aria-expanded={rowExpanded}
+                      aria-controls={detailsId}
+                      aria-describedby={`${metaId}-${index}`}
+                      onClick={toggle}
+                      className="min-w-0 rounded-chip py-0.5 text-left"
+                    >
+                      <span className="[overflow-wrap:anywhere] text-lg font-semibold leading-snug">{expression.text}</span>
+                    </button>
+                    <WordReason reason={item.reason} className="shrink-0" />
                   </div>
-                  <div className="flex min-w-0 flex-col items-end gap-1">
-                    <VocabularyPronunciation text={expression.text} ipa={expression.ipa} allowPhrase />
+                  <div className="order-2 min-w-0 sm:order-none sm:col-start-3 sm:row-start-1">
+                    <VocabularyPronunciation text={expression.text} ipa={expression.ipa} allowPhrase column />
+                  </div>
+                  <div
+                    id={`${metaId}-${index}`}
+                    onClick={toggle}
+                    className="order-3 grid min-w-0 cursor-pointer grid-cols-[7.5rem_4.5rem] items-center rounded-chip text-left sm:order-none sm:col-start-2 sm:row-start-1"
+                  >
+                    <span className="flex flex-col items-start gap-0.5">
+                      <span className="rounded-full bg-surface px-2.5 py-1 text-xs font-semibold text-ink-muted">
+                        {STAGE_LABEL[item.status]}
+                      </span>
+                      {frequencyLabel(item.frequency) ? (
+                        <span className="px-2.5 text-xs text-ink-muted">{frequencyLabel(item.frequency)}</span>
+                      ) : null}
+                    </span>
+                    <span aria-hidden="true" className="inline-flex items-center gap-1 text-xs font-semibold text-ink-muted">
+                      <span className={`inline-block transition-transform ${rowExpanded ? "rotate-180" : ""}`}>▾</span>
+                      Details
+                    </span>
+                  </div>
+                  <div className="order-4 flex min-w-0 items-center gap-3 sm:order-none sm:col-span-2 sm:col-start-1 sm:row-start-2">
+                    <p className="shrink-0 text-xs text-ink-muted">
+                      Used on your own: <span className="font-semibold text-ink">{progress} of {item.activeProgress.requiredUses}</span>
+                    </p>
+                    <span
+                      role="progressbar"
+                      aria-label={`${expression.text} progress to active use`}
+                      aria-valuemin={0}
+                      aria-valuemax={item.activeProgress.requiredUses}
+                      aria-valuenow={progress}
+                      className="h-1.5 min-w-8 flex-1 overflow-hidden rounded-full bg-line/60"
+                    >
+                      <span
+                        className="block h-full rounded-full bg-accent transition-[width]"
+                        style={{ width: `${(progress / item.activeProgress.requiredUses) * 100}%` }}
+                      />
+                    </span>
                   </div>
                 </div>
 

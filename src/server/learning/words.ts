@@ -22,6 +22,7 @@ import type { ServerDeps } from "../deps";
 import { listExpressions } from "../practice/expressions";
 import { nextPracticeLabel } from "../practice/labels";
 import { readIndependentUseEvents } from "./journal";
+import { belowLevelWordIds } from "./priority/engine";
 import { estimateBand, normalizeWord } from "./priority/intake";
 import { applyRealUse } from "./priority/rules";
 import { contentWords, rankNextUp, type NextUpCandidate } from "./priority/next-up";
@@ -29,7 +30,7 @@ import { readOwnStems } from "./priority/own-text";
 import { BRAND_NEW_PER_DAY, REAL_USES_TO_ACTIVE } from "./priority/settings";
 import { isBrandNew, sessionReasonFor } from "./priority/scheduler";
 import type { StoredWord, WordSource } from "./priority/types";
-import { starterSet } from "./starter";
+import { currentStarterMeaning, starterSet } from "./starter";
 import { getCachedPracticeTranslation } from "../practice/translations";
 
 interface ProgressRow {
@@ -55,6 +56,7 @@ interface ProgressRow {
   last_practiced_at: string | null;
   introduced_on: string | null;
   next_at: string | null;
+  known_since: string | null;
   created_at: string;
 }
 
@@ -324,7 +326,10 @@ interface StoredWordInput {
 
 function storedWordFor(input: StoredWordInput): StoredWord {
   const row = input.progress;
+  const curated = starterSet().byText.get(input.normalized);
   return {
+    level: curated?.level ?? null,
+    transparent: curated?.transparent ?? false,
     expressionId: row?.expression_id ?? "",
     learnerId: input.learnerId,
     text: input.text,
@@ -350,6 +355,7 @@ function storedWordFor(input: StoredWordInput): StoredWord {
     nextAt: row?.next_at ?? null,
     introducedOn: row?.introduced_on ?? null,
     createdAt: row?.created_at ?? "",
+    knownSince: row?.known_since ?? null,
   };
 }
 
@@ -477,7 +483,7 @@ export function listWords(
     if (options.status && status !== options.status) continue;
     const starter = byText.get(normalized);
     const details = practiceDetails.get(row?.expression_id ?? item.expression.id);
-    const meaning = item.expression.meaning.trim() || starter?.definition || "";
+    const meaning = currentStarterMeaning(item.expression.text, item.expression.meaning.trim()) || starter?.definition || "";
     words.push({
       word: {
         expression: { ...item.expression, meaning, ipa: item.expression.ipa || starter?.pronunciation || null },
@@ -504,8 +510,11 @@ export function listWords(
     });
   }
 
+  // The same level rule as a round: starter words below the learner's level that
+  // they never started are neither listed nor offered in Next up.
+  const belowLevel = belowLevelWordIds(db, learner.id, now);
   for (const row of progress) {
-    if (shown.has(row.normalized)) continue;
+    if (shown.has(row.normalized) || belowLevel.has(row.expression_id)) continue;
     shown.add(row.normalized);
     const nextAt = row.next_at === null ? null : new Date(row.next_at);
     const status = row.status as WordStatus;
@@ -513,7 +522,7 @@ export function listWords(
     if (options.status && status !== options.status) continue;
     const starter = byText.get(row.normalized);
     const details = practiceDetails.get(row.expression_id);
-    const meaning = row.last_meaning ?? starter?.definition ?? "";
+    const meaning = currentStarterMeaning(row.text, row.last_meaning ?? "") || starter?.definition || "";
     words.push({
       word: {
         expression: {

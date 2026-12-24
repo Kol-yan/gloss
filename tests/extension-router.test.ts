@@ -125,6 +125,7 @@ describe("extension API client", () => {
         learner: { id: "learner-a", displayName: "Ana" }, accessMode: "hosted", aiEnabled: true,
         quotas: { proofread: { used: 0, limit: 20 } },
       }))
+      .mockResolvedValueOnce(json({ server: "1.0.0", api: 1, minClient: { desktop: "0.1.0", extension: "0.1.0" } }))
       .mockResolvedValueOnce(json({ textHash: HASH, suggestions: [] }));
     const api = createApi({
       fetch,
@@ -136,7 +137,7 @@ describe("extension API client", () => {
     await api.check("Some text here.", { learnerId: "learner-a" });
 
     const meInit = fetch.mock.calls[0][1] as RequestInit;
-    const checkInit = fetch.mock.calls[1][1] as RequestInit;
+    const checkInit = fetch.mock.calls[2][1] as RequestInit;
     expect(new Headers(meInit.headers).has("X-Gloss-Learner")).toBe(false);
     expect(new Headers(checkInit.headers).get("X-Gloss-Learner")).toBe("learner-a");
     expect(JSON.parse(String(checkInit.body))).toEqual({ requestId: "request-1", text: "Some text here." });
@@ -341,7 +342,9 @@ describe("extension message router", () => {
     let learnerId = "l1";
     let origin = settings.appOrigin;
     const api = {
-      check: vi.fn(async (text: string) => ({ ok: true, textHash: HASH, suggestions: [suggestion({ original: text.slice(0, 3), end: 3 })] })),
+      check: vi.fn<(text: string, context: unknown, sentences?: string[], options?: { memoryOnly?: boolean }) => Promise<{
+        ok: boolean; textHash?: string; suggestions?: ReturnType<typeof suggestion>[]; unknown?: number[]; settingsRevision?: string;
+      }>>(async (text) => ({ ok: true, textHash: HASH, suggestions: [suggestion({ original: text.slice(0, 3), end: 3 })] })),
       learning: vi.fn(async (text: string) => ({ ok: true, textHash: HASH, suggestions: [suggestion({ origin: "learning", original: text.slice(0, 3), end: 3 })] })),
       detect: vi.fn(async (sentences: { hash: string }[]) => ({ ok: true, sentences: sentences.map(({ hash }) => ({ hash, needs_correction: 0.5, needs_clarity: 0, needs_word_choice: 0 })), quota: null })),
       writingEvidence: vi.fn(async () => ({ ok: true, expressionIds: ["expression-1"] })),
@@ -357,16 +360,20 @@ describe("extension message router", () => {
       })),
       listWords: vi.fn(async () => ({ ok: true, words: [{ text: "word", meaning: "", ipa: null }] })),
       saveWord: vi.fn(async (text: string) => ({ ok: true, created: true, word: { text, meaning: "" } })),
-      decide: vi.fn(async () => ({ ok: true })),
+      decide: vi.fn<(id: string, decision: string, textHash: string, context: unknown) => Promise<{
+        ok: boolean; error?: string;
+      }>>(async () => ({ ok: true })),
       me: vi.fn(async (context?: { origin?: string }) => ({ ok: true, learnerId, origin: context?.origin ?? origin })),
     };
+    const pauses: number[] = [];
     const router = createRouter({
       api, extensionId: me.id, getSettings: async () => currentSettings,
       now: () => clock, randomToken: () => `context-${Math.random()}`,
       epochStorage: { get: async () => ({}), set: async () => undefined },
+      onPauseUntil: (until: number) => { pauses.push(until); },
     });
     return {
-      api, router,
+      api, router, pauses,
       advance: (ms: number) => { clock += ms; },
       setLearner: (id: string) => { learnerId = id; },
       setOrigin: (value: string) => { origin = value; currentSettings = readSettings({ ...currentSettings, appOrigin: value }); },
@@ -392,7 +399,8 @@ describe("extension message router", () => {
         case "/api/expressions":
           return json({ expressions: [{ expression: { text: currentCookieLearner === "learner-a" ? "alpha" : "beta", meaning: "" } }] });
         case "/api/proofread":
-          return json({ textHash: HASH, suggestions: [] });
+          return json({ textHash: HASH, suggestions: [],
+            ...(body.memoryOnly ? { unknown: body.sentences.map((_sentence: string, index: number) => index) } : {}) });
         case "/api/detect":
           return json({
             sentences: (body as { sentences: { hash: string }[] }).sentences.map(({ hash }) => ({
@@ -438,6 +446,32 @@ describe("extension message router", () => {
     }
     expect(api.check).not.toHaveBeenCalled();
     expect(api.saveWord).not.toHaveBeenCalled();
+  });
+
+  it("sends one fenced memory-only request for twelve sentences after the model window is full", async () => {
+    const { router, requests } = setupRealApi();
+    const scope = {
+      type: "check",
+      expectedIdentity: { learnerId: "learner-a", origin: settings.appOrigin },
+      fieldId: "field-1",
+      intent: { kind: "automatic", epoch: 0 },
+    };
+    for (let index = 0; index < MAX_CHECKS_PER_MINUTE; index += 1) {
+      expect(await router.handle({ ...scope, text: `Sentence number ${index}.` }, me)).toMatchObject({ ok: true });
+    }
+    const sentences = Array.from({ length: 12 }, (_, index) => `This sentence is number ${index}.`);
+    const lookup = { ...scope, memoryOnly: true, sentences };
+    const unknown = sentences.map((_sentence, index) => index);
+    expect(await router.handle(lookup, me)).toMatchObject({ ok: true, unknown });
+    expect(await router.handle(lookup, me)).toMatchObject({ ok: true, unknown });
+    expect(await router.handle({ ...scope, text: sentences[0], sentences: [sentences[0]] }, me))
+      .toMatchObject({ ok: false, error: "busy" });
+    const checks = requests.filter(({ path }) => path === "/api/proofread");
+    expect(checks).toHaveLength(MAX_CHECKS_PER_MINUTE + 1);
+    expect(checks.at(-1)?.body).toEqual({
+      requestId: expect.any(String), memoryOnly: true, sentences, knownEpoch: 0,
+    });
+    expect(checks.at(-1)?.headers.get("X-Gloss-Learner")).toBe("learner-a");
   });
 
   it("does not confirm a learner meaning the server did not save", async () => {
@@ -525,7 +559,7 @@ describe("extension message router", () => {
       words: [{ text: "alpha", meaning: "" }],
     });
     expect(requests.map(({ path }) => path)).toEqual([
-      "/api/me", "/api/expressions", "/api/me",
+      "/api/me", "/api/meta", "/api/expressions", "/api/me",
     ]);
     expect(requests.find(({ path }) => path === "/api/expressions")?.headers.get("X-Gloss-Learner"))
       .toBe("learner-a");
@@ -669,6 +703,62 @@ describe("extension message router", () => {
     expect(api.check).toHaveBeenCalledOnce();
   });
 
+  it("asks the server again within a minute when no fallback is set, not after its whole window", async () => {
+    const { router, api, advance } = setup();
+    const retryAt = Date.UTC(2026, 10, 4, 12, 0, 0) + 4 * 3_600_000;
+    api.check.mockResolvedValueOnce({
+      ok: false, error: "rate_limited", retryAt, task: "writing", fallbackConfigured: false,
+    } as never);
+    const request = { type: "analyze", intent: { kind: "human-edit", epoch: 0 }, expectedIdentity: { learnerId: "l1", origin: settings.appOrigin }, fieldId: "field-1", text: "A sentence." };
+    expect(await router.handle(request, me)).toMatchObject({ ok: false, error: "rate_limited" });
+    expect(await router.handle({ ...request, text: "Another sentence." }, me)).toMatchObject({ ok: false, error: "rate_limited" });
+    expect(api.check).toHaveBeenCalledOnce();
+    advance(61_000);
+    expect((await router.handle({ ...request, text: "A third sentence." }, me)).ok).toBe(true);
+    expect(api.check).toHaveBeenCalledTimes(2);
+  });
+
+  it("reports the shortened pause end so the background can arm a wake-up alarm", async () => {
+    const { router, api, pauses } = setup();
+    const retryAt = Date.UTC(2026, 10, 4, 12, 0, 0) + 4 * 3_600_000;
+    api.check.mockResolvedValueOnce({
+      ok: false, error: "rate_limited", retryAt, task: "writing", fallbackConfigured: false,
+    } as never);
+    const request = { type: "analyze", intent: { kind: "human-edit", epoch: 0 }, expectedIdentity: { learnerId: "l1", origin: settings.appOrigin }, fieldId: "field-1", text: "A sentence." };
+    await router.handle(request, me);
+    // Not the server's four-hour deadline: the wake-up must fire at the
+    // one-minute recheck the extension actually plans.
+    expect(pauses).toEqual([Date.UTC(2026, 10, 4, 12, 1, 0)]);
+  });
+
+  it("asks the server again within three minutes when both models refused for hours", async () => {
+    const { router, api, advance } = setup();
+    const retryAt = Date.UTC(2026, 10, 4, 12, 0, 0) + 5 * 3_600_000;
+    api.check.mockResolvedValueOnce({
+      ok: false, error: "rate_limited", retryAt, task: "writing", fallbackConfigured: true,
+    } as never);
+    const request = { type: "analyze", intent: { kind: "human-edit", epoch: 0 }, expectedIdentity: { learnerId: "l1", origin: settings.appOrigin }, fieldId: "field-1", text: "A sentence." };
+    expect(await router.handle(request, me)).toMatchObject({ ok: false, error: "rate_limited", fallbackConfigured: true });
+    advance(2 * 60_000);
+    expect(await router.handle({ ...request, text: "Another sentence." }, me)).toMatchObject({ ok: false, error: "rate_limited" });
+    expect(api.check).toHaveBeenCalledOnce();
+    advance(61_000);
+    expect((await router.handle({ ...request, text: "A third sentence." }, me)).ok).toBe(true);
+    expect(api.check).toHaveBeenCalledTimes(2);
+  });
+
+  it("never holds a pause past the server's own deadline", async () => {
+    const { router, api, advance } = setup();
+    const retryAt = Date.UTC(2026, 10, 4, 12, 0, 0) + 20_000;
+    api.check.mockResolvedValueOnce({
+      ok: false, error: "rate_limited", retryAt, task: "writing", fallbackConfigured: true,
+    } as never);
+    const request = { type: "analyze", intent: { kind: "human-edit", epoch: 0 }, expectedIdentity: { learnerId: "l1", origin: settings.appOrigin }, fieldId: "field-1", text: "A sentence." };
+    await router.handle(request, me);
+    advance(21_000);
+    expect((await router.handle({ ...request, text: "Another sentence." }, me)).ok).toBe(true);
+  });
+
   it("retains task pause details from automatic sentence detection", async () => {
     const { router, api } = setup();
     const retryAt = Date.UTC(2026, 10, 4, 12, 2);
@@ -759,6 +849,316 @@ describe("extension message router", () => {
     })).checks).toMatchObject({ on: false, isApp: true });
     expect((await router.handle({ type: "page", host: "news.example", origin: "https://news.example" }, me)).checks).toMatchObject({ on: true });
   });
+  const page2 = { ...me, documentId: "document-2", url: "https://mail.example/other", tab: { id: 2, url: "https://mail.example/other" } };
+  const analyze = (fieldId: string, text: string, extra: Record<string, unknown> = {}) => ({
+    type: "analyze", intent: { kind: "human-edit", epoch: 0 },
+    expectedIdentity: { learnerId: "l1", origin: settings.appOrigin }, fieldId, text, ...extra,
+  });
+  const decideMsg = (token: string, fieldId: string, decision = "accepted") => ({
+    type: "decide", id: "s1", decision, textHash: HASH, fieldId, contextToken: token,
+  });
+
+  it("T23: reuses one paid answer across fields and pages with a distinct token per binding", async () => {
+    const { router, api, advance } = setup();
+    const text = "Thsi is it.";
+    const a = await router.handle(analyze("field-a", text), me) as { contextToken: string; suggestions: { id: string }[] };
+    const b = await router.handle(analyze("field-b", text), me) as { contextToken: string };
+    const c = await router.handle(analyze("field-c", text), page2) as { contextToken: string };
+    expect(api.check).toHaveBeenCalledOnce();
+    expect(new Set([a.contextToken, b.contextToken, c.contextToken]).size).toBe(3);
+    expect(b).toMatchObject({ ok: true, suggestions: [{ id: "s1" }] });
+    // Same binding keeps its token; the answer has no time limit.
+    advance(31 * 24 * 60 * 60_000);
+    expect((await router.handle(analyze("field-a", text), me) as { contextToken: string }).contextToken).toBe(a.contextToken);
+    expect(api.check).toHaveBeenCalledOnce();
+  });
+
+  it("T23: coalesces identical concurrent paid checks across fields, minting each its own token", async () => {
+    const { router, api } = setup();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    api.check.mockImplementation(async (text: string) => { await gate; return { ok: true, textHash: HASH, suggestions: [suggestion({ original: text.slice(0, 3), end: 3 })] }; });
+    const first = router.handle(analyze("field-a", "Thsi is it."), me);
+    await vi.waitFor(() => expect(api.check).toHaveBeenCalledOnce());
+    const second = router.handle(analyze("field-b", "Thsi is it."), page2);
+    release();
+    const [a, b] = await Promise.all([first, second]) as { contextToken: string }[];
+    expect(api.check).toHaveBeenCalledOnce();
+    expect(a.contextToken).not.toBe(b.contextToken);
+  });
+
+  it("keeps text-only checks distinct from sentence batches with a similar payload", async () => {
+    const { router, api } = setup();
+    const sentence = "Thsi is it.";
+    const raw = await router.handle(analyze("field-a", JSON.stringify([sentence])), me);
+    const batch = await router.handle(analyze("field-b", sentence, { sentences: [sentence] }), page2);
+    expect(raw).toMatchObject({ ok: true });
+    expect(batch).toMatchObject({ ok: true });
+    expect(api.check).toHaveBeenCalledTimes(2);
+  });
+
+  it("T27/T28: rejects tokens from another field or page, allows a different decision from a distinct binding, keeps same-field conflict invalid", async () => {
+    const { router, api } = setup();
+    const text = "Thsi is it.";
+    const a = await router.handle(analyze("field-a", text), me) as { contextToken: string };
+    const b = await router.handle(analyze("field-b", text), me) as { contextToken: string };
+    const c = await router.handle(analyze("field-c", text), page2) as { contextToken: string };
+    expect(await router.handle(decideMsg(a.contextToken, "field-b"), me)).toEqual({ ok: false, error: "invalid" });
+    expect(await router.handle(decideMsg(c.contextToken, "field-c"), me)).toEqual({ ok: false, error: "invalid" });
+    expect(await router.handle(decideMsg(a.contextToken, "field-a"), me)).toEqual({ ok: true });
+    // Same field, different action: still invalid.
+    expect(await router.handle(decideMsg(a.contextToken, "field-a", "rejected"), me)).toEqual({ ok: false, error: "invalid" });
+    // Distinct trusted binding, different action on the reused id: the
+    // local action stands and the server keeps its first record, so the
+    // router does not call decide again (api.decide reports a 409 conflict
+    // only as "unavailable" and cannot be told apart from a real failure).
+    expect(await router.handle(decideMsg(b.contextToken, "field-b", "rejected"), me)).toEqual({ ok: true });
+    expect(api.decide).toHaveBeenCalledOnce();
+  });
+
+  it("serializes concurrent decisions per suggestion: the second field acknowledges the confirmed first record without a conflicting POST, and an unrelated failure is not masked", async () => {
+    const { router, api } = setup();
+    const text = "Thsi is it.";
+    const a = await router.handle(analyze("field-a", text), me) as { contextToken: string };
+    const b = await router.handle(analyze("field-b", text), me) as { contextToken: string };
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    api.decide.mockImplementation(async () => { await gate; return { ok: true }; });
+    const first = router.handle(decideMsg(a.contextToken, "field-a"), me);
+    const second = router.handle(decideMsg(b.contextToken, "field-b", "rejected"), me);
+    await vi.waitFor(() => expect(api.decide).toHaveBeenCalledOnce());
+    release();
+    expect(await first).toEqual({ ok: true });
+    expect(await second).toEqual({ ok: true });
+    expect(api.decide).toHaveBeenCalledOnce();
+
+    const retry = setup();
+    const ra = await retry.router.handle(analyze("field-a", text), me) as { contextToken: string };
+    const rb = await retry.router.handle(analyze("field-b", text), me) as { contextToken: string };
+    retry.api.decide
+      .mockResolvedValueOnce({ ok: false, error: "unavailable" })
+      .mockResolvedValueOnce({ ok: true });
+    expect(await retry.router.handle(decideMsg(ra.contextToken, "field-a"), me)).toMatchObject({ ok: false, error: "unavailable" });
+    expect(await retry.router.handle(decideMsg(rb.contextToken, "field-b", "rejected"), me)).toEqual({ ok: true });
+    expect(retry.api.decide).toHaveBeenCalledTimes(2);
+  });
+
+  it("T28: a dismissal from another field rides the separate dismissed POST path once", async () => {
+    const { router, api } = setup();
+    const dismissed = vi.fn(async () => ({ ok: true }));
+    (api as unknown as Record<string, unknown>).checkMemoryDismissed = dismissed;
+    const recorded = new Map<string, string>();
+    api.decide.mockImplementation(async (id, decision) => {
+      if (recorded.has(id)) return { ok: false, error: "unavailable" };
+      recorded.set(id, decision);
+      return { ok: true };
+    });
+    api.check.mockImplementation(async (text: string) => ({
+      ok: true, textHash: HASH,
+      suggestions: [suggestion({ original: text.slice(0, 3), end: 3, decisionKey: "dk-1" })],
+    }));
+    const text = "Thsi is it.";
+    const a = await router.handle(analyze("field-a", text), me) as { contextToken: string };
+    const b = await router.handle(analyze("field-b", text), me) as { contextToken: string };
+    expect(await router.handle(decideMsg(a.contextToken, "field-a"), me)).toEqual({ ok: true });
+    expect(await router.handle(decideMsg(b.contextToken, "field-b", "rejected"), me)).toEqual({ ok: true });
+    expect(await router.handle({
+      type: "check-memory.dismiss", decisionKey: "dk-1", knownEpoch: 0,
+      expectedIdentity: { learnerId: "l1", origin: settings.appOrigin },
+    }, me)).toEqual(expect.objectContaining({ ok: true }));
+    expect(dismissed).toHaveBeenCalledOnce();
+    expect(api.decide).toHaveBeenCalledOnce();
+    expect(recorded.get("s1")).toBe("accepted");
+    expect(api.check).toHaveBeenCalledOnce();
+    // The dismissed fix is gone from the reused answer everywhere.
+    expect(await router.handle(analyze("field-b", text), me)).toMatchObject({ ok: true, suggestions: [] });
+    expect(b.contextToken).toBeTruthy();
+  });
+
+  it("mixed modes: a partial memory-only answer never serves a paid check, a paid complete answer serves memory-only", async () => {
+    const { router, api } = setup();
+    const sentences = ["Thsi is it.", "She go home."];
+    const text = sentences.join(" ");
+    api.check.mockImplementation(async (t: string, _ctx: unknown, _s: unknown, opts?: { memoryOnly?: boolean }) => opts?.memoryOnly
+      ? { ok: true, textHash: HASH, unknown: [1], suggestions: [suggestion({ original: t.slice(0, 3), end: 3 })] }
+      : { ok: true, textHash: HASH, suggestions: [suggestion({ original: t.slice(0, 3), end: 3 })] });
+    const lookup = { type: "check", memoryOnly: true, sentences, text, intent: { kind: "automatic", epoch: 0 }, expectedIdentity: { learnerId: "l1", origin: settings.appOrigin } };
+    expect(await router.handle({ ...lookup, fieldId: "field-a" }, me)).toMatchObject({ ok: true, unknown: [1] });
+    // The partial memory entry does not poison the paid check.
+    expect(await router.handle(analyze("field-a", text, { sentences }), me)).toMatchObject({ ok: true });
+    expect(api.check).toHaveBeenCalledTimes(2);
+    // The paid complete answer now serves memory-only lookups in any field.
+    expect(await router.handle({ ...lookup, fieldId: "field-b" }, page2)).toMatchObject({ ok: true, unknown: [] });
+    expect(api.check).toHaveBeenCalledTimes(2);
+  });
+
+  it("answers a cache-only lookup from its own memory and never asks the server", async () => {
+    const { router, api } = setup();
+    const sentences = ["Thsi is it."];
+    const paid = { ...analyze("field-a", sentences[0]), type: "check", sentences };
+    const held = { ...paid, fieldId: "field-b", memoryOnly: true, cacheOnly: true };
+    expect(await router.handle(held, me)).toEqual({ ok: false, error: "not_cached" });
+    expect(api.check).not.toHaveBeenCalled();
+    expect(await router.handle(paid, me)).toMatchObject({ ok: true });
+    expect(await router.handle(held, page2)).toMatchObject({ ok: true, unknown: [], suggestions: [{ id: "s1" }] });
+    expect(api.check).toHaveBeenCalledTimes(1);
+    for (const wrong of [{ ...held, memoryOnly: false }, { ...paid, cacheOnly: true }, { ...held, cacheOnly: "yes" }]) {
+      expect(await router.handle(wrong, me)).toEqual({ ok: false, error: "invalid" });
+    }
+    expect(api.check).toHaveBeenCalledTimes(1);
+  });
+
+  it("rechecks a partial batch from a new field and preserves the first field's bound actions", async () => {
+    const { router, api } = setup();
+    api.check.mockResolvedValueOnce({ ok: true, textHash: HASH, unknown: [1], suggestions: [suggestion()] });
+    api.check.mockResolvedValueOnce({ ok: true, textHash: HASH, unknown: [], suggestions: [suggestion({ id: "s2" })] });
+    const sentences = ["Thsi is it.", "Another sentence here."];
+    const lookup = { ...analyze("field-a", sentences.join(" ")), type: "check", sentences, memoryOnly: true };
+    const partial = await router.handle(lookup, me) as { contextToken: string };
+    expect(partial).toMatchObject({ ok: true, unknown: [1] });
+    const complete = await router.handle({ ...lookup, fieldId: "field-b" }, page2);
+    expect(complete).toMatchObject({ ok: true, unknown: [], suggestions: [{ id: "s2" }] });
+    expect(await router.handle(decideMsg(partial.contextToken, "field-a"), me)).toEqual({ ok: true });
+    expect(api.decide).toHaveBeenCalledWith("s1", "accepted", HASH, expect.any(Object));
+    expect(api.check).toHaveBeenCalledTimes(2);
+    expect(api.check.mock.calls.every((call) => call[3]?.memoryOnly === true)).toBe(true);
+  });
+
+  it("mixed modes: a full memory-only hit serves a paid check with no model call", async () => {
+    const { router, api } = setup();
+    const sentences = ["Thsi is it."];
+    api.check.mockImplementation(async (t: string, _c: unknown, _s: unknown, opts?: { memoryOnly?: boolean }) => ({
+      ok: true, textHash: HASH, ...(opts?.memoryOnly ? { unknown: [] as number[] } : {}),
+      suggestions: [suggestion({ original: t.slice(0, 3), end: 3 })],
+    }));
+    await router.handle({ type: "check", memoryOnly: true, sentences, text: sentences[0], fieldId: "field-a", intent: { kind: "automatic", epoch: 0 }, expectedIdentity: { learnerId: "l1", origin: settings.appOrigin } }, me);
+    expect(await router.handle(analyze("field-b", sentences[0]!, { sentences }), me)).toMatchObject({ ok: true });
+    expect(api.check).toHaveBeenCalledOnce();
+  });
+
+  it("mixed modes: paid and memory-only in-flight requests stay distinct", async () => {
+    const { router, api } = setup();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    api.check.mockImplementation(async (t: string, _c: unknown, _s: unknown, opts?: { memoryOnly?: boolean }) => {
+      await gate;
+      return opts?.memoryOnly
+        ? { ok: true, textHash: HASH, unknown: [0, 1], suggestions: [] }
+        : { ok: true, textHash: HASH, suggestions: [suggestion({ original: t.slice(0, 3), end: 3 })] };
+    });
+    const sentences = ["Thsi is it.", "She go home."];
+    const memory = router.handle({ type: "check", memoryOnly: true, sentences, text: sentences.join(" "), fieldId: "field-a", intent: { kind: "automatic", epoch: 0 }, expectedIdentity: { learnerId: "l1", origin: settings.appOrigin } }, me);
+    await vi.waitFor(() => expect(api.check).toHaveBeenCalledOnce());
+    const paid = router.handle(analyze("field-b", sentences.join(" "), { sentences }), me);
+    await vi.waitFor(() => expect(api.check).toHaveBeenCalledTimes(2));
+    release();
+    expect(await paid).toMatchObject({ ok: true });
+    // Both lanes paid their own HTTP call; whichever lands second may be
+    // served the other's complete entry.
+    expect(await memory).toMatchObject({ ok: true });
+    expect(api.check).toHaveBeenCalledTimes(2);
+  });
+
+  it("race: a late memory-only reply never replaces a complete paid answer that landed first", async () => {
+    const { router, api } = setup();
+    const sentences = ["Thsi is it.", "She go home."];
+    const text = sentences.join(" ");
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    api.check.mockImplementation(async (t: string, _c: unknown, _s: unknown, opts?: { memoryOnly?: boolean }) => {
+      if (opts?.memoryOnly) {
+        await gate;
+        return { ok: true, textHash: HASH, unknown: [0, 1], suggestions: [] };
+      }
+      return { ok: true, textHash: HASH, suggestions: [suggestion({ original: t.slice(0, 3), end: 3 })] };
+    });
+    const lookup = (fieldId: string) => ({
+      type: "check", memoryOnly: true, sentences, text, fieldId,
+      intent: { kind: "automatic", epoch: 0 }, expectedIdentity: { learnerId: "l1", origin: settings.appOrigin },
+    });
+    const memory = router.handle(lookup("field-a"), me);
+    await vi.waitFor(() => expect(api.check).toHaveBeenCalledOnce());
+    expect(await router.handle(analyze("field-b", text, { sentences }), me)).toMatchObject({ ok: true, suggestions: [{ id: "s1" }] });
+    release();
+    expect(await memory).toMatchObject({ ok: true, unknown: [] });
+    // The complete paid answer survived: no downgrade to the partial entry.
+    expect(await router.handle(lookup("field-c"), page2)).toMatchObject({ ok: true, unknown: [], suggestions: [{ id: "s1" }] });
+    expect(api.check).toHaveBeenCalledTimes(2);
+  });
+
+  it("race: a versioned result disagreeing with the latest /api/me settingsRevision is discarded", async () => {
+    const { router, api } = setup();
+    let meRevision: string | undefined;
+    let resultRevision = "rev-1";
+    api.me.mockImplementation(async (context?: { origin?: string }) => ({
+      ok: true, learnerId: "l1", origin: context?.origin ?? settings.appOrigin,
+      ...(meRevision ? { settingsRevision: meRevision } : {}),
+    }));
+    api.check.mockImplementation(async (text: string) => {
+      meRevision = "rev-2";
+      return { ok: true, textHash: HASH, settingsRevision: resultRevision, suggestions: [suggestion({ original: text.slice(0, 3), end: 3 })] };
+    });
+    const text = "Thsi is it.";
+    expect(await router.handle(analyze("field-a", text), me)).toMatchObject({ ok: false, error: "stale" });
+    resultRevision = "rev-2";
+    expect(await router.handle(analyze("field-a", text), me)).toMatchObject({ ok: true });
+    expect(api.check).toHaveBeenCalledTimes(2);
+  });
+
+  it("T35: a new settingsRevision from /api/me drops the answer cache and old tokens", async () => {
+    const { router, api } = setup();
+    let revision = "rev-1";
+    api.me.mockImplementation(async (context?: { origin?: string }) => ({
+      ok: true, learnerId: "l1", origin: context?.origin ?? settings.appOrigin, settingsRevision: revision,
+    }));
+    const text = "Thsi is it.";
+    const before = await router.handle(analyze("field-a", text), me) as { contextToken: string };
+    revision = "rev-2";
+    const after = await router.handle(analyze("field-a", text), me) as { contextToken: string };
+    expect(api.check).toHaveBeenCalledTimes(2);
+    expect(after.contextToken).not.toBe(before.contextToken);
+    expect(await router.handle(decideMsg(before.contextToken, "field-a"), me)).toEqual({ ok: false, error: "invalid" });
+  });
+
+  it("T36: an epoch increase from /api/me drops answers and tokens, and intent is checked before any hit", async () => {
+    const { router, api } = setup();
+    let epoch = 0;
+    api.me.mockImplementation(async (context?: { origin?: string }) => ({
+      ok: true, learnerId: "l1", origin: context?.origin ?? settings.appOrigin, textEpoch: epoch,
+    }));
+    const text = "Thsi is it.";
+    const before = await router.handle(analyze("field-a", text), me) as { contextToken: string };
+    epoch = 1;
+    const staleIntent = { ...analyze("field-a", text), intent: { kind: "human-edit", epoch: 0 } };
+    expect(await router.handle(staleIntent, me)).toMatchObject({ ok: false, error: "texts_forgotten" });
+    const after = await router.handle({ ...analyze("field-a", text), intent: { kind: "human-edit", epoch: 1 } }, me) as { contextToken: string };
+    expect(api.check).toHaveBeenCalledTimes(2);
+    expect(await router.handle(decideMsg(before.contextToken, "field-a"), me)).toEqual({ ok: false, error: "invalid" });
+    expect(after.contextToken).not.toBe(before.contextToken);
+  });
+
+  it("bounds the shared answer cache to 200 LRU entries and context tokens to 400", async () => {
+    const { router, api, advance } = setup();
+    const firstText = "First sentence here.";
+    await router.handle(analyze("field-a", firstText), me);
+    for (let i = 0; i < 200; i += 1) {
+      advance(61_000);
+      await router.handle(analyze("field-a", `Sentence ${i} to check.`), me);
+    }
+    advance(61_000);
+    await router.handle(analyze("field-a", firstText), me);
+    expect(api.check).toHaveBeenCalledTimes(202);
+
+    const first = await router.handle(analyze("token-field-0", "Thsi is it."), me) as { contextToken: string };
+    let lastToken = "";
+    for (let i = 1; i <= 401; i += 1) {
+      const got = await router.handle(analyze(`token-field-${i}`, "Thsi is it."), me) as { contextToken: string };
+      lastToken = got.contextToken;
+    }
+    expect(await router.handle(decideMsg(first.contextToken, "token-field-0"), me)).toEqual({ ok: false, error: "invalid" });
+    expect(await router.handle(decideMsg(lastToken, "token-field-401"), me)).toEqual({ ok: true });
+  });
+
 });
 
 describe("extension toasts and status lines", () => {

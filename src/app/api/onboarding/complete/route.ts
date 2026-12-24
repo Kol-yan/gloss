@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
 import { after } from "next/server";
 import { readBoundedText } from "@/server/bounded-body";
-import { providerAccessForLearner } from "@/server/models/access";
+import { ModelNotConfiguredError } from "@/server/models/errors";
+import { providerAccessForRequest, type ProviderAccess } from "@/server/models/access";
 import { requireLearner } from "@/server/auth/request";
 import { errorResponse, jsonError, jsonOk } from "@/server/http";
 import { completeOnboarding } from "@/server/learning/onboarding/completion";
@@ -35,10 +36,17 @@ export async function POST(request: Request) {
     }
 
     completeOnboarding(learner.id);
-    const providerAccess = providerAccessForLearner(learner);
+    let providerAccess: ProviderAccess;
+    try {
+      providerAccess = providerAccessForRequest(learner, request);
+    } catch (error) {
+      // Onboarding is done either way; practice itself then asks for the key.
+      if (!(error instanceof ModelNotConfiguredError)) throw error;
+      return jsonOk(OnboardingCompletionResponse.parse({ completed: true }));
+    }
     const session = findActivePracticeSession(learner.id) ?? preparePracticeSession(learner, {
       requestId: onboardingPracticeRequestId(learner.id),
-    });
+    }, { providerAccess });
     if (session && hasPreparationWork(learner.id, session.sessionId)) {
       after(async () => continuePracticePreparation(learner.id, session.sessionId, providerAccess));
     }

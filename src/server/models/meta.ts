@@ -28,9 +28,12 @@ export interface MetaChatInput {
   reasoningEffort?: "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
   temperature?: number;
   signal?: AbortSignal;
-  // Overrides the default provider deadline. Only offline benches set this;
-  // production callers keep the shared limit.
+  // Overrides the default provider deadline: practice calls a person waits for
+  // use a shorter one, offline benches a longer one.
   timeoutMs?: number;
+  // Bounds the whole call, a fallback included. A local model has its own,
+  // longer limit instead (see chatWithRoute).
+  totalTimeoutMs?: number;
 }
 
 export interface MetaChatResult {

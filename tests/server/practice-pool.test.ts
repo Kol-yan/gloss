@@ -1,14 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createHash } from "node:crypto";
-import { setAiEnabled } from "@/server/budget";
+import { getQuotaUsage, reserve, setAiEnabled } from "@/server/budget";
 import { PRACTICE_QUALITY_MAX_COST_MICROS } from "@/server/budget/provider-request";
-import { loadConfig } from "@/server/config";
+import { loadConfig, QUOTA_PROFILES } from "@/server/config";
 import { newId } from "@/server/ids";
 import { AiDisabledError, BudgetExhaustedError, NotFoundError, QuotaExceededError } from "@/server/errors";
 import { ModelOutputError } from "@/server/models/errors";
 import { MOCK_AMBIGUITY_MARKER } from "@/server/models/mock-provider";
-import { parseBundle, shuffleChoiceOptions, takePoolExercise } from "@/server/practice/exercise-pool";
-import { practiceExercisePassesQuality } from "@/server/practice/quality-check";
+import { gapMixesTenses, gapNeedsVerbEnding, inspectBundle, parseBundle, shuffleChoiceOptions, takePoolExercise } from "@/server/practice/exercise-pool";
+import { checkPracticeExercise, type CheckedExercise } from "@/server/practice/quality-check";
 import { choosePracticeTask } from "@/server/practice/pedagogy";
 import { normalizeForMatch } from "@/server/practice/text";
 import { starterSet } from "@/server/learning/starter";
@@ -18,6 +18,14 @@ import { createTempDb, insertLearner } from "./helpers/db";
 const TARGET = "take a rain check";
 const MEANING = "politely decline now and accept later";
 const AT = new Date("2026-11-02T00:00:00.000Z");
+
+const reasonsFor = async (...[input, deps]: [
+  { learnerId: string; target: string; meaning: string; exercise: Omit<CheckedExercise, "taskType"> & { taskType?: string } & Record<string, unknown>; taskType?: string },
+  Parameters<typeof checkPracticeExercise>[1],
+]) => {
+  const taskType = (input.taskType ?? input.exercise.taskType ?? "context_recall") as CheckedExercise["taskType"];
+  return (await checkPracticeExercise({ ...input, exercise: { ...input.exercise, taskType } }, deps)).reasons;
+};
 
 // Reservations and their dispatch must land in the same UTC day; the transport
 // checks the reservation's day against the real clock at send time.
@@ -144,12 +152,12 @@ describe("practice exercise pool", () => {
       example: "We had to adapt when the schedule changed.",
     };
     try {
-      await expect(practiceExercisePassesQuality({
+      await expect(reasonsFor({
         learnerId: state.learnerId,
         target: "adapt",
         meaning: "change to fit a new situation",
         exercise,
-      }, { db: state.db, now: AT, config: { ...state.config, modelMock: true } })).resolves.toBe(true);
+      }, { db: state.db, now: AT, config: { ...state.config, modelMock: true } })).resolves.toEqual([]);
     } finally { state.cleanup(); }
   });
 
@@ -187,13 +195,13 @@ describe("practice exercise pool", () => {
           acceptedAnswers: [...fixture.acceptedAnswers], answer: fixture.answer,
           hint: "A concise clue.", example: fixture.example, taskType: fixture.taskType,
         };
-        await expect(practiceExercisePassesQuality({
+        await expect(reasonsFor({
           learnerId: state.learnerId,
           target: fixture.target,
           meaning: "a concise English definition",
           exercise,
           taskType: fixture.taskType,
-        }, { db: state.db, now: AT, config })).resolves.toBe(fixture.expected);
+        }, { db: state.db, now: AT, config })).resolves.toHaveLength(fixture.expected ? 0 : 1);
       }
     } finally { state.cleanup(); }
   });
@@ -210,46 +218,35 @@ describe("practice exercise pool", () => {
       taskType: "definition_match", qualityDefinition: "The instructions were so vague that nobody could understand them.",
     };
     try {
-      await expect(practiceExercisePassesQuality({
+      await expect(reasonsFor({
         learnerId: state.learnerId, target: TARGET, meaning: MEANING, exercise: base,
         taskType: "definition_match",
-      }, { db: state.db, now: AT, config })).resolves.toBe(false);
+      }, { db: state.db, now: AT, config })).resolves.not.toEqual([]);
 
       const ambiguous = {
         ...base,
         sentence: `A plan is postponed until a later date. ${MOCK_AMBIGUITY_MARKER}`,
         qualityDefinition: "A plan is postponed until a later date.",
       };
-      await expect(practiceExercisePassesQuality({
+      await expect(reasonsFor({
         learnerId: state.learnerId, target: TARGET, meaning: MEANING, exercise: ambiguous,
         taskType: "definition_match",
-      }, { db: state.db, now: AT, config })).resolves.toBe(false);
+      }, { db: state.db, now: AT, config })).resolves.not.toEqual([]);
     } finally { state.cleanup(); }
   });
 
   it.each([
-    ["placeholder", ["the answer (verb) + the answer (noun)"], "Try a useful clue."],
-    ["loss morphology error", ["loss: noun formed from the verb lose + -s suffix"], "Try a useful clue."],
-    ["owe morphology error", ["owe: past tense owes, owed"], "Try a useful clue."],
-    ["grammar error", ["Employees were encouraged work from home."], "Try a useful clue."],
-    ["repeated question", ["What does the expression mean in this situation?"], "What does the expression mean in this situation?"],
-    ["short repeated question", ["Common phrases: run an"], "run an"],
-  ])("rejects a %s hint before storing the exercise", async (_name, hintSteps, prompt) => {
+    ["placeholder", ["the answer (verb) + the answer (noun)"]],
+    ["loss morphology error", ["loss: noun formed from the verb lose + -s suffix"]],
+    ["owe morphology error", ["owe: past tense owes, owed"]],
+    ["grammar error", ["Employees were encouraged work from home."]],
+  ])("drops the hints, not the task, after a %s", async (_name, hintSteps) => {
     const state = setup();
-    const config = { ...state.config, modelMock: true };
     try {
-      await expect(practiceExercisePassesQuality({
-        learnerId: state.learnerId,
-        target: "resolve",
-        meaning: "find a solution to a problem",
-        taskType: "use_in_sentence",
-        exercise: {
-          id: newId(), expressionId: state.expressionId, rung: 4,
-          sentence: "A learner describes a useful action.", prompt,
-          options: null, acceptedAnswers: null, answer: "resolve", hint: "", example: "They resolved it today.",
-          hintSteps,
-        },
-      }, { db: state.db, now: AT, config })).resolves.toBe(false);
+      await expect(checkPracticeExercise({
+        learnerId: state.learnerId, target: "resolve", meaning: "find a solution to a problem",
+        exercise: { taskType: "use_in_sentence", sentence: "", options: null, acceptedAnswers: null, answer: "resolve", hintSteps },
+      }, { db: state.db, now: AT, config: { ...state.config, modelMock: true } })).resolves.toMatchObject({ reasons: [], hintsUsable: false });
     } finally { state.cleanup(); }
   });
 
@@ -257,7 +254,7 @@ describe("practice exercise pool", () => {
     const state = setup();
     const config = { ...state.config, modelMock: true };
     try {
-      await expect(practiceExercisePassesQuality({
+      await expect(reasonsFor({
         learnerId: state.learnerId,
         target: "work from home",
         meaning: "do your job at home",
@@ -269,7 +266,7 @@ describe("practice exercise pool", () => {
           options: null, acceptedAnswers: ["work from home"], answer: "work from home",
           hint: "Try the phrase.", example: "Employees were encouraged work from home to improve retention.",
         },
-      }, { db: state.db, now: AT, config })).resolves.toBe(false);
+      }, { db: state.db, now: AT, config })).resolves.not.toEqual([]);
     } finally { state.cleanup(); }
   });
 
@@ -326,12 +323,12 @@ describe("practice exercise pool", () => {
       example: "If you add more heat, the metal's temperature will go up.",
     });
     try {
-      await expect(practiceExercisePassesQuality({
+      await expect(reasonsFor({
         learnerId: state.learnerId,
         target,
         meaning: "increase",
         exercise,
-      }, { db: state.db, now: AT, config })).resolves.toBe(false);
+      }, { db: state.db, now: AT, config })).resolves.not.toEqual([]);
       const reservation = state.db.prepare("SELECT role, max_cost_micros, status FROM usage_reservations WHERE learner_id = ?")
         .get(state.learnerId);
       expect(reservation).toMatchObject({ role: "practice_quality", status: "settled" });
@@ -358,12 +355,12 @@ describe("practice exercise pool", () => {
       example: "They started a risky venture together last year.",
     };
     try {
-      await expect(practiceExercisePassesQuality({
+      await expect(reasonsFor({
         learnerId: state.learnerId,
         target: "risky",
         meaning: "involving possible danger or loss",
         exercise,
-      }, { db: state.db, now: AT, config })).resolves.toBe(false);
+      }, { db: state.db, now: AT, config })).resolves.not.toEqual([]);
     } finally { state.cleanup(); }
   });
 
@@ -383,12 +380,12 @@ describe("practice exercise pool", () => {
       example: "We stopped to enjoy the view from the hill.",
     };
     try {
-      await expect(practiceExercisePassesQuality({
+      await expect(reasonsFor({
         learnerId: state.learnerId,
         target: "enjoy",
         meaning: "take pleasure in something",
         exercise,
-      }, { db: state.db, now: AT, config })).resolves.toBe(false);
+      }, { db: state.db, now: AT, config })).resolves.not.toEqual([]);
     } finally { state.cleanup(); }
   });
 
@@ -408,12 +405,12 @@ describe("practice exercise pool", () => {
       example: "After lunch you could enjoy a walk in the park.",
     };
     try {
-      await expect(practiceExercisePassesQuality({
+      await expect(reasonsFor({
         learnerId: state.learnerId,
         target: "enjoy",
         meaning: "take pleasure in something",
         exercise,
-      }, { db: state.db, now: AT, config })).resolves.toBe(false);
+      }, { db: state.db, now: AT, config })).resolves.not.toEqual([]);
     } finally { state.cleanup(); }
   });
 
@@ -493,7 +490,7 @@ describe("practice exercise pool", () => {
       expect(state.db.prepare("SELECT confusables_json FROM practice_word_data WHERE learner_id = ? AND expression_id = ?")
         .get(state.learnerId, state.expressionId)).toEqual({ confusables_json: JSON.stringify(["rain date"]) });
       expect(state.db.prepare("SELECT kind, max_cost_micros, status FROM usage_reservations WHERE learner_id = ?").all(state.learnerId))
-        .toEqual([expect.objectContaining({ kind: "detect", max_cost_micros: expect.any(Number), status: "settled" })]);
+        .toEqual([expect.objectContaining({ kind: "practice", max_cost_micros: expect.any(Number), status: "settled" })]);
       expect(state.db.prepare("SELECT COUNT(*) AS n FROM practice_exercise_history WHERE learner_id = ?").get(state.learnerId)?.n).toBe(2);
     } finally { state.cleanup(); }
   });
@@ -525,25 +522,26 @@ describe("practice exercise pool", () => {
   it("keeps the selected word on each requested rung through the stored pool", async () => {
     const state = setup();
     const fetchMock = installResponse(bundle());
-    const choices = [0, 1, 2, 3, 4, 5, 6].map((repetitions) => choosePracticeTask({
-      repetitions,
+    const choices = [1, 2, 3, 4].map((rung) => choosePracticeTask({
+      repetitions: rung,
+      rung,
       familiarity: null,
       reaction: null,
       status: "learning",
-      hasCollocations: false,
-      recent: [],
+      lastTaskType: null,
+      recent: [{ correct: true, hintLevel: 0 }],
     }));
+    const poolRungs = [1, 2, 3, 4] as const;
     try {
       const actual = [];
-      for (const choice of choices) {
-        const exercise = await takePoolExercise(state.learnerId, state.expressionId, choice.rung, {
+      for (const rung of poolRungs) {
+        const exercise = await takePoolExercise(state.learnerId, state.expressionId, rung, {
           db: state.db, now: AT, config: state.config,
         });
         actual.push(exercise.rung);
       }
-      expect(new Set(choices.map((choice) => choice.taskType)).size).toBeGreaterThan(1);
-      expect(actual).toEqual(choices.map((choice) => choice.rung));
-      expect(actual).toEqual([3, 3, 2, 3, 3, 4, 4]);
+      expect(new Set(choices.map((choice) => choice.taskType)).size).toBe(4);
+      expect(actual).toEqual([1, 2, 3, 4]);
       expect(fetchMock).toHaveBeenCalledTimes(1);
     } finally { state.cleanup(); }
   });
@@ -612,7 +610,7 @@ describe("practice exercise pool", () => {
     const state = setup();
     const valid = bundle("partial").exercises;
     const payload = { wordData: bundle().wordData, exercises: [valid[0], null, { ...valid[2], options: [TARGET, TARGET, "a", "b"] },
-      valid[1], valid[4], valid[5], { ...valid[6], hint: TARGET }, { ...valid[7], answer: "wrong" }] };
+      valid[1], valid[4], valid[5], { ...valid[6], fillAnswers: 7 }, { ...valid[7], answer: "wrong" }] };
     expect(parseBundle(JSON.stringify(payload), TARGET, MEANING, new Set())?.exercises).toHaveLength(4);
     const fetchMock = installResponse(bundle("corrected"));
     fetchMock.mockImplementationOnce(async () => new Response(JSON.stringify({
@@ -624,7 +622,7 @@ describe("practice exercise pool", () => {
       expect(result.rung).toBe(2);
       expect(fetchMock).toHaveBeenCalledTimes(2);
       expect(JSON.parse(String(fetchMock.mock.calls[1][1]?.body)).messages.at(-1).content)
-        .toContain("requested rung 2");
+        .toContain("The bundle was unusable");
       expect(state.db.prepare("SELECT rung FROM practice_exercise_history WHERE learner_id = ?").get(state.learnerId)?.rung).toBe(result.rung);
     } finally { state.cleanup(); }
   });
@@ -633,6 +631,13 @@ describe("practice exercise pool", () => {
     const item = bundle().exercises[0];
     const exercises = Array.from({ length: 4 }, (_, i) => ({ ...item, sentence: `At meeting number ${i}, she decided to ${TARGET} until Friday.` }));
     expect(parseBundle(JSON.stringify({ wordData: bundle().wordData, exercises }), TARGET, MEANING, new Set())?.exercises).toHaveLength(4);
+  });
+
+  it("keeps a meaning question that uses another form of the expression", () => {
+    const item = { ...bundle().exercises[0], sentence: "The oven timer went off just as I opened the door.", example: "", answer: "start ringing suddenly",
+      options: ["start ringing suddenly", "leave a place quickly", "become very angry", "stop working properly"] };
+    const { accepted } = inspectBundle(JSON.stringify({ wordData: { ...bundle().wordData, collocations: [], confusables: [] }, exercises: [item] }), "go off", "start ringing suddenly", new Set());
+    expect(accepted.map((exercise) => exercise.example)).toEqual(["The oven timer went off just as I opened the door."]);
   });
 
   it("drops broken fields, leaked targets, duplicates and recent sentences independently", () => {
@@ -646,7 +651,7 @@ describe("practice exercise pool", () => {
     const parsed = parseBundle(JSON.stringify(payload), TARGET, MEANING, recent);
     expect(parsed?.exercises.map(item => item.rung)).toEqual([1, 2, 3, 4]);
     expect(parsed?.wordData.confusables).toEqual(["rain date"]);
-    expect(parseBundle(JSON.stringify({ wordData: bundle().wordData, exercises: valid.slice(0, 3) }), TARGET, MEANING, new Set())).toBeNull();
+    expect(parseBundle(JSON.stringify({ wordData: bundle().wordData, exercises: [null, { rung: 1 }] }), TARGET, MEANING, new Set())).toBeNull();
     expect(parseBundle("not JSON", TARGET, MEANING, new Set())).toBeNull();
   });
 
@@ -682,7 +687,52 @@ describe("practice exercise pool", () => {
     } finally { state.cleanup(); }
   });
 
-  it("enforces the per-call cap, kill switch, and detect quota before transport", async () => {
+  it("prepares practice when the checking allowance is used up, and leaves that allowance alone", async () => {
+    const state = setup();
+    installResponse(bundle("own-quota"));
+    try {
+      for (let i = 0; i < QUOTA_PROFILES.judge.detect; i++) {
+        reserve({ learnerId: state.learnerId, kind: "detect", role: "detect", requestId: `check-${i}`, units: 1, maxCostMicros: 0 },
+          { db: state.db, now: AT, config: state.config });
+      }
+      const learner = { id: state.learnerId, quotaProfile: "judge" as const };
+      const before = getQuotaUsage(learner, { db: state.db, now: AT, config: state.config });
+      expect(before.detect.used).toBe(before.detect.limit);
+      await takePoolExercise(state.learnerId, state.expressionId, 1, { db: state.db, now: AT, config: state.config });
+      const after = getQuotaUsage(learner, { db: state.db, now: AT, config: state.config });
+      expect(after.practice.used).toBe(1);
+      expect(after.detect).toEqual(before.detect);
+      // One request is one ledger row, whatever its kind.
+      expect(state.db.prepare("SELECT COUNT(*) AS n FROM usage_reservations WHERE role = 'practice_pool'").get()?.n).toBe(1);
+    } finally { state.cleanup(); }
+  });
+
+  it("reads a reply from a provider that does not enforce the schema", () => {
+    const loose = bundle("loose");
+    const exercises = loose.exercises.map((exercise) => {
+      const copy: Record<string, unknown> = { ...exercise, expression: TARGET };
+      if (exercise.rung !== 4) { copy.acceptedAnswers = ""; copy.fillAnswers = ""; }
+      else copy.options = "";
+      delete copy.prompt;
+      delete copy.example;
+      return copy;
+    });
+    const parsed = parseBundle(JSON.stringify({ wordData: { origin: `From ${TARGET}.`, collocations: "" }, exercises }), TARGET, MEANING, new Set());
+    expect(parsed?.exercises).toHaveLength(8);
+    expect(parsed?.exercises.every((exercise) => exercise.prompt.length > 4)).toBe(true);
+    expect(parsed?.wordData).toMatchObject({ origin: "", collocations: [] });
+  });
+
+  it("drops a leading \"to\" from every meaning option, so it does not mark the answer", () => {
+    const generated = bundle("infinitive");
+    generated.exercises[0].options = [`to ${MEANING}`, "to accept immediately", "cancel permanently", "to ask for directions"];
+    generated.exercises[0].answer = `to ${MEANING}`;
+    const first = parseBundle(JSON.stringify(generated), TARGET, MEANING, new Set())?.exercises[0];
+    expect(first?.answer).toBe(MEANING);
+    expect(first?.options?.some((option) => option.startsWith("to "))).toBe(false);
+  });
+
+  it("enforces the per-call cap, kill switch, and practice quota before transport", async () => {
     const state = setup();
     const fetchMock = installResponse(bundle());
     try {
@@ -690,11 +740,55 @@ describe("practice exercise pool", () => {
       setAiEnabled(false, { db: state.db, now: AT, config: state.config });
       await expect(takePoolExercise(state.learnerId, state.expressionId, 1, { db: state.db, now: AT, config: state.config })).rejects.toBeInstanceOf(AiDisabledError);
       setAiEnabled(true, { db: state.db, now: AT, config: state.config });
-      for (let i = 0; i < 30; i++) state.db.prepare(`INSERT INTO usage_reservations (id, learner_id, kind, request_id, units, max_cost_micros, actual_cost_micros, status, created_at)
-        VALUES (?, ?, 'detect', ?, 1, 0, 0, 'settled', ?)`).run(newId(), state.learnerId, `prior-${i}`, AT.toISOString());
+      // A used-up checking allowance does not stop practice; its own one does.
+      const fill = (kind: "detect" | "practice", count: number) => { for (let i = 0; i < count; i++) state.db.prepare(`INSERT INTO usage_reservations (id, learner_id, kind, request_id, units, max_cost_micros, actual_cost_micros, status, created_at)
+        VALUES (?, ?, ?, ?, 1, 0, 0, 'settled', ?)`).run(newId(), state.learnerId, kind, `prior-${i}`, AT.toISOString()); };
+      fill("practice", QUOTA_PROFILES.judge.practice);
       await expect(takePoolExercise(state.learnerId, state.expressionId, 1, { db: state.db, now: AT, config: state.config })).rejects.toBeInstanceOf(QuotaExceededError);
       expect(fetchMock).not.toHaveBeenCalled();
       expect(state.db.prepare("SELECT COUNT(*) AS n FROM usage_reservations WHERE learner_id = ? AND request_id LIKE 'practice-pool:%'").get(state.learnerId)?.n).toBe(0);
     } finally { state.cleanup(); }
+  });
+});
+
+describe("frames that need a verb ending", () => {
+  it("finds a singular subject right before the gap", () => {
+    for (const bad of [
+      "When the timer ___, you take the cake out.", "She often ___ excuses for being late.", "He ___ a story.",
+      "The novelist ___ intricate plots.", "If the oven timer ___, take the cake out.", "The car ___.",
+    ]) expect(gapNeedsVerbEnding(bad), bad).toBe(true);
+    for (const good of [
+      "The alarm will ___ at six.", "The alarms ___ at six.", "Did the alarm ___ last night?", "I heard the alarm ___.",
+      "We had to ___ a delay.", "She can't ___ now.", "The police ___ the suspect.", "They often ___ excuses.", "The kids often ___ excuses.", "The oven timer will ___ soon.", "After the break we ___ again.", "Please ___ and finish.",
+    ]) expect(gapNeedsVerbEnding(good), good).toBe(false);
+  });
+
+  it("spots a gap whose sentence mixes past and future", () => {
+    for (const bad of [
+      "When the rain stopped, the children will ___ playing in the park.", "After the lights went out, we can ___ the game.",
+      "During the hike, we realized we will ___ water after the next mile.",
+    ]) expect(gapMixesTenses(bad), bad).toBe(true);
+    for (const good of [
+      "When the rain stops, the children will ___ playing in the park.", "The car is damaged, so it will ___ soon.",
+      "When you need help, I will ___ your dog.", "When the printer is used a lot, it can ___ ink quickly.", "When the pieces are mixed up, you can ___ the picture.", "After the meeting, we will ___ the plan.", "When it stopped, we had to ___ the trip.", "The teacher said we can ___ the answer.",
+    ]) expect(gapMixesTenses(good), good).toBe(false);
+  });
+
+  it("drops such a frame for a verb and keeps it for other expressions", () => {
+    const text = (partOfSpeech: string) => {
+      const value = bundle();
+      value.wordData.partOfSpeech = partOfSpeech;
+      value.exercises[4].sentence = "The guest ___ when it rains.";
+      return inspectBundle(JSON.stringify(value), TARGET, MEANING, new Set());
+    };
+    expect(text("verb phrase").rejections).toEqual([{ index: 4, reason: "verb_ending" }]);
+    expect(text("").rejections).toEqual([]);
+  });
+
+  it("uses the completed gap sentence as the example, starting with a capital", () => {
+    const value = bundle();
+    value.exercises[4].sentence = "___ if you are busy, and we can meet next week.";
+    const { accepted } = inspectBundle(JSON.stringify(value), TARGET, MEANING, new Set());
+    expect(accepted[4].example).toBe("Take a rain check if you are busy, and we can meet next week.");
   });
 });

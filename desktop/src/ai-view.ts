@@ -4,17 +4,22 @@
 import type {
   AiProviderView, AiSettingsView, AiTask, AiUsageOperationRow, AiUsageView,
 } from "../../src/shared/ai-settings";
+import { LOCAL_PROVIDER } from "../../src/shared/ai-settings";
 import { providerIcon } from "./ai-icons";
 import {
-  groupHead, groupModels, modelTags, modelText, modelTitle, pickerKey, renderModelPicker,
+  groupHead, groupModels, humanModelName, modelTags, modelText, modelTitle, pickerKey, renderModelPicker,
   type PickerModel, type PickerProviderState, type PresetField,
 } from "./model-picker";
+
+// Listed under "Custom" in More: servers the person names themselves.
+const OWN_SERVER: ReadonlySet<string> = new Set([LOCAL_PROVIDER, "custom"]);
 
 // Each task's explanation lives behind the "?" next to the tabs.
 export const TASKS: ReadonlyArray<{ id: AiTask; label: string; about: string }> = [
   { id: "dictation", label: "Dictation", about: "Dictation turns your voice into text. Live models type as you speak." },
   { id: "writing", label: "Writing", about: "Writing checks what you write and tidies up dictation." },
-  { id: "practice", label: "Practice", about: "Practice makes your lessons and checks your answers." },
+  { id: "practice", label: "Practice", about: "Practice makes your lessons." },
+  { id: "answers", label: "Answers", about: "Answers checks what you write in Practice. It uses your Practice model until you choose another." },
 ];
 
 export function esc(text: string): string {
@@ -104,7 +109,7 @@ function fullList(data: AiTaskViewOf): PickerModel[] {
   return (data.models as PickerModel[]).map((model) => ({ ...model }));
 }
 
-type AiTaskViewOf = AiSettingsView["tasks"][AiTask];
+type AiTaskViewOf = NonNullable<AiSettingsView["tasks"][AiTask]>;
 
 function selectedBeyondList(data: AiTaskViewOf, providerName: (id: string) => string): PickerModel | null {
   const selected = data.selected;
@@ -115,14 +120,14 @@ function selectedBeyondList(data: AiTaskViewOf, providerName: (id: string) => st
   if (known) return known;
   return {
     provider: selected.provider, providerName: providerName(selected.provider), model: selected.model,
-    name: selected.model, recommended: false, phrase: "", tooltip: "", preview: false,
+    name: humanModelName(selected.model), recommended: false, phrase: "", tooltip: "", preview: false,
     mode: null, checked: false,
   };
 }
 
-function tabs(task: AiTask): string {
+function tabs(view: AiSettingsView, task: AiTask): string {
   const current = TASKS.find((item) => item.id === task)!;
-  return `<div class="head models-head"><div class="htabs" role="tablist">${TASKS.map((item) =>
+  return `<div class="head models-head"><div class="htabs" role="tablist">${TASKS.filter((item) => view.tasks[item.id]).map((item) =>
     `<button type="button" role="tab" class="htab${item.id === task ? " on" : ""}" aria-selected="${item.id === task}" data-action="task" data-task="${item.id}">${item.label}</button>`).join("")}` +
     `${tip(current.about, true)}</div></div>`;
 }
@@ -152,8 +157,10 @@ export function renderModels(
   preset: PresetField | null = null,
   providerStates: PickerProviderState[] = [],
 ): string {
+  // A server from before the Answers choice has no such list.
+  if (!view.tasks[task]) task = "practice";
   const current = TASKS.find((item) => item.id === task)!;
-  const data = view.tasks[task];
+  const data = view.tasks[task]!;
   const dictation = task === "dictation";
   const providerName = (id: string) => view.providers.find((provider) => provider.id === id)?.name ?? id;
   const openRouterConnected = view.providers.some((provider) => provider.id === "openrouter" && provider.keyAdded);
@@ -161,13 +168,13 @@ export function renderModels(
     !(task !== "dictation" && openRouterConnected)) {
     const hasProviderKey = view.providers.some((provider) => provider.keyAdded);
     const title = hasProviderKey ? `No ${current.label} models yet` : "No models yet";
-    return `${tabs(task)}<div class="card model-card" id="ai-model-card"><div class="empty"><b>${title}</b>` +
+    return `${tabs(view, task)}<div class="card model-card" id="ai-model-card"><div class="empty"><b>${title}</b>` +
       `<button type="button" class="btn pri" data-action="go" data-page="providers">Add provider</button></div></div>`;
   }
   const selectedKey = data.selected ? pickerKey(data.selected) : "";
   // Presets belong to OpenRouter: the row only exists while that key is added.
   const presetField = task !== "dictation" && openRouterConnected ? preset : null;
-  const shortList = (data.models as PickerModel[]).filter((model) => model.checked !== false ||
+  const shortList = (data.models as PickerModel[]).filter((model) => model.checked !== false || model.provider === LOCAL_PROVIDER ||
     pickerKey(model) === selectedKey);
   const extra = selectedBeyondList(data, providerName);
   const groups = groupModels(extra ? [...shortList, extra] : shortList);
@@ -181,6 +188,9 @@ export function renderModels(
       presetField, providerStates, dictation)}</div>`
     : "";
   // The fallback may be any model except the main one itself.
+  // The server's compatible list wins while it has entries. An empty list
+  // usually means discovery has not loaded yet, so the task-filtered full
+  // list (minus the main model) stands in until it arrives.
   const fallbackBase = data.fallbackModels && data.fallbackModels.length
     ? (data.fallbackModels as PickerModel[])
     : fullList(data).filter((model) => pickerKey(model) !== selectedKey);
@@ -188,9 +198,14 @@ export function renderModels(
   const selectedFallback: PickerModel | undefined = fallbackBase.find((model) => pickerKey(model) === backupKey) ??
     (data.backup ? {
       provider: data.backup.provider, providerName: providerName(data.backup.provider), model: data.backup.model,
-      name: data.backup.model, recommended: false, phrase: "", tooltip: "", preview: false, mode: null, checked: false,
+      name: humanModelName(data.backup.model), recommended: false, phrase: "", tooltip: "", preview: false, mode: null, checked: false,
     } : undefined);
-  const fallbackReady = Boolean(data.backup) || (Boolean(data.selected) && fullList(data).length > 1);
+  const fallbackReady = Boolean(data.backup) || fallbackBase.length > 0;
+  const fallbackEmptyNote = data.selected && !data.backup && fallbackBase.length === 0
+    ? `<p class="fallback-empty">No other model with your connected providers can do “${esc(current.label)}” yet. ` +
+      `A fallback must serve the same task and be a different model — add a provider, or choose a different main model.</p>` +
+      `<p class="fallback-empty"><button type="button" class="link" data-action="go" data-page="providers">Add provider</button></p>`
+    : "";
   const title = `<h3 class="fallback-title" id="ai-fallback-title">Fallback${tip(FALLBACK_ABOUT)}</h3>`;
   const triggerBody = selectedFallback
     ? `${logo(selectedFallback.provider)}${modelText(selectedFallback)}`
@@ -200,6 +215,7 @@ export function renderModels(
       `<button type="button" class="fallback-trigger" disabled>${triggerBody}<span class="chev" aria-hidden="true">⌄</span></button></section>`
     : !fallbackReady
     ? `<section class="fallback-section is-disabled" id="ai-fallback-field" tabindex="-1" aria-labelledby="ai-fallback-title">${title}` +
+      fallbackEmptyNote +
       `<p class="fallback-empty">Needs a second model. <button type="button" class="link" data-action="go" data-page="providers">Add provider</button></p></section>`
     : `<section class="fallback-section" id="ai-fallback-field" tabindex="-1" aria-labelledby="ai-fallback-title">${title}` +
       `<div class="fallback-picker">` +
@@ -211,7 +227,7 @@ export function renderModels(
               fallbackBase, backupKey, query, "set-fallback", "ai-fallback-picker", true, presetField, providerStates, dictation)}</div>`
           : "") +
       `</div></section>`;
-  return `${tabs(task)}
+  return `${tabs(view, task)}
     <div class="card model-card" id="ai-model-card" role="radiogroup" aria-label="${current.label} model">${rows}${browse}${mainPicker}
       <div class="foot"><button type="button" class="link" data-action="go" data-page="providers">+ Add provider</button></div></div>
     ${statusLine(status ?? savedFailure(data, selectedFallback))}
@@ -222,14 +238,15 @@ export function renderModels(
 
 export function providerRow(provider: AiProviderView, menuOpen: boolean, note: string | null): string {
   const label = provider.recommended ? recommended(provider.phrase) : `<span class="tag">${esc(provider.phrase)}</span>`;
+  const local = provider.id === LOCAL_PROVIDER;
   const right = provider.keyAdded
-    ? `<div class="ok">${note ? esc(note) : "<i></i>Key added"}</div>
-       <div class="menu-wrap"><button type="button" class="dots" aria-label="${esc(provider.name)} key options" aria-haspopup="menu" aria-expanded="${menuOpen}" data-action="menu" data-provider="${esc(provider.id)}">···</button>${menuOpen
+    ? `<div class="ok">${note ? esc(note) : `<i></i>${local ? "Connected" : "Key added"}`}</div>
+       <div class="menu-wrap"><button type="button" class="dots" aria-label="${esc(provider.name)} ${local ? "options" : "key options"}" aria-haspopup="menu" aria-expanded="${menuOpen}" data-action="menu" data-provider="${esc(provider.id)}">···</button>${menuOpen
       ? `<div class="menu" role="menu">
           <button type="button" role="menuitem" data-action="test-key" data-provider="${esc(provider.id)}">Test</button>
-          <button type="button" role="menuitem" data-action="replace-key" data-provider="${esc(provider.id)}">Replace key</button>
+          <button type="button" role="menuitem" data-action="replace-key" data-provider="${esc(provider.id)}">${local ? "Edit" : "Replace key"}</button>
           <button type="button" role="menuitem" data-action="remove-key" data-provider="${esc(provider.id)}">Remove</button></div>` : ""}</div>`
-    : `<div class="act"><button type="button" class="btn" data-action="add-key" data-provider="${esc(provider.id)}">Add key</button></div><div></div>`;
+    : `<div class="act"><button type="button" class="btn" data-action="add-key" data-provider="${esc(provider.id)}">${local ? "Set up" : "Add key"}</button></div><div></div>`;
   const serves = provider.serves ? `<span class="d">${esc(provider.serves)}</span>` : "";
   return `<div class="row prow"><div class="mi">${logo(provider.id)}<div class="mname"><span class="pname">${esc(provider.name)}${label}${tip(provider.tooltip)}</span>${serves}</div></div>${right}</div>`;
 }
@@ -269,6 +286,9 @@ export interface AddKeyState {
   busy: boolean;
   key?: string;
   linkError?: string;
+  // The local model form keeps what was typed while it is redrawn.
+  address?: string;
+  model?: string;
 }
 
 export function failedAddKeyState(state: AddKeyState, key: string, error: string): AddKeyState {
@@ -278,6 +298,7 @@ export function failedAddKeyState(state: AddKeyState, key: string, error: string
 const PLACEHOLDERS: Record<string, string> = { groq: "gsk_…", openrouter: "sk-or-…" };
 
 export function renderAddKey(provider: AiProviderView, state: AddKeyState): string {
+  if (provider.id === LOCAL_PROVIDER) return renderLocalModel(provider, state);
   const custom = provider.id === "custom";
   const field = (id: string, label: string, extra: string) =>
     `<label class="f" for="${id}">${label}</label><input id="${id}" type="text" ${extra} autocomplete="off" spellcheck="false" />`;
@@ -297,12 +318,42 @@ export function renderAddKey(provider: AiProviderView, state: AddKeyState): stri
     </form></div></div>`;
 }
 
+const LOCAL_KEY_ABOUT = "Only if you turned on a key in your server's settings.";
+const LOCAL_MODEL_ABOUT = "Leave it empty to choose from the models your server lists.";
+
+// The form of a model on the person's own computer: where it is, and two
+// fields most people leave empty.
+function renderLocalModel(provider: AiProviderView, state: AddKeyState): string {
+  const addresses = provider.addresses ?? [];
+  const address = state.address ?? provider.address ?? addresses[0]?.address ?? "";
+  const presets = addresses.length > 1
+    ? `<div class="presets" role="group" aria-label="Program">${addresses.map((item) =>
+      `<button type="button" class="btn" data-action="local-address" data-address="${esc(item.address)}" aria-pressed="${item.address === address}">${esc(item.name)}</button>`).join("")}</div>`
+    : "";
+  return `<div class="scrim"><div class="pop" role="dialog" aria-modal="true" aria-labelledby="pop-title">
+    <div class="pophead">${logo(provider.id)}<h3 id="pop-title">${esc(provider.name)}</h3>
+      <button type="button" class="x" aria-label="Close" data-action="close">✕</button></div>
+    <form id="ai-key-form" class="stack-form">
+      ${presets}
+      <label class="f" for="ai-address">Address</label>
+      <input id="ai-address" type="text" name="address" inputmode="url" value="${esc(address)}" autocomplete="off" spellcheck="false" />
+      <div class="f-line"><label class="f" for="ai-model">Model name, optional</label>${tip(LOCAL_MODEL_ABOUT)}</div>
+      <input id="ai-model" type="text" name="model" value="${esc(state.model ?? "")}" autocomplete="off" spellcheck="false" />
+      <div class="f-line"><label class="f" for="ai-key">Key, optional</label>${tip(LOCAL_KEY_ABOUT)}</div>
+      <input id="ai-key" class="mono" type="password" name="key" autocomplete="off" spellcheck="false" value="${esc(state.key ?? "")}" />
+      <p class="error" role="alert" id="ai-key-error">${state.error ? esc(state.error) : ""}</p>
+      <div class="popfoot"><span></span>
+        <span class="popbtns"><button type="button" class="btn ghost" data-action="close">Cancel</button>
+        <button type="submit" class="btn pri"${state.busy ? " disabled" : ""}>Connect</button></span></div>
+    </form></div></div>`;
+}
+
 export function renderMore(view: AiSettingsView, group: "Dictation" | "Text"): string {
   const rows = moreProviders(view, group);
   const li = (provider: AiProviderView) =>
     `<button type="button" class="li" data-action="add-key" data-provider="${esc(provider.id)}">${logo(provider.id)}<span class="mname">${esc(provider.name)}</span><span class="d">${esc(provider.phrase)}</span><span class="chev">›</span></button>`;
-  const plain = rows.filter((provider) => provider.id !== "custom");
-  const custom = rows.filter((provider) => provider.id === "custom");
+  const plain = rows.filter((provider) => !OWN_SERVER.has(provider.id));
+  const custom = rows.filter((provider) => OWN_SERVER.has(provider.id));
   return `<div class="scrim"><div class="pop wide" role="dialog" aria-modal="true" aria-labelledby="pop-title">
     <div class="pophead pad"><h3 id="pop-title">More ${group.toLowerCase()} providers</h3>
       <button type="button" class="x" aria-label="Close" data-action="close">✕</button></div>
@@ -325,8 +376,8 @@ export function renderOnboardingMore(view: AiSettingsView): string {
   const rows = onboardingMore(view);
   const li = (provider: AiProviderView) =>
     `<button type="button" class="li" data-action="add-key" data-provider="${esc(provider.id)}">${logo(provider.id)}<span class="mname">${esc(provider.name)}</span><span class="d">${esc(provider.phrase)}</span><span class="chev">›</span></button>`;
-  const plain = rows.filter((provider) => provider.id !== "custom");
-  const custom = rows.filter((provider) => provider.id === "custom");
+  const plain = rows.filter((provider) => !OWN_SERVER.has(provider.id));
+  const custom = rows.filter((provider) => OWN_SERVER.has(provider.id));
   return `<div class="scrim"><div class="pop wide" role="dialog" aria-modal="true" aria-labelledby="pop-title">
     <div class="pophead pad"><h3 id="pop-title">More providers</h3>
       <button type="button" class="x" aria-label="Close" data-action="close">✕</button></div>
@@ -389,9 +440,19 @@ export function usageCost(row: AiUsageView["rows"][number]): { text: string; why
 
 const ESTIMATE_ABOUT = "Counted from each provider's published prices. Your provider's bill is the real charge.";
 
+function memoryLine(view: AiUsageView): string {
+  if (view.answeredFromMemory === undefined) return "";
+  const requests = view.rows.reduce((sum, row) => sum + row.requests, 0);
+  return `<div class="row usage-memory"><span>${times(requests, "request", "requests")}</span>` +
+    `<span>Answered from memory <span>${times(view.answeredFromMemory, "sentence", "sentences")}</span></span></div>`;
+}
+
 export function renderUsage(view: AiUsageView): string {
+  const memory = memoryLine(view);
   if (view.rows.length === 0) {
-    return `<h2 class="title">Usage</h2><div class="card usage-card"><div class="empty"><b>No usage this month yet</b></div></div>`;
+    return `<h2 class="title">Usage</h2><div class="card usage-card">${memory
+      ? `<div class="ghead">${esc(usageMonth(view.month))}</div>${memory}`
+      : '<div class="empty"><b>No usage this month yet</b></div>'}</div>`;
   }
   const rows = view.rows.map((row) => {
     const cost = usageCost(row);
@@ -399,10 +460,10 @@ export function renderUsage(view: AiUsageView): string {
       <span class="amount">${esc(cost.text)}${cost.why ? tip(cost.why) : ""}</span>
       <span class="amount">${row.requests.toLocaleString("en-US")}</span></div>`;
   }).join("");
-  const operations = view.operations && view.operations.length > 0 ? renderOperations(view.operations) : "";
+  const operations = view.operations && view.operations.length > 0 ? renderOperations(view.operations, view.month) : "";
   return `<h2 class="title">Usage</h2>
     <div class="card usage-card"><div class="thead urow"><span>${esc(usageMonth(view.month))}</span>` +
-    `<span class="amount">Estimated cost${tip(ESTIMATE_ABOUT, true)}</span><span class="amount">Requests</span></div>${rows}${operations}</div>`;
+    `<span class="amount">Estimated cost${tip(ESTIMATE_ABOUT, true)}</span><span class="amount">Requests${tip(`Provider calls in ${usageMonth(view.month)}. A switched call counts once per provider that served it. Memory answers are not requests.`, true)}</span></div>${rows}${memory}${operations}</div>`;
 }
 
 // ------------------------------------------------- Usage: operations block
@@ -435,7 +496,7 @@ function figure(label: string, value: string, note: string | null = null): strin
 // counts are open; the four token figures follow. Only the average's basis and
 // the reasoning share sit behind a "?". The provider name is cut with a title
 // so a long custom name cannot push the counts or figures out of the card.
-export function renderOperations(operations: AiUsageOperationRow[]): string {
+export function renderOperations(operations: AiUsageOperationRow[], month = ""): string {
   const items = operations.map((row) => {
     const average = operationAverage(row);
     const counts = [
@@ -455,5 +516,6 @@ export function renderOperations(operations: AiUsageOperationRow[]): string {
       figure("Average", average.text, average.why) +
       `</dl></div>`;
   }).join("");
-  return `<div class="thead"><span>Tokens</span></div>${items}`;
+  const period = month ? ` — ${esc(usageMonth(month))}` : "";
+  return `<div class="thead"><span>Tokens${period}${tip("Same month as above. Attempts sit under the serving provider, so counts add up to the Requests column. Averages divide by answers with token counts.", true)}</span></div>${items}`;
 }

@@ -40,7 +40,7 @@ async function canonicalZipPath(target: string): Promise<string> {
   return canonical;
 }
 
-export async function writeExtensionZip(): Promise<string> {
+export async function writeExtensionZip({ storeListing = false }: { storeListing?: boolean } = {}): Promise<string> {
   const configuredPackage = process.env.GLOSS_EXTENSION_PACKAGE_OUT;
   const packageDirectory = configuredPackage
     ? path.resolve(configuredPackage)
@@ -48,10 +48,10 @@ export async function writeExtensionZip(): Promise<string> {
   const cleanupPackage = !configuredPackage;
   let zipPath: string | undefined;
   try {
-    await buildExtensionPackage({ outputDirectory: packageDirectory });
+    await buildExtensionPackage({ outputDirectory: packageDirectory, storeListing });
     const manifest = JSON.parse(await readFile(path.join(packageDirectory, "manifest.json"), "utf8")) as { version: string };
     const configuredZip = process.env.GLOSS_EXTENSION_ZIP_OUT;
-    zipPath = await canonicalZipPath(configuredZip ?? path.join(tmpdir(), `gloss-extension-${manifest.version}-${randomUUID()}.zip`));
+    zipPath = await canonicalZipPath(configuredZip ?? path.join(tmpdir(), `gloss-extension-${storeListing ? "store-" : ""}${manifest.version}-${randomUUID()}.zip`));
     if (zipPath === ROOT || path.relative(ROOT, zipPath).startsWith(`..${path.sep}`) === false) {
       throw new Error("Extension zip output must be outside the repository worktree.");
     }
@@ -67,7 +67,7 @@ export async function writeExtensionZip(): Promise<string> {
 
 const invokedPath = process.argv[1] ? path.resolve(process.argv[1]) : "";
 if (invokedPath === fileURLToPath(import.meta.url)) {
-  writeExtensionZip().then(
+  writeExtensionZip({ storeListing: process.argv.includes("--store") }).then(
     (file) => process.stdout.write(`Extension zip: ${file}\n`),
     (error: unknown) => {
       process.stderr.write(`Extension zip failed: ${error instanceof Error ? error.message : "unavailable"}\n`);

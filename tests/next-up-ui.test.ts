@@ -10,7 +10,7 @@ const LIST: NextUpList = {
   words: [
     { id: "w1", text: "reluctant", ipa: "rɪˈlʌktənt", label: "not_used_yet", reason: "You understand it. Time to use it.", activeProgress: { acceptedUses: 0, requiredUses: 2 } },
     { id: "w2", text: "meticulous", ipa: null, label: "your_writing", reason: "Close to what you wrote this week.", activeProgress: { acceptedUses: 1, requiredUses: 2 } },
-    { id: "w3", text: "bottleneck", ipa: null, label: "common", reason: "Very common, and new to you.", activeProgress: { acceptedUses: 0, requiredUses: 2 } },
+    { id: "w3", text: "bottleneck", ipa: null, label: "common", reason: "Very common, so it pays to know it.", activeProgress: { acceptedUses: 0, requiredUses: 2 } },
   ],
 };
 

@@ -24,6 +24,7 @@ const VISITOR_KEY = "example-openrouter-visitor-key";
 const ME: MeResponse = {
   learner: { id: "learner-1", displayName: "Alex" },
   accessMode: "hosted",
+  keySource: "hosted",
   aiEnabled: true,
   quotas: {
     proofread: { used: 0, limit: 20 },
@@ -49,7 +50,7 @@ const exercise: PracticeSessionExercise = {
   answerMode: "choice",
   sentence: "We need to ___ the meeting until Friday.",
   prompt: "Choose the meaning of the underlined phrase.",
-  instruction: "Choose the expression that matches the meaning.",
+  instruction: "Choose the expression it describes.",
   markedExpression: null,
   options: ["move it later", "cancel it", "start it", "write it down"],
   hintLevel: 0,
@@ -254,7 +255,7 @@ describe("live practice session client", () => {
   });
 
   it("sends BYOK only in the request header for practice preparation", async () => {
-    setCurrentSession({ ...ME, accessMode: "byok" });
+    setCurrentSession({ ...ME, accessMode: "byok", keySource: "browser" });
     saveProviderKey(VISITOR_KEY);
     const bodies: unknown[] = [readiness, readiness, nextResponse, answerResponse, hintResponse, answerResponse, finishResponse];
     const fetchMock = vi.fn().mockImplementation(async () => jsonResponse(bodies.shift()));
@@ -270,7 +271,7 @@ describe("live practice session client", () => {
 
     const calls = fetchMock.mock.calls as unknown as Array<[string, RequestInit]>;
     expect(calls.map(([, init]) => new Headers(init.headers).get("X-Gloss-Provider-Key"))).toEqual([
-      VISITOR_KEY, VISITOR_KEY, null, null, null, null, null,
+      VISITOR_KEY, VISITOR_KEY, VISITOR_KEY, VISITOR_KEY, null, null, null,
     ]);
     for (const [path, init] of calls) {
       expect(String(init.body)).not.toContain(VISITOR_KEY);
@@ -290,7 +291,7 @@ describe("live practice session client", () => {
   });
 
   it("does not echo a BYOK credential reflected in a response", async () => {
-    setCurrentSession({ ...ME, accessMode: "byok" });
+    setCurrentSession({ ...ME, accessMode: "byok", keySource: "browser" });
     saveProviderKey(VISITOR_KEY);
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(jsonResponse({ ...readiness, unexpected: VISITOR_KEY })));
 
@@ -342,6 +343,23 @@ describe("local practice fixture client", () => {
     expect(completed).toMatchObject({ ok: true, data: { status: "complete", exercise: null } });
     expect(finished).toMatchObject({ ok: true, data: { correct: 8, total: 8, durationMinutes: 6 } });
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("marks an I-don't-know answer as revealed, not merely wrong", async () => {
+    const client = createFixturePracticeClient("flow");
+    const prepared = await client.prepare({ requestId: REQUEST_ID, size: 8 });
+    expect(prepared.ok).toBe(true);
+    if (!prepared.ok) return;
+    const next = await client.next(prepared.data.sessionId);
+    expect(next.ok && next.data.exercise).toBeTruthy();
+    if (!next.ok || !next.data.exercise) return;
+    const answer = await client.answer(prepared.data.sessionId, {
+      exerciseId: next.data.exercise.exerciseId, answer: "", usedHint: false, dontKnow: true,
+    });
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.data.answer.dontKnow).toBe(true);
+    expect(answer.data.answer.correct).toBe(false);
   });
 
   it("accepts each documented fixed-state fixture name", () => {

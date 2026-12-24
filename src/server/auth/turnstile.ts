@@ -1,4 +1,4 @@
-import { isEmbeddedLocalModeActive, isLocalGuestAccessActive, type AppConfig } from "../config";
+import { isDemoEnabled, isEmbeddedLocalModeActive, isLocalGuestAccessActive, type AppConfig } from "../config";
 import { guestClientIp } from "./guest";
 
 const SITEVERIFY_URL = "https://challenges.cloudflare.com/turnstile/v0/siteverify";
@@ -13,8 +13,14 @@ export function guestAccessAvailability(config: AppConfig): {
   siteKey: string | null;
   available: boolean;
   action?: string;
+  localDesktop?: boolean;
 } {
-  if (isEmbeddedLocalModeActive(config)) return { siteKey: null, available: true };
+  // Embedded mode is served by the gloss desktop app: a bare browser visit
+  // has no session and must be told to open the page from the app, never
+  // offered guest enrollment or a browser-entered provider key.
+  if (isEmbeddedLocalModeActive(config)) return { siteKey: null, available: true, localDesktop: true };
+  // With the demo hidden nobody can enroll, so anonymous traffic cannot fill the caps.
+  if (!isDemoEnabled(config)) return { siteKey: null, available: false };
   const hasSiteKey = Boolean(config.turnstile.siteKey);
   const hasSecretKey = Boolean(config.turnstile.secretKey);
   const unconfiguredAllowed = !hasSiteKey && !hasSecretKey && turnstileCanBeUnconfigured(config);

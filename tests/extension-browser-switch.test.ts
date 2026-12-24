@@ -61,7 +61,7 @@ async function createPopupHarness(options: {
   for (const id of [
     "controls-section", "site-buttons", "checks-status", "highlight", "highlight-status",
     "account", "account-note", "open-app-row", "settings", "open-app",
-    "browser-checks", "browser-checks-status",
+    "browser-checks", "browser-checks-status", "version",
   ]) elements.set(id, new PopupElement());
 
   const stored = { ...DEFAULT_SETTINGS, checksEnabled: options.initiallyEnabled !== false };
@@ -74,6 +74,7 @@ async function createPopupHarness(options: {
   const initialPageChecks = pageChecksFor(stored.checksEnabled);
   const extension = {
     runtime: {
+      getManifest: () => ({ version: "0.1.0" }),
       id: "test-extension",
       async sendMessage(message: { type: string; patch?: Record<string, unknown> }) {
         if (message.type === "status") return { ok: true, checks: { used: 0, limit: 30 } };
@@ -137,6 +138,7 @@ async function createPopupHarness(options: {
     highlightLine,
     extensionSwitchLine,
     brandFragment: (value: unknown) => value,
+    displayVersion: () => "gloss 0.1.0",
   };
   runInNewContext(source, realm);
   const initPromise = realm.__popupInit as Promise<void>;

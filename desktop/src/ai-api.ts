@@ -39,7 +39,7 @@ export const aiApi = {
   usage: () => call<AiUsageView>("GET", "/api/ai-settings/usage"),
   choose: (task: AiTask, primary: { provider: string; model: string }, backup: { provider: string; model: string } | null) =>
     call<AiSettingsView>("PUT", "/api/ai-settings/choice", { task, primary, backup }),
-  addKey: (provider: string, fields: { key: string; name?: string; address?: string }) =>
+  addKey: (provider: string, fields: { key: string; name?: string; address?: string; model?: string }) =>
     call<AiKeyResult>("PUT", `/api/ai-settings/keys/${provider}`, fields),
   testKey: (provider: string, model?: string) => {
     const body: AiTestKeyRequest | undefined = model ? { model } : undefined;
@@ -50,5 +50,9 @@ export const aiApi = {
   checkModel: (task: AiTask, provider: string, model: string) =>
     call<AiKeyResult>("POST", "/api/ai-settings/check", { task, provider, model }),
   removeKey: (provider: string) => call<AiSettingsView>("DELETE", `/api/ai-settings/keys/${provider}`),
+  // The languages writing checks cover, shared with the browser.
+  checkLanguages: () => call<{ languages: string[] }>("GET", "/api/ai-settings/check-languages"),
+  saveCheckLanguages: (languages: string[]) =>
+    call<{ languages: string[] }>("PUT", "/api/ai-settings/check-languages", { languages }),
   openKeyPage: (page: string) => invoke<boolean>("open_key_page", { page }),
 };

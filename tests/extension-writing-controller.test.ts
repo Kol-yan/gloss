@@ -1,7 +1,4 @@
-import { readFileSync } from "node:fs";
-import { runInNewContext } from "node:vm";
 import { describe, expect, it } from "vitest";
-import "../extension/packaging/writing-api";
 import {
   LOCAL_CHECK_EVENT,
   startAutomaticCheck,
@@ -10,385 +7,9 @@ import {
 } from "../desktop/src/automatic-check";
 import type { Suggestion } from "../src/shared/contracts";
 import sample from "./fixtures/sentence-proofread-response.json";
+import { Deferred, FakeElement, harness, type Message } from "./helpers/writing-controller-harness";
 
-// The test harness mirrors loosely typed DOM and extension message envelopes.
 /* eslint-disable @typescript-eslint/no-explicit-any */
-type Message = Record<string, any>;
-type Identity = { learnerId: string; origin: string } | null;
-type TimerRecord = { id: number; at: number; callback: () => unknown; cancelled: boolean };
-type Handler = (message: Message) => unknown;
-
-class FakeElement {
-  tagName: string;
-  attributes: Record<string, string> = {};
-  style: Record<string, string> = {};
-  parentElement: FakeElement | null = null;
-  isConnected = true;
-  readOnly = false;
-  disabled = false;
-  isContentEditable = false;
-  height = 40;
-
-  constructor(tagName = "DIV") { this.tagName = tagName; }
-  getAttribute(name: string): string | null { return this.attributes[name] ?? null; }
-  setAttribute(name: string, value: string): void { this.attributes[name] = value; }
-  closest(selector: string): FakeElement | null {
-    if (selector.includes("[hidden]") && this.attributes.hidden !== undefined) return this;
-    if (selector.includes("aria-hidden") && this.attributes["aria-hidden"] === "true") return this;
-    if (selector.includes("data-gloss") && this.attributes["data-gloss"] === "off") return this;
-    return this.parentElement?.closest(selector) ?? null;
-  }
-  getBoundingClientRect() { return { left: 30, top: 40, right: 300, bottom: 80, width: 270, height: this.height }; }
-  focus(): void { /* Focus is controlled by the test document. */ }
-}
-
-class FakeInput extends FakeElement {
-  value: string;
-  selectionStart = 0;
-  selectionEnd = 0;
-  constructor(value: string, height = 40) { super("INPUT"); this.value = value; this.height = height; }
-  setSelectionRange(start: number, end: number): void { this.selectionStart = start; this.selectionEnd = end; }
-}
-
-class Deferred<T> {
-  promise: Promise<T>;
-  resolve!: (value: T) => void;
-  constructor() {
-    this.promise = new Promise<T>((resolve) => { this.resolve = resolve; });
-  }
-}
-
-function harness(options: {
-  identity?: Identity;
-  handler?: Handler;
-  localSuggestions?: (text: string) => unknown[];
-  expressions?: unknown[];
-  learningResponse?: Message;
-  todayWords?: Message[];
-  ownWords?: Message[];
-  geometryRects?: boolean;
-  randomUUID?: boolean;
-  fieldKind?: "input" | "textarea" | "editable";
-} = {}) {
-  let currentIdentity = options.identity === undefined ? { learnerId: "learner-a", origin: "https://gloss.test" } : options.identity;
-  let now = 1_800_000_000_000;
-  let timerId = 0;
-  let fieldId = 0;
-  const timers: TimerRecord[] = [];
-  const messages: Message[] = [];
-  const listeners = new Map<string, ((event: any) => void)[]>();
-  const windowListeners = new Map<string, ((event: any) => void)[]>();
-  const observers: FakeMutationObserver[] = [];
-  const resizeObservers: Array<{ targets: Set<unknown>; disconnected: boolean }> = [];
-  const lines: unknown[][] = [];
-  const ownUseMarks: unknown[][] = [];
-  const reminders: Message[][] = [];
-  const todayTips: Message[][] = [];
-  const toasts: Message[] = [];
-  const panel = {
-    field: null as FakeElement | null,
-    open: false,
-    model: null as Message | null,
-    handlers: {} as Record<string, (...args: any[]) => unknown>,
-    setEnabled(value: boolean) { if (!value) this.close(); },
-    setField(field: FakeElement | null) { this.field = field; if (!field && this.open) this.close(); },
-    widgetElement() { return { isConnected: true, hidden: false, getBoundingClientRect: () => ({ left: 100, top: 100, right: 134, bottom: 134 }) }; },
-    render(model: Message, handlers: Record<string, (...args: any[]) => unknown>) { this.model = model; this.handlers = handlers; },
-    isOpen() { return this.open; },
-    isOwnNode(node: unknown) { return node === this; },
-    openRail() { this.handlers.onOpen?.(); this.open = true; },
-    close() { if (!this.open) return; this.open = false; this.handlers.onClose?.(); },
-    tab(tab: string) { this.handlers.onTab?.(tab); },
-  };
-  const document = {
-    activeElement: null as FakeElement | null,
-    hidden: false,
-    documentElement: new FakeElement("HTML"),
-    addEventListener(type: string, listener: (event: any) => void) {
-      listeners.set(type, [...(listeners.get(type) ?? []), listener]);
-    },
-    removeEventListener(type: string, listener: (event: any) => void) {
-      listeners.set(type, (listeners.get(type) ?? []).filter((item) => item !== listener));
-    },
-  };
-  const setTimer = (callback: () => unknown, delay = 0) => {
-    const timer = { id: ++timerId, at: now + delay, callback, cancelled: false };
-    timers.push(timer);
-    return timer.id;
-  };
-  class FakeMutationObserver {
-    constructor(private readonly callback: (records: any[]) => void) { observers.push(this); }
-    options: Record<string, unknown> | null = null;
-    connected = false;
-    observe(_target: unknown, optionsValue: Record<string, unknown>) { this.options = optionsValue; this.connected = true; }
-    disconnect() { this.connected = false; }
-    trigger(records: any[]) { this.callback(records); }
-  }
-  class FakeResizeObserver {
-    readonly targets = new Set<unknown>();
-    disconnected = false;
-    constructor() { resizeObservers.push(this); }
-    observe(target: unknown) { this.targets.add(target); this.disconnected = false; }
-    unobserve(target: unknown) { this.targets.delete(target); }
-    disconnect() { this.targets.clear(); this.disconnected = true; }
-  }
-  const addWindowListener = (type: string, listener: (event: any) => void) => {
-    windowListeners.set(type, [...(windowListeners.get(type) ?? []), listener]);
-  };
-  const removeWindowListener = (type: string, listener: (event: any) => void) => {
-    windowListeners.set(type, (windowListeners.get(type) ?? []).filter((item) => item !== listener));
-  };
-  const context: Record<string, any> = {
-    Element: FakeElement,
-    HTMLInputElement: FakeInput,
-    HTMLTextAreaElement: class extends FakeElement {},
-    document,
-    window: {
-      addEventListener: addWindowListener, removeEventListener: removeWindowListener,
-      setTimeout: setTimer,
-      clearTimeout(id: number) { const timer = timers.find((item) => item.id === id); if (timer) timer.cancelled = true; },
-      requestAnimationFrame(callback: () => unknown) { return setTimer(callback, 16); },
-      cancelAnimationFrame(id: number) { const timer = timers.find((item) => item.id === id); if (timer) timer.cancelled = true; },
-      innerWidth: 1200, innerHeight: 900,
-    },
-    Date: class extends Date { static now() { return now; } },
-    crypto: options.randomUUID === false ? {} : { randomUUID: () => `00000000-0000-4000-8000-${String(++fieldId).padStart(12, "0")}` },
-    setTimeout: setTimer,
-    clearTimeout(id: number) { const timer = timers.find((item) => item.id === id); if (timer) timer.cancelled = true; },
-    requestAnimationFrame(callback: () => unknown) { return setTimer(callback, 16); },
-    cancelAnimationFrame(id: number) { const timer = timers.find((item) => item.id === id); if (timer) timer.cancelled = true; },
-    getComputedStyle(element: FakeElement) { return { display: element.style.display ?? "block", visibility: element.style.visibility ?? "visible" }; },
-    ResizeObserver: FakeResizeObserver,
-    MutationObserver: FakeMutationObserver,
-    glossUi: {
-      isOwnNode: () => false,
-      setLines(_state: unknown, next: unknown[]) { lines.push(next); },
-      setOwnUseMarks(_state: unknown, next: unknown[]) { ownUseMarks.push(next); },
-      showTodayReminder(_anchor: unknown, words: Message[]) { todayTips.length = 0; reminders.push(words); return words.length > 0; },
-      showTodayWords(_anchor: unknown, words: Message[]) { reminders.length = 0; todayTips.push(words); },
-      hideDailyTip() { todayTips.length = 0; },
-      hideTodayReminder() { reminders.length = 0; },
-      setNotice() {},
-      showCard() {},
-      hideCard() {},
-      showToast(data: Message) { toasts.push(data); setTimer(() => undefined, 5_000); },
-      hideToast() {},
-    },
-    glossPanel: panel,
-  };
-  const handles = new WeakMap<FakeInput, any>();
-  const versions = new WeakMap<FakeInput, { rawText: string; version: number }>();
-  const fieldApi: Record<string, any> = {
-    resolve(target: unknown) {
-      if (!(target instanceof FakeInput) || !target.isConnected || target.disabled || target.readOnly
-        || target.getAttribute("type") === "password" || target.closest('[data-gloss="off"]')) return null;
-      const autocomplete = target.getAttribute("autocomplete");
-      if (autocomplete && !["on", "off"].includes(autocomplete)) return null;
-      let field = handles.get(target);
-      if (!field) {
-        field = Object.freeze({ element: target, kind: options.fieldKind ?? "input", adapter: {} });
-        handles.set(target, field);
-      }
-      return field;
-    },
-    unsupportedEditorIn() { return null; },
-    snapshot(field: { element: FakeInput; kind: string }) {
-      if (!fieldApi.resolve(field.element)) return null;
-      const rawText = field.element.value;
-      const old = versions.get(field.element);
-      const version = old ? old.version + Number(old.rawText !== rawText) : 1;
-      versions.set(field.element, { rawText, version });
-      const text = rawText.normalize("NFC").replace(/\r\n?/g, "\n");
-      return {
-        element: field.element, kind: field.kind, rawText, text, version,
-        map: {
-          normalizedToRaw: Array.from({ length: text.length + 1 }, (_item, index) => index),
-          rawToNormalized: Array.from({ length: rawText.length + 1 }, (_item, index) => index),
-        },
-        segments: [],
-      };
-    },
-    selectionOffset(field: { element: FakeInput }) { return field.element.selectionStart; },
-    async apply(field: { element: FakeInput; kind: string }, snapshot: { text: string }, range: Message): Promise<any> {
-      const expected = snapshot.text.slice(0, range.start) + range.replacement + snapshot.text.slice(range.end);
-      field.element.value = expected;
-      return { ok: true, snapshot: fieldApi.snapshot(field) };
-    },
-  };
-  context.glossFields = fieldApi;
-  context.glossGeometry = { measure: options.geometryRects
-    ? (_field: unknown, _snapshot: unknown, range: Message) => [{
-      left: Number(range.start) * 8, top: 42, right: Number(range.end) * 8,
-      bottom: 58, width: (Number(range.end) - Number(range.start)) * 8, height: 16,
-    }]
-    : () => [] };
-  const shared = (globalThis as typeof globalThis & { GlossWriting: Record<string, any> }).GlossWriting;
-  const detectors: FakeDetector[] = [];
-  class FakeDetector {
-    private readonly detect: (sentences: Message[]) => Promise<Message>;
-    private readonly listeners = new Set<() => void>();
-    private readonly handled = new Set<string>();
-    // Mirrors the real detector: a sentence is asked about once per session
-    // and its answer survives a pause, so hiding the page does not resend it.
-    private readonly cache = new Map<string, Message>();
-    private timer = 0;
-    private status = "idle";
-    constructor(config: { detect: (sentences: Message[]) => Promise<Message>; pauseMs: number }) {
-      this.detect = config.detect;
-      this.pauseMs = config.pauseMs;
-      detectors.push(this);
-    }
-    private readonly pauseMs: number;
-    subscribe(listener: () => void) { this.listeners.add(listener); return () => this.listeners.delete(listener); }
-    private emit() { for (const listener of this.listeners) listener(); }
-    getStatus() { return this.status; }
-    stop() { context.clearTimeout(this.timer); this.status = "idle"; }
-    markHandled(id: string) { this.handled.add(id); this.emit(); }
-    knownCount() { return this.cache.size; }
-    flagsFor(text: string, holds: { start: number; end: number }[]) {
-      return shared.splitSentences(text).flatMap((sentence: Message) => {
-        const id = `${sentence.start}:${sentence.text}`;
-        const scores = this.cache.get(id);
-        if (!scores || this.handled.has(id)) return [];
-        if (holds.some((range) => range.start < sentence.end && sentence.start < range.end)) return [];
-        const categories = Object.keys(scores).filter((category) => scores[category] >= 0.5);
-        return categories.length ? [{ id, start: sentence.start, end: sentence.end, text: sentence.text, scores, categories }] : [];
-      });
-    }
-    schedule(read: () => Message) {
-      context.clearTimeout(this.timer);
-      this.timer = context.setTimeout(() => { void this.run(read); }, this.pauseMs);
-    }
-    private async run(read: () => Message) {
-      const input = read();
-      const candidates = shared.detectableSentences(input.text).filter((sentence: Message) =>
-        !input.holdRanges.some((range: Message) => range.start < sentence.end && sentence.start < range.end)
-        && !this.cache.has(`${sentence.start}:${sentence.text}`));
-      if (!candidates.length) return;
-      this.status = "scanning";
-      this.emit();
-      const items = candidates.map((sentence: Message) => ({ hash: `${sentence.start}:${sentence.text}`, text: sentence.text, localRanges: [] }));
-      const answer = await this.detect(items);
-      if (answer.ok) {
-        const resultByHash = new Map((answer.results ?? []).map((item: Message) => [item.hash, item.scores]));
-        for (const sentence of candidates) {
-          const scores = resultByHash.get(`${sentence.start}:${sentence.text}`) as Message | undefined;
-          if (scores) this.cache.set(`${sentence.start}:${sentence.text}`, scores);
-        }
-      }
-      this.status = "idle";
-      this.emit();
-    }
-  }
-  context.GlossWriting = { ...shared, SentenceDetector: FakeDetector };
-  context.panel = panel;
-  const source = readFileSync("extension/content/writing-controller.js", "utf8");
-  runInNewContext(source, context);
-  const controller = context.glossWritingChecks as {
-    setEnabled(value: boolean, send: (message: Message) => unknown): void;
-    isEnabled(): boolean;
-    unsupportedEditorOnPage(): string | null;
-  };
-  const field = (value: string, height = 40) => {
-    const element = new FakeInput(value, height);
-    element.parentElement = document.documentElement;
-    document.activeElement = element;
-    fire("focusin", element);
-    return element;
-  };
-  const defaultResponse = (message: Message): any => {
-    const identity = currentIdentity ? { ...currentIdentity } : undefined;
-    if (message.type === "status") return currentIdentity ? { ok: true, identity } : { ok: false, error: "signed_out" };
-    if (message.type === "words") return currentIdentity ? { ok: true, identity, expressions: options.expressions ?? [] } : { ok: false, error: "signed_out" };
-    if (message.type === "today-words") return currentIdentity ? {
-      ok: true, identity, day: "2026-11-17", words: options.todayWords ?? [], ownWords: options.ownWords ?? [],
-    } : { ok: false, error: "signed_out" };
-    if (message.type === "own-use") return currentIdentity ? {
-      ok: true, identity, day: "2026-11-17", recorded: message.wordIds,
-      words: (options.todayWords ?? []).map((word) => ({ ...word, usedToday: message.wordIds.includes(word.id) || word.usedToday })),
-    } : { ok: false, error: "signed_out" };
-    if (message.type === "local-check") {
-      const suggestions = options.localSuggestions?.(message.text) ?? [];
-      return { ok: true, fieldId: message.fieldId, text: message.text, suggestions };
-    }
-    if (message.type === "detect") return {
-      ok: true, identity,
-      sentences: message.sentences.map((sentence: Message) => ({ hash: sentence.hash, needs_correction: 1, needs_clarity: 0, needs_word_choice: 0 })),
-    };
-    if (message.type === "check") {
-      // The automatic core path is one batch per pause: by default the model
-      // finds nothing, so device-local findings stay independent.
-      if (!message.text) return { ok: false, error: "unavailable" };
-      return {
-        ok: true, identity, textHash: "text-hash", contextToken: `context-${message.fieldId}`,
-        suggestions: [],
-      };
-    }
-    if (message.type === "analyze") {
-      const original = message.text.slice(0, 1);
-      return {
-        ok: true, identity, textHash: "text-hash", contextToken: `context-${message.fieldId}`,
-        suggestions: [{ id: `ai-${message.fieldId}-${message.text}`, category: "error", start: 0, end: 1, original, replacement: "W", meaningChange: false }],
-      };
-    }
-    if (message.type === "learning") return options.learningResponse ?? { ok: true, identity, textHash: "learning-hash", contextToken: "learning-context", suggestions: [] };
-    if (message.type === "writing-evidence") return { ok: true, identity, expressionIds: [] };
-    return { ok: true };
-  };
-  let handler = options.handler;
-  const send = (message: Message) => {
-    messages.push(message);
-    const response = handler?.(message);
-    return response === undefined ? defaultResponse(message) : response;
-  };
-  controller.setEnabled(true, send);
-
-  async function flush() {
-    for (let index = 0; index < 12; index += 1) await Promise.resolve();
-  }
-  async function advance(ms: number) {
-    const target = now + ms;
-    for (let index = 0; index < 100; index += 1) {
-      const next = timers.filter((timer) => !timer.cancelled && timer.at <= target).sort((a, b) => a.at - b.at)[0];
-      if (!next) break;
-      next.cancelled = true;
-      now = next.at;
-      next.callback();
-      await flush();
-    }
-    now = target;
-    await flush();
-  }
-  function fire(type: string, target: FakeElement, detail: Record<string, unknown> = {}) {
-    const event = { target, isTrusted: false, composedPath: () => [target], preventDefault() {}, ...detail };
-    for (const listener of [...(listeners.get(type) ?? [])]) listener(event);
-  }
-  function fireDocument(type: string) {
-    const event = { target: document, composedPath: () => [], preventDefault() {} };
-    for (const listener of [...(listeners.get(type) ?? [])]) listener(event);
-  }
-  function focus(target: FakeInput) {
-    document.activeElement = target;
-    fire("focusin", target);
-  }
-  function change(target: FakeInput, value: string, inputType = "insertText") {
-    fire("beforeinput", target, { isTrusted: true, inputType });
-    target.value = value;
-    target.selectionStart = value.length;
-    target.selectionEnd = value.length;
-    fire("input", target, { isTrusted: true, inputType });
-  }
-  function mutate(records: any[]) { observers.at(-1)?.trigger(records); }
-
-  return {
-    controller, context, document, field, focus, change, fire, fireDocument, advance, flush, send, messages, panel, lines, ownUseMarks, reminders, todayTips, toasts, observers, resizeObservers, detectors, timers, listeners, windowListeners,
-    time: () => now,
-    setIdentity(value: Identity) { currentIdentity = value; },
-    setHandler(value: Handler) { handler = value; },
-    fieldApi,
-    mutate,
-  };
-}
 
 describe("active writing controller", () => {
   it("records typed forms for saved, starter and Word check entries with the panel closed", async () => {
@@ -541,32 +162,32 @@ describe("active writing controller", () => {
     expect(suggested.messages.some((message) => message.type === "own-use")).toBe(false);
   });
 
-  it("checks other sentences after the short pause and holds the caret sentence until idle", async () => {
+  it("checks other sentences after the 1500 ms pause and holds the unfinished caret sentence until 4000 ms", async () => {
     const h = harness();
     const input = h.field("");
     await h.flush();
-    h.change(input, "First sentence. Second sentence. Third sentence.", "insertFromPaste");
-    await h.advance(799);
+    h.change(input, "First sentence here. Second sentence here. Third sentence here");
+    await h.advance(1499);
     expect(h.messages.filter((message) => message.type === "check")).toHaveLength(0);
     await h.advance(1);
-    const batches = () => h.messages.filter((message) => message.type === "check").map((message) => message.sentences);
-    expect(batches()).toEqual([["First sentence.", "Second sentence."]]);
-    await h.advance(1699);
+    const batches = () => h.messages.filter((message) => message.type === "check" && !message.memoryOnly).map((message) => message.sentences);
+    expect(batches()).toEqual([["First sentence here.", "Second sentence here."]]);
+    await h.advance(2499);
     expect(batches()).toHaveLength(1);
     await h.advance(1);
-    expect(batches()).toEqual([["First sentence.", "Second sentence."], ["Third sentence."]]);
+    expect(batches()).toEqual([["First sentence here.", "Second sentence here."], ["Third sentence here"]]);
 
-    h.change(input, "First sentence. Second sentence changed. Third sentence.");
-    await h.advance(800);
-    expect(batches()).toEqual([["First sentence.", "Second sentence."], ["Third sentence."], ["Second sentence changed."]]);
+    h.change(input, "First sentence here. Second sentence changed now. Third sentence here");
+    await h.advance(1500);
+    expect(batches()).toEqual([["First sentence here.", "Second sentence here."], ["Third sentence here"], ["Second sentence changed now."]]);
     expect(h.messages.some((message) => message.type === "analyze")).toBe(false);
   });
 
   it("holds an unseen large field after a conflict, including panel refresh and a new controller", async () => {
     const identity = { learnerId: "learner-a", origin: "https://gloss.test" };
-    const sentences = Array.from({ length: 501 }, (_, index) => `W${index.toString().padStart(3, "0")} saw.`);
+    const sentences = Array.from({ length: 501 }, (_, index) => `W${index.toString().padStart(3, "0")} saw it.`);
     const hidden = sentences.join(" ");
-    expect(hidden.length).toBeLessThan(6000);
+    expect(hidden.length).toBeLessThan(6600);
     let epoch = 0;
     const handler = (message: Message) => {
       if (message.type === "status") return { ok: true, identity, textEpoch: epoch };
@@ -575,8 +196,9 @@ describe("active writing controller", () => {
       }
     };
     const first = harness({ handler });
-    first.field("The visible sentence.");
+    const visible = first.field("");
     await first.flush();
+    first.change(visible, "The visible sentence.");
     epoch = 1;
     await first.advance(2500);
     const cloud = (h: ReturnType<typeof harness>) => h.messages.filter(({ type }) =>
@@ -592,28 +214,32 @@ describe("active writing controller", () => {
     const restarted = harness({ handler });
     const input = restarted.field(hidden);
     await restarted.advance(30_000);
+    // At the adopted epoch an unseen field sends neither paid nor memory-only checks.
     expect(cloud(restarted)).toEqual([]);
     input.selectionStart = hidden.length;
     input.selectionEnd = hidden.length;
     restarted.fire("keydown", input, { key: "Enter", altKey: true, isTrusted: true });
     await restarted.advance(2500);
-    expect(cloud(restarted).filter(({ type }) => type === "check")).toMatchObject([
+    expect(cloud(restarted).filter(({ type }) => type === "check" && !type.memoryOnly)).toMatchObject([
       { text: sentences[500], sentences: [sentences[500]], intent: { kind: "explicit", epoch: 1 } },
     ]);
   });
 
   it("gets a separate decision context for the same sentence in another field", async () => {
-    const pending = new Deferred<unknown>();
-    const h = harness({ handler: (message) => message.type === "check" ? pending.promise : undefined });
-    h.field("She go to work yesterday.");
-    await h.advance(2500);
-    h.field("She go to work yesterday.");
-    await h.advance(2500);
-    pending.resolve({
-      ok: true, identity: { learnerId: "learner-a", origin: "https://gloss.test" },
-      textHash: "fixture-hash", contextToken: "fixture-context",
-      suggestions: [{ id: "model-tense", category: "error", start: 4, end: 6, original: "go", replacement: "went" }],
-    });
+    const identity = { learnerId: "learner-a", origin: "https://gloss.test" };
+    const h = harness({ handler: (message) => {
+      if (message.type !== "check") return undefined;
+      return {
+        ok: true, identity, textHash: "fixture-hash", contextToken: "fixture-context",
+        suggestions: [{ id: "model-tense", category: "error", start: 4, end: 6, original: "go", replacement: "went" }],
+      };
+    } });
+    for (let index = 0; index < 2; index += 1) {
+      const input = h.field("");
+      await h.flush();
+      h.change(input, "She go to work yesterday.");
+      await h.advance(2500);
+    }
     await h.flush();
     await h.advance(16);
     const requests = h.messages.filter((message) => message.type === "check");
@@ -650,7 +276,7 @@ describe("active writing controller", () => {
     });
     const input = h.field("");
     await h.flush();
-    h.change(input, text, "insertFromPaste");
+    h.change(input, text);
     await h.advance(2520);
     h.panel.openRail();
     await h.advance(16);
@@ -676,7 +302,9 @@ describe("active writing controller", () => {
         if (command === "complete_auto_check") macPublishes.push(args);
         if (command === "proofread_auto_check") {
           macRequests.push(args);
-          return { status: "ready", textHash: "fixture-hash", suggestions: model };
+          return args.memoryOnly
+            ? { status: "ready", textHash: "fixture-hash", suggestions: model, unknown: [] }
+            : { status: "ready", textHash: "fixture-hash", suggestions: model };
         }
       }) as AutomaticCheckDeps["invoke"],
       createWorker: () => worker,
@@ -708,7 +336,7 @@ describe("active writing controller", () => {
     expect(shown(extension).filter((row) => row[1])).toEqual([
       ["checks", true, "I want to explain you the situation.", "I want to explain the situation to you."],
     ]);
-    expect(h.messages.filter((message) => message.type === "check")).toHaveLength(1);
+    expect(h.messages.filter((message) => message.type === "check" && !message.memoryOnly)).toHaveLength(1);
   });
 
   it("bounds local checks to 6,000 characters and reports local failure without cloud fallback", async () => {
@@ -815,12 +443,12 @@ describe("active writing controller", () => {
     expect(h.panel.model?.suggestions.some((item: Message) => item.id === "insert-comma")).toBe(true);
 
     const deletion = harness();
-    const second = deletion.field("Sentence with deletion.");
+    const second = deletion.field("Sentence with a deletion here.");
     await deletion.flush();
-    deletion.change(second, "Sentence with .", "deleteContentBackward");
+    deletion.change(second, "Sentence with a deletion.", "deleteContentBackward");
     await deletion.advance(2500);
-    const checked = deletion.messages.find((message) => message.type === "check");
-    expect(checked?.sentences).toEqual(["Sentence with ."]);
+    const checked = deletion.messages.find((message) => message.type === "check" && !message.memoryOnly);
+    expect(checked?.sentences).toEqual(["Sentence with a deletion."]);
   });
 
   it("keeps an applied-and-undone phrase excluded from Learning evidence", async () => {
@@ -854,18 +482,14 @@ describe("active writing controller", () => {
     await h.advance(16);
 
     const newPhraseStart = input.value.lastIndexOf(phrase);
+    expect(newPhraseStart).toBeGreaterThan(firstStart);
     const learningItems = h.panel.model?.suggestions ?? [];
     expect(learningItems.filter((item: Message) => item.origin === "learning").map((item: Message) => item.start)).toEqual([newPhraseStart]);
-    const evidence = h.messages.find((message) => message.type === "writing-evidence");
-    expect(evidence?.documentId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
-    expect(evidence?.text).toBe(input.value);
-    expect(evidence?.assistedRanges).toEqual(expect.arrayContaining([
-      expect.objectContaining({ start: expect.any(Number), end: expect.any(Number) }),
-    ]));
-    const oldPhraseRange = { start: firstStart, end: firstStart + phrase.length };
-    const newPhraseRange = { start: newPhraseStart, end: newPhraseStart + phrase.length };
-    expect(evidence?.assistedRanges.some((range: Message) => range.start <= oldPhraseRange.start && range.end >= oldPhraseRange.end)).toBe(true);
-    expect(evidence?.assistedRanges.some((range: Message) => range.start < newPhraseRange.end && newPhraseRange.start < range.end)).toBe(false);
+    // The undone phrase stands in a sentence the person did not write, so that
+    // sentence is not sent at all.
+    const evidence = h.messages.filter((message) => message.type === "writing-evidence");
+    expect(evidence.map(({ text, assistedRanges }) => ({ text, assistedRanges }))).toEqual([{ text: phrase, assistedRanges: [] }]);
+    expect(evidence[0].documentId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
   });
 
   it("keeps help assisted when native Undo and later typing arrive before Apply confirmation", async () => {
@@ -908,27 +532,35 @@ describe("active writing controller", () => {
     h.panel.tab("learning");
     await h.flush();
     await h.advance(16);
-    const evidence = h.messages.find((message) => message.type === "writing-evidence");
-    expect(evidence?.text).toBe(finalText);
-    const ranges = evidence?.assistedRanges as { start: number; end: number }[];
-    const restoredStart = finalText.indexOf("goed");
-    const laterStart = finalText.lastIndexOf("goed");
-    const newTokenStart = finalText.indexOf("trulytyped");
-    expect(ranges.some((range) => range.start <= restoredStart && range.end >= restoredStart + 4)).toBe(true);
-    expect(ranges.some((range) => range.start < laterStart + 4 && laterStart < range.end)).toBe(false);
-    expect(ranges.some((range) => range.start < newTokenStart + "trulytyped".length && newTokenStart < range.end)).toBe(false);
+    const evidence = h.messages.filter((message) => message.type === "writing-evidence");
+    const later = evidence.find((message) => message.text === "I also used goed and trulytyped.");
+    expect(later?.assistedRanges).toEqual([]);
+    // The restored word was written by gloss: no evidence calls it the person's.
+    for (const message of evidence.filter((item) => item !== later)) {
+      expect(message.text).toBe("I goed.");
+      expect(message.assistedRanges.some((range: Message) => range.start <= 2 && range.end >= 6)).toBe(true);
+    }
   });
 
   it("sends one batch while checking and none after the panel closes", async () => {
     const firstBatch = new Deferred<Message>();
-    const h = harness({ handler: (message) => message.type === "check" ? firstBatch.promise : undefined });
-    const input = h.field("A sentence.");
+    const identity = { learnerId: "learner-a", origin: "https://gloss.test" };
+    const h = harness({ handler: (message) => {
+      if (message.type !== "check") return undefined;
+      if (message.memoryOnly) return {
+        ok: true, identity, textHash: "memory-hash", contextToken: "memory-token",
+        suggestions: [], unknown: message.sentences.map((_: unknown, index: number) => index),
+      };
+      return firstBatch.promise;
+    } });
+    const input = h.field("A sentence here.");
     await h.flush();
-    h.change(input, "A sentence changed.");
+    h.change(input, "A sentence changed here.");
     await h.advance(2500);
+    const paidChecks = () => h.messages.filter((message) => message.type === "check" && !message.memoryOnly);
     // The automatic path is one shared batch; nothing extra is sent with the panel closed.
     expect(h.panel.open).toBe(false);
-    expect(h.messages.filter((message) => message.type === "check")).toHaveLength(1);
+    expect(paidChecks()).toHaveLength(1);
     h.panel.openRail();
     await h.flush();
     h.panel.close();
@@ -938,7 +570,7 @@ describe("active writing controller", () => {
     });
     await h.flush();
     await h.advance(2000);
-    expect(h.messages.filter((message) => message.type === "check")).toHaveLength(1);
+    expect(paidChecks()).toHaveLength(1);
   });
 
   it("checks identity again before applying cached AI help and never accepts a rejected apply", async () => {
@@ -1100,8 +732,43 @@ describe("active writing controller", () => {
     expect(h.panel.model?.statusLine ?? null).toBeNull();
   });
 
-  it("keeps a pause for its whole window when a fallback is already set and failed too", async () => {
-    const retryAt = 1_800_000_000_000 + 3_600_000;
+  it("asks again within three minutes when a fallback is set and failed too, then recovers by itself", async () => {
+    const retryAt = 1_800_000_000_000 + 5 * 3_600_000;
+    let refusing = true;
+    const h = harness({ handler: (message) => message.type === "check" ? (refusing ? {
+      ok: false, error: "rate_limited", retryAt, task: "writing", fallbackConfigured: true,
+    } : {
+      ok: true, identity: { learnerId: "learner-a", origin: "https://gloss.test" },
+      textHash: "text-hash", contextToken: "context-token", suggestions: [],
+    }) : undefined });
+    const input = h.field("A typed sentence.");
+    await h.flush();
+    h.change(input, "A typed sentence changed.");
+    await h.advance(2500);
+    h.panel.openRail();
+    h.panel.tab("ai");
+    await h.flush();
+    await h.advance(16);
+    const checks = () => h.messages.filter((message) => message.type === "check").length;
+    const before = checks();
+    expect(h.panel.model?.statusLine?.text).toBe("AI paused");
+    expect(h.panel.model?.statusLine?.reason).toMatch(/both asked to wait/i);
+
+    // The pause is held for a short while, never for the server's whole five hours.
+    await h.advance(65_000);
+    await h.flush();
+    expect(checks()).toBe(before);
+
+    refusing = false;
+    await h.advance(3 * 60_000);
+    await h.flush();
+    expect(checks()).toBeGreaterThan(before);
+    expect(h.panel.model?.statusLine ?? null).toBeNull();
+    expect(h.panel.model?.problem).toBe(false);
+  });
+
+  it("keeps asking every few minutes while both models keep refusing, without a flood", async () => {
+    const retryAt = 1_800_000_000_000 + 5 * 3_600_000;
     const h = harness({ handler: (message) => message.type === "check" ? {
       ok: false, error: "rate_limited", retryAt, task: "writing", fallbackConfigured: true,
     } : undefined });
@@ -1112,9 +779,11 @@ describe("active writing controller", () => {
     await h.flush();
     const checks = () => h.messages.filter((message) => message.type === "check").length;
     const before = checks();
-    await h.advance(65_000);
+    await h.advance(10 * 60_000);
     await h.flush();
-    expect(checks()).toBe(before);
+    // About one ask every three minutes over ten minutes.
+    expect(checks() - before).toBeGreaterThanOrEqual(2);
+    expect(checks() - before).toBeLessThanOrEqual(5);
   });
 
   it("does not show a pause notice when a fallback returns an AI check", async () => {
@@ -1401,11 +1070,49 @@ describe("active writing controller", () => {
     expect(refused.panel.model?.statusLine?.action?.label).toBe("Try again");
     expect(refused.panel.model?.flags ?? []).toEqual([]);
     expect(refused.panel.model?.empty).toBe("");
-    // Typing on sends the next batch, which is the way back from a failed check.
+    // The page asks once more by itself; typing on sends the next batch.
     refused.panel.tab("checks");
     refused.change(field, "A typed sentence changed.");
     await refused.advance(2500);
-    expect(refused.messages.filter((message) => message.type === "check")).toHaveLength(2);
+    expect(refused.messages.filter((message) => message.type === "check").map((message) => message.text))
+      .toEqual(["A typed sentence.", "A typed sentence.", "A typed sentence changed."]);
+  });
+
+  it("finishes a failed check by itself after the app on this computer restarts", async () => {
+    let origin = "http://127.0.0.1:41001";
+    let up = true;
+    const h = harness({ identity: { learnerId: "learner-a", origin }, handler: (message) => {
+      if (message.type === "status") return up
+        ? { ok: true, learnerId: "learner-a", origin, identity: { learnerId: "learner-a", origin } }
+        : { ok: false, error: "app_closed" };
+      if (message.type === "check" && message.memoryOnly !== true) return up && message.expectedIdentity.origin === origin
+        ? { ok: true, identity: { learnerId: "learner-a", origin }, suggestions: [], textHash: "hash" }
+        : { ok: false, error: "settings" };
+      return undefined;
+    } });
+    const field = h.field("");
+    await h.flush();
+    h.panel.openRail();
+    await h.flush();
+    up = false;
+    h.change(field, "A typed sentence.");
+    await h.advance(2500);
+    await h.advance(16);
+    expect(h.panel.model?.statusLine?.text).toBe("Check didn't finish");
+    await h.advance(3500);
+    await h.advance(16);
+    expect(h.panel.model?.statusLine?.text).toBe("Offline");
+    expect(h.panel.model?.statusLine?.reason).toMatch(/gloss for Mac is not open/u);
+
+    up = true;
+    origin = "http://127.0.0.1:52002";
+    for (let second = 0; second < 15; second += 1) await h.advance(1000);
+    const checks = h.messages.filter((message) => message.type === "check" && message.memoryOnly !== true);
+    expect(checks.at(-1)).toMatchObject({ text: "A typed sentence.", expectedIdentity: { origin } });
+    expect(h.panel.model?.statusLine ?? null).toBeNull();
+    const settled = checks.length;
+    for (let second = 0; second < 60; second += 1) await h.advance(1000);
+    expect(h.messages.filter((message) => message.type === "check" && message.memoryOnly !== true)).toHaveLength(settled);
   });
 
   it("caps local Learning matches at two after typing, a local rerun, and reopening the tab", async () => {
@@ -1581,20 +1288,37 @@ describe("active writing controller", () => {
   });
 
   it("keeps a finished batch through a focus loss and a hidden visit", async () => {
-    const h = harness({ handler: (message) => message.type === "check" ? {
-      ok: true, identity: { learnerId: "learner-a", origin: "https://gloss.test" },
-      textHash: "text-hash", contextToken: "context-token",
-      suggestions: [{ id: `ai-${String(message.text).slice(0, 3)}`, category: "error", start: 0, end: 1,
-        original: String(message.text).slice(0, 1), replacement: "W", meaningChange: false }],
-    } : undefined });
-    const input = h.field("The first sentence stays the same.");
+    const identity = { learnerId: "learner-a", origin: "https://gloss.test" };
+    const h = harness({ handler: (message) => {
+      if (message.type !== "check") return undefined;
+      if (message.memoryOnly) return {
+        ok: true, identity, textHash: "memory-hash", contextToken: "memory-token",
+        suggestions: [], unknown: message.sentences.map((_: unknown, index: number) => index),
+      };
+      const offsets: number[] = [];
+      let at = 0;
+      for (const sentence of message.sentences as string[]) { offsets.push(at); at += sentence.length + 1; }
+      return {
+        ok: true, identity,
+        textHash: "text-hash", contextToken: "context-token",
+        suggestions: (message.sentences as string[]).map((sentence, index) => ({
+          id: `ai-${sentence.slice(0, 3)}-${index}`, category: "error",
+          start: offsets[index], end: offsets[index] + 1,
+          original: sentence.slice(0, 1), replacement: "W", meaningChange: false,
+        })),
+      };
+    } });
+    const input = h.field("");
     await h.flush();
     h.change(input, "The first sentence stays the same. A second sentence arrives.");
     await h.advance(2500);
     await h.flush();
 
-    const batches = h.messages.filter((message) => message.type === "check");
+    const batches = h.messages.filter((message) => message.type === "check" && !message.memoryOnly);
     expect(batches.map((batch) => batch.text)).toEqual([
+      "The first sentence stays the same. A second sentence arrives.",
+    ]);
+    expect(batches[0].sentences).toEqual([
       "The first sentence stays the same.", "A second sentence arrives.",
     ]);
 
@@ -1614,7 +1338,7 @@ describe("active writing controller", () => {
     await h.flush();
 
     // The exact sentences are cached for the page identity: nothing is re-sent.
-    expect(h.messages.filter((message) => message.type === "check")).toHaveLength(batches.length);
+    expect(h.messages.filter((message) => message.type === "check" && !message.memoryOnly)).toHaveLength(batches.length);
 
     h.panel.openRail();
     await h.flush();
@@ -1624,18 +1348,27 @@ describe("active writing controller", () => {
     await h.flush();
     await h.advance(16);
     expect(h.panel.model?.suggestions?.some((item: Message) => item.source === "ai")).toBe(true);
-    expect(h.messages.filter((message) => message.type === "check")).toHaveLength(batches.length);
+    expect(h.messages.filter((message) => message.type === "check" && !message.memoryOnly)).toHaveLength(batches.length);
   });
 
   it("keeps a pending batch through a hidden visit instead of asking twice", async () => {
     const reply = new Deferred<Message>();
-    const h = harness({ handler: (message) => message.type === "check" ? reply.promise : undefined });
-    const input = h.field("A sentence.");
+    const identity = { learnerId: "learner-a", origin: "https://gloss.test" };
+    const h = harness({ handler: (message) => {
+      if (message.type !== "check") return undefined;
+      if (message.memoryOnly) return {
+        ok: true, identity, textHash: "memory-hash", contextToken: "memory-token",
+        suggestions: [], unknown: message.sentences.map((_: unknown, index: number) => index),
+      };
+      return reply.promise;
+    } });
+    const input = h.field("A sentence here.");
     await h.flush();
-    h.change(input, "A sentence before hiding.");
+    h.change(input, "A sentence before hiding now.");
     await h.advance(2500);
     await h.flush();
-    expect(h.messages.filter((message) => message.type === "check")).toHaveLength(1);
+    const paidChecks = () => h.messages.filter((message) => message.type === "check" && !message.memoryOnly);
+    expect(paidChecks()).toHaveLength(1);
 
     h.document.hidden = true;
     h.fireDocument("visibilitychange");
@@ -1646,7 +1379,7 @@ describe("active writing controller", () => {
     await h.flush();
     await h.advance(16);
     // The in-flight batch was not forgotten: nothing is re-sent while it runs.
-    expect(h.messages.filter((message) => message.type === "check")).toHaveLength(1);
+    expect(paidChecks()).toHaveLength(1);
 
     reply.resolve({
       ok: true,
@@ -1661,7 +1394,7 @@ describe("active writing controller", () => {
     await h.flush();
     await h.advance(16);
     expect(h.panel.model?.counts?.ai).toBe(1);
-    expect(h.messages.filter((message) => message.type === "check")).toHaveLength(1);
+    expect(h.messages.filter((message) => message.type === "check" && !message.memoryOnly)).toHaveLength(1);
   });
 
   it("hides learner A's saved AI suggestions and My words meaning after a hidden-tab resume until identity is confirmed", async () => {
@@ -2148,7 +1881,7 @@ describe("active writing controller", () => {
       const input = h.field("");
       await h.flush();
       h.change(input, prefix + original);
-      await h.advance(2500);
+      await h.advance(4000);
       h.panel.openRail();
       h.panel.tab("ai");
       await h.flush();
@@ -2877,17 +2610,17 @@ describe("stale sentence replies", () => {
     });
     const input = h.field("");
     await h.flush();
-    h.change(input, "Very interest");
-    await h.advance(2500);
+    h.change(input, "Very interest here");
+    await h.advance(4000);
     await h.flush();
     await h.advance(16);
-    const checked = h.messages.filter((message) => message.type === "check");
+    const checked = h.messages.filter((message) => message.type === "check" && !message.memoryOnly);
     expect(checked).toHaveLength(1);
-    expect(checked[0].text).toBe("Very interest");
-    expect(checked[0].sentences).toEqual(["Very interest"]);
+    expect(checked[0].text).toBe("Very interest here");
+    expect(checked[0].sentences).toEqual(["Very interest here"]);
     // Trusted typing continues while the reply is in flight: the old batch
-    // sentence "Very interest" no longer matches the current first sentence.
-    h.change(input, "Very interesting. Thnks!");
+    // sentence "Very interest here" no longer matches the current first sentence.
+    h.change(input, "Very interesting here. Thnks a lot!");
     pending.resolve({
       ok: true, identity: { learnerId: "learner-a", origin: "https://gloss.test" },
       textHash: "hash", contextToken: "token",
@@ -2898,7 +2631,7 @@ describe("stale sentence replies", () => {
     });
     await h.flush();
     await h.advance(16);
-    expect(input.value).toBe("Very interesting. Thnks!");
+    expect(input.value).toBe("Very interesting here. Thnks a lot!");
     h.panel.openRail();
     h.panel.tab("ai");
     await h.flush();
@@ -2907,9 +2640,9 @@ describe("stale sentence replies", () => {
   });
 
   it.each([
-    { name: "suffix punctuation", before: "Very interest", after: "Very interest!" },
-    { name: "last-word extension", before: "I like appl", after: "I like apple" },
-    { name: "repeated suffix", before: "Ha ha", after: "Ha ha ha" },
+    { name: "suffix punctuation", before: "Very interest here", after: "Very interest here!" },
+    { name: "last-word extension", before: "I like appl now", after: "I like apple now" },
+    { name: "repeated suffix", before: "Ha ha ha", after: "Ha ha ha ha" },
   ])("drops a stale reply for $name", async ({ before, after }) => {
     const pending = new Deferred<Message>();
     let checkedText: unknown;
@@ -2924,11 +2657,11 @@ describe("stale sentence replies", () => {
     const input = h.field("");
     await h.flush();
     h.change(input, before);
-    await h.advance(2500);
+    await h.advance(4000);
     await h.flush();
     await h.advance(16);
     // Every case must really execute: the batch sentence is checked once.
-    expect(h.messages.filter((message) => message.type === "check")).toHaveLength(1);
+    expect(h.messages.filter((message) => message.type === "check" && !message.memoryOnly)).toHaveLength(1);
     expect(checkedText).toBe(before);
     const batchText = String(checkedText);
     h.change(input, after);
@@ -3052,8 +2785,8 @@ describe("stale sentence replies", () => {
         if (message.type !== "check") return undefined;
         const batch = String(message.text);
         seen.push(batch);
-        if (batch === "Very interest") return stalePending.promise;
-        if (!batch.includes("Thnks!")) {
+        if (batch === "Very interest here") return stalePending.promise;
+        if (!batch.includes("Thnks a lot!")) {
           return {
             ok: true, identity: { learnerId: "learner-a", origin: "https://gloss.test" },
             textHash: "clean-hash", contextToken: "clean-token", suggestions: [],
@@ -3073,14 +2806,14 @@ describe("stale sentence replies", () => {
     });
     const input = h.field("");
     await h.flush();
-    h.change(input, "Very interest");
-    await h.advance(2500);
+    h.change(input, "Very interest here");
+    await h.advance(4000);
     await h.flush();
     await h.advance(16);
-    expect(seen.some((text) => String(text).includes("Very interest"))).toBe(true);
+    expect(seen.some((text) => String(text).includes("Very interest here"))).toBe(true);
     // The suffix is typed while the first reply is still in flight: resolving
     // it now makes it stale, and the next batch answers the fresh text.
-    h.change(input, "Very interesting. Thnks!");
+    h.change(input, "Very interesting here. Thnks a lot!");
     stalePending.resolve({
       ok: true, identity: { learnerId: "learner-a", origin: "https://gloss.test" },
       textHash: "hash", contextToken: "token",
@@ -3095,7 +2828,7 @@ describe("stale sentence replies", () => {
     h.panel.tab("ai");
     await h.flush();
     await h.advance(16);
-    expect(seen.some((text) => String(text).includes("Thnks!"))).toBe(true);
+    expect(seen.some((text) => String(text).includes("Thnks a lot!"))).toBe(true);
     // No card may open over the first sentence once the stale hunk is gone.
     // On the buggy build the hover opens the grouped correction card whose
     // replacement is the duplicated "Very interesting.ing.".
@@ -3116,6 +2849,535 @@ describe("stale sentence replies", () => {
     (h.panel.handlers?.onApply as (id: string) => void)(String(thanks.id));
     await h.flush();
     expect(input.value).toBe(preview);
-    expect(input.value).toBe("Very interesting. Thanks!");
+    expect(input.value).toBe("Very interesting here. Thanks a lot!");
+  });
+});
+
+describe("wave 2 memory lookup and pauses", () => {
+  const identity = { learnerId: "learner-a", origin: "https://gloss.test" };
+  const modelChecks = (h: ReturnType<typeof harness>) => h.messages.filter((message) => message.type === "check" && !message.memoryOnly);
+  // Lookups that reach the server; a cache-only question stays in the browser.
+  const memoryChecks = (h: ReturnType<typeof harness>) => h.messages.filter((message) => message.type === "check" && message.memoryOnly && !message.cacheOnly);
+  const unknownAll = (message: Message) => ({
+    ok: true, identity, textHash: "memory-hash", contextToken: `memory-${message.fieldId}`,
+    suggestions: [], unknown: message.sentences.map((_: unknown, index: number) => index),
+  });
+
+  it("never sends a check or a memory lookup when focus moves between fields without an edit", async () => {
+    let memoryRequests = 0;
+    const h = harness({ handler: (message) => {
+      if (message.type !== "check" || !message.memoryOnly) return undefined;
+      memoryRequests += 1;
+      return unknownAll(message);
+    } });
+    const first = h.field("First sentence here.");
+    await h.flush();
+    const second = h.field("Second sentence here.");
+    await h.flush();
+    h.focus(first);
+    await h.flush();
+    h.focus(second);
+    await h.flush();
+    h.focus(first);
+    await h.flush();
+    await h.advance(10_000);
+    expect(modelChecks(h)).toHaveLength(0);
+    expect(memoryRequests).toBe(0);
+  });
+
+  it("never sends a short sentence to the model", async () => {
+    const h = harness();
+    const input = h.field("");
+    await h.flush();
+    h.change(input, "Too short.");
+    await h.advance(5000);
+    expect(modelChecks(h)).toHaveLength(0);
+  });
+
+  it("sends the changed sentence of a long prefilled field, and the rest in back-to-back batches only on request", async () => {
+    const h = harness({ handler: (message) => message.type === "check" && message.memoryOnly ? unknownAll(message) : undefined });
+    const sentences = Array.from({ length: 12 }, (_, index) => `Sentence number ${index} is here.`);
+    const input = h.field(sentences.join(" "));
+    await h.flush();
+    await h.advance(10_000);
+    expect(modelChecks(h)).toHaveLength(0);
+    expect(memoryChecks(h)).toHaveLength(0);
+    const edited = `${sentences.slice(0, 11).join(" ")} Sentence number 11 is here!`;
+    h.change(input, edited);
+    await h.advance(1500);
+    await h.flush();
+    expect(modelChecks(h).map((message) => message.sentences)).toEqual([["Sentence number 11 is here!"]]);
+    h.panel.handlers.onCheckAll();
+    await h.advance(1500);
+    await h.flush();
+    expect(modelChecks(h).slice(1).map((message) => message.sentences)).toEqual([sentences.slice(0, 8), sentences.slice(8, 11)]);
+  });
+
+  it("retries only unanswered sentences without fresh", async () => {
+    let modelCall = 0;
+    const h = harness({ handler: (message) => {
+      if (message.type !== "check" || message.memoryOnly) return undefined;
+      modelCall += 1;
+      if (modelCall === 1) return { ok: true, identity, textHash: "hash", contextToken: "token", suggestions: [] };
+      if (modelCall === 2) return { ok: false, error: "unavailable" };
+      return { ok: true, identity, textHash: "hash", contextToken: "token", suggestions: [] };
+    } });
+    const input = h.field("");
+    await h.flush();
+    h.change(input, "First sentence here.");
+    await h.advance(1500);
+    await h.flush();
+    expect(modelChecks(h)).toHaveLength(1);
+    h.change(input, "First sentence here. Second sentence here. Third sentence here.");
+    await h.advance(1500);
+    await h.flush();
+    expect(modelChecks(h)).toHaveLength(2);
+    expect(modelChecks(h)[1].sentences).toEqual(["Second sentence here.", "Third sentence here."]);
+    await h.advance(16);
+    h.panel.openRail();
+    await h.flush();
+    await h.advance(16);
+    h.panel.handlers.onStatusAction();
+    await h.flush();
+    await h.advance(16);
+    expect(modelChecks(h)).toHaveLength(3);
+    expect(modelChecks(h)[2].sentences).toEqual(["Second sentence here.", "Third sentence here."]);
+    expect(modelChecks(h)[2].fresh).toBeUndefined();
+  });
+
+  it("shows a known memory answer for a changed sentence on return, without a model call", async () => {
+    const h = harness({ handler: (message) => {
+      if (message.type !== "check" || !message.memoryOnly) return undefined;
+      return {
+        ok: true, identity, textHash: "memory-hash", contextToken: "memory-token",
+        suggestions: [{
+          id: "memory-fix", category: "error", start: 0, end: 5,
+          original: "Third", replacement: "3rd", reason: "Memory fix.", meaningChange: false,
+        }],
+        unknown: [],
+      };
+    } });
+    const input = h.field("First sentence here. Second sentence here.");
+    await h.flush();
+    h.change(input, "First sentence here. Second sentence here. Third sentence here.");
+    h.document.activeElement = null;
+    h.fire("focusout", input);
+    await h.advance(5000);
+    h.focus(input);
+    await h.advance(16);
+    await h.advance(16);
+    expect(memoryChecks(h)).toHaveLength(1);
+    expect(memoryChecks(h)[0].sentences).toEqual(["Third sentence here."]);
+    expect(memoryChecks(h)[0].text).toBeUndefined();
+    expect(h.panel.model?.compactItems?.map((row: Message) => row.suggestion?.replacement)).toContain("3rd");
+    await h.advance(10_000);
+    expect(memoryChecks(h)).toHaveLength(1);
+    expect(modelChecks(h)).toHaveLength(0);
+  });
+
+  it("T24: a fresh controller sends nothing for a field it finds filled in and says how to check it", async () => {
+    const h = harness();
+    h.field("First sentence here. Second sentence here. Third sentence here.");
+    await h.advance(10_000);
+    expect(memoryChecks(h)).toHaveLength(0);
+    expect(modelChecks(h)).toHaveLength(0);
+    expect(h.panel.model?.notChecked).toBe("gloss checks only what you change.");
+    expect(h.panel.model?.waiting).toBe(false);
+  });
+
+  it("opens and closes the panel repeatedly without extra lookups, model calls or busy state", async () => {
+    const h = harness({ handler: (message) => {
+      if (message.type !== "check" || !message.memoryOnly) return undefined;
+      return { ok: true, identity, textHash: "memory-hash", contextToken: "memory-token", suggestions: [], unknown: [0, 1] };
+    } });
+    h.field("First sentence here. Second sentence here.");
+    await h.flush();
+    expect(memoryChecks(h)).toHaveLength(0);
+    const statusBefore = h.messages.filter((message) => message.type === "status").length;
+    for (let index = 0; index < 3; index += 1) {
+      h.panel.openRail();
+      await h.flush();
+      await h.advance(16);
+      expect(h.panel.model?.scanning).toBe(false);
+      h.panel.close();
+      await h.flush();
+    }
+    expect(h.messages.filter((message) => message.type === "status").length - statusBefore).toBe(3);
+    expect(memoryChecks(h)).toHaveLength(0);
+    expect(modelChecks(h)).toHaveLength(0);
+  });
+
+  it("T1: the first edit of a filled-in field sends the changed sentence once at 1500 ms and nothing more by 5000 ms", async () => {
+    const h = harness();
+    const input = h.field("She go to school. My brother have two cats.");
+    await h.flush();
+    expect(memoryChecks(h)).toHaveLength(0);
+    h.change(input, "She go to schools. My brother have two cats.");
+    await h.advance(1499);
+    expect(modelChecks(h)).toHaveLength(0);
+    await h.advance(1);
+    await h.flush();
+    expect(modelChecks(h).map((message) => message.sentences)).toEqual([["She go to schools."]]);
+    await h.advance(3500);
+    expect(modelChecks(h)).toHaveLength(1);
+    h.change(input, "She go to school now. My brother have two cats.");
+    await h.advance(5000);
+    expect(modelChecks(h)).toHaveLength(2);
+    expect(modelChecks(h)[1].sentences).toEqual(["She go to school now."]);
+  });
+
+  it("T3: moving the caret only sends no model check and no extra proofread HTTP", async () => {
+    const h = harness({ handler: (message) => message.type === "check" && message.memoryOnly ? unknownAll(message) : undefined });
+    const input = h.field("First sentence here. Second sentence here.");
+    await h.flush();
+    expect(memoryChecks(h)).toHaveLength(0);
+    input.selectionStart = 3;
+    input.selectionEnd = 3;
+    h.fire("keydown", input, { key: "ArrowRight", isTrusted: true });
+    input.selectionStart = 20;
+    input.selectionEnd = 20;
+    h.fire("keydown", input, { key: "ArrowLeft", isTrusted: true });
+    h.fire("click", input, { isTrusted: true });
+    await h.advance(10_000);
+    expect(modelChecks(h)).toHaveLength(0);
+    expect(memoryChecks(h)).toHaveLength(0);
+  });
+
+  it("T4: hiding and showing the tab without an edit sends no model check and no extra proofread HTTP", async () => {
+    const h = harness({ handler: (message) => message.type === "check" && message.memoryOnly ? unknownAll(message) : undefined });
+    h.field("First sentence here. Second sentence here.");
+    await h.flush();
+    expect(memoryChecks(h)).toHaveLength(0);
+    h.document.hidden = true;
+    h.fireDocument("visibilitychange");
+    await h.advance(2000);
+    h.document.hidden = false;
+    h.fireDocument("visibilitychange");
+    await h.advance(10_000);
+    expect(modelChecks(h)).toHaveLength(0);
+    expect(memoryChecks(h)).toHaveLength(0);
+  });
+
+  it("T5: typing three sentences with 200 ms between keys sends exactly one model call with all three", async () => {
+    const h = harness();
+    const input = h.field("");
+    await h.flush();
+    h.change(input, "I has a cat.");
+    await h.advance(200);
+    h.change(input, "I has a cat. She go to school.");
+    await h.advance(200);
+    h.change(input, "I has a cat. She go to school. We was happy.");
+    await h.advance(1500);
+    await h.flush();
+    expect(modelChecks(h)).toHaveLength(1);
+    expect(modelChecks(h)[0].sentences).toEqual([
+      "I has a cat.", "She go to school.", "We was happy.",
+    ]);
+  });
+
+  it("T6: a finished sentence goes at 1500 ms and the unfinished caret sentence at 4000 ms", async () => {
+    const h = harness();
+    const input = h.field("");
+    await h.flush();
+    h.change(input, "She go to school. My brother have two");
+    await h.advance(1500);
+    await h.flush();
+    expect(modelChecks(h)).toHaveLength(1);
+    expect(modelChecks(h)[0].sentences).toEqual(["She go to school."]);
+    await h.advance(2499);
+    expect(modelChecks(h)).toHaveLength(1);
+    await h.advance(1);
+    await h.flush();
+    expect(modelChecks(h)).toHaveLength(2);
+    expect(modelChecks(h)[1].sentences).toEqual(["My brother have two"]);
+  });
+
+  it("T6b: finishing the second sentence at 3000 ms sends it once after the next pause, never at 4000 ms", async () => {
+    const h = harness();
+    const input = h.field("");
+    await h.flush();
+    h.change(input, "She go to school. My brother have two");
+    await h.advance(1500);
+    await h.flush();
+    expect(modelChecks(h)).toHaveLength(1);
+    await h.advance(1500);
+    h.change(input, "She go to school. My brother have two cats.");
+    await h.advance(1000);
+    expect(modelChecks(h)).toHaveLength(1);
+    await h.advance(500);
+    await h.flush();
+    expect(modelChecks(h)).toHaveLength(2);
+    expect(modelChecks(h)[1].sentences).toEqual(["My brother have two cats."]);
+  });
+
+  it("T8: pasting 41 sentences sends six paid batches of 8, 8, 8, 8, 8 and 1 sentences", async () => {
+    const h = harness();
+    const input = h.field("");
+    await h.flush();
+    const sentences = Array.from({ length: 40 }, (_, index) =>
+      `Sentence ${String(index).padStart(2, "0")} contains several ordinary English words.`);
+    const pasted = [...sentences, "Sentence 40 has ordinary text."].join(" ");
+    expect(pasted).toHaveLength(2150);
+    h.change(input, pasted, "insertFromPaste");
+    await h.advance(1500);
+    await h.flush();
+    expect(modelChecks(h).map((message) => message.sentences.length)).toEqual([8, 8, 8, 8, 8, 1]);
+    expect(modelChecks(h).flatMap((message) => message.sentences).join(" ")).toBe(pasted);
+  });
+
+  it("T12: the same text in a second field is answered from memory with no paid call", async () => {
+    const engineMemory = new Set<string>();
+    const providerCalls: string[][] = [];
+    const h = harness({ handler: (message) => {
+      if (message.type !== "check" || message.memoryOnly) return undefined;
+      const misses = message.sentences.filter((sentence: string) => !engineMemory.has(sentence));
+      if (misses.length) {
+        providerCalls.push(misses);
+        for (const sentence of misses) engineMemory.add(sentence);
+      }
+      return {
+        ok: true, identity, textHash: "memory-hash", contextToken: `context-${message.fieldId}`,
+        suggestions: [],
+      };
+    } });
+    const text = "She go to school yesterday.";
+    const first = h.field("");
+    await h.flush();
+    h.change(first, text);
+    await h.advance(1500);
+    expect(modelChecks(h)).toHaveLength(1);
+    const second = h.field("");
+    await h.flush();
+    h.change(second, text);
+    await h.advance(10_000);
+    expect(modelChecks(h).map(({ sentences }) => sentences)).toEqual([[text], [text]]);
+    expect(modelChecks(h)[0].fieldId).not.toBe(modelChecks(h)[1].fieldId);
+    expect(memoryChecks(h)).toHaveLength(0);
+    expect(providerCalls).toEqual([[text]]);
+  });
+});
+
+describe("check memory guarantees T13-T18", () => {
+  const identity = { learnerId: "learner-a", origin: "https://gloss.test" };
+  type FixSpec = { sentence: string; find: string; replacement: string; key: string; id: string };
+  const aiHandler = (fixes: FixSpec[]) => (message: Message) => {
+    if (message.type !== "check" || message.memoryOnly) return undefined;
+    const text = String(message.text);
+    const suggestions = [];
+    for (const fix of fixes) {
+      const sentenceStart = text.indexOf(fix.sentence);
+      if (sentenceStart < 0) continue;
+      const at = text.indexOf(fix.find, sentenceStart);
+      if (at < 0 || at >= sentenceStart + fix.sentence.length) continue;
+      suggestions.push({
+        id: fix.id, category: "error", source: "ai", start: at, end: at + fix.find.length,
+        original: fix.find, replacement: fix.replacement, reason: "", meaningChange: false, decisionKey: fix.key,
+      });
+    }
+    return { ok: true, identity, textHash: `hash-${text.length}`, contextToken: "ctx-batch", suggestions };
+  };
+  const modelChecks = (h: ReturnType<typeof harness>) =>
+    h.messages.filter((m) => m.type === "check" && !m.memoryOnly);
+  const memoryChecks = (h: ReturnType<typeof harness>) =>
+    h.messages.filter((m) => m.type === "check" && m.memoryOnly && !m.cacheOnly);
+  const items = (h: ReturnType<typeof harness>) => (h.panel.model?.compactItems ?? []) as Message[];
+  const byKey = (h: ReturnType<typeof harness>, key: string) => {
+    const found = items(h).find((item) => (item.suggestion?.decisionKey ?? item.decisionKey) === key);
+    return found ? { ...found.suggestion, id: found.id } : undefined;
+  };
+  const threeSentences = "She go to school. He go home. They go now.";
+  const goFixes: FixSpec[] = [
+    { sentence: "She go to school.", find: "go", replacement: "goes", key: "k1", id: "ai-s1" },
+    { sentence: "He go home.", find: "go", replacement: "goes", key: "k2", id: "ai-s2" },
+    { sentence: "They go now.", find: "go", replacement: "goes", key: "k3", id: "ai-s3" },
+  ];
+
+  async function checkedThree() {
+    const h = harness({ geometryRects: true, handler: aiHandler(goFixes) });
+    const input = h.field("");
+    h.change(input, threeSentences);
+    await h.advance(3000);
+    await h.flush();
+    h.panel.openRail();
+    await h.advance(16);
+    return { h, input };
+  }
+
+  it("T13: a dismissed fix stays hidden; typing in sentence 2 checks only sentence 2", async () => {
+    const { h, input } = await checkedThree();
+    const first = byKey(h, "k1");
+    expect(first?.id).toBeTruthy();
+    h.panel.handlers.onDismiss(first!.id);
+    await h.flush();
+    await h.advance(16);
+    expect(h.messages).toContainEqual(expect.objectContaining({ type: "check-memory.dismiss", decisionKey: "k1" }));
+    expect(byKey(h, "k1")).toBeUndefined();
+    const before = modelChecks(h).length;
+    h.change(input, threeSentences.replace("home", "homes"));
+    await h.advance(4000);
+    await h.flush();
+    const sent = modelChecks(h).slice(before);
+    expect(sent).toHaveLength(1);
+    expect(sent[0].sentences).toEqual(["He go homes."]);
+    h.panel.openRail();
+    await h.advance(16);
+    expect(byKey(h, "k1")).toBeUndefined();
+  });
+
+  it("T14: applying a model fix sends no model check and keeps the other fixes shifted", async () => {
+    const { h, input } = await checkedThree();
+    const second = byKey(h, "k2");
+    expect(second?.id).toBeTruthy();
+    const before = modelChecks(h).length;
+    h.panel.handlers.onApply(second!.id);
+    await h.flush();
+    await h.advance(4000);
+    await h.flush();
+    expect(modelChecks(h)).toHaveLength(before);
+    expect(input.value).toContain("He goes home.");
+    const applied = h.messages.find((m) => m.type === "check-memory.applied");
+    expect(applied).toMatchObject({ before: "He go home.", edits: [{ start: 3, end: 5, replacement: "goes" }] });
+    h.panel.openRail();
+    await h.advance(16);
+    expect(byKey(h, "k2")).toBeUndefined();
+    const third = byKey(h, "k3");
+    expect(third).toBeTruthy();
+    expect(input.value.slice(Number(third!.start), Number(third!.end))).toBe("go");
+  });
+
+  it("T15: applying a local fix in a model-checked sentence posts the applied fix and sends no model check", async () => {
+    const text = "She goed to school. He go home.";
+    const h = harness({
+      geometryRects: true,
+      localSuggestions: (checked: string) => {
+        const start = checked.indexOf("goed");
+        return start < 0 ? [] : [{
+          id: "local-goed", category: "error", start, end: start + 4,
+          original: "goed", replacement: "good", reason: "", meaningChange: false,
+        }];
+      },
+      handler: aiHandler([
+        { sentence: "She goed to school.", find: "school", replacement: "the school", key: "k-school", id: "ai-school" },
+        { sentence: "He go home.", find: "go", replacement: "goes", key: "k-home", id: "ai-home" },
+      ]),
+    });
+    const input = h.field("");
+    h.change(input, text);
+    await h.advance(3000);
+    await h.flush();
+    h.panel.openRail();
+    await h.advance(16);
+    const local = items(h).find((item) => item.id === "local-goed");
+    expect(local).toBeTruthy();
+    const before = modelChecks(h).length;
+    h.panel.handlers.onApply("local-goed");
+    await h.flush();
+    await h.advance(4000);
+    await h.flush();
+    expect(input.value).toContain("She good to school.");
+    expect(modelChecks(h)).toHaveLength(before);
+    expect(h.messages).toContainEqual(expect.objectContaining({
+      type: "check-memory.applied", before: "She goed to school.",
+      edits: [{ start: 4, end: 8, replacement: "good" }], sourceOccurrence: 0,
+    }));
+  });
+
+  it("T15b: a local fix whose source sentence the session does not know sends no text and no model check from the apply", async () => {
+    const text = "She goed to school.";
+    const h = harness({
+      geometryRects: true,
+      localSuggestions: (checked: string) => {
+        const start = checked.indexOf("goed");
+        return start < 0 ? [] : [{
+          id: "local-goed", category: "error", start, end: start + 4,
+          original: "goed", replacement: "good", reason: "", meaningChange: false,
+        }];
+      },
+    });
+    const input = h.field("");
+    h.change(input, text);
+    await h.advance(300);
+    await h.flush();
+    h.panel.openRail();
+    await h.advance(16);
+    expect(items(h).some((item) => item.id === "local-goed" || item.suggestion?.id === "local-goed")).toBe(true);
+    const modelBefore = modelChecks(h).length;
+    h.panel.handlers.onApply("local-goed");
+    await h.flush();
+    expect(input.value).toBe("She good to school.");
+    expect(h.messages.some((m) => m.type === "check-memory.applied")).toBe(false);
+    await h.advance(300);
+    await h.flush();
+    expect(modelChecks(h)).toHaveLength(modelBefore);
+  });
+
+  it("T16: undoing an applied model fix brings it back with no model call", async () => {
+    const { h, input } = await checkedThree();
+    const first = byKey(h, "k1");
+    h.panel.handlers.onApply(first!.id);
+    await h.flush();
+    expect(input.value).toContain("She goes to school.");
+    await h.advance(16);
+    const before = modelChecks(h).length;
+    h.panel.handlers.onUndo();
+    await h.advance(400);
+    await h.flush();
+    expect(input.value).toContain("She go to school.");
+    expect(modelChecks(h)).toHaveLength(before);
+    h.panel.openRail();
+    await h.advance(16);
+    expect(byKey(h, "k1")).toBeTruthy();
+  });
+
+  it("T17: dismissing in the extension posts the key the engine then withholds everywhere", async () => {
+    const { h } = await checkedThree();
+    const first = byKey(h, "k1");
+    h.panel.handlers.onDismiss(first!.id);
+    await h.flush();
+    expect(h.messages).toContainEqual(expect.objectContaining({
+      type: "check-memory.dismiss", decisionKey: "k1", expectedIdentity: identity,
+    }));
+    // The other client (empty session memory): the engine answer for the
+    // same sentence simply has no k1 fix, and the panel shows none.
+    const other = harness({ geometryRects: true, handler: aiHandler(goFixes.slice(1)) });
+    const otherInput = other.field("");
+    other.change(otherInput, threeSentences);
+    await other.advance(3000);
+    await other.flush();
+    other.panel.openRail();
+    await other.advance(16);
+    expect(modelChecks(other)).toHaveLength(1);
+    expect(byKey(other, "k1")).toBeUndefined();
+    expect(byKey(other, "k2")).toBeTruthy();
+  });
+
+  it("T18: after a restart the dismissed fix stays hidden when the engine answers the first edit", async () => {
+    const h = harness({
+      geometryRects: true,
+      handler: (message: Message) => {
+        if (message.type !== "check") return undefined;
+        const text = (message.sentences as string[]).join(" ");
+        const suggestions = [{
+          id: "ai-s1", category: "error", source: "ai",
+          start: text.indexOf("go"), end: text.indexOf("go") + 2,
+          original: "go", replacement: "goes", reason: "", meaningChange: false, decisionKey: "k1",
+        }];
+        return message.memoryOnly
+          ? { ok: true, identity, textHash: "memory-hash", contextToken: "ctx-memory", suggestions, unknown: [] }
+          : { ok: true, identity, textHash: "model-hash", contextToken: "ctx-model", suggestions };
+      },
+    });
+    const input = h.field(threeSentences);
+    await h.flush();
+    h.deliverExt({ type: "check-memory.result", readAt: 1, nextReadAt: 8001, textEpoch: 0, decisionsRevision: 5, settingsRevision: "s1", keys: ["k1"] });
+    await h.flush();
+    h.change(input, `Today ${threeSentences}`);
+    await h.advance(4000);
+    await h.flush();
+    expect(memoryChecks(h)).toHaveLength(0);
+    expect(modelChecks(h)).toHaveLength(1);
+    h.panel.openRail();
+    await h.advance(16);
+    expect(byKey(h, "k1")).toBeUndefined();
   });
 });

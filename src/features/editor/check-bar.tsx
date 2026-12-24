@@ -2,9 +2,11 @@
 
 import Link from "next/link";
 import type { ReactNode } from "react";
+import { KeyHint } from "@/components/key-hint";
 import { Button } from "@/components/ui/button";
 import { AlertIcon, SparkIcon } from "@/components/ui/icons";
 import { MAX_TEXT_LENGTH } from "@/shared/contracts";
+import { checkKeyCopy, type KeyProblem } from "@/shared/provider-key-copy";
 import { TODAY_FREE_CHECKS_USED_UP } from "@/shared/quota-messages";
 import type { DetectorStatus } from "./sentence-detect";
 import type { CheckStatus } from "./types";
@@ -17,11 +19,7 @@ const MESSAGES: Partial<Record<CheckStatus, ReactNode>> = {
   failed: "We couldn't check your text just now. Your text is safe. Try again.",
   quota: (
     <>
-      {TODAY_FREE_CHECKS_USED_UP} Add your own OpenRouter key in{" "}
-      <Link href="/settings" className="font-semibold text-accent underline underline-offset-2">
-        Settings
-      </Link>
-      {" "}to keep going.
+      {TODAY_FREE_CHECKS_USED_UP} <KeyHint linkClassName="font-semibold text-accent underline underline-offset-2" />
     </>
   ),
   unavailable: "AI checking isn't available today. Checks on this device still work.",
@@ -38,6 +36,10 @@ export function CheckBar({
   localCheckStatus,
   detectStatus = "idle",
   providerPause = null,
+  localModelNote = null,
+  keysOnServer = false,
+  keyProblem = null,
+  languageNote = null,
 }: {
   status: CheckStatus;
   // null when the number is unknown; the slot is then hidden.
@@ -52,9 +54,36 @@ export function CheckBar({
   // and "quota" (it stopped for today) say anything.
   detectStatus?: DetectorStatus;
   providerPause?: ProviderPause | null;
+  // Why the model on the person's own computer did not answer. Automatic
+  // checks report it too, so it does not wait for the button.
+  localModelNote?: string | null;
+  // Keys are managed in the Mac app: Settings says what is missing instead of
+  // implying a browser key. Local checks keep working either way.
+  keysOnServer?: boolean;
+  keyProblem?: KeyProblem | null;
+  // The panel's note about a language nobody chose, repeated here on a narrow
+  // screen, where the panel is closed.
+  languageNote?: ReactNode;
 }) {
   // An empty editor explains itself; the "unavailable" note only matters once there is text to check.
-  const message = status === "unavailable" && textIsEmpty ? undefined : MESSAGES[status];
+  const keyCopy = keyProblem && (keyProblem === "provider_key_rejected" ? status === "failed" || status === "idle" : status === "unavailable")
+    ? checkKeyCopy(keyProblem, keysOnServer ? "server" : "browser") : null;
+  const message = status === "unavailable" && textIsEmpty ? undefined
+    : keyCopy ? (
+      <>
+        {keyCopy.text} Checks on this device still work.{" "}
+        <Link href="/settings" className="font-semibold text-accent underline underline-offset-2">{keyCopy.action}</Link>
+      </>
+    )
+    : status === "unavailable" && keysOnServer ? (
+      <>
+        AI checking isn&apos;t ready. Checks on this device still work.{" "}
+        <Link href="/settings" className="font-semibold text-accent underline underline-offset-2">
+          See what&apos;s missing
+        </Link>
+      </>
+    ) : localModelNote && (status === "failed" || status === "idle") ? `${localModelNote} Checks on this device still work.`
+    : MESSAGES[status];
   const blocked = status === "quota" || status === "unavailable";
   const pending = status === "pending";
   const nearLimit = length >= MAX_TEXT_LENGTH * 0.8;
@@ -88,6 +117,7 @@ export function CheckBar({
         </div>
       ) : null}
 
+      {languageNote ? <div className="@3xl:hidden">{languageNote}</div> : null}
       {message ? (
         <p
           role={status === "failed" ? "alert" : "status"}

@@ -1,225 +1,146 @@
-# gloss
+# <img src="brand/gloss-mark.svg" alt="" width="40" height="40" align="absmiddle"> gloss
 
-**Turn the words you know into words you use.**
+**Write it right. Then make the words your own.**
 
-gloss is for people who write in English as a second language. It checks your
-writing and picks out wording worth learning. Then it asks you to use that
-wording yourself in short practice rounds: first with the expression in front
-of you, later from memory.
+gloss helps anyone who writes. It checks spelling and grammar wherever you write,
+in the browser and in Mac apps, and turns your speech into clean text. If you want
+to learn the language too, the same program does it with your own words: it saves
+the wording worth learning and brings it back until you use it yourself.
 
-The app supports learners from A2 to C1. Its Word Check is a self-report used
-to choose practice words, not a formal CEFR assessment.
+Free grammar checks on your device · Open source · Your own AI key or a local model
 
-**Try it:** open [gloss.li](https://gloss.li) (no sign-in; a guest workspace
-starts on your first visit), or run it on your own computer with no API key:
-see [Run it locally](#run-it-locally). Planned work is in the
-[roadmap](ROADMAP.md).
+<img src="docs/screenshots/editor.png" alt="The editor: three mistakes underlined in an email, with a fix and a reason for each" width="830">
 
-| Surface | Status |
+## What it does
+
+**Checks your writing.** Spelling, grammar and punctuation are checked on your
+device, without a key or an account. AI also finds what the local checker misses
+and suggests more precise wording. It can check six languages besides English.
+
+**Takes dictation.** In the Mac app, hold a key, speak, and clean text lands where
+you were typing.
+
+**Helps you learn, if you want.** Save words from your writing. In short practice
+rounds you recognize a word, recall it, then use it in your own sentence.
+
+<img src="docs/screenshots/practice.png" alt="A practice card marked Almost: what was right, what to fix, then the word with its meaning, sound and an example" width="830">
+
+A word becomes Active only after you use it yourself twice, at least 3 days apart.
+
+<img src="docs/screenshots/my-words.png" alt="My words: saved expressions with their status, pronunciation and progress" width="830">
+
+## Status
+
+| Part | Status |
 |---|---|
-| Web app | Built and tested. Landing page at `/`, editor at `/editor`, no sign-in, guest workspace, optional provider keys of your own. |
-| Browser extension ([`extension/`](extension/README.md)) | Beta. Chromium build from source with device-local Harper checks; Firefox 140 or newer as an unsigned preview. No store listing yet. |
-| macOS app ([`desktop/`](desktop/README.md)) | Beta. Build from source; signed downloads are coming. |
+| Web app | Works on your own computer or server. [gloss.li](https://gloss.li) shows the project and the downloads; it does not host the editor. |
+| [Browser extension](extension/README.md) | Early alpha for Chrome and other Chromium browsers, loaded by hand. Firefox 140 or newer is an unsigned preview. Not in the stores yet. |
+| [Mac app](desktop/README.md) | Early alpha for Apple silicon (M1 or newer), macOS 13.5 or later. Not signed with an Apple Developer ID yet, so the first launch takes one extra step. |
 
-Built with Next.js, TypeScript, SQLite (`node:sqlite`), the Harper grammar
-checker (WebAssembly), Tauri for the macOS app and a Manifest V3 extension.
-
-## How a word moves from passive to active
-
-gloss treats an accepted suggestion as help, not independent use. A word
-becomes Active after two accepted uses on different UTC days at least three
-days apart.
-
-1. **Write.** Harper checks grammar and punctuation locally. After a typing
-   pause, changed sentences can be sent for detection. Ask for proofreading to
-   get corrections and up to three expression suggestions.
-2. **Choose words.** Save an expression from the editor's Learning tab, or
-   answer the onboarding Word Check. Familiarity answers set a starting state;
-   they do not count as independent use.
-3. **Practise.** Practice sessions mix words that are due. The main word-engine
-   session uses on-screen choices and text fields. Its exercises move from
-   recognizing a shown word's meaning to choosing it, filling a gap, and
-   recalling it from a situation. A separate expression-practice path accepts
-   written and spoken responses; spoken audio is transcribed before evaluation.
-4. **Build recall.** Clean, unhinted correct answers move non-Active words
-   through 1, 3, 7, then 14-day intervals. Clean Active refreshers are due in
-   14 days. Other evaluated, non-hidden outcomes are due in one day. If a
-   required answer evaluation is unavailable, the attempt is recorded without
-   changing the word's rung or due date.
-5. **Use words independently.** Writing or speaking evidence on separate UTC
-   days can make a word Active. Practice answers and self-reports do not count.
-
-**My words** shows each word's status, practice progress, and independent-use
-evidence. The current rules are in [docs/learning-loop.md](docs/learning-loop.md).
-
-
-## Models
-
-Routine text jobs (sentence detection, proofreading, practice exercises,
-practice translations and dictation clean-up) use a fast tier; the hosted
-default is `openai/gpt-oss-120b` via OpenRouter. Evaluating open-ended
-practice answers and speech-to-text use their own models. The model proposes
-and code decides: positions, diffs, verdicts and schedules come from
-deterministic code.
-
-You can bring your own provider keys and choose a model per task in AI
-Settings. See [evaluation results](eval/README.md) for corpus history and
-[docs/models.md](docs/models.md) for the model catalog, settings, prices and
-quotas.
-
-## Architecture
-
-gloss is one Next.js app with a SQLite database (`node:sqlite`). The same
-Docker image runs locally, hosted or self-hosted.
-
-```text
-Browser                                   Server (Next.js route handlers)
-├─ Editor + Harper rule checker (WASM)    ├─ Guest, invite and visitor-key sessions
-│   local suggestions, never uploaded     ├─ Budget: hosted quotas and spending caps
-├─ Practice: four exercise forms          ├─ Fast tier: detection, proofreading, exercises
-├─ Dictation                              ├─ Smart tier: evaluation; fast tier: dictation clean-up
-└─ My words                               ├─ Speech tier: speech-to-text
-                                          └─ SQLite
-```
-
-- **Local checks with selective cloud requests.** Rule-based checks run in the
-  browser. Cloud requests follow eligible typing, feature use, or an explicit
-  action such as proofreading or practice.
-- **The model proposes, code decides.** Models return corrected sentences or
-  facts about an answer. Positions, diffs, verdicts and schedules come from
-  deterministic code.
-- **Hosted budgets and visitor keys.** Hosted calls reserve a worst-case cost
-  and check learner quotas and instance daily and period ceilings. BYOK calls
-  have no Gloss daily quota or operator spending ceiling; for unpriced BYOK
-  models there is no local per-call money bound. Gloss allows at most two active
-  calls per learner and provider connection, with no per-minute BYOK cap.
-
-See [ARCHITECTURE.md](ARCHITECTURE.md) for the data model, API, budget and
-identity rules.
+Published builds are in [GitHub Releases](https://github.com/Kol-yan/gloss/releases),
+and the [install page](https://gloss.li/install) shows the steps.
 
 ## Run it locally
 
-You need Node 26.
+You need [Node 26](https://nodejs.org) and a POSIX shell.
 
 ```bash
+git clone https://github.com/Kol-yan/gloss.git
+cd gloss
 npm ci
+GLOSS_LOCAL_GUEST_ACCESS=true GLOSSY_PUBLIC_URL=http://127.0.0.1:3000 npm run dev -- --hostname 127.0.0.1 --port 3000
 ```
+
+Open <http://127.0.0.1:3000/editor> and type a sentence with a mistake. The local
+checks need no key. This setup signs in anyone who can reach it: never put it
+behind a proxy or tunnel.
+
+### Try practice without a key
+
+To look around first, restart the server with simulated answers. Nothing is sent to
+a provider:
 
 ```bash
-cp .env.example .env.local
+GLOSSY_MODEL_MOCK=true GLOSSY_MODEL_MOCK_CLEAN=true META_API_KEY=simulated OPENROUTER_API_KEY="$(node -e 'console.log("sk-or-v1-" + "x".repeat(16))')" GLOSS_LOCAL_GUEST_ACCESS=true GLOSSY_PUBLIC_URL=http://127.0.0.1:3000 npm run dev -- --hostname 127.0.0.1 --port 3000
 ```
 
-```bash
-npm run dev
-```
+Open <http://127.0.0.1:3000/practice>, answer the short word check and start.
 
-In development the first visit starts a guest session automatically. For a
-larger allowance, create an invite and open the printed `/join/…` link:
+### Use your own key
 
-```bash
-npm run invite -- --label dev --uses 1 --profile pilot
-```
+**AI checks and practice need a model**: a provider's, which charges you for use, or
+[a local one](#use-a-local-model).
 
-Without any key, the editor and its local checks work. To try the cloud
-features without a key, run the app with simulated model answers; the steps are
-in [SELF_HOSTING.md](SELF_HOSTING.md#without-docker).
+- **Web app:** paste an [OpenRouter](https://openrouter.ai/settings/keys) key in
+  **Settings**. It stays in your browser and passes through your server with each
+  request. This one key covers a whole practice round.
+- **Mac app:** add a key in **Settings → Providers**. It is kept in the macOS
+  Keychain.
+- **A server for several people:** set the key once in its environment, with a
+  daily spending limit. See [SELF_HOSTING.md](SELF_HOSTING.md).
 
-`.env.example` lists the available settings. The optional keys are:
+[docs/models.md](docs/models.md) says which model does which job.
 
-- `OPENROUTER_API_KEY`: adds sentence flags, proofreading and expression
-  suggestions.
-- `META_API_KEY`: together with the OpenRouter key, adds word-engine practice
-  evaluation, the separate saved-expression voice path and dictation.
+### Use a local model
 
-You can also add your own provider keys in AI Settings instead of using
-environment variables.
+A model on your own computer needs no key and costs nothing per request.
 
-More detail is in [docs/development.md](docs/development.md). Docker and
-backups are in [SELF_HOSTING.md](SELF_HOSTING.md).
+1. Install [Ollama](https://ollama.com/download) and run `ollama pull gemma4`, or load
+   a model in [LM Studio](https://lmstudio.ai) and start its server.
+2. In the Mac app, open **Settings → Providers → More text providers → Local
+   model** and press **Connect**. On your own server, start gloss with
+   `GLOSS_LOCAL_MODEL_ADDRESSES=http://127.0.0.1:11434/v1` (LM Studio: port 1234),
+   then open **Settings → More: use a local model**.
+
+How well it works depends on the model; we have not [measured](docs/models.md#local-models) it.
 
 ## Browser extension
 
-Until a store listing is available, install the unpacked extension:
-
-1. Run `npm run extension:package` from the repository root and note the
-   generated package folder printed by the command.
-2. Open gloss in the same browser to create a guest workspace, or open an invite
-   link and press **Continue**.
-3. Open `chrome://extensions` in Chrome and turn on **Developer mode**.
-4. Choose **Load unpacked** and select the generated package folder.
-5. Open the extension settings and choose **Check connection**. The default
-   gloss server is `https://gloss.li`; set a different origin only when using a
-   self-hosted server.
-
-Local checks run on the device. Detection and proofreading send eligible text
-to the configured gloss server. A captured selection opens in the editor and
-can enter its normal cloud detection flow; if it matches a saved expression,
-the editor can also send it for independent-use evidence. Opening Learning can
-send qualifying typed text and assisted ranges for independent-use evidence,
-and request expression suggestions. Extension requests use the current gloss
-session and do not include the page address, title, or referrer. The extension
-stores no provider keys and does not support visitor BYOK workspaces. See
-[what the learning features send](docs/learning-loop.md#7-text-sent-for-learning-features).
-
-Chrome and other Chromium browsers are supported. Firefox is in preview: it
-loads as an unsigned temporary add-on and has the limits listed under
-[known limits](extension/README.md#known-limits). See the
-[extension installation and setup guide](extension/README.md#install).
-
-## Desktop app
-
-Until a signed download is available, use the macOS build from the
-**Desktop app (macOS)** GitHub Actions workflow or build it from source.
-Move `gloss.app` to Applications and allow Accessibility and microphone
-access when macOS asks. There is no sign-in: on first launch the app creates
-its own guest workspace on the server and keeps it.
-
-See the [Mac installation and build guide](desktop/README.md#run-it-on-macos).
-
-## Releases
-
-The website, the browser extension and the desktop app have their own version
-numbers and changelogs:
-
-- Website and server: [CHANGELOG.md](CHANGELOG.md), tags `web-v…`
-- Browser extension: [extension/CHANGELOG.md](extension/CHANGELOG.md), tags
-  `extension-v…`
-- Desktop app: [desktop/CHANGELOG.md](desktop/CHANGELOG.md), tags `desktop-v…`
-
-Downloads (the macOS `.dmg` and the extension zip) are attached to
-[GitHub Releases](https://github.com/Kol-yan/gloss/releases).
-
-## Tests and checks
+After `npm ci`, build the extension into an empty folder:
 
 ```bash
-npm run check:docs
+GLOSS_EXTENSION_PACKAGE_OUT="$HOME/gloss-extension" npm run extension:package
 ```
 
-The documentation check validates local Markdown links and the syntax and
-repository targets of commands shown in shell blocks. Run the code checks with:
+1. Open `chrome://extensions` and turn on **Developer mode**.
+2. Choose **Load unpacked** and select `gloss-extension` in your home folder.
+3. Click into a text field on any site and type. Local checks work at once.
+
+AI suggestions and My words need the Mac app running, or
+[your own server](extension/README.md#set-up). See [privacy](extension/README.md#privacy).
+
+## Mac app
+
+Follow the [build guide](desktop/README.md#run-it-on-macos). The app keeps your words
+on the Mac. macOS asks for Accessibility access for checks in other apps, and for
+the microphone for dictation.
+
+## How it is built
+
+- **Web app and server:** Next.js, TypeScript and SQLite (`node:sqlite`).
+- **Local checks:** the [Harper](https://writewithharper.com) grammar checker.
+- **Mac app:** Rust and Tauri.
+- **Extension:** Manifest V3, no framework.
+
+Read more: [architecture, privacy and budget rules](ARCHITECTURE.md),
+[how a word becomes active](docs/learning-loop.md) and
+[development](docs/development.md).
+
+Run the checks before a change. They need no keys:
 
 ```bash
 npm run lint && npm run typecheck && npm test && npm run build
 ```
 
-- End-to-end smoke tests drive headless Chromium against a production build, a
-  fresh temporary database and simulated model providers (`GLOSSY_MODEL_MOCK`),
-  so they need no keys and never call a provider. Install the browser once with
-  `npx playwright install chromium`, then run `npm run test:e2e`.
+Each product has its own version and changelog: [web](CHANGELOG.md),
+[extension](extension/CHANGELOG.md) and [Mac app](desktop/CHANGELOG.md).
 
-- `npm test` runs the Vitest suite in `tests/` with provider calls stubbed, so
-  it needs no keys.
-- The proofreading and evaluation prompts are pinned by hash. Changing one
-  fails the tests until a new corpus run is committed to `eval/results/`.
-- The corpus runners in `eval/` call models only with `--live`, and only up to
-  a spend cap.
+## What's next
 
-## Licence
+[ROADMAP.md](ROADMAP.md) lists the planned stages and when each one is done.
 
-gloss is licensed under [AGPL-3.0-only](LICENSE). If you run a modified
-version for other people over a network, you must offer them its source.
+## License
 
-Third-party packages keep their own licences. See
-[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). The models are reached over
-their providers' APIs under those providers' terms. No model weights are
-included.
+[AGPL-3.0-only](LICENSE). If you run a modified version for other people over a
+network, you must offer them its source. Third-party packages keep their own
+licenses, listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

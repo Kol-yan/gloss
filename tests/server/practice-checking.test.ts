@@ -49,6 +49,41 @@ describe("checkPracticeAnswer", () => {
     }
   });
 
+  it("classifies exact, typo, other and empty matches", () => {
+    expect(checkPracticeAnswer({ rung: 3, answer: "Wait for!", expected: "wait for" })).toMatchObject({ correct: true, match: "exact" });
+    expect(checkPracticeAnswer({ rung: 3, answer: "wait fro", expected: "wait for" })).toMatchObject({ correct: true, match: "typo", closestAnswer: "wait for" });
+    expect(checkPracticeAnswer({ rung: 3, answer: "think about", expected: "wait for" })).toMatchObject({ correct: false, match: "other" });
+    expect(checkPracticeAnswer({ rung: 3, answer: "   ", expected: "wait for" })).toMatchObject({ correct: false, match: "empty" });
+    expect(checkPracticeAnswer({ rung: 3, answer: "wait for", expected: "wait for", dontKnow: true })).toMatchObject({ correct: false, match: "dontKnow" });
+    // Accent/punctuation normalise to an exact match.
+    expect(checkPracticeAnswer({ rung: 4, answer: "café!", expected: "cafe" })).toMatchObject({ correct: true, match: "typo", closestAnswer: "cafe" });
+    expect(checkPracticeAnswer({ rung: 4, answer: "cafe\u0301.", expected: "café" })).toMatchObject({ correct: true, match: "exact" });
+  });
+
+  it("does not treat a required grammatical form or another short word as a typo", () => {
+    // Inflection the exercise asks for is a form error, not spelling.
+    expect(checkPracticeAnswer({ rung: 4, answer: "waits", expected: "wait" })).toMatchObject({ correct: false, match: "other" });
+    expect(checkPracticeAnswer({ rung: 4, answer: "waited", expected: "wait" })).toMatchObject({ correct: false, match: "other" });
+    // Vowel-change forms are different forms, not slips.
+    expect(checkPracticeAnswer({ rung: 4, answer: "ran", expected: "run" })).toMatchObject({ correct: false, match: "other" });
+    // A short transposition slip is still an (Almost) typo.
+    expect(checkPracticeAnswer({ rung: 4, answer: "teh", expected: "the" })).toMatchObject({ correct: true, match: "typo", closestAnswer: "the" });
+    expect(checkPracticeAnswer({ rung: 4, answer: "dog", expected: "cat" })).toMatchObject({ correct: false, match: "other" });
+    // A different real word at distance 1 is not a spelling slip.
+    expect(checkPracticeAnswer({ rung: 4, answer: "cat", expected: "bat" })).toMatchObject({ correct: false, match: "other" });
+    expect(checkPracticeAnswer({ rung: 4, answer: "form", expected: "firm" })).toMatchObject({ correct: false, match: "other" });
+    expect(checkPracticeAnswer({ rung: 3, answer: "take about", expected: "talk about" })).toMatchObject({ correct: false, match: "other" });
+    // A non-word slip at the same distance is still a typo.
+    expect(checkPracticeAnswer({ rung: 4, answer: "batx", expected: "bat" })).toMatchObject({ correct: true, match: "typo" });
+  });
+
+  it("treats a typo of an accepted alternative as Almost with that alternative as the correction", () => {
+    expect(checkPracticeAnswer({ rung: 4, answer: "resolvr", expected: "resolve", acceptedAnswers: ["resolve", "settle"] }))
+      .toMatchObject({ correct: true, match: "typo", closestAnswer: "resolve" });
+    // Ambiguous between two accepted answers: not an unambiguous typo.
+    expect(checkPracticeAnswer({ rung: 4, answer: "settle", expected: "resolve", acceptedAnswers: ["settle", "settle"] }).match).toBe("exact");
+  });
+
   it("rejects empty answers and I don't know even when the text matches", () => {
     expect(checkPracticeAnswer({ rung: 4, answer: "", expected: "word" }).correct).toBe(false);
     expect(checkPracticeAnswer({ rung: 4, answer: "word", expected: "word", dontKnow: true }).correct).toBe(false);

@@ -2,7 +2,8 @@
 // call and bookkeeping. The model call happens outside any database
 // transaction; the reservation and the final write are each atomic.
 import type { DatabaseSync } from "node:sqlite";
-import { hashText, normalizeText, splitSentences, type Sentence } from "@/lib/text";
+import { hashText, normalizeText, plainSpaces, splitSentences, type Sentence } from "@/lib/text";
+import { sentencesInLanguages } from "@/shared/writing/check-languages";
 import { sanitizeIpa } from "@/lib/pronunciation";
 import {
   MAX_TEXT_LENGTH,
@@ -19,7 +20,6 @@ import { ConflictError, InvalidRequestError, RateLimitedError, TextsForgottenErr
 import { sanitizeModelRequestModel, type ModelRequestClient, type ModelRequestTelemetry } from "../usage/request-telemetry";
 import { requireRunEpoch, requireTextEpoch } from "../privacy/text-epoch";
 import { sweepExpiredText } from "../privacy/text-storage";
-import { modelSettingsSnapshot } from "../models/settings";
 import { replayHashForDb } from "../privacy/replay-crypto";
 import { newId } from "../ids";
 import { staleBefore } from "../stale";
@@ -29,9 +29,13 @@ import { resolveProviderAccess, resolveTextRoute } from "../models/access";
 import { chatWithRoute, selectTextModelRoute } from "../models/dispatch";
 import { settledTextCostMicros, type TextPrice } from "../models/prices";
 import { PROOFREAD_ROLE } from "../models/roles";
-import { planSentenceResults, sentenceContext } from "../sentence-cache";
+import { planSentenceResults } from "../sentence-cache";
+import { sentenceContexts } from "../sentence-cache/context";
+import { filterDismissedFixes } from "../sentence-cache/decisions";
+import { checkMemoryState, memoryRevisions } from "../sentence-cache/proofread-memory";
 import { missMessages, readProofreadMisses, resolveSentenceAnswers } from "./sentence-results";
 import { buildProofreadMessages, PROOFREAD_PROMPT_VERSION } from "./prompt";
+import { readCheckLanguages } from "./check-languages";
 import { resolveProofread, type ProofreadMode } from "./edits";
 import { PROOFREAD_JSON_SCHEMA, parseProofreadOutput, type ProofreadOutput } from "./schema";
 
@@ -45,11 +49,45 @@ export interface ProofreadDeps extends ServerDeps {
   client?: ModelRequestClient;
 }
 
+const emptyProofreadAnswer = (): ProofreadOutput => ({ corrections: [], improvements: [] });
+
+function sentenceMemory(sentences: readonly Sentence[], answers: readonly (ProofreadOutput | null)[], facts?: ReadonlySet<string>) {
+  return sentences.flatMap<{ index: number; source: "fact" | "derived" }>(({ text }, index) => {
+    if (facts?.has(text)) return [{ index, source: "fact" as const }];
+    if (answers[index]?.rebased) return [{ index, source: "derived" as const }];
+    return [];
+  });
+}
+
+// What this request may ask about: the sentences in the learner's languages,
+// with plain spaces. The clients decide the same on the device; this keeps an
+// older client from sending the rest to a model. `merge` puts an empty answer
+// in place of every sentence left out.
+function coveredSentences(db: DatabaseSync, learnerId: string, sentences: readonly Sentence[]) {
+  const plain = sentences.map((sentence) => ({ ...sentence, text: plainSpaces(sentence.text) }));
+  const covered = sentencesInLanguages(plain.map(({ text }) => text), readCheckLanguages(learnerId, db));
+  return {
+    plain,
+    inputs: plain.filter((_, index) => covered[index]).map(({ text }) => text),
+    merge(answers: readonly (ProofreadOutput | null)[]): (ProofreadOutput | null)[] {
+      let next = 0;
+      return covered.map((asked) => asked ? answers[next++] : emptyProofreadAnswer());
+    },
+  };
+}
+
+// Fixes are found in the text with plain spaces; the client compares them with
+// the text it holds. Both have the same length.
+function fromText(text: string, suggestions: Suggestion[]): Suggestion[] {
+  return suggestions.map((fix) => ({ ...fix, original: text.slice(fix.start, fix.end) }));
+}
+
 export async function proofread(
   learner: Learner,
   input: ProofreadRequest,
   deps: ProofreadDeps = {},
 ): Promise<ProofreadResponse> {
+  if (input.memoryOnly) return memoryOnlyProofread(learner, input, deps);
   const mode = deps.mode ?? "check";
   const text = normalizeText(input.text);
   const sentences = requestSentences(text, input.sentences);
@@ -82,6 +120,104 @@ function requestSentences(text: string, requested: string[] | undefined) {
     start = range.end + (index < sentences.length - 1 ? 1 : 0);
     return range;
   });
+}
+
+// Memory-only lookups are answered strictly from the engine sentence memory:
+// no budget reservation, no model call and no in-flight join. A run row records
+// the lookup with sent_sentences = 0 and only the actual hits. Replays of the
+// same request id are rejected because the unknown list is not persisted.
+const MEMORY_ONLY_REQUEST_PREFIX = "memory-only:";
+
+async function memoryOnlyProofread(
+  learner: Learner,
+  input: ProofreadRequest,
+  deps: ProofreadDeps,
+): Promise<ProofreadResponse> {
+  if (input.fresh || !input.sentences?.length || !input.memoryOnly) throw new InvalidRequestError();
+  const config = deps.config ?? getConfig();
+  const db = deps.db ?? getDb();
+  const now = deps.now ?? new Date();
+  const epoch = requireTextEpoch(learner.id, input.knownEpoch, db);
+  const mode = deps.mode ?? "check";
+  const text = normalizeText(input.text);
+  const sentences = requestSentences(text, input.sentences);
+  if (text.length > MAX_TEXT_LENGTH || sentences.length === 0) throw new InvalidRequestError();
+  const textHash = await hashText(text);
+  const replayDigest = replayHashForDb(textHash, db);
+  sweepExpiredText(db, db.location() ?? ":memory:", now.getTime());
+  requireTextEpoch(learner.id, epoch, db);
+
+  const requestKey = `${MEMORY_ONLY_REQUEST_PREFIX}${input.requestId}`;
+  const recorded = learnerScope(learner.id, db).selectOne("check_runs", {
+    where: "request_id = :requestId",
+    params: { requestId: requestKey },
+  });
+  if (recorded) throw new ConflictError();
+
+  // The memory context needs the planned route and task settings. Without a
+  // configured route there is no context to match, so every sentence is
+  // unknown; the lookup still answers without a model call.
+  let planned: { provider: string; model: string; baseUrl?: string } | undefined;
+  let contexts: ReturnType<typeof sentenceContexts> | undefined;
+  try {
+    const access = resolveProviderAccess(learner.id, deps.providerAccess, db);
+    const route = resolveTextRoute(access, config, PROOFREAD_ROLE.tier, db);
+    const selection = selectTextModelRoute(route, "proofread", access.apiKey === undefined ? "hosted" : "byok", db);
+    planned = selection.primary;
+    contexts = sentenceContexts(db, learner.id, "proofread", access.apiKey !== undefined, {
+      provider: planned.provider, model: planned.model, mode,
+    }, ["proofread", PROOFREAD_PROMPT_VERSION, PROOFREAD_JSON_SCHEMA, planned.baseUrl]);
+  } catch (error) {
+    if (!(error instanceof ModelNotConfiguredError)) throw error;
+  }
+
+  const started = performance.now();
+  const covered = coveredSentences(db, learner.id, sentences);
+  const reuse = contexts && planSentenceResults<ProofreadOutput>({
+    db, learnerId: learner.id, epoch, ...contexts, now, readOnly: true, factAnswer: emptyProofreadAnswer,
+  }, covered.inputs);
+  const found = reuse ? await reuse.results() : covered.inputs.map(() => null);
+  const results = covered.merge(found);
+  requireTextEpoch(learner.id, epoch, db);
+  if (contexts && !contexts.stillCurrent()) throw new ConflictError();
+
+  const cached = found.filter((answer) => answer !== null).length;
+  const unknown = results.flatMap((answer, index) => (answer === null ? [index] : []));
+  const resolved = fromText(text, resolveSentenceAnswers(
+    covered.plain,
+    results.map((answer) => answer ?? emptyProofreadAnswer()),
+    mode,
+  ));
+  const runId = newId();
+  const latencyMs = Math.round(performance.now() - started);
+  const client = deps.client ?? "unknown";
+  const reply = immediate((tx) => {
+    requireTextEpoch(learner.id, epoch, tx);
+    if (contexts && !contexts.stillCurrent()) throw new ConflictError();
+    if (tx.prepare("SELECT 1 FROM check_runs WHERE learner_id = ? AND request_id = ?").get(learner.id, requestKey)) {
+      throw new ConflictError();
+    }
+    tx.prepare(`INSERT INTO check_runs
+      (id, learner_id, request_id, text_hash, text_length, provider, model, status, created_at,
+       purpose, client, text_epoch, cached_sentences, sent_sentences, latency_ms)
+      VALUES (?, ?, ?, ?, ?, ?, ?, 'ok', ?, 'proofread', ?, ?, ?, 0, ?)`).run(
+      runId, learner.id, requestKey, replayDigest, text.length, planned?.provider ?? "-", planned?.model ?? "-",
+      now.toISOString(), client === "unknown" ? null : client, epoch, cached, latencyMs,
+    );
+    const suggestions = filterDismissedFixes(tx, learner.id, sentences, resolved);
+    insertSuggestions(tx, runId, learner.id, suggestions);
+    return { suggestions, ...memoryRevisions(tx, learner.id, epoch, contexts?.context) };
+  }, db);
+
+  if (reuse && reuse.migrated > 0) {
+    console.info(`[gloss] sentence memory migrated=${reuse.migrated} role=proofread client=${client}`);
+  }
+  console.info(`[gloss] sentence reuse role=proofread client=${client} cached=${cached} sent=0`);
+  return {
+    checkRunId: runId, textHash, unknown, ...reply,
+    sentenceMemory: sentenceMemory(covered.plain, results, reuse ? reuse.facts : undefined),
+    quota: getQuotaUsage(learner, { db, now }).proofread,
+  };
 }
 
 // Both jobs share atomic reservation, persistence and decision handling. Only
@@ -138,11 +274,14 @@ export async function runCheckJob(
     }
     if (existing.text_hash !== replayDigest || existing.status !== "ok") throw new ConflictError();
     const checkRunId = String(existing.id);
+    const stored = storedSuggestions(db, learner.id, checkRunId);
     return {
       checkRunId,
       textHash,
-      suggestions: storedSuggestions(db, learner.id, checkRunId).map((suggestion) =>
-        job.purpose === "learning" ? { ...suggestion, origin: "learning" as const } : suggestion),
+      suggestions: job.reuse
+        ? filterDismissedFixes(db, learner.id, job.reuse.sentences, stored)
+        : stored.map((suggestion) => ({ ...suggestion, origin: "learning" as const })),
+      ...(job.reuse ? checkMemoryState(learner, { ...deps, db }) : {}),
       quota: getQuotaUsage(learner, { db, now })[job.quotaKind],
     };
   }
@@ -150,7 +289,7 @@ export async function runCheckJob(
   // Routine job: the fast tier. Throws before any reservation when it cannot
   // be served (no key, or a model without a cost bound).
   const access = resolveProviderAccess(learner.id, deps.providerAccess, db);
-  const route = resolveTextRoute(access, config, job.role.tier);
+  const route = resolveTextRoute(access, config, job.role.tier, db);
   // An opaque preset cannot guarantee that this operation never uses Spark.
   if (job.purpose === "learning" && (/spark/i.test(route.model) || route.model.startsWith("@preset/"))) {
     throw new ModelNotConfiguredError("model_not_selected");
@@ -158,24 +297,23 @@ export async function runCheckJob(
   const selection = job.reuse ? selectTextModelRoute(route, job.purpose,
     access.apiKey === undefined ? "hosted" : "byok", db) : undefined;
   const planned = selection?.primary ?? route;
-  const contextFor = () => sentenceContext({
-    version: 1,
+  const contexts = job.reuse && sentenceContexts(db, learner.id, job.purpose, access.apiKey !== undefined, {
     provider: planned.provider,
     model: planned.model,
-    mode: job.reuse?.mode ?? "",
-    extra: JSON.stringify([job.purpose, PROOFREAD_PROMPT_VERSION, job.jsonSchema, planned.baseUrl,
-      access.apiKey === undefined ? null : modelSettingsSnapshot(db, learner.id)]),
-  });
-  const context = contextFor();
-  const reuse = job.reuse && planSentenceResults<ProofreadOutput>({
-    db, learnerId: learner.id, epoch, context, forceFresh: input.fresh, now: deps.now,
-    stillCurrent: () => contextFor() === context,
-  }, job.reuse.sentences.map((sentence) => sentence.text));
+    mode: job.reuse.mode,
+  }, [job.purpose, PROOFREAD_PROMPT_VERSION, job.jsonSchema, planned.baseUrl]);
+  const covered = job.reuse && coveredSentences(db, learner.id, job.reuse.sentences);
+  const reuse = covered && contexts && planSentenceResults<ProofreadOutput>({
+    db, learnerId: learner.id, epoch, ...contexts, forceFresh: input.fresh, now: deps.now, factAnswer: emptyProofreadAnswer,
+  }, covered.inputs);
   const sent = reuse ? reuse.misses.length : job.sentenceCount ?? sentences.length;
-  const cached = (job.sentenceCount ?? sentences.length) - sent;
+  const cached = (covered?.inputs.length ?? job.sentenceCount ?? sentences.length) - sent;
   const messages = reuse && job.reuse ? missMessages(reuse.misses, job.reuse.mode) : job.messages;
   const runId = newId();
   const telemetry: ModelRequestTelemetry = { client: deps.client ?? "unknown", sentences: sent };
+  if (reuse && reuse.migrated > 0) {
+    console.info(`[gloss] sentence memory migrated=${reuse.migrated} role=${job.purpose} client=${telemetry.client}`);
+  }
   const started = performance.now();
   let reservation: Reservation | undefined;
   let result: MetaChatResult | undefined;
@@ -227,41 +365,49 @@ export async function runCheckJob(
       requireTextEpoch(learner.id, epoch, db);
       if (reuse) {
         const answers = readProofreadMisses(result.content, sent);
-        if (!answers) throw new ModelOutputError("invalid_output", result.usage, result.latencyMs, result.servingProvider);
+        if (!answers) throw new ModelOutputError("invalid_output", result.usage, result.latencyMs, result.servingProvider, result.answeredBy.provider);
         reuse.commit(new Map(reuse.misses.map((sentence, index) => [sentence, answers[index]])),
           sanitizeModelRequestModel(result.answeredBy.provider, result.answeredBy.model));
       } else {
         parsed = job.parse(result.content);
-        if (!parsed) throw new ModelOutputError("invalid_output", result.usage, result.latencyMs, result.servingProvider);
+        if (!parsed) throw new ModelOutputError("invalid_output", result.usage, result.latencyMs, result.servingProvider, result.answeredBy.provider);
       }
     }
 
-    if (reuse && job.reuse) {
-      const answers = await reuse.results();
+    let memory: ReturnType<typeof sentenceMemory> | undefined;
+    if (reuse && covered && job.reuse) {
+      const answers = covered.merge(await reuse.results());
       requireTextEpoch(learner.id, epoch, db);
-      if (contextFor() !== context || answers.some((answer) => answer === null)) throw new ConflictError();
-      parsed = resolveSentenceAnswers(job.reuse.sentences, answers as ProofreadOutput[], job.reuse.mode);
+      if (!contexts?.stillCurrent() || answers.some((answer) => answer === null)) throw new ConflictError();
+      parsed = fromText(text, resolveSentenceAnswers(covered.plain, answers as ProofreadOutput[], job.reuse.mode));
+      memory = sentenceMemory(covered.plain, answers, reuse.facts);
     }
 
-    const suggestions = (parsed ?? []).map((suggestion) =>
-      job.purpose === "learning" ? { ...suggestion, origin: "learning" as const } : suggestion);
     const latencyMs = result?.latencyMs ?? Math.round(performance.now() - started);
-    immediate((tx) => {
+    const reply = immediate((tx) => {
       requireTextEpoch(learner.id, epoch, tx);
+      const suggestions = job.reuse
+        ? filterDismissedFixes(tx, learner.id, job.reuse.sentences, parsed ?? [])
+        : (parsed ?? []).map((suggestion) => ({ ...suggestion, origin: "learning" as const }));
       insertSuggestions(tx, runId, learner.id, suggestions);
       updateRun(tx, runId, learner.id, "ok", latencyMs, result?.servingProvider, settledCostMicros,
         result?.usage?.cacheReadTokens ?? null);
       if (reservation) settle(reservation.id, settledCostMicros, { db: tx, now });
+      return {
+        suggestions,
+        ...(job.reuse ? memoryRevisions(tx, learner.id, epoch, contexts ? contexts.context : undefined) : {}),
+      };
     }, db);
 
     console.info("[gloss] check served", JSON.stringify({
       purpose: job.purpose,
-      provider: result?.servingProvider ?? "unknown",
+      provider: result?.answeredBy.provider ?? planned.provider,
       model: sanitizeModelRequestModel(result?.answeredBy.provider ?? planned.provider, result?.answeredBy.model ?? planned.model),
       latencyMs, settledCostMicros,
     }));
-    console.info(`[gloss] sentence reuse role=${job.purpose} cached=${cached} sent=${sent}`);
-    return { checkRunId: runId, textHash, suggestions, quota: getQuotaUsage(learner, { db, now })[job.quotaKind] };
+    console.info(`[gloss] sentence reuse role=${job.purpose} client=${telemetry.client} cached=${cached} sent=${sent}`);
+    return { checkRunId: runId, textHash, ...reply, ...(memory?.length ? { sentenceMemory: memory } : {}),
+      quota: getQuotaUsage(learner, { db, now })[job.quotaKind] };
   } catch (error) {
     const latencyMs = result?.latencyMs ?? Math.round(performance.now() - started);
     if (runStarted) {

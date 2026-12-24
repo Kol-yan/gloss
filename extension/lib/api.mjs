@@ -3,9 +3,10 @@
 // came from: no page address, title or referrer.
 
 import { prepareCaptureSentence } from "../capture.mjs";
+import { outdatedSide } from "./compat.mjs";
 
 export const MAX_CHECK_LENGTH = 6000;
-// A session token from the Mac app's bridge belongs only to an engine on this
+// A session token from the Mac app belongs only to an engine on this
 // computer. It is a header, never a cookie or a stored setting.
 export function isLoopbackOrigin(origin) {
   try {
@@ -19,6 +20,12 @@ export function isLoopbackOrigin(origin) {
 const DEFAULT_TIMEOUT_MS = 10_000;
 // A cloud check waits for a model; the editor allows it the same patience.
 const CHECK_TIMEOUT_MS = 45_000;
+// How long one answer of /api/meta counts. An updated app or server is noticed
+// within a minute.
+const META_TTL_MS = 60_000;
+const META_TIMEOUT_MS = 3_000;
+// Failures that say nothing about versions: no request reached a server.
+const NOT_ANSWERED = new Set(["settings", "not_allowed", "unreachable", "stale"]);
 const CATEGORIES = new Set(["error", "style", "expression"]);
 const SOURCES = new Set(["local", "ai"]);
 const FAMILIARITIES = new Set(["new", "known_unused", "used"]);
@@ -31,6 +38,9 @@ const FAMILIARITIES = new Set(["new", "known_unused", "used"]);
 // - signed_out: no gloss session in this browser.
 // - quota: today's allowance for checks is used up.
 // - paused: cloud checks are off or the server's daily budget is spent.
+// - update_extension, update_app, update_server: this extension and the server
+//   no longer fit together; the code names which one to update.
+// - mac_unlinked: gloss for Mac runs, but this browser cannot connect to it.
 // - setup error codes: add, choose, or replace the configured model credentials.
 // - rate_limited, invalid, unavailable: try again later, or never for this input.
 export function errorFromResponse(status, body) {
@@ -107,11 +117,13 @@ export function readSuggestions(text, list) {
       && isIndex(s.start) && isIndex(s.end) && s.end >= s.start && s.end <= text.length
       && isText(s.original) && isText(s.replacement)
       && (s.reason === undefined || isText(s.reason))
+      && (s.decisionKey === undefined || (isText(s.decisionKey) && s.decisionKey.length <= 200))
       && text.slice(s.start, s.end) === s.original,
     ).map((s, index) => ({
       id: isText(s.id) && s.id.length <= 100 ? s.id : `ai-${s.start}-${s.end}-${index}`,
       source: SOURCES.has(s.source) ? s.source : "ai",
       ...(s.origin === "learning" ? { origin: "learning" } : {}),
+      ...(s.decisionKey === undefined ? {} : { decisionKey: s.decisionKey }),
       category: CATEGORIES.has(s.category) ? s.category : "error",
       start: s.start,
       end: s.end,
@@ -122,6 +134,19 @@ export function readSuggestions(text, list) {
       meaning: isText(s.meaning) ? s.meaning : null,
       ...(isText(s.ipa) || s.ipa === null ? { ipa: s.ipa } : {}),
     }));
+}
+
+// Memory-only answers name the sentences the engine did not know by their
+// zero-based index in the request. Missing or malformed metadata is an
+// unavailable answer, never a guess that every sentence was known.
+export function readUnknown(value, count) {
+  if (!Array.isArray(value) || !Number.isInteger(count) || count < 1) return null;
+  const seen = new Set();
+  for (const index of value) {
+    if (!Number.isInteger(index) || index < 0 || index >= count || seen.has(index)) return null;
+    seen.add(index);
+  }
+  return [...value];
 }
 
 export function readWords(body) {
@@ -153,10 +178,37 @@ function readTodayWords(body) {
   return { day: body.day, words, ownWords };
 }
 
+export function readRevisions(data) {
+  const out = {};
+  if (Number.isSafeInteger(data?.decisionsRevision) && data.decisionsRevision >= 0) out.decisionsRevision = data.decisionsRevision;
+  if (typeof data?.settingsRevision === "string" && data.settingsRevision.length <= 64) out.settingsRevision = data.settingsRevision;
+  return out;
+}
+
 // `resolveOrigin` answers { origin } or { error }, so a missing setting or
-// permission is reported without a request.
-export function createApi({ fetch, resolveOrigin, randomId }) {
-  async function call(path, { method = "GET", body, timeoutMs = DEFAULT_TIMEOUT_MS, context, learnerBound = false } = {}) {
+// permission is reported without a request. `version` and `platform` describe
+// this extension: 0.1.0-alpha.1 and chrome.
+export function createApi({ fetch, resolveOrigin, randomId, version = "", platform = "", now = () => Date.now() }) {
+  const clientLabel = version ? `extension/${version}${platform ? ` (${platform})` : ""}` : "extension";
+  let checkedServer = { origin: null, at: 0, error: null };
+
+  // Runs beside the first request of an operation. A server that is too old to
+  // know the route answers "not found" and stays usable.
+  async function updateNeeded(context) {
+    const target = await resolveOrigin(context?.origin);
+    if (!target.origin) return null;
+    if (checkedServer.origin === target.origin && now() - checkedServer.at < META_TTL_MS) return checkedServer.error;
+    const meta = await call("/api/meta", { context, timeoutMs: META_TIMEOUT_MS });
+    if (!meta.ok && NOT_ANSWERED.has(meta.error)) return null;
+    const side = meta.ok ? outdatedSide(meta.data, version) : null;
+    const error = side === "client" ? "update_extension"
+      // The engine on this computer is part of the Mac app.
+      : side === "server" ? (target.sessionToken ? "update_app" : "update_server") : null;
+    checkedServer = { origin: target.origin, at: now(), error };
+    return error;
+  }
+
+  async function call(path, { method = "GET", body, timeoutMs = DEFAULT_TIMEOUT_MS, context, learnerBound = false, onDispatch } = {}) {
     // A router operation pins its origin before checking the learner. Later
     // requests in that operation must keep using this origin even if settings
     // change while an earlier request is pending.
@@ -190,15 +242,17 @@ export function createApi({ fetch, resolveOrigin, randomId }) {
     if (learnerBound && isText(context?.learnerId) && context.learnerId.trim()) {
       headers["X-Gloss-Learner"] = context.learnerId;
     }
-    // Labels model-backed requests for the server's usage log. It is a header
-    // on the existing host access, not a new permission.
-    headers["X-Gloss-Client"] = "extension";
+    // Names this extension, its version and the browser family to the learner's
+    // own server. It is a header on the existing host access, not a new
+    // permission.
+    headers["X-Gloss-Client"] = clientLabel;
     // Only an engine on this computer gets the app's session token. A custom
     // non-loopback server, or a hosted request, must never see it.
     if (isLoopbackOrigin(target.origin) && isText(target.sessionToken) && target.sessionToken) {
       headers["X-Gloss-Session"] = target.sessionToken;
     }
 
+    onDispatch?.();
     let response;
     try {
       response = await fetch(`${target.origin}${path}`, {
@@ -237,7 +291,15 @@ export function createApi({ fetch, resolveOrigin, randomId }) {
 
   return {
     async me(context) {
-      const result = await call("/api/me", { context });
+      // The version check leaves together with this request, once the access
+      // checks have passed, so it does not delay the answer.
+      let versionCheck = null;
+      const result = await call("/api/me", {
+        context,
+        onDispatch: () => { versionCheck = updateNeeded(context).catch(() => null); },
+      });
+      const outdated = await versionCheck;
+      if (outdated && (result.ok || !NOT_ANSWERED.has(result.error))) return { ok: false, error: outdated };
       if (!result.ok) return result;
       const learnerId = result.data.learner?.id;
       if (!isText(learnerId) || !learnerId.trim()) return { ok: false, error: "unavailable" };
@@ -250,6 +312,7 @@ export function createApi({ fetch, resolveOrigin, randomId }) {
         aiEnabled: result.data.aiEnabled === true,
         byok: result.data.accessMode === "byok",
         ...(Number.isInteger(epoch) && epoch >= 0 ? { textEpoch: epoch } : {}),
+        ...readRevisions(result.data),
         checks: quota && Number.isFinite(quota.used) && Number.isFinite(quota.limit)
           ? { used: quota.used, limit: quota.limit }
           : null,
@@ -316,14 +379,21 @@ export function createApi({ fetch, resolveOrigin, randomId }) {
       };
     },
 
-    async check(text, context, sentences) {
-      const body = withEpoch({ requestId: randomId(), text, ...(context?.fresh ? { fresh: true } : {}) }, context);
+    async check(text, context, sentences, options = {}) {
+      const memoryOnly = options?.memoryOnly === true;
+      if (memoryOnly && context?.fresh) return { ok: false, error: "invalid" };
       if (sentences !== undefined) {
         if (!Array.isArray(sentences) || !sentences.every((sentence) => typeof sentence === "string")) {
           return { ok: false, error: "invalid" };
         }
-        body.sentences = sentences;
       }
+      if (memoryOnly && (!Array.isArray(sentences) || sentences.length < 1)) {
+        return { ok: false, error: "invalid" };
+      }
+      const body = memoryOnly
+        ? withEpoch({ requestId: randomId(), memoryOnly: true, sentences: [...sentences], knownEpoch: 0 }, context)
+        : withEpoch({ requestId: randomId(), text, ...(context?.fresh ? { fresh: true } : {}) }, context);
+      if (!memoryOnly && sentences !== undefined) body.sentences = sentences;
       const result = await call("/api/proofread", {
         method: "POST",
         body,
@@ -343,10 +413,22 @@ export function createApi({ fetch, resolveOrigin, randomId }) {
           return { ok: false, error: "unavailable" };
         }
       }
+      if (memoryOnly) {
+        const unknown = readUnknown(result.data.unknown, sentences.length);
+        if (!unknown) return { ok: false, error: "unavailable" };
+        return {
+          ok: true,
+          textHash,
+          suggestions: readSuggestions(text, result.data.suggestions),
+          unknown,
+          ...readRevisions(result.data),
+        };
+      }
       return {
         ok: true,
         textHash,
         suggestions: readSuggestions(text, result.data.suggestions),
+        ...readRevisions(result.data),
       };
     },
 
@@ -388,6 +470,91 @@ export function createApi({ fetch, resolveOrigin, randomId }) {
       return Number.isInteger(epoch) && epoch >= 0 && (status === "pending" || status === "done")
         ? { ok: true, operationId, epoch, status }
         : { ok: false, error: "unavailable" };
+    },
+
+    // The languages writing checks cover: read, or saved when `languages` is given.
+    async checkLanguages(languages, context) {
+      const result = await call("/api/ai-settings/check-languages", {
+        ...(languages ? { method: "PUT", body: { languages } } : {}), context, learnerBound: true,
+      });
+      if (!result.ok) return result;
+      const { languages: chosen, available } = result.data ?? {};
+      if (!Array.isArray(chosen) || !chosen.every((code) => isText(code, 3)) || !Array.isArray(available)
+        || !available.every((language) => isText(language?.code, 3) && isText(language?.label, 40))) {
+        return { ok: false, error: "unavailable" };
+      }
+      return { ok: true, languages: chosen, available: available.map(({ code, label }) => ({ code, label })), ...readRevisions(result.data) };
+    },
+
+    async checkMemoryState(context) {
+      const result = await call("/api/check-memory/state", { context, learnerBound: true });
+      if (!result.ok) return result;
+      const rev = readRevisions(result.data);
+      const epoch = result.data?.textEpoch;
+      if (rev.decisionsRevision === undefined || rev.settingsRevision === undefined
+        || !(Number.isInteger(epoch) && epoch >= 0)) return { ok: false, error: "unavailable" };
+      return { ok: true, textEpoch: epoch, decisionsRevision: rev.decisionsRevision, settingsRevision: rev.settingsRevision };
+    },
+
+    // One dismissal learned by the extension, posted so every client hides
+    // the same fix. The engine bumps its decisions revision; `knownEpoch`
+    // fences the post to the text epoch the learner was verified under.
+    async checkMemoryDismissed(decisionKey, context) {
+      if (!isText(decisionKey) || decisionKey.length < 1 || decisionKey.length > 200) return { ok: false, error: "invalid" };
+      const epoch = Number.isInteger(context?.knownEpoch) && context.knownEpoch >= 0 ? context.knownEpoch : 0;
+      const result = await call("/api/check-memory/dismissed", {
+        method: "POST",
+        body: { knownEpoch: epoch, decisionKey },
+        context,
+        learnerBound: true,
+      });
+      if (!result.ok) return result;
+      return { ok: true, ...readRevisions(result.data) };
+    },
+
+    // One applied fix, posted so the engine can derive the stored answer for
+    // the corrected sentence in every client. Ranges are relative to the
+    // single `before` sentence. Never sends the field's whole text.
+    async checkMemoryApplied(payload, context) {
+      const before = payload?.before;
+      const edits = payload?.edits;
+      if (!isText(before) || before.length < 1 || before.length > MAX_CHECK_LENGTH
+        || !Array.isArray(edits) || edits.length < 1 || edits.length > 32
+        || edits.some((edit) => !edit || !isIndex(edit.start) || !isIndex(edit.end)
+          || edit.end < edit.start || edit.end > before.length
+          || !isText(edit.replacement) || edit.replacement.length > MAX_CHECK_LENGTH)) {
+        return { ok: false, error: "invalid" };
+      }
+      const epoch = Number.isInteger(context?.knownEpoch) && context.knownEpoch >= 0 ? context.knownEpoch : 0;
+      const result = await call("/api/check-memory/applied", {
+        method: "POST",
+        body: {
+          knownEpoch: epoch,
+          ...(typeof payload.settingsRevision === "string" && payload.settingsRevision.length <= 64
+            ? { settingsRevision: payload.settingsRevision } : {}),
+          before,
+          edits: edits.map(({ start, end, replacement }) => ({ start, end, replacement })),
+        },
+        context,
+        learnerBound: true,
+      });
+      if (!result.ok) return result;
+      return { ok: true, derived: result.data?.derived === true, ...readRevisions(result.data) };
+    },
+
+    async checkMemoryDismissals(since, context) {
+      if (!Number.isSafeInteger(since) || since < 0) return { ok: false, error: "invalid" };
+      const result = await call(`/api/check-memory/dismissed?since=${since}`, { context, learnerBound: true });
+      if (!result.ok) return result;
+      const rev = readRevisions(result.data);
+      const epoch = result.data?.textEpoch;
+      const keys = result.data?.keys;
+      if (rev.decisionsRevision === undefined || !(Number.isInteger(epoch) && epoch >= 0)
+        || !Array.isArray(keys)
+        || keys.some((k) => !isText(k) || k.length < 1 || k.length > 200)) {
+        return { ok: false, error: "unavailable" };
+      }
+      return { ok: true, textEpoch: epoch, ...rev, keys: [...keys] };
     },
 
     async detect(sentences, context) {

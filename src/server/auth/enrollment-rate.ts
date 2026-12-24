@@ -5,7 +5,7 @@ import { RateLimitedError } from "../errors";
 const WINDOW_MS = 60 * 60 * 1000;
 const MAX_BUCKETS = 4096;
 
-export function createEnrollmentLimiter() {
+export function createEnrollmentLimiter(limits: { perIp: number; shared: number } = { perIp: 5, shared: 12 }) {
   const buckets = new Map<string, { count: number; expires: number }>();
   return (request: Request, trustProxyHeaders: boolean, now = Date.now()): void => {
     for (const [key, value] of buckets) if (value.expires <= now) buckets.delete(key);
@@ -18,7 +18,7 @@ export function createEnrollmentLimiter() {
     // One enrollment can arrive several times (a retry after a slow answer,
     // parallel first-visit requests), so the burst bucket allows a handful.
     // The durable per-IP cap in createGuestSession still bounds the day.
-    const limit = ip ? 5 : 12;
+    const limit = ip ? limits.perIp : limits.shared;
     const retryAfterMs = current ? current.expires - now : WINDOW_MS;
     if ((current?.count ?? 0) >= limit) throw new RateLimitedError(retryAfterMs);
     if (!current && buckets.size >= MAX_BUCKETS) throw new RateLimitedError(WINDOW_MS);

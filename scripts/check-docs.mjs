@@ -3,7 +3,7 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 
 const root = process.cwd();
-const markdownFiles = ["README.md", "ARCHITECTURE.md", "SELF_HOSTING.md"];
+const markdownFiles = ["README.md", "ARCHITECTURE.md", "SELF_HOSTING.md", "CONTRIBUTING.md", "SECURITY.md"];
 const docsRoot = path.join(root, "docs");
 const packageJson = JSON.parse(readFileSync(path.join(root, "package.json"), "utf8"));
 const errors = [];

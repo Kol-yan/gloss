@@ -166,6 +166,35 @@ async function clickApplyWithMouse(page: Page, cdp: CDPSession): Promise<void> {
   await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
 }
 
+// After an edit, the local recheck lands a moment later and replaces the
+// suggestions; a card that was opened for the old ones closes when it does.
+// A person simply hovers again, so the test does the same: it opens the card,
+// waits long enough for a pending recheck to land, and only goes on once the
+// card is still there.
+async function hoverWordUntilCardSettles(
+  page: Page,
+  target: Page | Frame,
+  words: Rect[],
+  scope: Scope,
+  cdp: CDPSession,
+): Promise<void> {
+  const acceptName = `Accept: ${WORD} to ${FIXED}`;
+  const cardStays = async () => (await accessibilityNodes(cdp)).some((node) =>
+    node.role?.value === "button" && node.name?.value === acceptName);
+  for (let attempt = 0; attempt < 6; attempt += 1) {
+    await page.mouse.move(2, 2);
+    await hoverWord(page, target, words, scope);
+    try {
+      await expect.poll(cardStays, { timeout: 4_000 }).toBe(true);
+      await page.waitForTimeout(800);
+      if (await cardStays()) return;
+    } catch {
+      // The card did not open or closed again: hover once more.
+    }
+  }
+  throw new Error("The suggestion card did not stay open after the recheck");
+}
+
 async function settle(target: Page | Frame): Promise<void> {
   await target.evaluate(() => new Promise<void>((resolve) => {
     requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
@@ -471,7 +500,11 @@ function collectLineNodes(node: CdpNode, scope: Scope, out: Array<{ node: CdpNod
   if (node.contentDocument) collectLineNodes(node.contentDocument, "iframe", out);
   const attributes = node.attributes ?? [];
   const index = attributes.indexOf("class");
-  if (node.backendNodeId && index >= 0 && attributes[index + 1]?.split(/\s+/u).includes("gs-line")) {
+  const classes = index >= 0 ? attributes[index + 1]?.split(/\s+/u) ?? [] : [];
+  // Pending sentence markers can satisfy a line-count wait before the
+  // resolved word suggestion arrives. Geometry checks must measure the
+  // committed underline, not that temporary whole-sentence status marker.
+  if (node.backendNodeId && classes.includes("gs-line") && !classes.includes("is-waiting")) {
     out.push({ node, scope });
   }
 }
@@ -1284,8 +1317,7 @@ test("mouse Apply changes the right text after an edit above in a textarea", asy
     await settle(page);
     const { words } = await measureField(cdp, page, "#apply-edit-textarea", "main", "apply edited textarea");
     const before = await field.inputValue();
-    await hoverWord(page, page, words, "main");
-    await waitForCard(cdp);
+    await hoverWordUntilCardSettles(page, page, words, "main", cdp);
     await clickApplyWithMouse(page, cdp);
     await expect(field).toHaveValue(before.replace(WORD, FIXED));
   } finally {
@@ -1313,8 +1345,7 @@ test("mouse Apply changes the right text after an edit above in a contenteditabl
     await settle(page);
     const { words } = await measureField(cdp, page, "#apply-edit-rich", "main", "apply edited contenteditable");
     const before = await field.evaluate((element) => element.textContent ?? "");
-    await hoverWord(page, page, words, "main");
-    await waitForCard(cdp);
+    await hoverWordUntilCardSettles(page, page, words, "main", cdp);
     await clickApplyWithMouse(page, cdp);
     await expect.poll(() => field.evaluate((element) => element.textContent ?? ""))
       .toBe(before.replace(WORD, FIXED));
@@ -1335,8 +1366,7 @@ test("mouse Apply changes the right text after a trusted edit before the word in
     await settle(page);
     const { measurements, words } = await measureField(cdp, page, "#apply-edit-input", "main", "apply input edit above");
     const before = await field.inputValue();
-    await hoverWord(page, page, words, "main");
-    await waitForCard(cdp);
+    await hoverWordUntilCardSettles(page, page, words, "main", cdp);
     await clickApplyWithMouse(page, cdp);
     await expect(field).toHaveValue(before.replace(WORD, FIXED));
     expectStable(measurements, "apply input edit above");

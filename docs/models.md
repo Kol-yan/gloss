@@ -9,53 +9,62 @@ provider.
 
 | Job | Tier | Hosted model | Code |
 |---|---|---|---|
-| Evaluate open-ended word-engine answers | smart | Muse Spark 1.3 (`muse-spark-1.3`) | `src/server/practice/output-evaluation.ts` |
-| Evaluate saved-expression practice attempts | smart | Muse Spark 1.3 (`muse-spark-1.3`) | `src/server/practice/evaluation.ts`, `src/server/practice/attempts.ts` |
+| Evaluate open-ended word-engine answers | fast | `openai/gpt-oss-120b` via OpenRouter | `src/server/practice/output-evaluation.ts` |
 | Tidy dictated text | fast | `openai/gpt-oss-120b` via OpenRouter | `src/server/dictation/service.ts` |
 | Batch speech-to-text | speech | Muse Voice Transcribe 1.0 (`muse-voice-transcribe-1.0`) | `src/server/models/meta-asr.ts` |
 | Realtime dictation | speech | Muse Voice Transcribe 1.0 (`muse-voice-transcribe-1.0`) | `src/server/models/meta-realtime-asr.ts` |
 | Flag sentences after a typing pause | fast | `openai/gpt-oss-120b` via OpenRouter | `src/server/detect` |
 | Proofread | fast | `openai/gpt-oss-120b` via OpenRouter | `src/server/proofread` |
-| Write a practice situation | fast | `openai/gpt-oss-120b` via OpenRouter | `src/server/practice/tasks.ts` |
 | Generate practice exercises | fast | `openai/gpt-oss-120b` via OpenRouter | `src/server/practice/exercise-pool.ts` |
 | Translate a practice meaning | fast | `openai/gpt-oss-120b` via OpenRouter | `src/server/practice/translations.ts` |
 
-For hosted-funded learners, the smart-tier and speech models use the Meta
-API as their provider, while the fast tier uses the operator's OpenRouter account. Operators can
+For hosted-funded learners, speech models (and the smart tier, which no job uses
+now) use the Meta API as their provider, while the fast tier uses the operator's OpenRouter account. Operators can
 set `OPENROUTER_FAST_MODEL` to a text model in the local price table or to the
 supported `openai/gpt-oss-120b:floor` and
 `openai/gpt-oss-120b:nitro` routes. Unknown model IDs and unpriced presets are
 refused. If price overrides are configured, each can raise but not lower the
 listed model's table price; a price override does not enable an unknown model.
 Visitors who bring their own keys can choose a provider and model for each task
-in AI Settings (see [Visitor keys](#visitor-keys)).
+in the Mac app (see [Visitor keys](#visitor-keys)). In the web app a visitor
+adds an OpenRouter key and gloss uses its default models.
 
-## The smart tier: evaluating practice responses
+### A verified BYOK starting point: GPT-OSS 120B on Groq
+
+For learners who bring their own key, the verified execution catalog
+includes GPT-OSS 120B on Groq for the Writing and Practice text tasks
+(proofreading, sentence detection and exercise
+generation, evaluation of open-ended answers, practice translations, and
+dictation clean-up). Choose it per task in AI Settings. It does not cover
+speech-to-text, and Groq free plans may apply daily rate limits.
+
+## Evaluating practice responses
 
 The regular word-engine session checks choice and recall answers in code. It
 sends only its open-ended `define_in_own_words` and `use_in_sentence` responses
 to `src/server/practice/output-evaluation.ts`; the model returns a checklist
-and suggested rewrite, and code computes the verdict. A separate
-saved-expression practice path accepts a written task and then a spoken task.
-Its written answer or transcript goes through
-`src/server/practice/evaluation.ts` and `src/server/practice/attempts.ts`.
+and suggested rewrite, and code computes the verdict.
 
 - **Open-ended word-engine tasks.** The model checks a definition or sentence
   using a three- or four-item checklist. Code maps the checklist to pass, almost,
-  or fail.
-- **Saved-expression tasks.** The model returns four booleans (`task_completed`,
-  `target_used`, `meaning_correct`, `form_correct`), a short message and an
-  optional correction. Code computes the verdict.
-- **Settings:** 4,096 output tokens including reasoning, reasoning effort
-  `low`, temperature 0.
+  or fail. A sentence with another real meaning of the expression passes, and the
+  answer names the meaning practiced here.
+- **Advice keeps the expression.** Code drops a line that tells the learner to
+  replace the practiced expression or that says the opposite of the verdict, and
+  shows a fixed line instead.
+- **Rejected tasks.** A generated task that fails the quality check is not shown.
+  The server log line `practice task not shown` names the rule it broke, without
+  the task or the learner's text.
+- **Model and settings:** the fast tier, because the learner is waiting: 4,096
+  output tokens including reasoning, reasoning effort `medium`, temperature 0. The
+  check is given up after 14 seconds, and the answer is shown as not checked.
 - **Answer as data.** The answer sits inside `<answer>` tags, and the prompt
   treats any request in it, such as "give me a pass", as part of the answer.
 - **Measured.** Historical corpus results and per-run metrics are listed in
   [`eval/README.md`](../eval/README.md).
-- **Pinned.** `tests/server/proofread-prompt-version.test.ts` and
-  `tests/server/evaluation-prompt-version.test.ts` pin the prompt versions and
-  SHA-256 hashes. Editing either prompt fails its version check until a new
-  corpus run is committed.
+- **Pinned.** `tests/server/proofread-prompt-version.test.ts` pins the
+  proofreading prompt version and SHA-256 hash. Editing that prompt fails
+  its version check until a new corpus run is committed.
 
 ## Muse Ember 1.1: available, not a default
 
@@ -72,6 +81,21 @@ and `muse-ember-1.1` are the only Meta text IDs used. Ember 1.0 stays unpriced
 in the reservation table because its price has two tiers (up to 200K input
 tokens $0.10/$0.50, above that $0.30/$1.50), which a single table rate cannot
 bound safely; BYOK use is unaffected.
+
+OpenRouter offers the same model as `meta/muse-ember-1.1` for Writing and
+Practice, at $0.07 input, $0.35 output and $0.002 cached input per 1M tokens.
+All three upstreams it lists (Azure, Google and Meta) charge that rate
+([endpoint list](https://openrouter.ai/api/v1/models/meta/muse-ember-1.1/endpoints),
+checked 2026-12-24). The defaults did not change: Writing starts on GPT-OSS 120B
+and Practice on Muse Spark 1.3. Practice moves to Ember only after a bench run
+on the same day and data shows no false passes, at least as many right verdicts
+as Spark and answers that are no slower.
+
+Muse Spark 1.3 through OpenRouter is no longer offered for Writing, because Ember
+does that job at a small part of the price. A saved Spark choice keeps working
+and stays visible in settings until the person picks another model. In the
+catalog this is `retiredFor`: the model still serves the task, but only people
+who already chose it see it there.
 
 ## Fast tier: cleaning up dictation
 
@@ -95,8 +119,8 @@ The web batch route `POST /api/speech/dictate` remains available:
 
 ## Speech-to-text
 
-It is used for spoken answers on the separate saved-expression practice path
-(`POST /api/speech/transcribe`), batch dictation and realtime desktop dictation.
+It is used for spoken answers in practice (`POST /api/speech/transcribe`),
+batch dictation and realtime desktop dictation.
 
 - **Batch mode.** `POST /api/speech/transcribe` and `/api/speech/dictate` send
   one complete WAV recording. `PUSH_TO_TALK` mode returns the whole transcript
@@ -127,16 +151,20 @@ It is used for spoken answers on the separate saved-expression practice path
 ## The fast tier: routine text jobs
 
 Detection follows eligible typing pauses, proofreading runs when requested,
-practice preparation can generate an eight-exercise pool, and missing practice
-translations are requested once and cached. The separate `POST /api/practice/tasks`
-route can generate a practice situation. These structured jobs use the fast
-tier, while answer evaluation uses the smart tier. The price table in
+practice preparation asks for three exercises of the one kind a word needs next,
+and missing practice translations are requested once and cached. These structured
+jobs and answer evaluation use the fast tier. Practice asks for low reasoning
+effort when it prepares tasks: a round has up to three words in preparation at
+once (one on a learner's own key, which takes two calls at a time). A task that is
+not ready within two seconds of the learner's request (six at the start of a
+round) is replaced by one built from the starter set without a model. The price
+table in
 `src/server/models/prices.ts` shows the gap:
 
 | Model | Input, USD per 1M tokens | Output, USD per 1M tokens |
 |---|---|---|
 | Muse Spark 1.3 | 1.25 | 4.25 |
-| Muse Ember 1.1 | 0.07 | 0.35 |
+| Muse Ember 1.1, from Meta or through OpenRouter | 0.07 | 0.35 |
 | Muse Ember 1.0, up to 200K input tokens (higher rates above that) | 0.10 | 0.50 |
 | `openai/gpt-oss-120b`, range of listed providers | 0.03–0.35 | 0.107–0.95 |
 | `openai/gpt-oss-120b`, bound used for reservations | 0.70 | 1.90 |
@@ -172,38 +200,40 @@ as a timeout, stays counted at its worst case.
 The operator's hosted fast model must be a priced table entry or one of the
 supported `gpt-oss-120b` routes using the table bound; configured price
 overrides may only raise that bound. BYOK text calls may use a verified catalog
-model without a local price entry. For these calls Gloss sends no OpenRouter
+model without a local price entry. For these calls gloss sends no OpenRouter
 `max_price` and has no local per-call money bound. BYOK still observes the
 global AI switch, request-size and role limits, and the cap of two active calls
-per learner and provider connection; Gloss has no per-minute BYOK reservation
+per learner and provider connection; gloss has no per-minute BYOK reservation
 cap. BYOK bypasses hosted daily quotas and hosted spending ceilings.
 
-Adapters do not retry ordinary failures. A recognized provider credits or
-quota exhaustion answer can retry one BYOK call once on the learner's chosen
-backup for that task. Hosted fast-tier OpenRouter requests also allow
+Adapters do not retry ordinary failures. When a provider
+hits a limit or stops answering, one BYOK call can be retried once on the learner's
+chosen fallback for that task. Hosted fast-tier OpenRouter requests also allow
 OpenRouter's own throughput routing to fall back across providers.
 
 Current daily quotas per learner (`src/server/config.ts`):
 
-| Profile | `proofread` | `detect` | `evaluate` | `asrSeconds` |
-|---|---:|---:|---:|---:|
-| `guest` | 30 | 30 | 3 | 300 |
-| `local` | 30 | 150 | 3 | 300 |
-| `pilot` | 20 | 100 | 12 | 180 |
-| `judge` | 30 | 30 | 30 | 300 |
-| `owner` | 200 | 200 | 100 | 1800 |
+| Profile | `proofread` | `detect` | `practice` | `evaluate` | `asrSeconds` |
+|---|---:|---:|---:|---:|---:|
+| `guest` | 30 | 30 | 112 | 3 | 300 |
+| `local` | 30 | 150 | 280 | 40 | 300 |
+| `pilot` | 20 | 100 | 280 | 12 | 180 |
+| `judge` | 30 | 30 | 280 | 30 | 300 |
+| `owner` | 200 | 200 | 560 | 100 | 1800 |
 
 The `local` profile applies only when the operator explicitly enables guest
-access on a loopback-only local server; it raises the `detect` allowance while
+access on a loopback-only local server; it raises the `detect`, `practice` and `evaluate` allowances while
 keeping the other limits the same as `guest`. Daily limits count operations
 except `asrSeconds`: batch recordings round up to whole seconds, while realtime
 dictation reserves quota in blocks of up to 10 seconds.
 The role-to-quota mapping is:
 
 - `proofread` and dictation clean-up count as `proofread`;
-- sentence detection, saved-expression suggestions, practice exercise
-  generation, practice quality checks, and practice translations count as
-  `detect`;
+- sentence detection and saved-expression suggestions count as `detect`;
+- practice exercise generation, practice quality checks, practice translations
+  and word meanings count as `practice`, so a round never uses up the checks
+  in the editor. One round needs at most 56 units
+  (`PRACTICE_UNITS_PER_ROUND`), and the limits are whole rounds;
 - practice situation construction and answer evaluation count as `evaluate`;
 - practice speech transcription and dictation speech recognition count as
   `asrSeconds`.
@@ -215,31 +245,61 @@ checks.
 
 Each role in code keeps only its output contract (tier, token and sampling
 settings); the model itself comes from the task that the role maps to. There
-are three tasks: dictation (spoken input), writing (routine text work such as
-proofreading, detection and dictation clean-up), and practice (exercise
-building and answer evaluation).
+are four tasks: dictation (spoken input), writing (routine text work such as
+proofreading, detection and dictation clean-up), practice (exercise building)
+and answers (the review of open answers). Answers uses the practice choice until
+a learner chooses another model for it.
 
-AI Settings groups providers into Dictation and Text. The screen lists Soniox,
-Vercel AI Gateway and Groq under Dictation, with Meta under More. Text lists
-Groq and OpenRouter, with OpenAI, Google Gemini, Cerebras, Mistral AI, DeepSeek
-and Meta under More; it also lets a learner add an OpenAI-compatible custom
-endpoint for Writing and Practice. These are screen choices, and the screen can
-save choices that the current model dispatcher cannot run.
+The Mac app groups providers into Dictation and Text and shows the rest under
+More, together with an OpenAI-compatible custom endpoint (public `https` only)
+and a [local model](#local-models). A learner may use any text model of a
+connected provider. For a model gloss has not checked, the app makes one short
+test request after the choice and says whether it works. Custom and local models
+serve text only.
 
-For BYOK text tasks, a saved choice runs only when its provider and model are in
-the verified execution catalog for that task. The custom endpoint and the
-screen-only text models (Groq Qwen 3.8, OpenAI GPT-4.1 mini, Cerebras
-GPT-OSS 120B, Mistral Small and DeepSeek Flash) are not in that catalog and are
-rejected before a model request.
-Dictation dispatch currently accepts verified Meta or OpenRouter models only;
-the Soniox, Vercel AI Gateway and Groq choices shown in Settings are not
-executable. For each task, a learner can save a main model and an optional
-different backup. The dispatcher maps each role to its task (one saved role
-override can change that mapping), then uses the task's main model. A BYOK
-backup is tried once only after a recognized provider credits or quota
-exhaustion error; other errors do not trigger it. Dictation main and backup
-choices are subject to the Meta/OpenRouter restriction above. Hosted-funded
-learners use the operator's configured Meta and OpenRouter routes.
+For each task a learner can save a main model and an optional different
+fallback. The fallback is tried once, when the main model hits a limit or stops
+answering. Hosted-funded learners use the operator's configured Meta and
+OpenRouter routes.
+
+## Local models
+
+gloss can use a model on your own computer through the OpenAI-compatible API of
+[Ollama](https://docs.ollama.com/openai) or
+[LM Studio](https://lmstudio.ai/docs/developer/openai-compat).
+
+| Program | Address | Start it |
+|---|---|---|
+| Ollama | `http://127.0.0.1:11434/v1` | open the app, or `ollama serve` |
+| LM Studio | `http://127.0.0.1:1234/v1` | **Developer** tab, or `lms server start` |
+
+**Quality depends on the model, and we have not measured it.** The corpus results
+in this file belong to the cloud models named beside them. A small local model can
+miss mistakes, suggest wrong fixes or answer in a format gloss cannot read. gloss
+has been tested against stand-ins for both programs, not with real local models.
+
+- **Choosing.** Text checking, practice preparation and answer review each have
+  their own choice. gloss lists the models your server reports; you can also type
+  a name. LM Studio lists every downloaded model only while its just-in-time
+  loading is on. A local model cannot do dictation, but it can tidy dictated text.
+- **Context.** Give the model at least 8,192 tokens. Ollama may start with 4,096:
+  `OLLAMA_CONTEXT_LENGTH=8192 ollama serve`. Models that think at length before
+  they answer may run out of time.
+- **Cost and limits.** Requests are counted in Usage at $0. Daily quotas and spend
+  caps do not apply; `AI_ENABLED=false` still stops them.
+- **Time.** gloss waits up to 75 seconds, because the first request may load the
+  model. Tidying dictation keeps its short limit. The browser extension gives up
+  sooner, so start the model before you write there.
+- **When it does not answer.** gloss says whether the server is off, the model is
+  missing or not loaded, the answer was too slow or the format was wrong, and
+  what to do. Checks on the device keep working, and a practice round goes on with
+  tasks made without a model. A fallback is used if you chose one.
+- **Key.** Optional. Without one, no `Authorization` header is sent.
+- **Where it may connect.** The Mac app may use an address on this computer or in
+  your network. A server uses only the addresses its operator listed in
+  `GLOSS_LOCAL_MODEL_ADDRESSES`. Plain `http` is accepted only for private
+  addresses, and link-local and cloud metadata addresses are always refused. See
+  [Self-hosting](../SELF_HOSTING.md).
 
 ## Learner text and model output
 
@@ -253,26 +313,32 @@ learners use the operator's configured Meta and OpenRouter routes.
 ## Visitor keys
 
 A visitor without an invite can start a separate BYOK workspace with an
-OpenRouter key (`POST /api/access/byok`). The access request checks the key's
-format in the transient `X-Gloss-Provider-Key` header but does not test or store
-it. To use OpenRouter after creating the workspace, add its key in AI Settings.
-Keys added there are tested first, then stored per learner and provider,
+OpenRouter key (`POST /api/access/byok`). The access request reads the key from
+the transient `X-Gloss-Provider-Key` header and asks OpenRouter about it with one
+free request. A refused key is not accepted; if OpenRouter cannot be reached, the
+key is accepted and the page says that it was not checked. The server does not
+store the key. The key stays in the browser, which sends the same header with each request
+that needs a model: writing checks, suggestions, practice and speech. The server
+uses it for that request and for the work the request starts, such as preparing
+the rest of a practice round, and never stores or logs it. If the server stops
+halfway, the next request brings the key again and preparation goes on.
+
+The header counts only for a BYOK learner without keys saved in AI Settings, and
+never in the Mac app's engine. It always uses the default OpenRouter models.
+
+Keys added in AI Settings are tested first, then stored per learner and provider,
 encrypted with AES-256-GCM. The server sends each plaintext key only to its
 matching provider; keys are not returned in API responses, logs or journal
 exports. The encryption secret is `GLOSSY_KEY_SECRET` or a generated file
 beside the database; see [Self-hosting](../SELF_HOSTING.md).
 
-A provider key can make rows appear in AI Settings, but a visible row is not
-necessarily executable. For BYOK text tasks, choose a provider/model pair in
-the verified execution catalog. Testing a custom endpoint only checks its
-`/models` listing; it does not enable task dispatch through that endpoint.
 OpenRouter requests ask it to prefer providers that deny data collection. This
 is a routing preference, not verified zero retention.
 
-BYOK calls have no Gloss daily quotas or operator daily/period spending
+BYOK calls have no gloss daily quotas or operator daily/period spending
 ceilings. They still pass the global AI switch and request-size and role limits,
-with at most two active calls per learner/provider connection and no Gloss
-per-minute reservation cap. Unpriced BYOK models have no Gloss per-call money
+with at most two active calls per learner/provider connection and no gloss
+per-minute reservation cap. Unpriced BYOK models have no gloss per-call money
 bound. BYOK usage does not count against hosted budgets. A missing or failing
 visitor key never falls back to the operator's credentials.
 
@@ -287,13 +353,10 @@ Opening Learning sends qualifying current text; the server also supplies up to
 30 saved expression texts and meanings to the provider. For open-ended
 word-engine tasks, evaluation receives the task type, target expression, meaning,
 optional part of speech, and learner response; fixed-choice and recall answers
-are checked in code. The separate saved-expression evaluator receives its task
-and written response or transcript. A requested practice translation sends the
-English target word, its English meaning, and the selected language. In the
-separate saved-expression practice path, the web app posts a WAV recording for
-transcription; dictation also posts audio for transcription. The practice
-transcript can be confirmed or edited, then sent to the saved-expression
-evaluator and stored with the attempt; raw audio is not stored. Extension
+are checked in code. A requested practice translation sends the
+English target word, its English meaning, and the selected language. In
+practice, the web app posts a WAV recording for transcription; dictation
+also posts audio for transcription. Raw audio is not stored. Extension
 requests use the same server routes for eligible text; the extension does not
 send the page address, title, or referrer. See
 [the learning loop](learning-loop.md#7-text-sent-for-learning-features) and

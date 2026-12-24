@@ -12,7 +12,7 @@ import {
 
 // The epoch half of the Mac production path: at a positive text epoch
 // ambient batches wait for a fresh qualifying action, a deliberate retry
-// re-authorizes its exact scope with fresh:true, and a 409 drops every
+// re-authorizes its exact scope by reason and never sends fresh, and a 409 drops every
 // answer from the forgotten texts. No network, no model, no Tauri.
 
 const TEXT = "She go home. We was there.";
@@ -89,7 +89,7 @@ function harness(proofread: (args: Record<string, unknown>) => unknown) {
 }
 
 function request(over: Record<string, unknown> = {}) {
-  return { token: 5, generation: 1, text: TEXT, elapsedMs: 900, ...over };
+  return { token: 5, generation: 1, text: TEXT, elapsedMs: 900, origin: "typing", ...over };
 }
 
 const readyEmpty = () => ({ status: "ready", suggestions: [], textHash: "h" });
@@ -101,6 +101,7 @@ describe("epoch and authorization on the wire", () => {
       generation: 1,
       text: TEXT,
       elapsedMs: 900,
+      origin: "typing",
     });
     expect(parseLocalCheckRequest(request({ textEpoch: 2, authorized: [{ sentence: "a.", occurrence: 0 }] }))).toMatchObject({
       textEpoch: 2,
@@ -122,26 +123,28 @@ describe("epoch and authorization on the wire", () => {
 });
 
 describe("ambient sends at a positive epoch", () => {
-  it("sends the other sentence at 800 ms and the caret sentence at 2500 ms", async () => {
+  it("sends the other sentence at 1500 ms and the caret sentence at 4000 ms", async () => {
     const h = harness(readyEmpty);
-    h.emit(LOCAL_CHECK_EVENT, request({ elapsedMs: 0, caret: TEXT.length }));
+    const unfinished = "She go home. We was there";
+    const unfinishedSentences = splitSentences(unfinished).map((sentence) => sentence.text);
+    h.emit(LOCAL_CHECK_EVENT, request({ text: unfinished, elapsedMs: 0, caret: unfinished.length }));
     await h.flush();
-    h.advance(799);
+    h.advance(1499);
     expect(h.proofreads()).toHaveLength(0);
     h.advance(1);
     await h.flush();
-    expect(h.proofreads().map(({ args }) => args.sentences)).toEqual([[SENTENCES[0]]]);
-    h.advance(1699);
+    expect(h.proofreads().map(({ args }) => args.sentences)).toEqual([[unfinishedSentences[0]]]);
+    h.advance(2499);
     expect(h.proofreads()).toHaveLength(1);
     h.advance(1);
     await h.flush();
-    expect(h.proofreads().map(({ args }) => args.sentences)).toEqual([[SENTENCES[0]], [SENTENCES[1]]]);
+    expect(h.proofreads().map(({ args }) => args.sentences)).toEqual([[unfinishedSentences[0]], [unfinishedSentences[1]]]);
     h.stop.dispose();
   });
 
   it("holds a 501-sentence field at a restored epoch and checks only the authorized occurrence", async () => {
     const h = harness(readyEmpty);
-    const sentences = Array.from({ length: 501 }, (_, index) => `W${index.toString().padStart(3, "0")} saw.`);
+    const sentences = Array.from({ length: 501 }, (_, index) => `W${index.toString().padStart(3, "0")} I go.`);
     const hidden = sentences.join(" ");
     expect(hidden.length).toBeLessThan(6000);
     h.emit(LOCAL_CHECK_EVENT, request({ text: hidden, textEpoch: 1 }));
@@ -200,7 +203,7 @@ describe("ambient sends at a positive epoch", () => {
     h.stop.dispose();
   });
 
-  it("a deliberate retry re-authorizes its exact scope with fresh:true", async () => {
+  it("a deliberate retry re-authorizes its exact scope without fresh (T11)", async () => {
     const h = harness(readyEmpty);
     h.emit(LOCAL_CHECK_EVENT, request({ textEpoch: 1, authorized: [] }));
     await h.flush();
@@ -213,7 +216,9 @@ describe("ambient sends at a positive epoch", () => {
     h.runTimers();
     await h.flush();
     expect(h.proofreads()).toHaveLength(1);
-    expect(h.proofreads()[0].args).toMatchObject({ knownEpoch: 1, fresh: true });
+    expect(h.proofreads()[0].args).toMatchObject({ knownEpoch: 1, sentences: SENTENCES, reason: "retry" });
+    expect(h.proofreads()[0].args).not.toHaveProperty("fresh");
+    expect(h.proofreads()[0].args).not.toHaveProperty("memoryOnly");
     h.stop.dispose();
   });
 

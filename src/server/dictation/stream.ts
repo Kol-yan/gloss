@@ -1,6 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { ModelRequestClient } from "../usage/request-telemetry";
-import { isSameOriginPost } from "../auth/origin";
 import { hashToken } from "../auth/tokens";
 import { getSessionCookieName, type Learner } from "../auth/sessions";
 import { getBudgetStatus, getQuotaUsage, isAiEnabled, markUnknown, reserve, settle } from "../budget";
@@ -198,10 +197,6 @@ export function sessionFingerprintFromRequest(request: Request): string {
   } catch {
     throw new UnauthorizedError();
   }
-}
-
-export function requestHasAllowedOrigin(request: Request): boolean {
-  return isSameOriginPost(request);
 }
 
 export async function startSpeechStream(

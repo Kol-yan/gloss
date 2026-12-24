@@ -76,12 +76,12 @@ const STATE_TEXT: Record<(typeof FIXTURES)[number], string> = {
   cloze: "Complete the sentence",
   "meaning-recognition": "Meaning in context",
   "definition-match": "Match the definition",
-  "collocation-fill": "Complete the phrase",
+  "collocation-fill": "Complete the sentence",
   "meaning-to-word": "Recall the expression",
   "context-recall": "Recall from context",
-  "example-completion": "Complete the example",
-  "define-in-own-words": "Explain the expression",
-  "use-in-sentence": "Use the expression",
+  "example-completion": "Complete the sentence",
+  "define-in-own-words": "Explain in your own words",
+  "use-in-sentence": "Use it in a sentence",
   "hint-1": "Word structure",
   "hint-2": "Common phrases",
   "hint-3": "Compare with",
@@ -90,19 +90,19 @@ const STATE_TEXT: Record<(typeof FIXTURES)[number], string> = {
   "two-hints": "Complete the sentence",
   correct: "Correct",
   "sparse-answer": "Correct",
-  review: "Review",
-  "new-word": "New to practice",
-  "hidden-word": "Hidden from practice",
-  "reactions-open": "Too easy",
-  familiarity: "How familiar was this expression before today?",
+  review: "Not quite",
+  "new-word": "Correct",
+  "hidden-word": "Hidden from practice.",
+  "reactions-open": "Correct",
+  familiarity: "How well did you know it before today?",
   "model-feedback": "Your explanation captures the main idea.",
-  loading: "Opening your next exercise.",
+  loading: "Getting your next word…",
   "first-ready": "Meaning in context",
-  end: "6 of 8 answers correct",
+  end: "6 of 8 correct",
   "word-of-day": "Word of the day",
   "quota-answer": "Not checked",
-  waiting: "Your next exercise is getting ready.",
-  "round-wait": "Practice complete",
+  waiting: "Getting your next word…",
+  "round-wait": "6 of 8 correct",
 };
 
 // Waits for the document, web fonts and two paint frames, so a screenshot never
@@ -134,16 +134,15 @@ test.describe("practice screen states", () => {
 
         await expect(session).toBeVisible();
         await waitForSettled(page);
-        await expect(session.getByText(STATE_TEXT[name], { exact: name !== "model-feedback" })).toBeVisible();
-        if (name !== "loading" && name !== "end" && name !== "waiting" && name !== "round-wait") {
-          await expect(session.getByRole("link", { name: "Exit practice" })).toHaveAttribute("href", "/");
-        }
+        const stateText = session.getByText(STATE_TEXT[name], { exact: name !== "model-feedback" });
+        await expect(name === "quota-answer" ? stateText.first() : stateText).toBeVisible();
+        await expect(page.getByRole("link", { name: "Exit practice" })).toHaveAttribute("href", "/editor");
         if (name === "word-of-day") {
-          await expect(session.getByText("At work, describe a delay in one sentence.", { exact: true })).toBeVisible();
-          await expect(session.getByRole("textbox", { name: "Your answer" })).toBeVisible();
+          await expect(session.getByText("One person signs every order, so the whole team is waiting.", { exact: true })).toBeVisible();
+          await expect(session.getByRole("textbox", { name: "Write one sentence about this with \u201Cbottleneck\u201D." })).toBeVisible();
         }
         if (name === "quota-answer") {
-          await expect(session.getByText("Not checked", { exact: true })).toBeVisible();
+          await expect(session.getByText("Not checked", { exact: true }).first()).toBeVisible();
           await expect(session.getByText("The review schedule stays the same.", { exact: true })).toBeVisible();
           await expect(session).not.toContainText("Review");
           await expect(session).not.toContainText("___");
@@ -179,7 +178,7 @@ test.describe("practice screen states", () => {
         }
         if (name === "sparse-answer") {
           await expect(session.getByText("Translation:", { exact: false })).toHaveCount(0);
-          await expect(session.getByRole("button", { name: /Pronounce/ })).toHaveCount(0);
+          await expect(session.getByRole("button", { name: /Pronounce/ }).first()).toBeVisible();
           await expect(session.getByText("Example", { exact: true })).toHaveCount(0);
           await expect(session.getByText("Call me ___ when you arrive.", { exact: true })).toHaveCount(0);
         }
@@ -201,12 +200,11 @@ test.describe("practice screen states", () => {
 test("starting another round shows the waiting state while its first task prepares", async ({ practicePage: page }) => {
   const session = page.getByRole("region", { name: "Practice session" });
   await page.goto(appUrl("/practice?fixture=round-wait"));
-  await expect(session.getByRole("heading", { name: "6 of 8 answers correct" })).toBeVisible();
+  await expect(session.getByRole("heading", { name: "6 of 8 correct" })).toBeVisible();
 
   await page.getByRole("button", { name: "Start another round" }).click();
 
-  await expect(session.getByRole("progressbar", { name: "0 of 8 exercises ready" })).toBeVisible();
-  await expect(session.getByText("Your next exercise is getting ready.", { exact: true })).toBeVisible();
+  await expect(session.getByText("Getting your next word…", { exact: true })).toBeVisible();
 });
 
 test("does not reuse untrusted browser hints after loading the resumed exercise", async ({ practicePage: page }) => {
@@ -229,22 +227,22 @@ test("does not reuse untrusted browser hints after loading the resumed exercise"
   await waitForSettled(page);
   const session = page.getByRole("region", { name: "Practice session" });
   const hints = session.getByRole("list", { name: "Hints shown" });
-  await expect(page.getByRole("button", { name: "Check answer" })).toBeVisible();
+  await expect(page.getByRole("button", { name: /^Check/ })).toBeVisible();
   await expect(hints.locator("li")).toHaveCount(0);
   await expect(session).not.toContainText("Word structure: con- (together) + cise (cut)");
 
   await page.reload();
   await waitForSettled(page);
-  await expect(page.getByRole("button", { name: "Check answer" })).toBeVisible();
+  await expect(page.getByRole("button", { name: /^Check/ })).toBeVisible();
   await expect(hints.locator("li")).toHaveCount(0);
   await expect(session).not.toContainText("a ___ summary; ___ writing");
 });
 
-test("Exit practice returns home and leaves the session unfinished", async ({ practicePage: page }) => {
+test("Exit practice goes to the editor and leaves the session unfinished", async ({ practicePage: page }) => {
   await page.goto(appUrl("/practice?fixture=meaning-recognition"));
   await waitForSettled(page);
   await page.getByRole("link", { name: "Exit practice" }).click();
-  await expect(page).toHaveURL(/\/$/);
+  await expect(page).toHaveURL(/\/editor$/);
 });
 
 test("practice keyboard shortcuts select, check, continue, hint and submit free answers", async ({ practicePage: page }) => {
@@ -262,6 +260,7 @@ test("practice keyboard shortcuts select, check, continue, hint and submit free 
   await expect(choices.nth(2)).toBeChecked();
   await page.keyboard.press("Enter");
   await expect(session.getByText("Correct", { exact: true })).toBeVisible();
+  await expect(session.getByRole("button", { name: "Continue" })).toBeFocused();
   await page.keyboard.press("Space");
   await expect(session.getByText("Recall the expression", { exact: true })).toBeVisible();
 
@@ -269,32 +268,64 @@ test("practice keyboard shortcuts select, check, continue, hint and submit free 
   await waitForSettled(page);
   await page.keyboard.press("h");
   await expect(session.getByText("Word structure", { exact: true })).toBeVisible();
+  await expect(session.getByRole("button", { name: "Hint" })).toHaveCount(0);
   await page.keyboard.press("?");
-  await expect(session.getByText("Common phrases", { exact: true })).toBeVisible();
-  await page.keyboard.press("h");
-  await expect(session.getByText("Compare with", { exact: true })).toBeVisible();
+  await expect(session.getByText("Common phrases", { exact: true })).toHaveCount(0);
 
   await page.goto(appUrl("/practice?fixture=correct"));
   await waitForSettled(page);
   await page.keyboard.press("ArrowRight");
-  await expect(session.getByText("Complete the phrase", { exact: true })).toBeVisible();
+  await expect(session.getByText("Complete the sentence", { exact: true })).toBeVisible();
 
   await page.goto(appUrl("/practice?fixture=define-in-own-words"));
   await waitForSettled(page);
-  await session.getByLabel("Your answer").fill("A bottleneck slows the work down");
-  await page.keyboard.press("Control+Enter");
+  await session.getByRole("textbox", { name: "What does it mean? Use your own words." }).fill("A bottleneck slows the work down");
+  await page.keyboard.press("Shift+Enter");
+  await expect(session.getByRole("textbox", { name: "What does it mean? Use your own words." })).toHaveValue(/A bottleneck slows the work down\n/);
+  await page.keyboard.press("Enter");
   await expect(session.getByText("Correct", { exact: true })).toBeVisible();
 
   await page.goto(appUrl("/practice?fixture=define-in-own-words"));
   await waitForSettled(page);
-  await session.getByLabel("Your answer").fill("A bottleneck slows the work down");
+  await session.getByRole("textbox", { name: "What does it mean? Use your own words." }).fill("A bottleneck slows the work down");
   await page.keyboard.press("Meta+Enter");
   await expect(session.getByText("Correct", { exact: true })).toBeVisible();
+
+  await page.goto(appUrl("/practice?fixture=cloze"));
+  await waitForSettled(page);
+  await session.getByRole("button", { name: "I don't know" }).click();
+  await expect(session.getByText("Here’s the answer", { exact: true })).toBeVisible();
+  await expect(session.getByText("Not quite", { exact: true })).toBeHidden();
+  await expect(session.getByRole("button", { name: "Continue" })).toBeFocused();
 
   await page.goto(appUrl("/practice?fixture=familiarity"));
   await waitForSettled(page);
   await page.keyboard.press("2");
-  await expect(session.getByText("Complete the phrase", { exact: true })).toBeVisible();
+  await expect(session.getByText("Complete the sentence", { exact: true })).toBeVisible();
+});
+
+test("Escape in the review menu returns focus to the menu button, not Exit practice", async ({ practicePage: page }) => {
+  const session = page.getByRole("region", { name: "Practice session" });
+  await page.goto(appUrl("/practice?fixture=correct"));
+  await waitForSettled(page);
+  const menuButton = session.getByRole("button", { name: "More actions" });
+  await menuButton.click();
+  await expect(session.getByRole("menu", { name: "More actions" })).toBeVisible();
+  // Immediately after opening, focus is still on the trigger (no ArrowDown yet):
+  // Escape must close + keep focus there, not jump to Exit practice.
+  await expect(menuButton).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(session.getByRole("menu", { name: "More actions" })).toBeHidden();
+  await expect(menuButton).toBeFocused();
+  await expect(page.getByRole("link", { name: "Exit practice" })).not.toBeFocused();
+  // Reopen and Escape from inside the menu items as well.
+  await menuButton.click();
+  await expect(session.getByRole("menu", { name: "More actions" })).toBeVisible();
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Escape");
+  await expect(session.getByRole("menu", { name: "More actions" })).toBeHidden();
+  await expect(menuButton).toBeFocused();
+  await expect(page.getByRole("link", { name: "Exit practice" })).not.toBeFocused();
 });
 
 test("highlighted expressions stay readable in light and dark themes", async ({ practicePage: page }) => {

@@ -13,6 +13,10 @@ import {
   isUnauthorized,
   learnExpressionsGated,
   proofreadGated,
+  checkMemoryDismissedGated,
+  checkMemoryStateGated,
+  postCheckMemoryAppliedGated,
+  postCheckMemoryDismissedGated,
   recordDecision,
   recordMistake,
   forgetMistake,
@@ -30,11 +34,13 @@ import { useLoad } from "@/features/api/use-load";
 import { useAccess } from "@/features/api/use-access";
 import { SELECTION_NOTICE } from "@/features/capture/selection";
 import { getSelectionSnapshot, getServerSelectionSnapshot, subscribeSelection } from "@/features/capture/selection-store";
-import type { Familiarity, PracticeOffer } from "@/features/practice/types";
+import type { Familiarity, PracticeOffer } from "./practice-offer";
 import { hashText } from "@/lib/text";
 import type { GrammarNotice, Suggestion } from "@/shared/contracts";
 import type { WritingRange } from "@/lib/expression-matches";
+import { cloudAiAvailable, keyProblem, serverHasNoKey } from "./cloud-access";
 import { EditorScreen } from "./editor-screen";
+import type { AutoCheckSender, CheckMemoryHooks } from "./use-auto-check";
 import { mistakeContext } from "./mistake-context";
 import { checkLocal, getLocalCheckerStatus, getServerLocalCheckerStatus, subscribeLocalChecker } from "./local-checker";
 import { bindToLearner, type DetectOutcome, type DetectSentences } from "./sentence-detect";
@@ -57,6 +63,8 @@ async function safeHash(text: string): Promise<string> {
 export function EditorSession({ recheckSentences = NO_RECHECK }: { recheckSentences?: RecheckSentences } = {}) {
   const access = useAccess();
   const [providerPause, setProviderPause] = useState<ProviderPause | null>(null);
+  // What the model on the person's own computer needs, until a check succeeds.
+  const [localModelNote, setLocalModelNote] = useState<string | null>(null);
   const capture = useSyncExternalStore(subscribeSelection, getSelectionSnapshot, getServerSelectionSnapshot);
   const localCheckStatus = useSyncExternalStore(subscribeLocalChecker, getLocalCheckerStatus, getServerLocalCheckerStatus);
   const { result: me } = useLoad(getMe);
@@ -131,12 +139,81 @@ export function EditorSession({ recheckSentences = NO_RECHECK }: { recheckSenten
     if (!request.current()) return { ok: false, reason: "unavailable" };
     if (result.ok) {
       setProviderPause(null);
+      setLocalModelNote(null);
       const { quota, suggestions } = result.data;
       return { ok: true, suggestions, checksLeft: checksRemaining(quota) ?? undefined };
     }
     if (result.code === "rate_limited" && result.retryAt !== undefined
       && result.task !== undefined && result.fallbackConfigured !== undefined) {
       setProviderPause({ retryAt: result.retryAt, task: result.task, fallbackConfigured: result.fallbackConfigured });
+    }
+    setLocalModelNote(result.localProblem ? result.message : null);
+    if (isUnauthorized(result)) void getMe();
+    if (isTextsForgotten(result)) {
+      intentGate.observeConflict(result.textEpoch);
+      if (result.textEpoch !== undefined) publishTextPrivacy(request.learnerId, result.textEpoch);
+      return { ok: false, reason: "unavailable" };
+    }
+    if (isQuota(result)) return { ok: false, reason: "quota" };
+    // Not-ready (e.g. synced key unsuitable) must surface as the Settings/
+    // Mac→Providers unavailable state, never a bare failure; refresh /me so
+    // readiness (and the check-bar path) reflects the server truth.
+    if (result.code === "provider_key_missing" || result.code === "model_not_selected") {
+      void getMe();
+      return { ok: false, reason: "unavailable" };
+    }
+    if (isAiOff(result)) return { ok: false, reason: "unavailable" };
+    return { ok: false, reason: "failed" };
+  }, [intentGate, writingRequest]);
+
+  // Sentence-batch auto-check: the same gated proofread, one batch of sentences.
+  const checkSentences: AutoCheckSender = useCallback(async (batch) => {
+    const request = writingRequest();
+    if (!request) return { ok: false, reason: "unavailable" };
+    const result = await proofreadGated(batch.text, { ...request, sentences: batch.sentences });
+    if (!request.current()) return { ok: false, reason: "unavailable" };
+    if (result.ok) {
+      setProviderPause(null);
+      setLocalModelNote(null);
+      return {
+        ok: true,
+        suggestions: result.data.suggestions,
+        checksLeft: checksRemaining(result.data.quota) ?? undefined,
+        ...(result.data.unknown ? { unknown: result.data.unknown } : {}),
+      };
+    }
+    if (result.code === "rate_limited" && result.retryAt !== undefined
+      && result.task !== undefined && result.fallbackConfigured !== undefined) {
+      setProviderPause({ retryAt: result.retryAt, task: result.task, fallbackConfigured: result.fallbackConfigured });
+    }
+    setLocalModelNote(result.localProblem ? result.message : null);
+    if (isUnauthorized(result)) void getMe();
+    if (isTextsForgotten(result)) {
+      intentGate.observeConflict(result.textEpoch);
+      if (result.textEpoch !== undefined) publishTextPrivacy(request.learnerId, result.textEpoch);
+      return { ok: false, reason: "unavailable" };
+    }
+    if (isQuota(result)) return { ok: false, reason: "quota" };
+    if (isAiOff(result)) return { ok: false, reason: "unavailable" };
+    return { ok: false, reason: "failed" };
+  }, [intentGate, writingRequest]);
+
+  // Cache-only twin of the batch sender: the same gated proofread with
+  // memoryOnly, used after a settings change so known sentences come back
+  // from engine memory and unknown ones stay unsent (never the provider).
+  const checkSentencesMemory: AutoCheckSender = useCallback(async (batch) => {
+    const request = writingRequest();
+    if (!request) return { ok: false, reason: "unavailable" };
+    const result = await proofreadGated(batch.text, { ...request, sentences: batch.sentences, memoryOnly: true });
+    if (!request.current()) return { ok: false, reason: "unavailable" };
+    if (result.ok) {
+      setProviderPause(null);
+      return {
+        ok: true,
+        suggestions: result.data.suggestions,
+        checksLeft: checksRemaining(result.data.quota) ?? undefined,
+        ...(result.data.unknown ? { unknown: result.data.unknown } : {}),
+      };
     }
     if (isUnauthorized(result)) void getMe();
     if (isTextsForgotten(result)) {
@@ -148,6 +225,61 @@ export function EditorSession({ recheckSentences = NO_RECHECK }: { recheckSenten
     if (isAiOff(result)) return { ok: false, reason: "unavailable" };
     return { ok: false, reason: "failed" };
   }, [intentGate, writingRequest]);
+
+  // Check-memory hooks: every call re-reads the writing scope (authentic
+  // learner + epoch fence) and re-checks currency after the await, exactly
+  // like the proofread senders above.
+  const checkMemory = useCallback((): CheckMemoryHooks | undefined => {
+    if (!learnerId) return undefined;
+    return {
+      knownEpoch: () => intentGate.scopeEpoch(),
+      getState: async () => {
+        const request = writingRequest();
+        if (!request) return null;
+        const result = await checkMemoryStateGated(request);
+        if (!request.current()) return null;
+        if (result.ok) return result.data;
+        if (isUnauthorized(result)) void getMe();
+        if (isTextsForgotten(result)) {
+          intentGate.observeConflict(result.textEpoch);
+          if (result.textEpoch !== undefined) publishTextPrivacy(request.learnerId, result.textEpoch);
+        }
+        return null;
+      },
+      getDismissed: async (since) => {
+        const request = writingRequest();
+        if (!request) return null;
+        const result = await checkMemoryDismissedGated(since, request);
+        if (!request.current()) return null;
+        if (result.ok) return result.data;
+        if (isUnauthorized(result)) void getMe();
+        if (isTextsForgotten(result)) {
+          intentGate.observeConflict(result.textEpoch);
+          if (result.textEpoch !== undefined) publishTextPrivacy(request.learnerId, result.textEpoch);
+        }
+        return null;
+      },
+      postDismissed: async (decisionKey) => {
+        const request = writingRequest();
+        if (!request) return null;
+        const result = await postCheckMemoryDismissedGated(decisionKey, request);
+        return request.current() && result.ok ? result.data : null;
+      },
+      postApplied: async (before, edits, settingsRevision) => {
+        const request = writingRequest();
+        if (!request) return null;
+        const result = await postCheckMemoryAppliedGated(before, edits, {
+          ...request,
+          ...(settingsRevision === undefined ? {} : { settingsRevision }),
+        });
+        return request.current() && result.ok ? result.data : null;
+      },
+      onEpochConflict: (epoch) => {
+        intentGate.observeConflict(epoch);
+        publishTextPrivacy(learnerId, epoch);
+      },
+    };
+  }, [intentGate, learnerId, writingRequest])();
 
   const dictateSpeech: Dictate = useCallback(async (audio, signal): Promise<DictationOutcome> => {
     const result = await dictate(audio, signal);
@@ -162,6 +294,7 @@ export function EditorSession({ recheckSentences = NO_RECHECK }: { recheckSenten
     if (isUnauthorized(result)) void getMe();
     if (isQuota(result)) return { ok: false, reason: "quota" };
     if (isAiOff(result)) return { ok: false, reason: "unavailable" };
+    if (result.code === "provider_key_rejected") return { ok: false, reason: "key_rejected" };
     return { ok: false, reason: "failed" };
   }, []);
 
@@ -300,22 +433,30 @@ export function EditorSession({ recheckSentences = NO_RECHECK }: { recheckSenten
           {SELECTION_NOTICE[capture.result.status]}
         </p>
       ) : null}
-      {me?.ok && !me.data.aiEnabled && me.data.accessMode === "hosted" ? (
+      {me?.ok && !me.data.aiEnabled && me.data.accessMode === "hosted" && !serverHasNoKey(me.data) ? (
         <div className="mx-auto w-full max-w-6xl shrink-0 px-4 pt-2"><DemoSpentNotice /></div>
       ) : null}
       <div className="min-h-0 flex-1">
         <EditorScreen
           key={`${access.learnerRevision}:${capture.revision}`}
+          draftOwner={learnerId}
           initialText={capture.result?.status === "accepted" ? capture.result.text : ""}
           expressions={savedExpressions?.ok ? savedExpressions.data.expressions.map((item) => item.expression) : []}
           learningListFailed={savedExpressions?.ok === false}
           learnWithAi={learnWithAi}
           onIndependentWriting={onIndependentWriting}
-          checksLeft={checksRemaining(quota)}
+          checksLeft={me?.ok && serverHasNoKey(me.data) ? null : checksRemaining(quota)}
           unlimitedChecks={quota?.unlimited}
           providerPause={providerPause}
-          aiAvailable={me?.ok ? me.data.aiEnabled && (me.data.accessMode !== "byok" || access.hasKey) : false}
+          localModelNote={localModelNote}
+          aiAvailable={me?.ok ? cloudAiAvailable(me.data, access.hasKey, "writing") : false}
+          keyProblem={me?.ok ? keyProblem(me.data, access) : null}
+          keysOnServer={me?.ok ? me.data.keySource === "server" : false}
           checkWithAi={checkWithAi}
+          checkSentences={checkSentences}
+          sendMemory={checkSentencesMemory}
+          checkMemory={checkMemory}
+          settingsRevision={me?.ok ? me.data.settingsRevision : undefined}
           dictate={dictateSpeech}
           detectSentences={detectSentences}
           textIntent={intentGate}

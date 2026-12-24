@@ -30,6 +30,7 @@ pub mod positions;
 pub mod probe;
 #[cfg(target_os = "macos")]
 pub mod runtime;
+pub mod text_runs;
 #[cfg(test)]
 mod text_safety_tests;
 pub mod underlines;
@@ -58,11 +59,14 @@ pub struct Field {
     pub token: u64,
     /// The badge has the keyboard focus (its click is being handled).
     pub badge_focused: bool,
+    /// Whether the field can be edited. Text that is only read is never
+    /// checked (owner question Q3, proposed answer a).
+    pub editable: bool,
 }
 
 impl Field {
     pub fn new(value: String, token: u64) -> Self {
-        Self { value, checked: None, fixes: 0, token, badge_focused: false }
+        Self { value, checked: None, fixes: 0, token, badge_focused: false, editable: true }
     }
 }
 
@@ -90,6 +94,10 @@ pub struct Watcher {
 impl Watcher {
     /// Focus moved to `value`, or to no text field (`None`).
     pub fn focus(&mut self, field: Option<(String, u64)>, now: Instant) -> Vec<Action> {
+        self.focus_editable(field, true, now)
+    }
+
+    pub fn focus_editable(&mut self, field: Option<(String, u64)>, editable: bool, now: Instant) -> Vec<Action> {
         self.due_at = None;
         let mut actions = vec![Action::HideBadge];
         match field {
@@ -98,7 +106,7 @@ impl Watcher {
                 // re-posted the notification); new text counts only after the
                 // learner changed it, which `typed` reports.
                 let same = self.field.as_ref().is_some_and(|field| field.token == token && field.value == value);
-                self.field = Some(Field::new(value, token));
+                self.field = Some(Field { editable, ..Field::new(value, token) });
                 if !same && self.worth_checking() {
                     self.due_at = Some(now + DEBOUNCE);
                     actions.push(Action::Arm(DEBOUNCE));
@@ -134,6 +142,7 @@ impl Watcher {
         self.field.as_ref().is_some_and(|field| {
             !field.value.trim().is_empty()
                 && field.value.chars().count() <= MAX_CHARS
+                && field.editable
                 && field.checked.as_deref() != Some(field.value.as_str())
         })
     }
@@ -176,7 +185,7 @@ impl Watcher {
     /// a change; arms the same debounce a keystroke does.
     #[doc(hidden)]
     pub fn focused_for_test(&mut self, text: &str, field: &crate::platform::TextField, now: Instant) -> Vec<Action> {
-        let mut actions = self.focus(Some((text.to_owned(), field.token)), now);
+        let mut actions = self.focus_editable(Some((text.to_owned(), field.token)), field.editable, now);
         if let Some(current) = self.field.as_mut() {
             current.value = text.to_owned();
         }

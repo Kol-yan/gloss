@@ -98,7 +98,7 @@ describe("first-launch keys step", () => {
     expect(source).toMatch(/case "onb-continue": leaveStep\(\)/);
     expect(source).toMatch(/function leaveStep\(\) \{\s*markStepSeen\(\);[\s\S]*?show\("general"\)/);
     // A key already added, or a step already seen, skips it.
-    expect(source).toMatch(/if \(stepSeen\(\)\) return;/);
+    expect(source).toMatch(/if \(stepSeen\(\) \|\| stepAsking\) return;/);
     expect(source).toMatch(/some\(\(provider\) => provider\.keyAdded\)\) \{ markStepSeen\(\); return; \}/);
     // Continue never waits for a key: leaveStep makes no key call.
     const leave = source.match(/function leaveStep\(\) \{[\s\S]*?\n\}/)![0];
@@ -130,7 +130,7 @@ describe("AI tab without a key", () => {
     expect(await router("byok", [{ keyAdded: true }]).router.handle({ type: "ai-setup" }, sender)).toEqual({ ok: true, needsKey: false });
     const hosted = router("hosted", []);
     expect(await hosted.router.handle({ type: "ai-setup" }, sender)).toEqual({ ok: true, needsKey: false });
-    expect(hosted.fetch).toHaveBeenCalledTimes(1);
+    expect(hosted.fetch.mock.calls.map(([input]) => new URL(String(input)).pathname)).toEqual(["/api/me", "/api/meta"]);
   });
 
   it("never claims a key is missing when the lookup fails", async () => {

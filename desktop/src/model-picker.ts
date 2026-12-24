@@ -247,8 +247,24 @@ export function modelTags(model: PickerModel, dictation: boolean): string {
   return `${recommended}${live ? `<span class="live">Live</span>` : ""}`;
 }
 
+// A display name for a model gloss has no catalog name for: the id's last
+// segment with separators spaced and words capitalized ("llama-3.3-70b" ->
+// "Llama 3.3 70b"). The raw id stays available in tooltips and search.
+export function humanModelName(id: string): string {
+  const last = id.replace(/^models\//, "").split("/").pop() ?? id;
+  const spaced = last.replace(/[-_]+/g, " ").replace(/\s+/g, " ").trim();
+  if (!spaced) return id;
+  return spaced.split(" ").map((word) =>
+    /[a-z]/.test(word) && word === word.toLowerCase() && !/^\d/.test(word)
+      ? word[0].toUpperCase() + word.slice(1) : word).join(" ");
+}
+
 export function modelTitle(model: PickerModel): string {
-  return `${model.name} · ${model.model}`;
+  // When the name is just the id in words, the title adds the provider
+  // instead of repeating the raw id after it.
+  return model.name === model.model
+    ? `${model.providerName || model.provider} · ${model.name}`
+    : `${model.name} · ${model.model}`;
 }
 
 // A group header: the provider's logo and name, and in the picker the number

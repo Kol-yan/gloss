@@ -1,7 +1,6 @@
 import type { Metadata } from "next";
 import { Suspense } from "react";
 import { PracticeSession, PracticeSessionLoading } from "@/components/practice-session";
-import { PracticeRoute } from "@/features/practice/practice-route";
 import type { PracticeFixtureName } from "@/lib/practice-session-fixtures";
 import { redirect } from "next/navigation";
 import { connection } from "next/server";
@@ -15,7 +14,7 @@ export const metadata: Metadata = { title: "Practice" };
 type SearchParams = Promise<Record<string, string | string[] | undefined>>;
 
 const FIXTURES: PracticeFixtureName[] = [
-  "flow", "preparing", "recognise", "meaning", "gap", "recall", "correct", "wrong", "end", "end-long", "end-wait", "end-mixed", "end-unchecked", "end-partly-unchecked", "short-round", "waiting", "error",
+  "flow", "preparing", "recognise", "meaning", "gap", "recall", "correct", "wrong", "end", "end-long", "end-wait", "end-mixed", "end-errors", "end-clean", "define-context", "wrong-choice", "end-unchecked", "end-partly-unchecked", "short-round", "waiting", "error",
   "cloze", "meaning-recognition", "definition-match", "collocation-fill", "meaning-to-word", "meaning-to-word-hint", "context-recall", "example-completion",
   "define-in-own-words", "fallback-task", "use-in-sentence", "word-of-day", "round-wait",
   "voice-final", "voice-recording", "voice-text", "voice-error",
@@ -51,7 +50,6 @@ async function PracticePageContent({ searchParams }: { searchParams: SearchParam
     if (!learner) return <PracticeEntryGate />;
   }
   const expressionId = typeof query.expression === "string" ? query.expression : undefined;
-  if (expressionId) return <PracticeRoute />;
 
-  return <PracticeSession initialFixture={fixture} />;
+  return <PracticeSession initialFixture={fixture} expressionId={expressionId} />;
 }

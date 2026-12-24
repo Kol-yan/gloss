@@ -1,28 +1,26 @@
-//! Which browser process is on the other end of a loopback connection (macOS).
+//! Which browser started a process (macOS).
 //!
-//! The browser extension connects to the desktop app over 127.0.0.1. The
-//! kernel knows which process holds the client end of that TCP connection, so
-//! the app asks the kernel (through `browser_peer.c`) instead of trusting
-//! anything the client sends: no port in a header, no user agent, no page
-//! marker.
+//! The browser starts the app's helper for the extension
+//! ([`crate::browser_link`]). The kernel names the helper's parent, so the app
+//! asks the kernel (through `browser_peer.c`) instead of trusting anything the
+//! helper says.
 //!
-//! The owner is usually a helper of the browser (renderer, network service).
-//! The browser is the main program of the same `.app` bundle, reached by
-//! walking the parent chain. Cocoa must also agree that this pid is a running
-//! application of that bundle. Any doubt returns `None`: no identity, so the
-//! connection owns nothing.
+//! The browser is the main program of its `.app` bundle: the parent itself, or
+//! an ancestor of a helper inside the same bundle. Cocoa must also agree that
+//! this pid is a running application of that bundle, and the bundle must declare
+//! that it opens web addresses, as every browser does and other apps do not. Any
+//! doubt returns `None`: no identity, so the connection is refused.
 //!
-//! Only pids, user ids, start times, executable paths and the kernel's endpoint
-//! table are read. Nothing here reads page content, URLs, window titles or
-//! user files.
+//! Only pids, user ids, start times and executable paths are read. Nothing here
+//! reads page content, URLs, window titles or user files.
 
 #![cfg(target_os = "macos")]
 
 use std::fs;
-use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpStream};
 use std::path::Path;
 
 use objc2_app_kit::NSRunningApplication;
+use objc2_foundation::{NSArray, NSBundle, NSDictionary, NSString, NSURL};
 
 /// One browser process, identified by pid and start time. The start time keeps
 /// the identity unique even after the pid is reused.
@@ -33,7 +31,7 @@ pub(crate) struct BrowserProcess {
     pub(crate) started_at: u64,
 }
 
-/// Most parent hops from a socket owner up to its browser.
+/// Most parent hops from a process up to its browser.
 const MAX_ANCESTOR_HOPS: usize = 16;
 /// Bytes for one executable path. The shim refuses longer paths.
 const PATH_CAPACITY: usize = 4096;
@@ -50,36 +48,26 @@ struct ProcessInfo {
 // Safety of the calls below: every pointer refers to a live local value or
 // buffer of the stated size, and the shim writes no more than that.
 unsafe extern "C" {
-    fn gloss_peer_tcp_owners(
-        local_addr: u32,
-        local_port: u16,
-        peer_addr: u32,
-        peer_port: u16,
-        pids: *mut i32,
-        capacity: usize,
-    ) -> i32;
     fn gloss_peer_process_info(pid: i32, info: *mut ProcessInfo) -> i32;
     fn gloss_peer_process_path(pid: i32, buffer: *mut u8, capacity: usize) -> i32;
     safe fn geteuid() -> u32;
     safe fn getpid() -> i32;
 }
 
-/// The browser that owns the client end of `stream`, or `None`.
-///
-/// `None` unless both endpoints are IPv4 loopback, exactly one same-user
-/// process holds the mirror socket, that process is a helper or the main
-/// program of a running browser app, and the app is not this app.
-pub(crate) fn peer_browser(stream: &TcpStream) -> Option<BrowserProcess> {
-    let (local, peer) = loopback_endpoints(stream)?;
-    let owner = single_socket_owner(local, peer)?;
-    if owner == getpid() {
+/// The browser that started `pid`, or `None` unless its parent is a same-user
+/// process of a running app that opens web addresses, and that app is not
+/// this one.
+pub(crate) fn browser_that_started(pid: i32) -> Option<BrowserProcess> {
+    let child = process_info(pid)?;
+    let parent = process_info(child.ppid)?;
+    if child.uid != geteuid() || parent.started_at_us > child.started_at_us {
         return None;
     }
-    browser_for_socket_owner(owner)
+    browser_of(child.ppid)
 }
 
-/// Verifies the lifetime of an already identified app process. The socket
-/// lookup validates the app bundle once when the connection is established.
+/// Verifies the lifetime of an already identified app process. The app bundle
+/// is validated once, when the link is established.
 pub(crate) fn process_identity(pid: i32) -> Option<BrowserProcess> {
     if pid <= 1 || pid == getpid() {
         return None;
@@ -91,43 +79,8 @@ pub(crate) fn process_identity(pid: i32) -> Option<BrowserProcess> {
     Some(BrowserProcess { pid, started_at: info.started_at_us })
 }
 
-fn loopback_endpoints(stream: &TcpStream) -> Option<(SocketAddrV4, SocketAddrV4)> {
-    match (stream.local_addr().ok()?, stream.peer_addr().ok()?) {
-        (SocketAddr::V4(local), SocketAddr::V4(peer))
-            if *local.ip() == Ipv4Addr::LOCALHOST && *peer.ip() == Ipv4Addr::LOCALHOST =>
-        {
-            Some((local, peer))
-        }
-        _ => None,
-    }
-}
-
-/// The address as the kernel stores it: its network-order bytes read as one `u32`.
-fn address_bits(endpoint: SocketAddrV4) -> u32 {
-    u32::from_ne_bytes(endpoint.ip().octets())
-}
-
-/// The one process whose socket mirrors this connection. Zero owners, or more
-/// than one, give `None`.
-fn single_socket_owner(local: SocketAddrV4, peer: SocketAddrV4) -> Option<i32> {
-    // Two slots are enough to tell "one owner" from "ambiguous".
-    let mut pids = [0_i32; 2];
-    // SAFETY: `pids` has two writable slots, and the shim writes at most `capacity` of them.
-    let found = unsafe {
-        gloss_peer_tcp_owners(
-            address_bits(local),
-            local.port(),
-            address_bits(peer),
-            peer.port(),
-            pids.as_mut_ptr(),
-            pids.len(),
-        )
-    };
-    (found == 1).then_some(pids[0])
-}
-
-/// Walks from a socket owner up to the main program of its app bundle.
-fn browser_for_socket_owner(owner: i32) -> Option<BrowserProcess> {
+/// Walks from a process up to the main program of its app bundle.
+fn browser_of(owner: i32) -> Option<BrowserProcess> {
     let owner_path = executable_path(owner)?;
     let app = app_bundle_of(&owner_path)?;
     let uid = geteuid();
@@ -201,8 +154,37 @@ fn confirm_running_app(pid: i32, started_at_us: u64, app: &str) -> Option<Browse
     if running.processIdentifier() != pid {
         return None;
     }
-    let bundle = running.bundleURL()?.path()?.to_string();
-    same_location(&bundle, app).then_some(BrowserProcess { pid, started_at: started_at_us })
+    let bundle_url = running.bundleURL()?;
+    let bundle = bundle_url.path()?.to_string();
+    (same_location(&bundle, app) && opens_web_addresses(&bundle_url))
+        .then_some(BrowserProcess { pid, started_at: started_at_us })
+}
+
+/// Whether the bundle's `Info.plist` lists `http` among the address schemes it
+/// opens. macOS offers only such apps as the default browser. This keeps chat
+/// apps, editors and other programs that merely embed a web engine out.
+fn opens_web_addresses(bundle: &NSURL) -> bool {
+    let declared = || {
+        let types = NSBundle::bundleWithURL(bundle)?
+            .objectForInfoDictionaryKey(&NSString::from_str("CFBundleURLTypes"))?
+            .downcast::<NSArray>()
+            .ok()?;
+        let schemes_key = NSString::from_str("CFBundleURLSchemes");
+        Some(types.iter().any(|entry| {
+            entry
+                .downcast_ref::<NSDictionary>()
+                .and_then(|entry| entry.objectForKey(&schemes_key))
+                .and_then(|schemes| schemes.downcast::<NSArray>().ok())
+                .is_some_and(|schemes| {
+                    schemes.iter().any(|scheme| {
+                        scheme
+                            .downcast_ref::<NSString>()
+                            .is_some_and(|name| name.to_string().eq_ignore_ascii_case("http"))
+                    })
+                })
+        }))
+    };
+    declared().unwrap_or(false)
 }
 
 fn process_info(pid: i32) -> Option<ProcessInfo> {
@@ -229,40 +211,6 @@ mod tests {
     const MAIN: &str = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
     const RENDERER: &str = "/Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Versions/Current/Helpers/Google Chrome Helper (Renderer).app/Contents/MacOS/Google Chrome Helper (Renderer)";
 
-    /// A connected loopback pair. Both ends live in this test process.
-    fn loopback_pair() -> (TcpStream, TcpStream) {
-        let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind loopback");
-        let client = TcpStream::connect(listener.local_addr().expect("listener address")).expect("connect");
-        let (server, _) = listener.accept().expect("accept");
-        (client, server)
-    }
-
-    #[test]
-    fn kernel_finds_the_client_end_in_this_process() {
-        let (_client, server) = loopback_pair();
-        let (local, peer) = loopback_endpoints(&server).expect("loopback endpoints");
-        assert_eq!(single_socket_owner(local, peer), Some(getpid()));
-    }
-
-    #[test]
-    fn missing_or_fake_endpoints_have_no_owner() {
-        let (_client, server) = loopback_pair();
-        let (local, peer) = loopback_endpoints(&server).expect("loopback endpoints");
-        // Port 1 is never bound by this test's connections.
-        let fake = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 1);
-        assert_eq!(single_socket_owner(local, fake), None);
-        assert_eq!(single_socket_owner(fake, peer), None);
-    }
-
-    #[test]
-    fn endpoints_must_mirror_each_other() {
-        let (_client, server) = loopback_pair();
-        let (local, peer) = loopback_endpoints(&server).expect("loopback endpoints");
-        // The same endpoint twice is not the mirror of any connection.
-        assert_eq!(single_socket_owner(local, local), None);
-        assert_eq!(single_socket_owner(peer, peer), None);
-    }
-
     #[test]
     fn this_process_info_is_readable_and_missing_pids_are_not() {
         let info = process_info(getpid()).expect("own process info");
@@ -275,20 +223,29 @@ mod tests {
 
     #[test]
     fn this_process_is_never_a_browser() {
-        let (_client, server) = loopback_pair();
-        assert_eq!(peer_browser(&server), None, "own connection");
         assert_eq!(process_identity(getpid()), None);
         assert_eq!(process_identity(1), None);
         assert_eq!(process_identity(0), None);
         assert_eq!(process_identity(i32::MAX), None);
         // The test binary does not run from an app bundle, so no ancestor is a browser.
-        assert_eq!(browser_for_socket_owner(getpid()), None);
+        assert_eq!(browser_of(getpid()), None);
+        assert_eq!(browser_that_started(getpid()), None, "a terminal or a test runner started it");
+        assert_eq!(browser_that_started(i32::MAX), None);
     }
 
     #[test]
     fn executable_path_of_this_process_is_known() {
         assert!(executable_path(getpid()).is_some_and(|path| path.starts_with('/')));
         assert!(executable_path(i32::MAX).is_none());
+    }
+
+    /// Safari and TextEdit come with macOS.
+    #[test]
+    fn only_a_bundle_that_opens_web_addresses_counts_as_a_browser() {
+        let bundle = |path: &str| NSURL::fileURLWithPath(&NSString::from_str(path));
+        assert!(opens_web_addresses(&bundle("/Applications/Safari.app")));
+        assert!(!opens_web_addresses(&bundle("/System/Applications/TextEdit.app")));
+        assert!(!opens_web_addresses(&bundle("/Applications/No Such App.app")));
     }
 
     #[test]

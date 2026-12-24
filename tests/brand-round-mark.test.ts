@@ -42,6 +42,7 @@ describe("the round mark is the only logo shape", () => {
     expect(await alphaAt(path, 0.98, 0.02)).toBe(0);
     expect(await alphaAt(path, 0.02, 0.98)).toBe(0);
     // Template icons knock the glyph out of the disc, so test a point on the disc away from the glyph.
-    expect(await alphaAt(path, 0.12, 0.5)).toBeGreaterThan(200);
+    // The 128 px extension icons keep a 16 px store margin, so the disc starts further in.
+    expect(await alphaAt(path, path.includes("-128.png") && path.startsWith("extension") ? 0.2 : 0.12, 0.5)).toBeGreaterThan(200);
   });
 });

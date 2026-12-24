@@ -82,6 +82,6 @@ export const SAMPLE_NEXT_UP: NextUpList = {
   words: [
     { id: "n1", text: "reluctant", ipa: "/rɪˈlʌktənt/", label: "not_used_yet", reason: "You understand it. Time to use it.", activeProgress: { acceptedUses: 0, requiredUses: 2 } },
     { id: "n2", text: "meticulous", ipa: "/məˈtɪkjələs/", label: "your_writing", reason: "Close to what you wrote this week.", activeProgress: { acceptedUses: 1, requiredUses: 2 } },
-    { id: "n3", text: "bottleneck", ipa: "/ˈbɒtlnek/", label: "common", reason: "Very common, and new to you.", activeProgress: { acceptedUses: 0, requiredUses: 2 } },
+    { id: "n3", text: "bottleneck", ipa: "/ˈbɒtlnek/", label: "common", reason: "Very common, so it pays to know it.", activeProgress: { acceptedUses: 0, requiredUses: 2 } },
   ],
 };

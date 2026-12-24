@@ -2,9 +2,8 @@ import { SpeechStreamStartRequest } from "@/shared/contracts";
 import { requireLearner } from "@/server/auth/request";
 import { readBoundedBody } from "@/server/bounded-body";
 import { InvalidRequestError } from "@/server/errors";
-import { jsonError, jsonOk, requestBodyErrorResponse } from "@/server/http";
+import { jsonOk, requestBodyErrorResponse } from "@/server/http";
 import {
-  requestHasAllowedOrigin,
   sessionFingerprintFromRequest,
   speechStreamErrorResponse,
   startSpeechStream,
@@ -14,7 +13,6 @@ import { modelRequestClient } from "@/server/usage/request-telemetry";
 const MAX_START_BODY_BYTES = 4 * 1024;
 
 export async function POST(request: Request): Promise<Response> {
-  if (!requestHasAllowedOrigin(request)) return jsonError("invalid_request", 403);
   try {
     const learner = await requireLearner();
     const fingerprint = sessionFingerprintFromRequest(request);

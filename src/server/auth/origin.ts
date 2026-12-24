@@ -1,5 +1,41 @@
 import { getConfig, isEmbeddedLocalModeActive, type AppConfig } from "../config";
 
+const READ_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
+
+// The changing calls of the browser extension. It is not a page of this site,
+// so it is let in by its own origin, and only here: sessions, provider keys
+// and settings stay with the website and the Mac app.
+const EXTENSION_WRITES = [
+  "/api/ai-settings/check-languages",
+  "/api/check-memory/applied",
+  "/api/check-memory/dismissed",
+  "/api/detect",
+  "/api/expressions/capture",
+  "/api/expressions/writing",
+  "/api/learning",
+  "/api/privacy/forget-texts",
+  "/api/proofread",
+  "/api/words/today",
+];
+
+function isExtensionWrite(pathname: string): boolean {
+  return EXTENSION_WRITES.includes(pathname) || /^\/api\/suggestions\/[^/]+$/.test(pathname);
+}
+
+// The one check of who sends a request that changes something. `src/proxy.ts`
+// runs it before every route, so a new route is covered without asking.
+//
+// - The website: the browser names the site itself in Origin and Sec-Fetch-Site.
+// - The extension: the browser sets its origin; no page can claim one.
+// - The Mac app: its own HTTP client sends no Sec-Fetch-Site and either no
+//   Origin or this server's. No browser request looks like that from elsewhere.
+export function isAllowedSender(request: Request): boolean {
+  if (READ_METHODS.has(request.method)) return true;
+  const origin = request.headers.get("origin");
+  if (origin !== null && isBrowserExtensionOrigin(origin)) return isExtensionWrite(new URL(request.url).pathname);
+  return isSameOriginPost(request);
+}
+
 // Is this POST a same-origin request from our own page? An invite is redeemed
 // by a form POST, which makes it a login-CSRF target: without a check, any
 // site could sign a visitor into an account the attacker controls (an invite

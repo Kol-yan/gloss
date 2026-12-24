@@ -19,8 +19,9 @@
         <div class="side-foot">
           <img class="brand-tile" src="/brand/logo.svg" alt="" width="20" height="20" />
           <div>
-            <strong>gloss</strong>
-            <span id="version"></span>
+            <span id="version">gloss</span>
+            <span id="engine-version"></span>
+            <button id="copy-version" type="button" class="link-button">Copy version</button>
           </div>
         </div>
       </nav>
@@ -44,21 +45,41 @@
           <span class="q" tabindex="0" role="note" aria-label="gloss needs it to check text in other apps and to hear the dictation key.">?<span class="tb" role="tooltip">gloss needs it to check text in other apps and to hear the dictation key.</span></span>
         </div>
         <button id="accessibility" type="button" class="alert-button">Open System Settings</button>
+        <p id="accessibility-error" class="status" role="alert"></p>
       </section>
 
       <section class="card">
+        <div class="setting-row">
+          <div class="setting-title">
+            <span class="setting-name">Practice</span>
+            <span class="q" tabindex="0" role="note" aria-label="Opens your default browser and signs it in.">?<span class="tb" role="tooltip">Opens your default browser and signs it in.</span></span>
+          </div>
+          <div class="setting-side">
+            <button id="open-practice" type="button" class="link-button">Open Practice</button>
+          </div>
+        </div>
+        <p id="practice-status" class="row-error" role="alert"></p>
         <div class="setting-row">
           <div class="setting-title">
             <span class="setting-name">Check as I type</span>
             <span class="q" tabindex="0" role="note" aria-label="A small gloss badge appears beside the field with the number of fixes.">?<span class="tb" role="tooltip">A small gloss badge appears beside the field with the number of fixes.</span></span>
           </div>
           <div class="setting-side">
+            <span id="check-as-you-type-note" class="permission-note" hidden></span>
             <label class="switch">
               <input id="check-as-you-type" type="checkbox" role="switch" aria-label="Check as I type" checked />
               <span class="track" aria-hidden="true"></span>
             </label>
           </div>
         </div>
+        <div class="setting-row">
+          <div class="setting-title">
+            <span class="setting-name">Languages to check</span>
+            <span class="q" tabindex="0" role="note" aria-label="Languages other than English are checked by AI only.">?<span class="tb" role="tooltip">Languages other than English are checked by AI only.</span></span>
+          </div>
+          <div id="check-languages" class="setting-side languages"></div>
+        </div>
+        <p id="check-languages-error" class="row-error" role="alert"></p>
         <div class="setting-row">
           <div class="setting-title">
             <span class="setting-name">Check selected text</span>
@@ -119,6 +140,16 @@
           <section class="card">
             <div class="setting-row">
               <div class="setting-title">
+                <span class="setting-name">Practice in another browser</span>
+                <span class="q" tabindex="0" role="note" aria-label="Paste the link into that browser. It works once.">?<span class="tb" role="tooltip">Paste the link into that browser. It works once.</span></span>
+              </div>
+              <div class="setting-side">
+                <button id="copy-signin-link" type="button" class="link-button">Copy sign-in link</button>
+              </div>
+            </div>
+            <p id="signin-link-error" class="row-error" role="alert"></p>
+            <div class="setting-row">
+              <div class="setting-title">
                 <label class="setting-name" for="server">Engine address</label>
                 <span class="q" tabindex="0" role="note" aria-label="Paste it into the browser extension to connect it by hand.">?<span class="tb" role="tooltip">Paste it into the browser extension to connect it by hand.</span></span>
               </div>
@@ -135,6 +166,14 @@
               <div class="setting-side">
                 <button id="export-learning-journal" type="button" class="link-button">Export…</button>
                 <button id="import-learning-journal" type="button" class="link-button" aria-haspopup="dialog">Import…</button>
+              </div>
+            </div>
+            <div class="setting-row">
+              <div class="setting-title">
+                <span class="setting-name">Editor</span>
+              </div>
+              <div class="setting-side">
+                <button id="open-editor" type="button" class="link-button">Open the gloss editor</button>
               </div>
             </div>
             <div class="setting-row">
@@ -181,6 +220,7 @@
         </div>
         <button id="dictation-key" class="keys-button" type="button" aria-label="Record a custom dictation shortcut" hidden>Record a combination</button>
         <p id="dictation-key-hint" class="hint">Custom shortcuts use a modifier and another key.</p>
+        <p id="dictation-unavailable-note" class="hint" hidden>Right Command, Right Option and Right Control work only in the Mac app. Here, dictation needs a custom combination.</p>
         <div class="dictation-setting">
           <label for="dictation-max-duration">Maximum per recording</label>
           <select id="dictation-max-duration" aria-describedby="dictation-limit">
@@ -190,7 +230,6 @@
           </select>
         </div>
         <p id="dictation-limit" class="hint">The server may set a shorter limit.</p>
-        <p id="dictation-byok-note" class="hint" hidden>Recognize after stopping. Live text is not available for this workspace.</p>
         <p id="dictation-error" class="error" role="alert"></p>
         <p id="key-live" class="live" role="status" hidden>Dictation key is down.</p>
       </section>
@@ -198,6 +237,7 @@
       <section class="tile" aria-labelledby="check-heading">
         <h2 id="check-heading">Check: select text in any app and press <button id="check-key" class="keys keys-button" type="button" aria-label="Change the check shortcut">Control+Option+G</button></h2>
         <p class="hint">gloss shows fixes in a small window, then puts the corrected text back in place. Click the shortcut to change it.</p>
+        <p id="check-unavailable-note" class="hint" hidden>Check in other apps is unavailable until Accessibility is allowed on this Mac — the shortcut cannot read or replace text in other apps.</p>
       </section>
 
       <button id="reset-shortcuts" type="button" class="link-button">Reset to defaults</button>
@@ -215,6 +255,7 @@
     <div id="ai-root" class="ai-page" hidden></div>
       </div>
     </div>
+    <script type="module" src="/src/checker.ts"></script>
     <script type="module" src="/src/settings.ts"></script>
     <script type="module" src="/src/ai-settings.ts"></script>
   </body>

@@ -1,10 +1,10 @@
 import { scheduleAfterResponse } from "@/server/after-response";
+import { isSameOriginPost } from "@/server/auth/origin";
 import { requireLearner } from "@/server/auth/request";
 import { jsonError, jsonOk } from "@/server/http";
 import {
   pollSpeechStreamEvents,
   peekSpeechEvidence,
-  requestHasAllowedOrigin,
   sessionFingerprintFromRequest,
   speechStreamErrorResponse,
   takeSpeechEvidence,
@@ -15,7 +15,8 @@ export async function GET(
   request: Request,
   context: { params: Promise<{ sessionId: string }> },
 ): Promise<Response> {
-  if (!requestHasAllowedOrigin(request)) return jsonError("invalid_request", 403);
+  // Reading events also counts the dictated words, so this read is checked like a change.
+  if (!isSameOriginPost(request)) return jsonError("invalid_request", 403);
   try {
     const learner = await requireLearner();
     const fingerprint = sessionFingerprintFromRequest(request);

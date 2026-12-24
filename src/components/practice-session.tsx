@@ -1,9 +1,10 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { BrandName } from "@/components/brand";
-import { DemoSpentNotice, GuestSessionRecovery } from "@/components/invite-required";
+import { DemoSpentNotice, GuestSessionRecovery, PracticeNeedsKeyNotice } from "@/components/invite-required";
+import { serverHasNoKey } from "@/features/editor/cloud-access";
 import { VocabularyPronunciation } from "@/components/vocabulary-pronunciation";
 import { WordReason } from "@/components/word-reason";
 import { PracticeSummary } from "@/components/practice-summary";
@@ -28,6 +29,8 @@ import type { GrammarRewriteAnswerResponse, GrammarRewriteTask } from "@/shared/
 import type { VoiceFieldState } from "@/features/speech/voice-answer-state";
 import { setupVoiceReason, type Transcribe } from "@/features/speech/types";
 import { useAccess } from "@/features/api/use-access";
+import { DEMO_USED_UP, NO_SERVER_MODEL, practiceKeyCopy, SERVER_KEY_PLACE, type KeySource } from "@/shared/provider-key-copy";
+import { KeyHint } from "./key-hint";
 import { useLoad } from "@/features/api/use-load";
 import {
   type PracticeSessionAnswerView,
@@ -38,13 +41,13 @@ import {
   type PracticeSessionFinishResponse,
   type PracticeSessionReadiness,
 } from "@/shared/contracts";
-import { PracticeSessionFinishResponse as PracticeSessionFinishResponseSchema } from "@/shared/contracts";
 import { TODAY_FREE_CHECKS_USED_UP } from "@/shared/quota-messages";
 import {
   createFixturePracticeClient,
   fixtureReactionLabels,
   fixtureSessionId,
   practiceFixtureHintSteps,
+  practiceFixtureErrorSummaryWords,
   practiceFixtureExercises,
   practiceFixtureLongSummaryWords,
   practiceFixtureMixedWords,
@@ -52,6 +55,7 @@ import {
   rungFourVariantFixture,
   type PracticeFixtureName,
 } from "@/lib/practice-session-fixtures";
+import { exampleSegments } from "@/lib/example-segments";
 import { clearPracticeSessionHints } from "@/lib/practice-hint-cache";
 import { livePracticeSessionClient, type PracticeSessionClient } from "@/lib/practice-session-client";
 import "./practice-session.css";
@@ -59,12 +63,8 @@ import "./practice-session.css";
 const styles = {
   accessScreen: "practice-session-access-screen",
   answerBody: "practice-session-answer-body",
-  answerCorrect: "practice-session-answer-correct",
   answerScreen: "practice-session-answer-screen",
-  answerWrong: "practice-session-answer-wrong",
-  band: "practice-session-band",
   endActions: "practice-session-end-actions",
-  endEyebrow: "practice-session-end-eyebrow",
   endLine: "practice-session-end-line",
   endScreen: "practice-session-end-screen",
   endTitle: "practice-session-end-title",
@@ -76,15 +76,10 @@ const styles = {
   footerAnswer: "practice-session-footer-answer",
   fallbackNote: "practice-session-fallback-note",
   wordOfDay: "practice-session-word-of-day",
-  wordReason: "practice-session-word-reason",
   situation: "practice-session-situation",
-  wordStatus: "practice-session-word-status",
   hero: "practice-session-hero",
   hintText: "practice-session-hint-text",
   promptDisclosure: "practice-session-prompt-disclosure",
-  history: "practice-session-history",
-  historyDot: "practice-session-history-dot",
-  historyList: "practice-session-history-list",
   instruction: "practice-session-instruction",
   invite: "practice-session-invite",
   loadingContent: "practice-session-loading-content",
@@ -92,45 +87,30 @@ const styles = {
   meaningCue: "practice-session-meaning-cue",
   meaning: "practice-session-meaning",
   notice: "practice-session-notice",
-  option: "practice-session-option",
-  optionGrid: "practice-session-option-grid",
   optionNumber: "practice-session-option-number",
-  optionSelected: "practice-session-option-selected",
-  path: "practice-session-path",
-  pathBlock: "practice-session-path-block",
-  pathDot: "practice-session-path-dot",
   progressHeader: "practice-session-progress-header",
+  topRow: "practice-session-top-row",
   promptText: "practice-session-prompt-text",
   primaryButton: "practice-session-primary-button",
-  progressFill: "practice-session-progress-fill",
-  progressIndeterminate: "practice-session-progress-indeterminate",
-  progressTrack: "practice-session-progress-track",
   pronunciation: "practice-session-pronunciation",
   quietButton: "practice-session-quiet-button",
   quietLink: "practice-session-quiet-link",
-  reaction: "practice-session-reaction",
-  roundNote: "practice-session-round-note",
-  reactionSelected: "practice-session-reaction-selected",
-  reactions: "practice-session-reactions",
   recallField: "practice-session-recall-field",
   resultLabel: "practice-session-result-label",
   returns: "practice-session-returns",
   sectionLabel: "practice-session-section-label",
   translation: "practice-session-translation",
-  toolsInvitation: "practice-session-tools-invitation",
-  toolsInvitationLink: "practice-session-tools-invitation-link",
-  toolsInvitationTitle: "practice-session-tools-invitation-title",
   hintList: "practice-session-hint-list",
   hintItem: "practice-session-hint-item",
   hintLabel: "practice-session-hint-label",
   keyboardHelp: "practice-session-keyboard-help",
-  feedback: "practice-session-feedback",
+  feedbackSummary: "practice-session-feedback-summary",
   checklist: "practice-session-checklist",
   checklistItem: "practice-session-checklist-item",
   familiarityOptions: "practice-session-familiarity-options",
   familiarityScreen: "practice-session-familiarity-screen",
   familiarityTitle: "practice-session-familiarity-title",
-  familiarityOption: "practice-session-familiarity-option",
+  familiarityWord: "practice-session-familiarity-word",
   familiarityText: "practice-session-familiarity-text",
   familiarityHint: "practice-session-familiarity-hint",
   secondaryActions: "practice-session-secondary-actions",
@@ -149,6 +129,35 @@ const styles = {
   window: "practice-session-window",
   word: "practice-session-word",
   wordRow: "practice-session-word-row",
+  exerciseWord: "practice-session-exercise-word",
+  fieldLabel: "practice-session-field-label",
+  verdictBand: "practice-session-verdict-band",
+  verdictCorrect: "practice-session-verdict-correct",
+  verdictAlmost: "practice-session-verdict-almost",
+  verdictWrong: "practice-session-verdict-wrong",
+  verdictUnknown: "practice-session-verdict-unknown",
+  verdictIcon: "practice-session-verdict-icon",
+  keyCap: "practice-session-key-cap",
+  tagGotIt: "practice-session-tag-got-it",
+  tagFix: "practice-session-tag-fix",
+  tagPolish: "practice-session-tag-polish",
+  pronunciationInline: "practice-session-pronunciation-inline",
+  alsoMeans: "practice-session-also-means",
+  wordRowActions: "practice-session-word-row-actions",
+  reviewMenuWrap: "practice-session-review-menu-wrap",
+  reviewMenu: "practice-session-review-menu",
+  savedLine: "practice-session-saved-line",
+  choice: "practice-session-choice",
+  choiceText: "practice-session-choice-text",
+  blank: "practice-session-blank",
+  contextBox: "practice-session-context",
+  definition: "practice-session-definition",
+  hintHidden: "practice-session-hint-hidden",
+  nextLine: "practice-session-next-line",
+  taskHead: "practice-session-task-head",
+  bandLine: "practice-session-band-line",
+  wordName: "practice-session-word-name",
+  lbl: "practice-session-section-label",
 } as const;
 
 type Screen =
@@ -194,12 +203,12 @@ const TASK_CAPTIONS: Record<PracticeSessionExercise["taskType"], string> = {
   cloze: "Complete the sentence",
   meaning_recognition: "Meaning in context",
   definition_match: "Match the definition",
-  collocation_fill: "Complete the phrase",
+  collocation_fill: "Complete the sentence",
   meaning_to_word: "Recall the expression",
   context_recall: "Recall from context",
-  example_completion: "Complete the example",
-  define_in_own_words: "Explain the expression",
-  use_in_sentence: "Use the expression",
+  example_completion: "Complete the sentence",
+  define_in_own_words: "Explain in your own words",
+  use_in_sentence: "Use it in a sentence",
 };
 
 const HINT_STEP_LABELS: ReadonlyArray<readonly [prefix: string, label: string]> = [
@@ -210,10 +219,10 @@ const HINT_STEP_LABELS: ReadonlyArray<readonly [prefix: string, label: string]> 
 ];
 
 const FAMILIARITY_CHOICES: { rating: PracticeFamiliarityRating; label: string; hint: string }[] = [
-  { rating: "unknown", label: "New to me", hint: "I can’t recognize it well enough yet." },
-  { rating: "seen_in_context", label: "Seen it before", hint: "I can follow it when it appears, but it is still passive." },
-  { rating: "know_not_using", label: "I know it, but don’t use it", hint: "I understand it clearly, but it rarely comes out in my own speech." },
-  { rating: "actively_using", label: "I use it", hint: "It already feels available when I speak or write." },
+  { rating: "unknown", label: "New to me", hint: "I don’t recognize it yet." },
+  { rating: "seen_in_context", label: "Seen it before", hint: "I follow it, but I don’t use it." },
+  { rating: "know_not_using", label: "Know it, rarely use it", hint: "Clear to me, rare in my speech." },
+  { rating: "actively_using", label: "I use it", hint: "It comes out when I speak or write." },
 ];
 
 type PendingPracticeAnswer = {
@@ -262,43 +271,6 @@ function clearPendingPracticeAnswer(sessionId: string): void {
   }
 }
 
-function completedPracticeSummaryKey(learnerId: string): string {
-  return `gloss.practice.completed-summary:${learnerId}`;
-}
-
-function readCompletedPracticeSummary(learnerId: string): PracticeSessionFinishResponse | null {
-  try {
-    const key = completedPracticeSummaryKey(learnerId);
-    const stored = window.sessionStorage.getItem(key);
-    if (!stored) return null;
-    const result = PracticeSessionFinishResponseSchema.safeParse(JSON.parse(stored));
-    if (!result.success) {
-      window.sessionStorage.removeItem(key);
-      return null;
-    }
-    return result.data;
-  } catch {
-    return null;
-  }
-}
-
-function writeCompletedPracticeSummary(learnerId: string, summary: PracticeSessionFinishResponse): void {
-  try {
-    window.sessionStorage.setItem(completedPracticeSummaryKey(learnerId), JSON.stringify(summary));
-  } catch {
-    // The current result screen still works if browser storage is unavailable.
-  }
-}
-
-function clearCompletedPracticeSummary(learnerId: string | undefined): void {
-  if (!learnerId) return;
-  try {
-    window.sessionStorage.removeItem(completedPracticeSummaryKey(learnerId));
-  } catch {
-    // Browser storage can be unavailable in private contexts.
-  }
-}
-
 function blankReadiness(): PracticeSessionReadiness {
   return { sessionId: fixtureSessionId, ready: 0, total: 8, status: "preparing", canStart: false };
 }
@@ -325,6 +297,10 @@ function answerForFixture(correct: boolean, fixture: PracticeFixtureName): Pract
       { check: "Names a point or stage in a process", passed: true },
       { check: "Uses a clear example", passed: false },
     ] : [],
+    ...(fixture === "model-feedback" ? {
+      yourAnswer: "something that slows the work",
+      feedbackLines: [{ label: "Got it" as const, text: "Slowing progress." }, { label: "Fix" as const, text: "Say where in the process it happens." }],
+    } : {}),
     word: item.word,
     isNew: fixture === "new-word",
     wordStatus: fixture === "hidden-word" ? "hidden" : "learning",
@@ -333,7 +309,7 @@ function answerForFixture(correct: boolean, fixture: PracticeFixtureName): Pract
     meaning: item.meaning,
     translation: item.translation,
     example: item.example,
-    comesBackText: fixture === "quota-answer" ? "No schedule change" : correct ? "in 2 days" : "tomorrow",
+    comesBackText: fixture === "hidden-word" ? "hidden from practice" : fixture === "quota-answer" ? "No schedule change" : correct ? "in 2 days" : "tomorrow",
     allowedReactions: REACTIONS.map(({ key }) => key),
     reaction: null,
     availableFeedbackActions: fixture === "model-feedback" ? ["like_topic", "ai_verdict_disagreed"] : ["like_topic"],
@@ -478,7 +454,7 @@ function initialState(fixture?: PracticeFixtureName): InitialState {
       exercise: fixture === "fallback-task"
         ? { ...exercise, isFallback: true }
         : fixture === "word-of-day"
-          ? { ...exercise, isWordOfDay: true, situation: "At work, describe a delay in one sentence." }
+          ? { ...exercise, isWordOfDay: true, situation: "One person signs every order, so the whole team is waiting.", prompt: "Write one sentence about this with \u201Cbottleneck\u201D." }
           : exercise,
       answer: null,
       summary: null,
@@ -622,6 +598,74 @@ function initialState(fixture?: PracticeFixtureName): InitialState {
     };
   }
 
+  if (fixture === "end-errors" || fixture === "end-clean") {
+    const words = fixture === "end-errors"
+      ? practiceFixtureErrorSummaryWords
+      : practiceFixtureErrorSummaryWords.map((word) => ({ ...word, outcome: "correct" as const, comesBackText: "in 3 days" }));
+    const correct = words.filter((word) => word.outcome === "correct").length;
+    return {
+      screen: { name: "end" },
+      readiness: { sessionId: fixtureSessionId, ready: 6, total: 6, status: "finished", canStart: false },
+      sessionId: fixtureSessionId,
+      exercise: null,
+      answer: null,
+      summary: {
+        sessionId: fixtureSessionId,
+        summary: "6 words in 4 minutes.",
+        correct,
+        answered: words.length,
+        total: words.length,
+        durationSeconds: 240,
+        durationMinutes: 4,
+        nextRoundAvailable: true,
+        words,
+      },
+      completed: 6,
+      selected: null,
+    };
+  }
+
+  if (fixture === "define-context") {
+    const sentence = "The smoke alarm went off at three in the morning.";
+    const start = sentence.indexOf("went off");
+    return {
+      screen: { name: "exercise" },
+      readiness: ready,
+      sessionId: fixtureSessionId,
+      exercise: {
+        ...practiceFixtureExercises[5],
+        sentence,
+        markedExpression: { start, end: start + "went off".length },
+        prompt: "What does \u201Cwent off\u201D mean in this sentence?",
+        instruction: "Explain \u201Cgo off\u201D in your own words.",
+      },
+      answer: null,
+      summary: null,
+      completed: 1,
+      selected: null,
+    };
+  }
+
+  if (fixture === "wrong-choice") {
+    const exercise = practiceFixtureExercises[0];
+    return {
+      screen: { name: "answer" },
+      readiness: ready,
+      sessionId: fixtureSessionId,
+      exercise,
+      answer: {
+        ...answerForFixture(false, "wrong"),
+        taskType: exercise.taskType,
+        yourAnswer: exercise.options?.[1],
+        correctAnswer: exercise.options?.[0],
+        feedback: null,
+      },
+      summary: null,
+      completed: 0,
+      selected: null,
+    };
+  }
+
   if (fixture === "short-round") {
     return {
       screen: { name: "exercise" },
@@ -690,11 +734,13 @@ function initialState(fixture?: PracticeFixtureName): InitialState {
 // Practice names the missing step in the learner's words and offers the one
 // action that fixes it; the engine's own sentence (which names Settings tabs)
 // stays for the Mac app and the extension.
-const SETUP_COPY: Record<string, { title: string; notice: string; action: string }> = {
-  provider_key_missing: { title: "Practice needs your AI key.", notice: "Add your AI key in Settings.", action: "Add key" },
-  model_not_selected: { title: "Choose a model for practice.", notice: "Choose a model in Settings.", action: "Choose model" },
-  provider_key_rejected: { title: "Your AI key isn't working.", notice: "Update your AI key in Settings.", action: "Update key" },
-};
+function setupCopy(code: string, keySource?: KeySource): { title: string; notice: string; action?: string } | null {
+  if (code === "provider_key_missing" || code === "provider_key_rejected") return practiceKeyCopy(code, keySource);
+  if (code !== "model_not_selected") return null;
+  return keySource === "server"
+    ? { title: "Choose a practice model in the gloss app.", notice: "Choose a model in the gloss app.", action: "Providers help" }
+    : { title: NO_SERVER_MODEL, notice: NO_SERVER_MODEL };
+}
 
 /** The waiting screen must keep asking for the next exercise even when every planned item is ready. */
 export function shouldKeepPollingReadiness(
@@ -705,19 +751,28 @@ export function shouldKeepPollingReadiness(
   return latest.status === "preparing" || latest.ready < latest.total || stage === "waiting";
 }
 
-export function friendlyFailure(failure: ApiFailure, action: RetryAction): { title: ReactNode; detail: ReactNode; action?: FailureAction } {
-  const setup = SETUP_COPY[failure.code];
-  if (setup) return { title: setup.title, detail: null, action: { label: setup.action, href: "/settings" } };
+export function friendlyFailure(failure: ApiFailure, action: RetryAction, options?: { keySource?: KeySource }): { title: ReactNode; detail: ReactNode; action?: FailureAction } {
+  const setup = setupCopy(failure.code, options?.keySource);
+  if (setup && options?.keySource === "server") {
+    // Keys and models are managed in the Mac app, never in this browser.
+    // Settings here is the recovery page (steps + Retry).
+    return {
+      title: setup.title,
+      detail: <>Open <strong>{SERVER_KEY_PLACE}</strong> in the gloss app, then try again.</>,
+      ...(setup.action ? { action: { label: setup.action, href: "/settings" } } : {}),
+    };
+  }
+  if (setup) return { title: setup.title, detail: null, ...(setup.action ? { action: { label: setup.action, href: "/settings" } } : {}) };
   if (isQuota(failure)) {
     return {
       title: TODAY_FREE_CHECKS_USED_UP,
-      detail: <>Add your own OpenRouter key in <Link href="/settings" className="font-semibold underline underline-offset-2">Settings</Link> to keep going.</>,
+      detail: <KeyHint />,
     };
   }
   if (failure.code === "budget_exhausted") {
     return {
-      title: "The free demo is used up.",
-      detail: <>Add your own OpenRouter key in <Link href="/settings" className="font-semibold underline underline-offset-2">Settings</Link> to keep going.</>,
+      title: DEMO_USED_UP,
+      detail: <KeyHint />,
     };
   }
   if (isAiOff(failure)) return { title: "Practice is paused right now.", detail: "Please come back later." };
@@ -729,26 +784,13 @@ export function friendlyFailure(failure: ApiFailure, action: RetryAction): { tit
   return { title: "We couldn't prepare practice.", detail: "Try again in a moment." };
 }
 
-// "3 words. The rest are not due yet." One line that says how big the round
-// is and why it is not bigger.
-export function roundSizeLine(words: number, note: string): string {
-  return `${words} ${words === 1 ? "word" : "words"}. ${note}`;
-}
-
-export function noticeForAnswerFailure(failure: ApiFailure): string {
-  const setup = SETUP_COPY[failure.code];
+export function noticeForAnswerFailure(failure: ApiFailure, keySource?: KeySource): string {
+  const setup = setupCopy(failure.code, keySource);
   if (setup) return `${setup.notice} Your answer wasn't checked.`;
   if (isQuota(failure)) return `${TODAY_FREE_CHECKS_USED_UP} Your answer wasn't checked.`;
   if (isAiOff(failure)) return "Checking isn't available today. Your answer wasn't checked.";
   if (failure.code === "not_found") return "This practice has ended.";
   return "Your answer is still here; try again in a moment.";
-}
-
-function wordStatusLabel(status: PracticeSessionAnswerView["wordStatus"]): string | null {
-  if (status === "learning") return "Still learning";
-  if (status === "ready") return "Ready to review";
-  if (status === "active") return "In use";
-  return "Hidden from practice";
 }
 
 function showWordOfDay(exercise: PracticeSessionExercise): boolean {
@@ -808,14 +850,14 @@ function voiceFixtureState(fixture: PracticeFixtureName | undefined): VoiceField
   return { kind: "idle" };
 }
 
+export { exampleSegments };
+
 export function isShowableExample(example: string | null | undefined): example is string {
   return hasText(example) && !BLANK_EXAMPLE.test(example);
 }
 
 export function hintButtonLabel(hintLevel: number, hintStepCount: number): string | null {
-  if (hintStepCount <= 0) return null;
-  if (hintLevel <= 0) return "Hint";
-  return hintLevel >= hintStepCount - 1 ? "Last hint" : "Another hint";
+  return hintStepCount > 0 && hintLevel <= 0 ? "Hint" : null;
 }
 
 // The server decides which steps exist, so each label comes from the step's own
@@ -826,6 +868,18 @@ export function splitHintStep(text: string): { label: string; body: string } {
     if (trimmed.startsWith(prefix)) return { label, body: trimmed.slice(prefix.length) };
   }
   return { label: "Hint", body: trimmed };
+}
+
+const VERDICT_PATHS = {
+  correct: "M5 12.5l4.5 4.5L19 7.5",
+  almost: "M6 12h12",
+  wrong: "M6 6l12 12M18 6L6 18",
+  unknown: "M12 11v6M12 7.2v.1",
+  unchecked: "M12 11v6M12 7.2v.1",
+} as const;
+
+function VerdictGlyph({ verdict }: { verdict: keyof typeof VERDICT_PATHS }) {
+  return <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={VERDICT_PATHS[verdict]} /></svg>;
 }
 
 export function PracticeHintList({ blocks }: { blocks: Array<{ level: number; text: string; translation?: string | null }> }) {
@@ -866,7 +920,7 @@ export function PracticeHintButton({
       className={styles.secondaryButton}
       type="button"
       onClick={onRequest}
-      disabled={disabled || pending || hintLevel >= hintStepCount}
+      disabled={disabled || pending}
       title="A small clue is recorded with this answer."
     >
       {pending ? "Getting hint…" : label}
@@ -874,26 +928,37 @@ export function PracticeHintButton({
   );
 }
 
+export function PracticeAnswerPronunciation({ word, ipa }: { word: string; ipa: string | null }) {
+  if (!hasText(word)) return null;
+  return (
+    <span className={styles.pronunciationInline}>
+      <VocabularyPronunciation text={word} ipa={ipa} allowPhrase iconOnly />
+    </span>
+  );
+}
+
 export function PracticeAnswerDetails({ answer }: { answer: PracticeSessionAnswerView }) {
   // Phrases get their audio too, with or without a stored transcription.
-  const showPronunciation = hasText(answer.word);
   const showTranslation = hasText(answer.translation) && !isDuplicateTranslation(answer.translation, answer.meaning);
   const showExample = isShowableExample(answer.example);
   return (
     <>
-      {showPronunciation ? (
-        <div className={styles.pronunciation}>
-          <VocabularyPronunciation text={answer.word} ipa={answer.ipa} allowPhrase />
+      <div>
+        <p className={styles.sectionLabel}>Meaning</p>
+        <p className={styles.meaning}>{answer.meaning}</p>
+        {showTranslation ? <p className={styles.translation}>Translation: {answer.translation}</p> : null}
+      </div>
+      {showExample ? (
+        <div>
+          <p className={styles.sectionLabel}>Example</p>
+          <p className={styles.example}>{exampleSegments(answer.example.trim(), answer.word).map((part, i) => part.target ? <strong key={i}>{part.text}</strong> : <span key={i}>{part.text}</span>)}</p>
         </div>
       ) : null}
-      <p className={styles.sectionLabel}>Meaning</p>
-      <p className={styles.meaning}>{answer.meaning}</p>
-      {showTranslation ? <p className={styles.translation}>Translation: {answer.translation}</p> : null}
-      {showExample ? (
-        <>
-          <p className={styles.sectionLabel}>Example</p>
-          <p className={styles.example}>{answer.example.trim()}</p>
-        </>
+      {answer.otherSenses?.length ? (
+        <div>
+          <p className={styles.sectionLabel}>Also means</p>
+          {answer.otherSenses.map((sense) => <p className={styles.alsoMeans} key={sense}>{sense}</p>)}
+        </div>
       ) : null}
     </>
   );
@@ -902,32 +967,91 @@ export function PracticeAnswerDetails({ answer }: { answer: PracticeSessionAnswe
 export interface PracticeSessionProps {
   client?: PracticeSessionClient;
   initialFixture?: PracticeFixtureName;
-  learnerId?: string;
+  // The saved word chosen from My words (?expression=ID). It is offered to
+  // the server once, at the start of the first round in this mount.
+  expressionId?: string;
 }
+
+const EXPRESSION_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export function PracticeSession(props: PracticeSessionProps) {
   if (props.initialFixture || props.client) return <PracticeSessionBody {...props} />;
-  return <PracticeSessionAccess />;
+  return <PracticeSessionAccess expressionId={props.expressionId} />;
 }
 
-export function PracticeSessionLoading({ label }: { label: string }) {
+type PracticeProgress = { total: number; done: number; current: number | null };
+
+// The 72px header and the card under it are the same on every screen of a
+// round, so the card never moves between question, review and results.
+function PracticeFrame({ progress = null, children }: { progress?: PracticeProgress | null; children: ReactNode }) {
   return (
     <div className={styles.viewport}>
-      <div className="practice-session-shell">
-        <section className={styles.window} aria-label="Practice session">
-          <div className={styles.loadingContent} role="status">
-            <div className={styles.progressTrack} aria-hidden="true">
-              <span className={styles.progressIndeterminate} />
-            </div>
-            <p className={styles.loadingLine}>{label}</p>
+      <header className={styles.topRow}>
+        {progress ? (
+          <div className={styles.progressHeader} role="progressbar" aria-label={`${progress.done} of ${progress.total} exercises`} aria-valuemin={0} aria-valuemax={progress.total} aria-valuenow={progress.done}>
+            {Array.from({ length: progress.total }, (_, index) => (
+              <span key={index} className={index < progress.done ? styles.segmentDone : index === progress.current ? styles.segmentCurrent : styles.segment} />
+            ))}
           </div>
-        </section>
+        ) : <span className={styles.progressHeader} />}
+        <nav className={styles.sessionNavigation} aria-label="Practice session actions">
+          <Link className={styles.exitLink} href="/editor" aria-label="Exit practice"><span aria-hidden="true">✕</span> Exit</Link>
+        </nav>
+      </header>
+      <div className="practice-session-shell">
+        <section className={styles.window} aria-label="Practice session">{children}</section>
       </div>
     </div>
   );
 }
 
-function PracticeSessionAccess() {
+function PracticeWait({ label }: { label: string }) {
+  return (
+    <div className={styles.loadingContent} role="status" aria-live="polite">
+      <p className={styles.loadingLine}>{label}</p>
+    </div>
+  );
+}
+
+export function PracticeSessionLoading({ label }: { label: string }) {
+  return (
+    <PracticeFrame>
+      <PracticeWait label={label} />
+    </PracticeFrame>
+  );
+}
+
+// One option of a choice task or of the quick question: a number in a square.
+function ChoiceButton({ index, selected, disabled, tabIndex, onPick, buttonRef, onKeyDown, children }: {
+  index: number;
+  selected: boolean;
+  disabled: boolean;
+  tabIndex?: number;
+  onPick: () => void;
+  buttonRef?: (node: HTMLButtonElement | null) => void;
+  onKeyDown?: (event: ReactKeyboardEvent<HTMLButtonElement>) => void;
+  children: ReactNode;
+}) {
+  return (
+    <button ref={buttonRef} className={styles.choice} type="button" role="radio" aria-checked={selected} tabIndex={tabIndex} disabled={disabled} onClick={onPick} onKeyDown={onKeyDown}>
+      <span className={styles.optionNumber} aria-hidden="true">{index + 1}</span>
+      <span className={styles.choiceText}>{children}</span>
+    </button>
+  );
+}
+
+// A gap in a sentence is drawn as a line; the text stays for screen readers.
+function renderSentence(sentence: string, range: PracticeSessionExercise["markedExpression"]): ReactNode {
+  if (range) return renderMarkedExpression(sentence, range);
+  return sentence.split(/(_{2,})/).map((part, index) => /^_{2,}$/.test(part)
+    ? <span className={styles.blank} key={index}>{part}</span>
+    : part);
+}
+
+// Errors come first: they are what the learner should look at.
+const VERDICT_ORDER = { missed: 0, almost: 1 } as const;
+
+function PracticeSessionAccess({ expressionId }: { expressionId?: string }) {
   const access = useAccess();
   const { result, reload } = useLoad(getMe);
 
@@ -936,18 +1060,16 @@ function PracticeSessionAccess() {
   if (isApiFailure(result)) {
     if (isUnauthorized(result)) return <GuestSessionRecovery />;
     return (
-      <div className={styles.viewport}>
-        <section className={styles.window} aria-label="Practice session">
-          <div className={styles.errorScreen}>
-            <h1 className={styles.endTitle}>We couldn&apos;t check access.</h1>
-            <p className={styles.endLine}>Try again in a moment.</p>
-            <footer className={styles.errorActions}>
-              <Link className={styles.quietLink} href="/editor">Back to writing</Link>
-              <Button className={styles.primaryButton} onClick={reload}>Try again</Button>
-            </footer>
-          </div>
-        </section>
-      </div>
+      <PracticeFrame>
+        <div className={styles.errorScreen}>
+          <h1 className={styles.endTitle}>We couldn&apos;t check access.</h1>
+          <p className={styles.endLine}>Try again in a moment.</p>
+          <footer className={styles.errorActions}>
+            <Link className={styles.quietLink} href="/editor">Back to writing</Link>
+            <Button className={styles.primaryButton} onClick={reload}>Try again</Button>
+          </footer>
+        </div>
+      </PracticeFrame>
     );
   }
 
@@ -955,14 +1077,17 @@ function PracticeSessionAccess() {
   return (
     <div className="relative h-full">
       {!result.data.aiEnabled && result.data.accessMode === "hosted" ? (
-        <div className="absolute left-4 right-24 top-2 z-[80]"><DemoSpentNotice className="mx-auto max-w-xl" /></div>
+        <div className="absolute left-4 right-24 top-2 z-[80]">{serverHasNoKey(result.data)
+          ? <PracticeNeedsKeyNotice className="mx-auto max-w-xl" />
+          : <DemoSpentNotice className="mx-auto max-w-xl" />}</div>
       ) : null}
-      <PracticeSessionBody key={identity} client={livePracticeSessionClient} learnerId={result.data.learner.id} />
+      <PracticeSessionBody key={identity} client={livePracticeSessionClient} expressionId={expressionId} />
     </div>
   );
 }
 
-function PracticeSessionBody({ client, initialFixture, learnerId }: PracticeSessionProps) {
+function PracticeSessionBody({ client, initialFixture, expressionId }: PracticeSessionProps) {
+  const access = useAccess();
   const start = useMemo(() => initialState(initialFixture), [initialFixture]);
   const sessionClient = useMemo(
     () => client ?? (initialFixture ? createFixturePracticeClient(initialFixture) : livePracticeSessionClient),
@@ -974,6 +1099,8 @@ function PracticeSessionBody({ client, initialFixture, learnerId }: PracticeSess
   const [sessionId, setSessionId] = useState<string | null>(start.sessionId);
   const [exercise, setExercise] = useState<PracticeSessionExercise | null>(start.exercise);
   const [answer, setAnswer] = useState<PracticeSessionAnswerView | null>(start.answer);
+  const [answerWasDontKnow, setAnswerWasDontKnow] = useState(false);
+  const continueButtonRef = useRef<HTMLButtonElement | null>(null);
   const [summary, setSummary] = useState<PracticeSessionFinishResponse | null>(start.summary);
   const [completed, setCompleted] = useState(start.completed);
   const [selected, setSelected] = useState<number | null>(start.selected);
@@ -983,7 +1110,11 @@ function PracticeSessionBody({ client, initialFixture, learnerId }: PracticeSess
   const [usedHint, setUsedHint] = useState((start.exercise?.hintLevel ?? 0) > 0);
   const [hintPending, setHintPending] = useState(false);
   const [reactionsOpen, setReactionsOpen] = useState(start.reactionsOpen ?? false);
+  const [reviewMenuOpen, setReviewMenuOpen] = useState(false);
+  const reviewMenuButtonRef = useRef<HTMLButtonElement>(null);
+  const reviewMenuRef = useRef<HTMLDivElement>(null);
   const [savedFeedback, setSavedFeedback] = useState<PracticeFeedbackAction[]>([]);
+  const [familiaritySaved, setFamiliaritySaved] = useState(false);
   const [notice, setNotice] = useState<ReactNode | null>(null);
   const [sessionLost, setSessionLost] = useState(false);
   const [grammarTask, setGrammarTask] = useState<GrammarRewriteTask | null>(fixtureGrammarTask(initialFixture));
@@ -999,9 +1130,16 @@ function PracticeSessionBody({ client, initialFixture, learnerId }: PracticeSess
   const activeRunRef = useRef<ActiveRun | null>(null);
   const generationRef = useRef(0);
   const firstStartRef = useRef(false);
-  const pollTimedOutRef = useRef(false);
-  const choiceRefs = useRef<Array<HTMLInputElement | null>>([]);
-  const choiceGroupId = useId();
+  // A malformed ?expression= value is ignored entirely; a well-formed one
+  // is applied once per mount, so a reload cannot add the word twice or
+  // start a second round (the server also deduplicates within a round).
+  const requestedExpressionId = !initialFixture && expressionId && EXPRESSION_UUID.test(expressionId)
+    ? expressionId
+    : undefined;
+  const expressionAppliedRef = useRef(false);
+  const choiceRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const focusedExerciseRef = useRef<string | null>(null);
+  const endPrimaryRef = useRef<HTMLButtonElement & HTMLAnchorElement>(null);
   const recallId = useId();
 
   const setScreen = (next: Screen) => {
@@ -1043,7 +1181,7 @@ function PracticeSessionBody({ client, initialFixture, learnerId }: PracticeSess
       markSessionLost();
       return;
     }
-    const copy = friendlyFailure(failure, action);
+    const copy = friendlyFailure(failure, action, { keySource: access.session?.keySource });
     setScreen({ name: "error", ...copy, retry: action });
   };
 
@@ -1056,7 +1194,6 @@ function PracticeSessionBody({ client, initialFixture, learnerId }: PracticeSess
       return;
     }
     clearPracticeSessionHints(id);
-    if (learnerId) writeCompletedPracticeSummary(learnerId, result.data);
     setSummary(result.data);
     setScreen({ name: "end" });
   };
@@ -1079,6 +1216,8 @@ function PracticeSessionBody({ client, initialFixture, learnerId }: PracticeSess
       if (!initialFixture) clearPendingPracticeAnswer(id);
       setExercise(result.data.pendingFamiliarity.exercise);
       setAnswer(result.data.pendingFamiliarity.answer);
+      // Its answer is already counted; the word counts again once it is rated.
+      setCompleted((value) => Math.max(0, value - 1));
       setScreen({ name: "familiarity" });
       return;
     }
@@ -1086,6 +1225,7 @@ function PracticeSessionBody({ client, initialFixture, learnerId }: PracticeSess
       const nextExercise = result.data.exercise;
       setExercise(nextExercise);
       setAnswer(null);
+      setAnswerWasDontKnow(false);
       setSelected(null);
       setTypedAnswer("");
       setHintBlocks((nextExercise.hintBlocks ?? []).filter(({ level }) => level <= nextExercise.hintLevel));
@@ -1107,20 +1247,12 @@ function PracticeSessionBody({ client, initialFixture, learnerId }: PracticeSess
         }
       }
       setReactionsOpen(false);
-      setSavedFeedback([]);
+      setSavedFeedback([]); setReviewMenuOpen(false); setReactionsOpen(false);
       setScreen({ name: "exercise" });
     } else if (result.data.status === "waiting") {
       setExercise(null);
-      if (pollTimedOutRef.current || readinessRef.current.status === "failed") {
-        setScreen({
-          name: "error",
-          title: "More exercises aren't ready.",
-          detail: "Try a fresh round in a moment.",
-          retry: "prepare",
-        });
-      } else {
-        setScreen({ name: "waiting" });
-      }
+      // The server is still working on this round, so the round stays open.
+      setScreen({ name: "waiting" });
     } else {
       setExercise(null);
       // A short round may end before the second exercise: ask once more here.
@@ -1171,7 +1303,6 @@ function PracticeSessionBody({ client, initialFixture, learnerId }: PracticeSess
 
   const startSession = async (startAnotherRound = false) => {
     setNotice(null);
-    if (startAnotherRound) clearCompletedPracticeSummary(learnerId);
     await withLock(async () => {
       activeRunRef.current?.controller.abort();
       const run: ActiveRun = {
@@ -1179,11 +1310,11 @@ function PracticeSessionBody({ client, initialFixture, learnerId }: PracticeSess
         generation: ++generationRef.current,
       };
       activeRunRef.current = run;
-      pollTimedOutRef.current = false;
       setScreen({ name: "boot" });
       setSessionId(null);
       setExercise(null);
       setAnswer(null);
+      setAnswerWasDontKnow(false);
       setSummary(null);
       setCompleted(0);
       setSelected(null);
@@ -1193,7 +1324,10 @@ function PracticeSessionBody({ client, initialFixture, learnerId }: PracticeSess
       setUsedHint(false);
       setHintPending(false);
       setReactionsOpen(false);
-      setSavedFeedback([]);
+      setSavedFeedback([]); setReviewMenuOpen(false); setReactionsOpen(false);
+      const wantedExpressionId = !startAnotherRound && requestedExpressionId && !expressionAppliedRef.current
+        ? requestedExpressionId
+        : undefined;
       const active = startAnotherRound
         ? null
         : await sessionClient.active({ signal: run.controller.signal });
@@ -1203,7 +1337,22 @@ function PracticeSessionBody({ client, initialFixture, learnerId }: PracticeSess
         return;
       }
       if (active && !isApiFailure(active) && active.data.session) {
-        const resumed = active.data.session;
+        let resumed = active.data.session;
+        if (wantedExpressionId) {
+          // Offer the chosen word to the open round first; the server adds
+          // it when there is room and otherwise just continues the round.
+          const joined = await sessionClient.prepare(
+            { requestId: newRequestId(), size: 8, expressionId: wantedExpressionId },
+            { signal: run.controller.signal },
+          );
+          if (!isCurrentRun(run)) return;
+          if (isApiFailure(joined)) {
+            setFailure(joined, "prepare");
+            return;
+          }
+          expressionAppliedRef.current = true;
+          resumed = joined.data;
+        }
         setReadiness(resumed);
         setSessionId(resumed.sessionId);
         setCompleted(Math.min(resumed.answered ?? 0, Math.max(0, resumed.total - 1)));
@@ -1218,26 +1367,8 @@ function PracticeSessionBody({ client, initialFixture, learnerId }: PracticeSess
         }
         return;
       }
-      if (!startAnotherRound && learnerId) {
-        const completedSummary = readCompletedPracticeSummary(learnerId);
-        if (completedSummary) {
-          setReadiness({
-            sessionId: completedSummary.sessionId,
-            ready: completedSummary.total,
-            total: completedSummary.total,
-            status: "finished",
-            canStart: false,
-            answered: completedSummary.answered,
-          });
-          setSessionId(completedSummary.sessionId);
-          setCompleted(completedSummary.answered);
-          setSummary(completedSummary);
-          setScreen({ name: "end" });
-          return;
-        }
-      }
       const result = await sessionClient.prepare(
-        { requestId: newRequestId(), size: 8 },
+        { requestId: newRequestId(), size: 8, ...(wantedExpressionId ? { expressionId: wantedExpressionId } : {}) },
         { signal: run.controller.signal },
       );
       if (!isCurrentRun(run)) return;
@@ -1245,6 +1376,7 @@ function PracticeSessionBody({ client, initialFixture, learnerId }: PracticeSess
         setFailure(result, "prepare");
         return;
       }
+      if (wantedExpressionId) expressionAppliedRef.current = true;
       const prepared = result.data;
       setReadiness(prepared);
       setSessionId(prepared.sessionId);
@@ -1292,11 +1424,12 @@ function PracticeSessionBody({ client, initialFixture, learnerId }: PracticeSess
       if (!isCurrentRun(run)) return;
       if (isApiFailure(result)) {
         if (isUnauthorized(result)) markSessionLost();
-        else setNotice(noticeForAnswerFailure(result));
+        else setNotice(noticeForAnswerFailure(result, access.session?.keySource));
         return;
       }
       if (!initialFixture) clearPendingPracticeAnswer(sessionId);
       setHintBlocks([]);
+      setAnswerWasDontKnow(dontKnow);
       setAnswer(result.data.answer);
       setScreen({ name: "answer" });
     });
@@ -1341,7 +1474,7 @@ function PracticeSessionBody({ client, initialFixture, learnerId }: PracticeSess
   };
 
   const requestHint = async () => {
-    if (!sessionId || !exercise || hintLevel >= exercise.hintStepCount || hintPending) return;
+    if (!sessionId || !exercise || hintButtonLabel(hintLevel, exercise.hintStepCount) === null || hintPending) return;
     await withLock(async () => {
       setHintPending(true);
       setNotice(null);
@@ -1410,7 +1543,7 @@ function PracticeSessionBody({ client, initialFixture, learnerId }: PracticeSess
   };
 
   const submitFamiliarity = async (rating: PracticeFamiliarityRating) => {
-    if (!sessionId || !exercise || busy) return;
+    if (!sessionId || !exercise || busy || familiaritySaved) return;
     await withLock(async () => {
       setNotice(null);
       const run = activeRunRef.current;
@@ -1425,8 +1558,13 @@ function PracticeSessionBody({ client, initialFixture, learnerId }: PracticeSess
         else setNotice("We couldn't save that answer. You can try again.");
         return;
       }
+      // "Saved" is shown only now, after the API confirmed the rating.
+      setFamiliaritySaved(true);
       setExercise((current) => current ? { ...current, familiarity: rating, familiarityQuestion: false } : current);
       setCompleted((value) => Math.min(value + 1, readinessRef.current.total));
+      await new Promise((resolve) => setTimeout(resolve, 700));
+      if (!isCurrentRun(run)) return;
+      setFamiliaritySaved(false);
       await loadNext(sessionId, run);
     });
   };
@@ -1487,12 +1625,9 @@ function PracticeSessionBody({ client, initialFixture, learnerId }: PracticeSess
       if (!mountedRef.current || controller.signal.aborted || !shouldKeepPolling()) return;
       if (attempts >= 60) {
         const name = stageRef.current.name;
+        // Behind an open task nothing is wrong: the next request asks again.
         if (name === "preparing" || name === "waiting") {
-          pollTimedOutRef.current = true;
-          setScreen({ name: "error", title: "Practice is taking too long.", detail: "Try a fresh round in a moment.", retry: "prepare" });
-        } else {
-          pollTimedOutRef.current = true;
-          setNotice("More exercises are still preparing. Your answers are saved.");
+          setScreen({ name: "error", title: "Practice is taking too long.", detail: "Your answers are saved. Try again in a moment.", retry: "prepare" });
         }
         return;
       }
@@ -1502,6 +1637,11 @@ function PracticeSessionBody({ client, initialFixture, learnerId }: PracticeSess
       if (isApiFailure(result)) {
         if (isUnauthorized(result)) {
           markSessionLost();
+          return;
+        }
+        const waiting = stageRef.current.name === "preparing" || stageRef.current.name === "waiting";
+        if (waiting && setupCopy(result.code)) {
+          setFailure(result, "prepare");
           return;
         }
         setNotice("We couldn't refresh preparation. We'll keep checking.");
@@ -1516,7 +1656,6 @@ function PracticeSessionBody({ client, initialFixture, learnerId }: PracticeSess
             setScreen({ name: "error", title: "We couldn't prepare this round.", detail: "Start a fresh round in a moment.", retry: "prepare" });
             return;
           }
-          pollTimedOutRef.current = true;
           setNotice("Some exercises couldn't be prepared. Your current answer is safe.");
         }
         if (result.data.canStart && stageRef.current.name === "preparing") {
@@ -1540,6 +1679,8 @@ function PracticeSessionBody({ client, initialFixture, learnerId }: PracticeSess
   useEffect(() => {
     const onDocumentKeyDown = (event: KeyboardEvent) => {
       if (sessionLost) return;
+      // IME composition: Enter confirms the composed text, it must not submit.
+      if (event.isComposing || event.keyCode === 229) return;
       if (event.repeat) {
         if (event.key === "Enter") event.preventDefault();
         return;
@@ -1549,8 +1690,19 @@ function PracticeSessionBody({ client, initialFixture, learnerId }: PracticeSess
       const typing = element?.isContentEditable
         || (element instanceof HTMLInputElement && element.type === "text")
         || element instanceof HTMLTextAreaElement;
-      const onButton = Boolean(element?.closest("button") || element?.closest("a"));
+      const onChoice = Boolean(element?.closest('[role="radio"]'));
+      const onButton = !onChoice && Boolean(element?.closest("button, a, summary"));
 
+      // The review menu and the word reason handle their own Escape (close and
+      // keep focus on their trigger); this document handler must not then move
+      // focus to Exit.
+      // Checked via the DOM because this listener's closure can be stale.
+      if (event.key === "Escape" && (element?.closest('[role="menu"][aria-label="More actions"]') || element?.closest('button[aria-haspopup="menu"][aria-expanded="true"], button[aria-controls$="-word-reason"]'))) return;
+      if (event.key === "Escape" && (screen.name === "exercise" || screen.name === "answer" || screen.name === "familiarity")) {
+        event.preventDefault();
+        document.querySelector<HTMLAnchorElement>(".practice-session-exit-link")?.focus();
+        return;
+      }
       if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
         if (screen.name === "exercise" && exercise?.answerMode === "output") {
           event.preventDefault();
@@ -1576,7 +1728,12 @@ function PracticeSessionBody({ client, initialFixture, learnerId }: PracticeSess
           return;
         }
         if (event.key === "Enter") {
-          if (onButton || typing) return;
+          if (onButton) return;
+          if (typing) {
+            // Single-line input submits via the form; a multiline field checks
+            // on Enter and keeps Shift+Enter for a new line.
+            if (!(element instanceof HTMLTextAreaElement) || event.shiftKey) return;
+          }
           event.preventDefault();
           void submitAnswer();
         }
@@ -1599,6 +1756,45 @@ function PracticeSessionBody({ client, initialFixture, learnerId }: PracticeSess
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [screen, exercise, typedAnswer, selected, usedHint, sessionId, busy, sessionLost, sessionClient, hintLevel, hintPending]);
 
+  const prevScreenNameRef = useRef(screen.name);
+  const answerFocusPendingRef = useRef(false);
+  useEffect(() => {
+    if (screen.name === "answer" && prevScreenNameRef.current !== "answer") answerFocusPendingRef.current = true;
+    prevScreenNameRef.current = screen.name;
+    if (screen.name !== "answer") answerFocusPendingRef.current = false;
+    // Continue may still be disabled while the check finishes; focus it once enabled.
+    if (answerFocusPendingRef.current && screen.name === "answer" && !busy) {
+      answerFocusPendingRef.current = false;
+      continueButtonRef.current?.focus({ preventScroll: true });
+    }
+  }, [screen.name, busy]);
+
+  useEffect(() => {
+    if (screen.name !== "exercise" || !exercise || exercise.answerMode === "choice" || busy) return;
+    if (focusedExerciseRef.current === exercise.exerciseId) return;
+    focusedExerciseRef.current = exercise.exerciseId;
+    document.getElementById(recallId)?.focus({ preventScroll: true });
+  }, [screen.name, exercise, busy, recallId]);
+
+  useEffect(() => {
+    if (screen.name === "end" && !busy) endPrimaryRef.current?.focus({ preventScroll: true });
+  }, [screen.name, busy]);
+
+  const pickChoice = (index: number) => {
+    setSelected(index);
+    choiceRefs.current[index]?.focus();
+  };
+
+  // Arrows move within the options, as in a native radio group.
+  const moveChoice = (event: ReactKeyboardEvent<HTMLButtonElement>, index: number) => {
+    const step = event.key === "ArrowRight" || event.key === "ArrowDown" ? 1
+      : event.key === "ArrowLeft" || event.key === "ArrowUp" ? -1 : 0;
+    const count = exercise?.options?.length ?? 0;
+    if (!step || !count) return;
+    event.preventDefault();
+    pickChoice((index + step + count) % count);
+  };
+
   const checkForm = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     void submitAnswer();
@@ -1610,391 +1806,356 @@ function PracticeSessionBody({ client, initialFixture, learnerId }: PracticeSess
 
   const total = Math.max(1, readiness.total || 8);
   const activeIndex = Math.min(completed, total - 1);
-  const shownProgress = screen.name === "answer" || screen.name === "familiarity" ? Math.min(completed + 1, total) : completed;
-  const progressLabel = `${shownProgress} of ${total} exercises`;
-  const exerciseTextLength = exercise
-    ? exercise.sentence.length + exercise.prompt.length + (exercise.options ?? []).reduce((sum, option) => sum + option.length, 0)
-    : 0;
-  const denseExercise = screen.name === "exercise" && exercise !== null && (
-    exercise.sentence.length > 180
-    || exercise.prompt.length > 100
-    || (exercise.options ?? []).some((option) => option.length > 80)
-    || exerciseTextLength > 600
-  );
+  const shownProgress = screen.name === "end" ? total
+    : screen.name === "answer" || screen.name === "familiarity" ? Math.min(completed + 1, total) : completed;
+  // Nothing is known about the round before its session exists.
+  const progress: PracticeProgress | null = sessionId && readiness.total > 0
+    ? { total, done: shownProgress, current: screen.name === "end" ? null : activeIndex }
+    : null;
+  const answerRevealed = Boolean(answer?.dontKnow || answerWasDontKnow);
+  const verdict: "unknown" | "unchecked" | "correct" | "almost" | "wrong" = answerRevealed ? "unknown"
+    : answer?.aiVerdict === "unavailable" ? "unchecked"
+      : answer?.aiVerdict === "pass" || (answer?.aiVerdict === null && answer.correct) ? "correct"
+        : answer?.aiVerdict === "almost" ? "almost" : "wrong";
+  const heading = exercise?.instruction.match(/“([^”]+)”/)?.[1] ?? exercise?.prompt;
+  const endWords = [...(summary?.words ?? [])].sort((left, right) =>
+    (VERDICT_ORDER[left.outcome as keyof typeof VERDICT_ORDER] ?? 2) - (VERDICT_ORDER[right.outcome as keyof typeof VERDICT_ORDER] ?? 2));
+  const nothingChecked = Boolean(summary && summary.answered === 0 && (summary.unchecked ?? 0) > 0);
+  const emptyRound = summary?.total === 0;
+  const canRepeat = Boolean(summary) && summary?.nextRoundAvailable !== false && !emptyRound;
+
   return (
-    <div className={styles.viewport}>
-      <div className="practice-session-shell">
-        {screen.name === "exercise" || screen.name === "answer" || screen.name === "familiarity" || screen.name === "grammar" ? (
-          <div className={styles.progressHeader} role="progressbar" aria-label={progressLabel} aria-valuemin={0} aria-valuemax={total} aria-valuenow={shownProgress}>
-            {Array.from({ length: total }, (_, index) => (
-              <span key={index} className={index < shownProgress ? styles.segmentDone : index === activeIndex ? styles.segmentCurrent : styles.segment} />
-            ))}
-          </div>
-        ) : null}
-        {screen.name === "exercise" && completed === 0 && readiness.note ? (
-          <p className={styles.roundNote}>{roundSizeLine(readiness.total, readiness.note)}</p>
-        ) : null}
-        <section className={styles.window} aria-label="Practice session">
-        {sessionLost ? <GuestSessionRecovery /> : null}
-        {screen.name === "exercise" || screen.name === "answer" || screen.name === "familiarity" || screen.name === "grammar" ? (
-          <nav className={styles.sessionNavigation} aria-label="Practice session actions">
-            <Link className={styles.exitLink} href="/">Exit practice</Link>
-          </nav>
-        ) : null}
-        {screen.name === "boot" || screen.name === "preparing" || screen.name === "loading-next" || screen.name === "waiting" ? (
-          <div className={styles.loadingContent} role="status" aria-live="polite">
-            <div
-              className={styles.progressTrack}
-              aria-label={screen.name === "boot" ? "Preparing practice" : `${readiness.ready} of ${readiness.total} exercises ready`}
-              role="progressbar"
-              aria-valuemin={0}
-              aria-valuemax={screen.name === "boot" ? undefined : readiness.total}
-              aria-valuenow={screen.name === "boot" ? undefined : readiness.ready}
-            >
-              <span
-                className={screen.name === "boot" ? styles.progressIndeterminate : styles.progressFill}
-                style={screen.name === "boot" ? undefined : { width: `${readiness.total ? (readiness.ready / readiness.total) * 100 : 0}%` }}
-              />
-            </div>
-            <p className={styles.loadingLine}>
-              {screen.name === "waiting" ? "Your next exercise is getting ready."
-                : screen.name === "loading-next" ? "Opening your next exercise."
-                  : "Preparing your practice."}
-            </p>
-            {readiness.note ? <p className={styles.roundNote}>{roundSizeLine(readiness.total, readiness.note)}</p> : null}
-          </div>
-        ) : null}
+    <PracticeFrame progress={progress}>
+      {sessionLost ? <GuestSessionRecovery /> : null}
+      {screen.name === "boot" || screen.name === "preparing" || screen.name === "loading-next" || screen.name === "waiting" ? (
+        <PracticeWait label={screen.name === "waiting" || screen.name === "loading-next" ? "Getting your next word…" : "Preparing your practice."} />
+      ) : null}
+      {(screen.name === "preparing" || screen.name === "waiting") && notice ? <p className={styles.notice} role="status">{notice}</p> : null}
 
-        {screen.name === "exercise" && exercise ? (
-          <>
-          <form className={`${styles.sessionForm} ${denseExercise ? styles.denseContent : ""}`} onSubmit={checkForm}>
-            <div className={styles.sessionBody}>
-              <p className={styles.eyebrow}>{TASK_CAPTIONS[exercise.taskType]}</p>
-              {showWordOfDay(exercise) ? <p className={styles.wordOfDay}>Word of the day</p> : null}
-              <p className={styles.instruction}>{exercise.instruction}</p>
-              {showWordOfDay(exercise) ? <p className={styles.situation}>{exercise.situation?.trim()}</p> : null}
-              {exercise.sentence ? <p className={styles.hero}>{renderMarkedExpression(exercise.sentence, exercise.markedExpression)}</p> : null}
-              {exercise.taskType === "meaning_to_word" || exercise.taskType === "context_recall" ? (
-                <div className={styles.meaningCue}>
-                  <p className={styles.sectionLabel}>Meaning</p>
-                  <p className={styles.promptText}>{exercise.prompt}</p>
+      {screen.name === "exercise" && exercise ? (
+        <form className={styles.sessionForm} onSubmit={checkForm}>
+          <div className={styles.sessionBody}>
+            {exercise.answerMode === "output" ? (
+              <>
+                <div className={styles.taskHead}>
+                  <p className={styles.eyebrow}>{TASK_CAPTIONS[exercise.taskType]}</p>
+                  {showWordOfDay(exercise) ? <p className={styles.wordOfDay}>Word of the day</p> : null}
+                  <h1 className={styles.exerciseWord}>{heading}</h1>
+                  {/* A sentence task names the meaning to use. */}
+                  {exercise.taskType === "use_in_sentence" && exercise.sentence ? <p className={styles.situation}>{exercise.sentence}</p> : null}
                 </div>
-              ) : null}
-              {exercise.answerMode === "typed" ? (
-                <div className={styles.recallField}>
-                  <label className={styles.srOnly} htmlFor={recallId}>Your answer</label>
-                  <input
-                    id={recallId}
-                    type="text"
-                    autoComplete="off"
-                    autoCapitalize="none"
-                    spellCheck={false}
-                    value={typedAnswer}
-                    onChange={(event) => setTypedAnswer(event.target.value)}
-                    disabled={busy || sessionLost}
-                    placeholder="Type your answer"
-                  />
+                {exercise.taskType !== "use_in_sentence" && exercise.sentence ? <p className={styles.contextBox}>{renderMarkedExpression(exercise.sentence, exercise.markedExpression)}</p> : null}
+                {showWordOfDay(exercise) ? <p className={styles.situation}>{exercise.situation?.trim()}</p> : null}
+                <label className={styles.fieldLabel} htmlFor={recallId}>{exercise.prompt}</label>
+              </>
+            ) : (
+              <>
+                <div className={styles.taskHead}>
+                  <p className={styles.eyebrow}>{TASK_CAPTIONS[exercise.taskType]}</p>
+                  <p className={styles.instruction}>{exercise.instruction}</p>
                 </div>
-              ) : exercise.answerMode === "output" ? (
-                <div className={styles.recallField}>
-                  <label className={styles.srOnly} htmlFor={recallId}>Your answer</label>
-                  <VoiceAnswerField
-                    id={recallId}
-                    value={typedAnswer}
-                    onChange={setTypedAnswer}
-                    attemptId={exercise.exerciseId}
-                    transcribe={transcribeVoice}
-                    disabled={busy || sessionLost}
-                    placeholder={exercise.taskType === "define_in_own_words" ? "Explain the expression in English" : "Write your sentence in English"}
-                    initialState={voiceFixtureState(initialFixture)}
-                  />
-                  <p className={styles.keyboardHelp}>Press Ctrl+Enter or Cmd+Enter to check.</p>
-                </div>
-              ) : (
-                <fieldset className={styles.optionGrid} aria-describedby={`${choiceGroupId}-hint`}>
-                  <legend className={styles.srOnly}>Choose one answer</legend>
-                  {exercise.options?.map((option, index) => (
-                    <label className={`${styles.option} ${selected === index ? styles.optionSelected : ""}`} key={`${index}-${option}`}>
-                      <input
-                        ref={(node) => { choiceRefs.current[index] = node; }}
-                        type="radio"
-                        name={choiceGroupId}
-                        value={option}
-                        checked={selected === index}
-                        onChange={() => setSelected(index)}
-                        disabled={busy || sessionLost}
-                      />
-                      <span className={styles.optionNumber} aria-hidden="true">{index + 1}</span>
-                      <span>{option}</span>
-                    </label>
-                  ))}
-                  <span id={`${choiceGroupId}-hint`} className={styles.srOnly}>Use the number keys one through four to choose.</span>
-                </fieldset>
-              )}
-
-              <PracticeHintList blocks={hintBlocks} />
-              {notice ? <p className={styles.notice} role="status">{notice}</p> : null}
-            </div>
-            <footer className={styles.footer}>
-              <div className={styles.secondaryActions}>
-                <PracticeHintButton
-                  hintLevel={hintLevel}
-                  hintStepCount={exercise.hintStepCount}
-                  pending={hintPending}
+                {exercise.sentence ? (
+                  <p className={exercise.taskType === "definition_match" ? styles.definition : styles.hero}>{renderSentence(exercise.sentence, exercise.markedExpression)}</p>
+                ) : null}
+                {exercise.answerMode === "typed" ? (
+                  <div className={styles.meaningCue}>
+                    <p className={styles.sectionLabel}>Meaning</p>
+                    <p className={styles.promptText}>{exercise.prompt}</p>
+                  </div>
+                ) : null}
+              </>
+            )}
+            {exercise.answerMode === "typed" ? (
+              <div className={styles.recallField}>
+                <label htmlFor={recallId}>Your answer</label>
+                <input
+                  id={recallId}
+                  type="text"
+                  autoComplete="off"
+                  autoCapitalize="none"
+                  spellCheck={false}
+                  value={typedAnswer}
+                  onChange={(event) => setTypedAnswer(event.target.value)}
                   disabled={busy || sessionLost}
-                  onRequest={() => void requestHint()}
+                  placeholder="Type the expression"
                 />
-                <button className={styles.secondaryButton} type="button" onClick={() => void submitAnswer(true)} disabled={busy || sessionLost}>
-                  I don&apos;t know
+              </div>
+            ) : exercise.answerMode === "output" ? (
+              <div className={styles.recallField}>
+                <VoiceAnswerField
+                  id={recallId}
+                  value={typedAnswer}
+                  onChange={setTypedAnswer}
+                  attemptId={exercise.exerciseId}
+                  transcribe={transcribeVoice}
+                  disabled={busy || sessionLost}
+                  placeholder="Type your answer in English"
+                  initialState={voiceFixtureState(initialFixture)}
+                />
+              </div>
+            ) : (
+              <div className={styles.familiarityOptions} data-layout="grid" role="radiogroup" aria-label="Choose one answer">
+                {exercise.options?.map((option, index) => (
+                  <ChoiceButton
+                    key={`${index}-${option}`}
+                    index={index}
+                    selected={selected === index}
+                    tabIndex={index === (selected ?? 0) ? 0 : -1}
+                    disabled={busy || sessionLost}
+                    buttonRef={(node) => { choiceRefs.current[index] = node; }}
+                    onPick={() => setSelected(index)}
+                    onKeyDown={(event) => moveChoice(event, index)}
+                  >
+                    {option}
+                  </ChoiceButton>
+                ))}
+              </div>
+            )}
+
+            <PracticeHintList blocks={hintBlocks} />
+            {notice ? <p className={styles.notice} role="status">{notice}</p> : null}
+          </div>
+          <footer className={styles.footer}>
+            <div className={styles.secondaryActions}>
+              <PracticeHintButton
+                hintLevel={hintLevel}
+                hintStepCount={exercise.hintStepCount}
+                pending={hintPending}
+                disabled={busy || sessionLost}
+                onRequest={() => void requestHint()}
+              />
+              <button className={styles.secondaryButton} type="button" onClick={() => void submitAnswer(true)} disabled={busy || sessionLost}>
+                I don&apos;t know
+              </button>
+              {exercise.answerMode === "output" ? (
+                <button className={styles.secondaryButton} type="button" onClick={() => void skipExercise()} disabled={busy || sessionLost}>
+                  Skip
                 </button>
-                {exercise.answerMode === "output" ? (
-                  <button className={styles.secondaryButton} type="button" onClick={() => void skipExercise()} disabled={busy || sessionLost}>
-                    Skip
-                  </button>
-                ) : null}
-              </div>
-              <button
-                className={styles.primaryButton}
-                type="submit"
-                disabled={busy || sessionLost || (exercise.answerMode !== "choice" ? !typedAnswer.trim() : selected === null)}
-              >
-                {busy ? "Checking…" : exercise.answerMode === "output" ? "Get feedback" : "Check answer"}
-              </button>
-            </footer>
-            <p className={styles.keyboardHelp}>
-              {exercise.answerMode === "choice" ? "1–4 choose · Enter checks"
-                : exercise.answerMode === "typed" ? "Enter checks"
-                  : "Ctrl+Enter or Cmd+Enter checks"} · ? or H for a hint
-            </p>
-          </form>
-          </>
-        ) : null}
-
-        {screen.name === "grammar" && grammarTask ? (
-          <GrammarRewrite
-            key={grammarTask.id}
-            task={grammarTask}
-            result={grammarResult}
-            busy={busy}
-            notice={typeof notice === "string" ? notice : null}
-            onCheck={(text) => void checkGrammar(text)}
-            onSkip={() => void leaveGrammar(true)}
-            onContinue={() => void leaveGrammar(false)}
-          />
-        ) : null}
-
-        {screen.name === "answer" && answer ? (
-          <div className={styles.answerScreen}>
-            <div className={styles.answerBody}>
-              {answer.aiVerdict === "unavailable" ? null : (
-                <p className={styles.resultLabel} role="status">{answer.correct ? "Correct" : "Review"}</p>
-              )}
-              <div className={styles.wordRow}>
-                <h1 className={styles.word}>{answer.word}</h1>
-                <WordReason reason={answer.reason} className={styles.wordReason} />
-                {answer.isNew ? <span className={styles.wordStatus}>New to practice</span> : null}
-                {wordStatusLabel(answer.wordStatus) ? (
-                  <span className={styles.wordStatus}>{wordStatusLabel(answer.wordStatus)}</span>
-                ) : null}
-              </div>
-              {answer.aiVerdict === "unavailable" ? (
-                <StatusLine
-                  problem={{ kind: "not_checked" }}
-                  onAction={() => {
-                    if (canTryAnswerAgain) void submitAnswer();
-                    else if (exercise) setScreen({ name: "exercise" });
-                  }}
-                />
               ) : null}
-              <PracticeAnswerDetails answer={answer} />
-              <p className={styles.returns}>
-                {answer.comesBackText === "hidden from practice"
-                  ? "Hidden from practice."
-                  : answer.comesBackText === "No schedule change"
-                    ? "The review schedule stays the same."
-                    : `We’ll bring it back ${answer.comesBackText}.`}
-              </p>
-
-              {answer.feedback ? (
-                <section className={styles.feedback} aria-label="Model feedback">
-                  <p className={styles.sectionLabel}>Feedback</p>
-                  <p>{answer.feedback}</p>
-                  {answer.checklist.length ? (
-                    <ul className={styles.checklist}>
-                      {answer.checklist.map((item) => (
-                        <li className={styles.checklistItem} key={item.check}>
-                          <span aria-hidden="true">{item.passed ? "✓" : "○"}</span>
-                          <span>{item.check}</span>
-                          <span>{item.passed ? "Met" : "Try this"}</span>
-                        </li>
-                      ))}
-                    </ul>
-                  ) : null}
-                  {answer.availableFeedbackActions.includes("ai_verdict_disagreed") ? (
-                    <button
-                      className={styles.quietButton}
-                      type="button"
-                      onClick={() => void saveFeedback("ai_verdict_disagreed")}
-                      disabled={busy || sessionLost || savedFeedback.includes("ai_verdict_disagreed")}
-                    >
-                      {savedFeedback.includes("ai_verdict_disagreed") ? "Disagreement recorded" : "I disagree"}
-                    </button>
-                  ) : null}
-                </section>
-              ) : null}
-
-              <div className={styles.reactions} aria-label="How did that feel?">
-                {REACTIONS.filter(({ key }) => answer.allowedReactions.includes(key) && (key === "already_know" || reactionsOpen)).map(({ key }) => (
-                  <button
-                    key={key}
-                    className={`${styles.reaction} ${answer.reaction === key ? styles.reactionSelected : ""}`}
-                    type="button"
-                    title={fixtureReactionLabels[key]}
-                    aria-label={fixtureReactionLabels[key]}
-                    aria-pressed={answer.reaction === key}
-                    disabled={busy || sessionLost || Boolean(answer.reaction)}
-                    onClick={() => void saveReaction(key)}
-                  >
-                    {fixtureReactionLabels[key]}
-                  </button>
-                ))}
-                {answer.allowedReactions.some((reaction) => reaction !== "already_know") ? (
-                  <button className={styles.reaction} type="button" aria-expanded={reactionsOpen} disabled={sessionLost} onClick={() => setReactionsOpen((open) => !open)}>
-                    {reactionsOpen ? "Fewer reactions" : "More reactions"}
-                  </button>
-                ) : null}
-                {answer.availableFeedbackActions.includes("like_topic") ? (
-                  <button
-                    className={styles.reaction}
-                    type="button"
-                    onClick={() => void saveFeedback("like_topic")}
-                    disabled={busy || sessionLost || savedFeedback.includes("like_topic")}
-                  >
-                    {savedFeedback.includes("like_topic") ? "Topic liked" : "Like topic"}
-                  </button>
-                ) : null}
-              </div>
-              {notice ? <p className={styles.notice} role="status">{notice}</p> : null}
             </div>
-            <footer className={styles.footerAnswer}>
-              <button className={styles.primaryButton} type="button" onClick={() => void continueAnswer()} disabled={busy || sessionLost}>
-                {busy ? "Continuing…" : "Continue"}
-              </button>
-            </footer>
-            <p className={styles.keyboardHelp}>Enter, Space or → to continue</p>
-          </div>
-        ) : null}
+            <button
+              className={styles.primaryButton}
+              type="submit"
+              disabled={busy || sessionLost || (exercise.answerMode !== "choice" ? !typedAnswer.trim() : selected === null)}
+            >
+              {busy ? "Checking…" : <>Check<span className={styles.keyCap} aria-hidden="true">↵</span></>}
+            </button>
+          </footer>
+          <p className={styles.srOnly}>Enter checks your answer. Shift+Enter adds a new line in a multiline field.</p>
+        </form>
+      ) : null}
 
-        {screen.name === "familiarity" && exercise && answer ? (
-          <div className={styles.familiarityScreen}>
-            <div className={styles.answerBody}>
-              <p className={styles.eyebrow}>Quick question</p>
-              <h1 className={styles.familiarityTitle}>How familiar was this expression before today?</h1>
-              <p className={styles.word}>{answer.word}</p>
-              <div className={styles.familiarityOptions} role="group" aria-label="Choose how familiar this expression was">
-                {FAMILIARITY_CHOICES.map(({ rating, label, hint }, index) => (
-                  <button className={styles.familiarityOption} key={rating} type="button" disabled={busy || sessionLost} onClick={() => void submitFamiliarity(rating)}>
-                    <span className={styles.optionNumber}>{index + 1}</span>
-                    <span className={styles.familiarityText}>
-                      <span>{label}</span>
-                      <span className={styles.familiarityHint}>{hint}</span>
-                    </span>
-                  </button>
-                ))}
-              </div>
-              <p className={styles.keyboardHelp}>Press 1–4 to choose.</p>
-              {notice ? <p className={styles.notice} role="status">{notice}</p> : null}
-            </div>
-          </div>
-        ) : null}
+      {screen.name === "grammar" && grammarTask ? (
+        <GrammarRewrite
+          key={grammarTask.id}
+          task={grammarTask}
+          result={grammarResult}
+          busy={busy}
+          notice={typeof notice === "string" ? notice : null}
+          onCheck={(text) => void checkGrammar(text)}
+          onSkip={() => void leaveGrammar(true)}
+          onContinue={() => void leaveGrammar(false)}
+        />
+      ) : null}
 
-        {screen.name === "end" && summary && summary.answered === 0 && (summary.unchecked ?? 0) > 0 ? (
-          // The model could not check anything: the round did not happen, so it
-          // is never called complete. One status line says what happened.
-          <div className={styles.endScreen} aria-label="Practice not checked">
-            <StatusLine
-              problem={{ kind: "not_checked" }}
-              onAction={() => void startSession(true)}
-            />
-            <p className={styles.endLine}>Your answers were not counted. These words come back next round.</p>
-            <footer className={styles.endActions}>
-              <Link className={styles.quietLink} href="/editor">Back to writing</Link>
-            </footer>
-          </div>
-        ) : null}
-
-        {screen.name === "end" && summary && !(summary.answered === 0 && (summary.unchecked ?? 0) > 0) ? (
-          <div className={styles.endScreen} aria-label={(summary.unchecked ?? 0) > 0 ? "Practice partly checked" : "Practice complete"}>
-            {(summary.unchecked ?? 0) > 0 ? (
-              <StatusLine problem={{ kind: "not_checked" }} onAction={() => void startSession(true)} />
-            ) : (
-              <p className={styles.endEyebrow}>Practice complete</p>
-            )}
-            <h1 className={styles.endTitle}>
-              {summary.answered === 0 && (summary.skipped ?? 0) > 0
-                ? "You skipped this round"
-                : `${summary.correct} of ${summary.answered} answers correct`}
-              {summary.answered > 0 && (summary.skipped ?? 0) > 0 ? `, ${summary.skipped} skipped` : ""}
-            </h1>
-            <p className={styles.endLine}>
-              You spent {summary.durationSeconds < 60
-                ? "less than a minute"
-                : `${summary.durationMinutes} ${summary.durationMinutes === 1 ? "minute" : "minutes"}`} in this round.
+      {screen.name === "answer" && answer ? (
+        <div className={styles.answerScreen}>
+          <div className={`${styles.verdictBand} ${verdict === "correct" ? styles.verdictCorrect : verdict === "almost" ? styles.verdictAlmost : verdict === "wrong" ? styles.verdictWrong : styles.verdictUnknown}`}>
+            <p className={styles.resultLabel} role="status">
+              <span className={styles.verdictIcon} aria-hidden="true"><VerdictGlyph verdict={verdict} /></span>
+              {verdict === "unknown" ? "Here’s the answer" : verdict === "unchecked" ? "Not checked" : verdict === "correct" ? "Correct" : verdict === "almost" ? "Almost" : "Not quite"}
             </p>
-            <PracticeSummary words={summary.words} />
-            {summary.nextRoundAvailable === false || summary.total === 0 ? (
-              <p className={styles.endLine}>
-                {summary.nextRoundText
-                  ? `The next round will be ready ${summary.nextRoundText}.`
-                  : "There is nothing due right now. New words will arrive soon."}
-              </p>
-            ) : (
-              <p className={styles.endLine}>
-                We’ll bring these words back when they’re due.
-                {summary.nextRoundNote && summary.nextRoundSize !== undefined
-                  ? ` Next round: ${roundSizeLine(summary.nextRoundSize, summary.nextRoundNote)}`
-                  : ""}
-              </p>
-            )}
-            <footer className={styles.endActions}>
-              <Link className={styles.quietLink} href="/editor">Back to writing</Link>
-              <button
-                className={styles.primaryButton}
-                type="button"
-                onClick={() => void startSession(true)}
-                disabled={busy || sessionLost || summary.nextRoundAvailable === false || summary.total === 0}
-              >
-                {busy ? "Preparing…" : "Start another round"}
-              </button>
-            </footer>
-            {summary.showToolsInvitation ? (
-              <aside className={styles.toolsInvitation}>
-                <p className={styles.toolsInvitationTitle}>Take gloss with you</p>
-                <p className={styles.endLine}>Add writing checks and word capture to the places you already work.</p>
-                <Link className={styles.toolsInvitationLink} href="/settings#tools">Set up your tools</Link>
-              </aside>
+            {answerRevealed ? (
+              <p className={styles.feedbackSummary}>No problem. Read the meaning and the example, and it will come back soon.</p>
+            ) : answer.feedback ? (
+              <p className={styles.feedbackSummary}>{answer.feedback}</p>
+            ) : null}
+            {!answerRevealed && answer.yourAnswer ? (
+              // An own-words answer reads as a quote; a picked or typed word lines up with the right one.
+              answer.taskType === "define_in_own_words" || answer.taskType === "use_in_sentence"
+                ? <p className={styles.returns}><strong>Your answer:</strong> “{answer.yourAnswer}”</p>
+                : <p className={`${styles.returns} ${styles.bandLine}`}><strong>Your answer</strong><span>{answer.yourAnswer}</span></p>
+            ) : null}
+            {answer.correctAnswer ? <p className={styles.bandLine}><strong data-answer="">Answer</strong><span>{answer.correctAnswer}</span></p> : null}
+            {!answerRevealed && answer.spellingCorrection ? <p className={styles.bandLine}><strong>Spelling</strong><span>{answer.spellingCorrection}</span></p> : null}
+            {!answerRevealed && answer.feedbackLines?.length ? (
+              <ul className={styles.checklist} aria-label="Feedback lines">
+                {answer.feedbackLines.map((line) => (
+                  <li className={styles.checklistItem} key={line.label}>
+                    <span className={line.label === "Got it" ? styles.tagGotIt : line.label === "Fix" ? styles.tagFix : styles.tagPolish}>{line.label}</span><span>{line.text}</span>
+                  </li>
+                ))}
+              </ul>
             ) : null}
           </div>
-        ) : null}
-
-        {screen.name === "error" ? (
-          <div className={styles.errorScreen}>
-            <h1 className={styles.endTitle}>{screen.title}</h1>
-            <p className={styles.endLine}>{screen.detail}</p>
-            <footer className={styles.errorActions}>
-              <Link className={styles.quietLink} href="/editor">Back to writing</Link>
-              {screen.action ? (
-                <Link className={styles.primaryButton} href={screen.action.href}>{screen.action.label}</Link>
-              ) : (
-                <button className={styles.primaryButton} type="button" onClick={retry} disabled={busy}>
-                  {busy ? "Trying…" : "Try again"}
-                </button>
-              )}
-            </footer>
+          <div className={styles.answerBody}>
+            <div className={styles.wordRow}>
+              <span className={styles.wordName}>
+                <h1 className={styles.word}>{answer.word}</h1>
+                <WordReason reason={answer.reason} />
+              </span>
+              <PracticeAnswerPronunciation word={answer.word} ipa={answer.ipa} />
+              <div className={styles.wordRowActions}>
+                {answer.allowedReactions.includes("already_know") ? (
+                  <button
+                    className={styles.quietButton}
+                    type="button"
+                    aria-pressed={answer.reaction === "already_know"}
+                    disabled={busy || sessionLost || Boolean(answer.reaction)}
+                    onClick={() => void saveReaction("already_know")}
+                  >
+                    {answer.reaction === "already_know" ? "Marked as known" : "I already knew it"}
+                  </button>
+                ) : null}
+                <div className={styles.reviewMenuWrap} onKeyDownCapture={(event) => {
+                  // Escape while the menu is open (focus may still be on the
+                  // trigger right after opening): close here and stop the
+                  // event before the document handler moves focus to Exit.
+                  if (event.key === "Escape" && reviewMenuOpen) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    setReviewMenuOpen(false);
+                    reviewMenuButtonRef.current?.focus();
+                  }
+                }}>
+                  <button ref={reviewMenuButtonRef} className={styles.quietButton} type="button" aria-haspopup="menu" aria-expanded={reviewMenuOpen} aria-label="More actions" onClick={() => setReviewMenuOpen((open) => !open)} onKeyDown={(event) => {
+                    if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); setReviewMenuOpen(false); reviewMenuButtonRef.current?.focus(); }
+                    if (event.key === "ArrowDown" && reviewMenuRef.current) { event.preventDefault(); reviewMenuRef.current.querySelectorAll<HTMLButtonElement>("button:not(:disabled)")[0]?.focus(); }
+                  }}>•••</button>
+                  {reviewMenuOpen ? (
+                    <div ref={reviewMenuRef} className={styles.reviewMenu} role="menu" aria-label="More actions" onKeyDown={(event) => {
+                      const items = [...(reviewMenuRef.current?.querySelectorAll<HTMLButtonElement>("button:not(:disabled)") ?? [])];
+                      const index = items.indexOf(document.activeElement as HTMLButtonElement);
+                      if (event.key === "Escape") { setReviewMenuOpen(false); reviewMenuButtonRef.current?.focus(); }
+                      else if (event.key === "ArrowDown") { event.preventDefault(); items[(index + 1) % items.length]?.focus(); }
+                      else if (event.key === "ArrowUp") { event.preventDefault(); items[(index - 1 + items.length) % items.length]?.focus(); }
+                    }}>
+                      {answer.availableFeedbackActions.includes("ai_verdict_disagreed") ? (
+                        <button type="button" role="menuitem" onClick={() => { void saveFeedback("ai_verdict_disagreed"); setReviewMenuOpen(false); }} disabled={busy || sessionLost || savedFeedback.includes("ai_verdict_disagreed")}>
+                          {savedFeedback.includes("ai_verdict_disagreed") ? "Disagreement recorded" : "I disagree with this check"}
+                        </button>
+                      ) : null}
+                      {answer.availableFeedbackActions.includes("like_topic") ? (
+                        <button type="button" role="menuitem" onClick={() => { void saveFeedback("like_topic"); setReviewMenuOpen(false); }} disabled={busy || sessionLost || savedFeedback.includes("like_topic")}>
+                          {savedFeedback.includes("like_topic") ? "Topic liked" : "More like this topic"}
+                        </button>
+                      ) : null}
+                      {answer.allowedReactions.some((reaction) => reaction !== "already_know") ? (
+                        <button type="button" role="menuitem" aria-expanded={reactionsOpen} onClick={() => setReactionsOpen((open) => !open)} disabled={sessionLost || Boolean(answer.reaction)}>
+                          Other reactions…
+                        </button>
+                      ) : null}
+                      {reactionsOpen ? REACTIONS.filter(({ key }) => key !== "already_know" && answer.allowedReactions.includes(key)).map(({ key }) => (
+                        <button key={key} type="button" role="menuitem" aria-pressed={answer.reaction === key} disabled={busy || sessionLost || Boolean(answer.reaction)} onClick={() => { void saveReaction(key); setReviewMenuOpen(false); }}>
+                          {fixtureReactionLabels[key]}
+                        </button>
+                      )) : null}
+                    </div>
+                  ) : null}
+                </div>
+              </div>
+            </div>
+            {answer.aiVerdict === "unavailable" ? (
+              <StatusLine
+                problem={{ kind: "not_checked" }}
+                onAction={() => {
+                  if (canTryAnswerAgain) void submitAnswer();
+                  else if (exercise) setScreen({ name: "exercise" });
+                }}
+              />
+            ) : null}
+            <PracticeAnswerDetails answer={answer} />
+            {notice ? <p className={styles.notice} role="status">{notice}</p> : null}
           </div>
-        ) : null}
-        </section>
-      </div>
-    </div>
+          <footer className={styles.footerAnswer}>
+            <span className={styles.nextLine}><span aria-hidden="true">◷</span> <span>{answer.comesBackText === "hidden from practice" ? "Hidden from practice." : answer.comesBackText === "No schedule change" ? "The review schedule stays the same." : answer.comesBackText === "later today" ? "Comes back later today" : `Next review ${answer.comesBackText}`}</span></span>
+            <button ref={continueButtonRef} className={styles.primaryButton} type="button" onClick={() => void continueAnswer()} disabled={busy || sessionLost}>
+              {busy ? "Continuing…" : <>Continue<span className={styles.keyCap} aria-hidden="true">↵</span></>}
+            </button>
+          </footer>
+        </div>
+      ) : null}
+
+      {screen.name === "familiarity" && exercise && answer ? (
+        <div className={styles.familiarityScreen}>
+          <div className={styles.answerBody}>
+            <div className={styles.taskHead}>
+              <p className={styles.eyebrow}>Quick question</p>
+              <h1 className={styles.familiarityWord}>{answer.word}</h1>
+            </div>
+            <p className={styles.instruction}>How well did you know it before today?</p>
+            <div className={styles.familiarityOptions} role="radiogroup" aria-label="How well did you know it">
+              {FAMILIARITY_CHOICES.map(({ rating, label, hint }, index) => (
+                <ChoiceButton key={rating} index={index} selected={exercise.familiarity === rating} disabled={busy || sessionLost || familiaritySaved} onPick={() => void submitFamiliarity(rating)}>
+                  <b>{label}</b>
+                  <span className={styles.familiarityHint}>{hint}</span>
+                </ChoiceButton>
+              ))}
+            </div>
+            {familiaritySaved ? <p className={styles.savedLine} role="status">Saved</p> : null}
+            {notice ? <p className={styles.notice} role="status">{notice}</p> : null}
+          </div>
+        </div>
+      ) : null}
+
+      {screen.name === "end" && summary && nothingChecked ? (
+        // The model could not check anything: the round did not happen, so it
+        // is never called complete. One status line says what happened.
+        <div className={styles.endScreen} aria-label="Practice not checked">
+          <StatusLine
+            problem={{ kind: "not_checked" }}
+            onAction={() => void startSession(true)}
+          />
+          <p className={styles.endLine}>Your answers were not counted. These words come back next round.</p>
+          <footer className={styles.endActions}>
+            <Link className={styles.quietLink} href="/editor">Done</Link>
+          </footer>
+        </div>
+      ) : null}
+
+      {screen.name === "end" && summary && !nothingChecked ? (
+        <div className={styles.endScreen} aria-label={(summary.unchecked ?? 0) > 0 ? "Practice partly checked" : "Practice complete"}>
+          {(summary.unchecked ?? 0) > 0 ? (
+            <StatusLine problem={{ kind: "not_checked" }} onAction={() => void startSession(true)} />
+          ) : null}
+          <h1 className={styles.endTitle}>
+            {emptyRound ? "Nothing to practice right now"
+              : summary.answered === 0 && (summary.skipped ?? 0) > 0 ? "You skipped this round"
+                : `${summary.correct} of ${summary.answered} correct`}
+          </h1>
+          {emptyRound && summary.nextRoundText ? <p className={styles.endLine}>{`The next round will be ready ${summary.nextRoundText}.`}</p> : null}
+          <PracticeSummary words={endWords} />
+          <footer className={styles.endActions}>
+            {canRepeat ? (
+              <>
+                <Link className={styles.quietLink} href="/editor">Done</Link>
+                <button ref={endPrimaryRef} className={styles.primaryButton} type="button" onClick={() => void startSession(true)} disabled={busy || sessionLost}>
+                  {busy ? "Preparing…" : <>Start another round<span className={styles.keyCap} aria-hidden="true">↵</span></>}
+                </button>
+              </>
+            ) : (
+              <Link ref={endPrimaryRef} className={`${styles.primaryButton} practice-session-primary-end`} href="/editor">Done<span className={styles.keyCap} aria-hidden="true">↵</span></Link>
+            )}
+          </footer>
+        </div>
+      ) : null}
+
+      {screen.name === "error" ? (
+        <div className={styles.errorScreen}>
+          <h1 className={styles.endTitle}>{screen.title}</h1>
+          <p className={styles.endLine}>{screen.detail}</p>
+          <footer className={styles.errorActions}>
+            <Link className={styles.quietLink} href="/editor">Back to writing</Link>
+            {screen.action ? (
+              <Link className={styles.primaryButton} href={screen.action.href}>{screen.action.label}</Link>
+            ) : (
+              <button className={styles.primaryButton} type="button" onClick={retry} disabled={busy}>
+                {busy ? "Trying…" : "Try again"}
+              </button>
+            )}
+          </footer>
+        </div>
+      ) : null}
+    </PracticeFrame>
   );
 }

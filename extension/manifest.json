@@ -1,10 +1,14 @@
 {
   "manifest_version": 3,
   "name": "gloss",
-  "version": "1.0.0",
+  "version": "0.1.0",
+  "version_name": "0.1.0-alpha.1",
   "description": "Checks your English as you type in text fields on any website, and saves words you want to learn to My words.",
   "permissions": [
+    "alarms",
     "contextMenus",
+    "nativeMessaging",
+    "scripting",
     "storage"
   ],
   "host_permissions": [
@@ -47,6 +51,7 @@
         "content/adapters/contenteditable.js",
         "content/geometry.js",
         "content/panel.js",
+        "content/check-memory-watch.js",
         "content/writing-controller.js",
         "content/browser-ownership.js",
         "content/main.js"

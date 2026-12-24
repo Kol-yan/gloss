@@ -1,4 +1,6 @@
-//! Commands the two windows call. Errors are short sentences for the learner.
+//! Commands the app's windows call. Which window may call which command is
+//! declared in `app_commands.rs` and `capabilities/`, and Tauri refuses the
+//! rest before a command runs. Errors are short sentences for the learner.
 
 use tauri::{AppHandle, Manager, State};
 
@@ -127,28 +129,13 @@ pub fn save_dictation_settings(
 }
 
 #[tauri::command]
-pub fn dictation_status(state: State<'_, AppState>) -> crate::dictation_state::DictationStatus {
-    crate::dictation::status(&state)
-}
-
-#[tauri::command]
 pub fn stop_dictation(app: AppHandle) -> crate::dictation_state::DictationStatus {
     crate::dictation::stop(&app)
 }
 
 #[tauri::command]
-pub fn cancel_dictation(app: AppHandle) -> crate::dictation_state::DictationStatus {
-    crate::dictation::cancel(&app)
-}
-
-#[tauri::command]
 pub fn dictation_island_state(app: AppHandle) -> Option<crate::island::IslandState> {
     crate::island::view(&app)
-}
-
-#[tauri::command]
-pub fn copy_dictation_text(app: AppHandle, recording_id: u64) -> CommandResult<()> {
-    crate::island::copy_text(&app, recording_id)
 }
 
 #[tauri::command]
@@ -254,7 +241,6 @@ pub fn save_disabled_programs(app: AppHandle, programs: Vec<String>) -> CommandR
 #[cfg(target_os = "macos")]
 #[tauri::command]
 pub fn complete_auto_check(
-    window: tauri::WebviewWindow,
     token: u64,
     generation: u64,
     sequence: u64,
@@ -265,25 +251,22 @@ pub fn complete_auto_check(
     fixable_ids: Vec<String>,
     pending: bool,
 ) {
-    if window.label() == "settings" {
-        let projection =
-            crate::auto_check::check_projection::CheckProjection::new(rows, fixable_ids, pending, &suggestions);
-        crate::auto_check::runtime::complete_check_projection(
-            token,
-            generation,
-            sequence,
-            text,
-            local_suggestions,
-            suggestions,
-            projection,
-        );
-    }
+    let projection =
+        crate::auto_check::check_projection::CheckProjection::new(rows, fixable_ids, pending, &suggestions);
+    crate::auto_check::runtime::complete_check_projection(
+        token,
+        generation,
+        sequence,
+        text,
+        local_suggestions,
+        suggestions,
+        projection,
+    );
 }
 
 #[cfg(target_os = "macos")]
 #[tauri::command]
 pub async fn proofread_auto_check(
-    window: tauri::WebviewWindow,
     state: tauri::State<'_, AppState>,
     token: u64,
     generation: u64,
@@ -294,10 +277,8 @@ pub async fn proofread_auto_check(
     cache_hits: Option<u32>,
     known_epoch: Option<u64>,
     fresh: Option<bool>,
+    memory_only: Option<bool>,
 ) -> Result<serde_json::Value, ()> {
-    if window.label() != "settings" {
-        return Err(());
-    }
     // Numeric-only accounting from the webview: reason names why this batch
     // was requested, cache_hits counts sentences already answered in
     // session memory. The unfinished mark under the cursor is computed by
@@ -317,6 +298,7 @@ pub async fn proofread_auto_check(
         clamp(cache_hits),
         known_epoch.unwrap_or(0),
         fresh.unwrap_or(false),
+        memory_only.unwrap_or(false),
     )
     .await)
 }
@@ -327,20 +309,17 @@ pub async fn proofread_auto_check(
 /// epoch. With `operation_id` it polls that operation instead: the GET is
 /// hard-bound to the learner by the server (another learner's id answers
 /// `not_found`, never its status). The settings window is the only caller:
-/// the label check plus the handler allowlist below keep every other webview
-/// out. Poll the returned operation while its status stays `pending`.
+/// no other window's capability allows this command. Poll the returned
+/// operation while its status stays `pending`.
 #[cfg(target_os = "macos")]
 #[tauri::command]
 pub async fn forget_texts(
-    window: tauri::WebviewWindow,
+    app: AppHandle,
     state: tauri::State<'_, AppState>,
     operation_id: Option<u64>,
 ) -> Result<serde_json::Value, String> {
-    if window.label() != "settings" {
-        return Err("unavailable".into());
-    }
     let Some(session) = crate::state::working_session(&state).await else {
-        return Err(crate::api::ApiError::Unauthorized.learner_message(&state.origin()));
+        return Err(state.error_message(&crate::api::ApiError::Unauthorized));
     };
     if let Some(operation_id) = operation_id {
         return match state.client.forget_status(&session, operation_id).await {
@@ -358,7 +337,7 @@ pub async fn forget_texts(
     if !crate::text_epoch::session_is_current(&state, &session) || !crate::text_epoch::begin_forget(&state, &session) {
         return Err("unavailable".into());
     }
-    crate::auto_check::runtime::forget_cloud_work(window.app_handle());
+    crate::auto_check::runtime::forget_cloud_work(&app);
     let result = state.client.forget_texts(&session).await;
     crate::text_epoch::finish_forget(&state, &session, result.as_ref().ok().and_then(|reply| reply.epoch));
     if !crate::text_epoch::session_is_current(&state, &session) {
@@ -370,27 +349,59 @@ pub async fn forget_texts(
     }
 }
 
+/// Check-memory state for the settings webview's dismissal poll: revisions
+/// and the epoch only, never text. Settings window only.
+#[cfg(target_os = "macos")]
+#[tauri::command]
+pub async fn check_memory_state(state: tauri::State<'_, AppState>) -> Result<serde_json::Value, String> {
+    let Some(session) = crate::state::working_session(&state).await else {
+        return Err("unavailable".into());
+    };
+    match state.client.check_memory_state(&session).await {
+        Ok(result) if crate::text_epoch::session_is_current(&state, &session) => {
+            serde_json::to_value(&result).map_err(|_| "unavailable".to_owned())
+        }
+        Ok(_) => Err("unavailable".into()),
+        Err(_) => Err("unavailable".into()),
+    }
+}
+
+/// Dismissal keys added since `since`, for the polling webview. Settings
+/// window only; the body carries no text.
+#[cfg(target_os = "macos")]
+#[tauri::command]
+pub async fn check_memory_dismissed(
+    state: tauri::State<'_, AppState>,
+    since: u64,
+) -> Result<serde_json::Value, String> {
+    let Some(session) = crate::state::working_session(&state).await else {
+        return Err("unavailable".into());
+    };
+    match state.client.check_memory_dismissed(&session, since).await {
+        Ok(result) if crate::text_epoch::session_is_current(&state, &session) => {
+            serde_json::to_value(&result).map_err(|_| "unavailable".to_owned())
+        }
+        Ok(_) => Err("unavailable".into()),
+        Err(_) => Err("unavailable".into()),
+    }
+}
+
 /// A full cache hit for one capture: no HTTP attempt went out. Bounded and
 /// numeric only; the reader still validates the field and session.
 #[cfg(target_os = "macos")]
 #[tauri::command]
-pub fn note_auto_cache_hit(window: tauri::WebviewWindow, token: u64, generation: u64, hits: u32) {
-    if window.label() != "settings" {
-        return;
-    }
+pub fn note_auto_cache_hit(token: u64, generation: u64, hits: u32) {
     crate::auto_check::runtime::note_auto_cache_hit(token, generation, hits);
 }
 
 /// Manual check of the automatic checking: uses `text` as the field's text.
 #[cfg(debug_assertions)]
-#[tauri::command]
 pub fn simulate_typing(app: AppHandle, text: String) {
     crate::auto_check::runtime::simulate_typing(&app, &text);
 }
 
 /// Opens the panel for the field the automatic checker last saw.
 #[cfg(debug_assertions)]
-#[tauri::command]
 pub fn open_last_field(app: AppHandle) {
     crate::auto_check::runtime::badge_click(&app);
 }
@@ -398,7 +409,6 @@ pub fn open_last_field(app: AppHandle) {
 /// Test hook: applies every default suggestion through Accessibility, the
 /// way the panel's Apply does, and reports the field text afterwards.
 #[cfg(debug_assertions)]
-#[tauri::command]
 pub fn apply_last_fixes(app: AppHandle) -> Result<String, String> {
     crate::check::apply_default_fixes(&app)
 }
@@ -424,10 +434,8 @@ pub fn card_dismiss(token: u64) {
 
 #[cfg(target_os = "macos")]
 #[tauri::command]
-pub fn card_fix_all(window: tauri::WebviewWindow, field_token: u64, ids: Vec<String>) {
-    if window.label() == "panel" {
-        crate::auto_check::runtime::card_fix_all(field_token, ids);
-    }
+pub fn card_fix_all(field_token: u64, ids: Vec<String>) {
+    crate::auto_check::runtime::card_fix_all(field_token, ids);
 }
 
 /// The learner took back the last accept or dismiss (the Undo link).
@@ -519,13 +527,6 @@ pub fn compact_fit(app: AppHandle, height: f64) {
     crate::windows::fit_compact(&app, height);
 }
 
-/// Records whether the dictation key is the right Option monitor; the
-/// settings window shows a live line while it is held.
-#[tauri::command]
-pub fn shortcut_pressed(state: State<'_, AppState>) -> bool {
-    state.overview().account.shortcut_pressed
-}
-
 #[tauri::command]
 pub fn suspend_shortcuts(app: AppHandle) -> CommandResult<()> {
     // The Option monitor already ignores events in this app's windows.
@@ -555,13 +556,16 @@ fn save(state: &AppState, next: Settings) -> CommandResult<()> {
 }
 
 #[tauri::command]
-pub fn open_accessibility_settings(state: State<'_, AppState>) -> Overview {
-    crate::accessibility::open_accessibility_settings(
+pub fn open_accessibility_settings(state: State<'_, AppState>) -> Result<Overview, String> {
+    let opened = crate::accessibility::open_accessibility_settings(
         crate::accessibility::permission_state(state.platform.accessibility()),
         || state.platform.request_accessibility(),
         || state.platform.open_privacy_settings(PrivacyPane::Accessibility),
     );
-    state.overview()
+    if !opened {
+        return Err(crate::accessibility::ACCESSIBILITY_SETTINGS_OPEN_ERROR.to_string());
+    }
+    Ok(state.overview())
 }
 
 #[tauri::command]
@@ -596,7 +600,7 @@ pub async fn ai_settings_request(
 ) -> CommandResult<String> {
     let state = app.state::<AppState>();
     let Some(session) = state::working_session(&state).await else {
-        return Err(crate::api::ApiError::Unauthorized.learner_message(&state.origin()));
+        return Err(state.error_message(&crate::api::ApiError::Unauthorized));
     };
     let launch_secret = if crate::api::is_embedded_local_server(&session.server) {
         lock(&state.embedded_local_secret).clone()
@@ -805,6 +809,16 @@ pub fn take_pending_settings_page(state: tauri::State<'_, crate::state::AppState
 #[tauri::command]
 pub fn open_editor(app: AppHandle) {
     tray::open_editor(&app);
+}
+
+#[tauri::command]
+pub async fn open_practice(app: AppHandle) -> CommandResult<()> {
+    crate::windows::open_practice(&app).await
+}
+
+#[tauri::command]
+pub async fn copy_practice_signin_link(app: AppHandle) -> CommandResult<()> {
+    crate::windows::copy_practice_signin_link(&app).await
 }
 
 #[tauri::command]

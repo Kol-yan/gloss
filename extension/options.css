@@ -1,6 +1,6 @@
 :root {
-  color-scheme: light dark;
-  font-family: system-ui, sans-serif;
+  /* gloss-tokens:begin options-light (generated from brand/tokens.json by brand/generate.mjs; edit the JSON) */
+  --font-sans: "Avenir Next", "Segoe UI", "Helvetica Neue", ui-sans-serif, system-ui, sans-serif;
   --paper: #f4efe7;
   --surface: #fffdf8;
   --ink: #203139;
@@ -10,24 +10,35 @@
   --accent-strong: #0a665f;
   --accent-soft: #d6efe8;
   --on-accent: #ffffff;
+  --radius-control: 0.75rem;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+  /* gloss-tokens:end options-light */
+  font-family: var(--font-sans);
+  color-scheme: light dark;
   color: var(--ink);
   background: var(--paper);
 }
 
 * { box-sizing: border-box; }
-body { margin: 0; padding: 32px 20px; color: var(--ink); background: var(--paper); }
+body { margin: 0; padding: var(--space-8) var(--space-5); color: var(--ink); background: var(--paper); }
 main { max-width: 620px; margin: 0 auto; }
-.brand { color: var(--accent-strong); font-size: 20px; font-weight: 750; }
-.brand-word { color: var(--accent-strong); font-weight: 600; }
+.brand { color: var(--accent); font-size: 20px; font-weight: 750; }
+.brand-word { color: var(--accent); font-weight: 600; }
 h1 { font-size: 30px; line-height: 1.15; }
 p { font-size: 15px; line-height: 1.55; }
 fieldset { border: 0; padding: 0; margin: 28px 0 0; }
 label { display: block; margin-bottom: 8px; font-size: 15px; font-weight: 650; }
-input { width: 100%; border: 1px solid var(--line); border-radius: 12px; padding: 12px; font: inherit; color: var(--ink); background: var(--surface); }
+input { width: 100%; border: 1px solid var(--line); border-radius: var(--radius-control); padding: var(--space-3); font: inherit; color: var(--ink); background: var(--surface); }
 input:focus-visible, button:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
 #address-help, .privacy { color: var(--ink-muted); font-size: 13px; }
 .actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 18px; }
-button { border: 1px solid transparent; border-radius: 24px; padding: 11px 18px; font: inherit; font-weight: 650; cursor: pointer; color: var(--on-accent); background: var(--accent-strong); }
+button { border: 1px solid transparent; border-radius: 24px; padding: 11px 18px; font: inherit; font-weight: 650; cursor: pointer; color: var(--on-accent); background: var(--accent); }
 button.secondary { border-color: var(--line); color: var(--ink); background: transparent; }
 fieldset:disabled button { cursor: wait; opacity: 0.65; }
 #status { min-height: 24px; font-weight: 600; }
@@ -37,23 +48,32 @@ h3 { font-size: 15px; margin: 20px 0 8px; }
 label.check { display: flex; gap: 10px; align-items: center; font-weight: 600; }
 label.check input { width: 20px; height: 20px; margin: 0; accent-color: var(--accent-strong); }
 .hint { color: var(--ink-muted); font-size: 13px; }
+.languages { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.language-chip { display: inline-flex; align-items: center; min-height: 34px; padding: 0 14px; border-radius: 24px; font-size: 14px; font-weight: 600; color: var(--accent-strong); background: var(--accent-soft); }
+.language-chip button { width: 32px; height: 32px; margin: 0 -12px 0 2px; padding: 0; color: inherit; background: transparent; }
+.languages select { min-height: 34px; padding: 0 10px; border: 1px solid var(--line); border-radius: var(--radius-control); font: inherit; font-size: 14px; color: var(--ink); background: var(--surface); }
+.languages select:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
+#languages-status:empty { display: none; }
 ul { list-style: none; margin: 0; padding: 0; }
 li { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 6px 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
 button.small { padding: 6px 12px; font-size: 13px; }
 #dictionary-status { min-height: 24px; font-weight: 600; }
+.version { color: var(--ink-muted); font-size: 13px; }
 .privacy { margin-top: 30px; border-top: 1px solid var(--line); padding-top: 18px; }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    color-scheme: dark;
+    /* gloss-tokens:begin options-dark (generated from brand/tokens.json by brand/generate.mjs; edit the JSON) */
     --paper: #18272c;
     --surface: #203139;
     --ink: #e9efed;
     --ink-muted: #c0cdcc;
     --line: #526462;
     --accent: #8fd9cf;
-    --accent-strong: #8fd9cf;
+    --accent-strong: #a2e4db;
     --accent-soft: #203e3b;
     --on-accent: #102629;
+    /* gloss-tokens:end options-dark */
+    color-scheme: dark;
   }
 }

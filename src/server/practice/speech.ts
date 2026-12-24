@@ -19,6 +19,7 @@ import { resolveProviderAccess, speechModel } from "../models/access";
 import { transcribeWithAccess } from "../models/dispatch";
 import { asrCostMicros } from "../models/prices";
 import { InvalidWavError, parseWav } from "./wav";
+import { logPracticeFailure } from "./log";
 
 export interface SpeechDeps extends ServerDeps {
   config?: AppConfig;
@@ -68,6 +69,7 @@ export async function transcribeAttempt(
   try {
     info = parseWav(audio);
   } catch (error) {
+    logPracticeFailure("read_audio", error, { itemId: attemptId });
     if (error instanceof InvalidWavError) throw new InvalidRequestError(error.message);
     throw error;
   }
@@ -100,6 +102,7 @@ export async function transcribeAttempt(
     // Only the canonical file leaves the server, never the raw upload.
     result = await transcribeWithAccess({ model, audio: info.canonical }, access, config, { reservation, db, now });
   } catch (error) {
+    logPracticeFailure("transcribe", error, { itemId: attemptId });
     // Same rules as the text role: provider refusal costs nothing, unusable
     // output was billed, anything else leaves the outcome unknown.
     immediate((tx) => {

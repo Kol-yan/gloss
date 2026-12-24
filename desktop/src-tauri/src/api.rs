@@ -4,13 +4,15 @@
 //!
 //! There is no guest sign-in. On first launch the app creates one stable
 //! local learner through `POST /api/access/local/desktop`; the app keeps its
-//! cookie and the extension receives the session through the loopback bridge.
+//! cookie and the extension receives the session through the browser link.
 //! The invite helpers below are kept for the offline round-trip test only.
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use reqwest::header::{CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_TYPE, COOKIE, SET_COOKIE};
+use reqwest::header::{
+    CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_TYPE, COOKIE, HeaderMap, HeaderName, HeaderValue, SET_COOKIE,
+};
 use reqwest::{Method, RequestBuilder, StatusCode, redirect};
 use serde::{Deserialize, Serialize};
 use url::Url;
@@ -38,8 +40,13 @@ pub struct LearningJournalImportResult {
 #[serde(rename_all = "lowercase")]
 pub enum SuggestionCategory {
     Error,
-    Style,
     Expression,
+    /// Also any category a newer server adds: one unknown word must not cost
+    /// the learner the whole answer. An optional improvement is the safe
+    /// reading, because it is never preselected and never counted as the
+    /// learner's mistake.
+    #[serde(other)]
+    Style,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -57,6 +64,10 @@ pub struct Suggestion {
     pub meaning: Option<String>,
     #[serde(default)]
     pub ipa: Option<String>,
+    /// The server decision key of a model fix: dismissals are remembered by
+    /// it across clients and restarts. Absent on older servers and local fixes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision_key: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
@@ -71,6 +82,50 @@ pub struct ProofreadResponse {
     pub text_hash: String,
     pub suggestions: Vec<Suggestion>,
     pub quota: QuotaState,
+    /// Zero-based positions, in request sentence order, of sentences a
+    /// memory-only lookup could not answer from memory. Required on every
+    /// memory-only answer and absent otherwise.
+    #[serde(default)]
+    pub unknown: Option<Vec<usize>>,
+    /// Check-memory revisions carried on newer proofread replies: the text
+    /// epoch, the dismissal revision and the settings revision. Optional so
+    /// older servers keep working unchanged.
+    #[serde(default)]
+    pub text_epoch: Option<u64>,
+    #[serde(default)]
+    pub decisions_revision: Option<u64>,
+    #[serde(default)]
+    pub settings_revision: Option<String>,
+}
+
+/// `GET /api/check-memory/state`: both revisions and the epoch, no text.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CheckMemoryState {
+    pub text_epoch: u64,
+    pub decisions_revision: u64,
+    #[serde(default)]
+    pub settings_revision: Option<String>,
+}
+
+/// `GET /api/check-memory/dismissed?since=N`: dismissal keys added since the
+/// caller's known revision.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CheckMemoryDismissed {
+    pub text_epoch: u64,
+    pub decisions_revision: u64,
+    #[serde(default)]
+    pub keys: Vec<String>,
+}
+
+/// One applied edit relative to its sentence, for `POST /api/check-memory/applied`.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CheckMemoryAppliedEdit {
+    pub start: usize,
+    pub end: usize,
+    pub replacement: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -530,6 +585,9 @@ pub struct ProofreadMeta {
     /// True only for a deliberate check (manual selection, panel scope,
     /// Check again): the one case that may re-authorize an exact scope.
     pub fresh: bool,
+    /// True for a cache-only sentence lookup: no model, no budget, no
+    /// provider pause or automatic-send throttle, and no `fresh` on the wire.
+    pub memory_only: bool,
 }
 
 /// Where requests go and who makes them.
@@ -564,9 +622,16 @@ pub struct Client {
 }
 
 const USER_AGENT: &str = concat!("gloss-desktop/", env!("CARGO_PKG_VERSION"));
-/// Identifies this client to the server on model-backed routes (checks,
-/// batch and stream dictation) so spend can be attributed per client.
-pub const GLOSS_CLIENT: &str = "desktop";
+/// Identifies this app, its version and the platform to the gloss server with
+/// every request: `desktop/0.1.0-alpha.1 (macos-arm64)`.
+pub fn client_label() -> String {
+    let arch = match std::env::consts::ARCH {
+        "aarch64" => "arm64",
+        "x86_64" => "x64",
+        other => other,
+    };
+    format!("desktop/{} ({}-{arch})", env!("CARGO_PKG_VERSION"), std::env::consts::OS)
+}
 // Model calls can take a while; the server bounds them itself.
 const MODEL_TIMEOUT: Duration = Duration::from_secs(90);
 const QUICK_TIMEOUT: Duration = Duration::from_secs(15);
@@ -580,8 +645,10 @@ const MAX_STREAM_ERROR_MESSAGE_BYTES: usize = 256;
 
 impl Client {
     pub fn new() -> Self {
+        let label = HeaderValue::from_str(&client_label()).expect("the client label is plain ASCII");
         let http = reqwest::Client::builder()
             .user_agent(USER_AGENT)
+            .default_headers(HeaderMap::from_iter([(HeaderName::from_static("x-gloss-client"), label)]))
             .connect_timeout(Duration::from_secs(10))
             // Redirects are read, not followed: the invite flow answers 303
             // and must not carry the session anywhere else.
@@ -647,6 +714,48 @@ impl Client {
             .ok_or(ApiError::BadResponse)
     }
 
+    /// Mints a one-time code that signs the system browser in as this app's
+    /// local learner and lands it on `target`. The code is short-lived and
+    /// single-use; the browser never sees the app's session token.
+    pub async fn create_browser_handoff(&self, server: &Url, launch_secret: &str, target: &str) -> ApiResult<String> {
+        if !is_embedded_local_server(server) || !(16..=512).contains(&launch_secret.len()) {
+            return Err(ApiError::BadResponse);
+        }
+        let url = server.join("api/access/local/desktop/handoff").map_err(|_| ApiError::BadResponse)?;
+        let response = self
+            .http
+            .post(url)
+            .header(CONTENT_TYPE, "application/json")
+            .header("Origin", server.origin().ascii_serialization())
+            .header("X-Gloss-Local-Secret", launch_secret)
+            .body(serde_json::json!({ "to": target }).to_string())
+            .timeout(QUICK_TIMEOUT)
+            .send()
+            .await
+            .map_err(|_| ApiError::Network)?;
+        if !response.status().is_success() {
+            return Err(error_from_response(response).await);
+        }
+        #[derive(Deserialize)]
+        struct Handoff {
+            code: String,
+        }
+        let handoff: Handoff = response.json().await.map_err(|_| ApiError::BadResponse)?;
+        if !looks_like_token(&handoff.code) {
+            return Err(ApiError::BadResponse);
+        }
+        Ok(handoff.code)
+    }
+
+    /// Which server this is and which clients it works with. `None` from a
+    /// server older than the route, or when it does not answer now: neither
+    /// stops the app from connecting.
+    pub async fn meta(&self, server: &Url) -> Option<crate::compat::ServerMeta> {
+        let url = server.join("api/meta").ok()?;
+        let response = self.http.get(url).timeout(QUICK_TIMEOUT).send().await.ok()?;
+        parse(response).await.ok()
+    }
+
     pub async fn me(&self, session: &Session) -> ApiResult<MeResponse> {
         let response = self
             .http
@@ -666,7 +775,6 @@ impl Client {
             .http
             .post(session.url("api/privacy/forget-texts")?)
             .header(COOKIE, session.cookie()?)
-            .header("X-Gloss-Client", GLOSS_CLIENT)
             .timeout(QUICK_TIMEOUT)
             .send()
             .await
@@ -681,12 +789,95 @@ impl Client {
             .http
             .get(session.url(&format!("api/privacy/forget-texts/{operation_id}"))?)
             .header(COOKIE, session.cookie()?)
-            .header("X-Gloss-Client", GLOSS_CLIENT)
             .timeout(QUICK_TIMEOUT)
             .send()
             .await
             .map_err(|_| ApiError::Network)?;
         parse(response).await
+    }
+
+    /// `GET /api/check-memory/state` for the polling webview. Numbers and the
+    /// settings revision label only; no text ever travels here.
+    pub async fn check_memory_state(&self, session: &Session) -> ApiResult<CheckMemoryState> {
+        let response = self
+            .http
+            .get(session.url("api/check-memory/state")?)
+            .header(COOKIE, session.cookie()?)
+            .timeout(QUICK_TIMEOUT)
+            .send()
+            .await
+            .map_err(|_| ApiError::Network)?;
+        parse(response).await
+    }
+
+    /// `GET /api/check-memory/dismissed?since=N`: keys dismissed since the
+    /// caller's known decisions revision.
+    pub async fn check_memory_dismissed(&self, session: &Session, since: u64) -> ApiResult<CheckMemoryDismissed> {
+        let response = self
+            .http
+            .get(session.url(&format!("api/check-memory/dismissed?since={since}"))?)
+            .header(COOKIE, session.cookie()?)
+            .timeout(QUICK_TIMEOUT)
+            .send()
+            .await
+            .map_err(|_| ApiError::Network)?;
+        parse(response).await
+    }
+
+    /// `POST /api/check-memory/dismissed`: remember one dismissal server-side
+    /// so it stays hidden in every client until "Forget my texts". The body
+    /// carries only the epoch fence and the decision key, never text.
+    pub async fn post_check_memory_dismissed(
+        &self,
+        session: &Session,
+        known_epoch: u64,
+        decision_key: &str,
+    ) -> ApiResult<CheckMemoryState> {
+        let body = serde_json::json!({ "knownEpoch": known_epoch, "decisionKey": decision_key });
+        let response = self
+            .http
+            .post(session.url("api/check-memory/dismissed")?)
+            .header(COOKIE, session.cookie()?)
+            .json(&body)
+            .timeout(QUICK_TIMEOUT)
+            .send()
+            .await
+            .map_err(|_| ApiError::Network)?;
+        parse(response).await
+    }
+
+    /// `POST /api/check-memory/applied`: tell the server that one normalized
+    /// sentence was changed by applying fixes, so the derived answer is
+    /// stored engine-side and no client re-checks it with the model. Called
+    /// only after the write into the user's field succeeded. `before` is a
+    /// single normalized sentence; edit ranges are relative to it.
+    pub async fn post_check_memory_applied(
+        &self,
+        session: &Session,
+        known_epoch: u64,
+        settings_revision: Option<&str>,
+        before: &str,
+        edits: &[CheckMemoryAppliedEdit],
+    ) -> ApiResult<bool> {
+        let mut body = serde_json::json!({
+            "knownEpoch": known_epoch,
+            "before": before,
+            "edits": edits,
+        });
+        if let Some(revision) = settings_revision {
+            body["settingsRevision"] = serde_json::Value::String(revision.to_string());
+        }
+        let response = self
+            .http
+            .post(session.url("api/check-memory/applied")?)
+            .header(COOKIE, session.cookie()?)
+            .json(&body)
+            .timeout(QUICK_TIMEOUT)
+            .send()
+            .await
+            .map_err(|_| ApiError::Network)?;
+        let parsed: serde_json::Value = parse(response).await?;
+        Ok(parsed.get("derived").and_then(serde_json::Value::as_bool).unwrap_or(false))
     }
 
     pub async fn export_learning_journal(&self, session: &Session) -> ApiResult<LearningJournalDownload> {
@@ -946,27 +1137,43 @@ impl Client {
         meta: ProofreadMeta,
         provider_pause_until_ms: Option<u64>,
     ) -> ApiResult<ProofreadResponse> {
-        if let Some(retry_at_ms) = provider_pause_until_ms {
-            return Err(ApiError::ProviderPaused { retry_at_ms, fallback_configured: None });
+        // A memory-only lookup never reaches the model provider, so a model
+        // pause must not stop it.
+        if !meta.memory_only {
+            if let Some(retry_at_ms) = provider_pause_until_ms {
+                return Err(ApiError::ProviderPaused { retry_at_ms, fallback_configured: None });
+            }
         }
+        let memory_sentences = if meta.memory_only { Some(sentences.ok_or(ApiError::BadResponse)?) } else { None };
         // The id lets the server answer a retried request from its record.
         // `knownEpoch` travels on every proofread so the server can fence
         // forgotten texts before any reservation; `fresh` only on a
         // deliberate check (manual selection, panel scope, Check again).
-        let mut body = match sentences {
-            Some(sentences) => serde_json::json!({
+        // A memory-only lookup carries its sentences, knownEpoch and flag,
+        // and deliberately omits text.
+        let mut body = if let Some(sentences) = memory_sentences {
+            serde_json::json!({
                 "requestId": uuid::Uuid::new_v4().to_string(),
-                "text": text,
+                "memoryOnly": true,
                 "sentences": sentences,
                 "knownEpoch": meta.known_epoch,
-            }),
-            None => serde_json::json!({
-                "requestId": uuid::Uuid::new_v4().to_string(),
-                "text": text,
-                "knownEpoch": meta.known_epoch,
-            }),
+            })
+        } else {
+            match sentences {
+                Some(sentences) => serde_json::json!({
+                    "requestId": uuid::Uuid::new_v4().to_string(),
+                    "text": text,
+                    "sentences": sentences,
+                    "knownEpoch": meta.known_epoch,
+                }),
+                None => serde_json::json!({
+                    "requestId": uuid::Uuid::new_v4().to_string(),
+                    "text": text,
+                    "knownEpoch": meta.known_epoch,
+                }),
+            }
         };
-        if meta.fresh {
+        if meta.fresh && !meta.memory_only {
             body["fresh"] = serde_json::json!(true);
         }
         let started = Instant::now();
@@ -974,26 +1181,47 @@ impl Client {
             .http
             .post(session.url("api/proofread")?)
             .header(COOKIE, session.cookie()?)
-            .header("X-Gloss-Client", GLOSS_CLIENT)
             .json(&body)
             .timeout(MODEL_TIMEOUT);
         // One numeric line per real HTTP attempt, after the pause, session,
         // URL and cookie checks above and immediately before `.send()`.
         // Retries get their own line. Counts only, never text.
-        log::info!(
-            "[gloss] model request reason={} sentences={} chars={} unfinished={}",
-            meta.reason,
-            meta.sentences,
-            meta.chars,
-            meta.unfinished
-        );
-        log::info!("[gloss] cache hits={} sent={}", meta.cache_hits, meta.sentences);
+        if meta.memory_only {
+            log::info!(
+                "[gloss] memory lookup reason={} sentences={} chars={}",
+                meta.reason,
+                meta.sentences,
+                meta.chars
+            );
+        } else {
+            log::info!(
+                "[gloss] model request reason={} sentences={} chars={} unfinished={}",
+                meta.reason,
+                meta.sentences,
+                meta.chars,
+                meta.unfinished
+            );
+            log::info!("[gloss] cache hits={} sent={}", meta.cache_hits, meta.sentences);
+        }
         let response = request.send().await.map_err(|_| {
             log::info!("[gloss] proofread: HTTP status=unavailable elapsed_ms={}", started.elapsed().as_millis());
             ApiError::Network
         })?;
         let status = response.status().as_u16();
-        let result = parse(response).await;
+        let parsed = parse::<ProofreadResponse>(response).await;
+        // A memory-only answer must carry `unknown` (possibly empty) with
+        // every index inside the requested sentences.
+        let result = match parsed {
+            Ok(response)
+                if meta.memory_only
+                    && !response.unknown.as_ref().is_some_and(|unknown| {
+                        unknown.iter().all(|&index| index < memory_sentences.map_or(0, |sentences| sentences.len()))
+                    }) =>
+            {
+                Err(ApiError::BadResponse)
+            }
+            other => other,
+        };
         log::info!("[gloss] proofread: HTTP status={status} elapsed_ms={}", started.elapsed().as_millis());
         if let Err(ApiError::ProviderPaused { retry_at_ms, fallback_configured }) = &result {
             crate::auto_check::runtime::note_provider_pause(*retry_at_ms, *fallback_configured);
@@ -1035,7 +1263,6 @@ impl Client {
             .http
             .post(session.url("api/speech/dictate")?)
             .header(COOKIE, session.cookie()?)
-            .header("X-Gloss-Client", GLOSS_CLIENT)
             .multipart(form)
             .timeout(MODEL_TIMEOUT)
             .send()
@@ -1269,10 +1496,7 @@ fn with_stream_headers(request: RequestBuilder, session: &Session) -> ApiResult<
     if !matches!(session.server.scheme(), "http" | "https") {
         return Err(ApiError::BadResponse);
     }
-    Ok(request
-        .header(COOKIE, cookie)
-        .header("Origin", session.server.origin().ascii_serialization())
-        .header("X-Gloss-Client", GLOSS_CLIENT))
+    Ok(request.header(COOKIE, cookie).header("Origin", session.server.origin().ascii_serialization()))
 }
 
 async fn parse_speech_response<T: for<'de> Deserialize<'de>>(
@@ -1837,6 +2061,43 @@ mod tests {
         );
     }
 
+    #[test]
+    fn memory_lookup_is_safe_for_an_older_engine_and_bypasses_the_model_pause() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let server = Url::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+        let sentences = vec!["She went home.".to_string(), "We might go.".to_string()];
+        let expected = sentences.clone();
+        let worker = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let request = read_stub_request(&mut stream);
+            assert!(request.line.starts_with("POST /api/proofread "));
+            let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
+            assert_eq!(body["memoryOnly"], true);
+            assert_eq!(body["knownEpoch"], 3);
+            assert_eq!(body["sentences"], serde_json::json!(expected));
+            assert!(body.get("text").is_none());
+            assert!(body.get("fresh").is_none());
+            write_stub_response(
+                &mut stream,
+                "200 OK",
+                r#"{"textHash":"h","suggestions":[],"unknown":[1],"quota":{"used":0,"limit":20}}"#,
+            );
+        });
+        let session = test_session(server);
+        let meta = ProofreadMeta { memory_only: true, fresh: false, known_epoch: 3, ..test_meta() };
+        let client = Client::new();
+        let response = tauri::async_runtime::block_on(client.proofread_request_with_pause(
+            &session,
+            &sentences.join(" "),
+            Some(&sentences),
+            meta,
+            Some(1_796_500_000_000),
+        ))
+        .unwrap();
+        assert_eq!(response.unknown, Some(vec![1]));
+        worker.join().unwrap();
+    }
+
     fn test_meta() -> ProofreadMeta {
         ProofreadMeta {
             reason: "manual",
@@ -1846,6 +2107,7 @@ mod tests {
             cache_hits: 0,
             known_epoch: 0,
             fresh: true,
+            memory_only: false,
         }
     }
 
@@ -2146,6 +2408,34 @@ mod tests {
     }
 
     #[test]
+    fn a_newer_server_answer_keeps_every_suggestion() {
+        let newer = r#"{"checkRunId":"r1","textHash":"h","quota":{"used":1,"limit":20,"window":"day"},
+          "serverNotes":{"level":"new"},
+          "suggestions":[
+            {"id":"s1","source":"ai","category":"error","start":3,"end":5,"original":"go",
+             "replacement":"went","reason":"Past tense.","meaningChange":false,"meaning":null},
+            {"id":"s2","source":"ai","category":"punctuation","start":6,"end":8,"original":"to",
+             "replacement":"to,","reason":"A pause.","meaningChange":false,"meaning":null,
+             "confidence":"unheard-of","evidence":[{"rule":7}]},
+            {"id":"s3","source":"ai","category":"style","start":9,"end":11,"original":"so",
+             "replacement":"very","reason":"Plainer.","meaningChange":false,"meaning":null}]}"#;
+        let parsed: ProofreadResponse =
+            serde_json::from_str(newer).expect("one unknown value must not lose the answer");
+        let categories: Vec<_> = parsed.suggestions.iter().map(|suggestion| suggestion.category).collect();
+        assert_eq!(categories, [SuggestionCategory::Error, SuggestionCategory::Style, SuggestionCategory::Style]);
+        assert_eq!(parsed.suggestions[1].replacement, "to,");
+
+        // The windows know only the three contract words, so that is what they get.
+        let shown = serde_json::to_value(&parsed.suggestions).unwrap();
+        assert_eq!(shown[1]["category"], "style");
+        assert_eq!(serde_json::to_value(SuggestionCategory::Expression).unwrap(), "expression");
+        assert_eq!(
+            serde_json::from_str::<SuggestionCategory>(r#""expression""#).unwrap(),
+            SuggestionCategory::Expression
+        );
+    }
+
+    #[test]
     fn speech_stream_lifecycle_sends_same_origin_auth_sequences_and_contract_events() {
         use std::net::TcpListener;
 
@@ -2431,7 +2721,7 @@ mod tests {
             let request = read_stub_request(&mut stream);
             assert_eq!(
                 request.headers.get("x-gloss-client").map(String::as_str),
-                Some(GLOSS_CLIENT),
+                Some(client_label().as_str()),
                 "proofread must carry X-Gloss-Client"
             );
             let body = r#"{"textHash":"h","suggestions":[],"quota":{"used":1,"limit":20}}"#;
@@ -2449,7 +2739,44 @@ mod tests {
             client.proofread(&session, "She go home.", test_meta()).await.expect("proofread");
         });
         worker.join().unwrap();
-        assert_eq!(GLOSS_CLIENT, "desktop");
+        assert!(client_label().starts_with(concat!("desktop/", env!("CARGO_PKG_VERSION"), " (")));
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        assert!(client_label().ends_with(" (macos-arm64)"));
+    }
+
+    #[test]
+    fn reads_the_server_version_and_accepts_a_server_without_the_route() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let server = Url::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+        let worker = std::thread::spawn(move || {
+            use std::io::Write;
+            for (status, body) in [
+                (
+                    "200 OK",
+                    r#"{"server":"0.3.0","api":1,"minClient":{"desktop":"0.1.0-alpha.1","extension":"0.1.0"},"later":true}"#,
+                ),
+                ("404 Not Found", "<!doctype html>"),
+                ("200 OK", r#"{"ok":true}"#),
+            ] {
+                let (mut stream, _) = listener.accept().unwrap();
+                read_stub_request(&mut stream);
+                write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\ncontent-type: application/json\r\nconnection: close\r\ncontent-length: {}\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+        });
+        let client = Client::new();
+        tauri::async_runtime::block_on(async {
+            let meta = client.meta(&server).await.expect("a server with the route");
+            assert_eq!((meta.server.as_str(), meta.api), ("0.3.0", 1));
+            assert!(client.meta(&server).await.is_none());
+            assert!(client.meta(&server).await.is_none());
+        });
+        worker.join().unwrap();
+        assert!(tauri::async_runtime::block_on(client.meta(&server)).is_none(), "nothing answers any more");
     }
 
     #[test]

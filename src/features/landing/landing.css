@@ -48,12 +48,40 @@
   text-wrap: pretty;
 }
 
+.landing-for {
+  color: var(--color-ink);
+  font-weight: 600;
+}
+
 .landing-actions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 12px 20px;
   margin-top: 28px;
+}
+
+.landing-handheld {
+  display: none;
+}
+
+.landing-handheld p {
+  flex: 1 1 100%;
+  margin: 0;
+  color: var(--color-ink);
+  font-size: 16px;
+  line-height: 1.5;
+}
+
+/* Narrow screens, and touch-only tablets and phones on their side. */
+@media (max-width: 640px), (hover: none) and (pointer: coarse) {
+  .landing-handheld {
+    display: flex;
+  }
+
+  .landing-computer {
+    display: none;
+  }
 }
 
 .landing-today {
@@ -69,8 +97,230 @@
 }
 
 .landing-river {
-  margin-top: clamp(32px, 6vh, 64px);
+  margin-top: clamp(24px, 4vh, 40px);
   padding-bottom: 4px;
+}
+
+.landing-example {
+  margin: 20px 0 0;
+  max-width: 52ch;
+  padding: 16px 20px;
+  border-radius: 18px;
+  background: linear-gradient(180deg, #fffdf9, #f4efe7);
+  box-shadow: inset 0 0 0 1px rgba(214, 206, 193, .55);
+  font-size: 15px;
+  line-height: 1.55;
+  color: var(--color-ink-muted);
+}
+
+.landing-example figcaption {
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: .12em;
+  text-transform: uppercase;
+  color: var(--color-ink);
+}
+
+.landing-example p {
+  margin: 4px 0 0;
+}
+
+.landing-example-steps {
+  display: grid;
+  gap: 12px;
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+  counter-reset: practice-step;
+}
+
+.landing-example-steps li {
+  display: grid;
+  gap: 2px;
+  padding-left: 26px;
+  position: relative;
+  counter-increment: practice-step;
+}
+
+.landing-example-steps li::before {
+  content: counter(practice-step);
+  position: absolute;
+  left: 0;
+  top: 1px;
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--color-accent) 16%, transparent);
+  color: var(--color-accent-strong);
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.landing-example-label {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: .12em;
+  text-transform: uppercase;
+  color: var(--color-ink-muted);
+}
+
+.landing-example-word {
+  color: var(--color-ink);
+  font-size: 17px;
+  font-weight: 600;
+}
+
+.landing-example-situation {
+  color: var(--color-ink);
+}
+
+.landing-example-meaning {
+  font-size: 14px;
+}
+
+.landing-example-answer {
+  color: var(--color-ink);
+  font-weight: 600;
+}
+
+.landing-quiet {
+  margin: 16px 0 0;
+  color: var(--color-ink-muted);
+  font-size: 14px;
+  line-height: 1.5;
+  text-wrap: balance;
+}
+
+.landing-needs {
+  display: grid;
+  gap: 4px;
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+  color: var(--color-ink-muted);
+  font-size: 15px;
+  line-height: 1.55;
+}
+
+.landing-needs b {
+  color: var(--color-ink);
+  font-weight: 600;
+}
+
+.landing-practice a {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.landing-practice {
+  margin: 12px 0 0;
+  max-width: 52ch;
+  color: var(--color-ink-muted);
+  font-size: 15px;
+  line-height: 1.55;
+  text-wrap: pretty;
+}
+
+/* The product stage: its box is fixed by the 16:10 ratio, so the poster, the video and the
+   late-mounted pause button never move anything. */
+.landing-stage-wrap {
+  width: min(1152px, 100% - 32px);
+  margin: clamp(28px, 5vh, 44px) auto 0;
+}
+
+.landing-stage {
+  position: relative;
+  aspect-ratio: 16 / 10;
+  overflow: hidden;
+  border-radius: clamp(18px, 2.4vw, 28px);
+  background: #fbfaf7;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--color-line) 70%, transparent), 0 22px 48px rgba(32, 49, 57, .08);
+}
+
+@media (max-width: 640px) {
+  .landing-stage {
+    aspect-ratio: 4 / 3;
+  }
+}
+
+.landing-stage img,
+.landing-stage video {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.landing-stage-pause {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: rgba(255, 253, 249, .92);
+  box-shadow: 0 0 0 1px rgba(214, 206, 193, .8);
+  cursor: pointer;
+}
+
+.landing-stage-bars {
+  width: 11px;
+  height: 12px;
+  background: linear-gradient(90deg, var(--color-ink-muted) 0 3px, transparent 3px 8px, var(--color-ink-muted) 8px 11px);
+  border-radius: 1px;
+}
+
+.landing-stage-play {
+  width: 0;
+  height: 0;
+  margin-left: 2px;
+  border-left: 10px solid var(--color-ink-muted);
+  border-block: 6px solid transparent;
+}
+
+.landing-learn {
+  margin-top: clamp(56px, 10vh, 112px);
+}
+
+.landing-learn h2 {
+  margin: 0;
+  max-width: 24ch;
+  font-size: clamp(26px, 3.4vw, 38px);
+  font-weight: 600;
+  line-height: 1.12;
+  letter-spacing: -.03em;
+  text-wrap: balance;
+  color: var(--color-ink);
+}
+
+.landing-shot {
+  display: grid;
+  place-items: center;
+  height: 200px;
+  margin-bottom: 10px;
+  overflow: hidden;
+  border-radius: 18px;
+  background:
+    radial-gradient(80% 90% at 85% 0%, rgba(214, 239, 232, .9), transparent 65%),
+    linear-gradient(180deg, #fffdf9, #f4efe7);
+  box-shadow: inset 0 0 0 1px rgba(214, 206, 193, .55);
+}
+
+.landing-shot img {
+  display: block;
+  width: auto;
+  height: auto;
+  max-width: 92%;
+  max-height: 180px;
 }
 
 /* The river spans the viewport. Only the labels and the bed keep the page gutter. */
@@ -240,4 +490,58 @@
   .landing *::before {
     transition: none !important;
   }
+}
+
+.landing-about {
+  margin-top: clamp(48px, 8vh, 88px);
+}
+
+.landing-about h2 {
+  margin: 0 0 8px;
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: .16em;
+  text-transform: uppercase;
+  color: var(--color-ink-muted);
+}
+
+.landing-about ul {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 20px 32px;
+  margin: 0;
+  padding: 16px 0 0;
+  list-style: none;
+  border-top: 1px solid color-mix(in srgb, var(--color-line) 70%, transparent);
+}
+
+.landing-about li {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 16px;
+  line-height: 1.45;
+  color: var(--color-ink-muted);
+}
+
+.landing-about li b {
+  color: var(--color-ink);
+  font-weight: 600;
+}
+
+.landing-install-link {
+  margin: 14px 0 0;
+  font-size: 14px;
+}
+
+.landing-install-link a {
+  color: var(--color-accent-strong);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.landing-install-link a:hover,
+.landing-install-link a:focus-visible {
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }

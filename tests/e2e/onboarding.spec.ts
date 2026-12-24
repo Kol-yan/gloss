@@ -81,7 +81,7 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
     await expect(page.getByRole("link", { name: /Set up your tools/ })).toHaveCount(0);
     await expect(page).toHaveURL("/practice");
     await expect(page.getByRole("region", { name: "Practice session", exact: true })).toBeVisible();
-    await expect(page.getByRole("button", { name: "Check answer", exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: /^Check/ })).toBeVisible();
     await page.reload();
     await expect(page).toHaveURL("/practice");
     await page.goto("/onboarding");
@@ -102,7 +102,7 @@ test("unsure uses B1, saved answers resume, and failures stay in place", async (
   await page.unroute("**/api/onboarding/level");
   const chosen = page.waitForRequest(request => request.url().endsWith("/api/onboarding/level") && request.method() === "POST");
   await page.getByRole("button", { name: "Not sure? The word check will tell." }).click();
-  expect((await chosen).postDataJSON()).toEqual({ level: "unsure", translationLanguage: "en" });
+  expect((await chosen).postDataJSON()).toEqual({ level: "unsure", translationLanguage: "none" });
   await expect(page.getByRole("progressbar", { name: "Word check progress" })).toBeVisible();
   await page.keyboard.press("2");
   // The keypress answers immediately; there is no Next button on this step.

@@ -22,7 +22,7 @@ export function SuggestionRail({
   learningExpressions = [], learningStatus = "idle", learningListFailed = false,
   onRetryLearning, practiceHref = "/practice", onRetryAi,
   focusRequest = null, text, activeId, canUndo, safeCount = 0,
-  notice, textIsEmpty, checkedClean, slot, slotKey, grammarNote,
+  notice, textIsEmpty, checkedClean, slot, slotKey, grammarNote, languageNote = null,
   onActivate, onDeactivate, onFocusCard, onApply, onDismiss, onAddToDictionary,
   onActivateFlag = () => {}, onDeactivateFlag = () => {}, onDismissFlag = () => {},
   onFixAll = () => {}, onUndo, onClose,
@@ -52,6 +52,9 @@ export function SuggestionRail({
   slotKey?: string;
   // The quiet line shown under the status text after the third repeat of a mistake.
   grammarNote?: ReactNode;
+  // Set when part of the text is in a language nobody chose to check. It takes
+  // the place of "no suggestions", which would claim the text was looked at.
+  languageNote?: ReactNode;
   onActivate: (id: string) => void;
   onDeactivate: (id: string) => void;
   onFocusCard: (id: string) => void;
@@ -137,6 +140,7 @@ export function SuggestionRail({
       <div ref={scrollRef} id={`${panelId}-panel`} role="tabpanel" aria-labelledby={`${panelId}-${activeTab}`} tabIndex={0}
         className="min-h-0 flex-1 overflow-y-auto px-3 pb-3">
         {visible.length ? <p className="mb-2 hidden text-xs leading-snug text-ink-muted @3xl:block">Click an underline, or press Alt+Enter in the text, to review it where it is.</p> : null}
+        {activeTab !== "learning" ? languageNote : null}
         {activeTab === "learning" ? (
           <>
             {learningExpressions.map((expression) => (
@@ -160,7 +164,7 @@ export function SuggestionRail({
         {visible.length ? <ul className="flex flex-col gap-2">{visible.map((suggestion) => (
           <SuggestionCard key={suggestion.id} compact suggestion={suggestion} text={text} active={activeId === suggestion.id}
             onActivate={onActivate} onDeactivate={onDeactivate} onFocusCard={onFocusCard} onApply={onApply} onDismiss={onDismiss} onAddToDictionary={onAddToDictionary} />
-        ))}</ul> : !busy && !(activeTab === "learning" && (slot || learningExpressions.length || learningListFailed)) && !(activeTab === "ai" && flags.length) ? (
+        ))}</ul> : !busy && !(activeTab === "learning" && (slot || learningExpressions.length || learningListFailed)) && !(activeTab === "ai" && flags.length) && !(activeTab !== "learning" && languageNote) ? (
           <p className="py-5 text-center text-sm leading-relaxed text-ink-muted">{empty}</p>
         ) : null}
         {activeTab === "ai" && flags.length ? <ul className="mt-2 flex flex-col gap-2">{flags.map((flag) => (

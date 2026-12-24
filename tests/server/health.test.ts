@@ -85,6 +85,13 @@ describe("GET /api/health", () => {
         "0037_model_usage_roles.sql",
         "0038_text_erasure.sql",
         "0039_sentence_results.sql",
+        "0040_sentence_key_upgrade.sql",
+        "0041_sentence_facts.sql",
+        "0042_fix_decisions.sql",
+        "0043_practice_exercise_sense_context.sql",
+        "0044_practice_quota.sql",
+        "0045_check_languages.sql",
+        "0046_known_words.sql",
     ]);
   });
 
