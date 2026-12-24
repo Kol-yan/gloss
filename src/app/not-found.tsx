@@ -10,7 +10,12 @@ export default function NotFound() {
     <EmptyState
       eyebrow="Page not found"
       title="There is nothing here."
-      action={<Link href="/" className={buttonClasses("primary")}>Go to the start page</Link>}
+      action={
+        <div className="flex flex-wrap items-center justify-center gap-2">
+          <Link href="/" className={buttonClasses("primary")}>Go to the start page</Link>
+          <Link href="/install" className={buttonClasses("quiet")}>Downloads</Link>
+        </div>
+      }
     >
       The address may be wrong, or the page has moved.
     </EmptyState>
