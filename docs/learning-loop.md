@@ -18,7 +18,29 @@ Onboarding asks for an English level and a language for practice meanings. The
 Word Check is a 24-entry self-report round, not a standardized CEFR assessment.
 Its level mix is A2 16/B1 8 for A2; A2 4/B1 12/B2 8 for B1; B1 6/B2 8/C1 10
 for B2; and B2 6/C1 18 for C1. Previously answered or saved words are skipped.
-Answers refine the stored level estimate.
+Answers refine the stored level estimate: the mean of all answers, rounded down
+with a tolerance of a fifth of a level. A learner who answers "I use it" almost
+everywhere is taken at their word and measured one level above the round.
+
+### First words from the starter set
+
+New words come from the starter set in this order:
+
+1. **Level.** Only words of the learner's level. When the level runs out, the
+   next level up follows; a lower level never does.
+2. **Frequency.** More common words first. The corpus table decides for single
+   words, the curated band for expressions.
+3. **Mix.** Topics and kinds (word or expression) take turns.
+4. **Word Check answers.** Within a turn, topics the learner knows but does not
+   use, or half knows, come before topics they already use.
+5. **Learner.** Ties follow a hash of the learner and the word, so two people
+   get different lists and one person always gets the same one.
+
+A starter word below the learner's level that they never started is not offered
+in rounds, Next up, My words or own-use tracking. This covers words added before
+Word Check or before the level changed. The row stays stored. Words the learner
+saved, answered in Word Check, practised, rated or moved by hand stay, whatever
+their level.
 
 ## 2. Practice and spacing
 
@@ -43,7 +65,11 @@ transcribed before that path's evaluation.
 A clean, unhinted correct answer raises a non-Active word's rung and follows the
 success intervals of 1, 3, 7, then 14 days. A clean Active refresher is due in
 14 days. Other evaluated, non-hidden outcomes, including hinted answers, are due
-again after one day. When an open-ended answer evaluation is unavailable, the
+again after one day. When a learner answers "I use it" about a practised word,
+it leaves learning, words of the day and Next up, and returns for one check
+after 30 days. A correct check plans the next one 30 days later; an error or
+"too hard" puts the word back into learning. The answer is a self-report and
+never makes a word Active. When an open-ended answer evaluation is unavailable, the
 attempt is recorded without changing the word's rung or due date. Hidden words
 are not scheduled for practice. A practice answer never makes a word Active.
 These intervals and session limits are product rules, not validated mastery
@@ -150,10 +176,33 @@ The starter vocabulary is validated at load and in tests
 every entry needs a 2–12-word definition, an example sentence containing the
 entry, 3 hint phrases and pronunciation, with no duplicated expressions and
 no hint step that leaks the answer. The compiled-in set must stay at or above
-650 entries with at least 250 at C1 or above. Frequency bands derive from
+650 entries, and every level must hold its largest share of a Word Check round
+plus 30 days of new words. Frequency bands derive from
 Google Books Ngram data under CC BY 3.0 (see `THIRD_PARTY_NOTICES.md`); the
 curated entries themselves are the project's own, under the application
 licence.
+
+### How a level is chosen
+
+An entry's level is the level at which most learners already understand it in a
+plain sentence. One rule applies to the whole set:
+
+| Level | The entry is |
+|---|---|
+| A2 | everyday life and basic needs; expressions clear from their simple words (`how much`, `of course`, `wait for`) |
+| B1 | ordinary talk about work, travel, plans, feelings and opinions; common phrasal verbs (`deal with`, `look forward to`) |
+| B2 | abstract or workplace vocabulary and expressions whose meaning is not visible from the parts (`take for granted`, `evaluate`) |
+| C1 | formal, precise or idiomatic, usually with a simpler everyday synonym (`mitigate`, `foot the bill`) |
+
+- Judge the meaning in the entry's own definition, not the word in general.
+- A word known across many languages goes one level lower (`mentor`).
+- In doubt, take the lower level: a word that is too easy annoys more than a
+  rare one, and Word Check asks anyway.
+- Levels are our own judgment. Do not copy them from a published word list.
+
+When you change a definition, add the old text to
+`src/server/learning/starter/previous-definitions.ts`. Saved words that hold a
+copy of it then get the new text; a meaning the learner wrote is never changed.
 
 ## 9. Journal events and edge words
 

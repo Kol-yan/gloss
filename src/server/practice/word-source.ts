@@ -1,5 +1,6 @@
 // Practice reads and writes the canonical per-learner word engine.
 export {
+  markWordKnown,
   pickSessionWords,
   previewNextRound,
   recordPracticeReaction,

@@ -9,8 +9,10 @@ import {
   applyReaction,
   applyRealUse,
   comebackAfter,
+  markKnown,
   productiveAfterAnswer,
   recordAnswer,
+  staysKnown,
 } from "./priority/rules";
 import { DAY_MS, RARE_CHECK_DAYS, REAL_USES_TO_ACTIVE } from "./priority/settings";
 import type { Reaction, StoredWord, WordSource, WordStatus } from "./priority/types";
@@ -132,6 +134,7 @@ const payloadSchemas = {
     nextAt: z.string().nullable(),
     wordCheckAnswer: answer.nullable(),
     level: level.nullable().optional(),
+    knownSince: z.string().nullable().optional(),
     createdAt: z.string(),
     updatedAt: z.string(),
   }).strict(),
@@ -247,14 +250,14 @@ export function appendWordProgressSeed(
 ): LearningEvent | null {
   const row = db.prepare(`SELECT source, status, band, rung, productive_answers, real_use_count,
       real_use_documents, real_use_days, real_use_last_at, consecutive_errors, answers, correct_answers,
-      deep_known, bland, introduced_on, last_practiced_at, next_at, word_check_answer, level, created_at, updated_at
+      deep_known, bland, introduced_on, last_practiced_at, next_at, word_check_answer, level, known_since, created_at, updated_at
     FROM word_progress WHERE learner_id = ? AND expression_id = ?`).get(learnerId, wordId) as {
     source: WordSource; status: WordStatus; band: "core" | "common" | "uncommon" | "rare" | null;
     rung: number; productive_answers: number; real_use_count: number; real_use_documents: number;
     real_use_days: number; real_use_last_at: string | null; consecutive_errors: number; answers: number;
     correct_answers: number; deep_known: number; bland: number; introduced_on: string | null;
     last_practiced_at: string | null; next_at: string | null; word_check_answer: WordProgressState["wordCheckAnswer"];
-    level: WordProgressState["level"]; created_at: string; updated_at: string;
+    level: WordProgressState["level"]; known_since: string | null; created_at: string; updated_at: string;
   } | undefined;
   if (!row) return null;
   return appendLearningEvent(db, learnerId, {
@@ -270,6 +273,7 @@ export function appendWordProgressSeed(
       answers: row.answers, correctAnswers: row.correct_answers, deepKnown: row.deep_known,
       bland: row.bland, introducedOn: row.introduced_on, lastPracticedAt: row.last_practiced_at,
       nextAt: row.next_at, wordCheckAnswer: row.word_check_answer, level: row.level,
+      ...(row.known_since ? { knownSince: row.known_since } : {}),
       createdAt: row.created_at, updatedAt: row.updated_at,
     },
   });
@@ -455,6 +459,7 @@ export interface WordProgressState {
   nextAt: string | null;
   wordCheckAnswer: "use" | "know_unused" | "not_sure" | "new" | null;
   level: "A2" | "B1" | "B2" | "C1" | null;
+  knownSince: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -537,6 +542,20 @@ export function reduceLearningEvents(
       if (word) applyPracticeReaction(word, payload, event.occurredAt);
       continue;
     }
+    if (event.kind === "practice_familiarity" && event.wordId) {
+      const word = states.get(event.wordId);
+      const rating = (event.payload as { rating: string }).rating;
+      if (word && word.status !== "hidden" && rating === "actively_using") {
+        const known = markKnown(toStoredWord(word, 0), new Date(event.occurredAt));
+        word.status = known.status;
+        word.rung = known.rung;
+        word.consecutiveErrors = 0;
+        word.nextAt = known.comesBackAt;
+        word.knownSince = known.knownSince;
+        word.updatedAt = event.occurredAt;
+      }
+      continue;
+    }
     if (event.kind === "word_state_seed" && event.wordId && event.replayable) {
       states.set(event.wordId, seedState(event.wordId, event.payload as StateSeedPayload));
       continue;
@@ -568,8 +587,8 @@ export function rebuildLearningProgress(db: DatabaseSync, learnerId: string): Ma
       (expression_id, learner_id, text, normalized, source, status, band, rung, productive_answers,
        real_use_count, real_use_documents, real_use_days, real_use_last_at, consecutive_errors,
        answers, correct_answers, deep_known, bland, introduced_on, last_practiced_at, next_at,
-       word_check_answer, level, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       word_check_answer, level, known_since, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT (expression_id) DO UPDATE SET
         text = excluded.text, normalized = excluded.normalized, source = excluded.source,
         status = excluded.status, band = excluded.band, rung = excluded.rung,
@@ -579,7 +598,8 @@ export function rebuildLearningProgress(db: DatabaseSync, learnerId: string): Ma
         answers = excluded.answers, correct_answers = excluded.correct_answers,
         deep_known = excluded.deep_known, bland = excluded.bland, introduced_on = excluded.introduced_on,
         last_practiced_at = excluded.last_practiced_at, next_at = excluded.next_at,
-        word_check_answer = excluded.word_check_answer, level = excluded.level, updated_at = excluded.updated_at
+        word_check_answer = excluded.word_check_answer, level = excluded.level, known_since = excluded.known_since,
+        updated_at = excluded.updated_at
       WHERE word_progress.learner_id = excluded.learner_id`);
     for (const [wordId, state] of states) {
       const identity = identityById.get(wordId);
@@ -587,7 +607,7 @@ export function rebuildLearningProgress(db: DatabaseSync, learnerId: string): Ma
       save.run(wordId, learnerId, identity.text, identity.normalized, state.source, state.status, state.band, state.rung,
         state.productiveAnswers, state.realUseCount, state.realUseDocuments, state.realUseDays, state.realUseLastAt,
         state.consecutiveErrors, state.answers, state.correctAnswers, state.deepKnown, state.bland, state.introducedOn,
-        state.lastPracticedAt, state.nextAt, state.wordCheckAnswer, state.level, state.createdAt, state.updatedAt);
+        state.lastPracticedAt, state.nextAt, state.wordCheckAnswer, state.level, state.knownSince, state.createdAt, state.updatedAt);
     }
     return states;
   });
@@ -626,6 +646,7 @@ function seedState(wordId: string, payload: StateSeedPayload): WordProgressState
     nextAt: payload.nextAt,
     wordCheckAnswer: payload.wordCheckAnswer,
     level: payload.level ?? null,
+    knownSince: payload.knownSince ?? null,
     createdAt: payload.createdAt,
     updatedAt: payload.updatedAt,
   };
@@ -656,6 +677,7 @@ function applyPracticeAnswer(
   word.status = result.status;
   word.rung = result.nextRung;
   word.nextAt = result.comesBackAt;
+  word.knownSince = staysKnown(stored, input) ? word.knownSince : null;
   word.lastPracticedAt = occurredAt;
   word.updatedAt = occurredAt;
   if (reaction === "not_relevant") {
@@ -685,6 +707,7 @@ function applyPracticeReaction(word: WordProgressState, payload: PracticeReactio
   word.status = outcome.status;
   word.rung = outcome.rung;
   word.nextAt = comesBackAt;
+  word.knownSince = staysKnown(stored, { correct: bool(payload.correct), reaction: reactionValue }) ? word.knownSince : null;
   word.updatedAt = occurredAt;
   if (word.status !== "hidden" && reactionValue === "too_easy") word.bland += 1;
 }
@@ -788,6 +811,7 @@ function toStoredWord(word: WordProgressState, successStreak: number): StoredWor
     nextAt: word.nextAt,
     introducedOn: word.introducedOn,
     createdAt: word.createdAt,
+    knownSince: word.knownSince,
   };
 }
 

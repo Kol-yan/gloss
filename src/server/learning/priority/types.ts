@@ -113,6 +113,12 @@ export interface StoredWord {
   // The day this word took a brand-new place, for the daily cap.
   introducedOn: string | null;
   createdAt: string;
+  // When the learner said in practice that they already use the word. Such a
+  // word is out of learning until a rare check goes wrong.
+  knownSince?: string | null;
+  // The learner acted on the word in a way the counters above do not show: an
+  // attempt that could not be scored, a self-rating or a move by hand.
+  touched?: boolean;
 }
 
 // Preserve existing imports while keeping every learning-policy value in one

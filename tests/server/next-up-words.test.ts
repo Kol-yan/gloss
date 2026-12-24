@@ -163,11 +163,11 @@ describe("base phrases in Next up", () => {
   it("leaves out phrases below the learner's level and keeps the ones they saved", async () => {
     const learner = login("pilot").learner.id;
     recordChosenLevel(learner, "B2", { db: db() });
-    for (const text of ["of course", "wait for", "how much", "all right", "in the meantime"]) seedProgress(learner, { text });
+    for (const text of ["of course", "wait for", "how much", "all right", "in the long run"]) seedProgress(learner, { text });
     seedExpression(learner, { text: "how many", meaning: "used to ask about a number" });
     const body = WordsResponse.parse(await (await get()).json());
     const offered = body.nextUp?.words.map((word) => word.text) ?? [];
-    expect(offered).toEqual(expect.arrayContaining(["in the meantime", "how many"]));
+    expect(offered).toEqual(expect.arrayContaining(["in the long run", "how many"]));
     for (const base of ["of course", "wait for", "how much", "all right"]) expect(offered).not.toContain(base);
   });
 });

@@ -4,6 +4,7 @@
 // no copied or duplicated definition. Run with `npx tsx scripts/check-starter-set.ts`;
 // also used by the test suite. A broken entry throws StarterSetError and exits non-zero.
 import { starterSet } from "../src/server/learning/starter";
+import { starterLevelMinimum } from "../src/server/learning/priority/settings";
 import { CEFR_LEVELS, FREQUENCY_BANDS } from "../src/server/learning/starter/entries";
 import { buildPracticeHintSteps, buildStuckPracticeNote } from "../src/server/practice/hints";
 import { containsPhrase } from "../src/server/practice/text";
@@ -28,7 +29,7 @@ for (const entry of entries) {
   }
 }
 
-const atOrAboveC1 = stats.byLevel.C1 ?? 0;
+const shortLevels = CEFR_LEVELS.filter((level) => (stats.byLevel[level] ?? 0) < starterLevelMinimum(level));
 const withOrigin = entries.filter((entry) => entry.origin).length;
 
 console.log(
@@ -36,7 +37,6 @@ console.log(
 );
 console.log(`bands: ${FREQUENCY_BANDS.map((band) => `${band} ${stats.byBand[band]}`).join(", ")}`);
 console.log(`levels: ${CEFR_LEVELS.map((level) => `${level} ${stats.byLevel[level]}`).join(", ")}`);
-console.log(`C1 or above: ${atOrAboveC1}`);
 console.log(`hint data: ${entries.length} with structure note, 3 phrases, pronunciation; ${withOrigin} with origin`);
 console.log(`hints that leak the entry: ${leaks.length}`);
 
@@ -44,8 +44,8 @@ if (leaks.length > 0) {
   console.error(`leaking entries: ${[...new Set(leaks)].slice(0, 10).join(", ")}`);
   process.exit(1);
 }
-if (stats.total < 650 || atOrAboveC1 < 250) {
-  console.error("starter set is below the size or C1 target (650 entries, 250 at C1 or above)");
+if (stats.total < 650 || shortLevels.length > 0) {
+  console.error(`starter set is below 650 entries or a level minimum: ${shortLevels.join(", ") || "total"}`);
   process.exit(1);
 }
 console.log("starter set check: OK");

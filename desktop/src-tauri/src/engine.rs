@@ -378,6 +378,11 @@ impl EmbeddedEngine {
         self.data_notice
     }
 
+    /// The folder of the server copy this engine runs.
+    pub fn server_dir(&self) -> &Path {
+        &self.paths.server_dir
+    }
+
     /// The actual `http://127.0.0.1:<port>` the server was last ready on.
     pub fn origin(&self) -> Option<&str> {
         self.origin.as_deref()
@@ -1024,6 +1029,13 @@ mod tests {
         for site in ["thread::spawn", "engine.start()", "engine_started(&app", "monitor_engine(&app"] {
             assert!(thread.contains(site), "the engine thread wires {site}");
         }
+        let prune = "engine_cleanup::prune_in_background(";
+        let started = body(thread, "matchengine.start(){", "Err(EngineError::Closing)");
+        assert!(started.contains(prune), "old copies go after the new server answered");
+        assert_eq!(thread.matches(prune).count(), 1, "and never after a failed start");
+        let paths = body(&lib, "fnengine_paths(", "fnplatform_engine_environment(");
+        assert!(paths.contains("engine_orphans::stop_orphans_and_log("), "a left server is stopped first");
+        assert!(!paths.contains("engine_cleanup::"), "nothing is removed before the new server runs");
         let monitor = body(&lib, "fnmonitor_engine(", "fnstop_engine(");
         let once = body(monitor, "monitor_once(engine", "matchoutcome");
         assert!(once.contains("mark_engine_offline(app)"), "checks stop asking a server that is down");

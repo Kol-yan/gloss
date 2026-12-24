@@ -16,7 +16,10 @@ on your computer:
   60 seconds. On Windows and Linux, hold **Ctrl+Alt+D** instead.
 - **Check as you type.** While you type in another app, gloss checks after a
   short pause and shows a small badge with the number of fixes beside the
-  field; click it to open the suggestions and apply them in place.
+  field; click it to open the suggestions and apply them in place. Where the
+  app tells the place of its words, they are underlined too, on every line a
+  fix covers. When the place is not certain (a very large document, or an
+  editor that reports another text than it shows), only the badge stays.
 - **Settings** with the two shortcuts, the permission status, the
   "Check as I type" switch and the local engine address. The app starts its
   own server and uses one learner stored on this computer.
@@ -25,6 +28,10 @@ The app is built with [Tauri 2](https://tauri.app): a Rust core with small web
 views plus the standalone Next.js server and a checksum-verified Node runtime.
 The database, writable server copy and live engine address file live in the
 operating system's application-data folder, outside the signed app bundle.
+Every build has its own server copy of about 100 MB. Once the new server
+answers, the copies of earlier builds are deleted, except one that a running
+process still uses. A server left behind by a crash is stopped at the next
+start, before the new one opens the database.
 Before an update changes the database, the app keeps a copy beside it; see
 [Restore a backup on a Mac](../docs/restore-a-backup.md).
 

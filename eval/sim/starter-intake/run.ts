@@ -19,7 +19,6 @@ import {
 import {
   DAY_MS,
   SESSION_MAX_SIZE,
-  STARTER_INTAKE_MAX_BELOW_LEVEL_SHARE,
 } from "@/server/learning/priority/settings";
 import { starterSet } from "@/server/learning/starter";
 import type { CefrLevel } from "@/server/learning/starter/entries";
@@ -172,9 +171,9 @@ function main(): void {
     if (result.total === 0) throw new Error(`${profile.name} received no starter entries`);
     if (
       (profile.id === "intermediate" || profile.id === "advanced")
-      && result.below / result.total > STARTER_INTAKE_MAX_BELOW_LEVEL_SHARE
+      && result.below > 0
     ) {
-      throw new Error(`${profile.name} exceeded the configured below-level share`);
+      throw new Error(`${profile.name} received starter words below the level`);
     }
     const baseline = BASELINE.values[profile.id];
     console.log(
@@ -205,7 +204,7 @@ function main(): void {
 
   console.log("");
   console.log(
-    "Expected after task S: Intermediate and Advanced at most 10%. " +
+    "Expected: no starter word below the level for Intermediate and Advanced. " +
       "This run does not decide acceptance; it only prints the live intake.",
   );
 }

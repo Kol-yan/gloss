@@ -30,6 +30,7 @@ pub mod positions;
 pub mod probe;
 #[cfg(target_os = "macos")]
 pub mod runtime;
+pub mod text_runs;
 #[cfg(test)]
 mod text_safety_tests;
 pub mod underlines;

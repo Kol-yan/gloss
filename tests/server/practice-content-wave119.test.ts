@@ -112,10 +112,8 @@ describe("general level policy (wave123 L)", () => {
       expect(entry, text).toBeTruthy();
       const w = word({ text, normalized: text, level: entry.level, transparent: entry.transparent ?? false, band: entry.band });
       expect(isBelowLevelTransparentSeed(w, "C1"), text).toBe(true);
-      // One level below and opaque stays eligible (consolidation); a base
-      // phrase whose meaning needs no teaching is already too basic for B2.
       if (reported.includes(text)) expect(entry.transparent, text).toBe(true);
-      expect(isBelowLevelTransparentSeed(w, "B2"), text).toBe(entry.transparent === true || entry.level === "A2");
+      expect(isBelowLevelTransparentSeed(w, "B2"), text).toBe(true);
       expect(isBelowLevelTransparentSeed(w, entry.level), text).toBe(false);
       expect(isBelowLevelTransparentSeed({ ...w, answers: 1 }, "C1"), text).toBe(false);
       expect(isBelowLevelTransparentSeed({ ...w, savedByUser: true }, "C1"), text).toBe(false);
@@ -123,10 +121,10 @@ describe("general level policy (wave123 L)", () => {
   });
   it("keeps a useful expression at its own level in the new queue", () => {
     const entry = starterEntry("in the meantime")!;
-    expect(entry.level).toBe("C1");
+    expect(entry.level).toBe("B1");
     const w = word({ text: entry.text, normalized: entry.text, level: entry.level, transparent: false, band: entry.band });
-    expect(isBelowLevelTransparentSeed(w, "C1")).toBe(false);
-    const picked = pickWords({ words: [w], brandNewToday: 0, accuracy: null, now: NOW, learnerLevel: "C1", size: 8 });
+    expect(isBelowLevelTransparentSeed(w, "B1")).toBe(false);
+    const picked = pickWords({ words: [w], brandNewToday: 0, accuracy: null, now: NOW, learnerLevel: "B1", size: 8 });
     expect(picked.map((x) => x.text)).toContain("in the meantime");
   });
   it("already-queued below-level seeds are bypassed, not deleted (pickWords is read-only)", () => {

@@ -127,14 +127,17 @@ function todayWords(
     .map((row) => ({ id: row.word_id, text: row.text, reason: row.reason, usedToday: used.has(row.normalized) }));
 }
 
-// Every visible learned word, newest first. The extension counts own use only
+// Every visible learned word, newest first, without starter words the learner is
+// not offered (see readWordsForDailyChoice). The extension counts own use only
 // for these ids.
-function ownWords(tx: DatabaseSync, learnerId: string): TodayWordsResponse["ownWords"] {
+function ownWords(tx: DatabaseSync, learnerId: string, words: DailyChoiceWords): TodayWordsResponse["ownWords"] {
+  const offered = new Set(words.map((word) => word.expressionId));
   return (tx.prepare(
     `SELECT expression_id AS id, text FROM word_progress
      WHERE learner_id = ? AND status <> 'hidden' AND length(text) BETWEEN 1 AND 120
      ORDER BY created_at DESC, rowid DESC`,
   ).all(learnerId) as unknown as { id: string; text: string }[])
+    .filter((row) => offered.has(row.id))
     .map((row) => ({ id: row.id, text: row.text }));
 }
 
@@ -150,7 +153,7 @@ export function wordsOfTheDay(learner: Learner, deps: ServerDeps = {}): TodayWor
     // The daily choice materialises saved words first, so the own-word list
     // below already holds an engine id for every saved expression.
     const today = todayWords(tx, learner.id, day, now, words, level);
-    return { day, words: today, ownWords: ownWords(tx, learner.id) };
+    return { day, words: today, ownWords: ownWords(tx, learner.id, words) };
   }, db);
 }
 
