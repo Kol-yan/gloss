@@ -953,6 +953,19 @@ const SOURCE_RETRY_DELAYS: [Duration; 6] = [
     Duration::from_millis(2000),
 ];
 
+/// Right after a click the app can answer that nothing has focus. No other
+/// notice has to follow, so the focus is read again a few times.
+const FOCUS_RETRY_DELAYS: [Duration; 3] =
+    [Duration::from_millis(150), Duration::from_millis(500), Duration::from_millis(1500)];
+
+/// The next look for a focus that an app in front did not report.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FocusRetry {
+    at: Instant,
+    pid: i32,
+    attempt: usize,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct SourceRetry {
     at: Instant,
@@ -1158,6 +1171,7 @@ struct Reader {
     /// soon as a bounded recheck verifies it.
     source_retry: Option<SourceRetry>,
     source_retry_attempts: usize,
+    focus_retry: Option<FocusRetry>,
     hover: Hover,
     /// The exact visible word under the pointer when the card was armed.
     /// The open card keeps this anchor through content refreshes.
@@ -1290,6 +1304,7 @@ impl Reader {
             source_watch_at: None,
             source_retry: None,
             source_retry_attempts: 0,
+            focus_retry: None,
             hover: Hover::default(),
             hover_word: None,
             hover_exit_point: None,
@@ -1400,6 +1415,7 @@ impl Reader {
             self.test_model_deadline(),
             self.source_watch_at,
             self.source_retry.map(|retry| retry.at),
+            self.focus_retry.map(|retry| retry.at),
             self.badge_return_recheck_at,
         ]
         .into_iter()
@@ -1487,13 +1503,21 @@ impl Reader {
 
     /// A missing frontmost app gives us no target. Keep the sentence cache
     /// unless a separate protection (such as secure input) actually denies.
-    fn clear_blocked_surface(&mut self) {
+    fn clear_blocked_surface(&mut self, now: Instant) {
         let no_target = self
             .with_state(|state| state.platform.focused_app().is_none() && Self::surface_allowed(state, ""))
             .unwrap_or(false);
         if no_target {
             self.privacy_retry.refreshed();
+            let next = match (self.field.as_ref().and(self.field_pid), self.focus_retry) {
+                (Some(pid), _) => Some((pid, 0)),
+                (None, Some(retry)) if now >= retry.at => Some((retry.pid, retry.attempt + 1)),
+                _ => None,
+            };
             self.clear_drawn(CompactHideReason::FocusLost);
+            if let Some((pid, attempt)) = next {
+                self.arm_focus_retry(pid, attempt, now);
+            }
         } else {
             self.denied_clear();
         }
@@ -1623,6 +1647,7 @@ impl Reader {
                     || state.platform.app_name(frontmost).is_some_and(|name| suppressed(&name))
             })
             .unwrap_or(false);
+        self.focus_retry = None;
         if soft {
             self.soft_detach();
         } else {
@@ -1645,7 +1670,7 @@ impl Reader {
         // their show paths gate themselves, so an idle mouse move costs no
         // privacy check.
         if handle_needs_gate(&event) && self.reading_is_blocked() {
-            self.clear_blocked_surface();
+            self.clear_blocked_surface(now);
             return;
         }
         if self.sync_provider_pause(now) {
@@ -1776,7 +1801,7 @@ impl Reader {
         // A security transition switches the reader off until the surface is
         // allowed again; no timer may draw or measure in between.
         if self.reading_is_blocked() {
-            self.clear_blocked_surface();
+            self.clear_blocked_surface(now);
             return;
         }
         if pause_changed {
@@ -1804,6 +1829,9 @@ impl Reader {
         }
         if self.source_retry.is_some_and(|retry| now >= retry.at) {
             self.retry_source_window(now);
+        }
+        if self.focus_retry.is_some_and(|retry| now >= retry.at) {
+            self.retry_focus(now);
         }
         if self.badge_return_recheck_at.is_some_and(|at| now >= at) {
             self.badge_return_recheck_at = None;
@@ -1876,7 +1904,7 @@ impl Reader {
         }
         // Never observe, probe or read a protected surface.
         if !self.writing_access_allowed() {
-            self.clear_blocked_surface();
+            self.clear_blocked_surface(Instant::now());
             return;
         }
         self.privacy_retry.refreshed();
@@ -2222,7 +2250,12 @@ impl Reader {
         // dismissals so returning to unchanged text needs no model request.
         // Denied and secure surfaces take the hard `security_clear` path.
         let (frame, text_role) = unreadable.unwrap_or((None, false));
+        let lost = self.field.is_some().then_some(self.field_pid).flatten();
         self.clear_current_field(CompactHideReason::FocusLost);
+        let front = self.with_state(|state| state.platform.focused_app().map(|app| app.pid)).flatten();
+        if let Some(pid) = lost.filter(|pid| unreadable.is_none() && front == Some(*pid)) {
+            self.arm_focus_retry(pid, 0, Instant::now());
+        }
         if text_role && self.level() == Some(Level::C) {
             self.show_unavailable(frame);
         }
@@ -2515,6 +2548,7 @@ impl Reader {
             observation.set_value_target(Some(field.token));
         }
         keep_field(&field);
+        self.focus_retry = None;
         self.field = Some(field);
         self.field_pid = self.front.as_ref().map(|front| front.pid);
         // A new field captures its source window before anything is drawn.
@@ -3117,6 +3151,9 @@ impl Reader {
         let Some(token) = self.field.as_ref().map(|field| field.token) else { return };
         let front = self.with_state(|state| state.platform.focused_app().map(|app| app.pid)).flatten();
         if front.is_none() || front != self.field_pid {
+            // Between two windows gloss itself can be in front for a moment.
+            // The field is kept, so the next look may find it.
+            self.arm_source_retry(retry.fixes, now);
             return;
         }
         self.refresh();
@@ -3133,6 +3170,24 @@ impl Reader {
         self.set_badge(Some(retry.fixes), "source-verified");
         let actions = self.lines.counted(self.level() == Some(Level::A) && !self.marks.is_empty());
         self.apply(actions, "source-verified");
+    }
+
+    /// Reads the focus again after an empty answer of the app in front. Only
+    /// that app is asked, and any field that was found meanwhile ends it.
+    fn retry_focus(&mut self, now: Instant) {
+        let Some(retry) = self.focus_retry.take() else { return };
+        let front = self.with_state(|state| state.platform.focused_app().map(|app| app.pid)).flatten();
+        if self.field.is_some() || front != Some(retry.pid) {
+            return;
+        }
+        self.refresh();
+        if self.field.is_none() {
+            self.arm_focus_retry(retry.pid, retry.attempt + 1, now);
+        }
+    }
+
+    fn arm_focus_retry(&mut self, pid: i32, attempt: usize, now: Instant) {
+        self.focus_retry = FOCUS_RETRY_DELAYS.get(attempt).map(|delay| FocusRetry { at: now + *delay, pid, attempt });
     }
 
     fn arm_source_retry(&mut self, fixes: usize, now: Instant) {
@@ -4584,6 +4639,7 @@ impl Reader {
         self.badge_return_recheck_at = None;
         self.field_pid = None;
         geometry::forget_runs();
+        self.focus_retry = None;
         self.source_window = None;
         self.source_watch_at = None;
         self.marks.clear();
@@ -6810,6 +6866,7 @@ mod reader_key_window_tests {
                 source_watch_at: None,
                 source_retry: None,
                 source_retry_attempts: 0,
+                focus_retry: None,
                 hover: Hover::default(),
                 hover_word: None,
                 hover_exit_point: None,
@@ -8156,6 +8213,149 @@ mod reader_key_window_tests {
         fix.reader.run_due(retry.at);
         assert_eq!(fix.reader.test_badge_fixes, Some(2));
         assert!(fix.reader.source_retry.is_none());
+    }
+
+    /// Another field of the same app, as a click gives it the focus.
+    fn clicked_field(fix: &Fixture) -> TextField {
+        TextField { token: 42, ..fix.reader.field.clone().expect("a field") }
+    }
+
+    /// One timer turn of the reader loop: every turn asks for a fresh verdict.
+    fn loop_turn(fix: &mut Fixture, now: Instant) {
+        fix.reader.verdict.reset();
+        fix.reader.run_due(now);
+    }
+
+    /// From the read of the clicked field to the answer of its check, all by
+    /// timers and events of the reader.
+    fn check_clicked_field(fix: &mut Fixture, field: &TextField) {
+        assert_eq!(fix.reader.field.as_ref().map(|field| field.token), Some(field.token));
+        // A look far ahead on the test clock can be past the typing pause.
+        if fix.reader.test_local_requests.is_empty() {
+            let due = with_watcher(|watcher| watcher.due_at()).expect("the check is armed");
+            fix.reader.test_focus_queue.push_back(Focus::Field(field.clone()));
+            loop_turn(fix, due);
+        }
+        assert_eq!(fix.reader.test_local_requests.len(), 1, "the clicked field is checked");
+        let (suggestions, projection) = published_fixture();
+        fix.reader.handle(Event::CheckProjection {
+            token: field.token,
+            generation: fix.generation,
+            sequence: 1,
+            text: crate::text::normalize(&field.value),
+            local_suggestions: Vec::new(),
+            suggestions,
+            projection,
+        });
+    }
+
+    /// The whole way of a click into another field: focus notice, read, check,
+    /// answer, a refused badge, then the badge without any further event.
+    #[test]
+    fn a_click_into_another_field_ends_with_its_badge_shown() {
+        let mut fix = Fixture::session(false);
+        let field = clicked_field(&fix);
+        fix.reader.test_source_window_valid = Some(false);
+        fix.reader.test_focus_queue.push_back(Focus::Field(field.clone()));
+        fix.reader.handle(Event::Notice(100, Notice::FocusChanged, Some(NoticeElement::TestField(42))));
+        check_clicked_field(&mut fix, &field);
+        assert_eq!(fix.reader.test_badge_fixes, None, "the window is not verified yet");
+
+        // First gloss itself is in front, then the app again with a window
+        // that needs one more look.
+        for front in [999, 100] {
+            *fix.stub.front.lock().unwrap() = Some(front);
+            if front == 100 {
+                fix.reader.test_focus_queue.push_back(Focus::Field(field.clone()));
+            }
+            let at = fix.reader.source_retry.expect("another look is armed").at;
+            loop_turn(&mut fix, at);
+            assert_eq!(fix.reader.field.as_ref().map(|field| field.token), Some(42), "front {front}");
+            assert_eq!(fix.reader.test_badge_fixes, None);
+        }
+        fix.reader.test_source_window_valid = Some(true);
+        fix.reader.test_focus_queue.push_back(Focus::Field(field.clone()));
+        let at = fix.reader.source_retry.expect("another look is armed").at;
+        loop_turn(&mut fix, at);
+        assert_eq!(fix.reader.test_badge_fixes, Some(4));
+        assert!(fix.reader.source_retry.is_none() && fix.reader.focus_retry.is_none());
+    }
+
+    /// For a moment no app is in front. The field goes, the timer looks for it
+    /// again and never spins on a look that is already due.
+    #[test]
+    fn a_moment_without_a_front_app_still_ends_with_the_badge() {
+        let mut fix = Fixture::session(false);
+        let field = clicked_field(&fix);
+        *fix.stub.front.lock().unwrap() = None;
+        fix.reader.handle(Event::Notice(100, Notice::FocusChanged, None));
+        assert!(fix.reader.field.is_none());
+        let first = fix.reader.focus_retry.expect("the focus is read again").at;
+        loop_turn(&mut fix, first);
+        let second = fix.reader.focus_retry.expect("and once more").at;
+        assert!(second > first);
+        *fix.stub.front.lock().unwrap() = Some(100);
+        fix.reader.test_focus_queue.extend([Focus::Field(field.clone()), Focus::Field(field.clone())]);
+        loop_turn(&mut fix, second);
+        check_clicked_field(&mut fix, &field);
+        assert_eq!(fix.reader.test_badge_fixes, Some(4));
+    }
+
+    /// A lock screen ends the looks: only the privacy recheck may resume.
+    #[test]
+    fn a_denied_surface_ends_the_focus_looks() {
+        let mut fix = Fixture::session(false);
+        fix.nothing();
+        let at = fix.reader.focus_retry.expect("a look is armed").at;
+        fix.stub.allowed.store(false, Ordering::SeqCst);
+        loop_turn(&mut fix, at);
+        assert!(fix.reader.focus_retry.is_none());
+    }
+
+    /// The app says that nothing has focus right after the click and sends no
+    /// second notice when the field is ready.
+    #[test]
+    fn a_click_that_first_reads_as_no_focus_still_ends_with_the_badge() {
+        let mut fix = Fixture::session(false);
+        let field = clicked_field(&fix);
+        fix.reader.test_focus_queue.push_back(Focus::Nothing);
+        fix.reader.handle(Event::Notice(100, Notice::FocusChanged, None));
+        assert!(fix.reader.field.is_none());
+        let first = fix.reader.focus_retry.expect("the focus is read again").at;
+        assert_eq!(fix.reader.next_deadline().map(|at| at <= first), Some(true));
+        fix.reader.test_focus_queue.push_back(Focus::Nothing);
+        loop_turn(&mut fix, first);
+        let second = fix.reader.focus_retry.expect("and once more").at;
+        fix.reader.test_focus_queue.extend([Focus::Field(field.clone()), Focus::Field(field.clone())]);
+        loop_turn(&mut fix, second);
+        assert!(fix.reader.focus_retry.is_none());
+        check_clicked_field(&mut fix, &field);
+        assert_eq!(fix.reader.test_badge_fixes, Some(4));
+    }
+
+    #[test]
+    fn a_focus_that_stays_empty_is_read_three_more_times_at_most() {
+        let mut fix = Fixture::session(false);
+        fix.nothing();
+        for _ in FOCUS_RETRY_DELAYS {
+            let at = fix.reader.focus_retry.expect("a look is armed").at;
+            fix.reader.test_focus_queue.push_back(Focus::Nothing);
+            loop_turn(&mut fix, at);
+        }
+        assert!(fix.reader.focus_retry.is_none());
+        assert!(fix.reader.test_focus_queue.is_empty());
+    }
+
+    /// Another app came to the front: its own events decide, not this timer.
+    #[test]
+    fn a_focus_retry_never_reads_another_app() {
+        let mut fix = Fixture::session(false);
+        fix.nothing();
+        let at = fix.reader.focus_retry.expect("a look is armed").at;
+        *fix.stub.front.lock().unwrap() = Some(300);
+        loop_turn(&mut fix, at);
+        assert!(fix.reader.focus_retry.is_none());
+        assert!(fix.reader.field.is_none());
     }
 
     #[test]

@@ -589,6 +589,9 @@ impl Reader {
         set_badge_focus_return(None);
     }
 
+    /// The later looks for a lost focus are timers; native tests cover them.
+    fn arm_focus_retry(&mut self, _pid: i32, _attempt: usize, _now: Instant) {}
+
     fn level(&self) -> Option<Level> {
         Some(Level::C)
     }
