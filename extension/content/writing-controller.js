@@ -77,6 +77,11 @@
   let resizeObserver = null;
   let mutationObserver = null;
   let visibilityListening = false;
+  // What the person wrote in the rich field that left the page last. A mail or
+  // chat page may build its editor anew with the same text; without this the
+  // person's sentences would turn into the page's.
+  let leftField = null;
+  const LEFT_FIELD_MS = 10_000;
 
   function scheduleManaged(callback, delay, onCancel) {
     const timer = window.setTimeout(() => {
@@ -336,6 +341,10 @@
     if (existing) return fieldStillValid(existing) ? existing : null;
     const snapshot = F.snapshot(field);
     if (!snapshot) return null;
+    for (const other of [...fields.values()]) if (!other.element?.isConnected) untrack(other);
+    const same = field.kind === "editable" && leftField?.text === snapshot.text && snapshot.text !== ""
+      && Date.now() - leftField.at < LEFT_FIELD_MS ? leftField : null;
+    if (same) leftField = null;
     if (fields.size >= 24) untrack(fields.values().next().value);
     const state = {
       element: field.element,
@@ -349,10 +358,10 @@
       cloudRanges: [],
       // Exact sentences the person changed here (typed, deleted or pasted) or
       // asked to check with the whole text. Only these leave the browser.
-      editedSentences: new Set(),
+      editedSentences: new Set(same?.edited),
       // Sentences the page brought. Text typed right before one joins it until
       // the typed sentence ends; then it is the page's sentence again.
-      pageSentences: new Set(G.splitSentences(snapshot.text).map((sentence) => sentence.text)),
+      pageSentences: same?.page ?? new Set(G.splitSentences(snapshot.text).map((sentence) => sentence.text)),
       suggestionsContext: new Map(),
       dismissedSuggestions: new Map(),
       showDismissed: false,
@@ -375,6 +384,7 @@
       localStatus: "idle",
       learningStatus: "idle",
       localTimer: 0,
+      syncTimer: 0,
       localFindings: [],
       localFindingsText: null,
       checkError: null,
@@ -414,11 +424,15 @@
   function untrack(state) {
     if (!state || state.removed) return;
     state.removed = true;
+    if (enabled && state.field?.kind === "editable" && state.editedSentences.size && !state.element?.isConnected) {
+      leftField = { text: state.text, edited: [...state.editedSentences], page: new Set(state.pageSentences), at: Date.now() };
+    }
     // The shared check session survives ordinary focus loss: its exact
     // sentence cache is scoped to the page identity, not to this field.
     clearManagedTimeout(state.checkTimer);
     invalidatePanelWork(state);
     clearManagedTimeout(state.localTimer);
+    clearManagedTimeout(state.syncTimer);
     for (const timer of [...state.settledTimers]) clearManagedTimeout(timer);
     resizeObserver?.unobserve(state.element);
     ui.setLines(state, []);
@@ -574,6 +588,7 @@
   }
 
   function dropCloudWork() {
+    leftField = null;
     dropCheckSessions();
     for (const state of fields.values()) {
       if (!fieldStillValid(state)) continue;
@@ -1200,7 +1215,22 @@
     return { start, text: text.slice(start, start + MAX_LOCAL_LENGTH) };
   }
 
-  async function runLocal(state) {
+  // A worker that starts again just then, as after an update, can lose the
+  // question. Without a second one the field would wait for ever.
+  const LOCAL_ANSWER_MS = 8_000;
+  const LOCAL_TRIES = 3;
+
+  function answerInTime(question) {
+    return new Promise((resolve) => {
+      const timer = scheduleManaged(() => resolve(null), LOCAL_ANSWER_MS, () => resolve(EMPTY()));
+      question.then((answer) => answer, EMPTY).then((answer) => {
+        resolve(answer);
+        clearManagedTimeout(timer);
+      });
+    });
+  }
+
+  async function runLocal(state, tries = LOCAL_TRIES) {
     if (!fieldStillValid(state)) return;
     const snapshot = readCurrent(state);
     if (!snapshot) return;
@@ -1215,13 +1245,14 @@
     const capturedGeneration = generation;
     state.localStatus = "pending";
     requestRender();
-    let answer;
-    try {
-      answer = await sender({ type: "local-check", fieldId, text: G.normalizeText(slice.text) });
-    } catch {
+    let answer = await answerInTime(Promise.resolve(sender({ type: "local-check", fieldId, text: G.normalizeText(slice.text) })));
+    if (capturedGeneration !== generation || !fieldStillValid(state) || state.fieldId !== fieldId) return;
+    if (answer === null) {
+      // A newer text has its own question on the way.
+      if (state.text !== capturedText) return;
+      if (tries > 1) return void runLocal(state, tries - 1);
       answer = EMPTY();
     }
-    if (capturedGeneration !== generation || !fieldStillValid(state) || state.fieldId !== fieldId) return;
     const current = readCurrent(state);
     if (!current) return;
     state.localStatus = answer?.ok ? "ready" : answer?.error === "busy" ? "idle" : "unavailable";
@@ -1331,6 +1362,7 @@
     todayWords = null;
     todayWordsKey = null;
     closeCard();
+    if (!keepEdit) leftField = null;
     dropCheckSessions(keepEdit);
     const key = identityKey(nextIdentity);
     for (const state of fields.values()) {
@@ -1685,7 +1717,7 @@
     } else if (state.aiSetupFailure && tab !== "learning") {
       setupProblem(state.aiSetupFailure);
     } else if (tab !== "learning" && state.checkError && state.checkError !== "ai_disabled") {
-      if (state.checkError === "quota_exceeded" || state.checkError === "budget_exhausted") {
+      if (["quota", "quota_exceeded", "budget_exhausted"].includes(state.checkError)) {
         problemLine({ kind: "quota" });
       } else {
         problemLine({ kind: "check_failed" });
@@ -1839,7 +1871,17 @@
     return marks;
   }
 
+  // True once the extension was reloaded or removed under this page.
+  function orphaned() {
+    const api = globalThis.GlossExtensionApi?.api;
+    return Boolean(api) && !api.runtime?.id;
+  }
+
   function requestRender() {
+    if (enabled && orphaned()) {
+      setEnabled(false);
+      return;
+    }
     updateWatch();
     if (!enabled || document.hidden || renderFrame) return;
     renderFrame = requestAnimationFrame(render);
@@ -2612,17 +2654,21 @@
       try { state.element.focus({ preventScroll: true }); } catch { /* Undo is still attempted. */ }
       let step = texts.length - 1;
       while (step > 0 && fieldStillValid(state)) {
+        const keepCaret = F.selectionKeeper(state.field, readCurrent(state));
         let undone = false;
-        try { undone = document.execCommand("undo") === true; } catch { undone = false; }
+        try { undone = F.undo(state.field); } catch { undone = false; }
         const landed = await settledText(state, texts[step - 1]);
         if (!undone || landed !== texts[step - 1]) break;
+        keepCaret(diff(texts[step], texts[step - 1]));
         step -= 1;
       }
       if (step === texts.length - 1 && readCurrent(state)?.text === texts.at(-1)) await restoreOriginals(state, texts);
     } finally {
       state.fixingAll = false;
     }
-    if (fieldStillValid(state)) requestRender();
+    if (!fieldStillValid(state)) return;
+    syncText(state);
+    requestRender();
   }
 
   async function restoreOriginals(state, texts) {
@@ -2753,10 +2799,68 @@
   function absorbPageText(state, snapshot) {
     if (state.applying || state.composing || snapshot.text === state.text) return;
     const change = diff(state.text, snapshot.text);
+    // Editors that handle Enter themselves report nothing. The pieces of the
+    // person's own sentence are still theirs.
+    if (onlyLineBreaks(state.text, snapshot.text, change)) {
+      rememberEdit(state, snapshot, false, null, true);
+      return;
+    }
     for (const { start, end } of sentencesTouched(state.text, snapshot.text, change)) {
-      state.pageSentences.add(snapshot.text.slice(start, end));
+      const sentence = snapshot.text.slice(start, end);
+      // An editor's own undo brings back a sentence the person wrote.
+      if (!state.editedSentences.has(sentence)) state.pageSentences.add(sentence);
     }
     rememberEdit(state, snapshot, false);
+  }
+
+  // How long after the person's key press an editor may still draw its result.
+  const EDITOR_DRAW_MS = 1_000;
+
+  // Whether the new text is what the person's own input asked for. The page
+  // cancelled that input and wrote the text itself, so it must add nothing the
+  // person did not type or paste.
+  function madeByPerson(input, before, after) {
+    if (!input?.trusted || input.text !== before || input.epoch !== textEpoch
+      || Date.now() - input.at > EDITOR_DRAW_MS || typeof input.type !== "string") return false;
+    const change = diff(before, after);
+    const plain = (text) => text.replace(/\s+/gu, " ");
+    const added = plain(after.slice(change.start, change.newEnd));
+    if (input.type.startsWith("delete")) return added === "";
+    if (["insertParagraph", "insertLineBreak"].includes(input.type)) return added.trim() === "";
+    return typeof input.data === "string" && added !== "" && plain(input.data).includes(added);
+  }
+
+  // Takes in text that arrived without an input event: an editor library that
+  // writes the person's typing itself, its own undo, or text from the page.
+  function takeUnreportedText(state, snapshot) {
+    if (state.applying || state.fixingAll || state.composing || snapshot.text === state.text) return;
+    const input = state.pendingInput;
+    state.pendingInput = null;
+    const typed = inputTypeAllowed(input?.type);
+    if (!madeByPerson(input, state.text, snapshot.text) || !(typed || CHECKED_NOT_TYPED.has(input.type))) {
+      absorbPageText(state, snapshot);
+      return;
+    }
+    const at = F.selectionOffset(state.field, snapshot);
+    const authorized = Number.isInteger(input.caret) && Number.isInteger(at)
+      && G.attributedTextChange?.(state.text, snapshot.text, { start: input.caret, end: input.caret }, at, input.type);
+    rememberEdit(state, snapshot, typed, authorized || null, true);
+  }
+
+  function syncText(state) {
+    const snapshot = readCurrent(state);
+    if (snapshot) takeUnreportedText(state, snapshot);
+  }
+
+  // After the input event of the same key press, which knows more.
+  function scheduleSync(state, delay = 0) {
+    if (state.syncTimer) return;
+    state.syncTimer = scheduleManaged(() => {
+      state.syncTimer = 0;
+      // A fix or a composition reads the text itself; look again after it.
+      if (state.applying || state.fixingAll || state.composing) scheduleSync(state, 100);
+      else syncText(state);
+    }, delay, () => { state.syncTimer = 0; });
   }
 
   function onBeforeInput(event) {
@@ -2766,11 +2870,32 @@
     if (!state || state.composing) return;
     const snapshot = readCurrent(state);
     if (!snapshot) return;
-    absorbPageText(state, snapshot);
+    takeUnreportedText(state, snapshot);
     const caret = F.selectionOffset(state.field, snapshot);
+    // An editor may draw several fast letters at once.
+    const waiting = state.pendingInput;
+    const undrawn = waiting?.trusted && waiting.type === "insertText" && event.inputType === "insertText"
+      && waiting.text === snapshot.text && Date.now() - waiting.at <= EDITOR_DRAW_MS ? waiting.data ?? "" : "";
     state.pendingInput = {
       type: event.inputType, trusted: event.isTrusted === true, caret,
-      text: snapshot.text, epoch: textEpoch,
+      text: snapshot.text, epoch: textEpoch, at: Date.now(),
+      data: typeof event.data === "string" ? undrawn + event.data : event.dataTransfer?.getData?.("text/plain") ?? null,
+    };
+  }
+
+  // Editor libraries insert a paste themselves, with no input event at all. In
+  // other fields the `beforeinput` that follows replaces this.
+  function onPaste(event) {
+    const target = asElement(event);
+    if (event.isTrusted !== true || !target || panel.isOwnNode(target) || ui.isOwnNode(target)) return;
+    const state = stateFor(target);
+    if (!state || state.composing || state.field.kind !== "editable") return;
+    const snapshot = readCurrent(state);
+    if (!snapshot) return;
+    takeUnreportedText(state, snapshot);
+    state.pendingInput = {
+      type: "insertFromPaste", trusted: true, caret: F.selectionOffset(state.field, snapshot),
+      text: snapshot.text, epoch: textEpoch, at: Date.now(), data: event.clipboardData?.getData("text/plain") ?? null,
     };
   }
 
@@ -2820,7 +2945,7 @@
     activate(state, { refresh: false, local: false });
     const snapshot = readCurrent(state);
     if (!snapshot) return;
-    absorbPageText(state, snapshot);
+    takeUnreportedText(state, snapshot);
     state.composing = { before: snapshot.text, trusted: event.isTrusted === true, latest: snapshot };
     state.pendingInput = null;
   }
@@ -2866,11 +2991,17 @@
         pageChanged = true;
         continue;
       }
+      if (record.type === "characterData") {
+        pageChanged = true;
+        continue;
+      }
       const nodes = [...record.addedNodes, ...record.removedNodes];
       if (nodes.some((node) => !(node instanceof Element) || !mutationIsOurs(node))) pageChanged = true;
     }
     for (const state of [...fields.values()]) {
       if (!state.element?.isConnected || !fieldStillValid(state)) untrack(state);
+      else if (state.field.kind === "editable"
+        && records.some((record) => record.type !== "attributes" && state.element.contains(record.target))) scheduleSync(state);
     }
     if (pageChanged) requestRender();
   }
@@ -2881,6 +3012,7 @@
     document.addEventListener("focusin", onFocus, true);
     document.addEventListener("focusout", onFocusOut, true);
     document.addEventListener("beforeinput", onBeforeInput, true);
+    document.addEventListener("paste", onPaste, true);
     document.addEventListener("input", onInput, true);
     document.addEventListener("compositionstart", onCompositionStart, true);
     document.addEventListener("compositionend", onCompositionEnd, true);
@@ -2892,7 +3024,7 @@
     resizeObserver = typeof ResizeObserver === "function" ? new ResizeObserver(() => requestRender()) : null;
     mutationObserver = typeof MutationObserver === "function" ? new MutationObserver(onMutations) : null;
     mutationObserver?.observe(document.documentElement, {
-      attributes: true, childList: true, subtree: true,
+      attributes: true, childList: true, characterData: true, subtree: true,
       attributeFilter: ["type", "data-gloss", "data-gramm", "data-enable-grammarly", "spellcheck", "autocomplete", "name", "id", "aria-label", "aria-labelledby", "placeholder", "readonly", "disabled", "contenteditable", "hidden", "class", "style"],
     });
   }
@@ -2903,6 +3035,7 @@
     document.removeEventListener("focusin", onFocus, true);
     document.removeEventListener("focusout", onFocusOut, true);
     document.removeEventListener("beforeinput", onBeforeInput, true);
+    document.removeEventListener("paste", onPaste, true);
     document.removeEventListener("input", onInput, true);
     document.removeEventListener("compositionstart", onCompositionStart, true);
     document.removeEventListener("compositionend", onCompositionEnd, true);
@@ -2930,6 +3063,7 @@
     stopListeners();
     for (const state of [...fields.values()]) untrack(state);
     fields.clear();
+    leftField = null;
     active = null;
     pointer = null;
     clearManagedTimers();
@@ -2990,7 +3124,11 @@
     panel.resume?.();
     panel.setEnabled(true);
     startListeners();
-    for (const state of fields.values()) resizeObserver?.observe(state.element);
+    for (const state of [...fields.values()]) {
+      resizeObserver?.observe(state.element);
+      // The page may have changed the text while nobody was looking.
+      syncText(state);
+    }
     const state = stateFor(document.activeElement);
     if (state) {
       // Revalidate identity before using the saved answers.

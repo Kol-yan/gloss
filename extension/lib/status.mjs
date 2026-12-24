@@ -7,6 +7,8 @@ const ACCOUNT_ERRORS = {
   settings: "Set your gloss server address in Settings.",
   not_allowed: "Allow gloss to reach your server in Settings.",
   unreachable: "Your gloss server is not answering. Check that it is running.",
+  unavailable: "Not connected. Your gloss server is not answering.",
+  app_closed: "Not connected. Open gloss for Mac.",
   signed_out: "Open gloss to start writing.",
 };
 
@@ -23,7 +25,7 @@ function isThisComputer(origin) {
 export function accountLines(status) {
   if (!status?.ok) {
     return {
-      text: ACCOUNT_ERRORS[status?.error] ?? "gloss is not available right now. Please try again.",
+      text: status?.starting === true ? "Reconnecting to gloss for Mac…" : ACCOUNT_ERRORS[status?.error] ?? "gloss is not available right now. Please try again.",
       note: "",
       openApp: status?.error === "signed_out",
     };

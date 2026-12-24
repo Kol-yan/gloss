@@ -257,6 +257,41 @@
     selection.addRange(domRange);
   }
 
+  // Puts the caret back after an undo, which editors finish by selecting the
+  // word they brought back: the next typed letter would replace it.
+  function selectionKeeper(field, before) {
+    const saved = before ? rawSelection(field, before) : null;
+    return (change) => {
+      const now = snapshot(field);
+      if (!saved || !now) return;
+      try {
+        restoreSelection(field, saved, { start: change.start, end: change.oldEnd }, change.newEnd - change.start, now);
+      } catch { /* The caret stays where the editor put it. */ }
+    };
+  }
+
+  // Chrome sends no `beforeinput` for its editing commands. Slate changes its
+  // own document only on that event, so a plain command would fix the page and
+  // leave the old words in the text the site sends. Slate cancels the event
+  // when it has done the edit; otherwise it expects the browser to do it.
+  function editorTookOver(field, inputType, data = null, range = null) {
+    if (field.kind !== "editable" || !field.element.matches("[data-slate-editor]")) return false;
+    return !field.element.dispatchEvent(new InputEvent("beforeinput", {
+      bubbles: true, cancelable: true, composed: true, inputType, data,
+      targetRanges: range ? [new StaticRange({
+        startContainer: range.startContainer, startOffset: range.startOffset,
+        endContainer: range.endContainer, endOffset: range.endOffset,
+      })] : [],
+    }));
+  }
+
+  // One step of the editor's own undo. A Slate editor without a history of its
+  // own must not get the browser's, which knows only the page.
+  function undo(field) {
+    if (field.kind === "editable" && field.element.matches("[data-slate-editor]")) return editorTookOver(field, "historyUndo");
+    return document.execCommand("undo") === true;
+  }
+
   async function apply(field, snapshotValue, range) {
     if (!field?.element?.isConnected || !snapshotValue || snapshotValue.element !== field.element
       || snapshotValue.kind !== field.kind || !currentSnapshot(field, snapshotValue)) {
@@ -272,14 +307,13 @@
     if (!domRange) return { ok: false, reason: "boundary" };
 
     const saved = rawSelection(field, snapshotValue);
-    let restored = !saved;
     // Only while the caret is still where the replacement left it: a person who
-    // is already typing again keeps their own place.
+    // is already typing again keeps their own place. An editor may set the caret
+    // once more when it draws the fix, so this is looked at until the text rests.
     const restore = () => {
-      if (restored) return;
+      if (!saved) return;
       const now = snapshot(field);
       if (now?.text !== expected) return;
-      restored = true;
       const caret = rawSelection(field, now);
       if (caret && (caret.start !== caret.end || caret.end !== offsets.start + replacement.length)) return;
       try { restoreSelection(field, saved, offsets, replacement.length, now); } catch { /* The caret stays after the fix. */ }
@@ -296,7 +330,9 @@
         field.element.setSelectionRange(offsets.start, offsets.end);
       }
       const command = replacement ? "insertText" : "delete";
-      if (document.execCommand(command, false, replacement) !== true) return { ok: false, reason: "rejected" };
+      const taken = editorTookOver(field, replacement ? "insertText" : "deleteByCut", replacement || null,
+        field.kind === "editable" ? domRange : null);
+      if (!taken && document.execCommand(command, false, replacement) !== true) return { ok: false, reason: "rejected" };
       restore();
     } catch {
       return { ok: false, reason: "rejected" };
@@ -323,5 +359,5 @@
   }
 
   globalThis.glossFieldRegistry = Object.freeze({ register });
-  globalThis.glossFields = Object.freeze({ apply, resolve, selectionOffset, snapshot, unsupportedEditorIn });
+  globalThis.glossFields = Object.freeze({ apply, resolve, selectionKeeper, selectionOffset, snapshot, undo, unsupportedEditorIn });
 })();

@@ -71,8 +71,9 @@ extension says **Update gloss for Mac**, **Update the gloss extension** or
 that this browser can't connect. An explicit non-loopback custom address turns
 the Mac app off for the extension.
 
-Pages that were open before the extension was installed or updated need a
-reload before highlighting and checks work there.
+Pages that are already open when the extension is installed, updated or
+reloaded start working by themselves. Only after you turn the extension off and
+on again do open pages need a reload.
 
 ## Using it
 
@@ -110,6 +111,23 @@ uses the field's editing command if the text still matches the check.
 The server receives decisions on AI suggestions. Device-local checks and
 dismissals stay on your device.
 
+## Editors on web pages
+
+This list is the result of `tests/extension-e2e/real-editors.spec.ts`, which
+runs the real libraries in Chromium on a local page: typing, underlines, a fix,
+typing on, pasting, the editor's own undo, **Fix all** and its **Undo**.
+
+| Editor | Tested version | Result |
+|---|---|---|
+| Plain text fields and simple editable text | Chromium | Works |
+| ProseMirror and TipTap | TipTap 3.35 | Works |
+| Quill | 2.0 | Works |
+| Lexical | 0.54 | Works |
+| Slate | 0.148 | Works |
+| Draft.js | 0.11 | Works |
+| A mail reply with a quoted letter | local copy of the layout | Works; real mail sites are not in the test |
+| CodeMirror, Monaco, Ace, canvas editors | - | Not supported: no underlines, and gloss changes nothing there |
+
 ## Permissions
 
 | Permission | Why |
@@ -117,10 +135,12 @@ dismissals stay on your device.
 | `contextMenus` | The **Add to My words** and **Check with gloss** items. |
 | `nativeMessaging` | Lets the extension connect to gloss for Mac on this computer, and to no other program. |
 | `storage` | Your settings, on this device only. |
+| `scripting` | Starts the packaged scripts in tabs that were open before an install or update. |
+| `alarms` | Asks again when a pause of the AI checks ends. |
 | `http://*/*`, `https://*/*` host permissions | Run content scripts on web pages and send requested cloud features to the configured gloss server, including gloss.li and optional localhost. |
 | Content scripts on `http://*/*` and `https://*/*` | Find supported writing fields in matching frames and, when enabled, highlight My words. Site settings follow the top-level tab. |
 
-There is no `tabs`, `history`, `cookies`, `scripting` or `webRequest`
+There is no `tabs`, `history`, `cookies` or `webRequest`
 permission: the popup learns the site from its content script. No file is
 exposed to web pages.
 
@@ -227,7 +247,8 @@ npm run extension:zip -- --store
 ```
 
 Run `npm test` for unit tests and `npm run test:extension:e2e` for the
-temporary-profile Chromium harness. One end-to-end spec starts the standalone
+temporary-profile Chromium harness. The real editor libraries have a test-only
+package of their own in `tests/extension-e2e/editors`, installed on first use. One end-to-end spec starts the standalone
 app server from `.next/standalone`, so the command builds the app with
 `npm run build` first when that folder is missing, and says so. An existing
 build is reused; delete `.next/standalone` or run `npm run build` yourself to
@@ -318,7 +339,8 @@ or a browser in daily use.
   automated Chromium coverage does not exercise the real browser context menu.
 - Content scripts run in matching HTTP and HTTPS frames. Site settings follow
   the top-level tab. Fields inside page-owned closed shadow roots, Ace, Monaco,
-  CodeMirror and canvas editors are unsupported.
+  CodeMirror and canvas editors are unsupported (see
+  [Editors on web pages](#editors-on-web-pages)).
 - Local checks process at most 6,000 characters. Longer fields are checked in
   a window around a collapsed caret; without a usable caret position they are
   skipped. AI proofreading sends at most eight sentences per request.
@@ -327,5 +349,5 @@ or a browser in daily use.
 - The extension uses the gloss session cookie and stores no provider API key.
   A workspace that uses a key pasted in the web app is not supported by the
   extension; use the Mac app or a server with its own key.
-- Host-specific rich editors that do not expose ordinary input events and
-  accessibility behavior with assistive technology have not been verified.
+- Rich editors outside the list above, and accessibility behavior with
+  assistive technology, have not been verified.

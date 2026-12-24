@@ -89,6 +89,9 @@ pub struct Overview {
     pub build: Option<&'static str>,
     pub engine_version: Option<String>,
     pub engine_problem: Option<&'static str>,
+    /// Whether a browser with the gloss extension is connected.
+    #[cfg(target_os = "macos")]
+    pub extension_link: crate::browser_ownership::ExtensionLink,
 }
 
 impl AppState {
@@ -224,6 +227,9 @@ impl AppState {
             build: option_env!("GLOSS_BUILD").filter(|build| !build.is_empty()),
             engine_version: lock(&self.engine_version).clone(),
             engine_problem: *lock(&self.engine_problem),
+            #[cfg(target_os = "macos")]
+            extension_link: crate::browser_ownership::global_registry()
+                .extension_link(self.engine_ready.load(std::sync::atomic::Ordering::Acquire)),
         }
     }
 }

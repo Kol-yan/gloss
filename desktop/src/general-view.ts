@@ -59,6 +59,13 @@ export function permissionView(
   };
 }
 
+// The state of the browser extension, beside the address it can use.
+export function extensionLinkLabel(link: Overview["extensionLink"]): string {
+  if (link === "connected") return "Extension connected";
+  if (link === "reconnecting") return "Extension reconnecting…";
+  return link === "none" ? "Extension not connected" : "";
+}
+
 // How far a "?" text must move sideways to stay inside the window, for every
 // "?" of the settings window. Zero when it already fits or is not shown.
 export function tipShift(box: { left: number; right: number; width: number }, windowWidth: number, margin = 8): number {

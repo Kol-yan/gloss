@@ -382,6 +382,22 @@ describe("active writing controller", () => {
     expect(h.messages.some((message) => ["detect", "analyze", "learning", "writing-evidence"].includes(message.type))).toBe(false);
   });
 
+  it("asks the device checker again when no answer comes, three times at most", async () => {
+    const h = harness({ handler: (message) => message.type === "local-check" ? new Deferred<Message>().promise : undefined });
+    h.field("A sentence with somthing in it.");
+    const asked = () => h.messages.filter((message) => message.type === "local-check").length;
+    await h.advance(280);
+    expect(asked()).toBe(1);
+    await h.advance(8_000);
+    expect(asked()).toBe(2);
+    await h.advance(60_000);
+    expect(asked()).toBe(3);
+    h.panel.openRail();
+    await h.flush();
+    await h.advance(16);
+    expect(h.panel.model?.statusLine?.text).toBe("Device checks off");
+  });
+
   it("honors a site opt-out before its local debounce fires", async () => {
     const h = harness();
     const input = h.field("A normal sentence on an opted out site.");

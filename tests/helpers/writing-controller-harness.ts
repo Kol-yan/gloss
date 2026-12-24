@@ -206,6 +206,8 @@ export function harness(options: {
       };
     },
     selectionOffset(field: { element: FakeInput }) { return field.element.selectionStart; },
+    selectionKeeper() { return () => undefined; },
+    undo(): boolean { return context.document.execCommand("undo") === true; },
     async apply(field: { element: FakeInput; kind: string }, snapshot: { text: string }, range: Message): Promise<any> {
       const expected = snapshot.text.slice(0, range.start) + range.replacement + snapshot.text.slice(range.end);
       field.element.value = expected;

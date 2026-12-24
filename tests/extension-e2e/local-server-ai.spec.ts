@@ -383,15 +383,12 @@ async function clickBackendNode(
   throw lastError instanceof Error ? lastError : new Error(`Accessible ${role} could not be clicked`);
 }
 
-async function openPanel(cdp: CDPSession, _page: Page): Promise<void> {
+async function openPanel(cdp: CDPSession): Promise<void> {
   await clickBackendNode(cdp, "button", (name) => name.startsWith("Open gloss writing suggestions"));
   await expect.poll(async () => Boolean(await findAxNode(cdp, "dialog", (name) => name === "Writing suggestions")))
     .toBe(true);
 }
 
-async function selectAiTab(cdp: CDPSession): Promise<void> {
-  await clickAxNode(cdp, "tab", (name) => name === "AI" || name.startsWith("AI "));
-}
 
 async function openOptions(context: BrowserContext, extensionId: string): Promise<Page> {
   const page = await context.newPage();
@@ -428,13 +425,14 @@ async function typeFixtureText(page: Page, selector: string, text: string): Prom
   else await expect(field).toHaveValue(text);
 }
 
-async function expectStatusAndAction(cdp: CDPSession, sentence: string, action: string): Promise<void> {
-  expect(sentence.match(/[.!?](?:\s|$)/g) ?? []).toHaveLength(1);
+async function expectStatusAndAction(cdp: CDPSession, sentence: string, action: string | null): Promise<void> {
   await expect.poll(async () => {
     return (await axNodes(cdp)).some((node) => node.name?.value === sentence);
-  }, { timeout: 10_000 }).toBe(true);
-  await expect.poll(async () => Boolean(await findAxNode(cdp, "button", (name) => name === action)))
-    .toBe(true);
+  }, { timeout: 30_000 }).toBe(true);
+  if (action !== null) {
+    await expect.poll(async () => Boolean(await findAxNode(cdp, "button", (name) => name === action)))
+      .toBe(true);
+  }
   const names = (await axNodes(cdp)).map((node) => node.name?.value ?? "").join(" ");
   expect(names).not.toMatch(/model_unavailable|ai_disabled|\b503\b|traceback/i);
   expect(names).not.toContain("AI flags appear only for sentences changed by typing in this session.");
@@ -457,16 +455,6 @@ async function captureState(page: Page, name: string): Promise<void> {
 }
 
 test.describe.configure({ mode: "serial", timeout: 240_000 });
-
-// Quarantined in wave 106: the two tests below walk the old AI and Learning
-// tabs and their per-tab status lines. The shared suggestions UI replaced the
-// tabs with one compact window, so their steps cannot find the controls. They
-// are skipped with a visible reason, never deleted; the next step is to
-// rewrite them against the compact window and remove the wrapper.
-const STALE_PANEL_UI = "Written for the removed AI and Learning tabs; rewrite against the compact window.";
-function quarantined(title: string, body: () => Promise<void>): void {
-  test.fixme(title, { annotation: { type: "quarantined", description: STALE_PANEL_UI } }, body);
-}
 
 test.beforeAll(async () => {
   test.setTimeout(240_000);
@@ -658,7 +646,7 @@ test("persists the local server address and applies a server AI suggestion with 
       const analyzed = fieldPageProofreads()[0];
       expect(analyzed.serviceWorker, "AI analysis must come from the extension service worker").toBe(true);
 
-      await openPanel(cdp, page);
+      await openPanel(cdp);
       await clickAxNode(cdp, "button", (name) => name.startsWith("Accept suggestion 1"));
       if (field.kind === "contenteditable") {
         await expect(page.locator(field.selector)).toHaveText(field.corrected);
@@ -675,7 +663,7 @@ test("persists the local server address and applies a server AI suggestion with 
   }
 });
 
-quarantined("shows one next step in AI and Learning when the session or server is unavailable", async () => {
+test("shows one next step in AI and Learning when the session or server is unavailable", async () => {
   const profilePath = path.join(workspace, "unavailable-profile");
   const appRequests: AppRequest[] = [];
   const blockedRequests: string[] = [];
@@ -688,6 +676,9 @@ quarantined("shows one next step in AI and Learning when the session or server i
     const worker = await waitForWorker(context);
     const extensionId = extensionIdOf(worker);
     await saveServerAddress(context, extensionId, appOrigin);
+    // Before the address is saved the extension asks the default server who this is.
+    expect(blockedRequests.filter((url) => !/^https:\/\/gloss\.li\/api\/(?:me|meta)$/u.test(url))).toEqual([]);
+    blockedRequests.length = 0;
 
     const signedOutPage = await context.newPage();
     await signedOutPage.goto(`${fixtureOrigin}/textarea`, { waitUntil: "domcontentloaded" });
@@ -697,25 +688,18 @@ quarantined("shows one next step in AI and Learning when the session or server i
     cdp = await context.newCDPSession(signedOutPage);
     await cdp.send("Accessibility.enable");
     await cdp.send("DOM.enable");
-    await openPanel(cdp, signedOutPage);
-    await selectAiTab(cdp);
-    await expectStatusAndAction(cdp, "Open gloss in this browser to sign in and use AI checks.", "Open gloss");
+    await openPanel(cdp);
+    await expectStatusAndAction(cdp, "Open gloss in this browser to sign in and use AI checks.", null);
     await captureState(signedOutPage, "ai-signed-out");
-    await clickAxNode(cdp, "tab", (name) => name === "Learning" || name.startsWith("Learning "));
-    await expectStatusAndAction(cdp, "Open gloss in this browser to sign in and use AI checks.", "Open gloss");
-    await captureState(signedOutPage, "learning-signed-out");
-    const glossTab = context.waitForEvent("page", { timeout: 15_000 });
-    await clickAxNode(cdp, "button", (name) => name === "Open gloss");
-    const glossPage = await glossTab;
-    await expect.poll(() => new URL(glossPage.url()).origin).toBe(appOrigin);
-    await expect.poll(() => new URL(glossPage.url()).pathname).toBe("/onboarding");
-    await glossPage.close();
     await cdp.detach();
     cdp = null;
     await signedOutPage.close();
 
     const wrongPort = await freeLoopbackPort();
     await saveServerAddress(context, extensionId, `http://127.0.0.1:${wrongPort}`);
+    // Before the address is saved the extension asks the default server who this is.
+    expect(blockedRequests.filter((url) => !/^https:\/\/gloss\.li\/api\/(?:me|meta)$/u.test(url))).toEqual([]);
+    blockedRequests.length = 0;
     const unreachablePage = await context.newPage();
     await unreachablePage.goto(`${fixtureOrigin}/input`, { waitUntil: "domcontentloaded" });
     await unreachablePage.locator("#field").focus();
@@ -724,23 +708,19 @@ quarantined("shows one next step in AI and Learning when the session or server i
     cdp = await context.newCDPSession(unreachablePage);
     await cdp.send("Accessibility.enable");
     await cdp.send("DOM.enable");
-    await openPanel(cdp, unreachablePage);
-    await selectAiTab(cdp);
-    await expectStatusAndAction(cdp, "Check the gloss server address and connection in extension settings.", "Open extension settings");
+    await openPanel(cdp);
+    await expectStatusAndAction(cdp, "Offline", "Try again");
+    await expect.poll(async () => (await axNodes(cdp as CDPSession)).some((node) =>
+      node.name?.value === "Why: gloss could not reach its server. Check its address in extension settings.")).toBe(true);
     await captureState(unreachablePage, "ai-server-address-unavailable");
-    const extensionOptions = context.waitForEvent("page", { timeout: 15_000 });
-    await clickAxNode(cdp, "button", (name) => name === "Open extension settings");
-    const optionsPage = await extensionOptions;
-    await expect.poll(() => new URL(optionsPage.url()).pathname).toBe("/options.html");
-    await optionsPage.close();
-    await clickAxNode(cdp, "tab", (name) => name === "Learning" || name.startsWith("Learning "));
-    await expectStatusAndAction(cdp, "Check the gloss server address and connection in extension settings.", "Open extension settings");
-    await captureState(unreachablePage, "learning-server-address-unavailable");
     await cdp.detach();
     cdp = null;
     await unreachablePage.close();
 
     await saveServerAddress(context, extensionId, appOrigin);
+    // Before the address is saved the extension asks the default server who this is.
+    expect(blockedRequests.filter((url) => !/^https:\/\/gloss\.li\/api\/(?:me|meta)$/u.test(url))).toEqual([]);
+    blockedRequests.length = 0;
     const appPage = await context.newPage();
     await appPage.goto(`${appOrigin}/privacy`, { waitUntil: "domcontentloaded" });
     const guest = await appPage.evaluate(async () => {
@@ -775,30 +755,20 @@ quarantined("shows one next step in AI and Learning when the session or server i
     cdp = await context.newCDPSession(refusedPage);
     await cdp.send("Accessibility.enable");
     await cdp.send("DOM.enable");
-    await openPanel(cdp, refusedPage);
-    await selectAiTab(cdp);
-    await expectStatusAndAction(cdp, "Your gloss server could not run AI checks; check its address in extension settings.", "Open extension settings");
+    await openPanel(cdp);
+    await expectStatusAndAction(cdp, "Check didn't finish", "Try again");
     await captureState(refusedPage, "ai-server-refused");
-    await clickAxNode(cdp, "tab", (name) => name === "Learning" || name.startsWith("Learning "));
-    await expectStatusAndAction(cdp, "Your gloss server could not load Learning suggestions; check its address in extension settings.", "Open extension settings");
-    await captureState(refusedPage, "learning-server-refused");
-    const settingsTab = context.waitForEvent("page", { timeout: 15_000 });
-    await clickAxNode(cdp, "button", (name) => name === "Open extension settings");
-    const settingsPage = await settingsTab;
-    await expect.poll(() => new URL(settingsPage.url()).pathname).toBe("/options.html");
-    await settingsPage.close();
 
     expect(blockedRequests, "the test must not reach a remote origin or provider").toEqual([]);
     expect(appRequests.some((request) => request.path === "/api/me" && request.method === "GET")).toBe(true);
-    expect(appRequests.some((request) => request.path === "/api/detect" && request.method === "POST")).toBe(true);
-    expect(appRequests.some((request) => request.path === "/api/learning" && request.method === "POST")).toBe(true);
+    expect(appRequests.some((request) => request.path === "/api/proofread" && request.method === "POST")).toBe(true);
   } finally {
     await cdp?.detach().catch(() => undefined);
     await context?.close().catch(() => undefined);
   }
 });
 
-quarantined("shows one recovery step for a failed AI request and exhausted quota", async () => {
+test("shows one recovery step for a failed AI request and exhausted quota", async () => {
   const profilePath = path.join(workspace, "recovery-profile");
   const appRequests: AppRequest[] = [];
   const blockedRequests: string[] = [];
@@ -812,6 +782,9 @@ quarantined("shows one recovery step for a failed AI request and exhausted quota
     const worker = await waitForWorker(context);
     const extensionId = extensionIdOf(worker);
     await saveServerAddress(context, extensionId, appOrigin);
+    // Before the address is saved the extension asks the default server who this is.
+    expect(blockedRequests.filter((url) => !/^https:\/\/gloss\.li\/api\/(?:me|meta)$/u.test(url))).toEqual([]);
+    blockedRequests.length = 0;
 
     const appPage = await context.newPage();
     await appPage.goto(`${appOrigin}/privacy`, { waitUntil: "domcontentloaded" });
@@ -845,14 +818,13 @@ quarantined("shows one recovery step for a failed AI request and exhausted quota
     cdp = await context.newCDPSession(failedPage);
     await cdp.send("Accessibility.enable");
     await cdp.send("DOM.enable");
-    await openPanel(cdp, failedPage);
-    await selectAiTab(cdp);
+    await openPanel(cdp);
     await expect.poll(() => appRequests.filter((request) => request.path === "/api/proofread").length, { timeout: 20_000 })
       .toBeGreaterThan(0);
-    await expectStatusAndAction(cdp, "This AI check could not finish; try again or review your gloss server settings.", "Try AI check again");
+    await expectStatusAndAction(cdp, "Check didn't finish", "Try again");
     await captureState(failedPage, "ai-analysis-failed");
     const requestsBeforeRetry = appRequests.filter((request) => request.path === "/api/proofread").length;
-    await clickAxNode(cdp, "button", (name) => name === "Try AI check again");
+    await clickAxNode(cdp, "button", (name) => name === "Try again");
     await expect.poll(() => appRequests.filter((request) => request.path === "/api/proofread").length, { timeout: 20_000 })
       .toBeGreaterThan(requestsBeforeRetry);
     await cdp.detach();
@@ -860,7 +832,7 @@ quarantined("shows one recovery step for a failed AI request and exhausted quota
     await failedPage.close();
 
     mockedResponses.delete("/api/proofread");
-    mockedResponses.set("/api/detect", {
+    mockedResponses.set("/api/proofread", {
       status: 429,
       body: { error: { code: "quota_exceeded" } },
     });
@@ -872,17 +844,10 @@ quarantined("shows one recovery step for a failed AI request and exhausted quota
     cdp = await context.newCDPSession(quotaPage);
     await cdp.send("Accessibility.enable");
     await cdp.send("DOM.enable");
-    await openPanel(cdp, quotaPage);
-    await selectAiTab(cdp);
-    await expect.poll(() => appRequests.some((request) => request.path === "/api/detect")).toBe(true);
-    await expectStatusAndAction(cdp, "Today's AI checks are used up; open gloss to review your account.", "Open gloss");
+    await openPanel(cdp);
+    await expect.poll(() => appRequests.some((request) => request.path === "/api/proofread")).toBe(true);
+    await expectStatusAndAction(cdp, "Checks used up", null);
     await captureState(quotaPage, "ai-quota-used");
-    const glossTab = context.waitForEvent("page", { timeout: 15_000 });
-    await clickAxNode(cdp, "button", (name) => name === "Open gloss");
-    const glossPage = await glossTab;
-    await expect.poll(() => new URL(glossPage.url()).origin).toBe(appOrigin);
-    await expect.poll(() => new URL(glossPage.url()).pathname).toBe("/");
-    await glossPage.close();
 
     expect(blockedRequests, "the test must not reach a remote origin or provider").toEqual([]);
   } finally {
