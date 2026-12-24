@@ -26,6 +26,15 @@ describe("prices", () => {
     expect(() => textPrice("muse-spark-1.3-contributor")).toThrow(UnknownModelError);
   });
 
+  it("prices Muse Ember 1.1 through OpenRouter at its listed rate and bounds a proofreading call", () => {
+    const model = "meta/muse-ember-1.1";
+    expect(textPrice(model)).toEqual({ kind: "text", inputUsdPerMTok: 0.07, outputUsdPerMTok: 0.35 });
+    // 9600 * 0.07 + 4096 * 0.35 rounds up to 2106; times 1.25 rounds up to 2633 micro-dollars
+    expect(estimateMaxCostMicros(model, 3000, 4096)).toBe(2633);
+    expect(estimateMaxCostMicros(model, 3000, 4096))
+      .toBeLessThan(estimateMaxCostMicros("meta/muse-spark-1.3", 3000, 4096));
+  });
+
   it("prices gpt-oss-120b at twice the highest provider price listed in November 2026", () => {
     // Highest listed: $0.35 per million input tokens, $0.95 per million output tokens.
     expect(FAST_MODEL_DEFAULT).toBe("openai/gpt-oss-120b");
