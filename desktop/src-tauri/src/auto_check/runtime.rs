@@ -3129,7 +3129,14 @@ impl Reader {
             return;
         }
         match self.source_check() {
-            Some(true) => self.source_watch_at = Some(now + SOURCE_RECHECK),
+            Some(true) => {
+                self.source_watch_at = Some(now + SOURCE_RECHECK);
+                if self.app.is_some()
+                    && let Some(pid) = self.field_pid
+                {
+                    crate::platform::window_list::log_covered_surfaces(pid);
+                }
+            }
             Some(false) => {
                 self.clear_drawn(CompactHideReason::SourceChanged);
                 if matches!(front, Some((_, false))) && !self.own_key_now() {
@@ -9142,6 +9149,25 @@ mod reader_key_window_tests {
         fix.reader.badge_press_at = Some(Instant::now() - BADGE_PRESS_WINDOW - Duration::from_millis(1));
         fix.reader.check_source_window(Instant::now());
         assert!(fix.reader.field.is_none(), "an aborted press is bounded");
+    }
+
+    /// The badge and the underlines stand above ordinary windows, so they must
+    /// go when another app or a gloss window such as Settings comes forward.
+    #[test]
+    fn the_field_surfaces_go_when_another_app_or_settings_comes_to_the_front() {
+        for front in [300, 999] {
+            let mut fix = Fixture::session(false);
+            fix.reader.cards = CardView::default();
+            fix.reader.overlay_shown = true;
+            fix.reader.test_badge_fixes = Some(1);
+            fix.reader.test_non_suggestion_focused = front == 999;
+            fix.reader.test_focus_queue.push_back(Focus::Nothing);
+            *fix.stub.front.lock().unwrap() = Some(front);
+            fix.reader.handle(Event::Activated);
+            assert!(!fix.reader.overlay_shown, "front {front}");
+            assert_eq!(fix.reader.test_badge_fixes, None, "front {front}");
+            assert!(lock(&BADGE_FRAME).is_none(), "front {front}");
+        }
     }
 
     #[test]
