@@ -198,7 +198,7 @@ export async function runItems<R extends BenchRole>(input: {
   const { adapter, target, items, tier } = input;
   const records: ItemRecord[] = items.map((item) => ({
     id: item.id, group: itemGroup(adapter.role, item), status: "not_run", errorCode: null, latencyMs: null, wallMs: null,
-    inputTokens: null, outputTokens: null, reportedMicros: null, tableMicros: null, boundMicros: 0, accountedMicros: 0,
+    inputTokens: null, outputTokens: null, reasoningTokens: null, reportedMicros: null, tableMicros: null, boundMicros: 0, accountedMicros: 0,
     servingProvider: null, result: null, content: null, ...expectedOf(adapter.role, item),
   }));
   let next = 0;

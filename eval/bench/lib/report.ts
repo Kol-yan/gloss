@@ -18,6 +18,7 @@ export interface ItemRecord {
   wallMs: number | null;
   inputTokens: number | null;
   outputTokens: number | null;
+  reasoningTokens: number | null;
   reportedMicros: number | null;
   tableMicros: number | null;
   boundMicros: number;
@@ -76,6 +77,7 @@ export interface Summary {
   overDeadline: number;
   inputTokens: number;
   outputTokens: number;
+  reasoningTokens: number;
   withUsage: number;
   accountedMicros: number;
   reportedMicros: number;
@@ -114,6 +116,7 @@ export function summarize(info: RunInfo, records: ItemRecord[]): Summary {
     overDeadline: latencies.filter((ms) => ms > PRODUCTION_DEADLINE_MS).length,
     inputTokens: withUsage.reduce((n, record) => n + (record.inputTokens ?? 0), 0),
     outputTokens: withUsage.reduce((n, record) => n + (record.outputTokens ?? 0), 0),
+    reasoningTokens: withUsage.reduce((n, record) => n + (record.reasoningTokens ?? 0), 0),
     withUsage: withUsage.length,
     accountedMicros,
     reportedMicros: withReported.reduce((n, record) => n + (record.reportedMicros ?? 0), 0),
@@ -245,6 +248,7 @@ export function renderReport(info: RunInfo, records: ItemRecord[]): string {
     ["Latency p50 / p95 / max (successful calls, network time)", `${seconds(summary.p50)} / ${seconds(summary.p95)} / ${seconds(summary.max)}`],
     [`Successful calls slower than the app's ${PRODUCTION_DEADLINE_MS / 1000} s deadline`, `${summary.overDeadline}`],
     ["Tokens in / out (calls with usage)", `${summary.inputTokens} / ${summary.outputTokens} (${summary.withUsage} calls)`],
+    ["Hidden reasoning tokens (billed as output, inside the output limit)", `${summary.reasoningTokens}`],
     ["Accounted cost (guard total)", usd(summary.accountedMicros)],
     ["Provider-reported cost", summary.withReported ? `${usd(summary.reportedMicros)} (${summary.withReported}/${summary.attempted} calls reported)` : "not reported"],
     ["Tokens × price-table cost", usd(summary.tableMicros)],

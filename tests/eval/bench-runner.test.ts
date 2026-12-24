@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { splitSentences } from "@/lib/text";
 import { loadDataset, parseDataset } from "../../eval/bench/lib/datasets";
 import { ADAPTERS } from "../../eval/bench/lib/roles";
@@ -135,7 +135,7 @@ function fakeTarget(outcome: (index: number) => Partial<CallOutcome>, boundMicro
     boundMicros: () => boundMicros,
     call: async (): Promise<CallOutcome> => ({
       status: "ok", errorCode: null, content: '{"text":"Hi."}', latencyMs: 10, wallMs: 11, inputTokens: 1,
-      outputTokens: 1, reportedMicros: null, tableMicros: 100, boundMicros, accountedMicros: 100,
+      outputTokens: 1, reasoningTokens: 0, reportedMicros: null, tableMicros: 100, boundMicros, accountedMicros: 100,
       servingProvider: null, ...outcome(index++),
     }),
   };
@@ -170,6 +170,30 @@ describe("runItems", () => {
     });
     expect(run.records.filter((record) => record.status === "http_error")).toHaveLength(3);
     expect(run.stopReason).toMatch(/3 calls in a row failed/);
+  });
+});
+
+describe("hidden reasoning", () => {
+  it("is shown in the report and counted at the output price when no cost is reported", async () => {
+    const send = vi.fn(async () => Response.json({
+      choices: [{ finish_reason: "length", message: { content: "" } }],
+      usage: { prompt_tokens: 1_000, completion_tokens: 2_048, completion_tokens_details: { reasoning_tokens: 2_000 } },
+    }));
+    vi.stubGlobal("fetch", send);
+    const written: string[] = [];
+    try {
+      await main(["--role", "dictation", "--provider", "meta", "--model", "muse-ember-1.1", "--limit", "1"], {
+        env: { META_API_KEY: "bench-test-key" }, log: () => undefined, progress: () => undefined,
+        write: async (_path, content) => { written.push(content); },
+      });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(written.join("\n")).toContain("inside the output limit) | 2000 |");
+    const record = JSON.parse(written.find((content) => content.startsWith("{")) ?? "{}");
+    // 1,000 input tokens at $0.07 and all 2,048 output tokens at $0.35 per million.
+    expect(record).toMatchObject({ errorCode: "truncated", outputTokens: 48, reasoningTokens: 2_000, tableMicros: 787, accountedMicros: 787 });
   });
 });
 

@@ -247,7 +247,8 @@ model's facts.
 
 **Speed and cost section.** Failures by code (`http_400`,
 `timeout_timeout`, `truncated`, `unparsable_answer`, ...), the number of
-successful calls slower than the app's 20 s deadline, tokens, and three costs:
+successful calls slower than the app's 20 s deadline, visible and hidden
+reasoning tokens, and three costs:
 accounted (what the guard counted), provider-reported, and tokens × table
 price. For the gpt-oss preset the table price is a deliberately conservative
 bound, so the reported cost is the real one.
