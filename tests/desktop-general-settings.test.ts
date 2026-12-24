@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
-import { checkAsYouTypeNote, generalStatus, hiddenGeneralNotice, permissionView, tipShift } from "../desktop/src/general-view";
+import { checkAsYouTypeNote, extensionLinkLabel, generalStatus, hiddenGeneralNotice, permissionView, tipShift } from "../desktop/src/general-view";
 import { learningJournalExportMessage, learningJournalImportFailureMessage } from "../desktop/src/learning-journal";
 import type { Account } from "../desktop/src/types";
 
@@ -268,5 +268,14 @@ describe("General behavior and styles", () => {
     expect(css).toContain("max-width: calc(580px + 64px);");
     expect(css).toMatch(/\.settings \.side-foot \.brand-tile \{\s*width: 20px;\s*height: 20px;/);
     expect(css).toMatch(/@media \(max-width: 760px\) \{\s*\.settings \.side-foot \{\s*display: none;/);
+  });
+});
+
+describe("the browser extension's line", () => {
+  it("names one of three states, and nothing on an app without the link", () => {
+    expect(extensionLinkLabel("connected")).toBe("Extension connected");
+    expect(extensionLinkLabel("reconnecting")).toBe("Extension reconnecting\u2026");
+    expect(extensionLinkLabel("none")).toBe("Extension not connected");
+    expect(extensionLinkLabel(undefined)).toBe("");
   });
 });

@@ -53,6 +53,8 @@ export interface Overview {
   engineVersion?: string | null;
   /** Why the engine cannot open the saved data, in one sentence. */
   engineProblem?: string | null;
+  /** The browser extension's link to the app; macOS only. */
+  extensionLink?: "connected" | "reconnecting" | "none";
 }
 
 export type SuggestionCategory = "error" | "style" | "expression";

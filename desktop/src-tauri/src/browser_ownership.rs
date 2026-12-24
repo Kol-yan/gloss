@@ -56,6 +56,36 @@ pub(crate) struct Registry {
     next: std::sync::atomic::AtomicU64,
     process_identity: IdentityFn,
     on_change: Mutex<Option<ChangeCallback>>,
+    links: Mutex<Links>,
+}
+
+/// The open links to browsers with the extension, for the line in Settings.
+#[derive(Default)]
+struct Links {
+    open: usize,
+    /// When the last one broke off without the extension's switch going off.
+    lost: Option<Instant>,
+}
+
+/// The extension tries again at most every 30 seconds (`RETRY_MAX_MS`).
+pub(crate) const RECONNECT_WINDOW: Duration = Duration::from_secs(40);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ExtensionLink {
+    Connected,
+    Reconnecting,
+    None,
+}
+
+fn link_state(open: usize, lost_for: Option<Duration>, engine_ready: bool) -> ExtensionLink {
+    if open > 0 {
+        if engine_ready { ExtensionLink::Connected } else { ExtensionLink::Reconnecting }
+    } else if lost_for.is_some_and(|since| since < RECONNECT_WINDOW) {
+        ExtensionLink::Reconnecting
+    } else {
+        ExtensionLink::None
+    }
 }
 
 impl Registry {
@@ -65,6 +95,7 @@ impl Registry {
             next: std::sync::atomic::AtomicU64::new(1),
             process_identity,
             on_change: Mutex::new(None),
+            links: Mutex::default(),
         }
     }
 
@@ -105,6 +136,21 @@ impl Registry {
             self.notify_changed(process.pid);
         }
         SessionGuard { registry: self, id, process }
+    }
+
+    /// Counts one greeted link until the guard goes away.
+    pub(crate) fn link_opened(&self) -> LinkGuard<'_> {
+        let mut links = lock(&self.links);
+        links.open += 1;
+        links.lost = None;
+        drop(links);
+        links_changed();
+        LinkGuard { registry: self, resting: false }
+    }
+
+    pub(crate) fn extension_link(&self, engine_ready: bool) -> ExtensionLink {
+        let links = lock(&self.links);
+        link_state(links.open, links.lost.map(|at| at.elapsed()), engine_ready)
     }
 
     fn heartbeat(&self, id: u64) {
@@ -167,6 +213,38 @@ pub(crate) fn set_change_callback(callback: Option<ChangeCallback>) {
     global_registry().set_change_callback(callback);
 }
 
+static LINKS_CHANGED: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();
+
+/// The app shows the state in Settings; tests set nothing.
+pub(crate) fn on_links_changed(callback: impl Fn() + Send + Sync + 'static) {
+    let _ = LINKS_CHANGED.set(Box::new(callback));
+}
+
+fn links_changed() {
+    if let Some(callback) = LINKS_CHANGED.get() {
+        callback();
+    }
+}
+
+/// One greeted link.
+pub(crate) struct LinkGuard<'a> {
+    registry: &'a Registry,
+    /// The extension's switch is off: it closes the link on purpose.
+    pub(crate) resting: bool,
+}
+
+impl Drop for LinkGuard<'_> {
+    fn drop(&mut self) {
+        let mut links = lock(&self.registry.links);
+        links.open = links.open.saturating_sub(1);
+        if links.open == 0 && !self.resting {
+            links.lost = Some(Instant::now());
+        }
+        drop(links);
+        links_changed();
+    }
+}
+
 /// One live session. Dropping the guard removes it, so every exit path of the
 /// link cleans up. The last drop for a pid signals the observer.
 pub(crate) struct SessionGuard<'a> {
@@ -200,6 +278,30 @@ mod tests {
 
     fn test_registry() -> Registry {
         Registry::new(|pid| Some(BrowserProcess { pid, started_at: TEST_STARTED }))
+    }
+
+    #[test]
+    fn the_link_line_has_three_states() {
+        let registry = test_registry();
+        assert_eq!(registry.extension_link(true), ExtensionLink::None);
+        let first = registry.link_opened();
+        let second = registry.link_opened();
+        assert_eq!(registry.extension_link(true), ExtensionLink::Connected);
+        assert_eq!(registry.extension_link(false), ExtensionLink::Reconnecting, "the engine starts");
+        drop(first);
+        assert_eq!(registry.extension_link(true), ExtensionLink::Connected, "another browser is still there");
+        drop(second);
+        assert_eq!(registry.extension_link(true), ExtensionLink::Reconnecting);
+        assert_eq!(link_state(0, Some(RECONNECT_WINDOW), true), ExtensionLink::None, "it gave up");
+    }
+
+    #[test]
+    fn a_switched_off_extension_is_not_reconnecting() {
+        let registry = test_registry();
+        let mut link = registry.link_opened();
+        link.resting = true;
+        drop(link);
+        assert_eq!(registry.extension_link(true), ExtensionLink::None);
     }
 
     #[test]
