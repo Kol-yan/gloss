@@ -357,7 +357,8 @@ invariants a contributor must not break:
 - **Starter set.** Entries are validated on load and by
   `scripts/check-starter-set.ts` (definition length, example containing the
   entry, no duplicates, no hint that leaks the answer; compiled-in target of
-  650+ entries, 250+ at C1 or above). Frequency data is Google Books Ngram
+  650+ entries, and enough at every level for Word check and a month of
+  practice). Frequency data is Google Books Ngram
   under CC BY 3.0 with attribution in `THIRD_PARTY_NOTICES.md`; the curated
   entries are the project's own under the application licence.
 - **Journal identity.** Each learner has a stable device ID; an event's ID is
@@ -442,10 +443,11 @@ brand-new place or count changes.
 **Level estimate.** Each answered word is one line drawn from its curated
 level: `use` adds one level, `know_unused` adds nothing, `not_sure` subtracts
 one and `new` subtracts two. The estimate is the mean over every word the
-learner has answered, rounded down and clamped to A2-C1; with no answers it is
-B1. It is cumulative, so a later round refines an earlier estimate without a
+learner has answered, rounded down with a tolerance of 0.2 and clamped to A2-C1;
+with no answers it is B1. The entry's current curated level counts, so a
+corrected level also corrects earlier answers. It is cumulative, so a later round refines an earlier estimate without a
 separate history. The rule is deliberately coarse: it separates adjacent
-levels and nothing more. It never flatters a learner (a mean of 1.9 is B1) and
+levels and nothing more. It hardly flatters a learner (a mean of 1.7 is B1) and
 is documented here so the product can change it in one place.
 
 ### Onboarding interface and completion

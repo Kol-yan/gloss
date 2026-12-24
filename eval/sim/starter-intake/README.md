@@ -49,13 +49,6 @@ session with the production `pickSessionWords` on the unchanged commit:
   Intermediate-RU 35/70
 
 The **After (live)** column is computed at run time from the checkout the script
-runs in. Against the unchanged commit above it reproduces the baseline exactly.
-Against a checkout that carries the task S intake change it shows that change's
-effect; it is not a stored result. The script fails if either Intermediate or
-Advanced exceeds the configured below-level share in `priority/settings.ts`.
-
-Run against the unchanged commit, the baseline and live columns match, which
-checks that this simulation loop reproduces the measured problem. Run against
-the changed intake, the expected final result is at most 10 percent below the
-level for Intermediate and Advanced. The script only prints numbers; it does
-not decide acceptance.
+runs in; it is not a stored result. Starter intake never goes below the
+learner's level, so the script fails if Intermediate or Advanced receives any
+lower-level word. The script only prints numbers; it does not decide acceptance.
