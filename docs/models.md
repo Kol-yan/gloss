@@ -55,6 +55,14 @@ and suggested rewrite, and code computes the verdict.
 - **Rejected tasks.** A generated task that fails the quality check is not shown.
   The server log line `practice task not shown` names the rule it broke, without
   the task or the learner's text.
+- **Spare wrong options.** For a task with choices the model writes more wrong
+  options than are shown, and code adds a few from the starter set where they
+  fit. The check names the options that would also be right, that are opposites
+  of the answer or that nobody would choose; code then shows three of the rest,
+  with one opposite at most. One weak option therefore does not cost the task.
+- **Forms of the word.** Code, not a model, finds every form of the practiced
+  word in a situation, sentence or hint, including irregular ones such as
+  "came up" and "took part" (`src/server/practice/word-forms.ts`).
 - **Model and settings:** the fast tier, because the learner is waiting: 4,096
   output tokens including reasoning, reasoning effort `medium`, temperature 0. The
   check is given up after 14 seconds, and the answer is shown as not checked.
