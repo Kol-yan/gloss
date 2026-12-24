@@ -87,6 +87,19 @@ describe("a generated task", () => {
   });
 });
 
+describe("a long saved phrase", () => {
+  it("full of irregular verbs is matched without trying every mix of forms", () => {
+    const phrase = Array.from({ length: 30 }, () => "go come take").join(" ");
+    expect(containsPhraseForm("They went home.", phrase)).toBe(false);
+    expect(containsPhraseForm(`They ${phrase} again.`, phrase)).toBe(true);
+    expect(phraseRanges(`They ${phrase} again.`, phrase)).toHaveLength(1);
+  });
+
+  it("still has the forms of its first verbs", () => {
+    expect(containsPhraseForm("They came and went all day.", "come and go")).toBe(true);
+  });
+});
+
 describe("wrong meanings", () => {
   const meaning = "accept something as true without checking it first";
   const optionsFor = (wrongOptions: string[]) =>

@@ -18,10 +18,15 @@ export function containsPhrase(text: string, phrase: string): boolean {
   return ` ${normalizeForMatch(text)} `.includes(` ${needle} `);
 }
 
+// A learner can save a whole sentence, and the forms of its verbs multiply. Past
+// this number the remaining words are looked for as they are written.
+const MAX_SPELLINGS = 100;
+
 // The phrase with each irregular word in all its forms.
 function spellingsOf(phrase: string): string[] {
   return phrase.split(/(\s+)/).reduce<string[]>((built, part) => {
     const forms = irregularForms(part);
+    if (built.length * forms.length > MAX_SPELLINGS) return built.map((start) => start + part);
     return built.flatMap((start) => forms.map((form) => start + form));
   }, [""]);
 }
