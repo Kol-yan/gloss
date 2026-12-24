@@ -130,6 +130,67 @@ describe("extension background guarded operations", () => {
     expect(mocks.fetch).not.toHaveBeenCalled();
   });
 
+  describe("dismissed on-device findings", () => {
+    const TEXT = "I typed somthing here. Later I also typed somthing else and wrote somthing.";
+    const at = (url: string, extra: Record<string, unknown> = {}) => ({ id: "gloss-extension", frameId: 0, url, tab: { id: 7, url, ...extra } });
+    const page = at("https://mail.example/editor");
+    const finding = { category: "error", original: "somthing", replacement: "something" };
+    const item = { ...finding, lead: "I typed " };
+    const check = async (text: string, sender: Record<string, unknown> = page) => {
+      const suggestions = [...text.matchAll(/somthing/gu)].map((match, index) => ({
+        ...finding, id: `fix-${index}`, start: match.index, end: match.index + 8, reason: "", meaningChange: false,
+      }));
+      mocks.localCheck.mockResolvedValue({ ok: true, fieldId: "field-1", text, suggestions });
+      const reply = await send({ type: "local-check", fieldId: "field-1", text }, sender) as { suggestions: { dismissed?: boolean }[] };
+      return reply.suggestions.map((suggestion) => suggestion.dismissed === true);
+    };
+    const remember = (sender: Record<string, unknown> = page, items: unknown = [item], operation = "remember") =>
+      send({ type: "dismissed-findings", operation, items }, sender);
+
+    it("marks the same finding in the same place of the same site, and no other", async () => {
+      expect(await check(TEXT)).toEqual([false, false, false]);
+      expect(await remember()).toEqual({ ok: true });
+      expect(await check(TEXT)).toEqual([true, false, false]);
+      expect(await check(TEXT, at("https://mail.example/other-page"))).toEqual([true, false, false]);
+      expect(await check(TEXT, at("https://news.example/editor"))).toEqual([false, false, false]);
+      expect(await remember(page, [item], "forget")).toEqual({ ok: true });
+      expect(await check(TEXT)).toEqual([false, false, false]);
+      expect(mocks.fetch).not.toHaveBeenCalled();
+    });
+
+    it("answers a check sent right behind the Dismiss with the choice already in it", async () => {
+      const written = remember();
+      expect(await check(TEXT)).toEqual([true, false, false]);
+      await written;
+    });
+
+    it("stores no words and no address, and nothing from a private window", async () => {
+      await remember(at("https://mail.example/editor", { incognito: true }));
+      expect(mocks.storage.dismissedFindings).toBeUndefined();
+      await remember();
+      const stored = JSON.stringify(mocks.storage.dismissedFindings);
+      for (const word of ["somthing", "something", "typed", "mail.example"]) expect(stored).not.toContain(word);
+    });
+
+    it("keeps the newest choices within its limit", async () => {
+      mocks.storage.dismissedFindings = { salt: "a".repeat(64), hashes: Array.from({ length: 2000 }, (_, index) => index.toString(16).padStart(32, "0")) };
+      await remember();
+      expect((mocks.storage.dismissedFindings as { hashes: string[] }).hashes).toHaveLength(2000);
+      expect(await check(TEXT)).toEqual([true, false, false]);
+    });
+
+    it("rejects malformed requests and shows every finding when storage fails", async () => {
+      for (const items of [undefined, [], [{ ...item, lead: 4 }], [{ ...item, original: "x".repeat(501) }]]) {
+        expect(await remember(page, items ?? null)).toEqual({ ok: false, error: "invalid" });
+      }
+      expect(await remember(page, [item], "clear")).toEqual({ ok: false, error: "invalid" });
+      expect(await remember({ id: "gloss-extension", url: "chrome-extension://gloss-extension/options.html" })).toEqual({ ok: false, error: "invalid" });
+      await remember();
+      mocks.storage.dismissedFindings = { salt: 4, hashes: "broken" };
+      expect(await check(TEXT)).toEqual([false, false, false]);
+    });
+  });
+
   it("limits dictionary add to a website top frame and list or remove to options", async () => {
     const page = { id: "gloss-extension", frameId: 0, url: "https://mail.example/editor", tab: { id: 7, url: "https://mail.example/editor" } };
     const options = { id: "gloss-extension", url: "chrome-extension://gloss-extension/options.html" };

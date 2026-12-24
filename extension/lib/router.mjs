@@ -63,7 +63,8 @@ const SAVE_ERRORS = {
   settings: { text: "Set your gloss server address in the extension settings.", action: "options" },
   not_allowed: { text: "Allow gloss to reach your server in the extension settings.", action: "options" },
   unreachable: { text: "Could not reach your gloss server. Check that it is running." },
-  signed_out: { text: "Open gloss in this browser to start.", action: "app" },
+  signed_out: { text: "The word was not saved. Open gloss in this browser first, then add it again.", action: "app" },
+  app_closed: { text: "The word was not saved. Open gloss for Mac, then add it again." },
   invalid: { text: "Select a word or a short phrase to add." },
 };
 

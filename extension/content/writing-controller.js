@@ -35,6 +35,9 @@
   // How long the window offers one Undo after an Accept, a Dismiss or a whole
   // "Fix all".
   const FIX_ALL_UNDO_MS = 10_000;
+  // How much text before a dismissed finding tells its place; the same length
+  // as LEAD_LENGTH in lib/dismissals.mjs.
+  const DISMISSED_LEAD_LENGTH = 80;
   const UNTOUCHED_NOTE = "gloss checks only what you change.";
   const CHANGES_ONLY_NOTE = "Only your changes were checked.";
   // A long session keeps the newest sentences the person wrote.
@@ -50,6 +53,8 @@
   // The answer did not come because the server is away or came back at another
   // address. The page looks for it again by itself.
   const CONNECTION_ERRORS = new Set(["unavailable", "settings", "stale", "app_closed"]);
+  // A decision that met one of these was not received and is sent once more.
+  const LOST_CONNECTION = new Set([...CONNECTION_ERRORS, "unreachable"]);
   const RECONNECT_FIRST_MS = 3_000;
   const RECONNECT_MAX_MS = 60_000;
   const SETUP_ERROR_MESSAGES = Object.freeze({
@@ -364,6 +369,13 @@
       pageSentences: same?.page ?? new Set(G.splitSentences(snapshot.text).map((sentence) => sentence.text)),
       suggestionsContext: new Map(),
       dismissedSuggestions: new Map(),
+      // What the person dismissed here, by content. The value tells whether it
+      // belongs to one account (an AI or My words suggestion) or to this device.
+      refused: new Map(),
+      // Brought back by the person: an older stored Dismiss no longer counts.
+      restored: new Set(),
+      // The device checker's own form of each finding, by content.
+      localOrigins: new Map(),
       showDismissed: false,
       providerPause: null,
       aiSetupFailure: null,
@@ -486,6 +498,10 @@
   // cloud request carries it as its intent epoch; an increase drops every
   // cloud answer and suggestion at once. Draft text and local checks stay.
   let textEpoch = 0;
+  let lastEpoch = { key: null, epoch: 0 };
+  // AI dismissals that did not reach the server, by decision key. They are
+  // sent again when the same account is back.
+  const unsentDismissals = new Map();
   // Check-memory watchdog: the router owns the read schedule; this tab only
   // heartbeats while its active field shows model fixes. Settings revisions
   // are tracked beside the text epoch: a change drops model answers but
@@ -570,6 +586,21 @@
     return session;
   }
 
+  // A new document for the same text. What the person dismissed stays dismissed,
+  // whatever the connection answers. Account suggestions are kept only while
+  // the account is the same.
+  function freshDoc(state, locals, sameAccount) {
+    if (!sameAccount) {
+      for (const [key, personal] of state.refused) if (personal) state.refused.delete(key);
+      for (const [id, entry] of state.dismissedSuggestions) {
+        if (!visibleWithoutIdentity(entry.suggestion)) state.dismissedSuggestions.delete(id);
+      }
+      if (state.dismissUndo?.ids.some((id) => !state.dismissedSuggestions.has(id))) clearDismissUndo(state);
+      if (!state.dismissedSuggestions.size) state.showDismissed = false;
+    }
+    return { ...G.createDoc(state.text, locals), dismissed: [...state.refused.keys()] };
+  }
+
   function observeSettingsRevision(answer) {
     const rev = answer?.settingsRevision;
     if (typeof rev !== "string" || !rev) return;
@@ -581,15 +612,15 @@
         state.checkSentenceTokens.clear();
         state.suggestionsContext.clear();
         const locals = state.doc.suggestions.filter((item) => item.source === "local" && item.origin !== "learning");
-        state.doc = G.createDoc(state.text, locals);
+        state.doc = freshDoc(state, locals, true);
       }
     }
     lastSettingsRevision = rev;
   }
 
-  function dropCloudWork() {
+  function dropCloudWork(sameTexts = false) {
     leftField = null;
-    dropCheckSessions();
+    dropCheckSessions(false, sameTexts);
     for (const state of fields.values()) {
       if (!fieldStillValid(state)) continue;
       const locals = state.doc.suggestions.filter((item) => item.source === "local" && item.origin !== "learning");
@@ -597,14 +628,12 @@
       state.cloudRanges = [];
       state.editedSentences.clear();
       state.suggestionsContext.clear();
-      state.dismissedSuggestions.clear();
-      state.showDismissed = false;
       state.providerPause = null;
       state.checkError = null;
       state.learningTried.clear();
       state.remoteLearningCount = 0;
       state.evidenceTried.clear();
-      state.doc = G.createDoc(state.text, locals);
+      state.doc = freshDoc(state, locals, sameTexts);
       clearManagedTimeout(state.checkTimer);
       scheduleLocal(state);
     }
@@ -615,7 +644,12 @@
     const epoch = answer?.textEpoch;
     if (Number.isInteger(epoch) && epoch >= 0 && epoch > textEpoch) {
       textEpoch = epoch;
-      dropCloudWork();
+      // After a reconnect the known epoch is reported again: nothing new was
+      // forgotten, so the person's own decisions stay.
+      const key = identityKey(identity);
+      const sameTexts = lastEpoch.key === key && lastEpoch.epoch === epoch;
+      lastEpoch = { key, epoch };
+      dropCloudWork(sameTexts);
     }
   }
 
@@ -633,12 +667,12 @@
     state.explicitCheck = false;
   }
 
-  function dropCheckSessions(preserveEdit = false) {
+  function dropCheckSessions(preserveEdit = false, keepDismissals = preserveEdit) {
     checkPausedUntil = 0;
     checkingField = null;
     batchEpoch += 1;
     for (const state of fields.values()) {
-      state.checkSession.reset();
+      state.checkSession.reset({ keepDismissals });
       state.checkAnswerMeta.clear();
       state.checkSentenceTokens.clear();
       state.memoryLookupKey = null;
@@ -1152,6 +1186,9 @@
       state.suggestionsContext.clear();
       state.dismissedSuggestions.clear();
       state.showDismissed = false;
+      state.refused.clear();
+      state.restored.clear();
+      state.localOrigins.clear();
       state.providerPause = null;
       state.aiSetupFailure = null;
       state.checkError = null;
@@ -1258,11 +1295,22 @@
     state.localStatus = answer?.ok ? "ready" : answer?.error === "busy" ? "idle" : "unavailable";
     if (answer?.ok && answer.fieldId === fieldId && answer.text === G.normalizeText(slice.text)
       && Array.isArray(answer.suggestions)) {
+      const origins = new Map();
+      const remembered = new Set();
       const suggestions = answer.suggestions
         .filter((suggestion) => Number.isInteger(suggestion.start) && Number.isInteger(suggestion.end)
           && suggestion.start >= 0 && suggestion.end >= suggestion.start && suggestion.end <= slice.text.length)
-        .map((suggestion) => {
+        .map(({ dismissed, ...suggestion }) => {
           const completed = G.completeThirdPersonNegativePair(slice.text, suggestion);
+          const key = G.suggestionKey(completed);
+          origins.set(key, [...(origins.get(key) ?? []), {
+            dismissed: dismissed === true,
+            finding: {
+              category: suggestion.category, original: suggestion.original, replacement: suggestion.replacement,
+              lead: slice.text.slice(Math.max(0, suggestion.start - DISMISSED_LEAD_LENGTH), suggestion.start),
+            },
+          }]);
+          if (dismissed === true) remembered.add(completed.id);
           return {
             ...completed,
             source: "local",
@@ -1273,6 +1321,8 @@
       if (state.text !== capturedText || current.text !== capturedText) return;
       state.localFindings = suggestions;
       state.localFindingsText = capturedText;
+      state.localOrigins = origins;
+      adoptStoredDismissals(state, remembered);
       if (identityFresh && identity) {
         applySessionResults(state);
       } else {
@@ -1283,6 +1333,28 @@
       refreshLearningMatches(state);
     }
     requestRender();
+  }
+
+  // Findings the person dismissed before this page was loaded count as
+  // dismissed here. One whose words around it changed is stored anew.
+  function adoptStoredDismissals(state, remembered) {
+    for (const suggestion of state.localFindings) {
+      const key = G.suggestionKey(suggestion);
+      if (!remembered.has(suggestion.id) || state.restored.has(key) || state.refused.has(key)) continue;
+      state.refused.set(key, false);
+      state.dismissedSuggestions.set(suggestion.id, { suggestion });
+    }
+    state.doc = { ...state.doc, dismissed: [...new Set([...state.doc.dismissed, ...state.refused.keys()])] };
+    for (const key of state.refused.keys()) {
+      if (state.localOrigins.get(key)?.some((origin) => !origin.dismissed)) storeDismissal(state, "remember", key);
+    }
+  }
+
+  // Goes to the extension itself, which needs no connection for it.
+  function storeDismissal(state, operation, key) {
+    const items = (state.localOrigins.get(key) ?? []).map((origin) => origin.finding).slice(0, 100);
+    if (!items.length) return;
+    try { Promise.resolve(sender({ type: "dismissed-findings", operation, items })).catch(() => undefined); } catch { /* The page is closing. */ }
   }
 
   function learningSuggestions(state) {
@@ -1361,8 +1433,12 @@
     textEpoch = 0;
     todayWords = null;
     todayWordsKey = null;
-    closeCard();
-    if (!keepEdit) leftField = null;
+    // A card about a finding on this device does not depend on the account.
+    if (!visibleWithoutIdentity(applyCard?.suggestion)) closeCard();
+    if (!keepEdit) {
+      leftField = null;
+      unsentDismissals.clear();
+    }
     dropCheckSessions(keepEdit);
     const key = identityKey(nextIdentity);
     for (const state of fields.values()) {
@@ -1374,8 +1450,6 @@
       state.typedRanges = [];
       if (!keepEdit) state.editedSentences.clear();
       state.suggestionsContext.clear();
-      state.dismissedSuggestions.clear();
-      state.showDismissed = false;
       state.providerPause = null;
       state.aiSetupFailure = null;
       state.checkError = null;
@@ -1393,7 +1467,7 @@
       state.personalStatus = nextIdentity ? "ready" : "signed_out";
       state.learningStatus = "idle";
       state.learningQuotaDay = null;
-      state.doc = G.createDoc(state.text, locals);
+      state.doc = freshDoc(state, locals, keepEdit);
     }
     requestRender();
   }
@@ -1441,6 +1515,11 @@
     const expectedKey = identityKey(expected);
     const expectedGeneration = identityGeneration;
     applySessionResults(state);
+    for (const [decisionKey, { account, contentKey }] of [...unsentDismissals]) {
+      if (account !== expectedKey) continue;
+      unsentDismissals.delete(decisionKey);
+      sendDismissal(state, decisionKey, contentKey);
+    }
     connected(state);
     scheduleAutoCheck(state);
     if (state.focusText !== null) {
@@ -2327,6 +2406,10 @@
     const key = suggestion?.decisionKey;
     if (typeof key !== "string" || !key || !identity || suggestion.source !== "ai") return;
     state.checkSession.dismiss?.(key);
+    sendDismissal(state, key, G.suggestionKey(suggestion));
+  }
+
+  function sendDismissal(state, key, contentKey) {
     const expected = { learnerId: identity.learnerId, origin: identity.origin };
     const generationAtSend = identityGeneration;
     void Promise.resolve(sender({
@@ -2335,6 +2418,9 @@
       knownEpoch: textEpoch,
       expectedIdentity: expected,
     })).then((answer) => {
+      // Only a lost connection is worth another try, once the account is back.
+      if (answer?.ok || !LOST_CONNECTION.has(answer?.error)) unsentDismissals.delete(key);
+      else if (state.refused.has(contentKey)) unsentDismissals.set(key, { account: identityKey(expected), contentKey });
       if (!fieldStillValid(state) || identityGeneration !== generationAtSend || !sameIdentity(identity, expected)) return;
       observeTextEpoch(answer);
       observeSettingsRevision(answer);
@@ -2381,6 +2467,10 @@
       suggestions: [...sourceSuggestions, suggestion],
     });
     state.dismissedSuggestions.delete(id);
+    state.refused.delete(dismissedKey);
+    state.restored.add(dismissedKey);
+    if (suggestion.decisionKey) unsentDismissals.delete(suggestion.decisionKey);
+    storeDismissal(state, "forget", dismissedKey);
     if (entry.context) state.suggestionsContext.set(id, entry.context);
     requestRender();
   }
@@ -2412,6 +2502,10 @@
     if (!suggestion) return;
     const context = state.suggestionsContext.get(id);
     state.dismissedSuggestions.set(id, { suggestion, context });
+    const key = G.suggestionKey(suggestion);
+    state.refused.set(key, !visibleWithoutIdentity(suggestion));
+    state.restored.delete(key);
+    storeDismissal(state, "remember", key);
     state.doc = G.editorReducer(state.doc, { type: "dismiss", id });
     state.suggestionsContext.delete(id);
     if (applyCard?.suggestion.id === id) closeCard();

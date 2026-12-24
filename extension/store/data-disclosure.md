@@ -18,6 +18,7 @@ self-hosted server the user sets up.
 | That this browser's text fields are checked by the extension | While the browser switch is on and gloss for Mac is installed | The gloss for Mac app on this computer, over native messaging. No page address or text | Not stored |
 | Address and session of the engine in gloss for Mac | When connecting | From the app to the extension, over native messaging | Service worker memory |
 | Selected text for **Check with gloss** | Only after the user chooses it | Opens a new tab at `<server>/#text=…`; the fragment is read by the gloss page and is not part of an HTTP request | The browser may retain that URL in history |
+| Dismissed on-device suggestions | When the user dismisses a spelling or grammar suggestion found on this device | Local extension storage on this device, as a keyed hash of the site, the fix and up to three words before it. The words themselves and the address are not stored, and nothing is stored from a private window | The newest 2,000, until restored or the extension is removed |
 | Settings and local dictionary | When the user changes settings or adds/removes a local word | Local extension storage on this device | Until changed or the extension is removed |
 | Frame URL and top-level site host | When the extension checks site settings or routes a field operation | Content script to service worker only; these values are not sent to the gloss server | In-memory request context only |
 
@@ -83,6 +84,7 @@ Privacy policy URL: `https://gloss.li/privacy`
 | Frame and top-level site policy, identity fence, and bounded worker caches | `lib/router.mjs`, `lib/settings.mjs`, `background.js` |
 | Word capture and selection URL fragment | `background.js`, `capture.mjs` |
 | On-device settings and dictionary | `lib/settings.mjs`, `background.js` |
+| Dismissed on-device suggestions | `lib/dismissals.mjs`, `background.js` |
 
 The Firefox package also declares data-collection metadata for website content
 and personal communications. It supports desktop Firefox 140 and later.
