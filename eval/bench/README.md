@@ -8,8 +8,8 @@ writes a Markdown summary and a JSONL file with one record per item.
 |---|---|---|
 | `proofread` | `data/proofread.jsonl`: 200 short emails, chats and notes (160 with typical non-native mistakes, 40 clean) | Edits against the expected minimal corrections: precision, recall, F1; clean texts that got an edit |
 | `dictation` | `data/dictation.jsonl`: 51 messy spoken transcripts | Normalized edit distance to the expected clean text; word preservation; whether the app accepts the answer |
-| `practice-output` | `data/practice-output.jsonl`: 24 learner answers in a Practice round, including "I don't know" | Verdict accuracy and false passes, plus the full feedback text a learner reads |
-| `practice-pool` | `data/practice-pool.jsonl`: 10 words, 7 with several meanings, each asked for one kind of task | Words with a usable round, exercises kept and dropped, and the reason for each drop |
+| `practice-output` | `data/practice-output.jsonl`: 60 learner answers in a Practice round, 5 of them "I don't know" | Verdict accuracy and false passes, plus the full feedback text a learner reads |
+| `practice-pool` | `data/practice-pool.jsonl`: 10 words, each asked for one kind of task, and 38 recorded tasks for the app's quality check | Words with a usable round, exercises kept and dropped with the reason; for a recorded task, whether the check shows a good one and drops a bad one |
 
 ## What it reuses from the app
 
