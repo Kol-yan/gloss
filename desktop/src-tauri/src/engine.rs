@@ -434,11 +434,13 @@ impl EmbeddedEngine {
     }
 
     /// Automatic restarts already used, for the app's status view.
+    #[cfg(test)]
     pub fn restarts_used(&self) -> u32 {
         self.restarts_used
     }
 
     /// All process launch attempts, including the initial one.
+    #[cfg(test)]
     pub fn launch_attempts(&self) -> u32 {
         self.launch_attempts
     }
@@ -1742,17 +1744,21 @@ mod production_path_tests {
         .collect()
     }
 
-    fn production_engine(node: &PathBuf, server_dir: &PathBuf, label: &str) -> (EmbeddedEngine, PathBuf) {
+    fn production_engine(
+        node: &std::path::Path,
+        server_dir: &std::path::Path,
+        label: &str,
+    ) -> (EmbeddedEngine, PathBuf) {
         let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).expect("clock").as_nanos();
         let root = env::temp_dir().join(format!("gloss-engine-production-{label}-{}-{nanos}", std::process::id()));
         assert_engine_test_root_isolated(&root);
         let data = root.join("data");
         fs::create_dir_all(server_dir).expect("the standalone dir exists");
         let paths = EnginePaths {
-            runtime: node.clone(),
+            runtime: node.to_path_buf(),
             runtime_args: Vec::new(),
             server_entry: server_dir.join("server.js"),
-            server_dir: server_dir.clone(),
+            server_dir: server_dir.to_path_buf(),
             app_data_dir: data,
             environment: mock_model_environment(),
         };

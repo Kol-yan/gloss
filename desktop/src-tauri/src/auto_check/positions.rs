@@ -84,21 +84,25 @@ impl PositionMap {
     }
 
     /// The normalized text the checks work on.
+    #[cfg(test)]
     pub fn normalized(&self) -> &str {
         &self.normalized
     }
 
     /// Raw length in UTF-16 units.
+    #[cfg(test)]
     pub fn raw_len(&self) -> usize {
         self.raw_len
     }
 
     /// Normalized length in UTF-16 units.
+    #[cfg(test)]
     pub fn normalized_len(&self) -> usize {
         self.norm_len
     }
 
     /// True when the raw text needed no change at all.
+    #[cfg(test)]
     pub fn is_identity(&self) -> bool {
         self.segments.is_empty()
     }
@@ -127,6 +131,7 @@ impl PositionMap {
 
     /// Exact normalized offset for a raw offset; None strictly inside a
     /// changed segment or past the end.
+    #[cfg(test)]
     pub fn to_normalized(&self, raw: usize) -> Option<usize> {
         if raw > self.raw_len {
             return None;

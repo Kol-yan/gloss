@@ -459,8 +459,8 @@ fn show_panel_with_focus(app: &AppHandle) {
         use objc2::MainThreadMarker;
         if MainThreadMarker::new().is_some() {
             order_panel_with_focus(&window);
-        } else if app.run_on_main_thread(move || order_panel_with_focus(&window)).is_err() {
-            return;
+        } else {
+            let _ = app.run_on_main_thread(move || order_panel_with_focus(&window));
         }
     }
     #[cfg(not(target_os = "macos"))]
@@ -564,8 +564,8 @@ fn island_frame(origin: (i32, i32), work_size: (u32, u32), scale: f64) -> Island
 fn island_logical_size(work_size: (u32, u32), scale: f64) -> (f64, f64) {
     let scale = scale.max(0.1);
     (
-        (f64::from(work_size.0) / scale).min(ISLAND_WINDOW_WIDTH).max(1.0),
-        (f64::from(work_size.1) / scale).min(ISLAND_WINDOW_HEIGHT).max(1.0),
+        (f64::from(work_size.0) / scale).clamp(1.0, ISLAND_WINDOW_WIDTH),
+        (f64::from(work_size.1) / scale).clamp(1.0, ISLAND_WINDOW_HEIGHT),
     )
 }
 
@@ -764,7 +764,7 @@ pub fn settings_closed(app: &AppHandle) {
 /// window reads as not focused, never as focused.
 pub fn suggestion_window_focused(app: &AppHandle) -> bool {
     [PANEL, CARD].iter().any(|name| {
-        app.get_webview_window(*name)
+        app.get_webview_window(name)
             .is_some_and(|window| window.is_visible().unwrap_or(false) && window.is_focused().unwrap_or(false))
     })
 }
@@ -838,7 +838,7 @@ pub fn hide_badge_with(app: &AppHandle, reason: impl Into<HideReason>) {
 pub fn own_non_suggestion_window_focused(app: &AppHandle) -> bool {
     ["settings", "dictation", "dictation-island"]
         .iter()
-        .any(|label| app.get_webview_window(*label).is_some_and(|window| window.is_focused().unwrap_or(false)))
+        .any(|label| app.get_webview_window(label).is_some_and(|window| window.is_focused().unwrap_or(false)))
 }
 
 /// Snapshot of a badge press taken at an own activation, before any async
@@ -1283,7 +1283,7 @@ fn show_floating_without_activation_logged(
             })
             .is_err()
         {
-            return;
+            // Nothing to show on this platform after a failed dispatch.
         }
     }
     #[cfg(not(target_os = "macos"))]
@@ -1935,8 +1935,8 @@ mod card_tests {
 
     #[test]
     fn card_window_stays_small() {
-        assert!(CARD_WIDTH <= 340.0);
-        assert!(CARD_MIN_HEIGHT >= 80.0 && CARD_MAX_HEIGHT <= 400.0);
+        const { assert!(CARD_WIDTH <= 340.0) }
+        const { assert!(CARD_MIN_HEIGHT >= 80.0 && CARD_MAX_HEIGHT <= 400.0) }
     }
 
     #[test]

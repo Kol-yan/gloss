@@ -52,6 +52,7 @@ impl Lines {
     }
 
     /// The text changed: the old marks are stale until the recount.
+    #[cfg(test)]
     pub fn typed(&mut self) -> Vec<LineAction> {
         self.marks = false;
         self.measure_at = None;
@@ -200,6 +201,7 @@ impl Lines {
         self.front
     }
 
+    #[cfg(test)]
     pub fn shown(&self) -> bool {
         self.shown
     }

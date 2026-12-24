@@ -28,6 +28,7 @@ use objc2_foundation::NSObjectProtocol;
 
 /// `NSPanelStyleMask::NonactivatingPanel == 1 << 7`, exposed by this crate
 /// version as `NSWindowStyleMask::NonactivatingPanel` (verified by test).
+#[cfg(test)]
 pub const NON_ACTIVATING_PANEL_BIT: usize = 1 << 7;
 
 /// Runs the activation-prevention sequence through injectable steps: the
@@ -52,6 +53,7 @@ pub fn run_activation_sequence(
 
 /// Returns `current` with the non-activating bit set (idempotent, pure so it
 /// can be unit-tested without AppKit).
+#[cfg(test)]
 pub fn with_non_activating_mask(current: usize) -> usize {
     current | NON_ACTIVATING_PANEL_BIT
 }

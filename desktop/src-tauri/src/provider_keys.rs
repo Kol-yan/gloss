@@ -41,6 +41,7 @@ pub struct ProviderKeyCredential {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProviderKeyStoreError {
+    #[cfg(not(test))]
     Unavailable,
     InvalidData,
 }
@@ -314,5 +315,17 @@ mod tests {
         assert!(removed == Some(credential("groq", "test-only-key-value")));
         assert!(remaining.is_empty());
         assert!(store.get("groq").unwrap().is_none());
+    }
+
+    /// Keys saved by an earlier build are found under this name and read from
+    /// this text. Changing either loses the keys of everyone who updates.
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn an_update_finds_the_keys_of_the_previous_build() {
+        assert_eq!(KEYCHAIN_SERVICE, "com.gloss.desktop.provider-keys");
+        let saved = r#"{"provider":"groq","key":"test-only-key-value","label":"test account","address":null,"models":[],"addedAt":"2026-11-21T12:00:00.000Z"}"#;
+        assert!(
+            serde_json::from_str::<ProviderKeyCredential>(saved).unwrap() == credential("groq", "test-only-key-value")
+        );
     }
 }

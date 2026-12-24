@@ -240,6 +240,7 @@ pub fn save_disabled_programs(app: AppHandle, programs: Vec<String>) -> CommandR
 /// Receives the current field's projection from the shared check pipeline.
 #[cfg(target_os = "macos")]
 #[tauri::command]
+#[expect(clippy::too_many_arguments, reason = "command keeps its Tauri argument shape")]
 pub fn complete_auto_check(
     token: u64,
     generation: u64,
@@ -266,6 +267,7 @@ pub fn complete_auto_check(
 
 #[cfg(target_os = "macos")]
 #[tauri::command]
+#[expect(clippy::too_many_arguments, reason = "command keeps its Tauri argument shape")]
 pub async fn proofread_auto_check(
     state: tauri::State<'_, AppState>,
     token: u64,

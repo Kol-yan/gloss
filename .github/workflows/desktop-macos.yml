@@ -87,8 +87,11 @@ jobs:
             package-lock.json
             desktop/package-lock.json
 
-      - uses: dtolnay/rust-toolchain@stable
+      # A fixed version: a new Rust release brings new lints, and those must not
+      # stop a release build. Raise it together with the fixes they ask for.
+      - uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: "1.99.0"
           targets: aarch64-apple-darwin,x86_64-apple-darwin
           components: clippy, rustfmt
 
@@ -123,13 +126,9 @@ jobs:
 
       - name: Rust checks
         working-directory: desktop/src-tauri
-        # Clippy reports its findings without failing the job: the crate still
-        # carries about eighty older lint findings (unused items, long
-        # argument lists) that a separate cleanup removes. Add `-- -D warnings`
-        # back once that cleanup has landed.
         run: |
           cargo fmt --check
-          cargo clippy --all-targets
+          cargo clippy --all-targets -- -D warnings
           cargo test
 
       - name: Set the bundle's version fields

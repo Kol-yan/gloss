@@ -10,7 +10,6 @@ use tauri::image::Image;
 use tauri::menu::{CheckMenuItem, IsMenuItem, Menu, MenuItem, MenuItemKind, PredefinedMenuItem};
 use tauri::tray::{TrayIcon, TrayIconBuilder};
 use tauri::{AppHandle, Manager};
-use tauri_plugin_opener::OpenerExt;
 
 use crate::settings;
 use crate::state::{AppState, lock};
@@ -486,6 +485,7 @@ fn build_items(app: &AppHandle, content: &MenuContent) -> tauri::Result<Vec<Menu
 /// Row ids of the minimal menu, in order. Practice and My words stay here
 /// even though they need no Accessibility consent, so the minimal menu is a
 /// recovery path, not a dead end.
+#[cfg(test)]
 pub(crate) const MINIMAL_MENU_IDS: &[&str] = &["practice", "my-words", "settings", "quit"];
 
 /// The minimal menu attached when the full menu cannot be built: it always
@@ -638,6 +638,7 @@ fn show(app: &AppHandle, title: Option<&str>, icon: &[u8]) {
 
 /// The local pages the tray opens in the browser. The root is the public
 /// landing, so the editor, practice and saved-words pages are named directly.
+#[cfg(test)]
 pub(crate) fn local_page_url(origin: &str, path: &str) -> String {
     format!("{}{path}", origin.trim_end_matches('/'))
 }
@@ -658,11 +659,11 @@ mod tests {
     use std::collections::HashMap;
 
     fn stored_with(blocked: &[&str], snoozed: &[(&str, u64)]) -> settings::Settings {
-        let mut stored = settings::Settings::default();
-        stored.disabled_programs = blocked.iter().map(|name| (*name).to_owned()).collect();
-        stored.disabled_until =
-            snoozed.iter().map(|(name, until)| ((*name).to_owned(), *until)).collect::<HashMap<_, _>>();
-        stored
+        settings::Settings {
+            disabled_programs: blocked.iter().map(|name| (*name).to_owned()).collect(),
+            disabled_until: snoozed.iter().map(|(name, until)| ((*name).to_owned(), *until)).collect::<HashMap<_, _>>(),
+            ..Default::default()
+        }
     }
 
     fn content(words: &[(&str, bool)]) -> MenuContent {

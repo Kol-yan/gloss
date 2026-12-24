@@ -566,10 +566,11 @@ mod tests {
     fn a_full_multiline_field_puts_the_badge_beside_its_right_edge() {
         let window = rect(0.0, 25.0, 1440.0, 875.0);
         let field = rect(100.0, 200.0, 420.0, 120.0);
-        let text = Some(rect(108.0, 204.0, 404.0, 112.0));
+        let text_rect = rect(108.0, 204.0, 404.0, 112.0);
+        let text = Some(text_rect);
         let placed = default_dot(&scene(field, Some(window), text), BADGE).unwrap();
         assert_eq!(placed, rect(524.0, 292.0, 28.0, 28.0));
-        assert!(intersect(placed, text.unwrap()).is_none(), "the badge leaves the text visible");
+        assert!(intersect(placed, text_rect).is_none(), "the badge leaves the text visible");
     }
 
     #[test]
@@ -578,10 +579,11 @@ mod tests {
         // it would be pulled back over the text; below the field there is room.
         let window = rect(80.0, 60.0, 450.0, 400.0);
         let field = rect(100.0, 200.0, 420.0, 120.0);
-        let text = Some(rect(108.0, 204.0, 404.0, 112.0));
+        let text_rect = rect(108.0, 204.0, 404.0, 112.0);
+        let text = Some(text_rect);
         let placed = default_dot(&scene(field, Some(window), text), BADGE).unwrap();
         assert_eq!(placed, rect(492.0, 324.0, 28.0, 28.0));
-        assert!(intersect(placed, text.unwrap()).is_none());
+        assert!(intersect(placed, text_rect).is_none());
     }
 
     #[test]

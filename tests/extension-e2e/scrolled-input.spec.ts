@@ -30,6 +30,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { expect, test, type CDPSession, type Page } from "@playwright/test";
 import { startHarness, type ApiRequest, type ApiResponse, type Harness } from "./harness";
+import { HANG_MS, nextFrame, withinFrames } from "./settling";
 import { SCROLLED_INPUT_SENTENCE, buildScrolledInputFixture, proofreadBody } from "./scrolled-input-fixture";
 
 type Rect = { x: number; y: number; width: number; height: number };
@@ -154,7 +155,6 @@ const TARGETS: Target[] = ["Their", "should of"];
 const TOLERANCE_PX = 1;
 const MIN_VISIBLE_PX = 4;
 const EDGE_MARGIN_PX = 16;
-const SETTLE_TIMEOUT_MS = 1_000;
 const SHOTS_DIR = process.env.GLOSS_E_SHOTS_DIR?.trim() ?? "";
 const SHOT_PHASE = process.env.GLOSS_E_SHOT_PHASE?.trim() || "after";
 const SHOT_STATES = new Set(["caret-end", "Their-right-edge"]);
@@ -165,7 +165,7 @@ let packageDirectory = "";
 let boardHtml = "";
 let boardCss = "";
 
-test.describe.configure({ timeout: 240_000 });
+test.describe.configure({ timeout: 900_000 });
 
 test.beforeAll(async () => {
   boardHtml = await readFile(path.resolve("tests/fixtures/backlog-board-page.html"), "utf8");
@@ -253,6 +253,7 @@ async function runCase(
   entry: Entry,
 ): Promise<string[]> {
   const instance = await startHarness({
+    checkerReady: true,
     extensionPath: packageDirectory,
     fixtureHtml: field.name === "board" ? boardHtml : buildScrolledInputFixture(),
     fixturePages: field.name === "board" ? { "/backlog-board-page.css": boardCss } : undefined,
@@ -323,7 +324,7 @@ async function runCase(
     if (Math.abs(caret.devicePixelRatio - dpr * zoom) > 0.01) {
       problems.push(`setup: expected devicePixelRatio ${dpr * zoom}, received ${caret.devicePixelRatio}`);
     }
-    if (!await waitForLines(ctx)) problems.push("no underline over the field within 30 s");
+    if (!await waitForLines(ctx)) problems.push("no answered underline over the field");
     const proofreadSeen = instance.apiRequests.filter((request) => request.path === "/api/proofread").length;
     console.log(`[scrolled-input-setup-lines] ${JSON.stringify({ viewport: viewport.name, zoom: zoom * 100, dpr, field: field.name, entry, proofreadSeen, lines: (await overlappingLines(cdp, await fieldBoxOf(instance.page, field))).length })}`);
 
@@ -350,7 +351,7 @@ async function runCase(
       samples.push(...stateSamples);
 
       const content = await contentBox(cdp, field);
-      const lines = await overlappingLines(cdp, await fieldBoxOf(instance.page, field));
+      const lines = await overlappingLines(cdp, await fieldBoxOf(instance.page, field), true);
       const phantomLines = lines.filter((line) =>
         line.x < content.x - TOLERANCE_PX || line.x + line.width > content.x + content.width + TOLERANCE_PX).length;
       const scroll = await scrollState(ctx);
@@ -419,8 +420,8 @@ async function runStep(ctx: CaseContext, step: StateStep): Promise<void> {
       const snap = await readSnapshot(ctx, target);
       if (snap.line && snap.expected && snap.expected.width >= MIN_VISIBLE_PX) {
         await ctx.page.mouse.move(snap.line.x + snap.line.width / 2, snap.line.y + snap.line.height / 2);
-        const deadline = Date.now() + 3_000;
-        while (!await cardOpen(ctx.cdp) && Date.now() < deadline) await ctx.page.waitForTimeout(100);
+        const deadline = Date.now() + HANG_MS;
+        while (!await cardOpen(ctx.cdp) && Date.now() < deadline) await nextFrame(ctx.page);
         console.log(`[scrolled-input-hover] ${JSON.stringify({ target, line: snap.line, cardOpen: await cardOpen(ctx.cdp) })}`);
         return;
       }
@@ -463,12 +464,9 @@ async function runStep(ctx: CaseContext, step: StateStep): Promise<void> {
 
 async function measureTarget(ctx: CaseContext, target: Target, startedAt: number): Promise<Omit<Sample, "browser" | "viewport" | "zoom" | "dpr" | "field" | "entry" | "state" | "target">> {
   const first = await readSnapshot(ctx, target);
-  let snap = first;
   const visible = (value: Snapshot): boolean => value.expected !== null && value.expected.width >= MIN_VISIBLE_PX;
-  while (visible(snap) && !snap.pass && Date.now() - startedAt < SETTLE_TIMEOUT_MS) {
-    await ctx.page.waitForTimeout(100);
-    snap = await readSnapshot(ctx, target);
-  }
+  const snap = first.pass || !visible(first) ? first
+    : await withinFrames(ctx.page, () => readSnapshot(ctx, target), (value) => !visible(value) || value.pass);
   const status: Sample["status"] = !visible(snap) ? "hidden" : snap.pass ? "pass" : "fail";
   return {
     status,
@@ -509,18 +507,20 @@ async function readSnapshot(ctx: CaseContext, target: Target): Promise<Snapshot>
   return { raw, expected, line, errLeft, errRight, pass };
 }
 
+// The model has answered: words are underlined and no sentence waits any more.
 async function waitForLines(ctx: CaseContext): Promise<boolean> {
-  const deadline = Date.now() + 30_000;
+  const deadline = Date.now() + HANG_MS;
   while (Date.now() < deadline) {
-    const lines = await overlappingLines(ctx.cdp, await fieldBoxOf(ctx.page, ctx.field));
-    if (lines.length > 0) return true;
-    await ctx.page.waitForTimeout(200);
+    const box = await fieldBoxOf(ctx.page, ctx.field);
+    const [words, all] = [await overlappingLines(ctx.cdp, box), await overlappingLines(ctx.cdp, box, true)];
+    if (words.length > 0 && all.length === words.length) return true;
+    await nextFrame(ctx.page);
   }
   return false;
 }
 
-async function overlappingLines(cdp: CDPSession, fieldBox: Rect): Promise<Rect[]> {
-  return (await underlineRects(cdp)).filter((line) =>
+async function overlappingLines(cdp: CDPSession, fieldBox: Rect, withWaiting = false): Promise<Rect[]> {
+  return (await underlineRects(cdp, withWaiting)).filter((line) =>
     line.x + line.width > fieldBox.x && line.x < fieldBox.x + fieldBox.width
     && line.y >= fieldBox.y - 2 && line.y <= fieldBox.y + fieldBox.height + 2);
 }
@@ -567,15 +567,13 @@ async function setBrowserZoom(instance: Harness, factor: 1 | 1.25, viewportWidth
     if (!Number.isInteger(tab?.id)) throw new Error("The active fixture tab is unavailable");
     await api.tabs.setZoom(tab.id as number, zoom);
   }, factor);
-  await expect.poll(() => page.evaluate((width) => width / window.innerWidth, viewportWidth), { timeout: 10_000 })
+  await expect.poll(() => page.evaluate((width) => width / window.innerWidth, viewportWidth), { timeout: HANG_MS })
     .toBeCloseTo(factor, 1);
 }
 
 async function settle(page: Page): Promise<void> {
-  await page.evaluate(() => new Promise<void>((resolve) => {
-    requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
-  }));
-  await page.waitForTimeout(120);
+  await nextFrame(page);
+  await nextFrame(page);
 }
 
 async function saveShot(
@@ -664,12 +662,15 @@ async function contentBox(cdp: CDPSession, field: FieldCase): Promise<Rect> {
   return { x, y, width: Math.max(...xs) - x, height: Math.max(...ys) - y };
 }
 
-async function underlineRects(cdp: CDPSession): Promise<Rect[]> {
+// A sentence that waits for its answer has one marker over its whole length.
+// It is no underline of a word, but it must stay inside the field as well.
+async function underlineRects(cdp: CDPSession, withWaiting: boolean): Promise<Rect[]> {
   const { root } = await cdp.send("DOM.getDocument", { depth: -1, pierce: true }) as { root: CdpNode };
   const lines = descendants(root).filter((node) => {
     const attrs = node.attributes ?? [];
     const index = attrs.indexOf("class");
-    return node.backendNodeId && index >= 0 && attrs[index + 1]?.split(/\s+/u).includes("gs-line");
+    const classes = index >= 0 ? attrs[index + 1]?.split(/\s+/u) ?? [] : [];
+    return node.backendNodeId && classes.includes("gs-line") && (withWaiting || !classes.includes("is-waiting"));
   });
   const boxes: Rect[] = [];
   for (const node of lines) {

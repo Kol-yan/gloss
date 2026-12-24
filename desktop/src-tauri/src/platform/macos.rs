@@ -443,7 +443,7 @@ unsafe fn ownership_children_block(element: &CFRetained<AXUIElement>) -> writing
         let count = children.count().max(0) as usize;
         writing_guard::candidates_verdict(count, |index| {
             let raw = children.value_at_index(index as isize);
-            let Some(pointer) = NonNull::new(raw.cast_mut()) else { return None };
+            let pointer = NonNull::new(raw.cast_mut())?;
             let Ok(child) = CFRetained::retain(pointer.cast::<CFType>()).downcast::<AXUIElement>() else {
                 return None;
             };
@@ -1024,7 +1024,7 @@ fn insert_registered(
     registry.elements.insert(
         token,
         RegisteredElement {
-            raw: CFRetained::into_raw(element).as_ptr() as *mut AXUIElement,
+            raw: CFRetained::into_raw(element).as_ptr(),
             lease: std::sync::Arc::downgrade(&lease),
             pid,
         },
@@ -1430,6 +1430,7 @@ pub(crate) mod text_geometry {
     /// focused numeric or other non-text control denies before either
     /// closure runs, so the child search never reads a value underneath
     /// a control; ordinary undecided wrappers still fall back.
+    #[cfg(test)]
     pub fn read_focus_from<T: Clone, R>(
         meta: &NodeMeta,
         root: T,
@@ -1444,6 +1445,7 @@ pub(crate) mod text_geometry {
     /// Like [`read_focus_from`] but the fallback may refuse: `None` returns
     /// `nothing` without reading the target. The writing path uses this to
     /// check bounded candidate metadata before the shared value probes run.
+    #[cfg(test)]
     pub fn read_focus_from_checked<T: Clone, R>(
         meta: &NodeMeta,
         root: T,
@@ -1522,6 +1524,7 @@ pub(crate) mod text_geometry {
     /// verdict or an ownership marker answers `nothing`; a known non-field
     /// target uses `focused_without_field`. Tests drive this with synthetic
     /// trees and count value callbacks.
+    #[expect(clippy::too_many_arguments, reason = "internal helper keeps its call shape")]
     pub fn read_selected_focus<T: Clone, R>(
         selected: Option<T>,
         secure: impl FnOnce(&T) -> bool,

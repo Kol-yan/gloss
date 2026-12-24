@@ -24,6 +24,14 @@ function Steps({ children }: { children: ReactNode }) {
   return <ol className="flex list-decimal flex-col gap-2 pl-5">{children}</ol>;
 }
 
+function Command({ children }: { children: string }) {
+  return <pre className="whitespace-pre-wrap rounded-card bg-card p-3 text-sm wrap-anywhere"><code>{children}</code></pre>;
+}
+
+// desktop/README.md has the same two commands; tests/install-page.test.ts runs them.
+const REMOVE_BROWSER_FILES = `cd ~/Library/"Application Support" && rm -f {Google/Chrome,Chromium,"Microsoft Edge",BraveSoftware/Brave-Browser,"Arc/User Data","Dia/User Data",Vivaldi,Mozilla}/NativeMessagingHosts/li.gloss.desktop.json`;
+const REMOVE_DATA = `rm -rf ~/Library/"Application Support"/gloss.desktop ~/Library/{Logs,Caches,WebKit}/gloss.desktop`;
+
 // The Mac app is not signed with an Apple Developer ID yet, so macOS asks for one extra
 // step on first launch. The app name and permissions match desktop/README.md and
 // desktop/src-tauri/Info.plist.
@@ -48,14 +56,21 @@ export default function InstallPage() {
         </p>
         <Steps>
           <li><a href="/download/mac" className={LINK}>Download the Mac app</a> and open the <code>.dmg</code> file. To build it from source instead, follow the <a href="https://github.com/Kol-yan/gloss/blob/main/desktop/README.md" className={LINK}>Mac build guide</a>.</li>
-          <li>Drag <BrandName /> into Applications and open it. macOS says it cannot check the app. Close that message.</li>
+          <li>In the window that opens, drag <BrandName /> into Applications. Then open it from your Applications folder.</li>
+          <li>macOS says it could not check the app. That is expected: choose <strong>Done</strong>, not Move to Trash.</li>
           <li>Open System Settings → Privacy &amp; Security, scroll down to Security and choose <strong>Open Anyway</strong>. Confirm with your password.</li>
-          <li>Local checks work at once. For AI suggestions, dictation and practice, add a provider key in Settings → Providers.</li>
+          <li>The <BrandName /> window says that Accessibility is off. Choose <strong>Open System Settings</strong> there and turn on <BrandName /> in the list.</li>
+          <li>Try it: type <q>He go to school yesterday.</q> in TextEdit and pause. A round badge with the number of fixes appears at the text; click it to see them.</li>
         </Steps>
+        <p>
+          <BrandName /> has no Dock icon. Its icon in the menu bar at the top of the screen opens Settings and has <strong>Quit gloss</strong>.
+          These checks on your device need no key. For AI suggestions, dictation and practice, add a provider key in Settings → Providers.
+          Then <strong>Control+Option+G</strong> also checks any text you select.
+        </p>
         <p>
           No Open Anyway button? Run this once in Terminal, then open <BrandName /> again:
         </p>
-        <pre className="overflow-x-auto rounded-card bg-card p-3 text-sm"><code>xattr -dr com.apple.quarantine /Applications/gloss.app</code></pre>
+        <Command>xattr -dr com.apple.quarantine /Applications/gloss.app</Command>
         <p className="font-semibold">Permissions</p>
         <ul className="flex list-disc flex-col gap-1.5 pl-5">
           <li><strong>Accessibility</strong>: to read the text you selected, paste the fix back and notice the dictation key.</li>
@@ -66,16 +81,44 @@ export default function InstallPage() {
       <Section id="extension" title={`Chrome extension (${STAGE})`}>
         <p>Until the extension is in the Chrome Web Store, you load it by hand.</p>
         <Steps>
-          <li><a href="/download/extension" className={LINK}>Download the extension</a> and unzip it. To build it from source instead, follow the <a href="https://github.com/Kol-yan/gloss#browser-extension" className={LINK}>extension build steps</a>.</li>
+          <li><a href="/download/extension" className={LINK}>Download the extension</a> and unzip it. Keep the folder: the browser loads the extension from it every time. To build it from source instead, follow the <a href="https://github.com/Kol-yan/gloss#browser-extension" className={LINK}>extension build steps</a>.</li>
           <li>Open <code>chrome://extensions</code>.</li>
-          <li>Turn on Developer mode.</li>
+          <li>Turn on Developer mode in the top right corner.</li>
           <li>Choose Load unpacked and select the unzipped folder.</li>
+          <li>Try it: on any website, type <q>He go to school yesterday.</q> in a text field and pause. The mistake is underlined; point at it to see the fix.</li>
         </Steps>
         <p>
           AI suggestions and My words need the <BrandName /> Mac app to be running (or a <BrandName /> server you run
-          yourself). Without it the extension does on-device checks only.
+          yourself). Without it the extension does on-device checks only. To see if the two are connected, open the <BrandName /> icon in
+          the browser toolbar, or behind the puzzle icon there: it says <strong>Connected to gloss for Mac</strong>.
         </p>
         <p className="text-ink-muted">Firefox 140 or newer: an unsigned preview you build from source — see the <a href="https://github.com/Kol-yan/gloss/blob/main/extension/README.md#known-limits" className={LINK}>known limits</a>.</p>
+      </Section>
+
+      <Section id="update" title="Update">
+        <p><BrandName /> does not update itself yet. Your words, settings and keys stay when you install a new version over the old one.</p>
+        <Steps>
+          <li>Mac app: choose Quit gloss in its menu bar icon. Download the new version, drag it into Applications and choose Replace.</li>
+          <li>Open it as you did the first time. If checks in other apps stopped, turn <BrandName /> off and on again in System Settings → Privacy &amp; Security → Accessibility.</li>
+          <li>Extension: download it again, put the new files in the same folder and press the reload arrow on the <BrandName /> card in <code>chrome://extensions</code>.</li>
+        </Steps>
+      </Section>
+
+      <Section id="remove" title="Remove">
+        <Steps>
+          <li>Remove the extension in <code>chrome://extensions</code> and delete its folder.</li>
+          <li>Choose Quit gloss in the menu bar icon, then drag <BrandName /> from Applications to the Trash. Nothing keeps running after that.</li>
+          <li>The app leaves one small file in the folder of each browser. To delete these files, run this in Terminal:</li>
+        </Steps>
+        <Command>{REMOVE_BROWSER_FILES}</Command>
+        <p>
+          Your words, settings and practice history are still on this Mac, in case you come back. To delete them for good, run this too:
+        </p>
+        <Command>{REMOVE_DATA}</Command>
+        <p>
+          Provider keys are in the macOS Keychain. To delete them, open Keychain Access, search
+          for <code>com.gloss.desktop.provider-keys</code> and delete what it finds.
+        </p>
       </Section>
 
       <Section id="web" title="Web app">

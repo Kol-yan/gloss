@@ -772,17 +772,21 @@ function selectSessionWords(tx: DatabaseSync, learnerId: string, now: Date, limi
       size: limit,
     });
     // Reserve brand-new daily places atomically with the session selection.
-    const brandNew = new Set(words.filter(isBrandNew).map((word) => word.expressionId));
+    const brandNew = new Map(words.filter(isBrandNew).map((word) => [word.expressionId, word.createdAt]));
     const mark = tx.prepare(
       `UPDATE word_progress SET introduced_on = ?
        WHERE learner_id = ? AND expression_id = ? AND introduced_on IS NULL`,
     );
     for (const word of picked) {
-      if (word.slot === "learn" && brandNew.has(word.expressionId)) {
+      const createdAt = brandNew.get(word.expressionId);
+      if (word.slot === "learn" && createdAt !== undefined) {
         mark.run(today, learnerId, word.expressionId);
+        const pickedAt = now.toISOString();
         appendLearningEvent(tx, learnerId, {
           kind: "word_introduced",
-          occurredAt: now.toISOString(),
+          // Starter words are created up to a few milliseconds after `now`. A
+          // rebuild replays by time and must see the word before this event.
+          occurredAt: createdAt > pickedAt ? createdAt : pickedAt,
           wordId: word.expressionId,
           replayable: true,
           payload: { introducedOn: today },

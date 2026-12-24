@@ -189,11 +189,9 @@ impl Watcher {
         if let Some(current) = self.field.as_mut() {
             current.value = text.to_owned();
         }
-        if actions.is_empty() || !actions.contains(&Action::Arm(DEBOUNCE)) {
-            if self.worth_checking() {
-                self.due_at = Some(now + DEBOUNCE);
-                actions.push(Action::Arm(DEBOUNCE));
-            }
+        if (actions.is_empty() || !actions.contains(&Action::Arm(DEBOUNCE))) && self.worth_checking() {
+            self.due_at = Some(now + DEBOUNCE);
+            actions.push(Action::Arm(DEBOUNCE));
         }
         actions
     }
@@ -204,6 +202,7 @@ impl Watcher {
     }
 
     /// What the badge says: the number of fixes, nothing else.
+    #[cfg(test)]
     pub fn badge_text(&self) -> Option<String> {
         self.field.as_ref().filter(|field| field.fixes > 0).map(|field| field.fixes.to_string())
     }
@@ -246,8 +245,8 @@ mod tests {
     fn switched_off_program_is_skipped_before_the_field_is_read() {
         use std::sync::atomic::{AtomicBool, Ordering};
         let called = AtomicBool::new(false);
-        let mut settings = crate::settings::Settings::default();
-        settings.disabled_programs = vec!["TextEdit".into()];
+        let mut settings =
+            crate::settings::Settings { disabled_programs: vec!["TextEdit".into()], ..Default::default() };
         let field = read_if_enabled("TextEdit", &settings, || {
             called.store(true, Ordering::SeqCst);
             "field"

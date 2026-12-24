@@ -18,13 +18,14 @@
 // measured and released in turn. Scroll positions keep the flagged word
 // partially visible and clipped to the real field box.
 
-import { expect, test, type CDPSession } from "@playwright/test";
+import { expect as baseExpect, test, type CDPSession } from "@playwright/test";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { execFile } from "node:child_process";
 import { startHarness, type Harness } from "./harness";
+import { HANG_MS, nextFrame, withinFrames } from "./settling";
 import { buildNativeFieldOffsetsFixture } from "./native-field-offsets-fixture";
 
 type Rect = { x: number; y: number; width: number; height: number };
@@ -37,6 +38,9 @@ type CdpNode = {
   shadowRoots?: CdpNode[];
 };
 type Scope = "input" | "textarea" | "rich" | "short";
+
+// A poll ends when its condition holds; the limit only stops a hang.
+const expect = baseExpect.configure({ timeout: HANG_MS });
 
 const TARGET = "Thnks";
 const VIEWPORTS = [
@@ -70,7 +74,7 @@ const FIELDS: Array<{ selector: string; scope: Scope; kind: "native" | "rich" }>
   { selector: "#norm-nfd", scope: "short", kind: "native" },
 ];
 
-test.describe.configure({ timeout: 120_000 });
+test.describe.configure({ timeout: 600_000 });
 
 test.beforeAll(async () => {
   const font = await readFile(path.resolve("public/fonts/brygada-1918.woff2"));
@@ -94,6 +98,7 @@ test.beforeAll(async () => {
 
 test.beforeEach(async () => {
   harness = await startHarness({
+    checkerReady: true,
     extensionPath: packageDirectory,
     fixtureHtml,
     viewport: { ...VIEWPORTS[0].size },
@@ -118,10 +123,8 @@ function activeHarness(): Harness {
 
 async function settle(): Promise<void> {
   const page = activeHarness().page;
-  await page.evaluate(() => new Promise<void>((resolve) => {
-    requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
-  }));
-  await page.waitForTimeout(150);
+  await nextFrame(page);
+  await nextFrame(page);
 }
 
 function descendants(node: CdpNode): CdpNode[] {
@@ -283,19 +286,19 @@ async function setBrowserZoom(instance: Harness, factor: 1 | 1.25, viewportWidth
     if (!Number.isInteger(tab?.id)) throw new Error("The active fixture tab is unavailable");
     await api.tabs.setZoom(tab.id as number, zoom);
   }, factor);
-  await expect.poll(() => page.evaluate((width) => width / window.innerWidth, viewportWidth), { timeout: 10_000 })
+  await expect.poll(() => page.evaluate((width) => width / window.innerWidth, viewportWidth))
     .toBeCloseTo(factor, 1);
 }
 
-async function waitForUnderline(cdp: CDPSession, fieldBox: Rect): Promise<Rect[]> {
-  let lines: Rect[] = [];
-  await expect.poll(async () => {
-    lines = (await underlineRects(cdp)).filter((line) =>
-      line.x + line.width > fieldBox.x && line.x < fieldBox.x + fieldBox.width
-      && line.y >= fieldBox.y - 2 && line.y <= fieldBox.y + fieldBox.height + 2);
-    return lines.length;
-  }, { timeout: 30_000 }).toBeGreaterThan(0);
-  return lines;
+// The checker has underlined something in the field. Then the page has its
+// frames to draw a line on the edges of `word`; the caller asserts on them.
+async function waitForUnderline(cdp: CDPSession, fieldBox: Rect, word: Rect): Promise<Rect[]> {
+  const read = async () => (await underlineRects(cdp)).filter((line) =>
+    line.x + line.width > fieldBox.x && line.x < fieldBox.x + fieldBox.width
+    && line.y >= fieldBox.y - 2 && line.y <= fieldBox.y + fieldBox.height + 2);
+  await expect.poll(async () => (await read()).length).toBeGreaterThan(0);
+  return withinFrames(activeHarness().page, read, (lines) => lines.some((line) =>
+    Math.abs(line.x - word.x) <= TOLERANCE_PX && Math.abs((line.x + line.width) - (word.x + word.width)) <= TOLERANCE_PX));
 }
 
 for (const viewport of VIEWPORTS) {
@@ -305,6 +308,7 @@ for (const zoom of [1, 1.25] as const) {
     await previous.close();
     harness = null;
     const instance = await startHarness({
+      checkerReady: true,
       extensionPath: packageDirectory,
       fixtureHtml,
       viewport: { ...viewport.size },
@@ -342,7 +346,7 @@ for (const zoom of [1, 1.25] as const) {
           ? (await trueNativeTextClip(cdp, field.selector)).clip : undefined;
         const oracle = await ensureTargetVisible(cdp, field.selector, field.kind, fieldBox, textClip);
         expect(oracle.length, `${field.selector}: the shadow-DOM oracle must find ${TARGET}`).toBeGreaterThan(0);
-        const lines = await waitForUnderline(cdp, fieldBox);
+        const lines = await waitForUnderline(cdp, fieldBox, oracle[0]);
         // The checker may flag other words (e.g. accented tokens); the
         // assertion targets the line over the known word: the line with the
         // largest overlap must sit on its glyph edges.
@@ -466,6 +470,7 @@ test(`X- paint clip: scrolled input underlines stop at the text viewport (${view
   await previous.close();
   harness = null;
   const instance = await startHarness({
+    checkerReady: true,
     extensionPath: packageDirectory,
     fixtureHtml,
     viewport: { ...viewport.size },
@@ -516,7 +521,7 @@ test(`X- paint clip: scrolled input underlines stop at the text viewport (${view
       expect(visible, "part of the word must stay visible").not.toBeNull();
       console.log(`[native-offsets] ${JSON.stringify({ viewport: viewport.name, zoom, paintClipCase: { side, visiblePx, raw, visible } })}`);
       expect(Math.abs(visible!.width - visiblePx), "test setup must leave the planned fragment").toBeLessThanOrEqual(2);
-      const lineList = await waitForUnderline(cdp, scrolledBox);
+      const lineList = await waitForUnderline(cdp, scrolledBox, visible!);
       const word = raw;
       const ranked = lineList.map((line) => {
         const overlap = Math.max(0, Math.min(line.x + line.width, word.x + word.width) - Math.max(line.x, word.x));
@@ -551,6 +556,7 @@ test("X- ancestor clip: input half hidden by an overflow ancestor keeps the unde
   await previous.close();
   harness = null;
   const instance = await startHarness({
+    checkerReady: true,
     extensionPath: packageDirectory,
     fixtureHtml,
     viewport: { width: 1100, height: 850 },
@@ -605,7 +611,7 @@ test("X- ancestor clip: input half hidden by an overflow ancestor keeps the unde
     const clipped = intersect(oracleRaw, clip);
     if (!clipped) throw new Error("Part of the word must stay visible");
     const oracle = [clipped];
-    const lines = await waitForUnderline(cdp, fieldBox);
+    const lines = await waitForUnderline(cdp, fieldBox, clipped);
     const word = oracle[0];
     const ranked = lines.map((line) => {
       const overlap = Math.max(0, Math.min(line.x + line.width, word.x + word.width) - Math.max(line.x, word.x));

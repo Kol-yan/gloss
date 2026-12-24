@@ -118,6 +118,7 @@ fn ensure_bound(state: &AppState, session: &Session) {
 /// synced, reset by forget, or a stranger session) reports zero: the server
 /// accepts that only while its own epoch is zero, otherwise it answers 409
 /// and the client learns the epoch from the conflict.
+#[cfg(test)]
 pub fn known_epoch(state: &AppState, session: &Session) -> u64 {
     let gate = lock(&state.text_epoch);
     if !bound(&gate, session) {
@@ -239,6 +240,7 @@ pub fn session_is_current(state: &AppState, session: &Session) -> bool {
 /// Forget the synced epoch (local forget, sign-out, origin change): the next
 /// ambient send re-syncs through `/api/me`, explicit checks keep going with
 /// the server as the fence. The binding stays: a stranger still resets.
+#[cfg(test)]
 pub fn reset_unknown(state: &AppState, origin: &str) {
     let mut gate = lock(&state.text_epoch);
     if gate.origin == origin {

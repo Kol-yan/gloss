@@ -885,11 +885,12 @@ impl AppStreamSink {
             return false;
         }
         let state = self.app.state::<AppState>();
-        if {
+        let stale = {
             let session = lock(&state.dictation);
             self.cancellation.load(Ordering::Acquire)
                 || !runtime::generation_is_current(&session.machine, self.generation)
-        } {
+        };
+        if stale {
             return false;
         }
         let published = crate::island::publish(&self.app, &self.ui);

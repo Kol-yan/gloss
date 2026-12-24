@@ -48,7 +48,8 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-describe("extension store package", () => {
+// Several cases run the real packager. The limit only stops a hang.
+describe("extension store package", { timeout: 120_000 }, () => {
   it("leaves documentation, store material and tests out", () => {
     for (const path of ["README.md", "CHANGELOG.md", "store/listing.md", "store/demo.html", "tests/a.js", "lib/a.test.mjs", ".DS_Store", "icons/.keep"]) {
       expect(isPackaged(path), path).toBe(false);

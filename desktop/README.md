@@ -37,7 +37,7 @@ Before an update changes the database, the app keeps a copy beside it; see
 
 ## Run it on macOS
 
-You need macOS 11 or later, the Xcode command line tools
+You need macOS 13.5 or later, the Xcode command line tools
 (`xcode-select --install`), [Rust](https://rustup.rs) and Node.js 26.
 
 1. **Install dependencies** from the repository root and the desktop folder:
@@ -161,25 +161,32 @@ not start the app or keep it running, and ends with the browser.
 Port 47931 on this computer answers only that the app runs, and tells an older
 extension that it must be updated. It gives no access.
 
-To remove the files after you delete the app, delete
-`li.gloss.desktop.json` from these folders in `~/Library/Application Support`
-and leave everything else there:
-
-| Browser | Folder |
-|---|---|
-| Chrome | `Google/Chrome/NativeMessagingHosts` |
-| Chromium | `Chromium/NativeMessagingHosts` |
-| Edge | `Microsoft Edge/NativeMessagingHosts` |
-| Brave | `BraveSoftware/Brave-Browser/NativeMessagingHosts` |
-| Arc | `Arc/User Data/NativeMessagingHosts` |
-| Dia | `Dia/User Data/NativeMessagingHosts` |
-| Vivaldi | `Vivaldi/NativeMessagingHosts` |
-| Firefox | `Mozilla/NativeMessagingHosts` |
-
-A file that stays behind does nothing: the browser finds no program to start.
+[Remove gloss](#remove-gloss) says how to delete these files.
 
 The local engine accepts only loopback traffic. Provider keys are not bundled
 or inherited, and the desktop app does not yet send browser-held keys.
+
+## Remove gloss
+
+1. Remove the extension from your browsers.
+2. Choose **Quit gloss** in the menu bar icon and move `gloss.app` to the Trash.
+   Quitting stops the local engine. The helper of a browser that is still open
+   ends within a few seconds after the app is gone.
+3. Delete the file the app keeps for each browser:
+
+   ```bash
+   cd ~/Library/"Application Support" && rm -f {Google/Chrome,Chromium,"Microsoft Edge",BraveSoftware/Brave-Browser,"Arc/User Data","Dia/User Data",Vivaldi,Mozilla}/NativeMessagingHosts/li.gloss.desktop.json
+   ```
+
+   A file that stays behind does nothing: the browser finds no program to start.
+4. To delete your words, settings and practice history as well:
+
+   ```bash
+   rm -rf ~/Library/"Application Support"/gloss.desktop ~/Library/{Logs,Caches,WebKit}/gloss.desktop
+   ```
+
+   This also deletes the [copies made before updates](../docs/restore-a-backup.md).
+   Provider keys are in the macOS Keychain, under `com.gloss.desktop.provider-keys`.
 
 ## Privacy
 

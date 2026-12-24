@@ -38,6 +38,7 @@ impl Level {
 
 /// The answer of one AXBoundsForRange request.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[expect(clippy::enum_variant_names, reason = "NotAsked mirrors the probe states")]
 pub enum Asked {
     NotAsked,
     Missing,
