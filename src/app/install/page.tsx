@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import type { ReactNode } from "react";
 import { BrandName } from "@/components/brand";
+import { GITHUB, MACOS_MINIMUM, STAGE } from "@/features/landing/facts";
 
 export const metadata: Metadata = {
   title: "Install",
@@ -23,7 +24,7 @@ function Steps({ children }: { children: ReactNode }) {
   return <ol className="flex list-decimal flex-col gap-2 pl-5">{children}</ol>;
 }
 
-// The Mac alpha is not signed with an Apple Developer ID yet, so macOS asks for one extra
+// The Mac app is not signed with an Apple Developer ID yet, so macOS asks for one extra
 // step on first launch. The app name and permissions match desktop/README.md and
 // desktop/src-tauri/Info.plist.
 export default function InstallPage() {
@@ -38,25 +39,23 @@ export default function InstallPage() {
         </p>
       </header>
 
-      <Section id="mac" title="Mac app (alpha)">
+      <Section id="mac" title={`Mac app (${STAGE})`}>
+        <p>You need macOS {MACOS_MINIMUM} or later and a Mac with Apple silicon (M1 or newer); there is no Intel build.</p>
         <p>
-          You need a Mac with Apple silicon (M1 or newer); there is no Intel build. The alpha is not signed with an
-          Apple Developer ID yet, so macOS blocks the first launch. One extra step opens it.
+          The app is not signed with an Apple Developer ID yet. That takes a paid Apple developer account, and it is
+          planned for the beta. Until then macOS cannot confirm who made the app, so it blocks the first launch and you
+          allow it once. The <a href={GITHUB} className={LINK}>source code</a> is open.
         </p>
         <Steps>
           <li><a href="/download/mac" className={LINK}>Download the Mac app</a> and open the <code>.dmg</code> file. To build it from source instead, follow the <a href="https://github.com/Kol-yan/gloss/blob/main/desktop/README.md" className={LINK}>Mac build guide</a>.</li>
-          <li>Drag <BrandName /> into Applications.</li>
-          <li>
-            Open Terminal and run this once:
-            <pre className="mt-2 overflow-x-auto rounded-card bg-card p-3 text-sm"><code>xattr -dr com.apple.quarantine /Applications/gloss.app</code></pre>
-          </li>
-          <li>
-            Or skip Terminal: open <BrandName />, then go to System Settings → Privacy &amp; Security and choose
-            Open Anyway.
-          </li>
-          <li>Open <BrandName /> from Applications.</li>
+          <li>Drag <BrandName /> into Applications and open it. macOS says it cannot check the app. Close that message.</li>
+          <li>Open System Settings → Privacy &amp; Security, scroll down to Security and choose <strong>Open Anyway</strong>. Confirm with your password.</li>
           <li>Local checks work at once. For AI suggestions, dictation and practice, add a provider key in Settings → Providers.</li>
         </Steps>
+        <p>
+          No Open Anyway button? Run this once in Terminal, then open <BrandName /> again:
+        </p>
+        <pre className="overflow-x-auto rounded-card bg-card p-3 text-sm"><code>xattr -dr com.apple.quarantine /Applications/gloss.app</code></pre>
         <p className="font-semibold">Permissions</p>
         <ul className="flex list-disc flex-col gap-1.5 pl-5">
           <li><strong>Accessibility</strong>: to read the text you selected, paste the fix back and notice the dictation key.</li>
@@ -64,7 +63,7 @@ export default function InstallPage() {
         </ul>
       </Section>
 
-      <Section id="extension" title="Chrome extension (alpha)">
+      <Section id="extension" title={`Chrome extension (${STAGE})`}>
         <p>Until the extension is in the Chrome Web Store, you load it by hand.</p>
         <Steps>
           <li><a href="/download/extension" className={LINK}>Download the extension</a> and unzip it. To build it from source instead, follow the <a href="https://github.com/Kol-yan/gloss#browser-extension" className={LINK}>extension build steps</a>.</li>
@@ -76,7 +75,7 @@ export default function InstallPage() {
           AI suggestions and My words need the <BrandName /> Mac app to be running (or a <BrandName /> server you run
           yourself). Without it the extension does on-device checks only.
         </p>
-        <p className="text-ink-muted">Firefox: an unsigned preview you build from source — see the <a href="https://github.com/Kol-yan/gloss/blob/main/extension/README.md#known-limits" className={LINK}>known limits</a>.</p>
+        <p className="text-ink-muted">Firefox 140 or newer: an unsigned preview you build from source — see the <a href="https://github.com/Kol-yan/gloss/blob/main/extension/README.md#known-limits" className={LINK}>known limits</a>.</p>
       </Section>
 
       <Section id="web" title="Web app">

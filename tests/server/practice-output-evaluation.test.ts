@@ -157,6 +157,27 @@ describe("budgeted practice output evaluation", () => {
     })).resolves.toMatchObject({ verdict: "pass" });
   });
 
+  it("calls a sentence with the right meaning and wrong grammar close, never wrong", () => {
+    const task = { taskType: "use_in_sentence" as const, target: "agree with", meaning: "have the same opinion", response: "I am agree with my brother." };
+    const answer = (sense: string, ...failed: string[]) => JSON.stringify({
+      answerSense: sense,
+      checks: checklist("use_in_sentence").map((item) => ({ ...item, passed: !failed.includes(item.check) })),
+      feedback: "You used it to show the same opinion, which is the right meaning.",
+      fix: "Drop \u201Cam\u201D: \u201CI agree with my brother.\u201D",
+      suggestedRewrite: "I agree with my brother.",
+    });
+    expect(parsePracticeOutput(answer("given_meaning", "Part of speech correct", "Grammar acceptable"), task)).toMatchObject({
+      verdict: "almost",
+      feedback: "The meaning is right. The wording needs a small change.",
+      suggestedRewrite: "I agree with my brother.",
+    });
+    // A meaning claimed as real while nobody would word it so is not accepted.
+    const lunch = parsePracticeOutput(answer("another_real_meaning", "Word used in correct sense", "Collocations and prepositions natural"),
+      { ...task, target: "break down", meaning: "stop working", response: "I break down my lunch every day." });
+    expect(lunch?.verdict).toBe("fail");
+    expect(lunch?.feedback).not.toContain("can mean that too");
+  });
+
   it("never shows rubric wording and keeps the model's example sentence", () => {
     const parsed = parsePracticeOutput(JSON.stringify({
       answerSense: "no_real_meaning",
@@ -166,7 +187,7 @@ describe("budgeted practice output evaluation", () => {
       fix: "Think of an alarm clock in the morning.",
       example: "My alarm will go off at seven.",
       suggestedRewrite: "",
-    }), "define_in_own_words");
+    }), { taskType: "define_in_own_words", target: "go off", meaning: "start ringing suddenly", response: "to go to sleep" });
     expect(parsed).toMatchObject({
       verdict: "fail", fix: "Think of an alarm clock in the morning.", example: "My alarm will go off at seven.",
     });

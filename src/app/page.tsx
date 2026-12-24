@@ -6,9 +6,9 @@ import { getConfig, isDemoEnabled, isEmbeddedLocalModeActive } from "@/server/co
 import { LocalRoot } from "@/features/landing/local-root";
 
 export const metadata: Metadata = {
-  title: { absolute: "gloss" },
+  title: { absolute: "gloss — English grammar checker and vocabulary practice for Mac and Chrome" },
   description:
-    "gloss checks your English as you type in the gloss editor and browser extension, and turns words from your own writing into short recall-and-use practice.",
+    "For people who write in English as a second language. gloss checks your English as you type, on your Mac and in Chrome, and turns words from your own writing into practice.",
 };
 
 // The switch is read at request time. With the demo on, "Check with gloss" links from the

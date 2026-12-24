@@ -7,7 +7,7 @@ import {
 } from "@/shared/ai-settings";
 import { getDb } from "../db";
 import { readDailyModelUsage, readMonthlyAnsweredFromMemory, readMonthlyRoleModelUsage } from "../usage/counter";
-import { getModelScreenInfo, MODEL_CATALOG, PROVIDER_CATALOG } from "./catalog";
+import { getModelScreenInfo, isRetiredFor, MODEL_CATALOG, PROVIDER_CATALOG } from "./catalog";
 import {
   KEY_CHECK_SPEECH_ROLE_NAME, KEY_CHECK_TEXT_ROLE_NAME, MODEL_CHECK_ROLE_NAME, MODEL_CHECK_SPEECH_ROLE_NAME,
 } from "./roles";
@@ -66,12 +66,16 @@ function catalogTaskFor(task: AiTask): (typeof MODEL_CATALOG)[number]["tasks"][n
 }
 
 // What the person can choose for a task: verified catalog models whose
-// provider key is saved for this learner.
-function modelsFor(task: AiTask, stored: readonly StoredKeyInfo[]): AiModelView[] {
+// provider key is saved for this learner. A model retired for the task is
+// listed only for the person whose saved choice it is.
+function modelsFor(task: AiTask, stored: readonly StoredKeyInfo[], saved?: TaskModelChoice): AiModelView[] {
   const added = new Set(stored.map((key) => key.provider));
   const catalogTask = CATALOG_TASK[task];
+  const isSaved = (item: AiChoice) => [saved?.primary, saved?.fallback].some((choice) =>
+    choice?.provider === item.provider && choice.model === item.model);
   const catalogModels = MODEL_CATALOG
     .filter((item) => {
+      if (isRetiredFor(item.provider, item.model, catalogTask) && !isSaved(item)) return false;
       const provider = PROVIDER_CATALOG.find((candidate) => candidate.id === item.provider);
       return item.verified && item.tasks.includes(catalogTask) && added.has(item.provider) &&
         provider?.verified && provider.enabled;
@@ -190,7 +194,8 @@ export function buildSettingsView(learnerId: string, options: KeyStoreOptions = 
   const prefs = readModelPreferences(learnerId, db);
   const tasks = {} as AiSettingsView["tasks"];
   for (const task of ALL_MODEL_TASKS) {
-    const models = modelsFor(task, stored);
+    const choice = choiceForTask(prefs, task);
+    const models = modelsFor(task, stored, choice);
     // A saved choice stays offered while its provider key is connected, even
     // when gloss has no catalog entry for that model: bring-your-own-key
     // means the person may use any model of their own provider. A custom
@@ -200,7 +205,6 @@ export function buildSettingsView(learnerId: string, options: KeyStoreOptions = 
     const offers = (choice: AiChoice | undefined) => choice !== undefined &&
       (models.some((model) => model.provider === choice.provider && model.model === choice.model) ||
         (choice.provider === CUSTOM_PROVIDER ? customStored : added.has(choice.provider)));
-    const choice = choiceForTask(prefs, task);
     tasks[task] = {
       models,
       selected: offers(choice.primary) ? choice.primary : null,
@@ -394,7 +398,7 @@ export async function buildSettingsViewWithDiscovery(
     for (const { key, models: providerModels, fingerprint } of connections) {
       const discovered = filterDiscoveredForTask(providerModels, catalogTask);
       for (const item of discovered) {
-        if (known.has(`${key.provider}\n${item.id}`)) continue;
+        if (known.has(`${key.provider}\n${item.id}`) || isRetiredFor(key.provider, item.id, catalogTask)) continue;
         known.add(`${key.provider}\n${item.id}`);
         extra.push({
           provider: key.provider,
@@ -482,7 +486,9 @@ export async function buildProviderSettingsModels(
     customBaseUrl: ownAddress(key),
   });
   const fingerprint = keyFingerprint(apiKey);
-  const eligible = filterDiscoveredForTask(discovery.models, catalogTaskFor(task));
+  const catalogTask = catalogTaskFor(task);
+  const eligible = filterDiscoveredForTask(discovery.models, catalogTask)
+    .filter((item) => !isRetiredFor(provider, item.id, catalogTask));
   const models = eligible.slice(offset, offset + SETTINGS_MODELS_PAGE_SIZE).map((item) => ({
       provider,
       providerName: provider === CUSTOM_PROVIDER && key.label ? key.label : providerName(provider),

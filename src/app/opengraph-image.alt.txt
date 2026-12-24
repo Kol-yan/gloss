@@ -1,1 +1,1 @@
-gloss: write it right, then make the words your own
+gloss: English checker and word practice for Mac and Chrome

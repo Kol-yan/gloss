@@ -34,8 +34,8 @@ A word becomes Active only after you use it yourself twice, at least 3 days apar
 | Part | Status |
 |---|---|
 | Web app | Works on your own computer or server. [gloss.li](https://gloss.li) shows the project and the downloads; it does not host the editor. |
-| [Browser extension](extension/README.md) | Alpha for Chrome and other Chromium browsers, loaded by hand. Firefox 140 or newer is an unsigned preview. Not in the stores yet. |
-| [Mac app](desktop/README.md) | Alpha for Apple silicon (M1 or newer), macOS 11 or later. Not signed by Apple yet, so the first launch takes one extra step. |
+| [Browser extension](extension/README.md) | Early alpha for Chrome and other Chromium browsers, loaded by hand. Firefox 140 or newer is an unsigned preview. Not in the stores yet. |
+| [Mac app](desktop/README.md) | Early alpha for Apple silicon (M1 or newer), macOS 13.5 or later. Not signed with an Apple Developer ID yet, so the first launch takes one extra step. |
 
 Published builds are in [GitHub Releases](https://github.com/Kol-yan/gloss/releases),
 and the [install page](https://gloss.li/install) shows the steps.

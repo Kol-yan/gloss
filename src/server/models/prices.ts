@@ -58,6 +58,9 @@ const mutableModelPrices: Record<string, TextPrice | AsrPrice> = {
   "whisper-large-v3": { kind: "asr", usdPerMinute: 0.111 / 60 },
   "stt-async-v6": { kind: "asr", usdPerMinute: 0.10 / 60 },
   "microsoft/mai-transcribe-2": { kind: "asr", usdPerMinute: 0.10 / 60 },
+  // All three OpenRouter upstreams (Azure, Google, Meta) list the same rate, checked 2026-12-24:
+  // https://openrouter.ai/api/v1/models/meta/muse-ember-1.1/endpoints
+  "meta/muse-ember-1.1": { kind: "text", inputUsdPerMTok: 0.07, outputUsdPerMTok: 0.35 },
   "meta/muse-spark-1.3": { kind: "text", inputUsdPerMTok: 1.25, outputUsdPerMTok: 4.25 },
   "meta/muse-voice-transcribe-1.0": { kind: "asr", usdPerMinute: 0.003 },
 };

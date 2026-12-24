@@ -203,10 +203,10 @@ const TASK_CAPTIONS: Record<PracticeSessionExercise["taskType"], string> = {
   cloze: "Complete the sentence",
   meaning_recognition: "Meaning in context",
   definition_match: "Match the definition",
-  collocation_fill: "Complete the phrase",
+  collocation_fill: "Complete the sentence",
   meaning_to_word: "Recall the expression",
   context_recall: "Recall from context",
-  example_completion: "Complete the example",
+  example_completion: "Complete the sentence",
   define_in_own_words: "Explain in your own words",
   use_in_sentence: "Use it in a sentence",
 };
@@ -454,7 +454,7 @@ function initialState(fixture?: PracticeFixtureName): InitialState {
       exercise: fixture === "fallback-task"
         ? { ...exercise, isFallback: true }
         : fixture === "word-of-day"
-          ? { ...exercise, isWordOfDay: true, situation: "At work, describe a delay in one sentence." }
+          ? { ...exercise, isWordOfDay: true, situation: "One person signs every order, so the whole team is waiting.", prompt: "Write one sentence about this with \u201Cbottleneck\u201D." }
           : exercise,
       answer: null,
       summary: null,
@@ -1216,6 +1216,8 @@ function PracticeSessionBody({ client, initialFixture, expressionId }: PracticeS
       if (!initialFixture) clearPendingPracticeAnswer(id);
       setExercise(result.data.pendingFamiliarity.exercise);
       setAnswer(result.data.pendingFamiliarity.answer);
+      // Its answer is already counted; the word counts again once it is rated.
+      setCompleted((value) => Math.max(0, value - 1));
       setScreen({ name: "familiarity" });
       return;
     }
@@ -1839,8 +1841,10 @@ function PracticeSessionBody({ client, initialFixture, expressionId }: PracticeS
                   <p className={styles.eyebrow}>{TASK_CAPTIONS[exercise.taskType]}</p>
                   {showWordOfDay(exercise) ? <p className={styles.wordOfDay}>Word of the day</p> : null}
                   <h1 className={styles.exerciseWord}>{heading}</h1>
+                  {/* A sentence task names the meaning to use. */}
+                  {exercise.taskType === "use_in_sentence" && exercise.sentence ? <p className={styles.situation}>{exercise.sentence}</p> : null}
                 </div>
-                {exercise.sentence ? <p className={styles.contextBox}>{renderMarkedExpression(exercise.sentence, exercise.markedExpression)}</p> : null}
+                {exercise.taskType !== "use_in_sentence" && exercise.sentence ? <p className={styles.contextBox}>{renderMarkedExpression(exercise.sentence, exercise.markedExpression)}</p> : null}
                 {showWordOfDay(exercise) ? <p className={styles.situation}>{exercise.situation?.trim()}</p> : null}
                 <label className={styles.fieldLabel} htmlFor={recallId}>{exercise.prompt}</label>
               </>
@@ -1853,7 +1857,7 @@ function PracticeSessionBody({ client, initialFixture, expressionId }: PracticeS
                 {exercise.sentence ? (
                   <p className={exercise.taskType === "definition_match" ? styles.definition : styles.hero}>{renderSentence(exercise.sentence, exercise.markedExpression)}</p>
                 ) : null}
-                {exercise.taskType === "meaning_to_word" || exercise.taskType === "context_recall" ? (
+                {exercise.answerMode === "typed" ? (
                   <div className={styles.meaningCue}>
                     <p className={styles.sectionLabel}>Meaning</p>
                     <p className={styles.promptText}>{exercise.prompt}</p>

@@ -14,7 +14,7 @@
 
 .practice-summary-row {
   display: grid;
-  grid-template-columns: 28px minmax(0, 1fr) max-content;
+  grid-template-columns: 28px minmax(0, 1fr) fit-content(62%);
   align-items: center;
   column-gap: 14px;
   min-height: 60px;
@@ -70,7 +70,19 @@ summary.practice-summary-row:focus-visible {
   color: var(--color-ink-muted);
   font-size: 16px;
   text-align: right;
-  white-space: nowrap;
+}
+
+/* On a phone the word keeps its own line and the note goes under it. */
+@media (max-width: 560px) {
+  .practice-summary-row {
+    grid-template-columns: 28px minmax(0, 1fr);
+    padding: 12px 0;
+  }
+
+  .practice-summary-return {
+    grid-column: 2;
+    text-align: left;
+  }
 }
 
 .practice-summary-more {

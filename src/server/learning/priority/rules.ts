@@ -8,6 +8,7 @@ import {
   ERRORS_TO_STEP_DOWN,
   FIRST_PRODUCTIVE_RUNG,
   KNOWN_CHECK_DAYS,
+  MISSES_TO_LOWER_FAMILIARITY,
   REAL_USE_DAYS_GAP,
   REAL_USES_TO_ACTIVE,
   RUNG_MAX,
@@ -34,8 +35,16 @@ function addDays(from: Date, days: number): string {
   return new Date(from.getTime() + days * DAY_MS).toISOString();
 }
 
+// An answer about familiarity stops counting after this many misses since it was
+// given: the word is treated as "seen before" and gets easy tasks again. Only
+// real use or the learner's own answer calls a word "in use".
+export function familiarityAfterMisses<T extends string>(rating: T, misses: number): T | "seen_in_context" {
+  const knewIt = rating === "know_not_using" || rating === "actively_using";
+  return knewIt && misses >= MISSES_TO_LOWER_FAMILIARITY ? "seen_in_context" : rating;
+}
+
 // The next rung after a correct unassisted answer. Rung 1 is the entry rung;
-// assistance does not lift it.
+// assistance does not lift it. Practice picks the task by this rung.
 export function nextRungUp(rung: number): number {
   if (!Number.isFinite(rung)) return DEFAULT_RUNG;
   const current = clampRung(rung);
@@ -165,8 +174,10 @@ export function comebackAfter(
   return addDays(now, SUCCESS_INTERVAL_DAYS[intervalIndex]);
 }
 
-// One recorded answer. The engine persists the trailing unhinted-correct
-// streak; a wrong or hinted answer resets it there. Practice never activates.
+// One recorded answer. Only a clean right answer raises the rung: with a hint or
+// a slip ("almost") it stays, a miss or "I don't know" lowers it. The engine
+// persists the trailing unhinted-correct streak; a wrong or hinted answer resets
+// it there. Practice never activates.
 export function recordAnswer(
   input: AnswerInput,
   word: StoredWord,
@@ -184,7 +195,7 @@ export function recordAnswer(
   let rung = reacted.rung;
   if (reacted.rung === rung0) {
     if (input.correct) {
-      if (!input.usedHint) rung = nextRungUp(rung0);
+      if (!input.usedHint && input.aiVerdict !== "almost") rung = nextRungUp(rung0);
     } else if (input.reaction !== "too_hard") {
       rung = nextRungDown(rung0);
     }

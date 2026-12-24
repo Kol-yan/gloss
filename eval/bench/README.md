@@ -8,8 +8,8 @@ writes a Markdown summary and a JSONL file with one record per item.
 |---|---|---|
 | `proofread` | `data/proofread.jsonl`: 200 short emails, chats and notes (160 with typical non-native mistakes, 40 clean) | Edits against the expected minimal corrections: precision, recall, F1; clean texts that got an edit |
 | `dictation` | `data/dictation.jsonl`: 51 messy spoken transcripts | Normalized edit distance to the expected clean text; word preservation; whether the app accepts the answer |
-| `practice-output` | `data/practice-output.jsonl`: 24 learner answers in a Practice round, including "I don't know" | Verdict accuracy and false passes, plus the full feedback text a learner reads |
-| `practice-pool` | `data/practice-pool.jsonl`: 10 words, 7 with several meanings, each asked for one kind of task | Words with a usable round, exercises kept and dropped, and the reason for each drop |
+| `practice-output` | `data/practice-output.jsonl`: 60 learner answers in a Practice round, 5 of them "I don't know" | Verdict accuracy and false passes, plus the full feedback text a learner reads |
+| `practice-pool` | `data/practice-pool.jsonl`: 10 words, each asked for one kind of task, and 38 recorded tasks for the app's quality check | Words with a usable round, exercises kept and dropped with the reason; for a recorded task, whether the check shows a good one and drops a bad one |
 
 ## What it reuses from the app
 
@@ -75,6 +75,15 @@ META_API_KEY=... npx tsx eval/bench/run.ts --role proofread --provider meta --mo
 
 ```bash
 OPENROUTER_API_KEY=sk-or-v1-... npx tsx eval/bench/run.ts --role dictation --provider openrouter --model meta/muse-spark-1.3 --max-usd 1
+```
+
+**Muse Ember 1.1 against Muse Spark 1.3 through OpenRouter.** Run both on the
+same day, with the same cap and the same `--limit` if a run stops at the cap:
+
+```bash
+OPENROUTER_API_KEY=sk-or-v1-... npx tsx eval/bench/run.ts --role practice-output --provider openrouter --model meta/muse-ember-1.1 --max-usd 0.50
+OPENROUTER_API_KEY=sk-or-v1-... npx tsx eval/bench/run.ts --role practice-output --provider openrouter --model meta/muse-spark-1.3 --max-usd 0.50
+OPENROUTER_API_KEY=sk-or-v1-... npx tsx eval/bench/run.ts --role proofread --provider openrouter --model meta/muse-ember-1.1 --max-usd 0.50
 ```
 
 **DeepSeek or any other OpenAI-compatible endpoint** (direct API or a

@@ -1,11 +1,10 @@
 // Lesson composition around the words of the day.
 //
 // A word of the day that the learner has not used themself today gets one
-// own-sentence task in the lesson. Own-sentence tasks never stand next to each
-// other: quick tasks (choose, fill in, recall, word combinations) stand between
-// them. The last task is always one of them, so the lesson ends on a free
-// sentence the learner can also say aloud. An answer in the lesson is practice,
-// never own use: it cannot make a word active.
+// own-sentence task in the lesson. Quick tasks (choose, fill in, recall, word
+// combinations) come first and own sentences last (see orderByDifficulty), so
+// the lesson ends on a free sentence the learner can also say aloud. An answer
+// in the lesson is practice, never own use: it cannot make a word active.
 //
 // Without words of the day, or when the model that scores a free sentence is
 // not available, the session keeps the composition it had before this rule.
@@ -32,45 +31,10 @@ export const OWN_SENTENCE_TASK_TYPE = "use_in_sentence" as const;
 // place on them.
 export const DAILY_WORD_REPLACES_SLOTS = ["activate", "keep", "learn"] as const;
 
-// How many own-sentence tasks fit a lesson of `size` tasks without two of them
-// standing next to each other.
+// How many own-sentence tasks fit a lesson of `size` tasks: at most half of it.
 export function ownSentenceCapacity(size: number): number {
   const total = Math.max(0, Math.floor(Number.isFinite(size) ? size : 0));
   return total === 0 ? 0 : Math.max(1, Math.floor(total / 2));
-}
-
-// 1-based positions of the own-sentence tasks. The last one is always the last
-// task; the others are spread evenly before it with at least one quick task in
-// between. Eight tasks: one at 8; two at 4 and 8; three at 3, 6 and 8.
-export function ownSentencePositions(size: number, count: number): number[] {
-  const total = Math.max(0, Math.floor(Number.isFinite(size) ? size : 0));
-  const wanted = Math.max(0, Math.floor(Number.isFinite(count) ? count : 0));
-  const k = Math.min(wanted, ownSentenceCapacity(total));
-  return Array.from({ length: k }, (_, index) => total - Math.floor(((k - 1 - index) * total) / k));
-}
-
-export interface LessonSlot<T> {
-  item: T;
-  ownSentence: boolean;
-}
-
-// Puts the own-sentence items at their positions and fills the other places
-// with the quick items in the order given (the engine's order).
-export function arrangeLesson<T>(quick: readonly T[], own: readonly T[]): LessonSlot<T>[] {
-  const total = quick.length + own.length;
-  if (own.length > ownSentenceCapacity(total)) {
-    throw new RangeError("Too many own-sentence tasks for this lesson");
-  }
-  const positions = new Set(ownSentencePositions(total, own.length));
-  const lesson: LessonSlot<T>[] = [];
-  let nextQuick = 0;
-  let nextOwn = 0;
-  for (let position = 1; position <= total; position += 1) {
-    lesson.push(positions.has(position)
-      ? { item: own[nextOwn++], ownSentence: true }
-      : { item: quick[nextQuick++], ownSentence: false });
-  }
-  return lesson;
 }
 
 // The engine's words with each given word of the day included. A word the

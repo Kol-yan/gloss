@@ -374,6 +374,11 @@ describe("daily model usage", () => {
       const price = usagePriceForProviderModel("openrouter", "meta/muse-voice-transcribe-1.0");
       expect(price?.audio).toMatchObject({ microsPerSecond: 50, status: "known" });
       expect(usagePriceForProviderModel("openrouter", "meta/muse-spark-1.3")).toBeUndefined();
+      expect(usagePriceForProviderModel("openrouter", "meta/muse-ember-1.1")?.rates).toMatchObject({
+        freshInput: { microsPerMillionTokens: 70_000, status: "estimated" },
+        cacheRead: { microsPerMillionTokens: 2_000, status: "estimated" },
+        output: { microsPerMillionTokens: 350_000, status: "estimated" },
+      });
       const usage = normalizeProviderAudioUsage("openrouter", {
         text: "Hello", usage: { seconds: 2, cost: 0.0001 },
       }, price);

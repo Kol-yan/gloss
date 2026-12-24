@@ -7,7 +7,7 @@ const harness = vi.hoisted(() => ({
   failPoolCall: null as number | null,
   failPlanCall: null as number | null,
   planCalls: 0,
-  rejectOwnSentenceUniqueness: false,
+  situationQualityChecks: [] as boolean[],
   generationError: null as Error | null,
   fallbackRung: null as 1 | 2 | 3 | 4 | null,
   qualityChecks: [] as boolean[],
@@ -15,7 +15,7 @@ const harness = vi.hoisted(() => ({
   definitionQualityChecks: [] as boolean[],
   qualityInputs: [] as Array<{
     taskType: string; sentence: string; prompt: string; options: string[] | null; acceptedAnswers: string[] | null;
-    answer: string; example: string; candidateDefinition: string; hintSteps: string[];
+    answer: string; example: string; situation: string; candidateDefinition: string; hintSteps: string[];
   }>,
   acceptedAnswerOverride: null as string[] | null,
   fillAnswerOverride: null as string[] | null,
@@ -160,7 +160,7 @@ beforeEach(() => {
     const payload = JSON.parse(user.match(/<exercise_json>([\s\S]*?)<\/exercise_json>/)?.[1] ?? "{}") as {
       target?: string; meaning?: string; taskType?: string; sentence?: string; prompt?: string; options?: string[] | null;
       acceptedAnswers?: string[] | null; example?: string;
-      candidateDefinition?: string; hintSteps?: string[];
+      situation?: string; hints?: string[];
     };
     const options = Array.isArray(payload.options) ? payload.options
       : Array.isArray(payload.acceptedAnswers) ? payload.acceptedAnswers : [];
@@ -175,7 +175,8 @@ beforeEach(() => {
       answer,
       example: String(payload.example ?? ""),
       candidateDefinition: payload.taskType === "definition_match" ? String(payload.sentence ?? "") : "",
-      hintSteps: Array.isArray(payload.hintSteps) ? payload.hintSteps : [],
+      hintSteps: Array.isArray(payload.hints) ? payload.hints : [],
+      situation: String(payload.situation ?? ""),
     });
     const answerIndex = options.findIndex((option) => option === answer);
     const passes = harness.qualityChecks.length === 0 ? true : harness.qualityChecks.shift()!;
@@ -184,12 +185,14 @@ beforeEach(() => {
       : [answerIndex, answerIndex === 0 ? 1 : 0];
     return chatReply({
       fits: fittingOptionIndexes,
-      unique: harness.rejectOwnSentenceUniqueness && String(payload.prompt ?? "").startsWith("Write a sentence using")
-        ? false
-        : passes,
-      natural: true,
+      otherAnswers: passes ? [] : ["one", "two", "three", "four"],
+      objectKind: "none",
+      unclearWords: "",
       definition: harness.definitionQualityChecks.length === 0 ? true : harness.definitionQualityChecks.shift()!,
-      hints: harness.hintQualityChecks.length === 0 ? true : harness.hintQualityChecks.shift()!,
+      actualMeaning: "", definingWords: "",
+      solvable: true,
+      situationFits: !payload.situation || harness.situationQualityChecks.length === 0 ? true : harness.situationQualityChecks.shift()!,
+      badHints: harness.hintQualityChecks.length === 0 || harness.hintQualityChecks.shift()! ? [] : [0],
     });
   });
 });
@@ -213,6 +216,13 @@ function seedEngineWord(
     (expression_id, learner_id, text, normalized, source, status, band, rung, created_at, updated_at)
     VALUES (?, ?, ?, ?, ?, ?, 'core', ?, ?, ?)`)
     .run(expressionId, learnerId, text, normalizeWord(text), source, status, rung, now, now);
+}
+
+// The learner said they already use the word, so it stays on light tasks.
+function markInUse(learnerId: string, expressionId: string) {
+  const now = new Date().toISOString();
+  db().prepare(`INSERT INTO practice_word_familiarity (learner_id, expression_id, rating, first_seen_at, updated_at)
+    VALUES (?, ?, 'actively_using', ?, ?)`).run(learnerId, expressionId, now, now);
 }
 
 // Today's list is already chosen and empty, as for a learner with no eligible
@@ -279,7 +289,7 @@ beforeEach(() => {
   harness.afterTasks = [];
   harness.failGeneration = false;
   harness.failPoolCall = null;
-  harness.rejectOwnSentenceUniqueness = false;
+  harness.situationQualityChecks = [];
   harness.generationError = null;
   harness.fallbackRung = null;
   harness.qualityChecks = [];
@@ -382,7 +392,7 @@ describe("practice session API", () => {
       text: "resolve",
       meaning: "to find a solution to a problem",
     });
-    seedEngineWord(learner.learner.id, expressionId, "resolve", "ready", 1);
+    seedEngineWord(learner.learner.id, expressionId, "resolve", "ready", 3);
     db().prepare("UPDATE learners SET translation_language = 'es' WHERE id = ?").run(learner.learner.id);
     db().prepare(`INSERT INTO practice_word_data
       (learner_id, expression_id, origin, morphology, part_of_speech, collocations_json,
@@ -495,8 +505,11 @@ describe("practice session API", () => {
       return all;
     }, {}));
     expect(counts.length, JSON.stringify(rows.map((row) => effectiveTaskType(row)))).toBeGreaterThanOrEqual(3);
-    expect(Math.max(...counts), JSON.stringify(rows.map(effectiveTaskType))).toBeLessThanOrEqual(3);
+    expect(Math.max(...counts), JSON.stringify(rows.map(effectiveTaskType))).toBeLessThanOrEqual(4);
 
+    // A word the learner already described is not asked about again.
+    db().prepare(`UPDATE practice_session_items SET status = 'failed' WHERE session_id = ? AND learner_id = ?
+      AND expression_id NOT IN (?, ?, ?)`).run(session.sessionId, learner.learner.id, words[0], words[1], words[2]);
     const first = nextPracticeExercise(learner.learner.id, session.sessionId);
     expect(first.exercise?.familiarityQuestion).toBe(false);
     expect(first.pendingFamiliarity).toBeNull();
@@ -518,11 +531,11 @@ describe("practice session API", () => {
     const insertHistory = db().prepare(`INSERT INTO word_practice_events
       (id, learner_id, expression_id, rung, productive, correct, used_hint, reaction, created_at,
        task_type, hint_level, response_ms, ai_verdict)
-      VALUES (?, ?, ?, 3, 0, 1, 0, ?, ?, 'cloze', 0, 100, NULL)`);
+      VALUES (?, ?, ?, 1, 0, 1, 0, ?, ?, 'meaning_recognition', 0, 100, NULL)`);
     const expressions = cases.map((item, index) => {
       const text = `returning-session-word-${index + 1}`;
       const { expressionId } = seedExpression(learner.learner.id, { text, meaning: `meaning for word ${index + 1}` });
-      seedEngineWord(learner.learner.id, expressionId, text, "learning", 3);
+      seedEngineWord(learner.learner.id, expressionId, text, "learning", 1 + item.answers);
       db().prepare(`UPDATE word_progress SET answers = ?, correct_answers = ?
         WHERE learner_id = ? AND expression_id = ?`)
         .run(item.answers, item.answers, learner.learner.id, expressionId);
@@ -557,9 +570,11 @@ describe("practice session API", () => {
     expect(rows).toHaveLength(8);
     expect(rows.every((row) => expressions.includes(row.expression_id))).toBe(true);
     expect(counts.length).toBeGreaterThanOrEqual(3);
-    expect(Math.max(...counts)).toBeLessThanOrEqual(3);
-    expect(rows.map(effectiveTaskType)).toContain("collocation_fill");
-    expect(rows.some((row) => ["meaning_to_word", "context_recall", "example_completion"].includes(effectiveTaskType(row)))).toBe(true);
+    expect(Math.max(...counts)).toBeLessThanOrEqual(4);
+    const kindOf = (index: number) => effectiveTaskType(rows.find((row) => row.expression_id === expressions[index])!);
+    expect([2, 3].map(kindOf)).toEqual(["collocation_fill", "collocation_fill"]);
+    // After one and three meetings a word the learner did not know is still chosen, not written.
+    expect([4, 5].map(kindOf)).toEqual(["definition_match", "cloze"]);
   });
 
   it("varies an ordinary repeat session of legacy words first journaled on rung 3", async () => {
@@ -568,7 +583,7 @@ describe("practice session API", () => {
     const expressions = answerCounts.map((answers, index) => {
       const text = `legacy-repeat-word-${index + 1}`;
       const { expressionId } = seedExpression(learner.learner.id, { text, meaning: `meaning for legacy word ${index + 1}` });
-      seedEngineWord(learner.learner.id, expressionId, text, "learning", 3);
+      seedEngineWord(learner.learner.id, expressionId, text, "learning", 1 + answers);
       db().prepare(`UPDATE word_progress SET answers = ?, correct_answers = ?
         WHERE learner_id = ? AND expression_id = ?`)
         .run(answers, answers, learner.learner.id, expressionId);
@@ -602,7 +617,7 @@ describe("practice session API", () => {
     expect(Math.max(...counts), JSON.stringify({ plannedKinds, actual: rows.map(effectiveTaskType) })).toBeLessThanOrEqual(3);
   });
 
-  it("varies the session after Word Check when first journaled rungs differ", async () => {
+  it("keeps words marked not sure in Word Check on recognition, in both kinds", async () => {
     const learner = login();
     const rungCycle = [1, 2, 3] as const;
     // Word Check words have no expressions row; the mock pool reads their curated starter entry.
@@ -628,8 +643,9 @@ describe("practice session API", () => {
     }, {}));
     expect(rows).toHaveLength(8);
     expect(rows.every((row) => words.includes(row.expression_id))).toBe(true);
-    expect(counts.length).toBeGreaterThanOrEqual(3);
-    expect(Math.max(...counts)).toBeLessThanOrEqual(3);
+    // The second meeting with a word the learner was not sure about.
+    expect(rows.every((row) => ["meaning_recognition", "definition_match"].includes(effectiveTaskType(row)))).toBe(true);
+    expect(counts).toHaveLength(2);
   });
 
   it("shows the first exercise while the second is still preparing", async () => {
@@ -709,7 +725,7 @@ describe("practice session API", () => {
     expect(harness.qualityInputs.every((input) => input.acceptedAnswers?.length === 1)).toBe(true);
   });
 
-  it("does not reissue a hint rejected by quality checks after fallback or resume", async () => {
+  it("keeps a good task without its bad hint, also after a resume", async () => {
     const learner = login();
     const { expressionId } = seedExpression(learner.learner.id, {
       text: "loss", meaning: "the fact of no longer having something",
@@ -721,17 +737,17 @@ describe("practice session API", () => {
        confusables_json, translation, source, updated_at)
       VALUES (?, ?, NULL, ?, 'noun', '[]', '[]', NULL, 'fallback', ?)`)
       .run(learner.learner.id, expressionId, morphology, new Date().toISOString());
-    harness.qualityChecks = [true, true, true];
-    harness.hintQualityChecks = [false, false, false];
+    harness.qualityChecks = [true];
+    harness.hintQualityChecks = [false];
 
     const session = preparePracticeSession(learner.learner, { requestId: crypto.randomUUID(), size: 1 });
     await continuePracticePreparation(learner.learner.id, session.sessionId, { provider: "meta" });
 
-    expect(harness.qualityInputs).toHaveLength(3);
+    expect(harness.qualityInputs).toHaveLength(1);
     expect(harness.qualityInputs.every((input) =>
       input.hintSteps.includes(`Word structure: ${morphology}`))).toBe(true);
     const issued = nextPracticeExercise(learner.learner.id, session.sessionId).exercise;
-    expect(issued).toMatchObject({ taskType: "definition_match", isFallback: true, hintStepCount: 0 });
+    expect(issued).toMatchObject({ taskType: "meaning_recognition", isFallback: false, hintStepCount: 0 });
 
     const row = db().prepare(`SELECT exercise_json FROM practice_session_items
       WHERE learner_id = ? AND session_id = ?`).get(learner.learner.id, session.sessionId) as { exercise_json: string };
@@ -777,7 +793,7 @@ describe("practice session API", () => {
       post({ exerciseId: exercise?.exerciseId, answer: submitted, usedHint: true }), params(session.sessionId),
     ));
     expect(answer.answer.correct).toBe(expectedCorrect);
-    if (!expectedCorrect) expect(answer.answer.feedback).toContain("doesn't fit this task");
+    if (!expectedCorrect) expect(answer.answer.feedback).toBe("The expression here is \u201Cadapt\u201D.");
     if (expectedCorrect && submitted !== "adpat") {
       // Correct typed fallback without server/AI feedback: a neutral,
       // substantive line that does not repeat the learner's answer (shown
@@ -860,13 +876,14 @@ describe("practice session API", () => {
     expect(harness.qualityInputs).toEqual(Array.from({ length: 3 }, () => ({
       taskType: "collocation_fill",
       sentence: "They can ___ this issue before Friday.",
-      prompt: "Complete the phrase with an answer that fits.",
+      prompt: "",
       options: null,
       acceptedAnswers: ["resolve"],
       answer: "resolve",
-      example: "They can resolve this issue before Friday.",
+      example: "",
+      situation: "",
       candidateDefinition: "",
-      hintSteps: [],
+      hintSteps: ["Common phrases: \u2026 an issue"],
     })));
     const item = db().prepare(`SELECT task_type FROM practice_session_items
       WHERE learner_id = ? AND session_id = ?`).get(learner.learner.id, session.sessionId);
@@ -1615,13 +1632,6 @@ describe("practice session API", () => {
     expect(finishPracticeSession(learner.learner.id, second.sessionId).showToolsInvitation).toBe(false);
     db().prepare("UPDATE word_progress SET next_at = NULL WHERE learner_id = ? AND expression_id = ?")
       .run(learner.learner.id, expressionId);
-    // Determinism (wave119 L attempt 3): starter replenish inside prepare
-    // may enrol transparent seeds that occasionally win this single slot
-    // (routing to use_in_sentence), and the session-level output conversion
-    // after the previous define_in_own_words also yields use_in_sentence
-    // for "focus" itself, hashed from the random session id. Both outcomes
-    // are legitimate; pinning one exact type was flaky (~3/10). The two
-    // legitimate types are asserted instead.
     db().prepare("DELETE FROM word_progress WHERE learner_id = ? AND expression_id != ?")
       .run(learner.learner.id, expressionId);
     db().prepare(`UPDATE word_practice_events SET reaction = 'too_hard'
@@ -1629,15 +1639,16 @@ describe("practice session API", () => {
         ORDER BY created_at DESC, rowid DESC LIMIT 1)`)
       .run(learner.learner.id, expressionId);
 
-    const third = preparePracticeSession(learner.learner, { requestId: crypto.randomUUID(), size: 1 });
+    const third = preparePracticeSession(learner.learner, { requestId: crypto.randomUUID(), size: 1, expressionId });
     await (await import("@/server/practice/sessions")).continuePracticePreparation(learner.learner.id, third.sessionId, { provider: "meta" });
-    expect(["cloze", "use_in_sentence"]).toContain(nextPracticeExercise(learner.learner.id, third.sessionId).exercise?.taskType);
+    expect(nextPracticeExercise(learner.learner.id, third.sessionId).exercise?.taskType).toBe("cloze");
   });
 
   it("keeps actively used words on light practice while preserving the word adapter", async () => {
     const learner = login();
     const { expressionId } = seedExpression(learner.learner.id, { text: "careful" });
     seedEngineWord(learner.learner.id, expressionId, "careful", "active", 4);
+    markInUse(learner.learner.id, expressionId);
     const requestId = crypto.randomUUID();
     const prepared = await responseJson<PracticeSessionReadiness>(await prepareRoute(post({ requestId, size: 1 })));
     expect(prepared).toMatchObject({ ready: 0, total: 1, status: "preparing", canStart: false });
@@ -1675,7 +1686,7 @@ describe("practice session API", () => {
       learner.learner.id, prepared.sessionId, { provider: "meta" },
     );
     const next = nextPracticeExercise(learner.learner.id, prepared.sessionId);
-    expect(next.exercise?.taskType).toBe("cloze");
+    expect(next.exercise?.taskType).toBe("meaning_recognition");
     const response = await answerRoute(post({ exerciseId: next.exercise?.exerciseId, answer: "", usedHint: false, dontKnow: true }), params(prepared.sessionId));
     expect(response.status).toBe(200);
     const body = await responseJson(response) as { answer: { correct: boolean; correctAnswer?: string; example: string } };
@@ -1693,6 +1704,7 @@ describe("practice session API", () => {
     const learner = login();
     const { expressionId } = seedExpression(learner.learner.id, { text: "careful", meaning: "paying attention" });
     seedEngineWord(learner.learner.id, expressionId, "careful", "active", 4);
+    markInUse(learner.learner.id, expressionId);
     harness.fallbackRung = 1;
     const prepared = preparePracticeSession(learner.learner, { requestId: crypto.randomUUID(), size: 1 });
     await (await import("@/server/practice/sessions")).continuePracticePreparation(
@@ -1712,6 +1724,7 @@ describe("practice session API", () => {
     const learner = login();
     const { expressionId } = seedExpression(learner.learner.id, { text: "careful", meaning: "paying attention" });
     seedEngineWord(learner.learner.id, expressionId, "careful", "active", 6);
+    markInUse(learner.learner.id, expressionId);
     const prepared = preparePracticeSession(learner.learner, { requestId: crypto.randomUUID(), size: 1 });
     expect(db().prepare("SELECT start_rung FROM practice_session_items WHERE learner_id = ? AND session_id = ?")
       .get(learner.learner.id, prepared.sessionId)).toEqual({ start_rung: 6 });
@@ -1762,6 +1775,7 @@ describe("practice session API", () => {
     for (const text of texts) {
       const { expressionId } = seedExpression(learner.learner.id, { text, meaning: `private meaning of ${text}` });
       seedEngineWord(learner.learner.id, expressionId, text, "active", 2);
+      markInUse(learner.learner.id, expressionId);
     }
     const prepared = preparePracticeSession(learner.learner, { requestId: crypto.randomUUID(), size: 3 });
     expect(prepared.total).toBe(3);
@@ -2025,13 +2039,21 @@ describe("lesson around the words of the day", () => {
   const ownSentencePositions = (rows: LessonRow[]) =>
     rows.flatMap((row, index) => row.kind === "use_in_sentence" ? [index + 1] : []);
 
+  function expectNoLongRun(rows: LessonRow[]) {
+    for (let index = 2; index < rows.length; index += 1) {
+      expect(new Set(rows.slice(index - 2, index + 1).map((row) => row.kind)).size, rows.map((row) => row.kind).join()).toBeGreaterThan(1);
+    }
+  }
+
   function expectLessonShape(rows: LessonRow[], ownCount: number) {
     expect(rows).toHaveLength(8);
     const positions = ownSentencePositions(rows);
     expect(positions).toHaveLength(ownCount);
-    for (let index = 1; index < positions.length; index += 1) {
-      expect(positions[index] - positions[index - 1]).toBeGreaterThan(1);
-    }
+    expectNoLongRun(rows);
+    // Easy first: the round opens with a choice, and own sentences come after
+    // the first tasks.
+    expect(rows[0].answerMode).toBe("choice");
+    if (ownCount > 0) expect(positions[0]).toBeGreaterThanOrEqual(5);
     if (ownCount > 0) {
       expect(positions.at(-1)).toBe(8);
       expect(rows.at(-1)).toMatchObject({ kind: "use_in_sentence", answerMode: "output" });
@@ -2079,7 +2101,7 @@ describe("lesson around the words of the day", () => {
     }
   });
 
-  it("gives each of three unused words of the day an own-sentence task at places 3, 6 and 8", async () => {
+  it("gives each of three unused words of the day an own-sentence task near the end", async () => {
     const { learner, ids } = seedLearnerDay();
     const daily = dailyIds(learner);
     expect(new Set(daily)).toEqual(new Set(ids.slice(0, 3)));
@@ -2087,7 +2109,7 @@ describe("lesson around the words of the day", () => {
     const { rows } = await prepareLesson(learner);
     printLesson("three unused words of the day", rows, daily, []);
     expectLessonShape(rows, 3);
-    expect(ownSentencePositions(rows)).toEqual([3, 6, 8]);
+    expect(ownSentencePositions(rows)).toEqual([5, 7, 8]);
     expect(new Set(rows.filter((row) => row.kind === "use_in_sentence").map((row) => row.id))).toEqual(new Set(daily));
   });
 
@@ -2100,7 +2122,7 @@ describe("lesson around the words of the day", () => {
     const { rows } = await prepareLesson(learner);
     printLesson("one word of the day used today", rows, daily, [daily[0]]);
     expectLessonShape(rows, 2);
-    expect(ownSentencePositions(rows)).toEqual([4, 8]);
+    expect(ownSentencePositions(rows)).toEqual([7, 8]);
     expect(rows.filter((row) => row.kind === "use_in_sentence").map((row) => row.id).sort())
       .toEqual(daily.slice(1).sort());
   });
@@ -2129,18 +2151,24 @@ describe("lesson around the words of the day", () => {
     expect(rows.every((row) => row.answerMode !== "output")).toBe(true);
   });
 
-  it("keeps daily own-sentence tasks instead of falling back when uniqueness cannot be proved", async () => {
+  it("tries the next situation when one does not fit the word, and logs why", async () => {
     const { learner } = seedLearnerDay();
-    harness.rejectOwnSentenceUniqueness = true;
+    harness.situationQualityChecks = [false];
+    const info = vi.spyOn(console, "info").mockImplementation(() => undefined);
 
     const { rows } = await prepareLesson(learner);
     printLesson("three daily own-sentence tasks with open-answer quality judgments", rows, dailyIds(learner), []);
     expectLessonShape(rows, 3);
-    expect(ownSentencePositions(rows)).toEqual([3, 6, 8]);
+    expect(ownSentencePositions(rows)).toEqual([5, 7, 8]);
     const ownTasks = rows.filter((row) => row.kind === "use_in_sentence");
     expect(ownTasks.every((row) => !row.isFallback && row.isWordOfDay && row.situation)).toBe(true);
-    const qualityCalls = harness.qualityInputs.filter((input) => input.prompt.startsWith("Write a sentence using"));
-    expect(qualityCalls).toHaveLength(3);
+    expect(harness.qualityInputs.filter((input) => input.situation)).toHaveLength(4);
+    const lines = info.mock.calls.filter(([label]) => label === "[gloss] practice task not shown").map(([, body]) => JSON.parse(String(body)));
+    info.mockRestore();
+    expect(lines).toEqual([{
+      step: "quality_check", sessionId: expect.any(String), itemId: expect.any(String),
+      taskType: "use_in_sentence", reasons: ["situation_does_not_fit"],
+    }]);
   });
 
   it("rebuilds an introduction-prepared lesson after a daily word is used", async () => {
@@ -2165,7 +2193,7 @@ describe("lesson around the words of the day", () => {
     expect(ownRows.map((row) => row.id).sort()).toEqual(daily.slice(1).sort());
     const positions = ownSentencePositions(rebuilt.rows);
     expect(positions).toHaveLength(2);
-    expect(positions[1] - positions[0]).toBeGreaterThan(1);
+    expectNoLongRun(rebuilt.rows);
     expect(rebuilt.rows.at(-1)).toMatchObject({ kind: "use_in_sentence", answerMode: "output" });
     expect(rebuilt.rows.filter((row) => row.kind !== "use_in_sentence").every((row) => row.answerMode !== "output")).toBe(true);
   });
@@ -2199,7 +2227,8 @@ describe("lesson around the words of the day", () => {
     db().exec("RELEASE engine_choice");
 
     const { rows } = await prepareLesson(learner, now);
-    expect(rows.map((row) => row.id)).toEqual(engineOrder);
+    expect(rows.map((row) => row.id).sort()).toEqual([...engineOrder].sort());
+    expectNoLongRun(rows);
     expect(ownSentencePositions(rows)).toEqual([]);
   });
 
@@ -2321,10 +2350,12 @@ describe("lesson around the words of the day", () => {
     const secondRows = db().prepare(`SELECT expression_id AS id, task_type AS kind
       FROM practice_session_items WHERE learner_id = ? AND session_id = ? ORDER BY ordinal`)
       .all(learner.learner.id, second.sessionId) as Array<{ id: string; kind: string }>;
-    const secondOwnSentence = secondRows.filter((row) => row.kind === "use_in_sentence");
+    // The same words again, on an easier task: the learner did not know them.
     expect(secondRows).toHaveLength(8);
-    expect(secondOwnSentence).toHaveLength(3);
-    expect(new Set(secondOwnSentence.map((row) => row.id))).toEqual(new Set(daily));
+    const again = secondRows.filter((row) => daily.includes(row.id));
+    expect(again).toHaveLength(3);
+    expect(again.map((row) => row.kind)).not.toContain("define_in_own_words");
+    expect(again.map((row) => row.kind)).not.toContain("use_in_sentence");
   });
 });
 
@@ -2400,7 +2431,7 @@ describe("skipping a task and the per-word round summary", () => {
     const summary = await finish(prepared.sessionId);
     expect(summary.skipped).toBeUndefined();
     expect(summary.words).toEqual([expect.objectContaining({
-      word: "resolve", outcome: "missed", note: "Marked as not known", comesBackText: "later today", checked: true,
+      word: "resolve", outcome: "missed", note: "You did not know it yet", comesBackText: "later today", checked: true,
     })]);
   });
 });

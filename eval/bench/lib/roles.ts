@@ -5,7 +5,7 @@ import { z } from "zod";
 import { normalizeText, splitSentences } from "@/lib/text";
 import { buildCleanupMessages, DICTATION_CLEANUP_VERSION, DICTATION_JSON_SCHEMA, parseCleanup } from "@/server/dictation/service";
 import { parseModelJson } from "@/server/models/json";
-import { DICTATION_CLEANUP_ROLE, PRACTICE_GENERATION_ROLE, PRACTICE_OUTPUT_ROLE, PROOFREAD_ROLE } from "@/server/models/roles";
+import { DICTATION_CLEANUP_ROLE, PRACTICE_GENERATION_ROLE, PRACTICE_QUALITY_ROLE, PRACTICE_OUTPUT_ROLE, PROOFREAD_ROLE } from "@/server/models/roles";
 import {
   buildPoolMessages,
   inspectBundle,
@@ -18,6 +18,8 @@ import {
   PRACTICE_OUTPUT_JSON_SCHEMA,
   PRACTICE_OUTPUT_PROMPT_VERSION,
 } from "@/server/practice/output-evaluation";
+import { givesMeaningAway } from "@/server/practice/content-rules";
+import { buildQualityMessages, parseQuality, practiceQualitySchema, type CheckedExercise } from "@/server/practice/quality-check";
 import { curatedExampleFor } from "@/server/practice/senses";
 import { buildPracticeFeedbackLines } from "@/server/practice/sessions";
 import { resolveProofread } from "@/server/proofread/edits";
@@ -155,7 +157,7 @@ const practiceOutput: RoleAdapter<"practice-output"> = {
         card: { verdict: "fail", feedback: "", gotIt: "", fix: "", polish: "", example: curated },
       };
     }
-    const evaluation = content === null ? null : parsePracticeOutput(content, item.taskType);
+    const evaluation = content === null ? null : parsePracticeOutput(content, { ...item, response: item.answer });
     if (!evaluation || evaluation.verdict === "unavailable") {
       return { role: "practice-output", valid: false, acceptable: false, card: null };
     }
@@ -175,11 +177,33 @@ const practiceOutput: RoleAdapter<"practice-output"> = {
   },
 };
 
+function recordedTask({ recorded, meaning, expression }: PracticePoolItem): CheckedExercise | null {
+  if (!recorded) return null;
+  return {
+    taskType: recorded.taskType, sentence: recorded.sentence, situation: recorded.situation ?? null, isWordOfDay: true,
+    options: recorded.options ?? null, acceptedAnswers: recorded.acceptedAnswers ?? null, hintSteps: recorded.hints ?? [],
+    answer: recorded.taskType === "meaning_recognition" ? meaning : expression,
+  };
+}
+
 const practicePool: RoleAdapter<"practice-pool"> = {
   role: "practice-pool",
   promptVersion: PRACTICE_POOL_PROMPT_VERSION,
   defaultTier: PRACTICE_GENERATION_ROLE.tier,
   request(item: PracticePoolItem, tier) {
+    const task = recordedTask(item);
+    if (task) {
+      return {
+        kind: "practice",
+        reservationRole: "practice_quality",
+        tier,
+        messages: buildQualityMessages({ target: item.expression, meaning: item.meaning, exercise: task }),
+        jsonSchema: practiceQualitySchema(task, item.meaning),
+        maxTokens: PRACTICE_QUALITY_ROLE.maxTokens,
+        temperature: PRACTICE_QUALITY_ROLE.temperature,
+        reasoningEffort: PRACTICE_QUALITY_ROLE.reasoningEffort,
+      };
+    }
     return {
       kind: "practice",
       reservationRole: "practice_pool",
@@ -193,6 +217,23 @@ const practicePool: RoleAdapter<"practice-pool"> = {
   },
   judge(item: PracticePoolItem, content) {
     if (content === null) return { role: "practice-pool", valid: false, accepted: [], rejected: [] };
+    const task = recordedTask(item);
+    if (task) {
+      const verdict = parseQuality(content, task, item.meaning);
+      // The app's own rule comes before the model's check, for the same tasks.
+      const explains = task.taskType !== "definition_match" && givesMeaningAway(task.sentence, item.expression, item.meaning);
+      const shown = verdict?.reasons.length === 0 && !explains;
+      const { sentence, situation, options, expected } = item.recorded!;
+      const right = verdict !== null && shown === (expected === "show");
+      return {
+        role: "practice-pool",
+        valid: verdict !== null,
+        accepted: right ? [{ rung: item.rung, sentence: sentence || (situation ?? ""), senseContext: "", options: options ?? null, answer: task.answer, hint: "", example: "" }] : [],
+        rejected: verdict === null || right ? [] : [{
+          reason: shown ? "wrongly_shown" : `wrongly_dropped (${verdict.reasons.join(" ")})`, rung: item.rung, text: sentence || (situation ?? ""),
+        }],
+      };
+    }
     const { bundle, accepted, rejections } = inspectBundle(content, item.expression, item.meaning, new Set(), item.rung);
     const raw = (parseModelJson(content) as { exercises?: unknown[] } | undefined)?.exercises ?? [];
     return {

@@ -35,7 +35,7 @@ describe("practice summary", () => {
       { word: "carry out", beforeStatus: "learning", status: "learning", comesBackText: "Comes back next round", checked: false, outcome: "skipped" },
     ]);
     for (const label of ["Correct", "Not quite", "Almost", "Not counted"]) expect(html).toContain(`aria-label="${label}"`);
-    expect(html).toContain(">next round<");
+    expect(html).toContain(">back next round<");
   });
 
   it("opens a row to the meaning and the example with the word marked", () => {

@@ -91,11 +91,11 @@ describe("practice session UI", () => {
 
   it("gives every task type its own caption and clear instruction", () => {
     const cases = [
-      ["cloze", "Complete the sentence", "Choose the expression that completes the sentence."],
+      ["cloze", "Complete the sentence", "Choose the missing expression."],
       ["meaning-recognition", "Meaning in context", "Choose the meaning of the highlighted expression."],
-      ["definition-match", "Match the definition", "Choose the expression that matches the meaning."],
-      ["collocation-fill", "Complete the phrase", "Complete the phrase with the expression that fits."],
-      ["meaning-to-word", "Recall the expression", "Write the expression that matches the meaning."],
+      ["definition-match", "Match the definition", "Choose the expression it describes."],
+      ["collocation-fill", "Complete the sentence", "Write the missing expression."],
+      ["meaning-to-word", "Recall the expression", "Write the expression with this meaning."],
       ["define-in-own-words", "Explain in your own words", "What does it mean? Use your own words."],
       ["use-in-sentence", "Use it in a sentence", "Write one sentence with this expression."],
     ] as const;
@@ -219,7 +219,7 @@ describe("practice session UI", () => {
   it("marks the word of the day with its situation only on eligible own-sentence tasks", () => {
     const html = renderFixture("word-of-day");
     expect(html).toContain("Word of the day");
-    expect(html).toContain("At work, describe a delay in one sentence.");
+    expect(html).toContain("One person signs every order, so the whole team is waiting.");
     expect(renderFixture("use-in-sentence")).not.toContain("Word of the day");
     expect(renderFixture("define-in-own-words")).not.toContain("Word of the day");
     expect(renderFixture("cloze")).not.toContain("Word of the day");
@@ -354,7 +354,8 @@ describe("practice session UI", () => {
     for (const exercise of practiceFixtureExercises) {
       if (exercise.taskType === "meaning_recognition") expect(exercise.markedExpression).not.toBeNull();
       if (exercise.answerMode === "output") {
-        expect(exercise.sentence).toBe("");
+        // A sentence task shows the meaning to use; an explanation never does.
+        expect(exercise.sentence).toBe(exercise.taskType === "use_in_sentence" ? exercise.meaning : "");
         expect(exercise.instruction).toContain(exercise.word);
       }
     }

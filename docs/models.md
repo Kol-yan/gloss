@@ -47,7 +47,14 @@ and suggested rewrite, and code computes the verdict.
 
 - **Open-ended word-engine tasks.** The model checks a definition or sentence
   using a three- or four-item checklist. Code maps the checklist to pass, almost,
-  or fail.
+  or fail. A sentence with another real meaning of the expression passes, and the
+  answer names the meaning practiced here.
+- **Advice keeps the expression.** Code drops a line that tells the learner to
+  replace the practiced expression or that says the opposite of the verdict, and
+  shows a fixed line instead.
+- **Rejected tasks.** A generated task that fails the quality check is not shown.
+  The server log line `practice task not shown` names the rule it broke, without
+  the task or the learner's text.
 - **Model and settings:** the fast tier, because the learner is waiting: 4,096
   output tokens including reasoning, reasoning effort `medium`, temperature 0. The
   check is given up after 14 seconds, and the answer is shown as not checked.
@@ -74,6 +81,21 @@ and `muse-ember-1.1` are the only Meta text IDs used. Ember 1.0 stays unpriced
 in the reservation table because its price has two tiers (up to 200K input
 tokens $0.10/$0.50, above that $0.30/$1.50), which a single table rate cannot
 bound safely; BYOK use is unaffected.
+
+OpenRouter offers the same model as `meta/muse-ember-1.1` for Writing and
+Practice, at $0.07 input, $0.35 output and $0.002 cached input per 1M tokens.
+All three upstreams it lists (Azure, Google and Meta) charge that rate
+([endpoint list](https://openrouter.ai/api/v1/models/meta/muse-ember-1.1/endpoints),
+checked 2026-12-24). The defaults did not change: Writing starts on GPT-OSS 120B
+and Practice on Muse Spark 1.3. Practice moves to Ember only after a bench run
+on the same day and data shows no false passes, at least as many right verdicts
+as Spark and answers that are no slower.
+
+Muse Spark 1.3 through OpenRouter is no longer offered for Writing, because Ember
+does that job at a small part of the price. A saved Spark choice keeps working
+and stays visible in settings until the person picks another model. In the
+catalog this is `retiredFor`: the model still serves the task, but only people
+who already chose it see it there.
 
 ## Fast tier: cleaning up dictation
 
@@ -142,7 +164,7 @@ table in
 | Model | Input, USD per 1M tokens | Output, USD per 1M tokens |
 |---|---|---|
 | Muse Spark 1.3 | 1.25 | 4.25 |
-| Muse Ember 1.1 | 0.07 | 0.35 |
+| Muse Ember 1.1, from Meta or through OpenRouter | 0.07 | 0.35 |
 | Muse Ember 1.0, up to 200K input tokens (higher rates above that) | 0.10 | 0.50 |
 | `openai/gpt-oss-120b`, range of listed providers | 0.03–0.35 | 0.107–0.95 |
 | `openai/gpt-oss-120b`, bound used for reservations | 0.70 | 1.90 |

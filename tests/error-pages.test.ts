@@ -26,6 +26,7 @@ describe("error pages", () => {
     const html = renderToStaticMarkup(createElement(NotFound));
     expect(html).toContain("There is nothing here.");
     expect(html).toContain('href="/"');
+    expect(html).toContain('href="/install"');
   });
 });
 

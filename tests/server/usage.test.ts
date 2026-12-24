@@ -802,13 +802,14 @@ describe("cacheHitRateByConnection", () => {
 
 describe("usage price table", () => {
   it("records unit, source, checked date and explicit status for every model rate", () => {
-    for (const price of Object.values(USAGE_PRICES)) {
+    for (const [key, price] of Object.entries(USAGE_PRICES)) {
+      const checkedOn = key === "openrouter:meta/muse-ember-1.1" ? "2026-12-24" : "2026-11-17";
       expect(price.unit).toBe("micro-USD per million tokens");
       for (const rate of Object.values(price.rates)) {
         expect(rate).toMatchObject({
           unit: "micro-USD per million tokens",
           sourceUrl: expect.stringMatching(/^https:\/\//),
-          checkedOn: "2026-11-17",
+          checkedOn,
         });
         expect(["known", "estimated", "unknown"]).toContain(rate.status);
         if (rate.status === "unknown") expect(rate.microsPerMillionTokens).toBeNull();

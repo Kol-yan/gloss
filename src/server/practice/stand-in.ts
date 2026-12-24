@@ -66,6 +66,8 @@ function pickMeanings(entries: StarterEntry[], meaning: string): string[] {
 
 export function standInTasks(input: {
   expressionId: string; target: string; meaning: string; taskType: PracticeTaskType;
+  // The kind of task the word had last time; another one goes first.
+  lastTaskType?: PracticeTaskType | null;
 }): StandInTask[] {
   const { expressionId, target, taskType } = input;
   const meaning = input.meaning.trim();
@@ -96,5 +98,15 @@ export function standInTasks(input: {
       else tasks.push(recognition);
     }
   }
+  // Some meanings repeat the word, and some words have no example. The word on
+  // its own can still be asked about, so nobody starts with a free answer.
+  if (meaning && tasks.length === 0) {
+    const meanings = pickMeanings(otherEntries(expressionId, target, meaning), meaning);
+    if (meanings.length === 3) tasks.push({ taskType: "meaning_recognition", exercise: {
+      ...base, rung: 1, sentence: target, prompt: "What does the highlighted expression mean?",
+      options: [meaning, ...meanings], answer: meaning, example: "",
+    } });
+  }
+  tasks.sort((a, b) => Number(a.taskType === input.lastTaskType) - Number(b.taskType === input.lastTaskType));
   return [...tasks, output("define_in_own_words")];
 }

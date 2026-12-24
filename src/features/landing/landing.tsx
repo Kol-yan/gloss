@@ -11,10 +11,10 @@ const EXAMPLE = {
   answer: "Could we push back the start date until next Thursday?",
 } as const;
 import { CaptureHandoff } from "./capture-handoff";
+import { GITHUB, MACOS_MINIMUM, STAGE } from "./facts";
+import { HashScroll } from "./hash-scroll";
 import { HeroLoop } from "./hero-loop";
 import "./landing.css";
-
-const GITHUB = "https://github.com/Kol-yan/gloss";
 
 // Each tile shows a real gloss screen with the whole sentence inside it, never cut at an edge.
 const BLOCKS = [
@@ -27,7 +27,7 @@ const TOOLS = [
   {
     icon: "laptop",
     title: "Mac app",
-    line: "alpha for Apple silicon — check and dictate in other apps",
+    line: `${STAGE} for Apple silicon — check and dictate in other apps`,
     href: "/download/mac",
     label: "Get the Mac app",
     action: "Get",
@@ -35,7 +35,7 @@ const TOOLS = [
   {
     icon: "browser",
     title: "Chrome extension",
-    line: "alpha — checks supported text fields as you type",
+    line: `${STAGE} — checks supported text fields as you type`,
     href: "/download/extension",
     label: "Get the Chrome extension",
     action: "Get",
@@ -56,6 +56,7 @@ export function Landing({ demo = false }: { demo?: boolean }) {
   return (
     <div className="landing">
       {demo ? <CaptureHandoff /> : null}
+      <HashScroll />
       <section className="landing-hero" aria-labelledby="landing-headline">
         <div className="landing-inner">
           <Link href="/" className="landing-lockup" aria-label="gloss home">
@@ -63,18 +64,24 @@ export function Landing({ demo = false }: { demo?: boolean }) {
           </Link>
           <h1 id="landing-headline">Write it right. Then make the words your own.</h1>
           <p className="landing-lede">
+            <span className="landing-for">For people who write in English as a second language.</span>{" "}
             <BrandedText text="gloss checks your English as you type, in the browser and on your Mac, and turns words from your own writing into practice." />
           </p>
-          <div className="landing-actions">
+          {/* CSS shows one of the two: a phone or tablet cannot run the Mac app. */}
+          <div className="landing-actions landing-handheld">
+            <p>gloss runs on a Mac and in Chrome on a computer.</p>
+            <a href={GITHUB} className={buttonClasses("primary", "md")}>See the code on GitHub</a>
+          </div>
+          <div className="landing-actions landing-computer">
             <Link href="/install#mac" className={buttonClasses("primary", "md")}>Get gloss for Mac</Link>
             <a href="#tools" className={buttonClasses("quiet", "md", "landing-scroll")}>All downloads</a>
           </div>
           <p className="landing-quiet">Free local grammar checks · Open source · Bring your own AI key for cloud features</p>
-          <p className="landing-practice">
-            Short vocabulary practice: write, save the words gloss picks out, then recall them
-            from memory in quick rounds. Practice needs your own AI key and runs in the Mac app
-            or on <a href={`${GITHUB}#run-it-locally`}>your own computer or server</a>.
-          </p>
+          <ul className="landing-needs">
+            <li><b>Without a key:</b> grammar, spelling and punctuation checks on your device.</li>
+            <li><b>With your own AI key in the Mac app:</b> AI suggestions, dictation and practice.</li>
+            <li><b>Mac app:</b> macOS {MACOS_MINIMUM} or later, Apple silicon (M1 or newer).</li>
+          </ul>
         </div>
         <HeroLoop />
       </section>
@@ -100,7 +107,7 @@ export function Landing({ demo = false }: { demo?: boolean }) {
       <section aria-labelledby="landing-learn-title" className="landing-learn">
         <div className="landing-inner">
           <h2 id="landing-learn-title">Turn the words you know into words you use.</h2>
-          <p className="landing-practice">A word you save from your own English writing comes back here: first recognize it, then recall it from a situation and use it in a sentence of your own.</p>
+          <p className="landing-practice">A word you save from your own English writing comes back here: first recognize it, then recall it from a situation and use it in a sentence of your own. Practice runs in the Mac app or on <a href={`${GITHUB}#run-it-locally`}>your own computer or server</a>, with your own AI key or a local model.</p>
           <figure className="landing-example">
             <figcaption>One practice round, from a sample example</figcaption>
             <ol className="landing-example-steps">

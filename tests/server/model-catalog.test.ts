@@ -3,6 +3,7 @@ import {
   getModelDescriptor,
   getModelScreenInfo,
   getProviderDescriptor,
+  isRetiredFor,
   MODEL_CATALOG,
   PROVIDER_CATALOG,
   type ModelDescriptor,
@@ -167,7 +168,8 @@ describe("catalog lookups", () => {
 describe("model entries", () => {
   it("describes each model with exactly the fields the catalog defines", () => {
     for (const model of MODEL_CATALOG) {
-      expect(Object.keys(model).sort()).toEqual(MODEL_FIELDS);
+      // retiredFor is optional and checked on its own below.
+      expect(Object.keys(model).filter((field) => field !== "retiredFor").sort()).toEqual(MODEL_FIELDS);
     }
   });
 
@@ -184,7 +186,7 @@ describe("model entries", () => {
   it("dates and sources every verified model, and only verified models carry tooltip text", () => {
     for (const model of MODEL_CATALOG) {
       expect(model.verified).toBe(true);
-      expect(model.verifiedAt).toMatch(/^2026-11-\d{2}$/);
+      expect(model.verifiedAt).toMatch(/^2026-1[12]-\d{2}$/);
       expect(model.sourceUrl).toMatch(/^https:\/\//);
       expect(model.tooltip).not.toBe("");
       expect(providerById(model.provider).verified).toBe(true);
@@ -251,6 +253,28 @@ describe("model entries", () => {
       expect(model.model).not.toContain("-contributor");
     }
     expect(getModelDescriptor("meta", "muse-spark-1.3-contributor")).toBeUndefined();
+  });
+
+  it("offers Muse Ember 1.1 through OpenRouter with its own source and check date", () => {
+    expect(modelFor("openrouter", "meta/muse-ember-1.1")).toMatchObject({
+      tasks: ["Writing", "Practice"],
+      sourceUrl: "https://openrouter.ai/api/v1/models/meta/muse-ember-1.1/endpoints",
+      verifiedAt: "2026-12-24",
+      verified: true,
+    });
+    expect(modelFor("openrouter", "meta/muse-ember-1.1").retiredFor).toBeUndefined();
+    expect(getModelScreenInfo("openrouter", "meta/muse-ember-1.1").name).toBe("Muse Ember 1.1");
+  });
+
+  it("retires only OpenRouter Muse Spark 1.3, only for Writing, and keeps the task it can still serve", () => {
+    expect(MODEL_CATALOG.filter((model) => model.retiredFor)
+      .map((model) => [model.provider, model.model, model.retiredFor])).toEqual([
+      ["openrouter", "meta/muse-spark-1.3", ["Writing"]],
+    ]);
+    expect(modelFor("openrouter", "meta/muse-spark-1.3").tasks).toEqual(["Writing", "Practice"]);
+    expect(isRetiredFor("openrouter", "meta/muse-spark-1.3", "Writing")).toBe(true);
+    expect(isRetiredFor("openrouter", "meta/muse-spark-1.3", "Practice")).toBe(false);
+    expect(isRetiredFor("meta", "muse-spark-1.3", "Writing")).toBe(false);
   });
 
   it("offers every verified GPT-OSS model for both Writing and Practice", () => {

@@ -5,6 +5,7 @@ import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
+import { PRACTICE_TASK_TYPES } from "@/server/practice/pedagogy";
 import { normalizeText } from "@/lib/text";
 import { containsWords, uniqueRange } from "./scorers";
 
@@ -66,11 +67,22 @@ export type PracticeOutputItem = z.infer<typeof PracticeOutputItem>;
 
 export const PracticePoolItem = z.object({
   id,
-  group: z.enum(["several-meanings", "one-meaning"]),
+  group: z.enum(["several-meanings", "one-meaning", "recorded-task"]),
   expression: z.string().min(1),
   meaning: z.string().min(1),
   // The step of the task ladder the word is asked for.
   rung: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4)]),
+  // A recorded task goes to the app's quality check instead: is it shown to
+  // the learner or dropped?
+  recorded: z.object({
+    taskType: z.enum(PRACTICE_TASK_TYPES),
+    sentence: z.string(),
+    situation: z.string().optional(),
+    options: z.array(z.string()).length(4).optional(),
+    acceptedAnswers: z.array(z.string()).min(1).max(4).optional(),
+    hints: z.array(z.string()).optional(),
+    expected: z.enum(["show", "drop"]),
+  }).strict().optional(),
 }).strict();
 export type PracticePoolItem = z.infer<typeof PracticePoolItem>;
 
@@ -116,6 +128,9 @@ export function itemProblems(role: BenchRole, item: unknown): string[] {
   } else if (role === "practice-output") {
     const entry = item as PracticeOutputItem;
     if ((entry.group === "dont-know") !== (entry.answer === "")) problems.push("only dont-know items have an empty answer");
+  } else if (role === "practice-pool") {
+    const entry = item as PracticePoolItem;
+    if ((entry.group === "recorded-task") !== Boolean(entry.recorded)) problems.push("only recorded-task items have a recorded task");
   }
   return problems;
 }

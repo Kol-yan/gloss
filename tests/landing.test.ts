@@ -28,7 +28,7 @@ describe("landing", () => {
     expect(html).toContain('class="word-line word-line-welcome"');
     expect(html).toContain('id="tools"');
     expect(html).toContain("Mac app");
-    expect(html).toContain("alpha for Apple silicon");
+    expect(html).toContain("early alpha for Apple silicon");
     expect(html).toContain("Chrome extension");
     expect(html).toContain("Source code");
     expect(html).toContain('href="/download/mac"');
@@ -43,8 +43,11 @@ describe("landing", () => {
     expect(html).toContain("turns words from your own writing into practice.");
     expect(html).toContain("Free local grammar checks · Open source · Bring your own AI key for cloud features");
     expect(html).toContain("Turn the words you know into words you use.");
-    expect(html).toContain("Short vocabulary practice: write, save the words gloss picks out, then recall them");
-    expect(html).toContain("Practice needs your own AI key and runs in the Mac app");
+    expect(html).toContain("For people who write in English as a second language.");
+    expect(html).toContain("<b>Without a key:</b> grammar, spelling and punctuation checks on your device.");
+    expect(html).toContain("<b>With your own AI key in the Mac app:</b> AI suggestions, dictation and practice.");
+    expect(html).toContain("macOS 13.5 or later, Apple silicon (M1 or newer)");
+    expect(html).toContain("Practice runs in the Mac app or on");
     expect(html).toContain('href="/install"');
     expect(html).toContain('href="/install#mac"');
     // True before the first release and after it: no link promises a file or a status.
@@ -58,10 +61,21 @@ describe("landing", () => {
 
   it("keeps the loop media under 3 MB in total", () => {
     const dir = path.join(process.cwd(), "public/loop");
-    const total = ["gloss-hero-loop.mp4", "gloss-hero-loop.webm", "gloss-hero-loop-poster.jpg"]
+    const total = ["gloss-hero-loop.mp4", "gloss-hero-loop.webm", "gloss-hero-loop-poster.jpg", "gloss-hero-phone.jpg"]
       .map((name) => statSync(path.join(dir, name)).size)
       .reduce((sum, size) => sum + size, 0);
     expect(total).toBeLessThan(3 * 1024 * 1024);
+  });
+
+  it("offers a phone the code instead of a Mac download, and a frame it can read", () => {
+    const html = renderToStaticMarkup(createElement(Landing));
+    const handheld = html.match(/<div class="[^"]*landing-handheld">(.*?)<\/div>/)?.[1] ?? "";
+    expect(handheld).toContain("gloss runs on a Mac and in Chrome on a computer.");
+    expect(handheld).toContain('href="https://github.com/Kol-yan/gloss"');
+    expect(handheld).not.toMatch(/download|install/i);
+    expect(html).toMatch(/<source media="\(max-width: 640px\)" srcSet="\/loop\/gloss-hero-phone\.jpg"/i);
+    const css = readFileSync(path.join(process.cwd(), "src/features/landing/landing.css"), "utf8");
+    expect(css).toMatch(/@media \(max-width: 640px\), [^{]+\{\s*\.landing-handheld \{\s*display: flex;\s*\}\s*\.landing-computer \{\s*display: none;/);
   });
 
   it("renders the same page when the demo switch is on", () => {
