@@ -328,6 +328,7 @@ describe("practice exercise pool", () => {
         target,
         meaning: "increase",
         exercise,
+        taskType: "cloze",
       }, { db: state.db, now: AT, config })).resolves.not.toEqual([]);
       const reservation = state.db.prepare("SELECT role, max_cost_micros, status FROM usage_reservations WHERE learner_id = ?")
         .get(state.learnerId);
@@ -565,7 +566,7 @@ describe("practice exercise pool", () => {
       state.db.prepare(`INSERT INTO practice_exercise_pool (id, learner_id, expression_id, rung, sentence, sentence_hash, prompt, options_json, answer, hint, example, created_at)
         VALUES (?, ?, ?, 2, ?, ?, 'Choose the phrase.', ?, ?, 'Think about the situation.', ?, ?)`)
         .run(cachedId, state.learnerId, state.expressionId, first.sentence,
-          createHash("sha256").update(normalizeForMatch(first.sentence)).digest("hex"), JSON.stringify([TARGET, "make a rain check", "take a short break", "keep an appointment"]), TARGET,
+          createHash("sha256").update(normalizeForMatch(first.sentence)).digest("hex"), JSON.stringify({ format: 2, options: [TARGET, "make a rain check", "take a short break", "keep an appointment"] }), TARGET,
           `A friend said they would ${TARGET} after work.`, AT.toISOString());
       const boundary = new Date(AT.getTime() + 7 * 24 * 60 * 60 * 1000);
       fetchMock.mockImplementationOnce(async () => new Response(JSON.stringify({
