@@ -13,4 +13,9 @@ describe("extension account lines", () => {
     expect(lines.text).toBe("Connected to gloss");
     expect(lines.note).toBe("AI needs gloss for Mac.");
   });
+
+  it("says that the Mac app is closed, and that it is coming back", () => {
+    expect(accountLines({ ok: false, error: "app_closed" }).text).toBe("Not connected. Open gloss for Mac.");
+    expect(accountLines({ ok: false, error: "app_closed", starting: true }).text).toBe("Reconnecting to gloss for Mac…");
+  });
 });

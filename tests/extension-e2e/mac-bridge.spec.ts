@@ -341,8 +341,14 @@ test.describe.serial("the Mac app and this browser", () => {
     await expect.poll(appStaysOut).toBe(true);
 
     await quitApp();
-    await expect.poll(popupText).not.toBe("Connected to gloss for Mac");
+    await expect.poll(popupText, { timeout: 15_000 }).toBe("Not connected. Open gloss for Mac.");
+    // A popup that stays open notices the app by itself.
+    const popup = await context!.newPage();
+    await popup.goto(`chrome-extension://${EXTENSION_ID}/popup.html`);
+    await expect(popup.locator("#account")).toHaveText("Not connected. Open gloss for Mac.");
     await startApp();
+    await expect(popup.locator("#account")).toHaveText("Connected to gloss for Mac", { timeout: 20_000 });
+    await popup.close();
     await expect.poll(appStaysOut, { timeout: 20_000 }).toBe(true);
     expect(await popupText()).toBe("Connected to gloss for Mac");
   });
