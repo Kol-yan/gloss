@@ -223,11 +223,12 @@ function extractOptionalMethod(source: string, name: string, legacy: string): st
 function extractLines(): string {
   const source = readFileSync(LINES_RS, "utf8");
   const start = source.indexOf("pub const MOVE_SETTLE");
-  const end = source.indexOf("#[cfg(test)]", start);
+  const end = source.indexOf("#[cfg(test)]\nmod tests", start);
   if (start < 0 || end < 0) {
     throw new Error("lines.rs state machine not found");
   }
-  return source.slice(start, end).trimEnd();
+  // This program is a test too, so it keeps the methods only tests call.
+  return source.slice(start, end).replaceAll("    #[cfg(test)]\n", "").trimEnd();
 }
 
 function shellRuntime(extraScenarios = ""): string {

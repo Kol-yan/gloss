@@ -108,6 +108,8 @@ function createMainHarness() {
     storage: { onChanged: { addListener(listener: NonNullable<typeof listeners.onChanged>) { listeners.onChanged = listener; } } },
   };
   runInNewContext(readFileSync("extension/content/main.js", "utf8"), {
+    document: { addEventListener() {}, removeEventListener() {}, dispatchEvent() {}, querySelectorAll: () => [] },
+    Event,
     GlossExtensionApi: { api: extension },
     location: { hostname: "site.invalid", origin: "https://site.invalid" },
     glossUi: { showToast() {} },

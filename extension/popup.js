@@ -133,6 +133,11 @@ async function loadBrowserChecks() {
 
 // There is no sign-in screen anywhere: a browser without a gloss session gets
 // one from the site itself, so the popup offers a single way forward.
+// While there is no connection the line looks again, so an app that starts
+// shows up in an open popup.
+const RECHECK_MS = 2_000;
+const CONNECTION_ERRORS = ["app_closed", "unavailable", "unreachable"];
+
 async function loadAccount() {
   const status = await send({ type: "status" });
   const lines = accountLines(status);
@@ -146,6 +151,7 @@ async function loadAccount() {
     $("highlight").checked = false;
     $("highlight-status").textContent = "Open gloss in this browser to use My words.";
   }
+  if (CONNECTION_ERRORS.includes(status?.error)) setTimeout(() => void loadAccount(), RECHECK_MS);
 }
 
 async function init() {

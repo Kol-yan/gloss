@@ -89,10 +89,9 @@ pub fn group_is_rewrite(suggestions: &[Suggestion], group: &SentenceGroup) -> bo
     if fixes.is_empty() {
         return false;
     }
-    let model_restyle = fixes
+    fixes
         .iter()
-        .any(|suggestion| suggestion.source != "local" && suggestion.category != crate::api::SuggestionCategory::Error);
-    model_restyle
+        .any(|suggestion| suggestion.source != "local" && suggestion.category != crate::api::SuggestionCategory::Error)
 }
 
 /// Whether accepting the group changes the meaning: any fix in it says so.
@@ -290,6 +289,7 @@ impl CardView {
     }
 
     /// Step through the compact list; clamps at the ends.
+    #[cfg(test)]
     pub fn compact_step(&mut self, delta: isize) -> Vec<CardEffect> {
         if self.compact_total == 0 {
             return Vec::new();
@@ -308,6 +308,7 @@ impl CardView {
     }
 
     /// Switch the detail tab (correction, meaning, examples).
+    #[cfg(test)]
     pub fn tab_selected(&mut self, tab: &str) {
         self.tab = tab.to_owned();
     }
@@ -334,11 +335,13 @@ impl CardView {
     }
 
     /// The compact index and total.
+    #[cfg(test)]
     pub fn compact_position(&self) -> (usize, usize) {
         (self.compact_index, self.compact_total)
     }
 
     /// The selected tab.
+    #[cfg(test)]
     pub fn tab(&self) -> &str {
         &self.tab
     }

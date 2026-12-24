@@ -191,4 +191,20 @@ describe("rebuildLearningProgress recovery after the cache is deleted", () => {
     });
     expect(journalSnapshot(db)).toEqual(beforeJournal);
   });
+
+  it("keeps the day each starter word was first shown, also for words created after the round began", () => {
+    const db = fresh().db;
+    const learnerId = insertLearner(db, "pilot");
+    pickSessionWords(learnerId, 8, { db, now: new Date(SELECTED_AT) });
+    const shown = db.prepare(`SELECT expression_id, introduced_on, created_at FROM word_progress
+      WHERE learner_id = ? AND introduced_on IS NOT NULL ORDER BY expression_id`);
+    const before = shown.all(learnerId) as { created_at: string }[];
+    // Starter words are created one millisecond apart, so most come after the round's own time.
+    expect(before.filter((row) => row.created_at > SELECTED_AT).length).toBeGreaterThan(0);
+
+    db.prepare("DELETE FROM word_progress WHERE learner_id = ?").run(learnerId);
+    rebuildLearningProgress(db, learnerId);
+
+    expect(shown.all(learnerId)).toEqual(before);
+  });
 });

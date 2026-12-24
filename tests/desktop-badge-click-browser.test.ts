@@ -27,11 +27,20 @@ const LAND_ON_ANCHOR = { x: 300, y: 230, width: 28, height: 28 };
 
 // Records every command. A drag is answered from window.__layout and
 // window.__landing (null: Rust sends the badge back home).
+// While window.__held is a list, the page's timers wait in it: the glide after
+// a drag then lasts until the test ends it, however slow the machine is.
 const BRIDGE = `
 window.__calls = [];
 window.__handlers = {};
 window.__layout = ${JSON.stringify(LAYOUT)};
 window.__landing = null;
+window.__held = null;
+const realTimeout = window.setTimeout.bind(window);
+window.setTimeout = (run, ms, ...rest) => {
+  if (!window.__held || !(ms > 0)) return realTimeout(run, ms, ...rest);
+  window.__held.push(() => run(...rest));
+  return 0;
+};
 window.__TAURI__ = {
   core: { invoke(cmd, args) {
     window.__calls.push([cmd, args === undefined ? null : args]);
@@ -45,7 +54,7 @@ window.__emit = (name, payload) => (window.__handlers[name] || []).forEach((hand
 `;
 
 type Point = { x: number; y: number };
-type Window = { __calls: Array<[string, unknown]>; __emit: (name: string, payload: unknown) => void; __landing: unknown };
+type Window = { __calls: Array<[string, unknown]>; __emit: (name: string, payload: unknown) => void; __landing: unknown; __held: Array<() => void> | null };
 
 async function canLaunchChromium(): Promise<boolean> {
   const profile = mkdtempSync(join(tmpdir(), "gloss-badge-click-probe-"));
@@ -66,7 +75,8 @@ async function canLaunchChromium(): Promise<boolean> {
 
 const browserAvailable = await canLaunchChromium();
 
-describe.runIf(browserAvailable)("Mac badge clicks in headless Chromium", () => {
+// Real browser work: the limit only stops a hang, no case waits for time to pass.
+describe.runIf(browserAvailable)("Mac badge clicks in headless Chromium", { timeout: 60_000 }, () => {
   let server: Server;
   let origin = "";
   let profile = "";
@@ -109,7 +119,7 @@ describe.runIf(browserAvailable)("Mac badge clicks in headless Chromium", () => 
         if (profile) rmSync(profile, { recursive: true, force: true });
       }
     }
-  });
+  }, 60_000);
 
   /** A fresh page with the badge loaded. `wide` is the window a drag needs;
    * `noCapture` makes setPointerCapture throw, as a host without it would. */
@@ -126,8 +136,33 @@ describe.runIf(browserAvailable)("Mac badge clicks in headless Chromium", () => 
     return page;
   }
 
+  /** Lets the page finish what it has started: two frames and the tasks behind
+   * them. A click opens within its own event, so nothing is left after that. */
+  async function settled(page: Page) {
+    await page.evaluate(() => new Promise<void>((resolve) =>
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        const channel = new MessageChannel();
+        channel.port1.onmessage = () => resolve();
+        channel.port2.postMessage(null);
+      }))));
+  }
+
+  /** The badge is back in its small window: no drag and no glide is running. */
+  async function landed(page: Page) {
+    await page.waitForFunction(() => !document.body.classList.contains("dragging"));
+  }
+
+  async function endGlide(page: Page) {
+    await page.evaluate(() => {
+      const held = (window as unknown as Window).__held ?? [];
+      (window as unknown as Window).__held = null;
+      for (const run of held) run();
+    });
+    await landed(page);
+  }
+
   async function commands(page: Page): Promise<string[]> {
-    await page.waitForTimeout(80);
+    await settled(page);
     return page.evaluate(() => (window as unknown as Window).__calls.map(([command]) => command));
   }
 
@@ -181,20 +216,22 @@ describe.runIf(browserAvailable)("Mac badge clicks in headless Chromium", () => 
     if (options.wobble) await page.mouse.move(at.x + options.wobble, at.y);
     if (options.between) await options.between();
     await page.mouse.up();
-    await page.waitForTimeout(40);
+    await settled(page);
   }
 
   /** A drag from the glyph to the anchor and release. `end` runs before the
-   * release (Escape or a Rust reset). The glide to the anchor takes 160 ms;
-   * `settle` is how long to wait after the release. */
-  async function dragToAnchor(page: Page, options: { end?: () => Promise<unknown>; settle?: number } = {}) {
+   * release (Escape or a Rust reset). With `glide: "held"` the badge is still
+   * gliding when this returns, until endGlide. */
+  async function dragToAnchor(page: Page, options: { end?: () => Promise<unknown>; glide?: "held" } = {}) {
+    if (options.glide) await page.evaluate(() => { (window as unknown as Window).__held = []; });
     const at = await glyphPoint(page);
     await page.mouse.move(at.x, at.y);
     await page.mouse.down();
     await page.mouse.move(at.x - 48, at.y + 220, { steps: 6 });
     if (options.end) await options.end();
     await page.mouse.up();
-    await page.waitForTimeout(options.settle ?? 400);
+    if (options.glide) await page.waitForFunction(() => (window as unknown as Window).__held?.length === 1);
+    else await landed(page);
   }
 
   const count = (names: string[], name: string) => names.filter((command) => command === name).length;
@@ -263,7 +300,6 @@ describe.runIf(browserAvailable)("Mac badge clicks in headless Chromium", () => 
     await draw(page, "badge", 2);
     await page.focus("#badge");
     await page.keyboard.press("Enter");
-    await page.waitForTimeout(40);
     expect(count(await commands(page), "badge_click")).toBe(1);
     await page.close();
   });
@@ -323,10 +359,10 @@ describe.runIf(browserAvailable)("Mac badge clicks in headless Chromium", () => 
     const page = await open("wide");
     await draw(page, "badge", 2);
     await setLanding(page, LAYOUT.anchors[0]);
-    // The press follows the release at once, while the 160 ms glide is still running.
-    await dragToAnchor(page, { settle: 0 });
+    await dragToAnchor(page, { glide: "held" });
     await press(page, { x: LAND_ON_ANCHOR.x + 14, y: LAND_ON_ANCHOR.y + 14 });
-    await page.waitForTimeout(400);
+    expect(count(await commands(page), "badge_click")).toBe(0);
+    await endGlide(page);
     const names = await commands(page);
     expect(count(names, "badge_drag_begin")).toBe(1);
     expect(count(names, "badge_click")).toBe(1);
@@ -337,10 +373,11 @@ describe.runIf(browserAvailable)("Mac badge clicks in headless Chromium", () => 
     const page = await open("wide");
     await draw(page, "badge", 2);
     await setLanding(page, LAYOUT.anchors[0]);
-    await dragToAnchor(page, { settle: 0 });
+    await dragToAnchor(page, { glide: "held" });
     await page.focus("#badge");
     await page.keyboard.press("Enter");
-    await page.waitForTimeout(400);
+    expect(count(await commands(page), "badge_click")).toBe(0);
+    await endGlide(page);
     expect(count(await commands(page), "badge_click")).toBe(1);
     await page.close();
   });
@@ -359,10 +396,10 @@ describe.runIf(browserAvailable)("Mac badge clicks in headless Chromium", () => 
       const page = await open("wide");
       await draw(page, "badge", 2);
       await setLanding(page, LAYOUT.anchors[0]);
-      await dragToAnchor(page, { settle: 0 });
+      await dragToAnchor(page, { glide: "held" });
       await press(page, { x: LAND_ON_ANCHOR.x + 14, y: LAND_ON_ANCHOR.y + 14 });
       await end(page);
-      await page.waitForTimeout(400);
+      await endGlide(page);
       expect(count(await commands(page), "badge_click"), label).toBe(0);
       await page.close();
     }

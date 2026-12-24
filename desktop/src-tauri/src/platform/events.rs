@@ -30,6 +30,7 @@ pub struct Subscriptions {
 
 impl Subscriptions {
     /// Routes one security notification to the matching closure.
+    #[cfg(test)]
     pub fn security_change_from_name(name: &str) -> Option<bool> {
         match name {
             SCREEN_LOCKED_NOTIFICATION => Some(true),
@@ -122,7 +123,7 @@ pub fn subscribe_local_presses(on_local_down: impl Fn(f64, f64, i64) + 'static) 
         let number = unsafe { event.as_ref() }.windowNumber();
         on_local_down(point.x, point.y, number as i64);
         // Returning the event unmodified keeps the dispatch intact.
-        event.as_ptr() as *mut NSEvent
+        event.as_ptr()
     });
     // SAFETY: the block returns the received event pointer, which is what a
     // local monitor must hand back.
@@ -142,7 +143,7 @@ fn subscribe_security(
     on_locked: impl Fn() + Send + 'static,
     on_unlocked: impl Fn() + Send + 'static,
 ) -> Option<(*mut AnyObject, *mut AnyObject)> {
-    let Some(class) = AnyClass::get(c"NSDistributedNotificationCenter") else { return None };
+    let class = AnyClass::get(c"NSDistributedNotificationCenter")?;
     // SAFETY: the class exists on macOS and `defaultCenter` answers a valid
     // center for the life of the process.
     let center: *mut AnyObject = unsafe { msg_send![class, defaultCenter] };
@@ -254,7 +255,7 @@ pub fn watch_escape(on_escape: impl Fn() + Clone + 'static) -> EscapeWatch {
         if is_escape(unsafe { event.as_ref() }.keyCode()) {
             on_escape();
         }
-        event.as_ptr() as *mut NSEvent
+        event.as_ptr()
     });
     // SAFETY: the block returns the received event pointer, which is what a
     // local monitor must hand back.

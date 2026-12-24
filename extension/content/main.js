@@ -27,17 +27,37 @@
     resumeTimer = null;
   }
 
+  // A reload or an update of the extension leaves this script in the page with
+  // no way to reach gloss. It must draw nothing: a new copy takes over.
+  const TAKEOVER = "gloss-extension-started";
+  const orphaned = () => !ext.runtime?.id;
+
+  function retire() {
+    document.removeEventListener(TAKEOVER, onTakeover);
+    cancelResume();
+    checksGeneration += 1;
+    checks.setEnabled(false);
+    highlight.stop();
+    ui.hideToast?.();
+    globalThis.glossBrowserOwnership?.stop?.();
+  }
+
+  // The page can send this event too; it stops only a copy that is cut off.
+  function onTakeover() {
+    if (orphaned()) retire();
+  }
+
+  document.dispatchEvent(new Event(TAKEOVER));
+  // Whatever a cut-off copy could not take away itself.
+  for (const left of document.querySelectorAll("gloss-ui, gloss-writing-panel")) left.remove();
+  document.addEventListener(TAKEOVER, onTakeover);
+
   async function send(message) {
     try {
       return (await ext.runtime.sendMessage(message)) ?? { ok: false, error: "unavailable" };
     } catch {
       // The extension was reloaded or removed; this page's copy is orphaned.
-      if (!ext.runtime?.id) {
-        cancelResume();
-        checks.setEnabled(false);
-        highlight.stop();
-        globalThis.glossBrowserOwnership?.stop?.();
-      }
+      if (orphaned()) retire();
       return { ok: false, error: "unavailable" };
     }
   }

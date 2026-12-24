@@ -299,7 +299,8 @@ static LAST_FIELD: Mutex<Option<TextField>> = Mutex::new(None);
 static BADGE_FRAME: Mutex<Option<(f64, f64, f64, f64)>> = Mutex::new(None);
 /// What surrounds the badge's field, recorded with the badge frame it was
 /// measured for: a stale record never places a badge for another field.
-static BADGE_AROUND: Mutex<Option<((f64, f64, f64, f64), BadgeSurroundings)>> = Mutex::new(None);
+type BadgeAround = ((f64, f64, f64, f64), BadgeSurroundings);
+static BADGE_AROUND: Mutex<Option<BadgeAround>> = Mutex::new(None);
 /// The app the reader watches: its name as the menu shows it and the key
 /// its dragged badge place is saved under.
 static FRONT_PLACE: Mutex<Option<(String, String)>> = Mutex::new(None);
@@ -393,6 +394,7 @@ fn card_target(layout: &Layout, suggestions: &[Suggestion], token: u64) -> Optio
 
 /// The zone the compact window must not cover: the caret's visual line,
 /// across the whole visible field. None for an empty or missing answer.
+#[expect(clippy::neg_cmp_op_on_partial_ord, reason = "NaN must stay excluded exactly as before")]
 fn caret_zone(line: Rect, visible: Option<Rect>) -> Option<Rect> {
     if !(line.height > 0.0) {
         return None;
@@ -504,6 +506,7 @@ fn compact_json(
 }
 
 #[cfg(test)]
+#[expect(clippy::too_many_arguments, reason = "test-facing constructor keeps its call shape")]
 fn compact_json_with_pause(
     suggestions: &[Suggestion],
     groups: &[SentenceGroup],
@@ -614,10 +617,7 @@ pub fn start(app: &AppHandle) {
         events::attach_mouse(&mut subscriptions, monitor);
         // Global monitors miss our own badge. Capture its native event
         // window identity before the asynchronous command reaches the reader.
-        events::attach_local_presses(
-            &mut subscriptions,
-            events::subscribe_local_presses(|x, y, number| events::note_local_press(x, y, number)),
-        );
+        events::attach_local_presses(&mut subscriptions, events::subscribe_local_presses(events::note_local_press));
         // The press callbacks run on the main thread at the press moment, so
         // the front pid and the capture timestamp taken here are the press
         // origin even if the event waits in the reader queue behind an app
@@ -689,7 +689,7 @@ fn run_model_queue(app: &AppHandle, field: &TextField, generation: u64, raw: &st
             normalized,
             || state.platform.writing_target_allowed(field),
             field.token,
-            &raw,
+            raw,
         ))
     });
     let provider_pause = if let Err(crate::api::ApiError::ProviderPaused { retry_at_ms, fallback_configured }) = &result
@@ -1555,12 +1555,11 @@ impl Reader {
             // The extension claimed the observed page: stop observing it,
             // hide what is drawn, but keep the session memory. The ownership
             // release refreshes at once through the normal path below.
-            if self.observed.as_ref().is_some_and(|(observed, _)| *observed == pid) {
-                if let Some((_, old)) = self.observed.take()
-                    && let Some(app) = self.app()
-                {
-                    drop_on_main(&app, old);
-                }
+            if self.observed.as_ref().is_some_and(|(observed, _)| *observed == pid)
+                && let Some((_, old)) = self.observed.take()
+                && let Some(app) = self.app()
+            {
+                drop_on_main(&app, old);
             }
             self.soft_detach();
         } else {
@@ -2508,7 +2507,7 @@ impl Reader {
         }
         let lease_changed = self.field.as_ref().is_some_and(|current| current.token != field.token);
         if check_focus_changed || text_changed || lease_changed {
-            self.with_state(|state| crate::text_epoch::clear_authorizations(state));
+            self.with_state(crate::text_epoch::clear_authorizations);
             if let (Some(app), Some(current)) = (self.app(), self.field.as_ref()) {
                 let _ = app.emit_to("settings", "automatic-check-detach", current.token);
             }
@@ -3055,9 +3054,7 @@ impl Reader {
     /// tests have no window to capture; their verdict seam stands in for it.
     fn capture_source(&self, pid: i32) -> Option<windows::windows_source::SourceWindow> {
         #[cfg(test)]
-        if self.app.is_none() {
-            return None;
-        }
+        self.app.as_ref()?;
         windows::windows_source::SourceWindow::capture(pid)
     }
 
@@ -3868,6 +3865,7 @@ impl Reader {
         });
     }
 
+    #[expect(clippy::too_many_arguments, reason = "internal helper keeps its call shape")]
     fn project_check(
         &mut self,
         token: u64,
@@ -4541,20 +4539,20 @@ impl Reader {
             self.take_field(field, &app_name);
             return;
         }
-        let Some(request) = self
+        let computed = self
             .app()
-            .and_then(|app| local_check_request(&app, &field, self.check_started.elapsed(), self.check_origin))
-            .or_else(|| {
-                // Headless tests run without an app: same request with no
-                // synced epoch, so the dispatch shape stays covered.
-                #[cfg(test)]
-                if self.app.is_none() {
-                    let elapsed = self.check_started.elapsed();
-                    return headless_local_check_request(&field, elapsed, self.check_origin);
-                }
+            .and_then(|app| local_check_request(&app, &field, self.check_started.elapsed(), self.check_origin));
+        // Headless tests run without an app: same request with no
+        // synced epoch, so the dispatch shape stays covered.
+        #[cfg(test)]
+        let computed = computed.or_else(|| {
+            if self.app.is_none() {
+                headless_local_check_request(&field, self.check_started.elapsed(), self.check_origin)
+            } else {
                 None
-            })
-        else {
+            }
+        });
+        let Some(request) = computed else {
             return;
         };
         #[cfg(test)]
@@ -4579,7 +4577,7 @@ impl Reader {
     }
 
     fn clear_current_field(&mut self, reason: CompactHideReason) {
-        self.with_state(|state| crate::text_epoch::clear_authorizations(state));
+        self.with_state(crate::text_epoch::clear_authorizations);
         // The clearing below is unconditional: a lock screen, a secure
         // prompt or a switched-off app always drops text, answers and
         // in-flight requests. Only the log line is gated: with nothing
@@ -4932,6 +4930,7 @@ fn canonical_auto_reason(raw: Option<&str>) -> &'static str {
 const MAX_AUTO_CHECK_SENTENCES: usize = 8;
 const MAX_MEMORY_ONLY_SENTENCES: usize = 256;
 
+#[expect(clippy::too_many_arguments, reason = "internal helper keeps its call shape")]
 pub async fn proofread_auto_check(
     state: &AppState,
     token: u64,
@@ -8510,7 +8509,7 @@ mod reader_key_window_tests {
         const FIXTURE: &str = include_str!("../../../../tests/fixtures/desktop-badge-focus/replay-events.json");
         let replay: serde_json::Value = serde_json::from_str(FIXTURE).expect("focus replay fixture parses");
         let drag = &replay["dragReturn"];
-        let source_pid = drag["sourcePid"].as_i64().expect("source pid") as i32;
+        let _source_pid = drag["sourcePid"].as_i64().expect("source pid") as i32;
         let field_token = drag["fieldToken"].as_u64().expect("field token");
         let badge_count = drag["badgeCount"].as_u64().expect("badge count") as usize;
         let start = Instant::now();

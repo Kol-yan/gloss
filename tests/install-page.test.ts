@@ -1,10 +1,15 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { binary } from "harper.js/binary";
 import { describe, expect, it } from "vitest";
 import InstallPage from "@/app/install/page";
 import { NotReady } from "@/features/download/not-ready";
+import { collectLints, createLinter } from "@/shared/writing/harper-lint";
+import { mapLints } from "@/shared/writing/local-lint";
 
 describe("install page", () => {
   const html = renderToStaticMarkup(createElement(InstallPage));
@@ -51,8 +56,82 @@ describe("install page", () => {
     expect(html).toContain('href="https://github.com/Kol-yan/gloss#run-it-locally"');
   });
 
+  it("leads from the first launch to a checked text", () => {
+    const steps = [
+      "drag", "Applications", "choose <strong>Done</strong>", "Open Anyway", "<strong>Open System Settings",
+      "in TextEdit and pause", "menu bar", "add a provider key", "Control+Option+G",
+    ].map((text) => html.indexOf(text));
+    expect(steps).not.toContain(-1);
+    expect(steps).toEqual([...steps].sort((a, b) => a - b));
+    // The words on the buttons of the app and of the extension's popup.
+    const settings = readFileSync(join(process.cwd(), "desktop/settings.html"), "utf8");
+    expect(settings).toContain(">Open System Settings</button>");
+    expect(settings).toContain(">Control+Option+G</button>");
+    expect(readFileSync(join(process.cwd(), "desktop/src-tauri/src/tray.rs"), "utf8")).toContain('"Quit gloss"');
+    expect(readFileSync(join(process.cwd(), "extension/lib/status.mjs"), "utf8")).toContain("Connected to gloss for Mac");
+    expect(html).toContain("Connected to gloss for Mac");
+    expect(html).toContain("Keep the folder");
+  });
+
+  it("gives a sentence to try that is corrected without a key", { timeout: 60_000 }, async () => {
+    const samples = [...html.matchAll(/<q>([^<]+)<\/q>/g)].map((match) => match[1]);
+    expect(samples).toEqual([samples[0], samples[0]]);
+    const linter = await createLinter(binary);
+    const fixes = mapLints(samples[0], await collectLints(linter, samples[0]), []);
+    expect(fixes.map((fix) => [fix.original, fix.replacement])).toEqual([["go", "went"]]);
+  });
+
+  it("says how to update and what stays", () => {
+    const update = html.slice(html.indexOf('id="update"'), html.indexOf('id="remove"'));
+    expect(update).toContain("Quit gloss");
+    expect(update).toContain("Your words, settings and keys stay");
+    expect(update).toContain("Accessibility");
+    expect(update).toContain("chrome://extensions");
+  });
+
   it("links nowhere into the hosted demo", () => {
     expect(html).not.toMatch(/href="\/(onboarding|editor|practice|settings)/);
+  });
+});
+
+describe("removing gloss", () => {
+  const html = renderToStaticMarkup(createElement(InstallPage));
+  const commands = [...html.slice(html.indexOf('id="remove"')).matchAll(/<pre[^>]*><code>([\s\S]*?)<\/code>/g)]
+    .map((match) => match[1].replaceAll("&quot;", '"').replaceAll("&amp;", "&"));
+  const guide = readFileSync(join(process.cwd(), "desktop/README.md"), "utf8");
+  const hosts = readFileSync(join(process.cwd(), "desktop/src-tauri/src/browser_link/hosts.rs"), "utf8");
+  // Every folder the app writes its file for a browser to.
+  const folders = [...hosts.matchAll(/"([^"\n]*NativeMessagingHosts)"/g)].map((match) => match[1])
+    .filter((folder, index, all) => folder.includes("/") && all.indexOf(folder) === index);
+
+  it("deletes the app's files of every browser and its data, and nothing else", () => {
+    expect(commands).toHaveLength(2);
+    for (const command of commands) expect(guide).toContain(command);
+    expect(folders).toHaveLength(8);
+    const home = mkdtempSync(join(tmpdir(), "gloss-remove-"));
+    try {
+      const support = join(home, "Library/Application Support");
+      const put = (file: string) => {
+        mkdirSync(dirname(file), { recursive: true });
+        writeFileSync(file, "{}");
+        return file;
+      };
+      const links = folders.map((folder) => put(join(support, folder, "li.gloss.desktop.json")));
+      const others = [...folders.map((folder) => put(join(support, folder, "com.example.other.json"))),
+        put(join(support, "gloss.other/keep.json")), put(join(home, "Library/Logs/other.log"))];
+      const data = [put(join(support, "gloss.desktop/glossy.db")), put(join(home, "Library/Logs/gloss.desktop/engine.log"))];
+      const run = (command: string) => execFileSync("bash", ["-c", command], { env: { ...process.env, HOME: home }, stdio: "pipe" });
+      run(commands[0]);
+      expect(links.filter((file) => existsSync(file))).toEqual([]);
+      expect(data.every((file) => existsSync(file))).toBe(true);
+      run(commands[1]);
+      expect(data.filter((file) => existsSync(file))).toEqual([]);
+      expect(others.every((file) => existsSync(file))).toBe(true);
+      // Some browsers are not installed, or everything is gone already.
+      for (const command of commands) run(command);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
   });
 });
 

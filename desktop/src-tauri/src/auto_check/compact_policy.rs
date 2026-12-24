@@ -16,6 +16,7 @@ pub enum CompactHideReason {
     /// `focus-lost` so the next live log tells the two apart.
     FocusLost,
     Escape,
+    #[cfg(test)]
     AcceptDismiss,
     PanelDismiss,
     /// The observed source field was destroyed or the source window moved or
@@ -37,6 +38,7 @@ impl CompactHideReason {
             CompactHideReason::Privacy => "privacy",
             CompactHideReason::FocusLost => "focus-lost",
             CompactHideReason::Escape => "escape",
+            #[cfg(test)]
             CompactHideReason::AcceptDismiss => "accept-dismiss",
             CompactHideReason::PanelDismiss => "panel-dismiss",
             CompactHideReason::SourceMoved => "source-moved",
@@ -75,7 +77,9 @@ pub fn notice_closes(notice: NoticeKind, snap: CompactSnapshot) -> Option<Compac
         _ => return None,
     }
     match notice {
+        #[cfg(test)]
         NoticeKind::ValueChanged => Some(CompactHideReason::SourceEdited),
+        #[cfg(test)]
         NoticeKind::FocusChanged => {
             let same = match (snap.source_token, snap.event_token) {
                 (Some(a), Some(b)) => a == b,
@@ -110,16 +114,16 @@ pub fn geometry_closes(notice: NoticeKind) -> Option<CompactHideReason> {
     match notice {
         NoticeKind::ElementDestroyed => Some(CompactHideReason::SourceClosed),
         NoticeKind::WindowMoved | NoticeKind::WindowResized => Some(CompactHideReason::SourceMoved),
-        NoticeKind::FocusChanged
-        | NoticeKind::ValueChanged
-        | NoticeKind::SelectionChanged
-        | NoticeKind::AppDeactivated => None,
+        #[cfg(test)]
+        NoticeKind::FocusChanged | NoticeKind::ValueChanged => None,
+        NoticeKind::SelectionChanged | NoticeKind::AppDeactivated => None,
     }
 }
 
 /// Which app activation closes the compact: any real switch away from the
 /// source counts, except gloss's own badge/panel activation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(clippy::enum_variant_names, reason = "variant names mirror the AppKit notifications")]
 pub enum ActivationKind {
     SourceFront,
     OwnFront,
@@ -181,7 +185,9 @@ pub fn press_closes(snap: PressSnapshot) -> Option<CompactHideReason> {
 /// Which notification arrived, without AppKit types (mirrors `Notice`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NoticeKind {
+    #[cfg(test)]
     FocusChanged,
+    #[cfg(test)]
     ValueChanged,
     SelectionChanged,
     WindowMoved,

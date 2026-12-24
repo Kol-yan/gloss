@@ -37,8 +37,10 @@ pub const LOG_LINE_BYTES: u128 = 160;
 /// Busy upper bound of lines per hour, measured from real logs: every focus
 /// change, every typing pause that runs a local check and every model call
 /// writes a line, so a busy hour of typing writes about 1,500 to 2,000 lines.
+#[cfg(test)]
 pub const LOG_LINES_PER_HOUR: u128 = 2000;
 /// Hours of a day that may be that busy; the rest of the day is far quieter.
+#[cfg(test)]
 pub const LOG_BUSY_HOURS_PER_DAY: u128 = 8;
 const ENGINE_LOG_NAME: &str = "engine.log";
 const ENGINE_LOG_MAX_INPUT_LINE_BYTES: usize = 4_096;
@@ -231,6 +233,7 @@ pub(crate) fn capture_engine_output<R: Read + Send + 'static>(
     })
 }
 
+#[expect(clippy::needless_return, reason = "cfg blocks each return for their platform")]
 fn engine_log_directory(app_data_dir: &Path) -> PathBuf {
     #[cfg(test)]
     {
@@ -378,9 +381,7 @@ fn safe_engine_line(line: &str) -> Option<String> {
         let (role, rest) = take_request_field(raw, "role=")?;
         let (client, rest) = take_request_field(rest, " client=")?;
         let (cached, rest) = take_request_field(rest, " cached=")?;
-        let Some(sent) = rest.strip_prefix(" sent=") else {
-            return None;
-        };
+        let sent = rest.strip_prefix(" sent=")?;
         if !valid_engine_role(role) || !valid_engine_client(client) {
             return None;
         }
@@ -806,7 +807,7 @@ mod tests {
         let day_bytes = day_lines * LOG_LINE_BYTES;
         assert!(kept_bytes >= day_bytes, "{kept_bytes} bytes kept, {day_bytes} needed for a busy day");
         assert!(kept_bytes <= 8_000_000, "the log stays within a few megabytes: {kept_bytes}");
-        assert!(LOG_FILES_KEPT >= 3, "old files are rotated, not dropped at the first limit");
+        const { assert!(LOG_FILES_KEPT >= 3, "old files are rotated, not dropped at the first limit") }
     }
 
     #[test]
@@ -854,7 +855,8 @@ mod tests {
         let calls = Arc::new(Mutex::new(0u32));
         let inner_gate = Arc::clone(&gate);
         let inner_calls = Arc::clone(&calls);
-        let holder: Arc<Mutex<Option<Arc<dyn Fn(String) + Send + Sync>>>> = Arc::new(Mutex::new(None));
+        type ReportFn = Arc<dyn Fn(String) + Send + Sync>;
+        let holder: Arc<Mutex<Option<ReportFn>>> = Arc::new(Mutex::new(None));
         let inner_holder = Arc::clone(&holder);
         let report: Arc<dyn Fn(String) + Send + Sync> = Arc::new(move |line| {
             *lock(&inner_calls) += 1;

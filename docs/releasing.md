@@ -128,6 +128,19 @@ On a Mac with Apple silicon, download the files from the draft release.
    says **Connected to gloss for Mac**. Quit the app and open it again; the
    popup says so again without a click on anything else.
 
+## After a release
+
+The test `tests/update-from-previous-build.test.ts` opens data that the previous
+build wrote. Record it again from each release. `GLOSS` is the folder of this
+repository; the command runs in a second checkout, at the release tag, with the
+packages installed:
+
+```bash
+npx tsx "$GLOSS/tests/fixtures/previous-build/record.ts" "$GLOSS/tests/fixtures/previous-build/data.sql"
+```
+
+If the Mac app got a new setting, add it to `settings.json` in the same folder.
+
 ## When a change breaks older apps
 
 Installed apps and self-hosted servers are updated at different times. New

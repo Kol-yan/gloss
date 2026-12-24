@@ -1,8 +1,9 @@
 import { spawnSync } from "node:child_process";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { findDownload, resetReleaseCache } from "@/server/releases/latest";
 
 const root = path.resolve(import.meta.dirname, "..");
 const read = (file: string) => readFileSync(path.join(root, file), "utf8");
@@ -46,6 +47,12 @@ describe("release workflows", () => {
     expect(create).toBeLessThan(desktop.indexOf("cargo test"));
   });
 
+  it("stops the Mac build on a lint, with a fixed Rust version", () => {
+    expect(desktop).toContain("cargo clippy --all-targets -- -D warnings");
+    expect(desktop).toMatch(/toolchain: "\d+\.\d+\.\d+"/);
+    expect(desktop).not.toContain("rust-toolchain@stable");
+  });
+
   it("lints the commits of a push without the published history", () => {
     expect(ci).toContain("scripts/commitlint-push.sh");
     expect(ci).toContain("npm run check:docs");
@@ -67,7 +74,7 @@ describe("release dry run", () => {
     fake("gh", 'if [ "$1 $2" = "release view" ]; then exit "${RELEASE_EXISTS:-1}"; fi');
     fake("git", 'if [ "$1" = ls-remote ]; then exit 2; fi');
     fake("sha256sum", "true");
-    for (const file of ["package.json", "CHANGELOG.md", "extension/manifest.json", "extension/CHANGELOG.md", "desktop/package.json", "desktop/CHANGELOG.md"]) {
+    for (const file of ["package.json", "CHANGELOG.md", "extension/manifest.json", "extension/CHANGELOG.md", "desktop/package.json", "desktop/src-tauri/tauri.conf.json", "desktop/CHANGELOG.md"]) {
       cpSync(path.join(root, file), path.join(dir, file), { recursive: true });
     }
   });
@@ -164,6 +171,57 @@ describe("release dry run", () => {
     expect(condition).toContain("needs.plan.outputs.released == 'true'");
     expect(condition).toContain("!contains(needs.*.result, 'failure')");
     expect(condition).toContain("!contains(needs.*.result, 'cancelled')");
+  });
+
+  // The whole alpha up to the approval: drafts, the real extension package and
+  // the file names, then what the download links make of the published files.
+  it("rehearses the current versions up to the publish step", { timeout: 120_000 }, async () => {
+    const tags = { web: `web-v${versions["."]}`, extension: `extension-v${versions.extension}`, desktop: `desktop-v${versions.desktop}` };
+    for (const tag of Object.values(tags)) expect(manual(tag).status, tag).toBe(0);
+
+    const checked = run(script("desktop-macos.yml", "- name: Check the version matches the release tag").replaceAll("src-tauri/", "desktop/src-tauri/").replace("package.json", "desktop/package.json"), { TAG: tags.desktop });
+    expect(checked.status, checked.text).toBe(0);
+
+    // The real packager, from this repository.
+    writeFileSync(path.join(dir, "bin/npm"), `#!/bin/bash\necho "npm $*" >> "$DRY_LOG"\ncd "${root}" && exec npx tsx extension/packaging/zip.ts\n`);
+    chmodSync(path.join(dir, "bin/npm"), 0o755);
+    const packaged = run(script("release.yml", "- name: Package the extension"), { TAG: tags.extension, GLOSS_BUILD: "12", RUNNER_TEMP: dir });
+    expect(packaged.status, packaged.text).toBe(0);
+    const zip = `gloss-extension-${versions.extension}.zip`;
+    expect(packaged.commands).toEqual(["npm run extension:zip", `gh release upload ${tags.extension} release/${zip} --clobber`]);
+    rmSync(path.join(dir, "release"), { recursive: true });
+
+    mkdirSync(path.join(dir, "bundle/dmg"), { recursive: true });
+    writeFileSync(path.join(dir, `bundle/dmg/gloss_${versions.desktop.split("-")[0]}_aarch64.dmg`), "");
+    writeFileSync(path.join(dir, "bundle/gloss-macos-arm64.app.zip"), "");
+    const named = run(script("desktop-macos.yml", "- name: Name the files after the release").replaceAll("${{ needs.bundle.outputs.mac_arch }}", "arm64"), { TAG: tags.desktop });
+    expect(named.status, named.text).toBe(0);
+    const macFiles = readdirSync(path.join(dir, "release"));
+    const dmg = `gloss-${versions.desktop}-macos-arm64.dmg`;
+    expect(macFiles.sort()).toEqual([dmg, `gloss-${versions.desktop}-macos-arm64.app.zip`, "SHA256SUMS.txt"].sort());
+
+    const release = (tag: string, names: string[], draft: boolean) => ({
+      tag_name: tag, draft, assets: names.map((name) => ({ name, browser_download_url: `https://github.com/Kol-yan/gloss/releases/download/${tag}/${name}` })),
+    });
+    const offered = async (draft: boolean) => {
+      resetReleaseCache();
+      vi.stubGlobal("fetch", async () => Response.json([release(tags.web, [], draft), release(tags.extension, [zip], draft), release(tags.desktop, macFiles, draft)]));
+      return [await findDownload("mac"), await findDownload("extension")];
+    };
+    try {
+      expect(await offered(true)).toEqual([{ status: "none" }, { status: "none" }]);
+      expect(await offered(false)).toMatchObject([
+        { version: versions.desktop, url: expect.stringMatching(new RegExp(`/${dmg}$`)) },
+        { version: versions.extension, url: expect.stringMatching(new RegExp(`/${zip}$`)) },
+      ]);
+    } finally {
+      vi.unstubAllGlobals();
+      resetReleaseCache();
+    }
+
+    const published = run(script("release.yml", "- name: Publish the releases"), { TAGS: Object.values(tags).join(" ") });
+    expect(published.commands).toEqual(Object.values(tags).map((tag) =>
+      `gh release edit ${tag} --draft=false --latest=false --prerelease=${tag.includes("-", tag.indexOf("-v") + 2)}`));
   });
 
   it("names the Mac files after the full version", () => {

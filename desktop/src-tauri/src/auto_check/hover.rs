@@ -32,18 +32,21 @@ pub enum Effect {
     CancelTimer,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 enum Phase {
+    #[default]
     Idle,
-    Waiting { token: u64, open_at: Instant },
-    Open { token: u64 },
-    Closing { token: u64, close_at: Instant },
-}
-
-impl Default for Phase {
-    fn default() -> Self {
-        Phase::Idle
-    }
+    Waiting {
+        token: u64,
+        open_at: Instant,
+    },
+    Open {
+        token: u64,
+    },
+    Closing {
+        token: u64,
+        close_at: Instant,
+    },
 }
 
 /// Hover state for one underlined word at a time.

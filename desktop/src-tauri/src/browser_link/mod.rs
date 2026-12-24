@@ -46,6 +46,16 @@ pub(crate) fn start(app: &AppHandle) {
         log::info!("browser link is off: the app does not run from its bundle");
         return;
     };
+    let settings_app = app.clone();
+    crate::browser_ownership::on_links_changed(move || {
+        crate::state::publish(&settings_app);
+        // Once more when a lost link has had its time to come back.
+        let later = settings_app.clone();
+        let _ = std::thread::Builder::new().name("gloss-browser-link-state".into()).spawn(move || {
+            std::thread::sleep(crate::browser_ownership::RECONNECT_WINDOW);
+            crate::state::publish(&later);
+        });
+    });
     let session_app = app.clone();
     let session: EngineSession = Arc::new(move || crate::windows::engine_connection(&session_app));
     match listen(&home, helper, crate::browser_ownership::global_registry(), session) {
@@ -167,6 +177,7 @@ fn serve(
     {
         return;
     }
+    let mut link = registry.link_opened();
     let mut owned: Option<(SessionGuard<'_>, Instant)> = None;
     loop {
         let message = match next_message(&mut stream, SESSION_TTL) {
@@ -188,6 +199,7 @@ fn serve(
                 send(&mut stream, answer)
             }
             Some("own") => {
+                link.resting = message["on"] != true;
                 if message["on"] != true {
                     owned = None;
                 } else if let Some((guard, seen)) = &mut owned {

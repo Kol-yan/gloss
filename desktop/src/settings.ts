@@ -9,7 +9,7 @@ import {
   learningJournalImportFailureMessage,
   learningJournalImportMessage,
 } from "./learning-journal";
-import { checkAsYouTypeNote, generalStatus, permissionView, tipShift, versionDetails, versionLine } from "./general-view";
+import { checkAsYouTypeNote, extensionLinkLabel, generalStatus, permissionView, tipShift, versionDetails, versionLine } from "./general-view";
 import type { Overview } from "./types";
 import type { ForgetTextsResponse } from "../../src/shared/contracts";
 
@@ -35,6 +35,7 @@ const microphoneNotAsked = byId<HTMLElement>("microphone-not-asked");
 const permissionsCard = byId<HTMLElement>("permissions");
 const accessibilityAlert = byId<HTMLElement>("accessibility-alert");
 const accessibilityError = byId<HTMLParagraphElement>("accessibility-error");
+const extensionLink = byId<HTMLElement>("extension-link");
 const checkAsYouTypeNoteEl = byId<HTMLElement>("check-as-you-type-note");
 const accessibilityRow = byId<HTMLElement>("accessibility-row");
 const generalCheckKey = byId<HTMLElement>("general-check-key");
@@ -170,6 +171,8 @@ function render(overview: Overview) {
   dictationLimit.textContent = `Up to ${overview.settings.dictationMaxDurationMinutes} minutes per recording. The server may set a shorter limit.`;
   renderStatus(overview);
   server.value = overview.settings.serverUrl;
+  const link = extensionLinkLabel(overview.extensionLink);
+  if (extensionLink.textContent !== link) extensionLink.textContent = link;
   // The whole address shows, never cut: the field is as wide as its text.
   server.style.width = `calc(${server.value.length}ch + 2px)`;
   // The permission rows are macOS-specific; elsewhere the system asks itself.

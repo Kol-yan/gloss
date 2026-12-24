@@ -69,6 +69,7 @@ impl DailyCache {
 
     /// Accepts a response only for the owning ticket with unchanged identity.
     /// Anything else is dropped without touching the cache.
+    #[expect(clippy::too_many_arguments, reason = "helper keeps its call shape")]
     fn accept(
         &mut self,
         ticket: u64,
@@ -265,7 +266,7 @@ impl DailyEnvironment for AppEnvironment<'_> {
     }
 
     fn with_cache<R>(&self, f: impl FnOnce(&mut DailyCache) -> R) -> R {
-        f(&mut *lock(&self.state.daily_words))
+        f(&mut lock(&self.state.daily_words))
     }
 
     fn publish(&self) {
@@ -295,7 +296,7 @@ fn snapshot_with<E: DailyEnvironment>(env: &E) -> Vec<CachedWord> {
 
 fn snapshot_for(app: &AppHandle) -> Vec<CachedWord> {
     let state = app.state::<AppState>();
-    snapshot_with(&AppEnvironment { app, state: &*state })
+    snapshot_with(&AppEnvironment { app, state: &state })
 }
 
 /// Latest cache injected into a fresh publish/view without reopening or
@@ -327,7 +328,7 @@ fn begin_refresh<E: DailyEnvironment>(env: &E) -> RefreshAction {
 /// stale responses and republishes the menu and the live island snapshot.
 pub fn request_refresh(app: &AppHandle) {
     let state = app.state::<AppState>();
-    let env = AppEnvironment { app, state: &*state };
+    let env = AppEnvironment { app, state: &state };
     match begin_refresh(&env) {
         // Already refreshed inside the seam.
         RefreshAction::Clear => {}
@@ -349,7 +350,7 @@ fn fetch_loop(app: &AppHandle, mut ticket: u64) {
 /// if a refresh was asked mid-flight, so post-event state is never lost.
 fn fetch_once(app: &AppHandle, ticket: u64) -> Option<u64> {
     let state = app.state::<AppState>();
-    fetch_once_with(&AppEnvironment { app, state: &*state }, ticket)
+    fetch_once_with(&AppEnvironment { app, state: &state }, ticket)
 }
 
 fn fetch_once_with<E: DailyEnvironment>(env: &E, ticket: u64) -> Option<u64> {
@@ -452,6 +453,8 @@ mod tests {
         }
     }
 
+    type AfterFetch = Box<dyn Fn(&MockEnvironment)>;
+
     /// Mock runtime used by the real orchestration functions: availability,
     /// identity, clock, fetch answer and publication side effects are all
     /// controlled, and session reads are counted.
@@ -465,7 +468,7 @@ mod tests {
         cache: RefCell<DailyCache>,
         publishes: Cell<usize>,
         island_refreshes: Cell<usize>,
-        after_fetch: RefCell<Option<Box<dyn Fn(&MockEnvironment)>>>,
+        after_fetch: RefCell<Option<AfterFetch>>,
     }
 
     impl MockEnvironment {

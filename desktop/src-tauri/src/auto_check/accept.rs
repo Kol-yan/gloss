@@ -170,10 +170,10 @@ impl FieldAccess for LiveField<'_> {
     }
 }
 
-/// The applied fix: the field text now and the corrected sentence.
+/// The applied fix: the field text now and the text before the write.
 #[derive(Debug)]
 pub enum Applied {
-    Written { text: String, before: String, corrected: String, replacements: Vec<String> },
+    Written { text: String, before: String, replacements: Vec<String> },
     Refused(Refusal),
 }
 
@@ -199,12 +199,7 @@ pub fn apply(platform: &dyn Platform, field: &TextField, pending: &PendingAccept
     match write_back::write(&mut live, &pending.request) {
         Outcome::Written { text, spans, .. } => {
             let before = preimage(&text, &spans);
-            Applied::Written {
-                text,
-                before,
-                corrected: pending.corrected.clone(),
-                replacements: pending.replacements.clone(),
-            }
+            Applied::Written { text, before, replacements: pending.replacements.clone() }
         }
         Outcome::Refused(refusal) => Applied::Refused(refusal),
     }

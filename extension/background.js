@@ -406,7 +406,9 @@ async function respond(message, sender) {
     await addSelection({ selectionText: message.selectionText, frameId: sender.frameId }, sender.tab);
     return { ok: true };
   }
-  return router.handle(message, sender);
+  const answer = await router.handle(message, sender);
+  return message?.type === "status" && answer?.error === "app_closed" && macLink.starting()
+    ? { ...answer, starting: true } : answer;
 }
 
 function extensionPage(sender) {

@@ -8,6 +8,7 @@ pub const MAX_SECONDS: f64 = 60.0;
 /// Converts mono samples to `to` Hz. Downsampling averages each output
 /// sample's source span, a simple low-pass that keeps speech intelligible;
 /// upsampling interpolates linearly.
+#[cfg(test)]
 pub fn resample(samples: &[f32], from: u32, to: u32) -> Vec<f32> {
     if from == to || samples.is_empty() || from == 0 || to == 0 {
         return samples.to_vec();

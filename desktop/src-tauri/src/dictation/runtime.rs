@@ -65,6 +65,7 @@ pub(crate) enum RuntimeOutcome {
     Cancelled,
 }
 
+#[expect(clippy::too_many_arguments, reason = "internal helper keeps its call shape")]
 pub(crate) fn run_stream_session(
     mut audio: impl AudioInput,
     transport: Arc<dyn StreamTransport>,
@@ -404,6 +405,7 @@ fn send_cancellable<T>(sender: &SyncSender<T>, mut value: T, cancelled: &AtomicB
     }
 }
 
+#[expect(clippy::too_many_arguments, reason = "internal helper keeps its call shape")]
 fn handle_events(
     response: &SpeechStreamEventsResponse,
     stopped: bool,

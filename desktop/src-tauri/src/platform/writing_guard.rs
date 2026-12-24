@@ -107,6 +107,7 @@ pub(crate) fn ancestry_owned<T>(
 /// The native decision: a focus element or its selected fallback is owned
 /// when either metadata chain carries the marker. Checking both covers a
 /// focused wrapper whose actual field was selected through the fallback.
+#[cfg(test)]
 pub(crate) fn ownership_blocks<T>(
     focus: T,
     fallback: Option<T>,
