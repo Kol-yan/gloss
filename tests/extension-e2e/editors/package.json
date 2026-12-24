@@ -1,0 +1,22 @@
+{
+  "name": "gloss-editor-fixtures",
+  "private": true,
+  "description": "Real editor libraries for the extension browser tests. Never part of the extension package.",
+  "license": "AGPL-3.0-only",
+  "dependencies": {
+    "@lexical/history": "0.54.0",
+    "@lexical/rich-text": "0.54.0",
+    "@tiptap/core": "3.35.3",
+    "@tiptap/pm": "3.35.3",
+    "@tiptap/starter-kit": "3.35.3",
+    "draft-js": "0.11.7",
+    "lexical": "0.54.0",
+    "quill": "2.0.3",
+    "react": "18.3.1",
+    "react-dom": "18.3.1",
+    "slate": "0.148.2",
+    "slate-dom": "0.148.2",
+    "slate-history": "0.148.1",
+    "slate-react": "0.148.2"
+  }
+}
