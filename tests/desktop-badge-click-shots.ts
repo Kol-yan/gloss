@@ -117,7 +117,7 @@ function scene(layout: Layout): string {
   const f = layout.field;
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>mock field</title>
 <style>
-  html,body{margin:0;background:#f4efe7;color:#203139;font-family:system-ui,sans-serif;height:100%;overflow:hidden}
+  html,body{margin:0;background:#f8f5f0;color:#203139;font-family:system-ui,sans-serif;height:100%;overflow:hidden}
   #field{position:absolute;left:${f.left}px;top:${f.top}px;width:${f.width}px;height:${f.height}px;box-sizing:border-box;
     padding:20px 24px;background:#fffdf9;border:1px solid #d6cec1;border-radius:16px;font:${f.font};overflow:hidden}
   .u{text-decoration:underline wavy #a64832;text-decoration-thickness:1.5px;text-underline-offset:4px}

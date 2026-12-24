@@ -110,4 +110,4 @@ the controls. Not needed for review.
 
 The dashboard also asks for a 440×280 small promo tile. A plain tile works: the
 icon from `extension/icons/icon-128.png` and the word gloss in the brand serif
-on the paper colour `#f4efe7`, with the line "Check your English as you type".
+on the paper colour `#f8f5f0`, with the line "Check your English as you type".
