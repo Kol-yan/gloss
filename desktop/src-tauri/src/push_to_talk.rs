@@ -364,13 +364,13 @@ mod macos {
         // SAFETY: the observer implements both selectors and is retained below.
         unsafe {
             notification_center.addObserver_selector_name_object(
-                &*observer,
+                &observer,
                 sel!(glossWillSleep:),
                 Some(NSWorkspaceWillSleepNotification),
                 None,
             );
             notification_center.addObserver_selector_name_object(
-                &*observer,
+                &observer,
                 sel!(glossDidWake:),
                 Some(NSWorkspaceDidWakeNotification),
                 None,
@@ -459,7 +459,7 @@ mod macos {
             unsafe {
                 NSEvent::removeMonitor(&self.global_monitor);
                 NSEvent::removeMonitor(&self.local_monitor);
-                self.notification_center.removeObserver(&*self._sleep_observer);
+                self.notification_center.removeObserver(&self._sleep_observer);
             }
         }
     }

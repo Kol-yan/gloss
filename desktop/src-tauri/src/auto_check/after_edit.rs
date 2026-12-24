@@ -97,11 +97,13 @@ impl Dismissals {
     }
 
     /// How many dismissals are remembered.
+    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.order.len()
     }
 
     /// True when nothing was dismissed.
+    #[cfg(test)]
     pub fn is_empty(&self) -> bool {
         self.order.is_empty()
     }

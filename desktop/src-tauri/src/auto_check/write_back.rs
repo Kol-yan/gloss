@@ -281,7 +281,7 @@ pub fn plan(request: &Request, current: &str) -> Result<Plan, Refusal> {
         });
     }
 
-    let merged = pieces.first().and_then(|first| {
+    let merged = pieces.first().map(|first| {
         let last = pieces.last().expect("a first piece implies a last piece");
         let expected = slice_units(&current_units, first.start, last.end);
         let mut replacement = String::new();
@@ -291,7 +291,7 @@ pub fn plan(request: &Request, current: &str) -> Result<Plan, Refusal> {
                 replacement.push_str(&slice_units(&current_units, piece.end, next.start));
             }
         }
-        Some(Span { start: first.start, end: last.end, expected, replacement })
+        Span { start: first.start, end: last.end, expected, replacement }
     });
 
     Ok(Plan { pieces, merged })

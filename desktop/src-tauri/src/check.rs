@@ -260,13 +260,11 @@ pub fn open_field(app: &AppHandle, field: TextField) {
             }
             panel.result = Some(result);
         }
-        if !set_view(
+        let _ = set_view(
             &app,
             generation,
             PanelView::Ready { text: normalized, suggestions: response.suggestions, quota: Some(response.quota) },
-        ) {
-            return;
-        }
+        );
     });
 }
 
@@ -386,6 +384,7 @@ pub fn start(app: &AppHandle) {
     thread::spawn(move || run(app, generation, focus));
 }
 
+#[cfg(test)]
 pub(crate) async fn proofread_sentences_with_recovery(
     state: &AppState,
     text: &str,
@@ -409,6 +408,7 @@ pub(crate) async fn proofread_sentences_with_recovery(
     .await
 }
 
+#[expect(clippy::too_many_arguments, reason = "proofread helper keeps its call shape")]
 pub(crate) async fn proofread_sentences_with_trigger(
     state: &AppState,
     text: &str,
@@ -440,6 +440,7 @@ pub(crate) async fn proofread_sentences_with_trigger(
 /// A memory-only lookup shares the session, epoch and authorization gates
 /// but never reaches a model provider, reserves no budget and is neither
 /// throttled nor held by a caret pause.
+#[expect(clippy::too_many_arguments, reason = "proofread helper keeps its call shape")]
 pub(crate) async fn proofread_memory_sentences_with_trigger(
     state: &AppState,
     text: &str,
@@ -474,6 +475,7 @@ fn proofread_writing_paused() -> crate::api::ApiError {
     crate::api::ApiError::Server { code: "writing_paused".into(), message: "Writing checks are paused here.".into() }
 }
 
+#[expect(clippy::too_many_arguments, reason = "proofread helper keeps its call shape")]
 async fn proofread_with_session(
     state: &AppState,
     text: &str,

@@ -120,10 +120,7 @@ pub fn observe_text_change(
     let event_time = utc_event_time(SystemTime::now());
     let suppressed = {
         let mut writes = lock(&SUPPRESSED_WRITES);
-        match writes.remove(&token) {
-            Some(until) if until >= now => true,
-            _ => false,
-        }
+        matches!(writes.remove(&token), Some(until) if until >= now)
     };
     if suppressed || crate::settings::checking_suppressed(program_name, settings) {
         lock(&OBSERVATIONS).remove(&token);
@@ -558,7 +555,7 @@ fn has_spanish_evidence(tokens: &[String]) -> bool {
         tokens.iter().map(String::as_str).filter(|token| SPANISH_STOP_WORDS.contains(token)).collect();
     let participles: HashSet<&str> =
         tokens.iter().map(String::as_str).filter(|token| is_spanish_verb_form(token)).collect();
-    stop_words.len() >= 2 || (stop_words.len() >= 1 && participles.len() >= 2) || participles.len() >= 3
+    stop_words.len() >= 2 || (!stop_words.is_empty() && participles.len() >= 2) || participles.len() >= 3
 }
 
 fn is_spanish_verb_form(token: &str) -> bool {
@@ -665,7 +662,7 @@ fn forms(word: &str) -> HashSet<String> {
         let base = &word[..word.len() - 2];
         result.insert(base.to_owned());
         if base.ends_with('i') {
-            result.insert(format!("{}y", &base[..base.len() - 1]));
+            result.insert(format!("{}y", base.strip_suffix('i').unwrap_or(base)));
         }
         result.insert(format!("{base}le"));
         if base.ends_with('u') {
@@ -1005,8 +1002,7 @@ mod tests {
 
     #[test]
     fn disabled_programs_do_not_create_a_typing_observation() {
-        let mut settings = crate::settings::Settings::default();
-        settings.disabled_programs = vec!["Mail".to_owned()];
+        let settings = crate::settings::Settings { disabled_programs: vec!["Mail".to_owned()], ..Default::default() };
         observe_text_change(78, "", "delay", "Mail", &settings);
         assert!(lock(&OBSERVATIONS).get(&78).is_none());
     }

@@ -260,6 +260,7 @@ pub struct WritingEventsResponse {
 impl WritingEventsResponse {
     /// Today's words mark a word only after independent writing; assisted
     /// use never changes the `used_today` flag the menu and island show.
+    #[cfg(test)]
     pub fn counted_independent_use(&self) -> bool {
         self.recorded.iter().any(|event| event.kind == WritingEventKind::IndependentWriting)
     }
@@ -376,14 +377,12 @@ pub struct SpeechStreamSession {
 }
 
 impl SpeechStreamSession {
+    #[cfg(test)]
     pub fn generation(&self) -> u64 {
         self.generation
     }
 
-    pub fn session_id(&self) -> Uuid {
-        self.session_id
-    }
-
+    #[cfg(test)]
     pub fn recording_id(&self) -> Uuid {
         self.recording_id
     }
@@ -1457,6 +1456,7 @@ impl Client {
 
     /// Ends the session on the server. The access routes accept only an empty
     /// JSON object.
+    #[cfg(test)]
     pub async fn sign_out(&self, session: &Session) -> ApiResult<()> {
         let response = self
             .http

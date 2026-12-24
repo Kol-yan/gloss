@@ -472,7 +472,7 @@ fn start_test_hook(app: tauri::AppHandle) {
             let path = request.split_whitespace().nth(1).unwrap_or("/").to_string();
             let text = path
                 .split_once("text=")
-                .and_then(|(_, rest)| url_decode(&rest.split('&').next().unwrap_or("")))
+                .and_then(|(_, rest)| url_decode(rest.split('&').next().unwrap_or("")))
                 .unwrap_or_else(|| "He go to school yesterday.".to_string());
             if request.starts_with("POST /simulate_typing") {
                 commands::simulate_typing(app.clone(), text);

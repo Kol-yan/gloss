@@ -70,13 +70,7 @@ thread_local! {
     static OVERLAY: RefCell<Option<Overlay>> = const { RefCell::new(None) };
 }
 
-/// Puts the overlay at `frame` (AppKit screen points) with `lines`, or hides
-/// it when there is no line. Created once and reused.
-pub fn show(frame: Rect, lines: &[Line]) {
-    show_with_highlights(frame, &[], lines);
-}
-
-/// Same as `show` plus pink sentence-background rects drawn under the lines.
+/// Draws pink sentence-background rects under the lines.
 /// A lock screen, a system security prompt or a secure focus in front hides
 /// the overlay instead: a stale queued draw must never appear over one.
 /// Returns whether the window was drawn; `false` means the window is off

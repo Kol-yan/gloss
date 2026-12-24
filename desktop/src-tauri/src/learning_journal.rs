@@ -38,7 +38,7 @@ pub fn choose_save_path(app: &tauri::AppHandle, file_name: String) -> Result<Opt
         let _ = sender.send(Ok(path));
     })
     .map_err(|_| "native dialog is unavailable".to_owned())?;
-    Ok(receiver.recv().map_err(|_| "native dialog is unavailable".to_owned())??)
+    receiver.recv().map_err(|_| "native dialog is unavailable".to_owned())?
 }
 
 #[cfg(target_os = "macos")]
@@ -66,7 +66,7 @@ pub fn choose_open_path(app: &tauri::AppHandle) -> Result<Option<PathBuf>, Strin
         let _ = sender.send(Ok(path));
     })
     .map_err(|_| "native dialog is unavailable".to_owned())?;
-    Ok(receiver.recv().map_err(|_| "native dialog is unavailable".to_owned())??)
+    receiver.recv().map_err(|_| "native dialog is unavailable".to_owned())?
 }
 
 #[cfg(test)]
