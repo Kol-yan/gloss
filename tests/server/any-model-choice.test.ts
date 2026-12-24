@@ -8,8 +8,8 @@ import {
   hasCachedProviderModelForTask, keyFingerprint, hasCachedProviderModelList,
 } from "@/server/models/provider-model-list";
 import {
-  buildSettingsView, buildSettingsViewWithDiscovery, clearCheckResults, InvalidChoiceError, readCheckResult,
-  rememberCheckResult, saveTaskChoice,
+  buildProviderSettingsModels, buildSettingsView, buildSettingsViewWithDiscovery, clearCheckResults, InvalidChoiceError, readCheckResult,
+  rememberCheckResult, saveTaskChoice, settleChoices,
 } from "@/server/models/screen";
 import { handleCheckModel, handleSaveChoice } from "@/server/models/screen-handlers";
 import { defaultModelPreferences, saveModelPreferences } from "@/server/models/settings";
@@ -274,6 +274,87 @@ describe("any model of a connected provider", () => {
       const firstDiscovered = all.findIndex((m) => m.checked === false);
       expect(firstDiscovered).toBeGreaterThan(lastChecked);
     } finally { ctx.temp.cleanup(); }
+  });
+
+  describe("a model retired for one task", () => {
+    const SPARK = { provider: "openrouter", model: "meta/muse-spark-1.3" };
+    const EMBER = { provider: "openrouter", model: "meta/muse-ember-1.1" };
+    const OSS = { provider: "openrouter", model: "openai/gpt-oss-120b" };
+    const OPENROUTER_KEY = ["sk", "or", "v1", "retired-model".repeat(2)].join("-");
+    const textModel = (id: string, name: string) => ({ id, name, architecture: { modality: "text->text",
+      input_modalities: ["text"], output_modalities: ["text"] } });
+    const fetcher = async (url: string) => Response.json({ data: url.startsWith("https://openrouter.ai/") ? [
+      textModel(SPARK.model, "Meta: Muse Spark 1.3"), textModel(EMBER.model, "Meta: Muse Ember 1.1"),
+    ] : [] });
+
+    function connected() {
+      const ctx = setup();
+      saveProviderKey(ctx.learner.id, "openrouter", OPENROUTER_KEY, {}, ctx.options);
+      return ctx;
+    }
+
+    it("is offered in no Writing list and stays offered for Practice", async () => {
+      const ctx = connected();
+      try {
+        const view = await buildSettingsViewWithDiscovery(ctx.learner.id, { ...ctx.options, fetcher });
+        const writing = view.tasks.writing;
+        for (const list of [writing.models, writing.allModels ?? [], writing.fallbackModels]) {
+          const ids = list.map((row) => row.model);
+          expect(ids).toContain(EMBER.model);
+          expect(ids).not.toContain(SPARK.model);
+        }
+        expect(writing.models.find((row) => row.model === EMBER.model))
+          .toMatchObject({ name: "Muse Ember 1.1", checked: true });
+        expect(view.tasks.practice.models.map((row) => row.model)).toEqual(expect.arrayContaining([SPARK.model, EMBER.model]));
+
+        const page = (task: "writing" | "practice") =>
+          buildProviderSettingsModels(ctx.learner.id, "openrouter", task, { ...ctx.options, fetcher });
+        expect((await page("writing"))?.models.map((row) => row.model)).toEqual([EMBER.model]);
+        expect((await page("practice"))?.models.map((row) => row.model)).toEqual([EMBER.model, SPARK.model]);
+      } finally { ctx.temp.cleanup(); }
+    });
+
+    it("stays selected, visible, editable and in use for a person who saved it", async () => {
+      const ctx = connected();
+      try {
+        const preferences = defaultModelPreferences();
+        preferences.tasks.writing = { primary: SPARK };
+        saveModelPreferences(ctx.learner.id, preferences, { db: ctx.temp.db, now: NOW });
+        const access = providerAccessForLearner(ctx.learner, ctx.options);
+        const answeringModel = async () => {
+          const reservation = reserve({ learnerId: ctx.learner.id, kind: "proofread", role: "proofread",
+            requestId: crypto.randomUUID(), units: 1, maxCostMicros: 0 }, { db: ctx.temp.db, now: NOW, config });
+          const route = resolveTextRoute(access, config, "fast", ctx.temp.db);
+          const result = await chatWithRoute({ model: route.model, messages: [{ role: "user", content: "check" }],
+            maxTokens: 4096, jsonSchema: { name: "check", schema: { type: "object" } } }, route, config,
+          { reservation, db: ctx.temp.db, now: NOW });
+          settle(reservation.id, 0, { db: ctx.temp.db, now: NOW });
+          return result.answeredBy;
+        };
+        vi.stubGlobal("fetch", vi.fn(async () => answer("{}")()));
+
+        settleChoices(ctx.learner.id, ctx.options);
+        const saved = buildSettingsView(ctx.learner.id, ctx.options).tasks.writing;
+        expect(saved.selected).toEqual(SPARK);
+        expect(saved.models.find((row) => row.model === SPARK.model)).toMatchObject({ name: "Muse Spark 1.3", checked: true });
+        expect(await answeringModel()).toEqual(SPARK);
+
+        // Changing only the fallback must not force the main model out.
+        saveTaskChoice(ctx.learner.id, "writing", SPARK, OSS, ctx.options);
+        expect(buildSettingsView(ctx.learner.id, ctx.options).tasks.writing)
+          .toMatchObject({ selected: SPARK, backup: OSS });
+
+        // It is still listed as the saved fallback, and gone once unused.
+        saveTaskChoice(ctx.learner.id, "writing", EMBER, SPARK, ctx.options);
+        const asFallback = buildSettingsView(ctx.learner.id, ctx.options).tasks.writing;
+        expect(asFallback).toMatchObject({ selected: EMBER, backup: SPARK });
+        expect(asFallback.fallbackModels.map((row) => row.model)).toContain(SPARK.model);
+        expect(await answeringModel()).toEqual(EMBER);
+        saveTaskChoice(ctx.learner.id, "writing", EMBER, null, ctx.options);
+        expect(buildSettingsView(ctx.learner.id, ctx.options).tasks.writing.models.map((row) => row.model))
+          .not.toContain(SPARK.model);
+      } finally { ctx.temp.cleanup(); }
+    });
   });
 
   it("discovers the saved custom address and marks its models unchecked", async () => {

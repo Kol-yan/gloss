@@ -27,7 +27,7 @@ const OR_VENDORS: Record<string, string[]> = {
   Cohere: ["Command A", "Command R+ 08-2026"],
   DeepSeek: ["DeepSeek Flash", "DeepSeek V4", "DeepSeek V4 Pro", "DeepSeek R2"],
   Google: ["Gemini 3.8 Flash", "Gemini 3.8 Flash Lite", "Gemini 4 Hydrogen", "Gemma 4 27B", "Gemma 4 9B"],
-  Meta: ["Muse Spark 1.3", "Muse Ember 1.0", "Llama 5 70B"],
+  Meta: ["Muse Ember 1.1", "Muse Ember 1.0", "Llama 5 70B"],
   Microsoft: ["MAI-1", "Phi-5 Mini"],
   Mistral: ["Mistral Large 3", "Mistral Medium 3.2", "Mistral Small 4", "Codestral 3"],
   Moonshot: ["Kimi K3", "Kimi K3 Thinking"],

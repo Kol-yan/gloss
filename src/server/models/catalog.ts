@@ -59,6 +59,9 @@ export interface ModelDescriptor {
   // The provider's own model identifier.
   readonly model: string;
   readonly tasks: readonly ModelTask[];
+  // Tasks this model still serves but is no longer offered for. A saved choice
+  // keeps working and stays visible; nobody else sees the model in that task.
+  readonly retiredFor?: readonly ModelTask[];
   readonly recommended: boolean;
   // A short label of at most four words; empty when unverified.
   readonly badge: string;
@@ -417,8 +420,21 @@ export const MODEL_CATALOG: readonly ModelDescriptor[] = [
   },
   {
     provider: "openrouter",
+    model: "meta/muse-ember-1.1",
+    tasks: ["Writing", "Practice"],
+    recommended: false,
+    badge: "Low-cost Muse model",
+    tooltip: "OpenRouter lists it at $0.07 per million input tokens and $0.35 per million output tokens.",
+    features: [],
+    sourceUrl: "https://openrouter.ai/api/v1/models/meta/muse-ember-1.1/endpoints",
+    verifiedAt: "2026-12-24",
+    verified: true,
+  },
+  {
+    provider: "openrouter",
     model: "meta/muse-spark-1.3",
     tasks: ["Writing", "Practice"],
+    retiredFor: ["Writing"],
     recommended: false,
     badge: "Meta Spark routing",
     tooltip: "OpenRouter exposes Meta Muse Spark through its model catalog and reports which upstream provider serves each request.",
@@ -590,6 +606,7 @@ export const MODEL_SCREEN: Readonly<Record<string, ModelScreenInfo>> = {
   "groq:qwen/qwen3.8-27b": { name: "Qwen 3.8 27B", preview: true },
   "openrouter:openai/gpt-oss-120b": { name: "GPT-OSS 120B" },
   "openrouter:openai/gpt-oss-20b": { name: "GPT-OSS 20B" },
+  "openrouter:meta/muse-ember-1.1": { name: "Muse Ember 1.1" },
   "openrouter:meta/muse-spark-1.3": { name: "Muse Spark 1.3" },
   "openrouter:meta/muse-voice-transcribe-1.0": { name: "Muse Voice Transcribe" },
   "meta:muse-spark-1.3": { name: "Muse Spark 1.3" },
@@ -610,6 +627,10 @@ export function getModelScreenInfo(provider: ProviderId, model: string): ModelSc
 
 export function getProviderDescriptor(provider: ProviderId): ProviderDescriptor | undefined {
   return PROVIDER_CATALOG.find((descriptor) => descriptor.id === provider);
+}
+
+export function isRetiredFor(provider: ProviderId, model: string, task: ModelTask): boolean {
+  return getModelDescriptor(provider, model)?.retiredFor?.includes(task) ?? false;
 }
 
 export function getModelDescriptor(provider: ProviderId, model: string): ModelDescriptor | undefined {
