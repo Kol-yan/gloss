@@ -70,13 +70,17 @@ pub fn cwd_is_engine_server(cwd: &Path, engine_dir: &Path) -> bool {
 /// Stops every orphan of this app found in the table and waits for each to exit.
 pub fn stop_orphans(table: &mut dyn ProcessTable, engine_dir: &Path, own_pid: u32, grace: Duration) -> OrphanReport {
     let mut report = OrphanReport::default();
+    // Working folders are reported without links.
+    let engine_dir = std::fs::canonicalize(engine_dir).unwrap_or_else(|_| engine_dir.to_path_buf());
+    let is_ours = |table: &mut dyn ProcessTable, pid: u32| {
+        table.cwd(pid).is_some_and(|cwd| cwd_is_engine_server(&cwd, &engine_dir))
+    };
     let candidates: Vec<u32> =
         table.rows().iter().filter(|row| is_candidate(row, own_pid)).map(|row| row.pid).collect();
-    let victims: Vec<u32> = candidates
-        .into_iter()
-        .filter(|pid| table.cwd(*pid).is_some_and(|cwd| cwd_is_engine_server(&cwd, engine_dir)))
-        .collect();
-    for pid in victims {
+    for pid in candidates {
+        if !is_ours(table, pid) {
+            continue;
+        }
         table.signal(pid, false);
         let deadline = table.now() + grace;
         let mut exited = false;
@@ -87,7 +91,8 @@ pub fn stop_orphans(table: &mut dyn ProcessTable, engine_dir: &Path, own_pid: u3
             }
             table.sleep(POLL);
         }
-        if !exited && table.alive(pid) {
+        // The number may belong to another program by now.
+        if !exited && table.alive(pid) && is_ours(table, pid) {
             table.signal(pid, true);
             report.forced.push(pid);
             let deadline = table.now() + grace;
@@ -205,13 +210,23 @@ mod tests {
         alive: Vec<u32>,
         ignores_term: Vec<u32>,
         signals: Vec<(u32, bool)>,
+        /// The number goes to another program right after the first signal.
+        reused: Vec<u32>,
         clock: Instant,
     }
 
     impl Fake {
         fn new(rows: Vec<ProcessRow>, cwds: Vec<(u32, PathBuf)>) -> Self {
             let alive = rows.iter().map(|row| row.pid).collect();
-            Self { rows, cwds, alive, ignores_term: Vec::new(), signals: Vec::new(), clock: Instant::now() }
+            Self {
+                rows,
+                cwds,
+                alive,
+                ignores_term: Vec::new(),
+                signals: Vec::new(),
+                reused: Vec::new(),
+                clock: Instant::now(),
+            }
         }
     }
 
@@ -227,6 +242,10 @@ mod tests {
         }
         fn signal(&mut self, pid: u32, force: bool) {
             self.signals.push((pid, force));
+            if self.reused.contains(&pid) {
+                self.cwds.retain(|(number, _)| *number != pid);
+                return;
+            }
             if force || !self.ignores_term.contains(&pid) {
                 self.alive.retain(|alive| *alive != pid);
             }
@@ -265,6 +284,52 @@ mod tests {
         assert_eq!(report.forced, vec![500]);
         assert_eq!(table.signals, vec![(500, false), (500, true)]);
         assert!(!table.alive(500));
+    }
+
+    #[test]
+    fn never_forces_a_program_that_took_over_the_number() {
+        let mut table = one_orphan();
+        table.reused.push(500);
+        let report = stop_orphans(&mut table, &engine_dir(), 900, STOP_GRACE);
+        assert!(report.forced.is_empty());
+        assert_eq!(table.signals, vec![(500, false)]);
+    }
+
+    /// Real processes without a parent, in a temporary folder: the one that
+    /// works in an engine copy is stopped, the same program elsewhere is not.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn finds_and_stops_a_real_server_left_by_a_crash() {
+        let root = std::env::temp_dir().join(format!("gloss-orphans-{}", uuid::Uuid::new_v4()));
+        let engine = root.join("engine");
+        // The shell exits at once, so its child gets the system as parent.
+        let leave_behind = |folder: PathBuf| -> u32 {
+            std::fs::create_dir_all(&folder).unwrap();
+            let script = "(exec -a 'next-server (v16.4.5)' /bin/sleep 60) >/dev/null 2>&1 & echo $!";
+            let output = Command::new("/bin/bash").args(["-c", script]).current_dir(folder).output().unwrap();
+            String::from_utf8_lossy(&output.stdout).trim().parse().unwrap()
+        };
+        let ours = leave_behind(engine.join("server-aaa"));
+        let foreign = leave_behind(root.join("other").join("server-aaa"));
+        let ready = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < ready {
+            let rows = SystemTable.rows();
+            let left = |pid| rows.iter().any(|row| row.pid == pid && is_candidate(row, std::process::id()));
+            if left(ours) && left(foreign) {
+                break;
+            }
+            thread::sleep(POLL);
+        }
+        let report = stop_orphans(&mut SystemTable, &engine, std::process::id(), STOP_GRACE);
+        let (ours_alive, foreign_alive) = (SystemTable.alive(ours), SystemTable.alive(foreign));
+        SystemTable.signal(foreign, true);
+        if ours_alive {
+            SystemTable.signal(ours, true);
+        }
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(report.stopped, vec![ours]);
+        assert!(!ours_alive);
+        assert!(foreign_alive, "a program in another folder is never touched");
     }
 
     #[test]

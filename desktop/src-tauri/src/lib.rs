@@ -96,7 +96,6 @@ fn engine_paths(app: &AppHandle, app_data_dir: &Path) -> Result<EnginePaths, Str
     }
     if let Some(engine_dir) = server_dir.parent() {
         engine_orphans::stop_orphans_and_log(engine_dir);
-        engine_cleanup::prune_and_log(engine_dir, &format!("server-{build_id}"));
     }
 
     #[cfg(target_os = "windows")]
@@ -350,6 +349,7 @@ fn start_engine(app: AppHandle, app_data_dir: PathBuf, preferred_port: u16, secr
         match engine.start() {
             Ok(origin) => {
                 log::info!("embedded engine ready after {} ms", started.elapsed().as_millis());
+                engine_cleanup::prune_in_background(engine.server_dir().to_path_buf());
                 engine_started(&app, &origin);
             }
             Err(EngineError::Closing) => return,
@@ -419,6 +419,7 @@ fn monitor_engine(app: &AppHandle, engine: &mut EmbeddedEngine) {
             engine::MonitorOutcome::Running => {}
             engine::MonitorOutcome::Recovered(origin) => {
                 log::info!("embedded engine restarted at {origin}");
+                engine_cleanup::prune_in_background(engine.server_dir().to_path_buf());
                 set_engine_origin(app, &origin);
                 engine_is_back(app);
             }

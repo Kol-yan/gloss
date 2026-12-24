@@ -28,6 +28,10 @@ The app is built with [Tauri 2](https://tauri.app): a Rust core with small web
 views plus the standalone Next.js server and a checksum-verified Node runtime.
 The database, writable server copy and live engine address file live in the
 operating system's application-data folder, outside the signed app bundle.
+Every build has its own server copy of about 100 MB. Once the new server
+answers, the copies of earlier builds are deleted, except one that a running
+process still uses. A server left behind by a crash is stopped at the next
+start, before the new one opens the database.
 Before an update changes the database, the app keeps a copy beside it; see
 [Restore a backup on a Mac](../docs/restore-a-backup.md).
 
