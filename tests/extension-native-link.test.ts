@@ -213,6 +213,22 @@ describe("the engine for one operation", () => {
     expect(status.answer).toMatchObject({ ok: false, error: "app_closed" });
   });
 
+  it("says that a word was not saved while the app is closed or still starting", async () => {
+    mocks.fetch.mockImplementation(async () => new Response(JSON.stringify({ error: { code: "unauthorized" } }), { status: 401 }));
+    await loadBackground();
+    const chromeApi = (globalThis as unknown as { chrome: { contextMenus: { onClicked: { addListener: ReturnType<typeof vi.fn> } }; tabs: { sendMessage: ReturnType<typeof vi.fn> } } }).chrome;
+    const clicked = chromeApi.contextMenus.onClicked.addListener.mock.calls[0][0] as (info: unknown, tab: unknown) => void;
+    for (const running of [false, true]) {
+      chromeApi.tabs.sendMessage.mockClear();
+      latest().say({ type: "app", running });
+      clicked({ menuItemId: "gloss-add-word", selectionText: "word" }, { id: 7, url: "https://mail.example/" });
+      await settle(ENGINE_WAIT_MS);
+      expect(chromeApi.tabs.sendMessage.mock.calls.at(-1)?.[1]).toEqual({
+        type: "toast", toast: { tone: "error", text: "The word was not saved. Open gloss for Mac, then add it again." },
+      });
+    }
+  });
+
   it("never replaces a server of one's own", async () => {
     mocks.storage.appOrigin = "https://gloss.example";
     await loadBackground();

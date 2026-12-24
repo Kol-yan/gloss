@@ -169,10 +169,13 @@ async function resolveOrigin(expectedOrigin) {
 
 // Without an account on the saved server, the next step is not to sign in there
 // but to open the app that is installed here.
-async function whoIsAsking(context) {
-  const answer = await serverApi.me(context);
+function appClosed(answer) {
   return !answer?.ok && ["signed_out", "unavailable"].includes(answer?.error) && macLink.waitingForApp()
     ? { ...answer, error: "app_closed" } : answer;
+}
+
+async function whoIsAsking(context) {
+  return appClosed(await serverApi.me(context));
 }
 
 const serverApi = createApi({
@@ -339,7 +342,7 @@ async function addSelection(info, tab) {
   }
   const result = await api.saveWord(prepared.text, undefined, undefined, sentence);
   if (result.ok) router.forgetWords();
-  await notify(tab, saveToast(result, prepared.text));
+  await notify(tab, saveToast(appClosed(result), prepared.text));
 }
 
 async function respond(message, sender) {
