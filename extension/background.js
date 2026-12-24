@@ -19,6 +19,7 @@ import {
   resolveSettingsTarget,
   waitForMacApp,
 } from "./lib/open-settings.mjs";
+import { markDismissedFindings, writeDismissedFindings } from "./lib/dismissals.mjs";
 import { createNativeLink } from "./lib/native-link.mjs";
 import { createRouter, saveToast, selectionToast } from "./lib/router.mjs";
 import {
@@ -348,7 +349,11 @@ async function respond(message, sender) {
     if (!access.ok) return { ok: false, error: access.error };
     try {
       const dictionaryWords = await readDictionaryWords(ext.storage.local);
-      const result = await handleLocalCheck({ ...message, dictionaryWords });
+      const checked = await handleLocalCheck({ ...message, dictionaryWords });
+      const result = checked.ok ? {
+        ...checked,
+        suggestions: await markDismissedFindings(checked.text, checked.suggestions, new URL(sender.url).origin, ext.storage.local),
+      } : checked;
       return TEST_RUNTIME
         ? { ...result, initializationCount: getHarperInitializationCount(), workerBootId: TEST_BOOT_ID }
         : result;
@@ -374,6 +379,13 @@ async function respond(message, sender) {
   if (message?.type === "dictionary.add") {
     if (!websiteFrame(sender)) return { ok: false, error: "invalid" };
     return writeDictionaryWordOperation(message.word, "add");
+  }
+
+  if (message?.type === "dismissed-findings") {
+    if (!websiteFrame(sender)) return { ok: false, error: "invalid" };
+    // A private window leaves nothing behind.
+    if (sender.tab.incognito === true) return { ok: true };
+    return writeDismissedFindings(message.operation, message.items, new URL(sender.url).origin, ext.storage.local);
   }
 
   if (message?.type === "check-languages" && !optionsPage(sender)) return { ok: false, error: "invalid" };
