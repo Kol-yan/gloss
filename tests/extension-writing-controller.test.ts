@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   LOCAL_CHECK_EVENT,
+  LOCAL_CHECK_LIMIT_MS,
   startAutomaticCheck,
   type AutomaticCheckDeps,
   type CheckWorker,
@@ -308,7 +309,11 @@ describe("active writing controller", () => {
         }
       }) as AutomaticCheckDeps["invoke"],
       createWorker: () => worker,
-      timers: { setTimer: (run) => queueMicrotask(run), clearTimer: () => undefined },
+      // Every pause passes at once, except the limit for a worker that is stuck.
+      timers: {
+        setTimer: (run, ms) => (ms < LOCAL_CHECK_LIMIT_MS ? queueMicrotask(run) : undefined),
+        clearTimer: () => undefined,
+      },
     });
     try {
       expect(onMacField).toBeTypeOf("function");

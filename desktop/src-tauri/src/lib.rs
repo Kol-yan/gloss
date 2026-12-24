@@ -622,6 +622,8 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             commands::complete_auto_check,
             #[cfg(target_os = "macos")]
+            commands::report_local_check,
+            #[cfg(target_os = "macos")]
             commands::proofread_auto_check,
             #[cfg(target_os = "macos")]
             commands::check_memory_state,

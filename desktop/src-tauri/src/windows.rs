@@ -288,6 +288,17 @@ fn http_response(status: u16, content_type: &str, body: &[u8], origin: Option<&s
     response
 }
 
+/// Loads the settings page anew while nobody sees it. The text check runs
+/// there, and a page that stopped answering starts again this way.
+#[cfg(target_os = "macos")]
+pub fn reload_hidden_settings(app: &AppHandle) {
+    let Some(window) = app.get_webview_window(SETTINGS) else { return };
+    if !window.is_visible().unwrap_or(true) {
+        log::warn!("[gloss] the settings page does not answer, loading it again");
+        let _ = window.reload();
+    }
+}
+
 pub fn show_settings<R: Runtime>(app: &AppHandle<R>) {
     let Some(window) = app.get_webview_window(SETTINGS) else { return };
     let state = app.state::<crate::state::AppState>();
@@ -2218,7 +2229,7 @@ mod window_permission_tests {
     ];
 
     /// Keys, learning data and preferences: the settings window's alone.
-    const SETTINGS_ONLY: [&str; 17] = [
+    const SETTINGS_ONLY: [&str; 18] = [
         "ai_settings_request",
         "open_key_page",
         "forget_texts",
@@ -2235,6 +2246,7 @@ mod window_permission_tests {
         "resume_shortcuts",
         "proofread_auto_check",
         "complete_auto_check",
+        "report_local_check",
         "copy_practice_signin_link",
     ];
 

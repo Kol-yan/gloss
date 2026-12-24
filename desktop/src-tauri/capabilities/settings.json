@@ -13,6 +13,7 @@
     "allow-check-memory-state",
     "allow-choose-learning-journal",
     "allow-complete-auto-check",
+    "allow-report-local-check",
     "allow-copy-practice-signin-link",
     "allow-export-learning-journal",
     "allow-forget-texts",
