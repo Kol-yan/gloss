@@ -2,6 +2,7 @@
 // runs on the main thread and in tests; the worker does the actual linting and
 // posts plain RawLint objects back.
 import { englishOffsets } from "./check-languages";
+import { pastTimeReplacement } from "./past-time-agreement";
 import { touchesMeaning } from "./text";
 import { SPELLING_FREQUENCY_DATA } from "./spelling-frequency-words";
 import type { Suggestion, SuggestionCategory } from "@/shared/contracts";
@@ -559,6 +560,16 @@ export function mapLints(text: string, lints: RawLint[], dictionaryWords: readon
       if (candidates.length === 0) continue;
       replacement = candidates[0];
     }
+    // A past-time word in the same clause makes the past form, not the
+    // third-person form, the honest fix for a bare verb.
+    let pastTimeFix = false;
+    if (!spellingLike && lint.fix?.type === "replace") {
+      const past = pastTimeReplacement(text, span.start, span.end, replacement);
+      if (past !== null) {
+        replacement = past;
+        pastTimeFix = true;
+      }
+    }
     if (replacement === original) continue;
     const c = widenGluedSpacing(text, { ...span, original, replacement });
     result.push({
@@ -570,7 +581,7 @@ export function mapLints(text: string, lints: RawLint[], dictionaryWords: readon
       original: c.original,
       replacement: c.replacement,
       ...(candidates ? { candidates } : {}),
-      reason: unrelatedWordChoice ? `Did you mean to spell \u201c${c.original}\u201d this way?` : tidyMessage(lint.message),
+      reason: pastTimeFix ? "Use the past form with a past time." : unrelatedWordChoice ? `Did you mean to spell \u201c${c.original}\u201d this way?` : tidyMessage(lint.message),
       meaningChange: touchesMeaning(c.original, c.replacement),
       meaning: null,
     });
