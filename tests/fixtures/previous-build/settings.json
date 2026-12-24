@@ -1,0 +1,10 @@
+{
+  "serverUrl": "http://127.0.0.1:43180",
+  "checkShortcut": "Control+Shift+K",
+  "dictationShortcut": "Control+Shift+D",
+  "dictationMaxDurationMinutes": 30,
+  "checkAsYouType": false,
+  "disabledPrograms": ["Notes", "TextEdit"],
+  "disabledUntil": { "Mail": 4102444800 },
+  "badgePlaces": { "com.apple.Notes": "field-left" }
+}

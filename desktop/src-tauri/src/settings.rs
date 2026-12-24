@@ -512,8 +512,7 @@ mod tests {
     fn block_list_starts_empty_and_suppression_covers_snoozes_and_browsers() {
         assert!(Settings::default().disabled_programs.is_empty());
         assert!(Settings::default().disabled_until.is_empty());
-        let mut settings = Settings::default();
-        settings.disabled_programs = vec!["TextEdit".into()];
+        let mut settings = Settings { disabled_programs: vec!["TextEdit".into()], ..Default::default() };
         assert!(checking_suppressed_at("textedit", &settings, 1_000));
         assert!(!checking_suppressed_at("Notes", &settings, 1_000));
         // Browsers are allowed by default: extension ownership is decided by
@@ -617,6 +616,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::field_reassign_with_default, reason = "the saved settings are built step by step")]
     fn saved_block_list_survives_save_and_a_fresh_load() {
         let dir = TempStoreDir::new("reload-browsers");
         let mut saved = Settings::default();
@@ -717,5 +717,32 @@ mod tests {
         assert_eq!(settings.badge_places.len(), MAX_SAVED_PLACES);
         assert_eq!(settings.badge_place(&format!("com.example.app{:04}", MAX_SAVED_PLACES + 4)), Some(Spot::FieldLeft));
         assert!(!settings.set_badge_place(&"x".repeat(600), Some(Spot::FieldLeft)));
+    }
+
+    /// The file as the previous build writes it, every choice changed from its
+    /// default (see `tests/fixtures/previous-build` in the repository root).
+    #[test]
+    fn an_update_keeps_every_saved_setting() {
+        let dir = TempStoreDir::new("previous-build");
+        fs::create_dir_all(dir.path()).unwrap();
+        let previous = include_str!("../../../tests/fixtures/previous-build/settings.json");
+        fs::write(dir.path().join("settings.json"), previous).unwrap();
+        let expected: serde_json::Value = serde_json::from_str(previous).unwrap();
+        let defaults = serde_json::to_value(Settings::default()).unwrap();
+        for (name, value) in expected.as_object().unwrap() {
+            if name != "serverUrl" {
+                assert_ne!(value, &defaults[name], "{name} must differ from its default to prove anything");
+            }
+        }
+
+        let store = SettingsStore::new(dir.path());
+        let loaded = store.load();
+        let after_load = serde_json::to_value(&loaded).unwrap();
+        store.save(&loaded).unwrap();
+        let after_save = serde_json::to_value(store.load()).unwrap();
+        for (name, value) in expected.as_object().unwrap() {
+            assert_eq!(value, &after_load[name], "{name} after the update");
+            assert_eq!(value, &after_save[name], "{name} after the next save");
+        }
     }
 }
