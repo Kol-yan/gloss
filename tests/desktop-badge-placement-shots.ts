@@ -32,7 +32,7 @@ function scene(oneLine: boolean): string {
     ? "She wrote the note."
     : "This note contains a suggestion near its start.<br>It continues on another line so the multiline placement is visible.";
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><style>
-    *{box-sizing:border-box}body{margin:0;min-height:100vh;padding:26px 18px;background:#f4efe7;color:#203139;font:15px/1.5 system-ui,sans-serif}
+    *{box-sizing:border-box}body{margin:0;min-height:100vh;padding:26px 18px;background:#f8f5f0;color:#203139;font:15px/1.5 system-ui,sans-serif}
     main{max-width:720px;margin:0 auto}.label{margin:0 0 8px;color:#51656e;font-size:13px}.field{position:relative;height:${height}px;border:1px solid #89949a;border-radius:4px;background:#fff;padding:8px 60px 8px 12px;display:flex;align-items:${oneLine ? "center" : "flex-start"};overflow:hidden}
     .copy{line-height:24px}.badge{position:absolute;right:0;top:${badgeTop}px;width:${BADGE_W}px;height:${BADGE_H}px;border:0;background:transparent}
     </style></head><body><main><p class="label">${oneLine ? "One-line text field" : "Multi-line text field"}</p><div class="field"><div class="copy">${text}</div><iframe class="badge" src="/badge.html" title="badge"></iframe></div></main></body></html>`;
