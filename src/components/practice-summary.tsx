@@ -24,12 +24,20 @@ function markFor(entry: PracticeSessionFinishWord): Mark {
 export const SAME_SCHEDULE_TEXT = "same as before";
 function dueText(text: string): string {
   if (text === "No schedule change") return SAME_SCHEDULE_TEXT;
-  if (text === "Comes back next round") return "next round";
+  if (text === "Comes back next round") return "back next round";
   if (text === "Hidden from practice") return "hidden";
-  return text;
+  return `back ${text}`;
 }
 
-// The words of the finished round: verdict, word and when it is due. A row
+// What the learner did with the word, then when it returns. Older stored
+// summaries carry only a bare verdict, which the mark already shows.
+const BARE_VERDICTS = new Set(["Correct", "Right, with a hint", "Almost right", "Missed", "Marked as not known"]);
+function resultText(entry: PracticeSessionFinishWord): string {
+  const due = dueText(entry.comesBackText);
+  return entry.note && !BARE_VERDICTS.has(entry.note) ? `${entry.note} \u00B7 ${due}` : due;
+}
+
+// The words of the finished round: verdict, word, what happened and when it is due. A row
 // opens to the meaning and example the learner saw on its answer card.
 export function PracticeSummary({ words }: { words: PracticeSessionFinishResponse["words"] }) {
   if (!words || words.length === 0) return null;
@@ -43,7 +51,7 @@ export function PracticeSummary({ words }: { words: PracticeSessionFinishRespons
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d={MARKS[mark].path} /></svg>
             </span>
             <span className="practice-summary-word">{entry.word}</span>
-            <span className="practice-summary-return">{dueText(entry.comesBackText)}</span>
+            <span className="practice-summary-return">{resultText(entry)}</span>
           </>
         );
         // The position keeps keys unique when one word is asked twice.

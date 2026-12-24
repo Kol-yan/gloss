@@ -86,7 +86,7 @@ test("the familiarity question explains each option", async ({ page }) => {
 test("recall from context gives the meaning beside the situation, meaning recognition says the instruction once", async ({ page }) => {
   await page.goto("/practice?fixture=context-recall");
   const session = page.getByRole("region", { name: "Practice session" });
-  await expect(session.getByText("Write the expression that fits this context.")).toBeVisible();
+  await expect(session.getByText("Write the expression for this situation.")).toBeVisible();
   await expect(session.getByText("Meaning", { exact: true })).toBeVisible();
   await expect(session.getByText("Change to fit a new situation")).toBeVisible();
 

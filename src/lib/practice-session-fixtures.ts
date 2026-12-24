@@ -33,8 +33,8 @@ export const practiceFixtureSummaryWords: NonNullable<PracticeSessionFinishRespo
 
 // A round with one right answer, one miss and one skip, to prove each word says how it went.
 export const practiceFixtureMixedWords: NonNullable<PracticeSessionFinishResponse["words"]> = [
-  { word: "resolve", beforeStatus: "learning", status: "ready", comesBackText: "in 3 days", checked: true, outcome: "correct", note: "Correct" },
-  { word: "bring up", beforeStatus: "learning", status: "learning", comesBackText: "later today", checked: true, outcome: "missed", note: "Missed" },
+  { word: "resolve", beforeStatus: "learning", status: "ready", comesBackText: "in 3 days", checked: true, outcome: "correct", note: "You remembered the word" },
+  { word: "bring up", beforeStatus: "learning", status: "learning", comesBackText: "later today", checked: true, outcome: "missed", note: "You chose another word" },
   { word: "carry out", beforeStatus: "learning", status: "learning", comesBackText: "Comes back next round", checked: false, outcome: "skipped", note: "Skipped" },
 ];
 
@@ -176,7 +176,7 @@ const fixtureExerciseSeeds: readonly FixtureExerciseSeed[] = [
     exerciseId: "22222222-2222-4222-8222-222222222222",
     rung: 3,
     sentence: "Please keep your summary ___ and clear.",
-    prompt: "Choose the expression that completes the sentence.",
+    prompt: "Choose the missing expression.",
     options: ["distant", "costly", "concise", "uneven"],
     answer: "concise",
     word: "concise",
@@ -204,7 +204,7 @@ const fixtureExerciseSeeds: readonly FixtureExerciseSeed[] = [
     exerciseId: "22222222-2222-4222-8222-222222222224",
     rung: 3,
     sentence: "The choice should ___ with the needs of the group.",
-    prompt: "Complete the phrase with the expression that fits.",
+    prompt: "To agree with or fit something",
     options: null,
     answer: "align",
     word: "align with",
@@ -275,12 +275,12 @@ export const practiceFixtureExercises: readonly FixtureExercise[] = fixtureExerc
     taskType,
     answerMode,
     instruction: taskType === "meaning_recognition" ? "Choose the meaning of the highlighted expression."
-      : taskType === "definition_match" ? "Choose the expression that matches the meaning."
-        : taskType === "cloze" ? "Choose the expression that completes the sentence."
-          : taskType === "collocation_fill" ? "Complete the phrase with the expression that fits."
+      : taskType === "definition_match" ? "Choose the expression it describes."
+        : taskType === "cloze" ? "Choose the missing expression."
+          : taskType === "collocation_fill" ? "Write the missing expression."
             : taskType === "define_in_own_words" ? `Explain “${exercise.word}” in your own words.`
               : taskType === "use_in_sentence" ? `Write a sentence using “${exercise.word}”.`
-                : "Write the expression that matches the meaning.",
+                : "Write the expression with this meaning.",
     markedExpression: start >= 0 ? { start, end: start + exercise.word.length } : null,
     hintLevel: 0,
     hintStepCount: 3,
@@ -298,7 +298,7 @@ export function rungFourVariantFixture(name: "context-recall" | "example-complet
       taskType: "context_recall",
       answerMode: "typed",
       prompt: practiceFixtureExercises[3].meaning,
-      instruction: "Write the expression that fits this context.",
+      instruction: "Write the expression for this situation.",
       options: null,
     };
   }
@@ -307,8 +307,8 @@ export function rungFourVariantFixture(name: "context-recall" | "example-complet
     rung: 4,
     taskType: "example_completion",
     answerMode: "typed",
-    prompt: "Complete the sentence with the expression.",
-    instruction: "Complete the sentence with the expression.",
+    prompt: practiceFixtureExercises[2].meaning,
+    instruction: "Write the missing expression.",
     options: null,
   };
 }
@@ -457,7 +457,7 @@ export function createFixturePracticeClient(name: PracticeFixtureName): Practice
         familiarity: lastExercise.familiarity,
         teachingNote: lastExercise.teachingNote,
         ...(name === "word-of-day"
-          ? { isWordOfDay: true as const, situation: "At work, describe a delay in one sentence." }
+          ? { isWordOfDay: true as const, situation: "One person signs every order, so the whole team is waiting.", prompt: "Write one sentence about this with \u201Cbottleneck\u201D." }
           : {}),
       };
       return ok({ status: "ready", exercise });

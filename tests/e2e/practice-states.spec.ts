@@ -76,10 +76,10 @@ const STATE_TEXT: Record<(typeof FIXTURES)[number], string> = {
   cloze: "Complete the sentence",
   "meaning-recognition": "Meaning in context",
   "definition-match": "Match the definition",
-  "collocation-fill": "Complete the phrase",
+  "collocation-fill": "Complete the sentence",
   "meaning-to-word": "Recall the expression",
   "context-recall": "Recall from context",
-  "example-completion": "Complete the example",
+  "example-completion": "Complete the sentence",
   "define-in-own-words": "Explain in your own words",
   "use-in-sentence": "Use it in a sentence",
   "hint-1": "Word structure",
@@ -138,8 +138,8 @@ test.describe("practice screen states", () => {
         await expect(name === "quota-answer" ? stateText.first() : stateText).toBeVisible();
         await expect(page.getByRole("link", { name: "Exit practice" })).toHaveAttribute("href", "/editor");
         if (name === "word-of-day") {
-          await expect(session.getByText("At work, describe a delay in one sentence.", { exact: true })).toBeVisible();
-          await expect(session.getByRole("textbox", { name: "Write one sentence with this expression." })).toBeVisible();
+          await expect(session.getByText("One person signs every order, so the whole team is waiting.", { exact: true })).toBeVisible();
+          await expect(session.getByRole("textbox", { name: "Write one sentence about this with \u201Cbottleneck\u201D." })).toBeVisible();
         }
         if (name === "quota-answer") {
           await expect(session.getByText("Not checked", { exact: true }).first()).toBeVisible();
@@ -275,7 +275,7 @@ test("practice keyboard shortcuts select, check, continue, hint and submit free 
   await page.goto(appUrl("/practice?fixture=correct"));
   await waitForSettled(page);
   await page.keyboard.press("ArrowRight");
-  await expect(session.getByText("Complete the phrase", { exact: true })).toBeVisible();
+  await expect(session.getByText("Complete the sentence", { exact: true })).toBeVisible();
 
   await page.goto(appUrl("/practice?fixture=define-in-own-words"));
   await waitForSettled(page);
@@ -301,7 +301,7 @@ test("practice keyboard shortcuts select, check, continue, hint and submit free 
   await page.goto(appUrl("/practice?fixture=familiarity"));
   await waitForSettled(page);
   await page.keyboard.press("2");
-  await expect(session.getByText("Complete the phrase", { exact: true })).toBeVisible();
+  await expect(session.getByText("Complete the sentence", { exact: true })).toBeVisible();
 });
 
 test("Escape in the review menu returns focus to the menu button, not Exit practice", async ({ practicePage: page }) => {

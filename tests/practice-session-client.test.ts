@@ -50,7 +50,7 @@ const exercise: PracticeSessionExercise = {
   answerMode: "choice",
   sentence: "We need to ___ the meeting until Friday.",
   prompt: "Choose the meaning of the underlined phrase.",
-  instruction: "Choose the expression that matches the meaning.",
+  instruction: "Choose the expression it describes.",
   markedExpression: null,
   options: ["move it later", "cancel it", "start it", "write it down"],
   hintLevel: 0,
