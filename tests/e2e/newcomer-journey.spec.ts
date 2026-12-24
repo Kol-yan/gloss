@@ -595,6 +595,11 @@ for (const viewport of VIEWPORTS) {
       const second = await nextExercise(page, sessionId);
       expect(second.exerciseId).not.toBe(first.exerciseId);
       expect(savedAnswerEventCount(first.exerciseId)).toBe(1);
+      // A round starts with its easiest task, often a new word. The question
+      // about that word then comes before the second task.
+      const familiarity = page.getByRole("radio", { name: /New to me/ });
+      await expect(familiarity.or(page.getByRole("button", { name: /^Check/ }))).toBeVisible();
+      if (await familiarity.isVisible()) await tap(familiarity);
       await expect(page.getByText(exerciseCue(second), { exact: false })).toBeVisible();
       for (const option of second.options ?? []) {
         await expect(page.getByRole("radio", { name: option })).toBeVisible();

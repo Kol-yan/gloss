@@ -270,7 +270,8 @@ export const practiceFixtureExercises: readonly FixtureExercise[] = fixtureExerc
   const start = taskType === "meaning_recognition" ? exercise.sentence.indexOf(exercise.word) : -1;
   return {
     ...exercise,
-    sentence: answerMode === "output" ? "" : exercise.sentence,
+    // A sentence task shows the meaning to use under the word.
+    sentence: taskType === "use_in_sentence" ? exercise.meaning : answerMode === "output" ? "" : exercise.sentence,
     reason: "You know this word but have not used it on your own yet. It is a common English word.",
     taskType,
     answerMode,

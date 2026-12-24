@@ -354,7 +354,8 @@ describe("practice session UI", () => {
     for (const exercise of practiceFixtureExercises) {
       if (exercise.taskType === "meaning_recognition") expect(exercise.markedExpression).not.toBeNull();
       if (exercise.answerMode === "output") {
-        expect(exercise.sentence).toBe("");
+        // A sentence task shows the meaning to use; an explanation never does.
+        expect(exercise.sentence).toBe(exercise.taskType === "use_in_sentence" ? exercise.meaning : "");
         expect(exercise.instruction).toContain(exercise.word);
       }
     }

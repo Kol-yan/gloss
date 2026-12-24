@@ -1216,6 +1216,8 @@ function PracticeSessionBody({ client, initialFixture, expressionId }: PracticeS
       if (!initialFixture) clearPendingPracticeAnswer(id);
       setExercise(result.data.pendingFamiliarity.exercise);
       setAnswer(result.data.pendingFamiliarity.answer);
+      // Its answer is already counted; the word counts again once it is rated.
+      setCompleted((value) => Math.max(0, value - 1));
       setScreen({ name: "familiarity" });
       return;
     }
@@ -1839,8 +1841,10 @@ function PracticeSessionBody({ client, initialFixture, expressionId }: PracticeS
                   <p className={styles.eyebrow}>{TASK_CAPTIONS[exercise.taskType]}</p>
                   {showWordOfDay(exercise) ? <p className={styles.wordOfDay}>Word of the day</p> : null}
                   <h1 className={styles.exerciseWord}>{heading}</h1>
+                  {/* A sentence task names the meaning to use. */}
+                  {exercise.taskType === "use_in_sentence" && exercise.sentence ? <p className={styles.situation}>{exercise.sentence}</p> : null}
                 </div>
-                {exercise.sentence ? <p className={styles.contextBox}>{renderMarkedExpression(exercise.sentence, exercise.markedExpression)}</p> : null}
+                {exercise.taskType !== "use_in_sentence" && exercise.sentence ? <p className={styles.contextBox}>{renderMarkedExpression(exercise.sentence, exercise.markedExpression)}</p> : null}
                 {showWordOfDay(exercise) ? <p className={styles.situation}>{exercise.situation?.trim()}</p> : null}
                 <label className={styles.fieldLabel} htmlFor={recallId}>{exercise.prompt}</label>
               </>
