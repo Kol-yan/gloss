@@ -36,8 +36,10 @@ export type BuildPackageOptions = {
   browser?: ExtensionBrowser;
   // The package for the Chrome Web Store, which refuses a manifest with a key.
   storeListing?: boolean;
+  // The file that names the source commit; the default is VERSION in the root.
+  versionFile?: string;
 };
-export type BuildPackagesOptions = Omit<BuildPackageOptions, "browser" | "storeListing"> & { firefoxOutputDirectory?: string };
+export type BuildPackagesOptions = Omit<BuildPackageOptions, "browser" | "storeListing" | "versionFile"> & { firefoxOutputDirectory?: string };
 
 function isInside(parent: string, child: string): boolean {
   const relative = path.relative(parent, child);
@@ -239,6 +241,10 @@ export async function buildExtensionPackage(options: BuildPackageOptions = {}): 
     if (!licensePaths[dependency]) throw new Error(`No bundled license mapping for runtime dependency: ${dependency}`);
   }
   await copyFile(path.join(ROOT, "LICENSE"), path.join(outputDirectory, "LICENSE"));
+  // A build from a source archive has no Git data. When its VERSION file names
+  // the commit, the package keeps it, as the Mac app does.
+  const versionFile = options.versionFile ?? path.join(ROOT, "VERSION");
+  if (existsSync(versionFile)) await copyFile(versionFile, path.join(outputDirectory, "VERSION"));
   await mkdir(path.join(outputDirectory, "licenses"), { recursive: true });
   const notice: string[] = ["Bundled runtime libraries and licenses:"];
   for (const dependency of [...bundledPackages].sort()) {

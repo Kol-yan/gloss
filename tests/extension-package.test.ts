@@ -221,6 +221,23 @@ describe("extension store package", { timeout: 120_000 }, () => {
     }
   });
 
+  it("names the source commit only when the build knows it", async () => {
+    const parent = await mkdtemp(path.join(tmpdir(), "gloss-package-version-"));
+    const versionFile = path.join(parent, "VERSION");
+    try {
+      const without = path.join(parent, "without");
+      await buildExtensionPackage({ outputDirectory: without, versionFile });
+      await expect(readFile(path.join(without, "VERSION"), "utf8")).rejects.toThrow("ENOENT");
+
+      await writeFile(versionFile, "0123abc 2026-01-02 03:04\n");
+      const named = path.join(parent, "named");
+      await buildExtensionPackage({ outputDirectory: named, versionFile });
+      await expect(readFile(path.join(named, "VERSION"), "utf8")).resolves.toBe("0123abc 2026-01-02 03:04\n");
+    } finally {
+      await rm(parent, { recursive: true, force: true });
+    }
+  });
+
   it("keeps Google Books Ngram attribution in packaged notices", async () => {
     const parent = await mkdtemp(path.join(tmpdir(), "gloss-package-notices-"));
     const output = path.join(parent, "extension-package");
