@@ -18,6 +18,7 @@ export type BadgeShown = { fixes: number; checking?: boolean; problem?: boolean 
 function keepPressOnButton(badge: HTMLElement): void {
   for (const glyph of Array.from(badge.children)) {
     const style = glyph.getAttribute("style");
+    if (style?.includes("pointer-events: none")) continue;
     glyph.setAttribute("style", [style, "pointer-events: none"].filter(Boolean).join("; "));
   }
 }

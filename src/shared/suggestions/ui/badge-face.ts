@@ -54,9 +54,17 @@ export function renderBadgeFace(widget: Element, face: BadgeFace): void {
   widget.setAttribute("class", [...kept, "gs-badge", state].join(" "));
   widget.setAttribute("data-state", state.slice(3));
   widget.setAttribute("data-problem", String(face.problem === true));
-  widget.replaceChildren();
+  // A running arc stays the same element: a new one would start its turn anew.
+  const checking = face.checking && !face.unavailable;
+  const running = checking
+    ? Array.from(widget.children).find((child) => child.getAttribute("class") === "gs-badge-arc") : undefined;
+  if (running) {
+    for (const child of Array.from(widget.children)) if (child !== running) widget.removeChild(child);
+  } else {
+    widget.replaceChildren();
+    if (checking) widget.append(arc());
+  }
   if (face.problem === true) widget.append(problemDot());
-  if (face.checking && !face.unavailable) widget.append(arc());
   if (face.total > 0 && !face.unavailable) {
     const count = globalThis.document.createElement("span");
     count.setAttribute("class", "gs-badge-num");
