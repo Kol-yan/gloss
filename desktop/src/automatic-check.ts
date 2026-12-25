@@ -27,6 +27,7 @@ export const LOCAL_CHECK_EVENT = "automatic-local-check";
 export const CHECK_RESET_EVENT = "automatic-check-reset";
 export const CHECK_DETACH_EVENT = "automatic-check-detach";
 export const CHECK_RETRY_EVENT = "automatic-check-retry";
+export const CHECK_DISMISSED_EVENT = "automatic-check-dismissed";
 
 /** One local check request. `generation` is the field session; `elapsedMs`
  * is how long the text had been settled when Rust sent the request.
@@ -108,6 +109,30 @@ function parseApplied(value: unknown, text: string): boolean {
   }
   void text;
   return true;
+}
+
+type FixPlace = Pick<Suggestion, "start" | "end" | "original" | "replacement">;
+export type DismissedChange = { token: number; text: string; restored: boolean; fixes: FixPlace[] };
+
+/** Reads what Rust says after Dismiss (or its Undo); null for anything else. */
+export function parseDismissedChange(payload: unknown): DismissedChange | null {
+  if (typeof payload !== "object" || payload === null) return null;
+  const { token, text, restored, fixes } = payload as Record<string, unknown>;
+  if (!Number.isSafeInteger(token) || typeof text !== "string" || typeof restored !== "boolean" || !Array.isArray(fixes)) return null;
+  const valid = fixes.every((fix: unknown) => {
+    const { start, end, original, replacement } = (fix ?? {}) as Partial<FixPlace>;
+    return Number.isSafeInteger(start) && Number.isSafeInteger(end)
+      && typeof original === "string" && typeof replacement === "string";
+  });
+  return valid ? { token: token as number, text, restored, fixes: fixes as FixPlace[] } : null;
+}
+
+/** Names one fix by its sentence, so it stays the same fix when text before
+ * the sentence changes. Null when its range is not in `text`. */
+function dismissedFixKey(text: string, fix: FixPlace): string | null {
+  if (text.slice(fix.start, fix.end) !== fix.original) return null;
+  const sentence = splitSentences(text).filter(({ start }) => start <= fix.start).pop();
+  return JSON.stringify([sentence?.text ?? "", fix.start - (sentence?.start ?? 0), fix.original, fix.replacement]);
 }
 
 export type GenerationGate = {
@@ -392,7 +417,7 @@ export function createLocalChecker(
 
 export type ProofreadOutcome =
   | {
-      status: "ready"; suggestions: Suggestion[]; textHash: string; unknown?: number[];
+      status: "ready"; suggestions: Suggestion[]; textHash: string; unknown?: number[]; outdated?: number[];
       textEpoch?: number; decisionsRevision?: number; settingsRevision?: string;
     }
   | { status: "deferred"; retryAtMs?: number }
@@ -407,11 +432,10 @@ export function parseProofreadOutcome(value: unknown): ProofreadOutcome {
   const answer = value as Record<string, unknown>;
   if (answer.status === "ready") {
     if (!Array.isArray(answer.suggestions) || typeof answer.textHash !== "string") return { status: "failed" };
-    const unknown = answer.unknown;
-    if (unknown !== undefined
-      && (!Array.isArray(unknown) || unknown.some((index) => !Number.isSafeInteger(index) || (index as number) < 0))) {
-      return { status: "failed" };
-    }
+    const { unknown, outdated } = answer;
+    const positions = (value: unknown) => value === undefined
+      || (Array.isArray(value) && value.every((index) => Number.isSafeInteger(index) && (index as number) >= 0));
+    if (!positions(unknown) || !positions(outdated)) return { status: "failed" };
     const revision = (value: unknown): number | undefined =>
       typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
     const { textEpoch, decisionsRevision, settingsRevision } = answer;
@@ -425,6 +449,7 @@ export function parseProofreadOutcome(value: unknown): ProofreadOutcome {
       suggestions: answer.suggestions as Suggestion[],
       textHash: answer.textHash,
       ...(unknown === undefined ? {} : { unknown: unknown as number[] }),
+      ...(outdated === undefined ? {} : { outdated: outdated as number[] }),
       ...(textEpoch === undefined ? {} : { textEpoch: textEpoch as number }),
       ...(decisionsRevision === undefined ? {} : { decisionsRevision: decisionsRevision as number }),
       ...(settingsRevision === undefined ? {} : { settingsRevision: settingsRevision as string }),
@@ -513,8 +538,9 @@ export function projectCheck(
   locals: readonly Suggestion[],
   model: readonly Suggestion[],
   pendingRanges: readonly SentenceRange[],
+  dismissed?: (suggestion: Suggestion) => boolean,
 ): CheckProjection {
-  const merged = mergeCheckSuggestions(text, locals, model);
+  const merged = mergeCheckSuggestions(text, locals, model, dismissed);
   const rows = buildCheckRows(text, merged);
   const checkingIds = new Set<string>();
   for (const row of rows) {
@@ -631,6 +657,9 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): { dispose(): void
   // Focus memory lookups already made for a field token and text version.
   // Cleared on a generation reset or a text-epoch advance.
   const memoryLookups = new Map<number, string>();
+  // Fixes the person dismissed on the Mac. Rust hides them itself; here they
+  // only stop holding back the AI wording of their sentence.
+  const dismissedFixes = new Set<string>();
   let generation = -1;
   let pausedUntil = 0;
   let scope: Scope | null = null;
@@ -831,12 +860,10 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): { dispose(): void
     const pendingRanges = !waitingModel || pausedUntil > timers.now()
       ? []
       : session.pending(text, pendingEligible);
-    const projection = projectCheck(
-      text,
-      target.locals,
-      session.results(text, eligible ?? (() => true)).map((result) => result.suggestion),
-      pendingRanges,
-    );
+    const model = session.results(text, eligible ?? (() => true)).map((result) => result.suggestion);
+    const dismissed = dismissedFixes.size === 0 ? undefined
+      : (fix: Suggestion) => dismissedFixes.has(dismissedFixKey(text, fix) ?? "");
+    const projection = projectCheck(text, target.locals, model, pendingRanges, dismissed);
     const args = completeAutoCheckArgs({
       token: target.token,
       generation: target.generation,
@@ -971,7 +998,7 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): { dispose(): void
         session.defer(batch);
       } else {
         noteRevisions(target, outcome);
-        session.complete(batch, outcome.suggestions, outcome.textHash, outcome.unknown);
+        session.complete(batch, outcome.suggestions, outcome.textHash, outcome.unknown, outcome.outdated);
       }
     } else if (outcome.status === "deferred") {
       session.defer(batch);
@@ -1098,6 +1125,7 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): { dispose(): void
     session.reset();
     checker.forget();
     memoryLookups.clear();
+    dismissedFixes.clear();
     generation = next;
   }
 
@@ -1218,7 +1246,23 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): { dispose(): void
     target.attached = false;
   }
 
+  // A dismissed (or restored) correction decides whether the AI wording of
+  // its sentence shows, so the rows are built again at once.
+  function onDismissed(payload: unknown): void {
+    const target = scope;
+    const change = parseDismissedChange(payload);
+    if (disposed || !target || !change || target.token !== change.token || target.text !== change.text) return;
+    for (const fix of change.fixes) {
+      const key = dismissedFixKey(change.text, fix);
+      if (key === null) continue;
+      if (change.restored) dismissedFixes.delete(key);
+      else dismissedFixes.add(key);
+    }
+    publish(target);
+  }
+
   const subscriptions = [
+    listenSafely(CHECK_DISMISSED_EVENT, onDismissed),
     listenSafely(LOCAL_CHECK_EVENT, (payload) => {
       void onLocalRequest(payload);
     }),

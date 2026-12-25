@@ -3811,6 +3811,9 @@ impl Reader {
             log::info!("[gloss] as-you-type: card dismissed {} fixes in group {index}", dismissed.len());
         }
         self.refresh_after_edit();
+        if did && let (Some(app), Some(field)) = (self.app(), self.field.as_ref()) {
+            emit_dismissed_fixes(&app, field, &dismissed, false);
+        }
         did
     }
 
@@ -3878,6 +3881,9 @@ impl Reader {
                     {
                         lock(&MODEL).undismiss_sentence(&sentence);
                     }
+                }
+                if let Some(app) = self.app() {
+                    emit_dismissed_fixes(&app, &field, &suggestions, true);
                 }
                 self.suggestions.extend(suggestions);
                 self.suggestions.sort_by_key(|suggestion| (suggestion.start, suggestion.end));
@@ -4439,12 +4445,27 @@ impl Reader {
     /// It stays while a pause or a lasting problem lasts and goes with it.
     fn sync_problem_dot(&self) {
         let on = crate::problem::active() || self.provider_pause_deadline.is_some();
-        if crate::problem::set_dot(on)
-            && let Some(app) = self.app()
-        {
-            let _ = app.emit_to("badge", "badge-problem", on);
+        let changed = crate::problem::set_dot(on);
+        let Some(app) = self.app() else { return };
+        if changed || on {
+            let _ = app.emit_to("badge", "badge-problem", self.badge_problem(on));
+        }
+        if changed {
             crate::tray::set_problem(&app, on);
         }
+    }
+
+    /// What the badge says in words while something is wrong: the same fields
+    /// the card and the window read, or false when nothing is.
+    fn badge_problem(&self, on: bool) -> serde_json::Value {
+        if !on {
+            return serde_json::Value::Bool(false);
+        }
+        serde_json::json!({
+            "problem": crate::problem::json(),
+            "providerPauseUntil": self.provider_pause_until_ms,
+            "providerPauseFallbackConfigured": self.provider_pause_fallback_configured,
+        })
     }
 
     /// Shows or hides the field badge, logging one static reason code on
@@ -4482,7 +4503,7 @@ impl Reader {
                 self.place_badge();
                 windows::show_badge(&app, fixes, self.window_show(reason));
                 let _ = app.emit_to("badge", "badge", fixes);
-                let _ = app.emit_to("badge", "badge-problem", crate::problem::dot());
+                let _ = app.emit_to("badge", "badge-problem", self.badge_problem(crate::problem::dot()));
             }
             None => windows::hide_badge_with(&app, self.hide_context.reason(reason)),
         }
@@ -5035,17 +5056,16 @@ fn log_parameterized_attribute_names_once(token: u64, names: &[String]) {
 }
 
 /// The marks of a local check, moved from the normalized text the checker
-/// saw to the raw text of the field, with the extension's colours.
+/// saw to the raw text of the field, with the extension's colours: blue for AI
+/// wording, red for every correction, whoever found it.
 fn marks_for(raw_text: &str, suggestions: &[Suggestion]) -> Vec<Fix> {
     let map = PositionMap::new(raw_text);
     suggestions
         .iter()
         .filter_map(|suggestion| {
             let (start, end) = map.raw_range(suggestion.start, suggestion.end)?;
-            let tone = match suggestion.category {
-                SuggestionCategory::Style => Tone::Style,
-                SuggestionCategory::Error | SuggestionCategory::Expression => Tone::Error,
-            };
+            let wording = suggestion.source != "local" && suggestion.category != SuggestionCategory::Error;
+            let tone = if wording { Tone::Style } else { Tone::Error };
             Fix::new(start, end).map(|fix| fix.with_tone(tone))
         })
         .collect()
@@ -5114,6 +5134,29 @@ fn published_row_title(row: &CheckRow) -> &'static str {
         "ai" => "AI suggestion",
         _ => "Correction",
     }
+}
+
+/// Tells the check page which fixes the person dismissed or took back: AI
+/// wording waits for the corrections of its sentence, so the rows may change.
+fn emit_dismissed_fixes(app: &AppHandle, field: &TextField, suggestions: &[Suggestion], restored: bool) {
+    let fixes: Vec<serde_json::Value> = suggestions
+        .iter()
+        .map(|fix| {
+            serde_json::json!({
+                "start": fix.start, "end": fix.end, "original": fix.original, "replacement": fix.replacement,
+            })
+        })
+        .collect();
+    let _ = app.emit_to(
+        "settings",
+        "automatic-check-dismissed",
+        serde_json::json!({
+            "token": field.token,
+            "text": crate::text::normalize(&field.value),
+            "restored": restored,
+            "fixes": fixes,
+        }),
+    );
 }
 
 fn emit_check_reset(app: &AppHandle, generation: u64) {
@@ -5257,6 +5300,7 @@ pub async fn proofread_auto_check(
                     "suggestions": response.suggestions,
                     "textHash": response.text_hash,
                     "unknown": unknown,
+                    "outdated": response.outdated.unwrap_or_default(),
                 }))
             } else {
                 crate::problem::clear();
@@ -6264,13 +6308,9 @@ mod tests {
         let normalized = crate::text::normalize(raw);
         let go = normalized.find("go").unwrap();
         let their = normalized.find("Their is").unwrap();
-        let marks = marks_for(
-            raw,
-            &[
-                suggestion(go, go + 2, SuggestionCategory::Error),
-                suggestion(their, their + 8, SuggestionCategory::Style),
-            ],
-        );
+        let from_ai = |category| Suggestion { source: "ai".into(), ..suggestion(their, their + 8, category) };
+        let marks =
+            marks_for(raw, &[suggestion(go, go + 2, SuggestionCategory::Error), from_ai(SuggestionCategory::Style)]);
         let raw_go = raw.find("go").unwrap();
         let raw_their = raw.find("Their is").unwrap();
         assert_eq!(
@@ -6280,6 +6320,11 @@ mod tests {
                 Fix { start: raw_their, end: raw_their + 8, tone: Tone::Style },
             ]
         );
+        // AI wording is never red, and a correction always is.
+        let tone = |suggestion: Suggestion| marks_for(raw, &[suggestion])[0].tone;
+        assert_eq!(tone(from_ai(SuggestionCategory::Expression)), Tone::Style);
+        assert_eq!(tone(from_ai(SuggestionCategory::Error)), Tone::Error);
+        assert_eq!(tone(suggestion(their, their + 8, SuggestionCategory::Style)), Tone::Error);
     }
 
     #[test]

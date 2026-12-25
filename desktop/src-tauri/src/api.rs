@@ -87,6 +87,10 @@ pub struct ProofreadResponse {
     /// memory-only answer and absent otherwise.
     #[serde(default)]
     pub unknown: Option<Vec<usize>>,
+    /// Positions a memory-only lookup answered from before the last change of
+    /// the check. Newer servers only; the webview may send them once more.
+    #[serde(default)]
+    pub outdated: Option<Vec<usize>>,
     /// Check-memory revisions carried on newer proofread replies: the text
     /// epoch, the dismissal revision and the settings revision. Optional so
     /// older servers keep working unchanged.
