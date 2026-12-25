@@ -6,7 +6,7 @@ import {
   type AiChoice, type AiModelView, type AiProviderView, type AiSettingsView, type AiTask, type AiUsageView,
 } from "@/shared/ai-settings";
 import { getDb } from "../db";
-import { readDailyModelUsage, readMonthlyAnsweredFromMemory, readMonthlyRoleModelUsage } from "../usage/counter";
+import { type DailyModelUsage, readDailyModelUsage, readMonthlyAnsweredFromMemory, readMonthlyRoleModelUsage } from "../usage/counter";
 import { getModelScreenInfo, isRetiredFor, MODEL_CATALOG, PROVIDER_CATALOG } from "./catalog";
 import {
   KEY_CHECK_SPEECH_ROLE_NAME, KEY_CHECK_TEXT_ROLE_NAME, MODEL_CHECK_ROLE_NAME, MODEL_CHECK_SPEECH_ROLE_NAME,
@@ -509,17 +509,18 @@ export async function buildProviderSettingsModels(
 
 export function buildUsageView(learnerId: string, now: Date = new Date(), db: DatabaseSync = getDb()): AiUsageView {
   const month = now.toISOString().slice(0, 7);
-  const totals = new Map<string, {
+  interface Total {
     cost: number;
     costUnknown: boolean;
     requests: number;
     priceUnknown: boolean;
     unpricedRequests: number;
     unpricedCountUnknown: boolean;
-  }>();
-  for (const row of readDailyModelUsage(learnerId, { db })) {
-    if (!row.day.startsWith(month)) continue;
-    const entry = totals.get(row.provider) ?? {
+  }
+  const totals = new Map<string, Total>();
+  const taskTotals = new Map<DailyModelUsage["task"], Total>();
+  const add = <Key>(map: Map<Key, Total>, key: Key, row: DailyModelUsage) => {
+    const entry = map.get(key) ?? {
       cost: 0, costUnknown: false, requests: 0, priceUnknown: false,
       unpricedRequests: 0, unpricedCountUnknown: false,
     };
@@ -529,7 +530,17 @@ export function buildUsageView(learnerId: string, now: Date = new Date(), db: Da
     if (row.priceStatus === "price unknown") entry.priceUnknown = true;
     if (row.unpricedRequests === null) entry.unpricedCountUnknown = true;
     else entry.unpricedRequests += row.unpricedRequests;
-    totals.set(row.provider, entry);
+    map.set(key, entry);
+  };
+  const prices = (entry: Total) => ({
+    requests: entry.requests,
+    priceUnknown: entry.priceUnknown || entry.unpricedCountUnknown || entry.unpricedRequests > 0,
+    unpricedRequests: entry.unpricedCountUnknown ? null : entry.unpricedRequests,
+  });
+  for (const row of readDailyModelUsage(learnerId, { db })) {
+    if (!row.day.startsWith(month)) continue;
+    add(totals, row.provider, row);
+    add(taskTotals, row.task, row);
   }
   return {
     answeredFromMemory: readMonthlyAnsweredFromMemory(learnerId, month, { db }),
@@ -538,10 +549,15 @@ export function buildUsageView(learnerId: string, now: Date = new Date(), db: Da
       provider,
       providerName: providerName(provider),
       costMicros: entry.costUnknown ? null : entry.cost,
-      requests: entry.requests,
-      priceUnknown: entry.priceUnknown || entry.unpricedCountUnknown || entry.unpricedRequests > 0,
-      unpricedRequests: entry.unpricedCountUnknown ? null : entry.unpricedRequests,
+      ...prices(entry),
     })),
+    tasks: (["dictation", "writing", "practice"] as const).flatMap((task) => {
+      const entry = taskTotals.get(task);
+      if (!entry) return [];
+      const row = { task, costMicros: entry.cost, ...prices(entry) };
+      // A lost total is a missing price, whatever else the old row says.
+      return [entry.costUnknown ? { ...row, priceUnknown: true, unpricedRequests: null } : row];
+    }),
     operations: readMonthlyRoleModelUsage(learnerId, month, { db }).map((row) => ({
       role: row.role,
       roleName: roleName(row.role),

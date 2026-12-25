@@ -130,9 +130,24 @@ export interface AiUsageOperationRow {
   averageTokens: number | null;
 }
 
+// The month's estimated cost of one kind of work, over all its providers.
+export interface AiUsageTaskRow {
+  // Answers checks count as practice.
+  task: Exclude<AiTask, "answers">;
+  // The part of the cost that is known, in micro-dollars.
+  costMicros: number;
+  requests: number;
+  // Some requests had no price, so costMicros is only a lower bound.
+  priceUnknown: boolean;
+  // Null when older rows recorded only whether a price was missing.
+  unpricedRequests: number | null;
+}
+
 export interface AiUsageView {
   month: string;
   rows: AiUsageRow[];
+  // Only the tasks used this month. Absent on older servers.
+  tasks?: AiUsageTaskRow[];
   operations?: AiUsageOperationRow[];
   // Sentences answered from writing-check memory this month (engine reuse,
   // not provider requests). Absent on older servers; treat as unknown.
