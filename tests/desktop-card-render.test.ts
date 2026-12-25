@@ -2,7 +2,7 @@ import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { renderMacCard, type CardViewModel } from "../desktop/src/card-view";
-import { appendWindowStatus } from "../desktop/src/status-view";
+import { appendWindowStatus } from "../desktop/src/window-status";
 import { El, installCardDom, toHtml } from "./desktop-card-dom-shim";
 
 // The `card-view` payloads must be Rust-generated: the runtime helper writes
@@ -48,13 +48,14 @@ if (!hasFixtures) {
 }
 
 describe("the Mac card renders the exact Rust card-view JSON", () => {
-  it("keeps the AI pause out of the small card and offers Set a fallback in the window", () => {
+  it("says that AI is paused in the small card as in the window, with Set a fallback", () => {
     const view = { ...sampleCard(), providerPauseUntil: Date.now() + 60_000, providerPauseFallbackConfigured: false } as CardViewModel;
     const card = draw(view);
-    expect(card.host.queryAll(".st-line").length).toBe(0);
+    expect(card.host.queryAll(".st-line").length).toBe(1);
+    expect(card.host.textContent).toContain("AI paused");
     const window = new El("div");
     const sent: string[] = [];
-    appendWindowStatus(window as unknown as Element, view, true, (command, args) => { sent.push(`${command}:${String(args?.page)}`); });
+    appendWindowStatus(window as unknown as Element, view, (command, args) => { sent.push(`${command}:${String(args?.page)}`); });
     const action = window.queryAll(".st-action")[0];
     expect(action?.textContent).toBe("Set a fallback");
     action?.listeners.get("click")?.();

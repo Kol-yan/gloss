@@ -160,6 +160,7 @@ pub fn open_field(app: &AppHandle, field: TextField) {
             suggestions: local.clone(),
             quota: QuotaState { used: 0.0, limit: 0.0 },
             unknown: None,
+            outdated: None,
             text_epoch: None,
             decisions_revision: None,
             settings_revision: None,
@@ -992,6 +993,7 @@ pub fn apply_default_fixes(app: &AppHandle) -> Result<String, String> {
         suggestions: suggestions.clone(),
         quota: QuotaState { used: 0.0, limit: 0.0 },
         unknown: None,
+        outdated: None,
         text_epoch: None,
         decisions_revision: None,
         settings_revision: None,
@@ -1404,6 +1406,9 @@ mod tests {
             meaning: None,
             decision_key: None,
             ipa: None,
+            origin: None,
+            word: None,
+            quiet: false,
         }
     }
 

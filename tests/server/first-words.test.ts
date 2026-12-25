@@ -189,7 +189,8 @@ describe("words below the level", () => {
 });
 
 describe("the order of first words", () => {
-  it("differs between two people of one level and repeats for one person", () => {
+  // Plays several people's first weeks: over 5 s on a busy machine.
+  it("differs between two people of one level and repeats for one person", { timeout: 20_000 }, () => {
     for (const persona of PERSONAS) {
       const run = (learnerId: string) => runPersona(persona, { learnerId }).words.map((word) => word.text);
       const first = run("person-one");

@@ -644,6 +644,7 @@ pub fn run() {
             commands::card_dismiss,
             commands::card_undo,
             commands::card_see_more,
+            commands::card_open_words,
             commands::card_copy_fix,
             commands::compact_preview,
             commands::card_hover_enter,

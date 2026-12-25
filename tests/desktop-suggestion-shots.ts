@@ -2,7 +2,7 @@ import { createServer, type Server } from "node:http";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { chromium } from "@playwright/test";
+import { chromium, type Frame } from "@playwright/test";
 import { buildSync } from "esbuild";
 
 function arg(name: string, required = true): string {
@@ -13,6 +13,8 @@ function arg(name: string, required = true): string {
 
 const OUT = arg("--out");
 const PREFIX = arg("--prefix", false) || "K-";
+// AI wording and the words of a problem on the card and the badge, only.
+const WORDING_ONLY = process.argv.includes("--wording-only");
 const PAUSE_ONLY = process.argv.includes("--pause-only");
 
 const STUB = `window.__invokes=[];window.__listeners={};window.__TAURI__={core:{invoke:(c,a)=>{window.__invokes.push({command:c,args:a||null});if((c==="compact_fit"||c==="panel_fit"||c==="card_fit")&&a&&typeof a.height==="number"){try{parent.postMessage({type:"fit",frame:location.pathname,height:Math.ceil(a.height)}, "*");}catch(e){}}if(c==="badge_click"){try{parent.postMessage({type:"badge-clicked"}, "*");}catch(e){}}return Promise.resolve(0);}},event:{listen:(e,h)=>{(window.__listeners[e]=window.__listeners[e]||[]).push(h);return Promise.resolve(()=>{});}}};window.__emit=(e,p)=>{(window.__listeners[e]||[]).forEach((h)=>h({payload:p}));};`;
@@ -215,6 +217,62 @@ async function main(): Promise<void> {
           });
           check(true, "the compact fallback link opens the Writing fallback setting");
         };
+        if (WORDING_ONLY) {
+          const send = (frame: Frame, name: string, payload: unknown) => frame.evaluate(([event, value]) =>
+            (window as unknown as { __emit: (e: string, p: unknown) => void }).__emit(event as string, value), [name, payload] as const);
+          const original = "Due to the fact that the parts were late, the installation has not been started yet.";
+          const replacement = "Because the parts were late, the installation has not started yet.";
+          const wording = entry("wording", 0, {
+            source: "ai", category: "style", tab: "ai", original, replacement,
+            reason: "\"Due to the fact that\" is a long way to say \"because\".",
+            // A row of its own, as the check page publishes it: no sentence group.
+            sentenceGroup: undefined, sentenceParts: undefined, sentenceCorrected: undefined, sentenceOriginal: undefined,
+          });
+          const show = (id: string) => page.evaluate((shown) => {
+            for (const other of ["panel", "card"]) (document.getElementById(other) as HTMLIFrameElement).style.display = other === shown ? "" : "none";
+          }, id);
+          const shoot = async (id: string, name: string) => {
+            await page.waitForTimeout(300);
+            await page.locator(`#${id}`).screenshot({ path: join(OUT, `${PREFIX}${name}-${suffix}.png`) });
+            shots++;
+          };
+          const card = page.frame({ url: /\/card\.html$/ })!;
+          const paused = { providerPauseUntil: Date.now() + 4 * 3_600_000, providerPauseFallbackConfigured: false };
+          await show("panel");
+          await send(panel, "compact-view", JSON.parse(model([wording], 0, { counts: { checks: 0, ai: 1, learning: 0 } })));
+          await shoot("panel", "rewrite-window");
+          await show("card");
+          await card.waitForFunction(() => ((window as unknown as { __listeners?: Record<string, unknown[]> }).__listeners?.["card-view"]?.length ?? 0) > 0);
+          await send(card, "card-view", JSON.stringify({ token: 0, suggestion: wording }));
+          check(((await card.locator("#card").textContent()) ?? "").includes("Improve the wording"), "the card names AI wording");
+          await shoot("card", "rewrite-card");
+          const word = entry("word", 0, {
+            source: "ai", origin: "learning", category: "expression", tab: "learning", original: "move the meeting to a later date",
+            replacement: "postpone the meeting", reason: "It says this in one word.", meaning: "move something to a later date",
+            ipa: "/po\u028astˈpo\u028an/", word: { text: "postpone", rank: 0 },
+            sentenceGroup: undefined, sentenceParts: undefined, sentenceCorrected: undefined, sentenceOriginal: undefined,
+          });
+          await send(card, "card-view", JSON.stringify({ token: 0, suggestion: word }));
+          check(((await card.locator("#card").textContent()) ?? "").includes("postpone the meeting"), "the card offers the word in place");
+          await shoot("card", "word-card");
+          await show("panel");
+          await send(panel, "compact-view", JSON.parse(model([word], 0, { counts: { checks: 0, ai: 0, learning: 1 } })));
+          await shoot("panel", "word-window");
+          await show("card");
+          await send(card, "card-view", JSON.stringify({ token: 0, suggestion: entry("sentence-0", 0), ...paused }));
+          check(((await card.locator(".st-line").textContent()) ?? "").includes("AI paused"), "the card of a device fix says that AI is paused");
+          await shoot("card", "ai-paused-card");
+          await send(badge, "badge-problem", paused);
+          // The native window grows for the label (windows.rs BADGE_TIP_SIZE).
+          await page.locator("#scene-multi #badge").evaluate((frame) => { frame.style.width = "140px"; frame.style.height = "60px"; });
+          await badge.locator("#badge").hover();
+          check(((await badge.locator(".badge-tip").textContent()) ?? "").includes("AI paused"), "the badge says it on hover");
+          await shoot("scene-multi", "ai-paused-badge");
+          await send(badge, "badge-problem", { problem: { kind: "key_rejected", provider: "OpenRouter" } });
+          await badge.locator("#badge").hover();
+          await shoot("scene-multi", "key-badge");
+          continue;
+        }
         if (PAUSE_ONLY) {
           await exercisePauseHover();
           continue;

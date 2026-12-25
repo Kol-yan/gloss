@@ -134,6 +134,9 @@ Their is many reasons why we should of left earlier.";
             meaning: None,
             decision_key: None,
             ipa: None,
+            origin: None,
+            word: None,
+            quiet: false,
         }
     }
 

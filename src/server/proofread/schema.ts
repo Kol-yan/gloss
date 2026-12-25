@@ -7,6 +7,7 @@ import { PROOFREAD_ROLE } from "../models/roles";
 // - Error fixes come from whole corrected sentences. A sentence is kept with
 //   all of its fixes or not at all, so applying every error suggestion always
 //   reproduces the model's corrected sentence.
+// - A rewrite replaces one whole hard or unnatural sentence, at most one each.
 // - Improvements are optional fragment edits (style and expressions).
 export const MAX_ERROR_SUGGESTIONS = 24;
 export const MAX_IMPROVEMENTS = 8;
@@ -20,10 +21,12 @@ export const PROOFREAD_MAX_TOKENS = PROOFREAD_ROLE.maxTokens;
 // suggestion. Definite mistakes never travel as improvements.
 export const ImprovementCategory = z.enum(["style", "expression"]);
 
+// The schema of prompt v9, which had no rewrites. The key of a stored answer
+// covers this exact object, so it must not change while those answers are read.
 // Flat JSON schema sent to the provider (strict mode: every property is
 // required and no extra properties are allowed). Limits that strict mode may
 // not support, such as maxItems, are enforced by the server instead.
-export const PROOFREAD_JSON_SCHEMA = {
+export const PREVIOUS_PROOFREAD_JSON_SCHEMA = {
   name: "proofread_sentences",
   schema: {
     type: "object",
@@ -76,6 +79,62 @@ export const PROOFREAD_JSON_SCHEMA = {
   },
 } as const;
 
+// Today's schema: the same object with a list of rewrites between the two.
+const previous = PREVIOUS_PROOFREAD_JSON_SCHEMA.schema;
+export const PROOFREAD_JSON_SCHEMA = {
+  name: "proofread_sentences",
+  schema: {
+    ...previous,
+    required: ["corrections", "rewrites", "improvements"],
+    properties: {
+      corrections: previous.properties.corrections,
+      rewrites: {
+        type: "array",
+        items: {
+          type: "object",
+          additionalProperties: false,
+          required: ["sentence_index", "rewritten", "reason"],
+          properties: {
+            sentence_index: { type: "integer" },
+            rewritten: { type: "string" },
+            reason: { type: "string" },
+          },
+        },
+      },
+      improvements: previous.properties.improvements,
+    },
+  },
+} as const;
+
+// The schema of a request that also names a few words the learner is learning.
+// Only the request differs: answers of both schemas share one memory, and
+// `words` in a stored answer says that the sentence was checked for them.
+export const PROOFREAD_WORDS_JSON_SCHEMA = {
+  name: "proofread_sentences",
+  schema: {
+    ...PROOFREAD_JSON_SCHEMA.schema,
+    required: [...PROOFREAD_JSON_SCHEMA.schema.required, "words"],
+    properties: {
+      ...PROOFREAD_JSON_SCHEMA.schema.properties,
+      words: {
+        type: "array",
+        items: {
+          type: "object",
+          additionalProperties: false,
+          required: ["sentence_index", "word", "original", "replacement", "reason"],
+          properties: {
+            sentence_index: { type: "integer" },
+            word: { type: "string" },
+            original: { type: "string" },
+            replacement: { type: "string" },
+            reason: { type: "string" },
+          },
+        },
+      },
+    },
+  },
+} as const;
+
 // A note about one fix. Only its words and reason are used, to label the
 // differences the server finds between a sentence and its corrected version.
 const RawChange = z.object({
@@ -110,15 +169,41 @@ const RawImprovement = z.object({
 });
 export type RawImprovement = z.infer<typeof RawImprovement>;
 
+// A whole sentence said more clearly. The server decides whether it is safe
+// to show (see rewrites.ts).
+const RawRewrite = z.object({
+  sentence_index: z.number().int(),
+  rewritten: z.string(),
+  reason: z.string().catch(""),
+});
+export type RawRewrite = z.infer<typeof RawRewrite>;
+
+// A listed word that says what a part of the sentence says. The server decides
+// whether it is safe to show (see word-offers.ts).
+const RawWordOffer = z.object({
+  sentence_index: z.number().int(),
+  word: z.string(),
+  original: z.string(),
+  replacement: z.string(),
+  reason: z.string().catch(""),
+});
+export type RawWordOffer = z.infer<typeof RawWordOffer>;
+
 export interface ProofreadOutput {
   corrections: RawCorrection[];
+  // Absent in stored answers from before rewrites existed.
+  rewrites?: RawRewrite[];
   improvements: RawImprovement[];
+  // Absent when the sentence was checked without the learner's words.
+  words?: RawWordOffer[];
   rebased?: Suggestion[];
 }
 
 const Envelope = z.object({
   corrections: z.array(z.unknown()),
+  rewrites: z.array(z.unknown()).catch([]),
   improvements: z.array(z.unknown()).catch([]),
+  words: z.array(z.unknown()).catch([]),
 });
 
 // Returns the usable parts, or null when the content is not the expected
@@ -140,10 +225,19 @@ export function parseProofreadOutput(content: string): ProofreadOutput | null {
     corrections.push({ ...parsed.data, changes });
   }
 
+  const rewrites = envelope.data.rewrites.flatMap((item) => {
+    const rewrite = RawRewrite.safeParse(item);
+    return rewrite.success ? [rewrite.data] : [];
+  });
+
   const improvements: RawImprovement[] = [];
   for (const item of envelope.data.improvements.slice(0, MAX_IMPROVEMENTS)) {
     const edit = RawImprovement.safeParse(item);
     if (edit.success) improvements.push(edit.data);
   }
-  return { corrections, improvements };
+  const words = envelope.data.words.flatMap((item) => {
+    const offer = RawWordOffer.safeParse(item);
+    return offer.success ? [offer.data] : [];
+  });
+  return { corrections, rewrites, improvements, ...(words.length ? { words } : {}) };
 }

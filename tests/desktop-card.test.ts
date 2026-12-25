@@ -136,9 +136,8 @@ it("the Mac card and compact window draw the shared status line", () => {
   for (const file of ["desktop/src/card-view.ts", "desktop/src/compact-window.ts"]) {
     expect(readFileSync(file, "utf8")).toContain("appendWindowStatus(");
   }
-  const view = readFileSync("desktop/src/status-view.ts", "utf8");
-  expect(view).toContain("providerPauseTask");
-  expect(view).toContain("fallbackSettingsTarget(");
+  expect(readFileSync("desktop/src/status-view.ts", "utf8")).toContain("providerPauseTask");
+  expect(readFileSync("desktop/src/window-status.ts", "utf8")).toContain("fallbackSettingsTarget(");
   expect(readFileSync("src/shared/suggestions/ui/status-line.ts", "utf8")).toContain('label: "Set a fallback"');
   expect(readFileSync("desktop/src/suggestion-ui.css", "utf8")).toContain(".st-line");
   expect(readFileSync("desktop/src/suggestion-ui.css", "utf8")).not.toContain(".sl-pause-notice");

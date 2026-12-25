@@ -133,6 +133,11 @@ function offeredWords(db: DatabaseSync, learnerId: string, now: Date): StoredWor
   return withoutBelowLevel(readWords(db, learnerId, now), learnerLevel(learnerId, db));
 }
 
+// The same words for readers outside the engine. Changes nothing.
+export function readOfferedWords(db: DatabaseSync, learnerId: string, now: Date): StoredWord[] {
+  return offeredWords(db, learnerId, now);
+}
+
 // The ids of those stored but not offered words, for lists that read the rows
 // themselves.
 export function belowLevelWordIds(db: DatabaseSync, learnerId: string, now: Date): Set<string> {

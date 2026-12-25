@@ -3,8 +3,8 @@ import type { Learner } from "../auth/sessions";
 import { getDb, immediate, learnerScope } from "../db";
 import type { ServerDeps } from "../deps";
 import { ConflictError, NotFoundError } from "../errors";
-import { matchExpressions } from "@/lib/expression-matches";
-import { toExpression } from "../practice/expressions";
+import { readMyWords } from "../learning/my-words";
+import { wordsAddedBy } from "./word-offers";
 import { newId } from "../ids";
 
 export interface DecisionResult {
@@ -39,14 +39,19 @@ export function decideSuggestion(
          WHERE id = ? AND learner_id = ? AND status = 'pending'`,
       ).run(decision, now.toISOString(), suggestionId, learner.id);
       if (decision === "accepted" && row.replacement !== "") {
-        // Reusing an already-saved expression with a suggestion is assisted
-        // use too. Recording it here keeps it distinct from real writing and
+        // Taking a word of theirs from a suggestion is assisted use, never the
+        // learner's own. Recording it here keeps it distinct from real writing and
         // remains idempotent with the pending-to-accepted transition.
-        const expressions = learnerScope(learner.id, db).select("expressions").map(toExpression);
-        const ids = new Set(matchExpressions(String(row.replacement), expressions).map((match) => match.expression.id));
+        const words = wordsAddedBy("", String(row.replacement), readMyWords(db, learner.id, now));
         const insert = db.prepare(`INSERT INTO evidence_events
           (id, learner_id, expression_id, kind, created_at) VALUES (?, ?, ?, 'assisted_use', ?)`);
-        for (const id of ids) insert.run(newId(), learner.id, id, now.toISOString());
+        const insertPractised = db.prepare(`INSERT OR IGNORE INTO word_use_events
+          (id, learner_id, word_id, kind, document_id, program_kind, created_at)
+          VALUES (?, ?, ?, 'assisted_use', ?, NULL, ?)`);
+        for (const word of words) {
+          if (word.expressionId) insert.run(newId(), learner.id, word.expressionId, now.toISOString());
+          else insertPractised.run(newId(), learner.id, word.id, String(row.check_run_id), now.toISOString());
+        }
       }
       return { id: suggestionId, status: decision };
     }

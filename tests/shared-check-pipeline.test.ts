@@ -208,7 +208,7 @@ describe("sentence check session", () => {
     expect(session.complete(fresh, [], "h")).toBe(true);
   });
 
-  it("drops invalid, cross-sentence, no-op and Learning answers", () => {
+  it("drops invalid, cross-sentence and no-op answers, and keeps words to learn", () => {
     const session = new SentenceCheckSession();
     const batch = take(session, sample.text);
     const valid = fixtureModel()[0];
@@ -220,7 +220,7 @@ describe("sentence check session", () => {
       valid,
     ];
     session.complete(batch, answers, "h");
-    expect(session.results(sample.text).map((r) => r.remoteId)).toEqual([valid.id]);
+    expect(session.results(sample.text).map((r) => r.remoteId)).toEqual(["learning", valid.id]);
   });
 
   it("marks sentences without fixes as checked", () => {
@@ -684,12 +684,12 @@ describe("merge of local and model fixes", () => {
     expect(merged.map((s) => s.id)).toEqual(["local-space", "ai-explain"]);
   });
 
-  it("keeps Learning items even when a model fix overlaps them", () => {
+  it("keeps a word to learn back while a mistake is in its words", () => {
     const text = "She go to work.";
     const learning = fix("learn-go", "ai", 4, "go", "go", { origin: "learning", category: "expression", meaning: "to move" });
     const model = fix("ai-went", "ai", 4, "go", "went");
     const merged = mergeCheckSuggestions(text, [learning], [model]);
-    expect(merged.map((s) => s.id).sort()).toEqual(["ai-went", "learn-go"]);
+    expect(merged.map((s) => s.id)).toEqual(["ai-went"]);
   });
 
   it("matches the editor's duplicate rule: the local copy wins an identical edit", () => {
@@ -777,7 +777,7 @@ describe("check rows", () => {
   it("keeps a word row beside the sentence row of a rewrite in the same sentence", () => {
     const text = "She go to work yesterday.";
     const word = fix("ai-goes", "ai", 4, "go", "goes");
-    const rewrite = fix("ai-office", "ai", text.indexOf("to work yesterday"), "to work yesterday", "to the office today", { category: "style" });
+    const rewrite = fix("ai-office", "ai", text.indexOf("to work yesterday"), "to work yesterday", "to the office today");
     const rows = buildCheckRows(text, [word, rewrite]);
     expect(rows.map((r) => [r.id, r.group, r.memberIds])).toEqual([
       ["sentence-0-25", true, ["ai-office"]],
@@ -786,19 +786,19 @@ describe("check rows", () => {
     expect(rows[0].sentenceCorrected).toBe("She go to the office today.");
   });
 
-  it("puts a style rewrite on the AI tab", () => {
+  it("keeps AI wording in a row of its own on the AI tab, never as a corrected sentence", () => {
     const text = "I want to explain you the situation.";
     const rows = buildCheckRows(text, [
       fix("ai-style", "ai", text.indexOf("you the situation"), "you the situation", "the situation to you", { category: "style" }),
     ]);
-    expect(rows[0].group).toBe(true);
+    expect(rows[0].group).toBe(false);
     expect(rows[0].tab).toBe("ai");
   });
 
   it("keeps spacing as its own row, even inside a sentence with a model rewrite", () => {
     const text = "She  go to work yesterday.";
     const spacing = fix("local-space", "local", 3, "  ", " ", { category: "style" });
-    const rewrite = fix("ai-office", "ai", text.indexOf("to work yesterday"), "to work yesterday", "to the office today", { category: "style" });
+    const rewrite = fix("ai-office", "ai", text.indexOf("to work yesterday"), "to work yesterday", "to the office today");
     const rows = buildCheckRows(text, [spacing, rewrite]);
     expect(rows.map((r) => [r.id, r.group])).toEqual([
       ["sentence-0-26", true],

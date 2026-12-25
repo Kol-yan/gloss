@@ -83,6 +83,28 @@ export const MOCK_EXPRESSIONS = [
   },
 ] as const;
 
+// Correct but heavy sentences the simulated proofreader offers a clearer version of.
+export const MOCK_REWRITES = [
+  {
+    heavy: "I am writing to you in order to inform you that the meeting that was planned for Tuesday has been moved to Thursday.",
+    rewritten: "The meeting planned for Tuesday has been moved to Thursday.",
+    reason: "The long opening hides the news, so the reader has to look for it.",
+  },
+  {
+    heavy: "Due to the fact that the supplier did not make the delivery of the parts on time, the installation has not been started yet.",
+    rewritten: "Because the supplier did not deliver the parts on time, the installation has not started yet.",
+    reason: "“Due to the fact that” and “make the delivery of” are long ways to say “because” and “deliver”.",
+  },
+] as const;
+
+// Where the simulated proofreader finds a place for a word the learner is
+// learning. It offers one only when the request names that word.
+export const MOCK_WORD_OFFERS = [
+  { word: "postpone", original: "move the meeting to a later date", replacement: "postpone the meeting", reason: "It says this in one word." },
+  { word: "reluctant", original: "not willing", replacement: "reluctant", reason: "It names the feeling exactly." },
+  { word: "clarify", original: "make the deadline easier to understand", replacement: "clarify the deadline", reason: "It says this in one word." },
+] as const;
+
 export const MOCK_SITUATION =
   "A teammate asks how you plan to handle a delay on a shared project. Answer in one or two sentences.";
 
@@ -458,9 +480,12 @@ function detect(user: string) {
 
 // Sentences arrive one per line as "[n] text" between <text> tags.
 function proofread(user: string, system: string) {
-  const verify = system.includes('"improvements" must always be an empty list');
+  const verify = system.includes('"rewrites" and "improvements" must always be empty lists');
   const corrections: unknown[] = [];
+  const rewrites: unknown[] = [];
   const improvements: unknown[] = [];
+  const listed = /<words>\n([\s\S]*)\n<\/words>/.exec(user)?.[1].split("\n").map((line) => line.split(": ")[0]);
+  const words: unknown[] = [];
   for (const line of user.split("\n")) {
     const match = /^\[(\d+)\] (.*)$/.exec(line);
     if (!match) continue;
@@ -468,8 +493,8 @@ function proofread(user: string, system: string) {
     const sentence = match[2];
 
     const fixes = correctionsIn(sentence);
+    const corrected = fixes.reduce((text, fix) => text.replace(wordPattern(fix.wrong), fix.right), sentence);
     if (fixes.length > 0) {
-      const corrected = fixes.reduce((text, fix) => text.replace(wordPattern(fix.wrong), fix.right), sentence);
       corrections.push({
         sentence_index: index,
         corrected,
@@ -477,6 +502,16 @@ function proofread(user: string, system: string) {
       });
     }
     if (verify) continue;
+    const rewrite = MOCK_REWRITES.find(({ heavy }) => heavy === corrected);
+    if (rewrite) {
+      rewrites.push({ sentence_index: index, rewritten: rewrite.rewritten, reason: rewrite.reason });
+      continue;
+    }
+    for (const { word, original, replacement, reason } of MOCK_WORD_OFFERS) {
+      if (listed?.includes(word) && sentence.includes(original)) {
+        words.push({ sentence_index: index, word, original, replacement, reason });
+      }
+    }
     for (const expression of expressionsIn(sentence)) {
       improvements.push({
         sentence_index: index,
@@ -489,7 +524,7 @@ function proofread(user: string, system: string) {
       });
     }
   }
-  return { corrections, improvements };
+  return { corrections, rewrites, improvements, ...(listed ? { words } : {}) };
 }
 
 // A target counts as used when the answer contains it.

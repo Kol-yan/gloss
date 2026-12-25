@@ -369,7 +369,8 @@
   // category line, the green sentence that accepts on click ("Click to
   // accept"), then quiet links. `handlers`: apply(replacement?), dismiss(),
   // seeMore(), addToDictionary(), openWords(), listen(button),
-  // listenAvailable, hover(inside), close(options) and returnFocus().
+  // listenAvailable, status and statusAction() (why AI is not answering),
+  // hover(inside), close(options) and returnFocus().
   function showCard(anchor, suggestion, handlers, { focus = false, avoid = null } = {}) {
     hideCard();
     const render = shared()?.renderSuggestionCard;
@@ -392,6 +393,9 @@
       actions.listenAvailable = handlers.listenAvailable !== false;
     }
     render(card, suggestion, actions);
+    if (handlers.status && typeof shared()?.renderStatusLine === "function") {
+      card.append(shared().renderStatusLine(handlers.status, { onAction: () => handlers.statusAction?.() }));
+    }
     card.classList.add("float");
     root().append(card);
     cardAnchor = { left: anchor.left, top: anchor.top, right: anchor.right, bottom: anchor.bottom };

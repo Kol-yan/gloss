@@ -432,7 +432,7 @@ describe("resolveTextRoute", () => {
     ));
     const result = await proofread(learner, { requestId: requestId(), text }, { mode: "verify" });
     expect(result.suggestions.map((s) => [s.category, s.original])).toEqual([["error", "go"]]);
-    expect(sentBody(0).messages[0].content).toContain('"improvements" must always be an empty list');
+    expect(sentBody(0).messages[0].content).toContain('"rewrites" and "improvements" must always be empty lists');
 
     // The corrected text comes back unchanged: nothing to report.
     fetchMock.mockResolvedValueOnce(proofreadReply([{ sentence_index: 0, corrected: "She goes home.", changes: [] }]));

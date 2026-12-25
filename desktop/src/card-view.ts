@@ -3,7 +3,8 @@
 // Rust view model to the card and its buttons, so tests can run it on the
 // exact JSON Rust sends.
 import { renderSuggestionCard, type SuggestionView } from "../../src/shared/suggestions/ui/suggestion-card";
-import { appendWindowStatus, type ProblemView } from "./status-view";
+import type { ProblemView } from "./status-view";
+import { appendWindowStatus } from "./window-status";
 import { macKind, mayAccept, type MacEntry } from "./window-model";
 
 export type CardViewModel = ProblemView & {
@@ -25,11 +26,14 @@ export function renderMacCard(host: Element, view: CardViewModel, send: Send): v
     dismiss: () => {
       void send("card_dismiss", { token: view.token });
     },
+    openWords: () => {
+      void send("card_open_words");
+    },
     seeMore: () => {
       void send("card_see_more", { token: view.token });
     },
   });
-  // The pause is not written inside the small card: the dot on the badge
-  // says it. Only a lasting problem shows, as the line at the bottom.
-  appendWindowStatus(host, view, false, send);
+  // Why AI is not answering, at the bottom: a correction on the card must not
+  // read as "this was all there is".
+  appendWindowStatus(host, view, send);
 }

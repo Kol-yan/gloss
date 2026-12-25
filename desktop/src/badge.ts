@@ -4,18 +4,28 @@
 // that only says "No text available" where an app does not let gloss read
 // its text. The window itself never takes focus (see tauri.conf.json).
 import { byId, invoke, listen } from "./bridge";
+import type { StatusLineModel } from "../../src/shared/suggestions/ui/status-line";
 import { NO_TEXT_LABEL } from "../../src/shared/suggestions/ui/badge";
+import { BadgeWait } from "../../src/shared/suggestions/badge-wait";
 import { renderMacBadge } from "./badge-view";
+import { windowStatus, type ProblemView } from "./status-view";
 import { BadgeDrag, type DragLayout, type DragView, type Frame, type Point } from "./badge-drag";
 
 const badge = byId<HTMLButtonElement>("badge");
 let unavailable = false;
 let fixes = 0;
-let checking = false;
-let problem = false;
+// Typing starts and ends many short waits; the shared rule keeps the ring calm.
+const wait = new BadgeWait(
+  { set: (run, ms) => setTimeout(run, ms), clear: (timer) => clearTimeout(timer as number), now: () => Date.now() },
+  () => {
+    if (!unavailable) render();
+  },
+);
+let problem: boolean | StatusLineModel = false;
 
 // The system tooltip does not show while another app is frontmost, so the
-// gray badge draws its own "No text available" hover label inside the panel.
+// badge draws its own hover label inside the panel: "No text available" on
+// the gray badge, and the problem ("AI paused") while one lasts.
 const tip = document.createElement("span");
 tip.className = "badge-tip";
 tip.hidden = true;
@@ -23,20 +33,19 @@ tip.textContent = NO_TEXT_LABEL;
 badge.append(tip);
 
 badge.addEventListener("mouseenter", () => {
-  if (unavailable) {
+  if (unavailable || typeof problem === "object") {
     tip.hidden = false;
     void invoke("badge_tip", { show: true }).catch(() => undefined);
   }
 });
 
-badge.addEventListener("mouseleave", () => {
-  if (!tip.hidden) {
-    tip.hidden = true;
-    void invoke("badge_tip", { show: false }).catch(() => undefined);
-  } else {
-    tip.hidden = true;
-  }
-});
+function hideTip(): void {
+  if (tip.hidden) return;
+  tip.hidden = true;
+  void invoke("badge_tip", { show: false }).catch(() => undefined);
+}
+
+badge.addEventListener("mouseleave", hideTip);
 
 // Badge drag: pressing the badge and moving the pointer drags it to one of
 // the anchor points Rust sends (see badge-drag.ts); Rust saves the chosen
@@ -149,13 +158,16 @@ badge.addEventListener("pointercancel", () => drag.cancel());
 function render(count?: number) {
   unavailable = false;
   if (count !== undefined) fixes = count;
-  renderMacBadge(badge, { fixes, checking, problem }, tip);
+  if (typeof problem === "object") tip.textContent = problem.text;
+  else if (!tip.hidden) hideTip();
+  renderMacBadge(badge, { fixes, checking: wait.spinning, problem }, tip);
 }
 
 // The app gives no text to read: a gray badge whose only text is the label
 // shown on hover. Clicking it opens nothing.
 function renderUnavailable() {
   unavailable = true;
+  tip.textContent = NO_TEXT_LABEL;
   // A click that waited for a glide must not open once the badge is readable again.
   drag.dropQueuedClick();
   renderMacBadge(badge, { unavailable: true }, tip);
@@ -171,12 +183,23 @@ badge.addEventListener("click", (event) => {
 void listen<number>("badge", (count) => render(count));
 // Rust says whether a model check is still on its way: the ring shows it.
 void listen<boolean>("badge-checking", (value) => {
-  checking = value === true;
-  if (!unavailable) render();
+  const before = wait.spinning;
+  wait.update(value === true);
+  if (!unavailable && wait.spinning !== before) render();
 });
-// A pause or a lasting problem: the dot stays on the ring until it is gone.
-void listen<boolean>("badge-problem", (value) => {
-  problem = value === true;
+// Another field: its first check shows at once.
+void listen<null>("badge-field", () => {
+  const before = wait.spinning;
+  wait.reset();
+  if (before && !unavailable) render();
+});
+// A pause or a lasting problem: the dot stays on the ring until it is gone,
+// and the badge says in words what it is.
+void listen<boolean | ProblemView>("badge-problem", (value) => {
+  // Without the provider's name, so the words fit the hover label.
+  problem = typeof value === "object" && value !== null
+    ? windowStatus({ ...value, problem: value.problem && { ...value.problem, provider: null } }) ?? true
+    : value === true;
   if (!unavailable) render();
 });
 void listen<null>("badge-unavailable", renderUnavailable);

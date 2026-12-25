@@ -6,15 +6,19 @@ import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { PRACTICE_TASK_TYPES } from "@/server/practice/pedagogy";
-import { normalizeText } from "@/lib/text";
-import { containsWords, uniqueRange } from "./scorers";
+import { normalizeText, splitSentences } from "@/lib/text";
+import { normalizeWord } from "@/server/learning/priority/intake";
+import { starterSet } from "@/server/learning/starter";
+import { containsWords, missingTerms, uniqueRange } from "./scorers";
 
-export const ROLES = ["proofread", "dictation", "practice-output", "practice-pool"] as const;
+export const ROLES = ["proofread", "rewrite", "words", "dictation", "practice-output", "practice-pool"] as const;
 export type BenchRole = (typeof ROLES)[number];
 
 export const DATA_DIR = fileURLToPath(new URL("../data/", import.meta.url));
 export const DATASET_FILES: Record<BenchRole, string> = {
   proofread: resolve(DATA_DIR, "proofread.jsonl"),
+  rewrite: resolve(DATA_DIR, "rewrite.jsonl"),
+  words: resolve(DATA_DIR, "words.jsonl"),
   dictation: resolve(DATA_DIR, "dictation.jsonl"),
   "practice-output": resolve(DATA_DIR, "practice-output.jsonl"),
   "practice-pool": resolve(DATA_DIR, "practice-pool.jsonl"),
@@ -39,6 +43,37 @@ export const ProofreadItem = z.object({
   note: z.string().optional(),
 }).strict();
 export type ProofreadItem = z.infer<typeof ProofreadItem>;
+
+export const RewriteItem = z.object({
+  id,
+  // `heavy` and `unnatural` sentences are correct but deserve a clearer
+  // version; `good` ones must be left alone.
+  group: z.enum(["heavy", "unnatural", "good"]),
+  register: z.enum(["email", "chat", "note"]),
+  text,
+  // What a suggestion must still say. "a|b" accepts either wording.
+  keep: z.array(z.string().min(1)),
+  // One good rewrite, as a reading aid and to test the app's own checks.
+  reference: text.optional(),
+}).strict();
+export type RewriteItem = z.infer<typeof RewriteItem>;
+
+export const WordsItem = z.object({
+  id,
+  // `fits`: one of the words says what the sentence says; `none`: no word
+  // does, although some of them share its topic.
+  group: z.enum(["fits", "none"]),
+  register: z.enum(["email", "chat", "note"]),
+  text,
+  // The learner's words sent with the sentence, from the starter set, which
+  // gives their meanings and levels.
+  words: z.array(z.string().min(1)).min(1).max(8),
+  // For `fits`: the word, and one good way to use it.
+  word: z.string().optional(),
+  original: z.string().optional(),
+  replacement: z.string().optional(),
+}).strict();
+export type WordsItem = z.infer<typeof WordsItem>;
 
 export const DictationItem = z.object({
   id,
@@ -88,6 +123,8 @@ export type PracticePoolItem = z.infer<typeof PracticePoolItem>;
 
 interface ItemTypes {
   proofread: ProofreadItem;
+  rewrite: RewriteItem;
+  words: WordsItem;
   dictation: DictationItem;
   "practice-output": PracticeOutputItem;
   "practice-pool": PracticePoolItem;
@@ -95,7 +132,7 @@ interface ItemTypes {
 export type ItemFor<R extends BenchRole> = ItemTypes[R];
 
 const SCHEMAS = {
-  proofread: ProofreadItem, dictation: DictationItem,
+  proofread: ProofreadItem, rewrite: RewriteItem, words: WordsItem, dictation: DictationItem,
   "practice-output": PracticeOutputItem, "practice-pool": PracticePoolItem,
 } as const;
 
@@ -119,6 +156,20 @@ export function itemProblems(role: BenchRole, item: unknown): string[] {
     for (let i = 1; i < ranges.length; i++) {
       if (ranges[i].start < ranges[i - 1].end) problems.push("error spans overlap");
     }
+  } else if (role === "rewrite") {
+    const entry = item as RewriteItem;
+    if (splitSentences(normalizeText(entry.text)).length !== 1 || normalizeText(entry.text) !== entry.text) problems.push("text is not one normalized sentence");
+    if ((entry.group === "good") !== (entry.reference === undefined)) problems.push("only heavy and unnatural items have a reference");
+    for (const term of missingTerms(entry.text, entry.keep)) problems.push(`keep term not in the text: ${term}`);
+    if (entry.reference) for (const term of missingTerms(entry.reference, entry.keep)) problems.push(`keep term not in the reference: ${term}`);
+  } else if (role === "words") {
+    const entry = item as WordsItem;
+    if (splitSentences(normalizeText(entry.text)).length !== 1 || normalizeText(entry.text) !== entry.text) problems.push("text is not one normalized sentence");
+    for (const word of entry.words) if (!starterSet().byText.has(normalizeWord(word))) problems.push(`not in the starter set: ${word}`);
+    const answer = [entry.word, entry.original, entry.replacement];
+    if (answer.some((part) => (part === undefined) !== (entry.group === "none"))) problems.push("exactly the fits items have word, original and replacement");
+    if (entry.word && !entry.words.includes(entry.word)) problems.push(`word is not among the words sent: ${entry.word}`);
+    if (entry.original && !uniqueRange(entry.text, entry.original)) problems.push(`original not found exactly once: ${entry.original}`);
   } else if (role === "dictation") {
     const entry = item as DictationItem;
     for (const term of entry.keep ?? []) {

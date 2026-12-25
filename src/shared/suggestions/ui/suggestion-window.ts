@@ -18,6 +18,7 @@ import { brandLogo, uiIcon, type IconName } from "./icons";
 import {
   actionButton,
   el,
+  offersChange,
   renderSuggestionBody,
   suggestionActionLabel,
   suggestionSubject,
@@ -150,13 +151,13 @@ function itemActions(item: WindowItem, handlers: WindowHandlers) {
   };
 }
 
-/** Accept and Dismiss for one item; a word to learn offers Open in My words
- * and Not now instead, because a saved word is never written in from here.
+/** Accept and Dismiss for one item; a word to learn says Not now. One the
+ * person already wrote offers Open in My words, as there is nothing to accept.
  * While the model answer is on its way Accept is natively disabled. */
 function decisionButtons(item: WindowItem, handlers: WindowHandlers, position: string): Element[] {
   const learning = viewKind(item) === "learning";
   const buttons: Element[] = [];
-  if (learning) {
+  if (learning && !offersChange(item)) {
     if (typeof handlers.onOpenWords === "function") {
       // The short label keeps the pill on one line; the full name is announced.
       buttons.push(actionButton("gs-accept", "My words", () => handlers.onOpenWords?.(item.id), {
@@ -180,8 +181,8 @@ function decisionButtons(item: WindowItem, handlers: WindowHandlers, position: s
     accept.addEventListener("click", () => handlers.onAccept?.(item.id));
   }
   buttons.push(accept);
-  buttons.push(actionButton("gs-dismiss", "Dismiss", () => handlers.onDismiss?.(item.id), {
-    "data-focus": "dismiss", "aria-label": `Dismiss suggestion ${position}`,
+  buttons.push(actionButton("gs-dismiss", learning ? "Not now" : "Dismiss", () => handlers.onDismiss?.(item.id), {
+    "data-focus": "dismiss", "aria-label": learning ? `Not now, suggestion ${position}` : `Dismiss suggestion ${position}`,
   }));
   return buttons;
 }

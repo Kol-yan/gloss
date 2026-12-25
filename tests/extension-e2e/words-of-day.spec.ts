@@ -325,7 +325,9 @@ test("counts reluctantly typed before the delayed daily-word response arrives", 
     const ownUse = instance.apiRequests.find((request) => request.path === "/api/words/today" && request.method === "POST");
     expect(ownUse?.body).toEqual({ documentId: expect.any(String), wordIds: [reluctant.id] });
     expect(JSON.stringify(ownUse?.body)).not.toContain("reluctantly");
-    expect(JSON.stringify(instance.apiRequests)).not.toContain("She acted reluctantly.");
+    // Counting the word sends no text. The writing check may have sent it by now.
+    const besidesChecks = instance.apiRequests.filter((request) => request.path !== "/api/proofread");
+    expect(JSON.stringify(besidesChecks)).not.toContain("She acted reluctantly.");
     expect(await field.inputValue()).toBe("She acted reluctantly.");
     await expectNoForeignRequests(instance);
   } finally {

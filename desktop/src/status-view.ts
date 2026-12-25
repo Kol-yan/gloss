@@ -1,12 +1,9 @@
 // Maps what Rust sends with a card or window (a lasting problem, or a
-// provider pause) to the one shared status line. The card never shows the
-// pause itself: the dot on the badge says it. The window shows the line at
-// the bottom, so it never pushes suggestions down.
-import { fallbackSettingsTarget } from "../../src/shared/suggestions/ui/fallback-link";
+// provider pause) to the one shared status line. The card and the window show
+// it at the bottom, so it never pushes suggestions down; the badge says the
+// same words on hover.
 import {
-  renderStatusLine,
   statusLineFor,
-  type StatusActionId,
   type StatusLineModel,
   type StatusProblem,
 } from "../../src/shared/suggestions/ui/status-line";
@@ -48,31 +45,13 @@ export function pauseProblem(view: ProblemView): StatusProblem | null {
   };
 }
 
-/** The line to show, or null. `includePause` is false for the small card. */
-export function windowStatus(view: ProblemView, includePause: boolean, nowMs: number = Date.now()): StatusLineModel | null {
-  const problem = lastingProblem(view) ?? (includePause ? pauseProblem(view) : null);
+/** The line to show, or null. A lasting problem goes before a pause. */
+export function windowStatus(view: ProblemView, nowMs: number = Date.now()): StatusLineModel | null {
+  const problem = lastingProblem(view) ?? pauseProblem(view);
   return problem ? statusLineFor(problem, nowMs) : null;
 }
 
 /** Whether the badge carries the problem dot (any lasting problem or pause). */
 export function badgeHasProblem(view: ProblemView, nowMs: number = Date.now()): boolean {
-  return windowStatus(view, true, nowMs) !== null;
-}
-
-export function appendWindowStatus(
-  host: Element,
-  view: ProblemView,
-  includePause: boolean,
-  send: (command: string, args?: Record<string, unknown>) => unknown,
-): void {
-  const model = windowStatus(view, includePause);
-  if (!model) return;
-  host.append(renderStatusLine(model, {
-    onAction: (id: StatusActionId) => {
-      if (id === "fallback") void send("open_settings_page", { page: fallbackSettingsTarget(view.providerPauseTask).page });
-      else if (id === "update-key") void send("open_settings_page", { page: "providers" });
-      else if (id === "open-models") void send("open_settings_page", { page: "models" });
-      else if (id === "retry") void send("status_retry");
-    },
-  }));
+  return windowStatus(view, nowMs) !== null;
 }
