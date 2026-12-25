@@ -511,13 +511,14 @@ async function proofreadTexts(): Promise<string[]> {
 }
 
 
-function overlapsRange(ranges: Array<{ start: number; end: number }>, start: number, end: number): boolean {
-  return ranges.some((range) => range.start < end && start < range.end);
-}
-
 async function expectAssistedEvidenceAfterApplyUndo(waitForApplyCommit: boolean): Promise<void> {
   const instance = harness;
   if (!instance) throw new Error("Panel harness did not start");
+  responder = (request) => {
+    if (request.path !== "/api/words/today") return undefined;
+    const ids = request.method === "POST" ? (request.body as { wordIds: string[] }).wordIds : [];
+    return { body: { day: "2026-12-23", words: [], recorded: ids, ownWords: [{ id: "own-trulytyped", text: "trulytyped" }] } };
+  };
   const page = instance.page;
   // Warm up the checker first: keystrokes during its startup window are dropped.
   await page.locator("#apply").focus();
@@ -542,34 +543,15 @@ async function expectAssistedEvidenceAfterApplyUndo(waitForApplyCommit: boolean)
   await typeAtEnd(page, "#apply", " I also used goed and trulytyped.");
   await expect(field).toHaveValue(`${firstValue} I also used goed and trulytyped.`);
 
-  await expandToFullList(page);
-  await expect.poll(() => countRequests("/api/expressions/writing"), { timeout: 15_000 }).toBeGreaterThan(0).catch(async () => {
-    const findWords = page.getByRole("button", { name: /Find words from My words/ });
-    if (await findWords.count() > 0) await findWords.first().evaluate((node) => (node as HTMLElement).click()).catch(() => undefined);
-    await expect.poll(() => countRequests("/api/expressions/writing"), { timeout: 15_000 }).toBeGreaterThan(0);
-  });
-  await expect.poll(() => countRequests("/api/learning"), { timeout: 10_000 }).toBeGreaterThan(0);
-
-  const evidenceRequests = instance.apiRequests.filter((request) => request.path === "/api/expressions/writing");
-  // (a) The initial page sentence and the pasted sentence never leave the device in any evidence request.
-  for (const request of evidenceRequests) {
-    const reqBody = request.body as { text?: string } | null;
-    expect(reqBody?.text ?? "").not.toContain("The opening sentence.");
-    expect(reqBody?.text ?? "").not.toContain("Pasted sentence.");
-  }
-  // (b) The sentence gloss changed is no longer the person's own work, also
-  // after the browser's Undo brought the old word back: it is never evidence.
-  expect(evidenceRequests.filter((request) => JSON.stringify(request.body).includes("I goed home."))).toEqual([]);
-  // (c) The sentence typed afterwards is, and none of its words count as help.
-  const typed = evidenceRequests.map((request) => request.body as { text?: string; assistedRanges?: Array<{ start: number; end: number }> })
-    .filter((body) => body.text?.includes("trulytyped"));
-  expect(typed.length).toBeGreaterThan(0);
-  for (const body of typed) {
-    for (const word of ["goed", "trulytyped"]) {
-      const at = body.text!.indexOf(word);
-      expect(overlapsRange(body.assistedRanges ?? [], at, at + word.length), word).toBe(false);
-    }
-  }
+  // The person's own words are reported by their ids; no text goes with them.
+  const reported = () => instance.apiRequests
+    .filter((request) => request.path === "/api/words/today" && request.method === "POST")
+    .map((request) => request.body as { wordIds: string[] });
+  await expect.poll(() => reported().flatMap((body) => body.wordIds), { timeout: 15_000 }).toContain("own-trulytyped");
+  expect(JSON.stringify(reported())).not.toContain("trulytyped.");
+  expect(countRequests("/api/expressions/writing")).toBe(0);
+  // Words to learn come with the check; they have no request of their own.
+  expect(countRequests("/api/learning")).toBe(0);
 
   if (waitForApplyCommit) {
     await expect.poll(() => countSuggestionDecisions("accepted"), { timeout: 5_000 }).toBeGreaterThan(0);
@@ -1213,14 +1195,14 @@ async function installThirdPersonPairFixture(instance: Harness, includeSimpleSub
 }
 
 
-test("shows one plain Learning message when the daily check allowance is used up", async () => {
+test("shows one plain message on Learning when the daily check allowance is used up", async () => {
   const instance = await startPanelHarness("diagnostic", GRAMMAR_PAGE(700), undefined, {
     viewport: { width: 1280, height: 800 },
   });
   harness = instance;
   responder = (request) => {
     if (request.path === "/api/words/today") return { body: { day: "2026-12-23", words: [{ id: "saved-notes", text: "notes", reason: "A word for today.", usedToday: false }], ownWords: [{ id: "saved-notes", text: "notes" }] } };
-    return request.path === "/api/learning"
+    return request.path === "/api/proofread" && !isMemoryOnlyProofread(request)
       ? { status: 429, body: { error: { code: "quota_exceeded", message: "RAW SERVER DETAIL" } } }
       : undefined;
   };
@@ -1232,25 +1214,17 @@ test("shows one plain Learning message when the daily check allowance is used up
   await typeAtEnd(page, "#grammar", "I like to keep my notes in one place.");
   await openPanel(page, "#grammar");
   const dialog = page.getByRole("dialog", { name: "Writing suggestions" });
-  // The words lookup now starts only from this link in the list view.
-  await expect.poll(async () => {
-    if (countRequests("/api/learning") > 0) return true;
-    const link = page.getByText("Find words from My words", { exact: true });
-    if (await link.count() > 0) { await link.first().click({ timeout: 2_000 }).catch(() => undefined); return countRequests("/api/learning") > 0; }
-    const more = page.getByRole("button", { name: "Show more" });
-    if (await more.count() > 0) await more.first().evaluate((node) => (node as HTMLElement).click()).catch(() => undefined);
-    return false;
-  }, { timeout: 30_000 }).toBe(true);
-  await expect.poll(() => countRequests("/api/learning"), { timeout: 15_000 }).toBeGreaterThan(0);
+  await expect.poll(() => countProofread(false), { timeout: 30_000 }).toBeGreaterThan(0);
   await expect(dialog).toContainText("Checks used up", { timeout: 15_000 });
   await expect(page.getByRole("button", { name: /^Why: Today's free checks are used up/ })).toHaveCount(1);
   await expect(dialog).not.toContainText("RAW SERVER DETAIL");
-  const calls = countRequests("/api/learning");
+  const calls = countProofread(false);
   await page.getByRole("button", { name: "Close writing suggestions" }).click();
   await openPanel(page, "#grammar");
   await expandToFullList(page);
   await page.waitForTimeout(1500);
-  expect(countRequests("/api/learning")).toBe(calls);
+  expect(countProofread(false)).toBe(calls);
+  expect(countRequests("/api/learning")).toBe(0);
   await expect(dialog).toContainText("Checks used up");
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(dialog).toContainText("Checks used up");

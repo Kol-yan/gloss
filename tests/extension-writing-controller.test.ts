@@ -504,8 +504,6 @@ describe("active writing controller", () => {
 
     const newPhraseStart = input.value.lastIndexOf(phrase);
     expect(newPhraseStart).toBeGreaterThan(firstStart);
-    const learningItems = h.panel.model?.suggestions ?? [];
-    expect(learningItems.filter((item: Message) => item.origin === "learning").map((item: Message) => item.start)).toEqual([newPhraseStart]);
     // The undone phrase stands in a sentence the person did not write, so that
     // sentence is not sent at all.
     const evidence = h.messages.filter((message) => message.type === "writing-evidence");
@@ -922,128 +920,6 @@ describe("active writing controller", () => {
     expect(h.messages.some((message) => message.type === "decide" && message.decision === "accepted")).toBe(false);
   });
 
-  it("caps remote Learning suggestions at two and displays model failure plainly", async () => {
-    const h = harness({ learningResponse: {
-      ok: true, identity: { learnerId: "learner-a", origin: "https://gloss.test" },
-      textHash: "learning-hash", contextToken: "learning-context",
-      suggestions: [
-        { id: "learn-1", start: 15, end: 20, original: "typed", replacement: "phrase one" },
-        { id: "learn-2", start: 15, end: 20, original: "typed", replacement: "phrase two" },
-      ],
-    } });
-    const input = h.field("First sentence. Second sentence. Third sentence.");
-    await h.flush();
-    h.change(input, "First sentence typed. Second sentence typed. Third sentence typed.");
-    h.panel.openRail();
-    h.panel.tab("learning");
-    await h.flush();
-    expect(h.messages.filter((message) => message.type === "learning")).toHaveLength(1);
-
-    const failed = harness({ handler: (message) => message.type === "learning"
-      ? { ok: false, error: "unavailable" }
-      : undefined });
-    const second = failed.field("First sentence.");
-    await failed.flush();
-    failed.change(second, "First sentence typed.");
-    failed.panel.openRail();
-    failed.panel.tab("learning");
-    await failed.flush();
-    await failed.advance(16);
-    expect(failed.panel.model?.statusLine?.text).toBe("Offline");
-    expect(failed.panel.model?.statusLine?.action?.label).toBe("Try again");
-    failed.panel.handlers.onStatusAction();
-    expect(failed.messages.some((message) => message.type === "open")).toBe(false);
-    expect(failed.messages.some((message) => message.type === "analyze")).toBe(false);
-  });
-
-  it("reports an exhausted daily allowance in Learning without an address hint", async () => {
-    const h = harness({ handler: (message) => message.type === "learning"
-      ? { ok: false, error: "quota" }
-      : undefined });
-    const input = h.field("A sentence typed by the learner.");
-    await h.flush();
-    h.change(input, "A sentence the learner typed today.");
-    h.panel.openRail();
-    h.panel.tab("learning");
-    await h.flush();
-    await h.advance(16);
-
-    expect(h.panel.model?.statusLine?.text).toBe("Checks used up");
-    expect(h.panel.model?.statusLine?.action?.label).toBe("Open gloss");
-    h.panel.handlers.onStatusAction();
-    expect(h.messages.some((message) => message.type === "open" && message.target === "app")).toBe(true);
-    expect(h.messages.some((message) => message.type === "open" && message.target === "options")).toBe(false);
-  });
-
-  it("keeps the Learning quota message across tab switches and panel reopen", async () => {
-    const h = harness({ handler: (message) => message.type === "learning"
-      ? { ok: false, error: "quota" }
-      : undefined });
-    const input = h.field("A sentence typed by the learner.");
-    await h.flush();
-    h.change(input, "A sentence the learner typed today.");
-    h.panel.openRail();
-    h.panel.tab("learning");
-    await h.flush();
-    await h.advance(16);
-
-    const quota = "Checks used up";
-    expect(h.panel.model?.statusLine?.text).toBe(quota);
-    expect(h.messages.filter((message) => message.type === "learning")).toHaveLength(1);
-
-    h.panel.tab("checks");
-    await h.flush();
-    await h.advance(16);
-    h.panel.tab("learning");
-    await h.flush();
-    await h.advance(16);
-    expect(h.panel.model?.statusLine?.text).toBe(quota);
-    expect(h.panel.model?.statusLine?.action?.label).toBe("Open gloss");
-    expect(h.messages.filter((message) => message.type === "learning")).toHaveLength(1);
-
-    h.panel.close();
-    h.panel.openRail();
-    await h.flush();
-    await h.advance(16);
-    expect(h.panel.model?.statusLine?.text).toBe(quota);
-    expect(h.panel.model?.statusLine?.action?.label).toBe("Open gloss");
-    expect(h.messages.filter((message) => message.type === "learning")).toHaveLength(1);
-  });
-
-  it("clears the Learning quota message after a successful allowance refresh", async () => {
-    let exhausted = true;
-    const h = harness({ handler: (message) => {
-      if (message.type !== "learning") return undefined;
-      return exhausted
-        ? { ok: false, error: "quota" }
-        : {
-          ok: true,
-          identity: { learnerId: "learner-a", origin: "https://gloss.test" },
-          textHash: "learning-hash",
-          contextToken: "learning-context",
-          suggestions: [],
-        };
-    } });
-    const input = h.field("A sentence typed by the learner.");
-    await h.flush();
-    h.change(input, "A sentence the learner typed today.");
-    h.panel.openRail();
-    h.panel.tab("learning");
-    await h.flush();
-    await h.advance(16);
-
-    const quota = "Checks used up";
-    expect(h.panel.model?.statusLine?.text).toBe(quota);
-
-    exhausted = false;
-    h.change(input, "A different sentence typed after the allowance refresh.");
-    await h.flush();
-    await h.advance(16);
-    expect(h.messages.filter((message) => message.type === "learning")).toHaveLength(2);
-    expect(h.panel.model?.statusLine?.text).not.toBe(quota);
-    expect(h.panel.model?.statusLine?.action?.label).not.toBe("Open gloss");
-  });
-
   it("gives one next step for signed-out, unreachable, and failed AI states", async () => {
     const signedOut = harness({ identity: null });
     signedOut.field("A sentence.");
@@ -1134,117 +1010,6 @@ describe("active writing controller", () => {
     const settled = checks.length;
     for (let second = 0; second < 60; second += 1) await h.advance(1000);
     expect(h.messages.filter((message) => message.type === "check" && message.memoryOnly !== true)).toHaveLength(settled);
-  });
-
-  it("caps local Learning matches at two after typing, a local rerun, and reopening the tab", async () => {
-    const expressions = ["alpha", "bravo", "charlie", "delta"].map((text) => ({
-      id: `saved-${text}`, text, meaning: `Meaning of ${text}`, ipa: null,
-    }));
-    const h = harness({ expressions });
-    const input = h.field("");
-    await h.flush();
-    const text = "I typed alpha, bravo, charlie and delta.";
-    h.change(input, text);
-    h.panel.openRail();
-    h.panel.tab("learning");
-    await h.flush();
-    await h.advance(280);
-
-    const learningItems = () => (h.panel.model?.suggestions ?? [])
-      .filter((item: Message) => item.origin === "learning");
-    expect(learningItems()).toHaveLength(2);
-    expect(learningItems().every((item: Message) => item.source === "local")).toBe(true);
-
-    h.change(input, `${text} I also used alpha.`);
-    await h.advance(280);
-    expect(learningItems()).toHaveLength(2);
-
-    h.panel.tab("checks");
-    h.panel.tab("learning");
-    await h.flush();
-    await h.advance(16);
-    expect(learningItems()).toHaveLength(2);
-  });
-
-  it("keeps remote Learning suggestions within the shared cap ahead of local matches", async () => {
-    const text = "I typed alpha, used bravo, saw charlie and named delta.";
-    const expressions = ["alpha", "bravo", "charlie", "delta"].map((word) => ({
-      id: `saved-${word}`, text: word, meaning: `Meaning of ${word}`, ipa: null,
-    }));
-    const h = harness({ expressions, learningResponse: {
-      ok: true, identity: { learnerId: "learner-a", origin: "https://gloss.test" },
-      textHash: "learning-hash", contextToken: "learning-context",
-      suggestions: [
-        { id: "remote-typed", category: "expression", start: text.indexOf("typed"), end: text.indexOf("typed") + 5, original: "typed", replacement: "remote guidance", reason: "A contextual phrase.", meaningChange: false },
-        { id: "remote-used", category: "expression", start: text.indexOf("used"), end: text.indexOf("used") + 4, original: "used", replacement: "remote option", reason: "Another contextual phrase.", meaningChange: false },
-      ],
-    } });
-    const input = h.field("");
-    await h.flush();
-    h.change(input, text);
-    h.panel.openRail();
-    h.panel.tab("learning");
-    await h.flush();
-    await h.advance(280);
-
-    const learningItems = () => (h.panel.model?.suggestions ?? [])
-      .filter((item: Message) => item.origin === "learning");
-    expect(learningItems()).toHaveLength(2);
-    expect(learningItems().map((item: Message) => item.id)).toEqual(["remote-typed", "remote-used"]);
-    expect(learningItems().every((item: Message) => item.source === "ai")).toBe(true);
-
-    h.panel.tab("checks");
-    h.panel.tab("learning");
-    await h.flush();
-    await h.advance(16);
-    expect(learningItems()).toHaveLength(2);
-    expect(learningItems().map((item: Message) => item.id)).toEqual(["remote-typed", "remote-used"]);
-  });
-
-  it("keeps appendLearning capped while a later sentence response is pending", async () => {
-    const laterResponse = new Deferred<Message>();
-    const expressions = ["wordone", "wordtwo", "wordthree", "wordfour", "wordfive"].map((word) => ({
-      id: `saved-${word}`, text: word, meaning: `Meaning of ${word}`, ipa: null,
-    }));
-    let learningRequests = 0;
-    const h = harness({ expressions, handler: (message) => {
-      if (message.type !== "learning") return undefined;
-      learningRequests += 1;
-      if (learningRequests === 2) return laterResponse.promise;
-      const start = message.text.indexOf("typed");
-      return {
-        ok: true, identity: { learnerId: "learner-a", origin: "https://gloss.test" },
-        textHash: "learning-hash", contextToken: "learning-context",
-        suggestions: [{ id: "remote-first", category: "expression", start, end: start + 5, original: "typed", replacement: "remote phrase", reason: "A contextual phrase.", meaningChange: false }],
-      };
-    } });
-    const input = h.field("");
-    await h.flush();
-    const text = "I typed today. I used wordtwo, wordthree, wordfour and wordfive.";
-    h.change(input, text);
-    h.panel.openRail();
-    h.panel.tab("learning");
-    await h.flush();
-    expect(learningRequests).toBe(2);
-
-    await h.advance(16);
-    const learningItems = () => (h.panel.model?.suggestions ?? [])
-      .filter((item: Message) => item.origin === "learning");
-    expect(learningItems()).toHaveLength(2);
-    expect(learningItems().some((item: Message) => item.id === "remote-first")).toBe(true);
-    expect(learningItems().some((item: Message) => item.source === "local")).toBe(true);
-
-    const secondSentence = "I used wordtwo, wordthree, wordfour and wordfive.";
-    const start = secondSentence.indexOf("used");
-    laterResponse.resolve({
-      ok: true, identity: { learnerId: "learner-a", origin: "https://gloss.test" },
-      textHash: "learning-hash", contextToken: "learning-context",
-      suggestions: [{ id: "remote-second", category: "expression", start, end: start + 4, original: "used", replacement: "another phrase", reason: "A later contextual phrase.", meaningChange: false }],
-    });
-    await h.flush();
-    await h.advance(16);
-    expect(learningItems()).toHaveLength(2);
-    expect(new Set(learningItems().map((item: Message) => item.id))).toEqual(new Set(["remote-first", "remote-second"]));
   });
 
   it("untracks removed or hidden fields and observes eligibility and layout attributes", async () => {
@@ -1421,13 +1186,13 @@ describe("active writing controller", () => {
   it("hides learner A's saved AI suggestions and My words meaning after a hidden-tab resume until identity is confirmed", async () => {
     const privateMeaning = "A private meaning for learner A";
     const h = harness({
-      expressions: [{ id: "saved-private", text: "alpha", meaning: privateMeaning, ipa: null }],
       geometryRects: true,
       handler: (message) => message.type === "check" ? {
         ok: true, identity: { learnerId: "learner-a", origin: "https://gloss.test" },
         textHash: "text-hash", contextToken: "context-token",
         suggestions: [{ id: "ai-first", category: "error", start: 0, end: 1,
-          original: String(message.text).slice(0, 1), replacement: "W", meaningChange: false }],
+          original: String(message.text).slice(0, 1), replacement: "W", meaningChange: false },
+          { id: "ai-word", category: "expression", origin: "learning", start: 2, end: 7, original: "typed", replacement: "alpha", meaning: privateMeaning, word: { text: "alpha", rank: 0 } }],
       } : undefined,
     });
     const statusReply = new Deferred<Message>();
@@ -1447,7 +1212,8 @@ describe("active writing controller", () => {
           ok: true, identity: { learnerId: "learner-a", origin: "https://gloss.test" },
           textHash: "text-hash", contextToken: "context-token",
           suggestions: [{ id: "ai-first", category: "error", start: 0, end: 1,
-            original: String(message.text).slice(0, 1), replacement: "W", meaningChange: false }],
+            original: String(message.text).slice(0, 1), replacement: "W", meaningChange: false },
+          { id: "ai-word", category: "expression", origin: "learning", start: 2, end: 7, original: "typed", replacement: "alpha", meaning: privateMeaning, word: { text: "alpha", rank: 0 } }],
         };
       }
       return undefined;
@@ -2480,34 +2246,6 @@ describe("window decisions and Undo", () => {
     expect(input.value).toBe("She go to work and buy an apple today.");
   });
 
-  it("underlines a word from My words dotted and opens its card without any apply", async () => {
-    const h = harness({
-      geometryRects: true,
-      expressions: [{ id: "saved-bottleneck", text: "bottleneck", meaning: "A narrow point", ipa: null }],
-    });
-    const cards: Array<{ suggestion: Message; handlers: Record<string, unknown> }> = [];
-    h.context.glossUi.showCard = (_rect: unknown, suggestion: Message, handlers: Record<string, unknown>) => {
-      cards.push({ suggestion, handlers });
-    };
-    const input = h.field("");
-    await h.flush();
-    h.change(input, "The bottleneck is here.");
-    await h.advance(300);
-    await h.advance(16);
-    const lines = h.lines.at(-1) as Message[];
-    expect(lines.some((line) => line.kind === "learning")).toBe(true);
-
-    h.fire("pointermove", input, { clientX: 4 * 8 + 4, clientY: 50 });
-    await h.advance(16);
-    const card = cards.at(-1);
-    expect(card?.suggestion.origin).toBe("learning");
-    expect(card?.handlers.apply).toBeUndefined();
-    expect(typeof card?.handlers.dismiss).toBe("function");
-    expect(typeof card?.handlers.openWords).toBe("function");
-    (card?.handlers.openWords as () => void)();
-    await h.flush();
-    expect(h.messages.some((message) => message.type === "open" && message.target === "words")).toBe(true);
-  });
 });
 
 describe("daily words have no floating overlays", () => {

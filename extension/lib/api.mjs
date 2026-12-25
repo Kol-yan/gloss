@@ -133,6 +133,7 @@ export function readSuggestions(text, list) {
       meaningChange: s.meaningChange === true,
       meaning: isText(s.meaning) ? s.meaning : null,
       ...(isText(s.ipa) || s.ipa === null ? { ipa: s.ipa } : {}),
+      ...(isText(s.word?.text) && isIndex(s.word?.rank) ? { word: { text: s.word.text, rank: s.word.rank } } : {}),
     }));
 }
 

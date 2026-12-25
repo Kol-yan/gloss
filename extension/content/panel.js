@@ -288,6 +288,8 @@
     }
   }
 
+  let badgeWait = null;
+
   function syncWidgetDot() {
     if (!widget) return;
     // The numbers and names come from the shared suggestion view model, so
@@ -296,7 +298,12 @@
     const total = typeof shared?.openSuggestionCount === "function"
       ? shared.openSuggestionCount(model)
       : (Array.isArray(model?.compactItems) ? model.compactItems.length : 0);
-    const checking = model?.scanning === true;
+    // Without the shared rule (an older bundle) the badge follows the check.
+    badgeWait ??= shared?.BadgeWait && new shared.BadgeWait({
+      set: (run, ms) => setTimeout(run, ms), clear: (timer) => clearTimeout(timer), now: () => Date.now(),
+    }, syncWidgetDot);
+    badgeWait?.update(model?.scanning === true);
+    const checking = badgeWait ? badgeWait.spinning : model?.scanning === true;
     const problem = model?.problem === true ? model.problemLine ?? model.statusLine ?? null : null;
     const accessibleName = typeof shared?.badgeAccessibleName === "function"
       ? shared.badgeAccessibleName(total, problem)
@@ -331,6 +338,7 @@
   }
 
   function setField(field) {
+    if (field !== activeField) badgeWait?.reset();
     activeField = field?.isConnected ? field : null;
     if (!activeField) {
       widget?.remove();
@@ -619,7 +627,6 @@
       words.append(row);
     }
     if (model.tab === "learning") statusBlock(words);
-    else words.append(link("Find words from My words", () => openChannel("learning"), { "data-focus": "check-words" }));
     target.append(words);
     const dismissed = dismissedAll();
     if (dismissed.length) {

@@ -15,6 +15,7 @@ import { createServer as createHttpServer, type Server } from "node:http";
 import { createServer as createNetServer } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { promisify } from "node:util";
 import { NO_MAC_APP } from "./harness";
 
@@ -733,8 +734,7 @@ test("shows one next step in AI and Learning when the session or server is unava
       return { status: response.status };
     });
     expect(guest.status).toBe(200);
-    // This lets the Learning route reach the mock provider and fail on its own
-    // saved-meaning marker, even when there are no starter expressions.
+    // A saved word goes with the check; its meaning must not leak on failure.
     const savedExpression = await appPage.evaluate(async () => {
       const response = await fetch("/api/expressions/capture", {
         method: "POST",
@@ -931,6 +931,106 @@ test("offers a clearer version of a heavy sentence by itself, and says why when 
     await paused.keyboard.press("Escape");
     await openPanel(cdp!);
     await captureState(paused, "ai-paused-window");
+    expect(blockedRequests, "the test must not reach a remote origin or provider").toEqual([]);
+  } finally {
+    await (cdp as CDPSession | null)?.detach().catch(() => undefined);
+    await context?.close().catch(() => undefined);
+  }
+});
+
+// Words the learner practises, straight from the starter set: `expressions`
+// stays empty, as for a learner who never saved a word from a page.
+function practiseWords(learnerId: string, words: readonly string[]): void {
+  const db = new DatabaseSync(databasePath);
+  try {
+    db.exec("PRAGMA busy_timeout = 5000");
+    const at = new Date().toISOString();
+    words.forEach((text, index) => {
+      const id = `${learnerId}-${text}`;
+      db.prepare(`INSERT INTO word_progress (expression_id, learner_id, text, normalized, source, status, band, rung, level,
+        real_use_count, correct_answers, answers, next_at, created_at, updated_at)
+        VALUES (?, ?, ?, ?, 'starter', 'learning', 'common', 1, 'B2', 0, 0, 0, NULL, ?, ?)`).run(id, learnerId, text, text, at, at);
+      db.prepare("INSERT OR IGNORE INTO daily_words (learner_id, day, word_id, position) VALUES (?, ?, ?, ?)")
+        .run(learnerId, at.slice(0, 10), id, index);
+    });
+    const saved = db.prepare("SELECT COUNT(*) AS n FROM expressions WHERE learner_id = ?").get(learnerId) as { n: number };
+    expect(saved.n, "no saved words").toBe(0);
+  } finally {
+    db.close();
+  }
+}
+
+test("offers a practice word by itself where it fits, and stays calm in a whole letter", async () => {
+  const appRequests: AppRequest[] = [];
+  const blockedRequests: string[] = [];
+  let context: BrowserContext | null = null;
+  let cdp: CDPSession | null = null;
+  const sentence = "We have to move the meeting to a later date.";
+  // Eight sentences: two mistakes, one heavy sentence, two places for a word.
+  const letter = [
+    "Hi Anna, thank you for your notes.", sentence, "I will recieve the new budget on Monday.",
+    "Due to the fact that the supplier did not make the delivery of the parts on time, the installation has not been started yet.",
+    "Tom is not willing to travel this month.", "We can fix this problem together.",
+    "Please make the deadline easier to understand.", "I definately want to help you.",
+  ].join(" ");
+  const badge = (text: string) => expect.poll(async () =>
+    Boolean(await findAxNode(cdp!, "button", (name) => name.startsWith("Open gloss writing suggestions") && name.includes(text))), { timeout: 30_000 }).toBe(true);
+  const open = async (height: string) => {
+    const page = await context!.newPage();
+    await page.goto(`${fixtureOrigin}/textarea`, { waitUntil: "domcontentloaded" });
+    await page.locator("#field").evaluate((field: HTMLElement, value) => { field.style.height = value; field.style.maxWidth = "100%"; }, height);
+    await page.locator("#field").focus();
+    await expect(page.locator("gloss-writing-panel")).toBeAttached({ timeout: 15_000 });
+    cdp = await context!.newCDPSession(page);
+    await cdp.send("Accessibility.enable");
+    await cdp.send("DOM.enable");
+    return page;
+  };
+  try {
+    context = await launchBrowser(path.join(workspace, "words-profile"));
+    await guardBrowserNetwork(context, appRequests, blockedRequests);
+    const worker = await waitForWorker(context);
+    await saveServerAddress(context, extensionIdOf(worker), appOrigin);
+    blockedRequests.length = 0;
+    const appPage = await context.newPage();
+    await appPage.goto(`${appOrigin}/privacy`, { waitUntil: "domcontentloaded" });
+    const learnerId = await appPage.evaluate(async () => {
+      await fetch("/api/access/guest", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: "{}" });
+      return ((await (await fetch("/api/me")).json()) as { learner: { id: string } }).learner.id;
+    });
+    practiseWords(learnerId, ["postpone", "reluctant", "clarify"]);
+    await appPage.close();
+
+    const page = await open("180px");
+    await typeFixtureText(page, "#field", sentence);
+    await badge("1 open");
+    await captureState(page, "word-underline");
+    const box = (await page.locator("#field").boundingBox())!;
+    await page.mouse.move(box.x + 160, box.y + 26, { steps: 5 });
+    await expect.poll(async () => Boolean(await findAxNode(cdp!, "dialog", (name) => name === "Writing suggestion")), { timeout: 10_000 }).toBe(true);
+    await captureState(page, "word-card");
+    await page.mouse.move(5, 5);
+    await page.keyboard.press("Escape");
+    await openPanel(cdp!);
+    await captureState(page, "word-window");
+    const paid = appRequests.filter((request) => request.path === "/api/proofread" && !isMemoryOnly(request.body)
+      && (bodyText(request.body) === sentence || bodySentences(request.body).includes(sentence)));
+    expect(paid, "one request for the finished sentence").toHaveLength(1);
+    expect(appRequests.filter((request) => request.path === "/api/learning")).toEqual([]);
+    await clickAxNode(cdp!, "button", (name) => name.startsWith("Accept suggestion 1"));
+    await expect(page.locator("#field")).toHaveValue("We have to postpone the meeting.");
+    await cdp!.detach();
+    await page.close();
+
+    const whole = await open("330px");
+    await typeFixtureText(whole, "#field", letter);
+    // Two mistakes, the heavy sentence, two words and one other wording.
+    await badge("6 open");
+    await whole.waitForTimeout(1_500);
+    await captureState(whole, "letter-underlines");
+    await openPanel(cdp!);
+    await captureState(whole, "letter-window");
+    expect(appRequests.filter((request) => request.path === "/api/learning")).toEqual([]);
     expect(blockedRequests, "the test must not reach a remote origin or provider").toEqual([]);
   } finally {
     await (cdp as CDPSession | null)?.detach().catch(() => undefined);

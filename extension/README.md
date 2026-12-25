@@ -169,8 +169,9 @@ exposed to web pages.
   browser's text fields. No page address or text passes there.
 - **Sent to your configured gloss server**: identity and word-list requests;
   the word you add and an optional surrounding sentence of up to 200
-  characters, eligible sentences for proofreading, learning requests and
-  AI suggestion decisions. A learning evidence request carries one sentence you
+  characters, eligible sentences for proofreading and
+  AI suggestion decisions. The server adds a few of your own words to a
+  proofreading request, so that the answer can offer one where it fits. A learning evidence request carries one sentence you
   changed, with the offsets of parts you did not type, and only when it contains
   a word you typed in full. The whole field is sent only after
   **Check all text**. Requests include your gloss session cookie
@@ -209,9 +210,8 @@ returned to the panel and are never retried through a cloud route.
 | `GET /api/expressions` | My words for highlighting and Learning matches. |
 | `POST /api/expressions/capture` | **Add to My words** and **Add a meaning**. |
 | `POST /api/detect` | Kept for older builds; the current writing suggestions do not send it. |
-| `POST /api/proofread` | Eligible sentences for proofreading after typing. |
+| `POST /api/proofread` | Eligible sentences for proofreading after typing. The answer also has clearer sentences and words from My words that fit. |
 | `GET`, `PUT /api/ai-settings/check-languages` | The languages to check, shown and changed on the settings page. |
-| `POST /api/learning` | Learning suggestions for eligible changed sentences. |
 | `POST /api/expressions/writing` | Evidence of independent word use. |
 | `POST /api/suggestions/{id}` | Apply (`accepted`) and Dismiss (`rejected`) for AI suggestions. |
 
