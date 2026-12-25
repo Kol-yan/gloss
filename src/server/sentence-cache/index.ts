@@ -69,6 +69,9 @@ export interface SentenceCachePlanOptions<T = unknown> {
    * replaced once, when its sentence is sent. */
   previous?: { context: string; legacyContext?: string };
   forceFresh?: boolean;
+  /** Names a stored full answer that should be replaced once although it
+   * belongs to the current context. Handled like an answer in `previous`. */
+  stale?: (answer: T) => boolean;
   /** Answers stored hits and returns misses as unknown without claiming or
    * waiting on a flight, so a memory-only lookup never blocks a model call. */
   readOnly?: boolean;
@@ -277,7 +280,7 @@ export function planSentenceResults<T>(options: SentenceCachePlanOptions<T>, inp
       const current = readKnown(input, id);
       const known = current ?? readPrevious(input);
       if (known !== null) {
-        if (current === null) outdated.add(input);
+        if (current === null || (!current.fromFact && options.stale?.(current.answer))) outdated.add(input);
         if (known.fromFact) facts.add(input);
         hits.set(input, [...(hits.get(input) ?? []), known.answer]);
         answers.set(input, known.answer);
@@ -294,9 +297,10 @@ export function planSentenceResults<T>(options: SentenceCachePlanOptions<T>, inp
       answers.set(input, waiter);
       return { mustSend: false, waiter };
     }
-    const known = options.forceFresh
+    const stored = options.forceFresh
       ? (options.factAnswer && readFact(input, id) ? { answer: options.factAnswer(), fromFact: true } : null)
       : readKnown(input, id);
+    const known = stored && !stored.fromFact && options.stale?.(stored.answer) ? null : stored;
     if (known !== null) {
       if (known.fromFact) facts.add(input);
       hits.set(input, [...(hits.get(input) ?? []), known.answer]);
@@ -393,7 +397,7 @@ export function deriveSentenceResult<T>(
   return runImmediate(db, () => {
     if (textEpoch(learnerId, db) !== epoch || options.stillCurrent?.() === false) return false;
     const lookup = planSentenceResults<T | null>({
-      ...options, readOnly: true, forceFresh: false, previous: undefined, factAnswer: () => null,
+      ...options, readOnly: true, forceFresh: false, previous: undefined, stale: undefined, factAnswer: () => null,
     }, before === after ? [before] : [before, after]);
     const source = lookup.hits.get(before)?.[0];
     if (source === undefined) return false;

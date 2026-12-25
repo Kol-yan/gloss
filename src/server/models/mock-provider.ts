@@ -97,6 +97,14 @@ export const MOCK_REWRITES = [
   },
 ] as const;
 
+// Where the simulated proofreader finds a place for a word the learner is
+// learning. It offers one only when the request names that word.
+export const MOCK_WORD_OFFERS = [
+  { word: "postpone", original: "move the meeting to a later date", replacement: "postpone the meeting", reason: "It says this in one word." },
+  { word: "reluctant", original: "not willing", replacement: "reluctant", reason: "It names the feeling exactly." },
+  { word: "clarify", original: "make the deadline easier to understand", replacement: "clarify the deadline", reason: "It says this in one word." },
+] as const;
+
 export const MOCK_SITUATION =
   "A teammate asks how you plan to handle a delay on a shared project. Answer in one or two sentences.";
 
@@ -476,6 +484,8 @@ function proofread(user: string, system: string) {
   const corrections: unknown[] = [];
   const rewrites: unknown[] = [];
   const improvements: unknown[] = [];
+  const listed = /<words>\n([\s\S]*)\n<\/words>/.exec(user)?.[1].split("\n").map((line) => line.split(": ")[0]);
+  const words: unknown[] = [];
   for (const line of user.split("\n")) {
     const match = /^\[(\d+)\] (.*)$/.exec(line);
     if (!match) continue;
@@ -497,6 +507,11 @@ function proofread(user: string, system: string) {
       rewrites.push({ sentence_index: index, rewritten: rewrite.rewritten, reason: rewrite.reason });
       continue;
     }
+    for (const { word, original, replacement, reason } of MOCK_WORD_OFFERS) {
+      if (listed?.includes(word) && sentence.includes(original)) {
+        words.push({ sentence_index: index, word, original, replacement, reason });
+      }
+    }
     for (const expression of expressionsIn(sentence)) {
       improvements.push({
         sentence_index: index,
@@ -509,7 +524,7 @@ function proofread(user: string, system: string) {
       });
     }
   }
-  return { corrections, rewrites, improvements };
+  return { corrections, rewrites, improvements, ...(listed ? { words } : {}) };
 }
 
 // A target counts as used when the answer contains it.

@@ -170,7 +170,7 @@ Money is stored in micro-dollars (integers). Dates are UTC ISO strings; "today" 
 | `GET /api/me` | Learner, quotas, whether cloud features are available |
 | `POST /api/detect` | Classify changed sentences for correction, clarity and word choice |
 | `POST /api/proofread` | Cloud proofreading of the current text |
-| `POST /api/learning` | On-request opportunities to use saved expressions |
+| `POST /api/learning` | On-request opportunities to use the learner's words; the web editor's Learning tab uses it |
 | `GET /api/learning/journal` | Download the authenticated learner's learning journal as JSON |
 | `POST /api/learning/journal` | Merge a bounded JSON journal file into the authenticated learner's journal |
 | `POST /api/expressions/writing` | Record deterministic, unassisted real-writing matches |
@@ -327,7 +327,7 @@ sentence is in a chosen language: by alphabet for Cyrillic, by common words for
 Latin-script languages, and by the surrounding sentences when a sentence is too
 short to tell. Other sentences get no underline and no request. The server
 repeats the decision for proofreading and detection and answers left-out
-sentences with no fixes. The rule checker on the device and Learning suggestions
+sentences with no fixes. The rule checker on the device and words to learn
 read English sentences only. Dictation and translation do not use this setting.
 
 ## What counts as the same sentence
@@ -364,6 +364,20 @@ invariants a contributor must not break:
   point, "Not for me" hides it until it recurs three times more, undoing a
   correction removes its count, and learner sentence context is kept at most
   30 days and only when its span aligns with the original text.
+- **Words to learn while writing.** `readMyWords`
+  (`src/server/learning/my-words.ts`) is the one list of the learner's words:
+  practice words and saved expressions together. A proofreading request that
+  leaves anyway names up to eight of them, today's words first, and the answer
+  may offer one per sentence in place of what the learner wrote
+  (`src/server/proofread/word-offers.ts` is the deterministic check). There is
+  no second model request. A learner without words to learn sends the same
+  request as before. A dismissed word rests for 30 days in every text; an
+  accepted offer is recorded as help, never as independent use.
+- **How many hints show.** Mistakes always show. The shared core
+  (`src/shared/writing/check-pipeline.ts`) lets at most two words into a text,
+  and marks a hint `quiet` when its sentence already has one or its part of the
+  text has three. A quiet hint is in the list and in the counter, without a
+  line in the text.
 - **Learning in the editor.** The suggestion panel's Learning tab is
   learner-triggered: qualifying current text is sent for expression
   suggestions, results are cached per exact text, a late reply never

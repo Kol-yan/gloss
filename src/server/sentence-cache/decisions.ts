@@ -10,6 +10,26 @@ import { requireTextEpoch, textEpoch } from "../privacy/text-epoch";
 
 const DISMISSALS_PER_MINUTE = 60;
 const MINUTE_MS = 60_000;
+// "Not now" on a word the learner is learning rests that word for this long,
+// in every text: the same offer must not come back after an edit.
+export const WORD_DISMISSAL_REST_DAYS = 30;
+const restStart = (now: Date) => new Date(now.getTime() - WORD_DISMISSAL_REST_DAYS * 24 * 60 * MINUTE_MS).toISOString();
+
+function wordDecisionKey(kId: Buffer, learnerId: string, word: string): string {
+  return createHmac("sha256", kId).update(JSON.stringify(["gloss word decision v1", learnerId, word])).digest("hex");
+}
+
+/** The words the learner did not dismiss lately. */
+export function withoutDismissedWords<T extends { normalized: string }>(
+  db: DatabaseSync, learnerId: string, words: readonly T[], now: Date,
+): T[] {
+  if (!words.length) return [];
+  const { kId } = cacheKeysForDb(db);
+  const lookup = db.prepare(`SELECT 1 FROM fix_decisions
+    WHERE learner_id = ? AND decision_key = ? AND key_generation = ? AND created_at > ?`);
+  const current = generation(db);
+  return words.filter((word) => !lookup.get(learnerId, wordDecisionKey(kId, learnerId, word.normalized), current, restStart(now)));
+}
 
 function generation(db: DatabaseSync): string {
   return createHmac("sha256", cacheKeysForDb(db).kId).update("gloss fix decision generation v1").digest("hex");
@@ -47,8 +67,9 @@ export function dismissFix(
 
     const revision = decisionsRevision(learnerId, tx);
     const inserted = tx.prepare(`INSERT INTO fix_decisions (learner_id, decision_key, revision, created_at, key_generation)
-      VALUES (?, ?, ?, ?, ?) ON CONFLICT (learner_id, decision_key) DO NOTHING`)
-      .run(learnerId, key, revision + 1, now.toISOString(), generation(tx));
+      VALUES (?, ?, ?, ?, ?) ON CONFLICT (learner_id, decision_key) DO UPDATE
+        SET revision = excluded.revision, created_at = excluded.created_at WHERE fix_decisions.created_at <= ?`)
+      .run(learnerId, key, revision + 1, now.toISOString(), generation(tx), restStart(now));
     const next = revision + Number(inserted.changes);
     if (next !== revision) tx.prepare("UPDATE learners SET decisions_revision = ? WHERE id = ?").run(next, learnerId);
     return { textEpoch: epoch, decisionsRevision: next, keys: [key] };
@@ -57,12 +78,19 @@ export function dismissFix(
 
 export function filterDismissedFixes(
   db: DatabaseSync, learnerId: string, sentences: readonly Sentence[], suggestions: readonly Suggestion[],
+  now = new Date(),
 ): Suggestion[] {
   if (!suggestions.length) return [];
   const { kId } = cacheKeysForDb(db);
   const currentGeneration = generation(db);
   const lookup = db.prepare("SELECT 1 FROM fix_decisions WHERE learner_id = ? AND decision_key = ? AND key_generation = ?");
+  const restingWord = db.prepare(`SELECT 1 FROM fix_decisions
+    WHERE learner_id = ? AND decision_key = ? AND key_generation = ? AND created_at > ?`);
   return suggestions.flatMap((fix) => {
+    if (fix.origin === "learning" && fix.word) {
+      const decisionKey = wordDecisionKey(kId, learnerId, fix.word.text);
+      return restingWord.get(learnerId, decisionKey, currentGeneration, restStart(now)) ? [] : [{ ...fix, decisionKey }];
+    }
     const sentence = sentences.find(({ start, end }) => fix.start >= start && fix.end <= end);
     if (!sentence) return [fix];
     // A dismissed rewrite means "leave this sentence as it is", so the key

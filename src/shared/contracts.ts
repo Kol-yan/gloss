@@ -28,7 +28,7 @@ const DecisionKey = z.string().regex(/^[a-f0-9]{64}$/);
 export const Suggestion = z.object({
   id: z.string(),
   source: SuggestionSource,
-  // Saved-list proposals come exclusively from the separate Learning call.
+  // A word the learner is learning, offered in place of their own words.
   origin: z.literal("learning").optional(),
   decisionKey: DecisionKey.optional(),
   category: SuggestionCategory,
@@ -48,6 +48,12 @@ export const Suggestion = z.object({
   meaning: z.string().nullable(),
   // American English IPA for a single lexical word; null for phrases or unknown.
   ipa: z.string().max(MAX_IPA_LENGTH).nullable().optional(),
+  // For a word the learner is learning (`origin` "learning"): the word itself,
+  // normalized, and its place in the order words are offered, 0 first.
+  word: z.object({ text: z.string().max(120), rank: z.number().int().nonnegative() }).optional(),
+  // Set by the shared check core, never by the server: the suggestion waits in
+  // the list and gets no line in the text.
+  quiet: z.boolean().optional(),
 });
 export type Suggestion = z.infer<typeof Suggestion>;
 

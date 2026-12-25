@@ -280,8 +280,7 @@ export class SentenceCheckSession {
     const offsets = sentenceOffsets(keys);
     const fixes: CachedFix[][] = keys.map(() => []);
     for (const suggestion of suggestions) {
-      // Learning items come only from the separate Learning call.
-      if (suggestion.origin === "learning" || suggestion.original === suggestion.replacement) continue;
+      if (suggestion.original === suggestion.replacement) continue;
       // A fix dismissed while this batch was in flight never surfaces.
       if (suggestion.decisionKey && this.dismissed.has(suggestion.decisionKey)) continue;
       if (!isValidSuggestion(joined, suggestion)) continue;
@@ -501,7 +500,8 @@ export class SentenceCheckSession {
  * - A fix of a mistake goes before AI wording about the same words. The wording
  *   waits: it shows once the fix is accepted or dismissed, so it never hides
  *   a mistake and there is one thing to decide at a time.
- * - Unrelated local fixes, spacing and Learning items pass through unchanged.
+ * - Unrelated local fixes and spacing pass through unchanged.
+ * - Words to learn come after all of that: see `pickWords` and `quietHints`.
  * A fix `dismissed` names is gone, and so is the model's copy of it.
  */
 export function mergeCheckSuggestions(
@@ -510,8 +510,8 @@ export function mergeCheckSuggestions(
   allModel: readonly Suggestion[],
   dismissed: (suggestion: Suggestion) => boolean = () => false,
 ): Suggestion[] {
-  const gone = [...allLocals, ...allModel].filter((s) => s.origin !== "learning" && dismissed(s));
-  const open = (s: Suggestion) => s.origin === "learning" || !gone.some((fix) => sameEdit(fix, s));
+  const gone = [...allLocals, ...allModel].filter((s) => dismissed(s));
+  const open = (s: Suggestion) => !gone.some((fix) => fix.origin === s.origin && sameEdit(fix, s));
   const locals = gone.length ? allLocals.filter(open) : allLocals;
   const model = gone.length ? allModel.filter(open) : allModel;
   const learning = uniqueById([...locals, ...model].filter((s) => s.origin === "learning" && isValidSuggestion(text, s)));
@@ -529,7 +529,73 @@ export function mergeCheckSuggestions(
       if (sameEdit(local, fix)) keptModel.delete(fix);
     }
   }
-  return sortSuggestions([...keptLocal, ...keptModel, ...learning]);
+  const fixes = [...keptLocal, ...keptModel];
+  // Most texts hold corrections only; splitting a long one again costs time.
+  if (learning.length === 0 && fixes.every((fix) => suggestionKind(fix) === "correction")) return sortSuggestions(fixes);
+  const sentences = splitSentences(text);
+  const words = pickWords(sentences, learning, fixes);
+  return quietHints(sentences, sortSuggestions([...fixes, ...words]), allModelFixes);
+}
+
+/** At most this many words to learn are offered in one text at a time. */
+export const MAX_WORDS_PER_TEXT = 2;
+/** Besides corrections, at most this many hints get a line on one screen of
+ * text. A screen of a mail or chat field holds about this many sentences. */
+export const MAX_HINTS_PER_SCREEN = 3;
+export const SCREEN_SENTENCES = 12;
+
+const sentenceAt = (sentences: readonly Sentence[], s: Pick<Suggestion, "start" | "end">) =>
+  sentences.findIndex((sentence) => sentence.start <= s.start && s.end <= sentence.end);
+
+// Words to learn, in the order the server gave them (today's words first): one
+// per sentence, each word once, never over a correction.
+function pickWords(sentences: readonly Sentence[], offers: readonly Suggestion[], fixes: readonly Suggestion[]): Suggestion[] {
+  const mistakes = fixes.filter((fix) => fix.category === "error");
+  const picked: Suggestion[] = [];
+  const taken = new Set<number>();
+  const order = [...offers].sort((a, b) => (a.word?.rank ?? 0) - (b.word?.rank ?? 0) || byPosition(a, b));
+  for (const offer of order) {
+    if (picked.length >= MAX_WORDS_PER_TEXT) break;
+    const sentence = sentenceAt(sentences, offer);
+    const word = offer.word?.text ?? offer.replacement.toLowerCase();
+    if (taken.has(sentence) || mistakes.some((mistake) => touchesWording(mistake, offer))
+      || picked.some((other) => (other.word?.text ?? other.replacement.toLowerCase()) === word)) continue;
+    taken.add(sentence);
+    picked.push(offer);
+  }
+  return picked;
+}
+
+// Keeps a text calm. Corrections always get their line. Of everything else a
+// sentence gets one line and a screen of text three; the rest is marked
+// `quiet` and waits in the list. A clearer sentence goes before a word, a word
+// before other wording. While a correction holds back the clearer version of a
+// sentence, its other hints wait too: that version comes next.
+function quietHints(sentences: readonly Sentence[], shown: readonly Suggestion[], modelFixes: readonly Suggestion[]): Suggestion[] {
+  const rewrite = (s: Suggestion) => {
+    const sentence = sentences[sentenceAt(sentences, s)];
+    return sentence !== undefined && isSentenceRewrite(s, sentence);
+  };
+  const promised = new Set(modelFixes.filter(rewrite).map((s) => sentenceAt(sentences, s)));
+  const weight = (s: Suggestion) => (rewrite(s) ? 0 : s.origin === "learning" ? 1 : 2);
+  const loud = new Set<Suggestion>();
+  const used: number[] = [];
+  const correction = (s: Suggestion) => suggestionKind(s) === "correction";
+  const hints = shown.filter((s) => !correction(s)).sort((a, b) => weight(a) - weight(b) || byPosition(a, b));
+  for (const hint of hints) {
+    const at = sentenceAt(sentences, hint);
+    if (used.includes(at) || (promised.has(at) && !rewrite(hint))) continue;
+    const next = [...used, at].sort((a, b) => a - b);
+    const crowded = next.some((from, index) => (next[index + MAX_HINTS_PER_SCREEN] ?? Infinity) < from + SCREEN_SENTENCES);
+    if (crowded) continue;
+    used.push(at);
+    loud.add(hint);
+  }
+  return shown.map((s) => {
+    const rest = { ...s };
+    delete rest.quiet;
+    return correction(s) || loud.has(s) ? (s.quiet === undefined ? s : rest) : { ...rest, quiet: true };
+  });
 }
 
 /**

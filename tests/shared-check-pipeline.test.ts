@@ -208,7 +208,7 @@ describe("sentence check session", () => {
     expect(session.complete(fresh, [], "h")).toBe(true);
   });
 
-  it("drops invalid, cross-sentence, no-op and Learning answers", () => {
+  it("drops invalid, cross-sentence and no-op answers, and keeps words to learn", () => {
     const session = new SentenceCheckSession();
     const batch = take(session, sample.text);
     const valid = fixtureModel()[0];
@@ -220,7 +220,7 @@ describe("sentence check session", () => {
       valid,
     ];
     session.complete(batch, answers, "h");
-    expect(session.results(sample.text).map((r) => r.remoteId)).toEqual([valid.id]);
+    expect(session.results(sample.text).map((r) => r.remoteId)).toEqual(["learning", valid.id]);
   });
 
   it("marks sentences without fixes as checked", () => {
@@ -684,12 +684,12 @@ describe("merge of local and model fixes", () => {
     expect(merged.map((s) => s.id)).toEqual(["local-space", "ai-explain"]);
   });
 
-  it("keeps Learning items even when a model fix overlaps them", () => {
+  it("keeps a word to learn back while a mistake is in its words", () => {
     const text = "She go to work.";
     const learning = fix("learn-go", "ai", 4, "go", "go", { origin: "learning", category: "expression", meaning: "to move" });
     const model = fix("ai-went", "ai", 4, "go", "went");
     const merged = mergeCheckSuggestions(text, [learning], [model]);
-    expect(merged.map((s) => s.id).sort()).toEqual(["ai-went", "learn-go"]);
+    expect(merged.map((s) => s.id)).toEqual(["ai-went"]);
   });
 
   it("matches the editor's duplicate rule: the local copy wins an identical edit", () => {

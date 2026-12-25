@@ -195,10 +195,14 @@ function dedupe(all: Suggestion[]): Suggestion[] {
   return sortSuggestions([...seen.values()]);
 }
 
+// The website's separate Learning call owns its offers; a word that came with
+// the check carries `word` and is replaced by the next answer like any fix.
+const fromLearningCall = (s: Suggestion) => s.origin === "learning" && !s.word;
+
 function mergeBySource(doc: EditorDoc, source: SuggestionSource, incoming: Suggestion[]): Suggestion[] {
   const dismissed = new Set(doc.dismissed);
   const fresh = incoming.filter((s) => s.source === source && !dismissed.has(suggestionKey(s)) && canApply(doc.text, s));
-  const kept = doc.suggestions.filter((s) => s.source !== source || s.origin === "learning");
+  const kept = doc.suggestions.filter((s) => s.source !== source || fromLearningCall(s));
   return dedupe([...kept, ...fresh]);
 }
 
@@ -214,7 +218,7 @@ function mergeInSentence(doc: EditorDoc, range: SentenceRange, incoming: Suggest
       !dismissed.has(suggestionKey(s)) &&
       canApply(doc.text, s),
   );
-  const kept = doc.suggestions.filter((s) => !(s.source === "ai" && s.origin !== "learning" && s.start < range.end && s.end > range.start));
+  const kept = doc.suggestions.filter((s) => !(s.source === "ai" && !fromLearningCall(s) && s.start < range.end && s.end > range.start));
   return dedupe([...kept, ...fresh]);
 }
 

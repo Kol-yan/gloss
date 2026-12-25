@@ -15,6 +15,7 @@ import { toExpression } from "../practice/expressions";
 import { resolveEdits } from "../proofread/edits";
 import { runCheckJob, type ProofreadDeps } from "../proofread/service";
 import { isEnglishSpeech } from "../dictation/evidence";
+import { asExpression, readMyWords } from "./my-words";
 import { insertIndependentUse, readIndependentUseEvents } from "./journal";
 import { readWordsForDailyChoice } from "./priority/engine";
 import { normalizeWord } from "./priority/intake";
@@ -98,7 +99,9 @@ export async function learning(learner: Learner, input: LearningRequest, deps: P
   const text = normalizeText(input.text);
   if (!text.trim()) throw new InvalidRequestError();
   requireTextEpoch(learner.id, input.knownEpoch, deps.db);
-  const expressions = activeExpressions(learner, deps, MAX_LEARNING_EXPRESSIONS);
+  // One list for every reader: practice words count here like saved ones.
+  const expressions = readMyWords(deps.db ?? getDb(), learner.id, deps.now ?? new Date())
+    .filter((word) => !word.mastered).slice(0, MAX_LEARNING_EXPRESSIONS).map(asExpression);
   const english = englishOnly(text);
   if (!expressions.length || !english.trim()) return { suggestions: [], quota: getQuotaUsage(learner, deps).detect };
   const result = await runCheckJob(learner, { ...input, text }, {

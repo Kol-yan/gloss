@@ -398,8 +398,11 @@ detection sends changed sentence text with its hash and local check ranges.
 An extension selection loaded into the editor can enter this detection flow; if
 it matches a saved expression, the editor can also send its text and assisted
 ranges to the independent-writing evidence route.
-Opening Learning sends qualifying current text; the server also supplies up to
-30 saved expression texts and meanings to the provider. For open-ended
+For a learner who has words to learn, the server adds up to eight of them with
+their meanings to a proofreading request, so that the same answer can offer one
+where it fits. Opening Learning in the web editor sends qualifying current text;
+the server also supplies up to 30 of the learner's words and their meanings to
+the provider. For open-ended
 word-engine tasks, evaluation receives the task type, target expression, meaning,
 optional part of speech, and learner response; fixed-choice and recall answers
 are checked in code. A requested practice translation sends the

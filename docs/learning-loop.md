@@ -174,9 +174,11 @@ The result is cached and can appear as a meaning cue in practice.
 
 The web editor runs Harper checks locally. After a typing pause it can send
 changed sentence text, its hash, and local check ranges for detection. Proofreading
-sends the text the learner asks to check. Opening Learning sends qualifying
-current text for expression suggestions; the server also supplies up to 30
-saved expression texts and meanings to that provider. Independent-writing checks
+sends the text the learner asks to check; the server adds up to eight of the
+learner's words with their meanings, so that the answer can offer one of them
+where it says what the learner wrote. Opening Learning in the web editor sends
+qualifying current text for expression suggestions; the server also supplies up
+to 30 of the learner's words and meanings to that provider. Independent-writing checks
 send the text and ranges needed to exclude assisted wording. These requests are
 learner-bound. An extension selection arrives in a URL fragment, which the
 editor consumes and clears. The fragment is not an HTTP request, but after it
@@ -185,10 +187,10 @@ detection when cloud detection is available, and it can be sent as evidence of
 independent writing if it matches a saved expression.
 
 The extension runs local checks on the device. Its cloud detection and
-proofreading requests send eligible changed sentence text. Opening the
+proofreading requests send eligible changed sentence text; words to learn come
+back with the proofreading answer, without a request of their own. Opening the
 extension's Learning view can send qualifying typed text and assisted ranges to
-record independent-use evidence, then request expression suggestions for
-eligible typed sentences. The extension API sends the gloss session cookie and
+record independent-use evidence. The extension API sends the gloss session cookie and
 learner binding; it does not include the page address, page title, or referrer.
 The extension does not store provider keys and does not support visitor BYOK.
 

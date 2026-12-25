@@ -178,7 +178,17 @@ export function recordOwnUse(learner: Learner, input: OwnUseRequest, deps: Serve
        (id, learner_id, word_id, kind, document_id, program_kind, created_at)
        VALUES (?, ?, ?, 'independent_writing', ?, 'browser', ?)`,
     );
-    for (const id of recorded) insert.run(newId(), learner.id, id, input.documentId, now.toISOString());
+    // A saved word also keeps its uses in its own history. Both rows name one
+    // document, which counts once.
+    const insertHistory = tx.prepare(
+      `INSERT OR IGNORE INTO evidence_events
+       (id, learner_id, expression_id, kind, created_at, document_id, program_kind)
+       SELECT ?, learner_id, id, 'independent_writing', ?, ?, 'browser' FROM expressions WHERE learner_id = ? AND id = ?`,
+    );
+    for (const id of recorded) {
+      insert.run(newId(), learner.id, id, input.documentId, now.toISOString());
+      insertHistory.run(newId(), now.toISOString(), input.documentId, learner.id, id);
+    }
     return { day, recorded, words: todayWords(tx, learner.id, day, now, words, level) };
   }, db);
 }

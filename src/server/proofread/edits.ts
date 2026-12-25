@@ -6,6 +6,8 @@ import { correctedText } from "@/shared/suggestions/sentence-groups";
 import { newId } from "../ids";
 import { diffHunks, tokenize, type Hunk } from "./diff";
 import { usableRewrite } from "./rewrites";
+import { resolveWordOffers, wordsAddedBy } from "./word-offers";
+import type { MyWord } from "../learning/my-words";
 import {
   MAX_ERROR_SUGGESTIONS,
   MAX_EXPRESSION_EDITS,
@@ -41,23 +43,29 @@ export type ProofreadMode = "check" | "verify";
 // - A rewrite is one "style" suggestion over a whole sentence. It may come with
 //   error fixes of the same sentence: the clients show the fixes first and the
 //   rewrite once they are decided (see mergeCheckSuggestions).
+// - A word offer puts a word the learner is learning in place of their own
+//   words. It never touches an error fix, and a clearer sentence that already
+//   uses the word replaces it.
 // - In "verify" mode only errors are reported: a sentence that comes back
 //   unchanged has no suggestions, and optional improvements are not wanted.
 export function resolveProofread(
   sentences: Sentence[],
   output: ProofreadOutput,
   mode: ProofreadMode = "check",
+  words: readonly MyWord[] = [],
 ): Suggestion[] {
   const errors = resolveCorrections(sentences, output.corrections);
   if (mode === "verify") return errors;
-  const rewrites = resolveRewrites(sentences, output.rewrites ?? [], errors);
-  const improvements = resolveEdits(sentences, output.improvements, [...errors, ...rewrites]);
-  return [...errors, ...rewrites, ...improvements].sort((a, b) => a.start - b.start);
+  const rewrites = resolveRewrites(sentences, output.rewrites ?? [], errors, words);
+  const offers = resolveWordOffers(sentences, output.words ?? [], words, errors, rewrites);
+  const improvements = resolveEdits(sentences, output.improvements, [...errors, ...rewrites, ...offers]);
+  return [...errors, ...rewrites, ...offers, ...improvements].sort((a, b) => a.start - b.start);
 }
 
 // Rewrites that keep the meaning, at most one per sentence, in English only.
 // The model rewrites the corrected sentence, so that is what it is held to.
-function resolveRewrites(sentences: Sentence[], rewrites: readonly RawRewrite[], errors: readonly Suggestion[]): Suggestion[] {
+function resolveRewrites(sentences: Sentence[], rewrites: readonly RawRewrite[], errors: readonly Suggestion[],
+  words: readonly MyWord[]): Suggestion[] {
   if (rewrites.length === 0) return [];
   const english = sentencesInLanguages(sentences.map(({ text }) => text), [BASE_CHECK_LANGUAGE]);
   const seen = new Set<number>();
@@ -70,6 +78,8 @@ function resolveRewrites(sentences: Sentence[], rewrites: readonly RawRewrite[],
     const replacement = usableRewrite(corrected,
       unframe(dropNumber(normalizeText(rewrite.rewritten).trim(), sentence.text), sentence.text));
     if (!replacement) return [];
+    const reason = tidy(rewrite.reason, MAX_REASON_LENGTH) || FALLBACK_REWRITE_REASON;
+    const [mine] = wordsAddedBy(sentence.text, replacement, words);
     return [{
       id: newId(),
       source: "ai" as const,
@@ -78,7 +88,7 @@ function resolveRewrites(sentences: Sentence[], rewrites: readonly RawRewrite[],
       end: sentence.end,
       original: sentence.text,
       replacement,
-      reason: tidy(rewrite.reason, MAX_REASON_LENGTH) || FALLBACK_REWRITE_REASON,
+      reason: mine ? `${reason} It uses \u201c${mine.text}\u201d from My words.` : reason,
       // Numbers, names and negation are the same (keepsMeaning).
       meaningChange: false,
       meaning: null,
@@ -322,7 +332,7 @@ function changesMeaning(original: string, replacement: string, atSentenceStart: 
   return touchesMeaning(prefix + original, prefix + replacement);
 }
 
-function tidy(value: string, maxLength: number): string {
+export function tidy(value: string, maxLength: number): string {
   const text = value.replace(/\s+/g, " ").trim();
   if (text.length <= maxLength) return text;
   // Cut at a word boundary and mark the cut.

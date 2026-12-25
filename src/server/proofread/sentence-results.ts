@@ -1,9 +1,10 @@
 import type { Sentence } from "@/lib/text";
 import type { DatabaseSync } from "node:sqlite";
 import { sentenceContexts } from "../sentence-cache/context";
-import { buildProofreadMessages, PREVIOUS_PROOFREAD_PROMPT_VERSION, PROOFREAD_PROMPT_VERSION } from "./prompt";
+import { buildProofreadMessages, type PromptWord, PREVIOUS_PROOFREAD_PROMPT_VERSION, PROOFREAD_PROMPT_VERSION } from "./prompt";
 import { resolveProofread, type ProofreadMode } from "./edits";
 import { parseProofreadOutput, PREVIOUS_PROOFREAD_JSON_SCHEMA, PROOFREAD_JSON_SCHEMA, type ProofreadOutput } from "./schema";
+import type { MyWord } from "../learning/my-words";
 import { newId } from "../ids";
 import { canApply } from "../../shared/writing/text";
 
@@ -20,10 +21,13 @@ export function proofreadContexts(
 
 // Model positions are request-relative. Stored answers belong to one sentence
 // and get new positions and suggestion IDs when used in another document.
-export function readProofreadMisses(content: string, count: number): ProofreadOutput[] | null {
+// `withWords` says that the learner has words to learn, so these answers cover them.
+export function readProofreadMisses(content: string, count: number, withWords = false): ProofreadOutput[] | null {
   const output = parseProofreadOutput(content);
   if (!output) return null;
-  const answers: ProofreadOutput[] = Array.from({ length: count }, () => ({ corrections: [], rewrites: [], improvements: [] }));
+  const answers: ProofreadOutput[] = Array.from({ length: count }, () => ({
+    corrections: [], rewrites: [], improvements: [], ...(withWords ? { words: [] } : {}),
+  }));
   for (const correction of output.corrections) {
     answers[correction.sentence_index]?.corrections.push({ ...correction, sentence_index: 0 });
   }
@@ -33,22 +37,28 @@ export function readProofreadMisses(content: string, count: number): ProofreadOu
   for (const improvement of output.improvements) {
     answers[improvement.sentence_index]?.improvements.push({ ...improvement, sentence_index: 0 });
   }
+  for (const offer of output.words ?? []) {
+    answers[offer.sentence_index]?.words?.push({ ...offer, sentence_index: 0 });
+  }
   return answers;
 }
 
-export function missMessages(misses: readonly string[], mode: ProofreadMode) {
-  return buildProofreadMessages(misses.map((text, index) => ({ index, text, start: 0, end: text.length })), mode);
+export function missMessages(misses: readonly string[], mode: ProofreadMode, words: readonly PromptWord[] = []) {
+  return buildProofreadMessages(misses.map((text, index) => ({ index, text, start: 0, end: text.length })), mode, words);
 }
 
-export function resolveSentenceAnswers(sentences: Sentence[], answers: readonly ProofreadOutput[], mode: ProofreadMode) {
+export function resolveSentenceAnswers(sentences: Sentence[], answers: readonly ProofreadOutput[], mode: ProofreadMode,
+  words: readonly MyWord[] = []) {
   const resolved = resolveProofread(sentences, {
     corrections: answers.flatMap(({ corrections }, sentence_index) => corrections.map((correction) => ({ ...correction, sentence_index }))),
     rewrites: answers.flatMap(({ rewrites }, sentence_index) => (rewrites ?? []).map((rewrite) => ({ ...rewrite, sentence_index }))),
     improvements: answers.flatMap(({ improvements }, sentence_index) => improvements.map((improvement) => ({ ...improvement, sentence_index }))),
-  }, mode);
+    words: answers.flatMap((answer, sentence_index) => (answer.words ?? []).map((offer) => ({ ...offer, sentence_index }))),
+  }, mode, words);
   const rebased = answers.flatMap((answer, index) => {
     const sentence = sentences[index];
-    return (answer.rebased ?? []).filter((fix) => canApply(sentence.text, fix)).map((fix) => ({
+    return (answer.rebased ?? []).filter((fix) => canApply(sentence.text, fix)
+      && (fix.origin !== "learning" || words.some((word) => word.normalized === fix.word?.text))).map((fix) => ({
       ...fix, id: newId(), start: sentence.start + fix.start, end: sentence.start + fix.end,
     }));
   });

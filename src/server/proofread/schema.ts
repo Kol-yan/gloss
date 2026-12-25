@@ -106,6 +106,35 @@ export const PROOFREAD_JSON_SCHEMA = {
   },
 } as const;
 
+// The schema of a request that also names a few words the learner is learning.
+// Only the request differs: answers of both schemas share one memory, and
+// `words` in a stored answer says that the sentence was checked for them.
+export const PROOFREAD_WORDS_JSON_SCHEMA = {
+  name: "proofread_sentences",
+  schema: {
+    ...PROOFREAD_JSON_SCHEMA.schema,
+    required: [...PROOFREAD_JSON_SCHEMA.schema.required, "words"],
+    properties: {
+      ...PROOFREAD_JSON_SCHEMA.schema.properties,
+      words: {
+        type: "array",
+        items: {
+          type: "object",
+          additionalProperties: false,
+          required: ["sentence_index", "word", "original", "replacement", "reason"],
+          properties: {
+            sentence_index: { type: "integer" },
+            word: { type: "string" },
+            original: { type: "string" },
+            replacement: { type: "string" },
+            reason: { type: "string" },
+          },
+        },
+      },
+    },
+  },
+} as const;
+
 // A note about one fix. Only its words and reason are used, to label the
 // differences the server finds between a sentence and its corrected version.
 const RawChange = z.object({
@@ -149,11 +178,24 @@ const RawRewrite = z.object({
 });
 export type RawRewrite = z.infer<typeof RawRewrite>;
 
+// A listed word that says what a part of the sentence says. The server decides
+// whether it is safe to show (see word-offers.ts).
+const RawWordOffer = z.object({
+  sentence_index: z.number().int(),
+  word: z.string(),
+  original: z.string(),
+  replacement: z.string(),
+  reason: z.string().catch(""),
+});
+export type RawWordOffer = z.infer<typeof RawWordOffer>;
+
 export interface ProofreadOutput {
   corrections: RawCorrection[];
   // Absent in stored answers from before rewrites existed.
   rewrites?: RawRewrite[];
   improvements: RawImprovement[];
+  // Absent when the sentence was checked without the learner's words.
+  words?: RawWordOffer[];
   rebased?: Suggestion[];
 }
 
@@ -161,6 +203,7 @@ const Envelope = z.object({
   corrections: z.array(z.unknown()),
   rewrites: z.array(z.unknown()).catch([]),
   improvements: z.array(z.unknown()).catch([]),
+  words: z.array(z.unknown()).catch([]),
 });
 
 // Returns the usable parts, or null when the content is not the expected
@@ -192,5 +235,9 @@ export function parseProofreadOutput(content: string): ProofreadOutput | null {
     const edit = RawImprovement.safeParse(item);
     if (edit.success) improvements.push(edit.data);
   }
-  return { corrections, rewrites, improvements };
+  const words = envelope.data.words.flatMap((item) => {
+    const offer = RawWordOffer.safeParse(item);
+    return offer.success ? [offer.data] : [];
+  });
+  return { corrections, rewrites, improvements, ...(words.length ? { words } : {}) };
 }

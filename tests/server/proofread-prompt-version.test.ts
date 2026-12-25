@@ -1,7 +1,7 @@
 import { readdir } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { PROOFREAD_PROMPT_VERSION, proofreadSystemPrompt } from "@/server/proofread/prompt";
+import { PROOFREAD_PROMPT_VERSION, proofreadSystemPrompt, WORDS_PROMPT_VERSION } from "@/server/proofread/prompt";
 
 const updateMessage = "Prompt changed: bump PROOFREAD_PROMPT_VERSION, run the corpus once, commit the result, then update these hashes.";
 
@@ -14,6 +14,13 @@ describe("proofread prompt version", () => {
     expect(PROOFREAD_PROMPT_VERSION, updateMessage).toBe("proofread-v10");
     expect(promptHash("check"), updateMessage).toBe("9a3b2e03debf2e95c905bce5ba389a891757a0aa1f61de41aae9ed5f94736ecf");
     expect(promptHash("verify"), updateMessage).toBe("f32ca654f5001377f4525a383b791a6911e569135b4f787659aaf4ef96a3b76a");
+  });
+
+  it("pins the prompt with words to learn, which leaves the one without them as it is", () => {
+    expect(WORDS_PROMPT_VERSION).toBe("words-v1");
+    expect(proofreadSystemPrompt("check", true).startsWith(proofreadSystemPrompt("check").slice(0, 2000))).toBe(true);
+    expect(createHash("sha256").update(proofreadSystemPrompt("check", true)).digest("hex"), "Words prompt changed: bump WORDS_PROMPT_VERSION and run the words role of eval/bench.")
+      .toBe("6ee0b61fec69113905029ecbc73e978f511052c8970be809cd7c249e08840449");
   });
 
   it("has a result for the pinned prompt version", async () => {

@@ -17,6 +17,7 @@ import type { ProofreadOutput } from "../proofread/schema";
 import { proofreadContexts, resolveSentenceAnswers } from "../proofread/sentence-results";
 import { deriveSentenceResult } from "./index";
 import { decisionsRevision, filterDismissedFixes } from "./decisions";
+import { readMyWords } from "../learning/my-words";
 
 type ContextDeps = { db?: DatabaseSync; config?: AppConfig; providerAccess?: ProviderAccess };
 
@@ -69,10 +70,11 @@ export function recordAppliedFix(learner: Learner, input: CheckMemoryAppliedRequ
     throw new ConflictError();
   }
   const source = [{ index: 0, start: 0, end: before.length, text: before }];
+  const words = readMyWords(db, learner.id, new Date());
   const derive = (places: { context: string; legacyContext?: string }) => deriveSentenceResult<ProofreadOutput>(
     { db, learnerId: learner.id, epoch, stillCurrent: contexts.stillCurrent, ...places },
     before, target[0].text, (answer) => {
-      const visible = filterDismissedFixes(db, learner.id, source, resolveSentenceAnswers(source, [answer], "check"));
+      const visible = filterDismissedFixes(db, learner.id, source, resolveSentenceAnswers(source, [answer], "check", words));
       const rebased = visible.flatMap((fix) => {
         const moved = rebaseCheckMemoryFix(fix, before, after, input.edits);
         if (!moved || moved.start < target[0].start || moved.end > target[0].end) return [];

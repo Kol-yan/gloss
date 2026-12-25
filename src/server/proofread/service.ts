@@ -30,13 +30,15 @@ import { chatWithRoute, selectTextModelRoute } from "../models/dispatch";
 import { settledTextCostMicros, type TextPrice } from "../models/prices";
 import { PROOFREAD_ROLE } from "../models/roles";
 import { planSentenceResults } from "../sentence-cache";
-import { filterDismissedFixes } from "../sentence-cache/decisions";
+import { filterDismissedFixes, withoutDismissedWords } from "../sentence-cache/decisions";
 import { checkMemoryState, memoryRevisions } from "../sentence-cache/proofread-memory";
 import { missMessages, proofreadContexts, readProofreadMisses, resolveSentenceAnswers } from "./sentence-results";
+import { offerableWords, readMyWords, wordsForText, type MyWord } from "../learning/my-words";
 import { buildProofreadMessages } from "./prompt";
 import { readCheckLanguages } from "./check-languages";
 import { resolveProofread, type ProofreadMode } from "./edits";
-import { PROOFREAD_JSON_SCHEMA, parseProofreadOutput, type ProofreadOutput } from "./schema";
+import { asWordOffers } from "./word-offers";
+import { PROOFREAD_JSON_SCHEMA, PROOFREAD_WORDS_JSON_SCHEMA, parseProofreadOutput, type ProofreadOutput } from "./schema";
 
 export interface ProofreadDeps extends ServerDeps {
   config?: AppConfig;
@@ -49,6 +51,18 @@ export interface ProofreadDeps extends ServerDeps {
 }
 
 const emptyProofreadAnswer = (): ProofreadOutput => ({ corrections: [], rewrites: [], improvements: [] });
+
+// The words a check may offer this learner. A verification offers nothing.
+function wordsToOffer(db: DatabaseSync, learnerId: string, mode: ProofreadMode, now: Date): MyWord[] {
+  if (mode === "verify") return [];
+  return withoutDismissedWords(db, learnerId, offerableWords(readMyWords(db, learnerId, now)), now);
+}
+
+// An answer from before the sentence was checked for the learner's words. It
+// is shown as it is and replaced once, like an answer of the prompt before.
+const lacksWords = (words: readonly MyWord[]) => words.length
+  ? (answer: ProofreadOutput) => answer.words === undefined && answer.rebased === undefined
+  : undefined;
 
 function sentenceMemory(sentences: readonly Sentence[], answers: readonly (ProofreadOutput | null)[], facts?: ReadonlySet<string>) {
   return sentences.flatMap<{ index: number; source: "fact" | "derived" }>(({ text }, index) => {
@@ -170,8 +184,10 @@ async function memoryOnlyProofread(
 
   const started = performance.now();
   const covered = coveredSentences(db, learner.id, sentences);
+  const words = wordsToOffer(db, learner.id, mode, now);
   const reuse = contexts && planSentenceResults<ProofreadOutput>({
     db, learnerId: learner.id, epoch, ...contexts, now, readOnly: true, factAnswer: emptyProofreadAnswer,
+    stale: lacksWords(words),
   }, covered.inputs);
   const found = reuse ? await reuse.results() : covered.inputs.map(() => null);
   const results = covered.merge(found);
@@ -187,6 +203,7 @@ async function memoryOnlyProofread(
     covered.plain,
     results.map((answer) => answer ?? emptyProofreadAnswer()),
     mode,
+    words,
   ));
   const runId = newId();
   const latencyMs = Math.round(performance.now() - started);
@@ -204,7 +221,7 @@ async function memoryOnlyProofread(
       runId, learner.id, requestKey, replayDigest, text.length, planned?.provider ?? "-", planned?.model ?? "-",
       now.toISOString(), client === "unknown" ? null : client, epoch, cached, latencyMs,
     );
-    const suggestions = filterDismissedFixes(tx, learner.id, sentences, resolved);
+    const suggestions = filterDismissedFixes(tx, learner.id, sentences, resolved, now);
     insertSuggestions(tx, runId, learner.id, suggestions);
     return { suggestions, ...memoryRevisions(tx, learner.id, epoch, contexts?.context) };
   }, db);
@@ -279,7 +296,8 @@ export async function runCheckJob(
       checkRunId,
       textHash,
       suggestions: job.reuse
-        ? filterDismissedFixes(db, learner.id, job.reuse.sentences, stored)
+        ? filterDismissedFixes(db, learner.id, job.reuse.sentences,
+          asWordOffers(stored, readMyWords(db, learner.id, now)), now)
         : stored.map((suggestion) => ({ ...suggestion, origin: "learning" as const })),
       ...(job.reuse ? checkMemoryState(learner, { ...deps, db }) : {}),
       quota: getQuotaUsage(learner, { db, now })[job.quotaKind],
@@ -299,12 +317,17 @@ export async function runCheckJob(
   const planned = selection?.primary ?? route;
   const contexts = job.reuse && proofreadContexts(db, learner.id, access.apiKey !== undefined, planned, job.reuse.mode);
   const covered = job.reuse && coveredSentences(db, learner.id, job.reuse.sentences);
+  const words = job.reuse ? wordsToOffer(db, learner.id, job.reuse.mode, now) : [];
   const reuse = covered && contexts && planSentenceResults<ProofreadOutput>({
     db, learnerId: learner.id, epoch, ...contexts, forceFresh: input.fresh, now: deps.now, factAnswer: emptyProofreadAnswer,
+    stale: lacksWords(words),
   }, covered.inputs);
   const sent = reuse ? reuse.misses.length : job.sentenceCount ?? sentences.length;
   const cached = (covered?.inputs.length ?? job.sentenceCount ?? sentences.length) - sent;
-  const messages = reuse && job.reuse ? missMessages(reuse.misses, job.reuse.mode) : job.messages;
+  // One request: the words that may fit travel with the sentences to check.
+  const named = reuse ? wordsForText(words, reuse.misses) : [];
+  const messages = reuse && job.reuse ? missMessages(reuse.misses, job.reuse.mode, named) : job.messages;
+  const jsonSchema = named.length ? PROOFREAD_WORDS_JSON_SCHEMA : job.jsonSchema;
   const runId = newId();
   const telemetry: ModelRequestTelemetry = { client: deps.client ?? "unknown", sentences: sent };
   if (reuse && reuse.migrated > 0) {
@@ -320,7 +343,7 @@ export async function runCheckJob(
   try {
     if (sent > 0) {
       const inputChars = messages.reduce((total, message) => total + message.content.length, 0) +
-        JSON.stringify(job.jsonSchema).length;
+        JSON.stringify(jsonSchema).length;
       maxCostMicros = estimateMaxCostMicros(planned.model, inputChars, job.role.maxTokens, planned.price);
     }
     reservation = immediate((tx) => {
@@ -354,13 +377,13 @@ export async function runCheckJob(
     let parsed: Suggestion[] | null = null;
     if (reservation) {
       result = await chatWithRoute({
-        model: planned.model, messages, jsonSchema: job.jsonSchema,
+        model: planned.model, messages, jsonSchema,
         maxTokens: job.role.maxTokens, temperature: job.role.temperature,
       }, route, config, { reservation, db, now, telemetry, textEpoch: epoch, textSelection: selection });
       settledCostMicros = settledTextCostMicros(planned.price, result.usage, maxCostMicros);
       requireTextEpoch(learner.id, epoch, db);
       if (reuse) {
-        const answers = readProofreadMisses(result.content, sent);
+        const answers = readProofreadMisses(result.content, sent, words.length > 0);
         if (!answers) throw new ModelOutputError("invalid_output", result.usage, result.latencyMs, result.servingProvider, result.answeredBy.provider);
         reuse.commit(new Map(reuse.misses.map((sentence, index) => [sentence, answers[index]])),
           sanitizeModelRequestModel(result.answeredBy.provider, result.answeredBy.model));
@@ -375,7 +398,7 @@ export async function runCheckJob(
       const answers = covered.merge(await reuse.results());
       requireTextEpoch(learner.id, epoch, db);
       if (!contexts?.stillCurrent() || answers.some((answer) => answer === null)) throw new ConflictError();
-      parsed = fromText(text, resolveSentenceAnswers(covered.plain, answers as ProofreadOutput[], job.reuse.mode));
+      parsed = fromText(text, resolveSentenceAnswers(covered.plain, answers as ProofreadOutput[], job.reuse.mode, words));
       memory = sentenceMemory(covered.plain, answers, reuse.facts);
     }
 
@@ -383,7 +406,7 @@ export async function runCheckJob(
     const reply = immediate((tx) => {
       requireTextEpoch(learner.id, epoch, tx);
       const suggestions = job.reuse
-        ? filterDismissedFixes(tx, learner.id, job.reuse.sentences, parsed ?? [])
+        ? filterDismissedFixes(tx, learner.id, job.reuse.sentences, parsed ?? [], now)
         : (parsed ?? []).map((suggestion) => ({ ...suggestion, origin: "learning" as const }));
       insertSuggestions(tx, runId, learner.id, suggestions);
       updateRun(tx, runId, learner.id, "ok", latencyMs, result?.servingProvider, settledCostMicros,
