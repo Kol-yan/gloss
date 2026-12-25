@@ -22,7 +22,15 @@ on your computer:
   editor that reports another text than it shows), only the badge stays.
 - **Settings** with the two shortcuts, the permission status, the
   "Check as I type" switch and the local engine address. The app starts its
-  own server and uses one learner stored on this computer.
+  own server and uses one learner stored on this computer. **⌘,** or opening
+  gloss again from Applications brings Settings to the front.
+- **Open at login** is off until you turn it on. macOS keeps the choice, so
+  turning it off in **System Settings → General → Login Items** counts too. It
+  needs macOS 13 and the app in a fixed place, such as Applications.
+- **New versions** are only announced: a line in Settings and a row in the menu
+  open the download page, and you install the version yourself.
+- **Help** and **Report a problem** are in the menu bar icon and in Settings.
+  The report form opens on GitHub with only the product and version filled in.
 
 The app is built with [Tauri 2](https://tauri.app): a Rust core with small web
 views plus the standalone Next.js server and a checksum-verified Node runtime.
@@ -218,8 +226,12 @@ or inherited, and the desktop app does not yet send browser-held keys.
   text is marked so clipboard history tools skip it.
 - Audio is recorded only while dictation runs, kept in memory, sent to your
   server as a WAV file (16 kHz mono) and never written to disk.
+- Once a day, while **Check for updates** is on, the Mac app asks GitHub for the
+  public list of gloss releases. The request carries no version, account or
+  text; like every website, GitHub sees your network address.
 - Logs (in the app's log folder and the terminal) never contain selected text,
-  transcripts or tokens.
+  transcripts or tokens. They do name the apps gloss works in, so look before
+  you share them. **Settings → General → Advanced → Logs** opens the folder.
 
 ## How it works
 
@@ -251,6 +263,9 @@ desktop/
         ├── browser_ownership.rs, browser_peer.rs  which browsers the extension looks after
         ├── bin/                  the small helper a browser starts for the extension
         ├── tray.rs, windows.rs   menu-bar icon and window placement
+        ├── updates.rs            the daily look for a newer version
+        ├── login_item.rs         Open at login, kept by macOS
+        ├── app_links.rs          help, the problem form, the download page, the logs
         └── state.rs, commands.rs app state and the commands the windows call
 ```
 
