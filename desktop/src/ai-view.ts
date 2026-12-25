@@ -2,7 +2,7 @@
 // function of the data it is given, so tests can render each state. The page
 // styles live in styles.css; nothing here sets a style or runs a script.
 import type {
-  AiProviderView, AiSettingsView, AiTask, AiUsageOperationRow, AiUsageView,
+  AiProviderView, AiSettingsView, AiTask, AiUsageOperationRow, AiUsageRow, AiUsageView,
 } from "../../src/shared/ai-settings";
 import { LOCAL_PROVIDER } from "../../src/shared/ai-settings";
 import { PROBLEM_DOT_HTML, statusLineFor, statusRowHtml, type StatusProblem } from "../../src/shared/suggestions/ui/status-line";
@@ -15,7 +15,7 @@ import {
 // Listed under "Custom" in More: servers the person names themselves.
 const OWN_SERVER: ReadonlySet<string> = new Set([LOCAL_PROVIDER, "custom"]);
 
-// Each task's explanation lives behind the "?" next to the tabs.
+// Every task is explained behind the one "?" beside the page title.
 export const TASKS: ReadonlyArray<{ id: AiTask; label: string; about: string }> = [
   { id: "dictation", label: "Dictation", about: "Dictation turns your voice into text. Live models type as you speak." },
   { id: "writing", label: "Writing", about: "Writing checks what you write and tidies up dictation." },
@@ -137,10 +137,10 @@ function selectedBeyondList(data: AiTaskViewOf, selected: { provider: string; mo
 }
 
 function tabs(view: AiSettingsView, task: AiTask, results: TestResults): string {
-  const current = TASKS.find((item) => item.id === task)!;
-  return `<div class="head models-head"><div class="htabs" role="tablist">${TASKS.filter((item) => view.tasks[item.id]).map((item) =>
-    `<button type="button" role="tab" class="htab${item.id === task ? " on" : ""}" aria-selected="${item.id === task}" data-action="task" data-task="${item.id}">${item.label}${hasFailure(view, item.id, results) ? PROBLEM_DOT_HTML : ""}</button>`).join("")}` +
-    `${tip(current.about, true)}</div></div>`;
+  const shown = TASKS.filter((item) => view.tasks[item.id]);
+  return `<h2 class="title">Models${tip(shown.map((item) => item.about).join("\n"), true)}</h2>` +
+    `<div class="head models-head"><div class="htabs" role="tablist">${shown.map((item) =>
+    `<button type="button" role="tab" class="htab${item.id === task ? " on" : ""}" aria-selected="${item.id === task}" data-action="task" data-task="${item.id}">${item.label}${hasFailure(view, item.id, results) ? PROBLEM_DOT_HTML : ""}</button>`).join("")}</div></div>`;
 }
 
 // Why the chosen main model and fallback did not answer, or null. A test of
@@ -478,49 +478,88 @@ export function usageMonth(month: string): string {
   return date.toLocaleString("en-US", { month: "long", year: "numeric", timeZone: "UTC" });
 }
 
-// The estimated cost of one provider: the sum when every request had a price,
-// "at least" that sum when some had none, and "Unknown" when the known part
-// says nothing. The "?" tells why in a few words.
-export function usageCost(row: AiUsageView["rows"][number]): { text: string; why: string | null } {
-  const unpriced = row.unpricedRequests;
-  const missing = unpriced === null
-    ? "Some requests had no price, so they are not counted."
-    : `${unpriced.toLocaleString("en-US")} ${unpriced === 1 ? "request" : "requests"} had no price, so ${unpriced === 1 ? "it is" : "they are"} not counted.`;
-  if (row.costMicros === null) return { text: "Unknown", why: "Some requests this month had no price, so the total is unknown." };
-  if (!row.priceUnknown || unpriced === 0) return { text: formatSpent(row.costMicros), why: null };
-  if (row.costMicros < 10_000) return { text: "Unknown", why: missing };
-  return { text: `at least ${formatAtLeast(row.costMicros)}`, why: missing };
+const cents = (costMicros: number) => Math.floor(costMicros / 10_000);
+
+function notCounted(unpriced: number | null): string {
+  if (unpriced === null) return "Some requests had no price and are not counted.";
+  return `${times(unpriced, "request", "requests")} had no price and ${unpriced === 1 ? "is" : "are"} not counted.`;
 }
 
-const ESTIMATE_ABOUT = "Counted from each provider's published prices. Your provider's bill is the real charge.";
+type Priced = Pick<AiUsageRow, "costMicros" | "priceUnknown" | "unpricedRequests">;
+
+const hasUnpriced = (row: Priced) => row.costMicros === null || (row.priceUnknown && row.unpricedRequests !== 0);
+
+// The estimated cost of one provider: the sum when every request had a price,
+// "at least" that sum when some had none, and "Unknown" when the known part
+// says nothing. A missing price is never shown as zero.
+export function usageCost(row: Priced): string {
+  if (row.costMicros === null) return "Unknown";
+  if (!hasUnpriced(row)) return formatSpent(row.costMicros);
+  return cents(row.costMicros) === 0 ? "Unknown" : `at least ${formatAtLeast(row.costMicros)}`;
+}
+
+const TASK_ROWS = [["dictation", "Dictation"], ["writing", "Writing"], ["practice", "Practice"]] as const;
+
+// The month in one figure and one line per task. The lines add up to the
+// figure to the cent. When every price is known, the cents lost in rounding go
+// to the lines that lost most. When some are not, every line is cut to whole
+// cents, so "at least" stays true everywhere.
+export function usageSummary(view: AiUsageView): { total: string; unpriced: string | null; tasks: Array<{ name: string; cost: string }> } {
+  // An older engine sends no tasks: the providers give the figure alone.
+  const rows: Priced[] = view.tasks ?? view.rows;
+  const known = rows.reduce((sum, row) => sum + (row.costMicros ?? 0), 0);
+  const missing = rows.filter(hasUnpriced);
+  const shares = rows.map((row) => cents(row.costMicros ?? 0));
+  const sum = () => shares.reduce((all, share) => all + share, 0);
+  if (missing.length === 0) {
+    const lost = rows.map((row, index) => ({ index, part: (row.costMicros ?? 0) % 10_000 })).sort((a, b) => b.part - a.part);
+    const target = Math.round(known / 10_000);
+    for (const { index } of lost) if (sum() < target) shares[index]! += 1;
+  }
+  const dollars = (amount: number) => `$${(amount / 100).toFixed(2)}`;
+  const share = (row: Priced, amount: number): string => {
+    if (hasUnpriced(row)) return amount === 0 ? "Unknown" : `at least ${dollars(amount)}`;
+    return amount === 0 && row.costMicros ? "<$0.01" : dollars(amount);
+  };
+  const counts = missing.map((row) => row.unpricedRequests);
+  return {
+    total: missing.length === 0 ? (sum() === 0 && known > 0 ? "<$0.01" : dollars(sum()))
+      : cents(known) === 0 ? "Unknown" : `At least ${dollars(sum() || cents(known))}`,
+    unpriced: missing.length === 0 ? null
+      : notCounted(counts.includes(null) ? null : counts.reduce<number>((all, count) => all + (count ?? 0), 0)),
+    tasks: view.tasks ? TASK_ROWS.map(([task, name]) => {
+      const index = view.tasks!.findIndex((row) => row.task === task);
+      return { name, cost: index < 0 ? "Not used" : share(view.tasks![index]!, shares[index]!) };
+    }) : [],
+  };
+}
+
+const ESTIMATE_ABOUT = "Counted from published prices. Your provider's bill is the real charge.";
 
 function memoryLine(view: AiUsageView): string {
   if (view.answeredFromMemory === undefined) return "";
-  const requests = view.rows.reduce((sum, row) => sum + row.requests, 0);
-  return `<div class="row usage-memory"><span>${times(requests, "request", "requests")}</span>` +
-    `<span>Answered from memory <span>${times(view.answeredFromMemory, "sentence", "sentences")}</span></span></div>`;
+  return `<p class="usage-memory">Answered from memory: ${times(view.answeredFromMemory, "sentence", "sentences")}</p>`;
 }
 
-export function renderUsage(view: AiUsageView): string {
+export function renderUsage(view: AiUsageView, detailsOpen = false): string {
   const memory = memoryLine(view);
   if (view.rows.length === 0) {
     return `<h2 class="title">Usage</h2><div class="card usage-card">${memory
       ? `<div class="ghead">${esc(usageMonth(view.month))}</div>${memory}`
       : '<div class="empty"><b>No usage this month yet</b></div>'}</div>`;
   }
-  const rows = view.rows.map((row) => {
-    const cost = usageCost(row);
-    return `<div class="row urow"><div class="mi">${logo(row.provider)}<span class="mname">${esc(row.providerName)}</span></div>
-      <span class="amount">${esc(cost.text)}${cost.why ? tip(cost.why) : ""}</span>
-      <span class="amount">${row.requests.toLocaleString("en-US")}</span></div>`;
-  }).join("");
-  const operations = view.operations && view.operations.length > 0 ? renderOperations(view.operations, view.month) : "";
+  const summary = usageSummary(view);
+  const about = summary.unpriced ? `${ESTIMATE_ABOUT} ${summary.unpriced}` : ESTIMATE_ABOUT;
+  const lines = summary.tasks.map((task) =>
+    `<div class="usage-task"><span>${task.name}</span><span>${esc(task.cost)}</span></div>`).join("");
   return `<h2 class="title">Usage</h2>
-    <div class="card usage-card"><div class="thead urow"><span>${esc(usageMonth(view.month))}</span>` +
-    `<span class="amount">Estimated cost${tip(ESTIMATE_ABOUT, true)}</span><span class="amount">Requests${tip(`Provider calls in ${usageMonth(view.month)}. A switched call counts once per provider that served it. Memory answers are not requests.`, true)}</span></div>${rows}${memory}${operations}</div>`;
+    <div class="card usage-card"><div class="usage-total"><div>Estimated cost, ${esc(usageMonth(view.month))}</div>` +
+    `<div class="usage-sum">${esc(summary.total)}${tip(about, true)}</div></div>${lines}` +
+    `<details class="usage-more"${detailsOpen ? " open" : ""}><summary>Details</summary><div class="usage-details">` +
+    `${providerTable(view.rows)}${view.operations?.length ? operationTable(view.operations) : ""}${memory}</div></details></div>`;
 }
 
-// ------------------------------------------------- Usage: operations block
+// ------------------------------------------------- Usage: details
 
 function count(value: number): string {
   return value.toLocaleString("en-US");
@@ -530,46 +569,38 @@ function times(value: number, one: string, many: string): string {
   return `${count(value)} ${value === 1 ? one : many}`;
 }
 
-// The average of one operation, with its denominator behind the "?". Attempts
-// without token counts stay out of it; the note says how many, including when
-// none had counts ("Unknown").
-export function operationAverage(row: AiUsageOperationRow): { text: string; why: string } {
-  const missing = row.requests - row.measuredResponses;
-  const notCounted = `For ${count(missing)} of ${count(row.requests)} attempts the provider sent no token counts.`;
-  if (row.averageTokens === null) return { text: "Unknown", why: notCounted };
-  const basis = `Input plus output, divided by ${times(row.measuredResponses, "answer", "answers")} with token counts.`;
-  return { text: count(Math.round(row.averageTokens)), why: missing > 0 ? `${basis} ${notCounted}` : basis };
+// One figure. In a narrow window the row folds and the figure names itself.
+function cell(label: string, html: string): string {
+  return `<td data-label="${label}">${html}</td>`;
 }
 
-// One figure of an operation: a short label, its value and an optional "?".
-function figure(label: string, value: string, note: string | null = null): string {
-  return `<div class="ops-fig"><dt>${esc(label)}${note ? tip(note) : ""}</dt><dd>${esc(value)}</dd></div>`;
+const heads = (first: string, rest: string[]) =>
+  `<thead><tr><th scope="col">${first}</th>${rest.map((head) => `<th scope="col">${head}</th>`).join("")}</tr></thead>`;
+
+function providerTable(rows: AiUsageRow[]): string {
+  const about = tip("A request that moved to the fallback counts once for each provider.");
+  return `<table>${heads(`Provider${about}`, ["Cost", "Requests"])}<tbody>${rows.map((row) =>
+    `<tr><td>${esc(row.providerName)}</td>${cell("Cost", esc(usageCost(row)))}${cell("Requests", count(row.requests))}</tr>`).join("")}</tbody></table>`;
 }
 
-// The operations under the provider costs, in the same card. Name, provider and
-// counts are open; the four token figures follow. Only the average's basis and
-// the reasoning share sit behind a "?". The provider name is cut with a title
-// so a long custom name cannot push the counts or figures out of the card.
-export function renderOperations(operations: AiUsageOperationRow[], month = ""): string {
-  const items = operations.map((row) => {
-    const average = operationAverage(row);
-    const counts = [
-      times(row.requests, "request", "requests"),
-      times(row.answers, "answer", "answers"),
-      ...(row.fallbackSwitches > 0 ? [times(row.fallbackSwitches, "fallback", "fallbacks")] : []),
-    ].join(" · ");
-    return `<div class="ops-item">` +
-      `<div class="ops-name">${esc(row.roleName)}</div>` +
-      `<div class="ops-meta"><span class="ops-prov" title="${esc(row.providerName)}">${esc(row.providerName)}</span>` +
-      `<span class="ops-counts">${esc(counts)}</span></div>` +
-      `<dl class="ops-figures">` +
-      figure("Input", count(row.inputTokens)) +
-      figure("Cached", count(row.cacheReadTokens)) +
-      figure("Output", count(row.outputTokens),
-        row.reasoningTokens > 0 ? `Includes ${count(row.reasoningTokens)} reasoning tokens.` : null) +
-      figure("Average", average.text, average.why) +
-      `</dl></div>`;
+// The tokens of each kind of call on each provider. A provider that sent no
+// token counts gives "Unknown", never zero; answers are named only when some
+// calls got none.
+function operationTable(operations: AiUsageOperationRow[]): string {
+  const rows = operations.map((row) => {
+    const measured = row.measuredResponses > 0;
+    const figure = (value: number) => measured ? count(value) : "Unknown";
+    const fallback = row.fallbackSwitches === 0 ? "" : row.fallbackSwitches >= row.requests ? ", as fallback" : `, ${count(row.fallbackSwitches)} as fallback`;
+    const answers = row.answers < row.requests ? `<small>${times(row.answers, "answer", "answers")}</small>` : "";
+    const missing = row.requests - row.measuredResponses;
+    return `<tr><td>${esc(row.roleName)}<small>${esc(row.providerName)}${fallback}</small></td>` +
+      cell("Requests", count(row.requests) + answers) +
+      cell("Input", figure(row.inputTokens)) +
+      cell("Cached", figure(row.cacheReadTokens)) +
+      cell("Output", figure(row.outputTokens) + (row.reasoningTokens > 0 ? tip(`Includes ${count(row.reasoningTokens)} reasoning tokens.`) : "")) +
+      cell("Average", (row.averageTokens === null ? "Unknown" : count(Math.round(row.averageTokens))) +
+        (missing > 0 ? tip(`The provider sent no token counts for ${count(missing)} of ${times(row.requests, "request", "requests")}.`) : "")) + "</tr>";
   }).join("");
-  const period = month ? ` — ${esc(usageMonth(month))}` : "";
-  return `<div class="thead"><span>Tokens${period}${tip("Same month as above. Attempts sit under the serving provider, so counts add up to the Requests column. Averages divide by answers with token counts.", true)}</span></div>${items}`;
+  return `<table class="usage-tokens">${heads(`Tokens${tip("Average is input plus output for one answer.")}`,
+    ["Requests", "Input", "Cached", "Output", "Average"])}<tbody>${rows}</tbody></table>`;
 }

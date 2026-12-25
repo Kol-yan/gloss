@@ -95,44 +95,36 @@ describe("usage operations under the cost rows", () => {
   const noneCounted: AiUsageOperationRow[] = [{ ...operations[0]!, answers: 0, measuredResponses: 0,
     inputTokens: 0, cacheReadTokens: 0, outputTokens: 0, reasoningTokens: 0, averageTokens: null }];
 
-  it("keeps the cost rows as they were and adds the operations below them", () => {
+  it("keeps the operations under Details, after the providers", () => {
     const before = renderUsage(usage);
     const after = renderUsage(withOperations);
-    expect(after.startsWith(before.slice(0, -"</div>".length))).toBe(true);
+    expect(before).not.toContain("usage-tokens");
+    expect(after.indexOf("usage-tokens")).toBeGreaterThan(after.indexOf("OpenRouter"));
+    expect(after.indexOf("OpenRouter")).toBeGreaterThan(after.indexOf("<summary>Details</summary>"));
     expect(renderUsage({ ...usage, operations: [] })).toBe(before);
-    expect(before).not.toContain("ops-item");
+    expect(after).toContain('<details class="usage-more">');
+    expect(renderUsage(usage, true)).toContain('<details class="usage-more" open>');
   });
 
-  it("shows requests, answers, fallback and the four token figures without opening a tooltip", () => {
-    const text = visibleText(renderUsage(withOperations));
-    expect(text).toContain("Check text");
-    expect(text).toContain("Groq");
-    expect(text).toContain("3 requests · 2 answers");
-    expect(text).not.toContain("3 requests · 2 answers ·");
-    expect(text).toContain("1 request · 1 answer · 1 fallback");
-    for (const figure of ["Input", "Cached", "Output", "Average", "1,700", "1,200", "300", "2,000", "600", "750"]) {
-      expect(text).toContain(figure);
-    }
+  it("names answers only when some requests got none, and the fallback only when it was used", () => {
+    const text = visibleText(renderUsage(withOperations)).replace(/\s+/g, " ");
+    expect(text).toContain("Check text Groq 3 2 answers 1,700 1,200 300");
+    expect(text).toContain("Dictation cleanup OpenRouter, as fallback 1 600 0 150 750");
+    expect(visibleText(renderUsage({ ...usage, operations: [{ ...operations[0]!, fallbackSwitches: 2 }] }))).toContain("Groq, 2 as fallback");
+    expect(visibleText(renderUsage({ ...usage, operations: counted }))).not.toMatch(/answer|fallback/);
     // Tooltip-only text stays out of the visible screen.
     expect(text).not.toContain("reasoning");
-    expect(text).not.toContain("divided by");
   });
 
-  it("says how many attempts had no token counts, and divides by the answers that had them", () => {
+  it("gives Unknown, not zero, where the provider sent no token counts", () => {
     const partial = renderUsage(withOperations);
-    expect(partial).toContain("For 2 of 3 attempts the provider sent no token counts.");
-    expect(partial).toContain("Input plus output, divided by 1 answer with token counts.");
+    expect(partial).toContain("The provider sent no token counts for 2 of 3 requests.");
     expect(partial).toContain("Includes 50 reasoning tokens.");
     expect(partial).not.toContain("Includes 0 reasoning");
-
-    const full = renderUsage({ ...usage, operations: counted });
-    expect(full).not.toContain("attempts the provider sent no token counts");
-    expect(full).toContain("Input plus output, divided by 3 answers with token counts.");
-
+    expect(renderUsage({ ...usage, operations: counted })).not.toContain("sent no token counts");
     const none = renderUsage({ ...usage, operations: noneCounted });
-    expect(visibleText(none)).toContain("Unknown");
-    expect(none).toContain("For 3 of 3 attempts the provider sent no token counts.");
-    expect(none).not.toContain("divided by");
+    for (const label of ["Input", "Cached", "Output", "Average"]) expect(none).toContain(`<td data-label="${label}">Unknown`);
+    expect(none).toContain("for 3 of 3 requests.");
   });
 
   it("escapes operation and provider names", () => {
@@ -196,7 +188,7 @@ describe("AI pages of the settings window", () => {
 
     const noUsage = renderUsage({ month: "2026-11", rows: [] });
     expect(noUsage).toContain("No usage this month yet");
-    expect(noUsage).not.toContain('class="thead');
+    expect(noUsage).not.toContain("Estimated cost");
   });
 
   it("shows an at-least total beside the singular unpriced request", () => {
@@ -216,13 +208,20 @@ describe("AI pages of the settings window", () => {
     expect(html).not.toContain("No fallback");
   });
 
-  it("builds Models with tabs, one question mark, radio rows and a Fallback section", () => {
+  it("builds Models with a title, tabs, radio rows and a Fallback section", () => {
     const dictation = renderModels(view, "dictation");
     expect(TASKS.map((task) => task.label)).toEqual(["Dictation", "Writing", "Practice", "Answers"]);
     // A server without the Answers choice shows no such tab.
     expect(dictation).not.toContain(">Answers<");
     expect(dictation).toContain("models-head");
-    expect(dictation).toContain("Dictation turns your voice into text.");
+    // One title with one "?" that explains every tab that is shown.
+    expect(dictation).toMatch(/^<h2 class="title">Models<span class="q below"/);
+    const about = /aria-label="([^"]+)"/.exec(dictation)![1]!.split("\n");
+    expect(about.map((line) => line.split(" ")[0])).toEqual(["Dictation", "Writing", "Practice"]);
+    const answers = structuredClone(view);
+    answers.tasks.answers = answers.tasks.practice;
+    expect(renderModels(answers, "writing")).toContain("Answers checks what you write in Practice.");
+    expect(dictation.slice(dictation.indexOf("models-head"), dictation.indexOf("ai-model-card"))).not.toContain('class="q');
     expect(dictation).not.toContain("<p class=\"sub\">");
     expect(dictation).not.toContain("Not checked");
     expect(dictation).not.toContain("Same model");
