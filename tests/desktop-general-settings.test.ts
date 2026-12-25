@@ -2,14 +2,14 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 import {
-  checkAsYouTypeNote, extensionLinkLabel, hiddenGeneralNotice, permissionView, shortcutProblemRows, tipShift, windowNotice,
+  accessLine, accessSectionTip, checkAsYouTypeNote, extensionLinkLabel, hiddenGeneralNotice, permissionView, shortcutProblemRows, tipShift, windowNotice,
 } from "../desktop/src/general-view";
 import { learningJournalExportMessage, learningJournalImportFailureMessage } from "../desktop/src/learning-journal";
 import { statusLineFor } from "../src/shared/suggestions/ui/status-line";
 import type { Account } from "../desktop/src/types";
 
 const OUTDATED_NOTICE = "This workspace uses your own OpenRouter key, which the desktop app cannot send yet.";
-const ACCESSIBILITY_DETAIL = "Allow gloss to control your computer for checks and the dictation key, then try again.";
+const ACCESSIBILITY_DETAIL = "Allow gloss again for checks and the dictation key.";
 
 function account(notice: string | null, extra: Partial<Account> = {}): Account {
   return {
@@ -83,6 +83,26 @@ describe("General permission view", () => {
       .toEqual({ accessibility: "allowed", microphone: "none", macos: false });
   });
 
+  it("never calls access to a few apps full access", () => {
+    expect(permissionView({ os: "macos", accessibility: "partial", microphone: "granted" }).accessibility).toBe("some");
+    const line = (accessibility: string, failed = false) =>
+      accessLine({ os: "macos", accessibility, accessSection: "System & App Protection Override" } as never, failed);
+    expect(line("granted")).toBeNull();
+    expect(line("partial")).toMatchObject({ severity: "warn", text: "Some apps", action: { id: "open-accessibility", label: "Allow all apps" } });
+    expect(line("missing")).toMatchObject({ severity: "error", text: "Off", action: { label: "Allow" } });
+    expect(line("missing", true)?.reason).toContain("Privacy & Security, System & App Protection Override");
+    expect(accessLine({ os: "linux", accessibility: "missing" } as never, false)).toBeNull();
+  });
+
+  it("names the row in plain words and the macOS section behind the ?", () => {
+    const html = readFileSync("desktop/settings.html", "utf8");
+    const row = html.slice(html.indexOf('id="accessibility-row"'), html.indexOf('id="advanced"'));
+    expect(row).toContain('<span class="setting-name">Access to your apps</span>');
+    expect(row).toContain('data-state="on">All apps</span>');
+    expect(accessSectionTip("System & App Protection Override")).toBe("In macOS this is System & App Protection Override.");
+    expect(accessSectionTip(undefined)).toBe("In macOS this is Accessibility.");
+  });
+
   it("shows the microphone state the system reports and never guesses Allowed", () => {
     expect(permissionView({ os: "macos", accessibility: "granted", microphone: "notAsked" }).microphone).toBe("notAsked");
     // An app version that cannot read the access sends no microphone field.
@@ -98,7 +118,7 @@ describe("General permission view", () => {
 describe("Check as I type versus macOS consent", () => {
   const base = { os: "macos", accessibility: "missing", settings: { checkAsYouType: true } } as never;
   it("waits visibly while consent is off but the preference is on", () => {
-    expect(checkAsYouTypeNote(base)).toBe("Waiting for Accessibility");
+    expect(checkAsYouTypeNote(base)).toBe("Waiting for access");
   });
   it("is silent when granted, switched off, or not on macOS", () => {
     expect(checkAsYouTypeNote({ os: "macos", accessibility: "granted", settings: { checkAsYouType: true } } as never)).toBe("");
@@ -113,7 +133,7 @@ describe("Check as I type versus macOS consent", () => {
     expect(html).not.toContain("Open Practice in Chrome");
     expect(html).not.toContain("open-practice-chrome");
     const settings = readFileSync("desktop/src/settings.ts", "utf8");
-    expect(settings).toContain('runPracticeAction(openPractice, practiceStatus, "open_practice")');
+    expect(settings).toContain('runRowAction(openPractice, practiceStatus, "open_practice")');
     expect(settings).not.toContain("Practice opened");
     const commands = readFileSync("desktop/src-tauri/src/commands.rs", "utf8");
     expect(commands).toContain("crate::windows::open_practice(&app).await");
@@ -164,6 +184,8 @@ describe("General page markup", () => {
     "Paste it into the browser extension to connect it by hand.",
     "Your words, progress and practice. They stay on this Mac.",
     "Paste the link into that browser. It works once.",
+    "Once a day gloss asks GitHub for the newest version. Nothing you write is sent.",
+    "They name the apps you use, never your text. Look before you share them.",
   ];
 
   it("has the title, both shortcut rows with Change, and the permission rows", () => {
@@ -263,6 +285,12 @@ describe("Tip shift", () => {
     expect(tipShift({ left: 2, right: 100, width: 98 }, 800)).toBe(6);
   });
 
+  it("keeps clear of the sidebar, which would cut the text", () => {
+    expect(tipShift({ left: 170, right: 390, width: 220 }, 920, 8, 188)).toBe(26);
+    expect(tipShift({ left: 200, right: 420, width: 220 }, 920, 8, 188)).toBe(0);
+    expect(readFileSync("desktop/src/tips.ts", "utf8")).toContain('closest(".content")');
+  });
+
   it("shifts left by a rounded negative when the box ends past the window", () => {
     expect(tipShift({ left: 700, right: 810, width: 110 }, 800)).toBe(-18);
     expect(tipShift({ left: 700, right: 810, width: 110 }, 800, 10)).toBe(-20);
@@ -275,13 +303,15 @@ describe("General behavior and styles", () => {
     expect(settings).toContain('[data-nav="shortcuts"]');
     expect(settings).toContain("navigator.clipboard.writeText");
     expect(settings).toContain("1500");
-    expect(settings).toContain('"Escape"');
     expect(settings).toContain("open-editor");
     expect(settings).toContain('"open_editor"');
     expect(settings).toContain("server.style.width = `calc(${server.value.length}ch + 2px)`");
-    expect(settings).toContain('document.addEventListener("focusin"');
-    expect(settings).toContain('document.addEventListener("mouseover"');
-    expect(settings).toContain("fitTip");
+    expect(settings).toContain("installTips();");
+    const tips = readFileSync("desktop/src/tips.ts", "utf8");
+    expect(tips).toContain('"Escape"');
+    expect(tips).toContain('document.addEventListener("focusin"');
+    expect(tips).toContain('document.addEventListener("mouseover"');
+    expect(tips).toContain("fitTip");
   });
 
   it("reports learning journal export and import lines", () => {

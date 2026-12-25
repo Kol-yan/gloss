@@ -9,6 +9,10 @@ on your computer:
   (Control+Option+G; Ctrl+Alt+G on Windows and Linux). A small panel shows the
   suggestions from your gloss server; **Apply** pastes the corrected text over
   your selection.
+- **Dictionary.** Words gloss must not mark, on this Mac and in your browser:
+  **Settings → Dictionary**, or **Add to dictionary** on a spelling fix.
+- **Appearance.** System, Light or Dark for every window, and for Practice in
+  the browser (**Settings → General**).
 - **Push-to-talk dictation.** Hold the **right Command** key (`⌘` on the right
   of the keyboard), speak, and let go. The cleaned-up text (punctuation added,
   fillers removed, your words unchanged) is pasted where you are typing. A
@@ -22,7 +26,15 @@ on your computer:
   editor that reports another text than it shows), only the badge stays.
 - **Settings** with the two shortcuts, the permission status, the
   "Check as I type" switch and the local engine address. The app starts its
-  own server and uses one learner stored on this computer.
+  own server and uses one learner stored on this computer. **⌘,** or opening
+  gloss again from Applications brings Settings to the front.
+- **Open at login** is off until you turn it on. macOS keeps the choice, so
+  turning it off in **System Settings → General → Login Items** counts too. It
+  needs macOS 13 and the app in a fixed place, such as Applications.
+- **New versions** are only announced: a line in Settings and a row in the menu
+  open the download page, and you install the version yourself.
+- **Help** and **Report a problem** are in the menu bar icon and in Settings.
+  The report form opens on GitHub with only the product and version filled in.
 
 The app is built with [Tauri 2](https://tauri.app): a Rust core with small web
 views plus the standalone Next.js server and a checksum-verified Node runtime.
@@ -69,8 +81,12 @@ You need macOS 13.5 or later, the Xcode command line tools
    so it leaves the browsers alone; use a [bundle](#build-a-bundle) to try the
    connection. See the [extension setup guide](../extension/README.md#set-up).
 
-4. **Allow Accessibility.** Allow gloss to control your computer for checks
-   and the dictation key. The settings window opens the right place; the
+4. **Let gloss work in your apps.** On the first launch a window lists the
+   steps, opens System Settings and moves on by itself once access is given;
+   then it offers a sentence with one mistake to try. On macOS 27.3 and newer
+   choose **Override System Protections** in **System & App Protection
+   Override**: with **Choose Apps**, the dictation key and pasting may not
+   work. On older versions turn gloss on under **Accessibility**. The
    development process may appear under the terminal instead.
 
 5. **Try it.** Select a sentence in any app, for example *He go to school
@@ -116,7 +132,7 @@ xattr -dr com.apple.quarantine /Applications/gloss.app
 ```
 
 GitHub's unsigned artifact is ad-hoc signed; after installing a new build,
-turn gloss off and on again in the Accessibility list. Without
+give gloss access to your apps again (**General → Access to your apps**). Without
 `APPLE_SIGNING_IDENTITY`, a local build looks for a certificate named
 `Gloss Local Signing`; create one in Keychain Access to keep the Accessibility
 permission between builds. To sign and
@@ -141,7 +157,8 @@ hosted-spend ceilings and the AI switch still apply.
 
 Assets the app needs from macOS settings:
 
-- **Accessibility**: read the selection and paste the corrected text back, and
+- **Accessibility** (**System & App Protection Override** on macOS 27.3 and
+  newer): read the selection and paste the corrected text back, and
   notice the dictation key.
 - **Microphone**: dictation.
 
@@ -213,8 +230,12 @@ or inherited, and the desktop app does not yet send browser-held keys.
   text is marked so clipboard history tools skip it.
 - Audio is recorded only while dictation runs, kept in memory, sent to your
   server as a WAV file (16 kHz mono) and never written to disk.
+- Once a day, while **Check for updates** is on, the Mac app asks GitHub for the
+  public list of gloss releases. The request carries no version, account or
+  text; like every website, GitHub sees your network address.
 - Logs (in the app's log folder and the terminal) never contain selected text,
-  transcripts or tokens.
+  transcripts or tokens. They do name the apps gloss works in, so look before
+  you share them. **Settings → General → Advanced → Logs** opens the folder.
 
 ## How it works
 
@@ -246,6 +267,9 @@ desktop/
         ├── browser_ownership.rs, browser_peer.rs  which browsers the extension looks after
         ├── bin/                  the small helper a browser starts for the extension
         ├── tray.rs, windows.rs   menu-bar icon and window placement
+        ├── updates.rs            the daily look for a newer version
+        ├── login_item.rs         Open at login, kept by macOS
+        ├── app_links.rs          help, the problem form, the download page, the logs
         └── state.rs, commands.rs app state and the commands the windows call
 ```
 
@@ -256,6 +280,9 @@ desktop/
   ones, and never chooses an edit flagged as changing the meaning. Before
   pasting, the app returns focus to the app you came from and, where the
   Accessibility API can tell, checks that the same text is still selected.
+- **Dictation without a key.** With **Off** in **Settings → Shortcuts** no key
+  is watched, and the microphone is not asked for until you choose **Start
+  dictation** in the menu.
 - **Dictation.** The default microphone is recorded at its own rate, mixed
   to mono, resampled to 16 kHz and sent to `POST /api/speech/dictate`, the
   route that adds the word-preserving clean-up. (`/api/speech/transcribe` is

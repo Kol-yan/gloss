@@ -150,6 +150,10 @@ pub fn capture_delivery_decision(platform: &dyn Platform) -> Result<DeliveryTarg
     if platform.is_own_app(app) {
         return Err(NoTarget::OwnApp);
     }
+    // The system drops such a paste without an error; the words would be lost.
+    if platform.paste_blocked(app) {
+        return Err(NoTarget::AccessibilityMissing);
+    }
     let field = platform.focused_text_field().filter(|field| field.editable && valid_target_selection(field));
     if platform.focused_app() != Some(app) {
         return Err(NoTarget::FocusChanged);
@@ -577,6 +581,7 @@ mod tests {
         secure: Arc<Mutex<bool>>,
         text_access: bool,
         writing_owned_pid: Option<i32>,
+        blocked_pid: Option<i32>,
         field_reads: std::sync::atomic::AtomicUsize,
         selection_reads: std::sync::atomic::AtomicUsize,
     }
@@ -600,6 +605,7 @@ mod tests {
                 secure: Arc::new(Mutex::new(false)),
                 text_access: true,
                 writing_owned_pid: None,
+                blocked_pid: None,
                 field_reads: std::sync::atomic::AtomicUsize::new(0),
                 selection_reads: std::sync::atomic::AtomicUsize::new(0),
             }
@@ -635,6 +641,9 @@ mod tests {
     impl Platform for FakePlatform {
         fn focused_app(&self) -> Option<FocusedApp> {
             self.focus.lock().unwrap().app
+        }
+        fn app_blocked(&self, app: FocusedApp) -> bool {
+            self.permission == Permission::Missing || self.blocked_pid == Some(app.pid)
         }
         fn text_access_allowed(&self) -> bool {
             self.text_access
@@ -945,6 +954,16 @@ mod tests {
         no_permission.permission = Permission::Missing;
         no_permission.set_target(FocusedApp { pid: 20 }, target_field("draft", Some((5, 0)), true, 4));
         assert!(capture_delivery_target(&no_permission).is_none());
+
+        // macOS drops a paste into an app it blocks without an error, so the
+        // words must stay on the clipboard instead.
+        let mut blocked = FakePlatform::new("kept", None);
+        blocked.permission = Permission::Partial;
+        blocked.blocked_pid = Some(20);
+        blocked.set_target(FocusedApp { pid: 20 }, target_field("draft", Some((5, 0)), true, 4));
+        assert_eq!(capture_delivery_decision(&blocked).err(), Some(NoTarget::AccessibilityMissing));
+        blocked.blocked_pid = None;
+        assert!(capture_delivery_target(&blocked).is_some());
 
         let cancelled = FakePlatform::new("kept", None);
         cancelled.set_target(FocusedApp { pid: 20 }, target_field("draft", Some((5, 0)), true, 2));

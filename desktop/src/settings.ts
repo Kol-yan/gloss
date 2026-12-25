@@ -9,8 +9,11 @@ import {
   learningJournalImportFailureMessage,
   learningJournalImportMessage,
 } from "./learning-journal";
-import { checkAsYouTypeNote, extensionLinkLabel, permissionView, shortcutProblemRows, tipShift, versionDetails, versionLine, windowNotice } from "./general-view";
+import { accessLine, accessSectionTip, checkAsYouTypeNote, extensionLinkLabel, permissionView, shortcutProblemRows, updateNote, versionDetails, versionLine, windowNotice } from "./general-view";
+import { createLoginSwitch } from "./login-switch";
+import { createDictionaryPage } from "./dictionary-page";
 import { markSection } from "./section-dots";
+import { installTips } from "./tips";
 import { statusLineFor, statusRowHtml, type StatusLineModel } from "../../src/shared/suggestions/ui/status-line";
 import type { Overview } from "./types";
 import type { ForgetTextsResponse } from "../../src/shared/contracts";
@@ -29,6 +32,8 @@ const disabledPrograms = byId<HTMLDivElement>("disabled-programs");
 const disabledProgramsError = byId<HTMLParagraphElement>("disabled-programs-error");
 const accessibilityProblem = byId<HTMLElement>("accessibility-problem");
 const accessibilityAllowed = byId<HTMLElement>("accessibility-allowed");
+const accessibilityAbout = byId<HTMLElement>("accessibility-about");
+const accessibilityAboutText = byId<HTMLElement>("accessibility-about-text");
 const microphone = byId<HTMLButtonElement>("microphone");
 const microphoneProblem = byId<HTMLElement>("microphone-problem");
 const microphoneAbout = byId<HTMLElement>("microphone-about");
@@ -66,6 +71,22 @@ const forgetTextsConfirm = byId<HTMLButtonElement>("forget-texts-confirm");
 const forgetTextsCancel = byId<HTMLButtonElement>("forget-texts-cancel");
 const openEditor = byId<HTMLButtonElement>("open-editor");
 const openPractice = byId<HTMLButtonElement>("open-practice");
+
+const updatesRow = byId<HTMLElement>("updates-row");
+const updatesNote = byId<HTMLElement>("updates-note");
+const updatesError = byId<HTMLElement>("updates-error");
+const checkForUpdates = byId<HTMLInputElement>("check-for-updates");
+const login = createLoginSwitch({
+  row: byId<HTMLElement>("login-row"),
+  input: byId<HTMLInputElement>("open-at-login"),
+  toggle: byId<HTMLElement>("login-toggle"),
+  problem: byId<HTMLElement>("login-problem"),
+});
+
+const appearance = byId<HTMLElement>("appearance");
+const appearanceProblem = byId<HTMLElement>("appearance-problem");
+// Dictation without a key: "Start dictation" in the menu still works.
+const DICTATION_OFF = "Off";
 
 let os = "";
 let latestOverview: Overview | null = null;
@@ -177,6 +198,13 @@ function renderShortcutProblems() {
   markSection("shortcuts", broken.length > 0);
 }
 
+// Without a key there is nothing to explain, record or limit here.
+function showDictationDetails(shown: boolean) {
+  for (const id of ["dictation-how", "dictation-key-hint", "dictation-length", "dictation-limit"]) {
+    byId<HTMLElement>(id).toggleAttribute("hidden", !shown);
+  }
+}
+
 function render(overview: Overview) {
   latestOverview = overview;
   // The engine can answer later than this window opens.
@@ -187,15 +215,17 @@ function render(overview: Overview) {
   const permission = permissionView(overview);
   const mac = permission.macos;
   learningJournal.toggleAttribute("hidden", !mac);
+  const dictationOff = overview.settings.dictationShortcut === DICTATION_OFF;
   for (const option of dictationShortcut.options) {
-    if (option.value !== "custom") {
+    if (option.value !== "custom" && option.value !== DICTATION_OFF) {
       option.disabled = !mac;
       option.hidden = !mac;
     }
   }
-  dictationShortcut.value = isPhysicalKey && mac ? overview.settings.dictationShortcut : "custom";
-  dictationKey.dataset.value = isPhysicalKey ? "" : overview.settings.dictationShortcut;
+  dictationShortcut.value = dictationOff || (isPhysicalKey && mac) ? overview.settings.dictationShortcut : "custom";
+  dictationKey.dataset.value = isPhysicalKey || dictationOff ? "" : overview.settings.dictationShortcut;
   dictationKey.hidden = dictationShortcut.value !== "custom";
+  showDictationDetails(!dictationOff);
   if (!recording) {
     checkKey.textContent = keys(overview.settings.checkShortcut);
     dictationKey.textContent = dictationKey.dataset.value
@@ -203,7 +233,14 @@ function render(overview: Overview) {
       : "Record a combination";
   }
   generalCheckKey.textContent = keys(overview.settings.checkShortcut);
-  generalDictationKey.textContent = keys(overview.settings.dictationShortcut);
+  generalDictationKey.textContent = dictationOff ? "" : keys(overview.settings.dictationShortcut);
+  generalDictationKey.toggleAttribute("hidden", dictationOff);
+  byId<HTMLElement>("general-dictation-off").toggleAttribute("hidden", !dictationOff);
+  const dictationTip = dictationOff ? "Choose Start dictation in the menu bar." : "Tap to start or stop, or hold while speaking.";
+  byId<HTMLElement>("dictation-about").setAttribute("aria-label", dictationTip);
+  byId<HTMLElement>("dictation-about-text").textContent = dictationTip;
+  const look = overview.settings.appearance ?? "system";
+  for (const choice of appearance.querySelectorAll<HTMLInputElement>("input")) choice.checked = choice.value === look;
   dictationMaxDuration.value = String(overview.settings.dictationMaxDurationMinutes);
   dictationLimit.textContent = `Up to ${overview.settings.dictationMaxDurationMinutes} minutes per recording. The server may set a shorter limit.`;
   renderShortcutProblems();
@@ -219,18 +256,27 @@ function render(overview: Overview) {
   if (allowed) accessibilitySettingsFailed = false;
   accessibilityRow.toggleAttribute("hidden", !mac);
   accessibilityAllowed.toggleAttribute("hidden", !allowed);
-  showProblem(accessibilityProblem, mac && !allowed
-    ? statusLineFor({ kind: "permission_off", permission: "accessibility", settingsFailed: accessibilitySettingsFailed }) : null);
+  showProblem(accessibilityProblem, accessLine(overview, accessibilitySettingsFailed));
+  const sectionTip = accessSectionTip(overview.accessSection);
+  accessibilityAbout.setAttribute("aria-label", sectionTip);
+  accessibilityAboutText.textContent = sectionTip;
   const mic = permission.microphone;
-  microphoneRow.toggleAttribute("hidden", !mac || mic === "none");
+  // Without a dictation key nobody is asked for the microphone here. "Start
+  // dictation" in the menu asks by itself when it is used.
+  microphoneRow.toggleAttribute("hidden", !mac || mic === "none" || dictationOff);
   microphoneAllowed.toggleAttribute("hidden", mic !== "allowed");
   microphoneNotAsked.toggleAttribute("hidden", mic !== "notAsked");
   microphone.toggleAttribute("hidden", mic !== "unknown");
   // The problem brings its own "?"; the row keeps one.
   microphoneAbout.toggleAttribute("hidden", mic === "off");
-  showProblem(microphoneProblem, mac && mic === "off" ? statusLineFor({ kind: "permission_off", permission: "microphone" }) : null);
+  showProblem(microphoneProblem, mac && mic === "off" && !dictationOff ? statusLineFor({ kind: "permission_off", permission: "microphone" }) : null);
   permissionsCard.toggleAttribute("hidden", !mac);
-  markSection("general", mac && (!allowed || mic === "off"));
+  // Access to some apps can be the person's own choice: the row says it, and
+  // no red dot stays on the page for it.
+  markSection("general", mac && (permission.accessibility === "off" || (mic === "off" && !dictationOff)));
+  updatesRow.toggleAttribute("hidden", !mac);
+  checkForUpdates.checked = overview.settings.checkForUpdates !== false;
+  updatesNote.textContent = updateNote(overview);
   keyLive.hidden = !overview.account.shortcutPressed;
   // Checking as you type needs the same Accessibility permission anyway.
   checkAsYouType.checked = overview.settings.checkAsYouType;
@@ -262,8 +308,8 @@ function render(overview: Overview) {
   checkAsYouType.closest(".setting-row")?.toggleAttribute("hidden", !mac);
   version.textContent = versionLine(overview);
   engineVersion.textContent = overview.engineVersion ? `Engine ${overview.engineVersion}` : "";
-  dictationUnavailableNote.hidden = mac;
-  checkUnavailableNote.hidden = !mac || permission.accessibility === "allowed";
+  dictationUnavailableNote.hidden = mac || dictationOff;
+  checkUnavailableNote.hidden = !mac || permission.accessibility !== "off";
 }
 
 // Languages to check. The server keeps them, so a change made in the browser
@@ -301,6 +347,22 @@ async function syncCheckLanguages(next?: string[]) {
 
 showCheckLanguages();
 window.addEventListener("focus", () => void syncCheckLanguages());
+
+// A word added in the browser or on a card shows up here too.
+const dictionaryPage = createDictionaryPage({
+  form: byId<HTMLFormElement>("dictionary-form"),
+  input: byId<HTMLInputElement>("dictionary-word"),
+  list: byId<HTMLElement>("dictionary-words"),
+  empty: byId<HTMLElement>("dictionary-empty"),
+  problem: byId<HTMLElement>("dictionary-problem"),
+  load: () => aiApi.dictionary(),
+  change: (change) => aiApi.changeDictionary(change),
+  onWords: (words) => automaticCheck.setDictionary(words),
+});
+void dictionaryPage.refresh();
+window.addEventListener("focus", () => void dictionaryPage.refresh());
+void listen<null>("engine-ready", () => void dictionaryPage.refresh());
+void listen<string[]>("dictionary-changed", (words) => dictionaryPage.show(words));
 
 function selectedDictationShortcut(): string | null {
   if (dictationShortcut.value === "custom") {
@@ -340,7 +402,7 @@ function saveDictationSettings(dictation: string, maxDurationMinutes: number, ro
 }
 
 onProblemAction(accessibilityProblem, () => {
-  void invoke<Overview>("open_accessibility_settings").then((overview) => {
+  void invoke<Overview>("allow_access").then((overview) => {
     accessibilitySettingsFailed = false;
     render(overview);
   }, () => {
@@ -350,7 +412,11 @@ onProblemAction(accessibilityProblem, () => {
 });
 microphone.addEventListener("click", () => void invoke("open_microphone_settings"));
 onProblemAction(microphoneProblem, () => void invoke("open_microphone_settings"));
-onProblemAction(windowStatus, () => void invoke<Overview>("refresh_account").then(render, () => undefined));
+windowStatus.addEventListener("click", (event) => {
+  const action = (event.target as HTMLElement).closest<HTMLElement>("[data-status-action]")?.dataset.statusAction;
+  if (action === "open-update") void invoke("open_app_link", { link: "update" }).catch(() => undefined);
+  else if (action) void invoke<Overview>("refresh_account").then(render, () => undefined);
+});
 onProblemAction(checkProblem, () => refusedChange?.row === "check" && refusedChange.retry ? refusedChange.retry() : startRecording(checkKey));
 onProblemAction(dictationProblem, () => {
   if (refusedChange?.row === "dictation" && refusedChange.retry) refusedChange.retry();
@@ -365,11 +431,11 @@ const signinLinkError = byId<HTMLElement>("signin-link-error");
 let linkCopiedTimer = 0;
 // Success needs no line: the browser window shows itself, and the copy button
 // says "Copied". Only a failure is written under its row.
-async function runPracticeAction(button: HTMLButtonElement, problem: HTMLElement, command: string): Promise<boolean> {
+async function runRowAction(button: HTMLButtonElement, problem: HTMLElement, command: string, args?: Record<string, unknown>): Promise<boolean> {
   button.disabled = true;
   problem.textContent = "";
   try {
-    await invoke(command);
+    await invoke(command, args);
     return true;
   } catch (failure) {
     problem.textContent = errorMessage(failure);
@@ -378,9 +444,15 @@ async function runPracticeAction(button: HTMLButtonElement, problem: HTMLElement
     button.disabled = false;
   }
 }
-openPractice.addEventListener("click", () => void runPracticeAction(openPractice, practiceStatus, "open_practice"));
+openPractice.addEventListener("click", () => void runRowAction(openPractice, practiceStatus, "open_practice"));
+for (const [id, problem, link] of [
+  ["open-help", "help-error", "help"], ["report-problem", "help-error", "reportProblem"], ["show-logs", "logs-error", "logs"],
+] as const) {
+  const button = byId<HTMLButtonElement>(id);
+  button.addEventListener("click", () => void runRowAction(button, byId<HTMLElement>(problem), "open_app_link", { link }));
+}
 copySigninLink.addEventListener("click", async () => {
-  if (!(await runPracticeAction(copySigninLink, signinLinkError, "copy_practice_signin_link"))) return;
+  if (!(await runRowAction(copySigninLink, signinLinkError, "copy_practice_signin_link"))) return;
   copySigninLink.textContent = "Copied";
   window.clearTimeout(linkCopiedTimer);
   linkCopiedTimer = window.setTimeout(() => {
@@ -424,31 +496,7 @@ copyVersion.addEventListener("click", () => {
   });
 });
 
-// Escape hides the "?" tooltip that is focused or hovered (WCAG 1.4.13);
-// leaving the mark, or leaving its focus, shows it again.
-document.addEventListener("keydown", (event) => {
-  if (event.key !== "Escape") return;
-  const tips = [...document.querySelectorAll<HTMLElement>(".q:hover .tb, .q:focus .tb")].filter((tip) => !tip.hidden);
-  for (const tip of tips) tip.hidden = true;
-  if (tips.length) event.preventDefault();
-});
-function showTipOf(target: EventTarget | null) {
-  const tip = target instanceof Element ? target.closest(".q")?.querySelector<HTMLElement>(".tb") : null;
-  if (tip) tip.hidden = false;
-}
-document.addEventListener("mouseleave", (event) => showTipOf(event.target), true);
-document.addEventListener("focusout", (event) => showTipOf(event.target));
-
-// A "?" near the window edge moves its text sideways so it stays readable.
-function fitTip(target: EventTarget | null) {
-  const tip = target instanceof Element ? target.closest(".q")?.querySelector<HTMLElement>(".tb") : null;
-  if (!tip) return;
-  tip.style.removeProperty("--tip-shift");
-  const shift = tipShift(tip.getBoundingClientRect(), window.innerWidth);
-  if (shift) tip.style.setProperty("--tip-shift", `${shift}px`);
-}
-document.addEventListener("mouseover", (event) => fitTip(event.target));
-document.addEventListener("focusin", (event) => fitTip(event.target));
+installTips();
 exportLearningJournal.addEventListener("click", () => {
   if (learningJournalBusy) return;
   learningJournalBusy = true;
@@ -523,6 +571,26 @@ learningImportConfirm.addEventListener("click", () => {
 });
 checkAsYouType.addEventListener("change", () => {
   void invoke<Overview>("set_check_as_you_type", { enabled: checkAsYouType.checked }).then(render, () => undefined);
+});
+
+let appearanceWanted: string | null = null;
+function saveAppearance(value: string) {
+  appearanceWanted = value;
+  showProblem(appearanceProblem, null);
+  void invoke<Overview>("set_appearance", { appearance: value }).then(render, (failure) => {
+    if (latestOverview) render(latestOverview);
+    showProblem(appearanceProblem, statusLineFor({ kind: "not_saved", reason: errorMessage(failure) }));
+  });
+}
+appearance.addEventListener("change", (event) => saveAppearance((event.target as HTMLInputElement).value));
+onProblemAction(appearanceProblem, () => { if (appearanceWanted) saveAppearance(appearanceWanted); });
+
+checkForUpdates.addEventListener("change", () => {
+  updatesError.textContent = "";
+  void invoke<Overview>("set_check_for_updates", { enabled: checkForUpdates.checked }).then(render, (failure) => {
+    if (latestOverview) render(latestOverview);
+    updatesError.textContent = errorMessage(failure);
+  });
 });
 
 // A shortcut is recorded by clicking it and pressing the keys together. While
@@ -667,6 +735,7 @@ dictationShortcut.addEventListener("change", () => {
   renderShortcutProblems();
   dictationKey.hidden = dictationShortcut.value !== "custom";
   if (dictationShortcut.value === "custom") {
+    showDictationDetails(true);
     if (!dictationKey.dataset.value) dictationKey.textContent = "Record a combination";
     return;
   }
@@ -727,6 +796,10 @@ resetShortcuts.addEventListener("click", () => {
   refusedChange = null;
   saveShortcut("Control+Alt+G", os === "macos" ? "RightCommand" : "Control+Alt+D");
 });
+
+// "Open at login" can be changed in System Settings as well.
+window.addEventListener("focus", () => void login.refresh());
+void login.refresh();
 
 // Coming back from System Settings should show a newly granted permission.
 window.addEventListener("focus", () => {

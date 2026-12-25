@@ -41,7 +41,7 @@ Starts the extension's own packaged content scripts, the same files the manifest
 ## storage
 
 ```text
-Stores the extension's own settings on this device with chrome.storage.local: the gloss server address (https://gloss.li by default), whether writing checks are on, the list of sites where the user turned checks off, the personal spelling dictionary, and keyed hashes of the on-device suggestions the user dismissed, so they stay dismissed after a reload. No page text, typed text or page address is stored.
+Stores the extension's own settings on this device with chrome.storage.local: the gloss server address (https://gloss.li by default), whether writing checks are on, the list of sites where the user turned checks off, the user's dictionary of words not to mark, light or dark as set in gloss for Mac, and keyed hashes of the on-device suggestions the user dismissed, so they stay dismissed after a reload. No page text, typed text or page address is stored. The dictionary stays on this computer. With gloss for Mac installed it is one list with that app, and no other server receives it.
 ```
 
 ## Host permissions (`http://*/*`, `https://*/*`)

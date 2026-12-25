@@ -69,12 +69,14 @@ function buildFixtures(fix) {
   const overview = {
     os: "macos", version: "0.1.0-alpha.1", build: "12",
     engineVersion: fix.newerData ? null : "0.1.0-alpha.1", engineProblem: fix.newerData || null,
-    accessibility: fix.accessibility === "missing" ? "missing" : "granted",
+    accessibility: fix.accessibility || "granted",
+    accessSection: "System & App Protection Override",
     microphone: fix.microphone || "granted",
     inputMonitoring: "on", extensionLink: fix.extensionLink || "connected", shortcutError: fix.shortcutError || null,
+    newVersion: fix.newVersion || null, versionChecked: true,
     problem: fix.refusedKey ? { kind: "key_rejected", provider: fix.refusedKey, target: null } : null, currentProgram: "Notes",
     settings: { serverUrl: "http://127.0.0.1:61274", checkShortcut: "Control+Alt+G", dictationShortcut: fix.dictationShortcut || "RightControl",
-      dictationMaxDurationMinutes: 15, checkAsYouType: true, disabledPrograms: [] },
+      dictationMaxDurationMinutes: 15, checkAsYouType: true, checkForUpdates: !fix.updatesOff, appearance: fix.appearance || "system", disabledPrograms: [] },
     account: { signedIn: true, displayName: "Example", accessMode: "byok", aiEnabled: true,
       checks: null, dictationSeconds: null, notice: fix.newerData || fix.notice || null, remembered: true, shortcutPressed: false },
   };
@@ -275,6 +277,8 @@ async function main(): Promise<void> {
             out.allowVisible = seen(document.querySelector("#microphone-problem .st-action"), null);
           } else if (state === "general-microphone-not-asked") {
             out.microphone = vis("#microphone-not-asked") && !vis("#microphone-problem") && !vis("#microphone-allowed") ? "notAsked" : "fail:notAsked";
+          } else if (state === "general-dictation-off") {
+            out.microphone = vis("#microphone-row") ? "fail:shown" : "hidden";
           } else {
             out.microphone = vis("#microphone-allowed") && !vis("#microphone-problem") && !vis("#microphone") ? "allowed" : "fail:allowed";
           }
@@ -298,7 +302,7 @@ async function main(): Promise<void> {
         out.sectionDots = dots.join() === (wantDots[state] || "") ? dots.join() || "none" : "fail:" + dots.join();
         const bottom = document.querySelector("#window-status");
         const bottomShown = Boolean(bottom && bottom.getBoundingClientRect().height > 0);
-        out.bottomLine = bottomShown === (state === "general-update" || state === "general-newer-data") ? (bottomShown ? "shown" : "none") : "fail:" + bottomShown;
+        out.bottomLine = bottomShown === (state === "general-update" || state === "general-new-version" || state === "general-newer-data") ? (bottomShown ? "shown" : "none") : "fail:" + bottomShown;
         if (state.endsWith("-newer-data")) {
           const text = state.startsWith("general") ? "#window-status" : "#ai-root .error";
           out.saysWhy = /newer version of gloss/.test(document.querySelector(text)?.textContent || "") ? true : "fail";
@@ -323,7 +327,8 @@ async function main(): Promise<void> {
           out.tipOpen = open.length;
           out.tipInViewport = open.every((q) => {
             const r = q.querySelector(".tb").getBoundingClientRect();
-            return r.top >= 0 && r.left >= 0 && r.bottom <= window.innerHeight + 1 && r.right <= window.innerWidth + 1;
+            const page = q.closest(".content")?.getBoundingClientRect().left ?? 0;
+            return r.top >= 0 && r.left >= page && r.bottom <= window.innerHeight + 1 && r.right <= window.innerWidth + 1;
           });
           if (state.startsWith("usage-ops-")) {
             out.tipTextUncut = open.length === 1 && open.every((q) => {
@@ -336,7 +341,7 @@ async function main(): Promise<void> {
           const adv = document.querySelector("#advanced");
           if (state === "general") out.advancedClosed = adv && adv.hasAttribute("open") ? "fail" : true;
           const keys = Array.from(document.querySelectorAll(".keycap")).map((el) => (el.textContent || "").trim());
-          out.keycaps = keys.includes("⌃⌥G") && keys.includes("Right Control") ? keys.join("|") : "fail:" + keys.join("|");
+          out.keycaps = keys.includes("⌃⌥G") && (keys.includes("Right Control") || state === "general-dictation-off") ? keys.join("|") : "fail:" + keys.join("|");
           if (state === "general-advanced") {
             const addr = document.querySelector("#server");
             out.addressUncut = addr && addr.scrollWidth <= addr.clientWidth + 1 ? true : "fail:" + (addr ? addr.scrollWidth + "/" + addr.clientWidth : "-1");
@@ -391,6 +396,8 @@ async function main(): Promise<void> {
       window.__TAURI__ = { core: { invoke: async (command, a) => {
         if (command === "get_overview" || command === "refresh_account") return data.overview;
         if (command === "take_pending_settings_page") return null;
+        if (command === "login_item_state" || command === "set_open_at_login") return fix.login || "off";
+        if (command === "open_app_link") throw "That could not be opened. Try again.";
         if (command === "open_key_page") return true;
         if (command === "suspend_shortcuts" || command === "resume_shortcuts") return data.overview;
         if (command === "save_dictation_settings" || command === "save_shortcuts" || command === "save_disabled_programs") return data.overview;
@@ -400,6 +407,12 @@ async function main(): Promise<void> {
           if (reqPath === "/api/ai-settings/check-languages") {
             if (method === "PUT") fix.languages = body.languages;
             return JSON.stringify({ languages: fix.languages || ["en"] });
+          }
+          if (reqPath === "/api/ai-settings/dictionary") {
+            if (method === "POST" && fix.dictionaryDown) throw "gloss did not answer.";
+            const words = (fix.words || []).filter((word) => !(body && body.remove || []).includes(word)).concat(body && body.add || []);
+            fix.words = words;
+            return JSON.stringify({ id: "mac", words });
           }
           if (method === "GET" && reqPath === "/api/ai-settings") return JSON.stringify({ providers: data.providers, tasks: data.tasks });
           if (method === "GET" && reqPath === "/api/ai-settings/usage") return JSON.stringify({ month: "2026-12",
@@ -439,12 +452,14 @@ async function main(): Promise<void> {
     const states = [
       "models-writing", "models-practice", "models-dictation", "models-tab-tip", "models-chosen-failed", "models-failed-long-name",
       "models-other-tab-failed", "models-fallback-failed", "general-models-failed", "general-both-off", "general-update",
-      "providers-key-refused", "shortcuts", "shortcuts-taken", "shortcuts-taken-both",
+      "providers-key-refused", "shortcuts", "shortcuts-off", "general-dictation-off", "general-appearance-dark", "general-appearance-tip",
+      "dictionary", "dictionary-empty", "dictionary-not-a-word", "dictionary-not-saved", "dictionary-tip", "shortcuts-taken", "shortcuts-taken-both",
       "picker-open", "picker-scrolled", "picker-search", "picker-search-empty", "picker-long-name",
       "picker-loading", "picker-failed", "picker-preset-row", "picker-preset-field", "picker-preset-error",
       "picker-dictation", "fallback-set", "fallback-open", "fallback-tip", "fallback-needs-provider", "models-empty",
-      "general", "general-languages", "general-languages-all", "general-languages-tip", "general-accessibility-off", "general-microphone-off", "general-microphone-not-asked", "general-advanced", "general-extension-reconnecting", "general-extension-none", "general-advanced-tip", "general-tip",
+      "general", "general-languages", "general-languages-all", "general-languages-tip", "general-accessibility-off", "general-access-some", "general-access-tip", "general-microphone-off", "general-microphone-not-asked", "general-advanced", "general-extension-reconnecting", "general-extension-none", "general-advanced-tip", "general-tip",
       "general-newer-data", "models-newer-data",
+      "general-new-version", "general-updates-off", "general-updates-tip", "general-help-failed", "general-login-on", "general-login-blocked", "general-login-refused", "general-login-unavailable", "general-logs-tip",
       "usage", "usage-tip", "usage-ops-partial", "usage-ops-none", "usage-ops-tip", "usage-ops-none-tip",
       "usage-ops-measured-tip", "usage-ops-reasoning-tip", "providers",
     ].filter((s) => !args.only || args.only.has(s));
@@ -459,17 +474,27 @@ async function main(): Promise<void> {
         if (state === "general-languages") fix.languages = ["en", "de", "es"];
         if (state === "general-languages-all") fix.languages = ["en", "fr", "de", "it", "pt", "ru", "es"];
         if (state === "general-accessibility-off") fix.accessibility = "missing";
+        if (state === "general-access-some") fix.accessibility = "partial";
         if (state === "general-extension-reconnecting") fix.extensionLink = "reconnecting";
         if (state === "general-extension-none") fix.extensionLink = "none";
         if (state === "general-microphone-off") fix.microphone = "missing";
         if (state === "general-microphone-not-asked") fix.microphone = "notAsked";
         if (state === "general-both-off") { fix.microphone = "missing"; fix.accessibility = "missing"; }
+        if (state === "general-new-version") fix.newVersion = "0.1.0-alpha.2";
+        if (state === "general-updates-off") fix.updatesOff = true;
+        if (state === "general-login-on") fix.login = "on";
+        if (state === "general-login-blocked") fix.login = "blocked";
+        if (state === "general-login-unavailable") fix.login = "unavailable";
         if (state === "general-update") fix.notice = "Update gloss for Mac.";
         if (state === "general-models-failed" || state === "models-other-tab-failed") fix.chosenFailed = true;
         if (state === "models-fallback-failed") { fix.fallbackSet = true; fix.fallbackFailed = true; }
         if (state === "providers-key-refused") fix.refusedKey = "Groq";
         if (state.startsWith("shortcuts-taken")) fix.shortcutError = "That shortcut is already used by another app. Choose a different one.";
         if (state === "shortcuts-taken-both") fix.dictationShortcut = "Control+Alt+D";
+        if (state === "shortcuts-off" || state === "general-dictation-off") { fix.dictationShortcut = "Off"; fix.microphone = "missing"; }
+        if (state === "general-appearance-dark") fix.appearance = "dark";
+        if (state.startsWith("dictionary") && state !== "dictionary-empty") fix.words = ["Figma", "Kubernetes", "Vercel"];
+        if (state === "dictionary-not-saved") fix.dictionaryDown = true;
         if (state === "models-empty") fix.noKeys = true;
         if (state.endsWith("-newer-data")) {
           fix.newerData = "A newer version of gloss created your saved data. Install the latest gloss to open it. Nothing was changed.";
@@ -543,10 +568,31 @@ async function interact(page: import("playwright").Page, state: string): Promise
       await page.locator(".prow .st-line").first().waitFor();
       break;
     case "shortcuts":
+    case "shortcuts-off":
     case "shortcuts-taken":
     case "shortcuts-taken-both":
       await page.locator('[data-nav="shortcuts"]').click();
       await page.locator("#check-key").waitFor();
+      break;
+    case "general-dictation-off":
+    case "general-appearance-dark": break;
+    case "general-appearance-tip":
+      await page.locator("#appearance").scrollIntoViewIfNeeded();
+      await page.locator('.setting-row:has(#appearance) .q').focus();
+      break;
+    case "dictionary":
+    case "dictionary-empty":
+    case "dictionary-not-a-word":
+    case "dictionary-not-saved":
+    case "dictionary-tip":
+      await page.locator('[data-nav="dictionary"]').click();
+      await page.locator(state === "dictionary-empty" ? "#dictionary-empty" : "#dictionary-words li").first().waitFor();
+      if (state === "dictionary-tip") await page.locator('[data-page="dictionary"] .q').first().focus();
+      if (state === "dictionary-not-a-word" || state === "dictionary-not-saved") {
+        await page.locator("#dictionary-word").fill(state === "dictionary-not-saved" ? "Notion" : "two words");
+        await page.locator("#dictionary-word").press("Enter");
+        await page.locator("#dictionary-problem .st-line").waitFor();
+      }
       break;
     case "models-other-tab-failed": await models("dictation"); break;
     case "models-fallback-failed": await models("writing"); break;
@@ -692,6 +738,41 @@ async function interact(page: import("playwright").Page, state: string): Promise
       await page.locator('[data-nav="general"]').click();
       await page.locator("main[data-page=\"general\"]").waitFor();
       break;
+    case "general-new-version":
+    case "general-updates-off":
+    case "general-login-on":
+    case "general-login-unavailable":
+      await page.locator('[data-nav="general"]').click();
+      break;
+    case "general-login-blocked":
+      await page.locator('[data-nav="general"]').click();
+      await page.locator("#login-problem .st-line").waitFor();
+      break;
+    case "general-login-refused":
+      await page.locator('[data-nav="general"]').click();
+      await page.locator("#login-toggle").click();
+      await page.locator("#login-problem .st-line").waitFor();
+      break;
+    case "general-updates-tip":
+      await page.locator('[data-nav="general"]').click();
+      await page.locator("#updates-row .q").hover();
+      break;
+    case "general-help-failed":
+      await page.locator('[data-nav="general"]').click();
+      await page.locator("#open-help").click();
+      await page.locator("#help-error", { hasText: "could not be opened" }).waitFor();
+      break;
+    case "general-logs-tip":
+      await page.locator('[data-nav="general"]').click();
+      await page.locator("#advanced summary").click();
+      await page.locator("#show-logs").scrollIntoViewIfNeeded();
+      await page.locator(".setting-row", { has: page.locator("#show-logs") }).locator(".q").hover();
+      break;
+    case "general-access-tip":
+      await page.locator('[data-nav="general"]').click();
+      await page.locator("#accessibility-about").hover();
+      break;
+    case "general-access-some":
     case "general-accessibility-off":
       await page.locator('[data-nav="general"]').click();
       await page.locator("#accessibility-problem .st-line").waitFor();

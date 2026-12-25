@@ -8,6 +8,7 @@
   "permissions": [
     "core:event:allow-listen",
     "core:event:allow-unlisten",
+    "allow-add-dictionary-word",
     "allow-card-accept",
     "allow-card-dismiss",
     "allow-card-escape",

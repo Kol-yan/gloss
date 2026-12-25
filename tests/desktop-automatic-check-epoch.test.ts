@@ -142,8 +142,7 @@ describe("ambient sends at a positive epoch", () => {
     h.stop.dispose();
   });
 
-  // About 2 s alone, but over 5 s on a busy machine.
-  it("holds a 501-sentence field at a restored epoch and checks only the authorized occurrence", { timeout: 20_000 }, async () => {
+  it("holds a 501-sentence field at a restored epoch and checks only the authorized occurrence", async () => {
     const h = harness(readyEmpty);
     const sentences = Array.from({ length: 501 }, (_, index) => `W${index.toString().padStart(3, "0")} I go.`);
     const hidden = sentences.join(" ");
@@ -161,7 +160,8 @@ describe("ambient sends at a positive epoch", () => {
     await h.flush();
     expect(h.proofreads()).toMatchObject([{ args: { batchText: sentences[500], sentences: [sentences[500]], knownEpoch: 1 } }]);
     h.stop.dispose();
-  });
+    // About 2 s alone, but over 5 s while other builds share the machine.
+  }, 30_000);
 
   it("sends unchanged text once, then reuses the answers", async () => {
     const h = harness(readyEmpty);

@@ -36,7 +36,7 @@ pub fn update_notice(meta: &ServerMeta, app_version: &str) -> Option<&'static st
 
 /// Semantic version order: 0.2.0-alpha.3 < 0.2.0-beta.1 < 0.2.0. `None` when
 /// one of the two is not a version.
-fn compare_versions(left: &str, right: &str) -> Option<Ordering> {
+pub(crate) fn compare_versions(left: &str, right: &str) -> Option<Ordering> {
     let (left_numbers, left_suffix) = split_version(left)?;
     let (right_numbers, right_suffix) = split_version(right)?;
     Some(left_numbers.cmp(&right_numbers).then_with(|| match (left_suffix, right_suffix) {

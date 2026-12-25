@@ -2,7 +2,7 @@
 //! declared in `app_commands.rs` and `capabilities/`, and Tauri refuses the
 //! rest before a command runs. Errors are short sentences for the learner.
 
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::check::{self, PanelAction, PanelView};
 use crate::platform::PrivacyPane;
@@ -221,6 +221,66 @@ pub fn set_check_as_you_type(app: AppHandle, enabled: bool) -> Overview {
     }
     crate::auto_check::runtime::settings_changed(&app);
     state.overview()
+}
+
+/// Switches the daily look for a newer version on or off.
+#[tauri::command]
+pub fn set_check_for_updates(app: AppHandle, enabled: bool) -> CommandResult<Overview> {
+    let state = app.state::<AppState>();
+    save(&state, Settings { check_for_updates: enabled, ..state.settings() })?;
+    crate::updates::look(&app);
+    state::publish(&app);
+    Ok(state.overview())
+}
+
+/// Light, dark or the system's look, for every window and for Practice.
+#[tauri::command]
+pub fn set_appearance(app: AppHandle, appearance: settings::Appearance) -> CommandResult<Overview> {
+    let state = app.state::<AppState>();
+    save(&state, Settings { appearance, ..state.settings() })?;
+    show_appearance(&app);
+    state::publish(&app);
+    Ok(state.overview())
+}
+
+/// Applies the saved look: at once to every window, and through the engine to
+/// the pages in the browser.
+pub fn show_appearance(app: &AppHandle) {
+    app.set_theme(app.state::<AppState>().settings().appearance.theme());
+    send_appearance(app);
+}
+
+/// The engine forgets the look when it stops, so it is told again on start.
+pub fn send_appearance(app: &AppHandle) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let state = app.state::<AppState>();
+        let Some(session) = state::working_session(&state).await else { return };
+        // Read last, so of two quick changes the later one is sent.
+        let body = serde_json::json!({ "appearance": state.settings().appearance.name() }).to_string();
+        let sent = state.client.ai_settings(&session, "POST", "/api/ai-settings/appearance", Some(body), None).await;
+        if sent.is_err() {
+            log::warn!("[gloss] the browser pages were not told about the appearance");
+        }
+    });
+}
+
+/// Opens one of the fixed places outside gloss, such as help or the logs.
+#[tauri::command]
+pub fn open_app_link(app: AppHandle, link: crate::app_links::AppLink) -> CommandResult<()> {
+    crate::app_links::open(&app, link)
+}
+
+/// Whether macOS opens gloss at login, asked anew each time.
+#[tauri::command]
+pub async fn login_item_state() -> crate::login_item::LoginItem {
+    crate::login_item::state()
+}
+
+/// Asks macOS for the change and answers with what macOS says afterwards.
+#[tauri::command]
+pub async fn set_open_at_login(enabled: bool) -> crate::login_item::LoginItem {
+    crate::login_item::set(enabled)
 }
 
 /// Saves the programs in which automatic checking is switched off.
@@ -465,6 +525,31 @@ pub fn card_see_more(token: u64) {
     crate::auto_check::runtime::card_see_more(token);
 }
 
+/// "Add to dictionary" on a card or in the suggestion window. The engine keeps
+/// the list; the text check gets the new one and takes the fix away.
+#[tauri::command]
+pub async fn add_dictionary_word(app: AppHandle, word: String) -> CommandResult<()> {
+    const NOT_ADDED: &str = "The word was not added to your dictionary.";
+    let state = app.state::<AppState>();
+    let Some(session) = state::working_session(&state).await else {
+        return Err(NOT_ADDED.into());
+    };
+    let body = serde_json::json!({ "add": [word] }).to_string();
+    let answer = state
+        .client
+        .ai_settings(&session, "POST", "/api/ai-settings/dictionary", Some(body), None)
+        .await
+        .map_err(|_| NOT_ADDED.to_string())?;
+    let words = dictionary_words(&answer).ok_or(NOT_ADDED)?;
+    let _ = app.emit_to("settings", "dictionary-changed", words);
+    Ok(())
+}
+
+fn dictionary_words(answer: &str) -> Option<Vec<String>> {
+    let answer: serde_json::Value = serde_json::from_str(answer).ok()?;
+    serde_json::from_value(answer.get("words")?.clone()).ok()
+}
+
 /// "Open in My words" on the card of a word to learn.
 #[tauri::command]
 pub fn card_open_words(app: AppHandle) {
@@ -570,17 +655,33 @@ fn save(state: &AppState, next: Settings) -> CommandResult<()> {
     Ok(())
 }
 
+/// The "Allow" of the settings page.
 #[tauri::command]
-pub fn open_accessibility_settings(state: State<'_, AppState>) -> Result<Overview, String> {
-    let opened = crate::accessibility::open_accessibility_settings(
-        crate::accessibility::permission_state(state.platform.accessibility()),
-        || state.platform.request_accessibility(),
-        || state.platform.open_privacy_settings(PrivacyPane::Accessibility),
-    );
-    if !opened {
+pub fn allow_access<R: tauri::Runtime>(app: tauri::AppHandle<R>) -> Result<Overview, String> {
+    if !crate::check::allow_access(&app) {
         return Err(crate::accessibility::ACCESSIBILITY_SETTINGS_OPEN_ERROR.to_string());
     }
-    Ok(state.overview())
+    Ok(app.state::<AppState>().overview())
+}
+
+/// The button of the steps window.
+#[tauri::command]
+pub fn open_accessibility_settings<R: tauri::Runtime>(app: tauri::AppHandle<R>) -> Result<(), String> {
+    crate::windows::move_first_run_aside(&app);
+    if !crate::check::open_access_settings(&app.state::<AppState>()) {
+        return Err(crate::accessibility::ACCESSIBILITY_SETTINGS_OPEN_ERROR.to_string());
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn first_run_state(state: State<'_, AppState>) -> crate::windows::FirstRunView {
+    crate::windows::first_run_view(&state)
+}
+
+#[tauri::command]
+pub fn first_run_close(app: AppHandle) {
+    crate::windows::close_regular_window(&app, crate::windows::FIRST_RUN);
 }
 
 #[tauri::command]
@@ -876,6 +977,15 @@ pub fn panel_action<R: tauri::Runtime>(app: AppHandle<R>, action: PanelAction) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_the_dictionary_from_the_engines_answer() {
+        assert_eq!(
+            dictionary_words(r#"{"id":"mac","words":["Figma","Vercel"]}"#),
+            Some(vec!["Figma".into(), "Vercel".into()])
+        );
+        assert_eq!(dictionary_words(r#"{"error":"not_found"}"#), None);
+    }
 
     #[test]
     fn settings_command_keeps_generic_settings_and_all_fallback_tasks() {

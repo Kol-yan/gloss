@@ -209,3 +209,49 @@
     display: none;
   }
 }
+
+/* One choice out of a few, side by side: Appearance. */
+.settings .segmented {
+  display: inline-flex;
+  padding: 2px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+}
+
+.settings .segmented label {
+  position: relative;
+  cursor: pointer;
+}
+
+.settings .segmented input {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.settings .segmented span {
+  display: block;
+  padding: 4px 12px;
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.settings .segmented input:checked + span {
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+  font-weight: 600;
+}
+
+.settings .segmented input:focus-visible + span {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.settings main[data-page="general"] > .card > .row-problem {
+  margin: -6px 0 0;
+  padding: 0 16px 13px;
+}

@@ -7,7 +7,7 @@
 export type StatusSeverity = "warn" | "error" | "good";
 
 export type StatusActionId = "fallback" | "update-key" | "retry" | "open-microphone" | "open-models" | "open-gloss"
-  | "copy-fix" | "open-accessibility" | "change-shortcut";
+  | "copy-fix" | "open-accessibility" | "change-shortcut" | "open-update" | "open-login-items";
 
 export type StatusLineModel = {
   severity: StatusSeverity;
@@ -39,9 +39,24 @@ export type StatusProblem =
   | { kind: "text_not_changed"; canCopy: boolean }
   // Shown in the row of the thing that has the problem, so none of these
   // repeats its name.
-  | { kind: "permission_off"; permission: "microphone" | "accessibility"; settingsFailed?: boolean }
+  | { kind: "permission_off"; permission: "microphone" | "accessibility"; settingsFailed?: boolean;
+    /** What macOS calls the settings section for access to other apps. */ section?: string;
+    /** False when dictation has no key. */ dictationKey?: boolean }
+  // Access to a few apps only, which macOS 27.3 and newer offer.
+  | { kind: "permission_partial"; dictationKey?: boolean }
   | { kind: "shortcut_not_working"; reason: string }
+  | { kind: "new_version"; version: string }
+  // macOS keeps "Open at login" and has the last word on it.
+  | { kind: "login_item_off" }
+  | { kind: "login_item_refused" }
   | { kind: "not_saved"; reason: string }
+  | { kind: "not_one_word" }
+  | { kind: "not_a_site" }
+  // What the browser extension is connected to: gloss for Mac, or the host
+  // name of another server.
+  | { kind: "connected"; to: "mac" | string }
+  | { kind: "connecting" }
+  | { kind: "not_connected"; reason: string; canOpen: boolean }
   | { kind: "model_silent"; reason: string }
   | { kind: "test_unfinished"; reason: string };
 
@@ -262,12 +277,44 @@ export function statusLineFor(problem: StatusProblem, nowMs: number = Date.now()
         text: problem.settingsFailed ? "Settings did not open" : "Off",
         action: { id: microphone ? "open-microphone" : "open-accessibility", label: "Allow" },
         reason: problem.settingsFailed
-          ? `Open System Settings, Privacy & Security, ${microphone ? "Microphone" : "Accessibility"} yourself and turn gloss on.`
+          ? `Open System Settings, Privacy & Security, ${microphone ? "Microphone" : problem.section ?? "Accessibility"} yourself and allow gloss.`
           : microphone ? "Dictation needs it to hear you."
-            : "gloss needs it to check text in other apps and to hear the dictation key.",
+            : `gloss needs it to check text in other apps${problem.dictationKey === false ? "" : " and to hear the dictation key"}.`,
         autoHideMs: null,
       };
     }
+    case "permission_partial":
+      return {
+        severity: "warn",
+        text: "Some apps",
+        action: { id: "open-accessibility", label: "Allow all apps" },
+        reason: `gloss stays off in the other apps, and ${problem.dictationKey === false ? "" : "the dictation key and "}pasting may not work.`,
+        autoHideMs: null,
+      };
+    case "new_version":
+      return {
+        severity: "good",
+        text: `Version ${problem.version} is out`,
+        action: { id: "open-update", label: "Update" },
+        reason: "Opens the download page. You install it yourself.",
+        autoHideMs: null,
+      };
+    case "login_item_off":
+      return {
+        severity: "warn",
+        text: "Off in macOS",
+        action: { id: "open-login-items", label: "Open System Settings" },
+        reason: "It was turned off in System Settings, General, Login Items. Turn it on there.",
+        autoHideMs: null,
+      };
+    case "login_item_refused":
+      return {
+        severity: "warn",
+        text: "Not saved",
+        action: { id: "open-login-items", label: "Open System Settings" },
+        reason: "macOS did not accept the change. Make it in System Settings, General, Login Items.",
+        autoHideMs: null,
+      };
     case "shortcut_not_working":
       return {
         severity: "error",
@@ -282,6 +329,40 @@ export function statusLineFor(problem: StatusProblem, nowMs: number = Date.now()
         severity: "warn",
         text: "Not saved",
         action: { id: "retry", label: "Try again" },
+        reason: sentence(problem.reason),
+        autoHideMs: null,
+      };
+    case "not_one_word":
+      return {
+        severity: "warn",
+        text: "One word at a time",
+        action: null,
+        reason: "A dictionary word has letters only: no spaces and no numbers.",
+        autoHideMs: null,
+      };
+    case "not_a_site":
+      return {
+        severity: "warn",
+        text: "Not a site address",
+        action: null,
+        reason: "Write it the way the browser shows it, such as example.com.",
+        autoHideMs: null,
+      };
+    case "connected":
+      return {
+        severity: "good",
+        text: problem.to === "mac" ? "Connected to gloss for Mac" : `Connected to ${problem.to}`,
+        action: null,
+        reason: problem.to === "mac" ? "" : "The text you check goes to this server.",
+        autoHideMs: null,
+      };
+    case "connecting":
+      return { severity: "warn", text: "Connecting to gloss for Mac", action: null, reason: "", autoHideMs: null };
+    case "not_connected":
+      return {
+        severity: "warn",
+        text: "Not connected",
+        action: problem.canOpen ? { id: "open-gloss", label: "Open gloss" } : null,
         reason: sentence(problem.reason),
         autoHideMs: null,
       };
@@ -334,7 +415,7 @@ export const STATUS_LINE_CSS = [
   "  padding: 2px 0; background: transparent; color: var(--st-action, #0a665f); font: inherit; font-size: 13px; font-weight: 600;",
   "  white-space: nowrap; cursor: pointer; }",
   ".st-action:hover:not(:disabled) { background: transparent; border-color: transparent; text-decoration: underline; text-underline-offset: 2px; }",
-  ".st-action:focus-visible, .st-q:focus-visible { outline: 2px solid #0d7a72; outline-offset: 2px; }",
+  ".st-action:focus-visible, .st-q:focus-visible { outline: 2px solid var(--st-action, #0d7a72); outline-offset: 2px; }",
   ".st-sp { flex: 1; }",
   ".st-q { display: inline-grid; place-items: center; flex: none; width: 16px; height: 16px; box-sizing: border-box; padding: 0;",
   "  border-radius: 50%; border: 1px solid var(--st-q-edge, #8a9aa0); background: transparent; color: var(--st-q, #51656e); font: 700 10px system-ui; cursor: help; }",

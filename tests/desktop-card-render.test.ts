@@ -47,6 +47,35 @@ if (!hasFixtures) {
   console.log("skipping Rust-fixture card render tests: GLOSS_CARD_FIXTURE_DIR is not set");
 }
 
+describe("Add to dictionary on the Mac card", () => {
+  const spelling = () => {
+    const card = sampleCard();
+    Object.assign(card.suggestion as object, { original: "Vercel", replacement: "Vessel", candidates: ["Vessel"], category: "error" });
+    return card;
+  };
+  const press = (host: El) => host.queryAll("button").find((button) => button.textContent === "Add to dictionary")?.listeners.get("click")?.();
+
+  it("sends the word to the app, and says so when it was not saved", async () => {
+    const host = new El("div");
+    const sent: unknown[] = [];
+    let refuse = false;
+    let fits = 0;
+    renderMacCard(host as unknown as Element, spelling(), (command, args) => {
+      sent.push([command, args]);
+      return refuse ? Promise.reject(new Error("no")) : Promise.resolve();
+    }, () => { fits += 1; });
+    press(host);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(sent).toEqual([["add_dictionary_word", { word: "Vercel" }]]);
+    expect(host.textContent).not.toContain("Not saved");
+    refuse = true;
+    press(host);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(host.textContent).toContain("Not saved");
+    expect(fits).toBe(1);
+  });
+});
+
 describe("the Mac card renders the exact Rust card-view JSON", () => {
   it("says that AI is paused in the small card as in the window, with Set a fallback", () => {
     const view = { ...sampleCard(), providerPauseUntil: Date.now() + 60_000, providerPauseFallbackConfigured: false } as CardViewModel;

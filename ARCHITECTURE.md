@@ -547,11 +547,24 @@ the editor can send it and assisted ranges to `/api/expressions/writing` for
 independent-use evidence. Captured text stays in page memory, survives the
 initial sign-in, and is cleared when its authenticated learner changes. The
 extension stores its configured server origin, the writing-check toggle, host
-names where checks are disabled, and personal spelling words in local browser
-storage. It stores no provider credentials or page text. These settings and
-dictionary words are not included in server request bodies; the configured
-origin selects the server, while eligible text and ranges follow the flows
-described above.
+names where checks are disabled, and the learner's dictionary in local browser
+storage. It stores no provider credentials or page text. These settings are not
+included in server request bodies; the configured origin selects the server,
+while eligible text and ranges follow the flows described above.
+
+One dictionary serves the Mac app, the extension and the editor the app opens.
+The engine inside the app keeps it (`dictionary_words`) and answers
+`GET` and `POST /api/ai-settings/dictionary`. Every other server answers "not
+found", and the extension asks loopback addresses only, so the words never reach a
+website or a model provider. The first time two lists meet, both are copied
+aside in the browser and then joined; after that the list in the app counts, and
+changes made while it is closed are sent when it answers. Fixes that respell
+a dictionary word are removed where they are shown, whether they come from the
+rules on the device or from a model (`src/shared/writing/dictionary.ts`).
+
+Light or dark is chosen in the app (**General → Appearance**). The app applies
+it to its own windows and tells the engine, which keeps it in memory for
+`/api/ai-settings/appearance`; pages of the engine and the extension follow it.
 
 ## Recovery and retention
 

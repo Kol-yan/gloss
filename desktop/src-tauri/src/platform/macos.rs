@@ -38,6 +38,47 @@ unsafe extern "C" {
     fn IsSecureEventInputEnabled() -> u8;
 }
 
+unsafe extern "C" {
+    fn dlsym(handle: *mut std::ffi::c_void, symbol: *const std::ffi::c_char) -> *mut std::ffi::c_void;
+}
+
+/// The two names macOS 27.3 added to the access check: the option key that
+/// names a target, and the value that stands for all apps. Looked up at run
+/// time, because the app also starts on macOS versions without them; None
+/// there, where access is always for all apps.
+fn target_check() -> Option<(&'static CFString, &'static CFString)> {
+    static NAMES: std::sync::LazyLock<Option<(usize, usize)>> = std::sync::LazyLock::new(|| {
+        // SAFETY: the documented lookup in all loaded images; a missing name
+        // answers null. Both names are `CFStringRef` constants that live as
+        // long as the process.
+        let read = |name: &std::ffi::CStr| unsafe {
+            const RTLD_DEFAULT: isize = -2;
+            let symbol = dlsym(RTLD_DEFAULT as *mut std::ffi::c_void, name.as_ptr()).cast::<usize>();
+            (!symbol.is_null()).then(|| *symbol).filter(|value| *value != 0)
+        };
+        Some((read(c"kAXTrustedCheckOptionTargetBundleIdentifier")?, read(c"kAXTrustedCheckTargetAllApplications")?))
+    });
+    // SAFETY: see above; the pointers are constant strings, never released.
+    NAMES.map(|(key, all)| unsafe { (&*(key as *const CFString), &*(all as *const CFString)) })
+}
+
+/// Whether macOS lets gloss work in `target`. Never shows a prompt.
+fn trusted_for(key: &CFString, target: &CFString) -> bool {
+    let options = CFDictionary::<CFString, CFString>::from_slices(&[key], &[target]);
+    // SAFETY: the dictionary holds one documented key with a string value.
+    unsafe { AXIsProcessTrustedWithOptions(Some(options.as_opaque())) }
+}
+
+/// `trusted` is the old answer, which macOS 27.3 also gives when a single app
+/// is allowed; `all` is the answer for all apps, None on older systems.
+fn access_from(trusted: bool, all: Option<bool>) -> Permission {
+    match (trusted, all) {
+        (_, Some(true)) | (true, None) => Permission::Granted,
+        (true, Some(false)) => Permission::Partial,
+        (false, _) => Permission::Missing,
+    }
+}
+
 #[link(name = "AVFoundation", kind = "framework")]
 unsafe extern "C" {
     /// The audio media type, declared directly from the installed
@@ -877,7 +918,34 @@ impl Platform for MacPlatform {
     fn accessibility(&self) -> Permission {
         // SAFETY: a plain query without arguments. The grant is logged once
         // per state change by the permission monitor, not on every poll.
-        if unsafe { AXIsProcessTrusted() } { Permission::Granted } else { Permission::Missing }
+        let trusted = unsafe { AXIsProcessTrusted() };
+        access_from(trusted, target_check().map(|(key, all)| trusted_for(key, all)))
+    }
+
+    fn app_blocked(&self, app: FocusedApp) -> bool {
+        match self.accessibility() {
+            Permission::Missing => true,
+            Permission::Partial => {
+                // An app without an identifier cannot be asked about: gloss
+                // then tries, as it does everywhere else.
+                let bundle = NSRunningApplication::runningApplicationWithProcessIdentifier(app.pid)
+                    .and_then(|running| running.bundleIdentifier());
+                match (target_check(), bundle) {
+                    (Some((key, _)), Some(bundle)) => !trusted_for(key, &CFString::from_str(&bundle.to_string())),
+                    _ => false,
+                }
+            }
+            Permission::Granted | Permission::NotRequired => false,
+        }
+    }
+
+    fn paste_blocked(&self, app: FocusedApp) -> bool {
+        self.app_blocked(app)
+            || (self.accessibility() == Permission::Partial && !objc2_core_graphics::CGPreflightPostEventAccess())
+    }
+
+    fn access_per_app(&self) -> bool {
+        target_check().is_some()
     }
 
     fn microphone(&self) -> MicrophoneAccess {
@@ -885,12 +953,17 @@ impl Platform for MacPlatform {
     }
 
     fn request_accessibility(&self) {
-        // SAFETY: the options dictionary holds the documented prompt key.
+        // SAFETY: the options dictionary holds the documented prompt key and,
+        // where macOS knows it, the request for all apps.
         unsafe {
-            let options = CFDictionary::<CFString, CFBoolean>::from_slices(
-                &[kAXTrustedCheckOptionPrompt],
-                &[CFBoolean::new(true)],
-            );
+            let yes: &CFType = CFBoolean::new(true).as_ref();
+            let options = match target_check() {
+                Some((key, all)) => CFDictionary::<CFString, CFType>::from_slices(
+                    &[kAXTrustedCheckOptionPrompt, key],
+                    &[yes, all.as_ref()],
+                ),
+                None => CFDictionary::<CFString, CFType>::from_slices(&[kAXTrustedCheckOptionPrompt], &[yes]),
+            };
             AXIsProcessTrustedWithOptions(Some(options.as_opaque()));
         }
     }
@@ -2389,6 +2462,18 @@ impl Clipboard for MacClipboard {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// macOS 27.3 answers the old question with yes as soon as one app is
+    /// allowed, so only the question about all apps means full access.
+    #[test]
+    fn one_allowed_app_is_not_full_access() {
+        assert_eq!(super::access_from(true, Some(false)), super::Permission::Partial);
+        assert_eq!(super::access_from(true, Some(true)), super::Permission::Granted);
+        assert_eq!(super::access_from(false, Some(false)), super::Permission::Missing);
+        // Before 27.3 there is only one answer, and it means all apps.
+        assert_eq!(super::access_from(true, None), super::Permission::Granted);
+        assert_eq!(super::access_from(false, None), super::Permission::Missing);
+    }
 
     #[test]
     fn microphone_status_maps_every_av_foundation_answer() {

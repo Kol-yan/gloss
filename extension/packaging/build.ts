@@ -204,6 +204,8 @@ export async function buildExtensionPackage(options: BuildPackageOptions = {}): 
   };
   const results = await Promise.all([
     build({ ...buildOptions, entryPoints: [path.join(SOURCE_EXTENSION, "packaging/writing-api.ts")], format: "iife", outfile: path.join(outputDirectory, "writing-shared.js") }),
+    // The settings page shows problems with the same line as every other surface.
+    build({ ...buildOptions, entryPoints: [path.join(ROOT, "src/shared/suggestions/ui/status-line.ts")], format: "esm", outfile: path.join(outputDirectory, "lib/status-line.mjs") }),
     build({
       ...buildOptions,
       define: {

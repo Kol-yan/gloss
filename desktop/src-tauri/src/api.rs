@@ -1019,7 +1019,8 @@ impl Client {
             return Err(error_from_response(response).await);
         }
         let bytes = response.bytes().await.map_err(|_| ApiError::Network)?;
-        if bytes.len() > 256 * 1024 {
+        // The longest answer is a full dictionary: 10,000 words.
+        if bytes.len() > 2 * 1024 * 1024 {
             return Err(ApiError::BadResponse);
         }
         String::from_utf8(bytes.to_vec()).map_err(|_| ApiError::BadResponse)

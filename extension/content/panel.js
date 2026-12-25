@@ -195,6 +195,7 @@
     if (!host) {
       host = document.createElement("gloss-writing-panel");
       host.setAttribute("style", "all:initial !important;display:block !important;position:fixed !important;top:0 !important;left:0 !important;width:0 !important;height:0 !important;overflow:visible !important;z-index:2147483647 !important;");
+      globalThis.glossUi?.themeHost?.(host);
       shadow = host.attachShadow({ mode: "closed" });
       const style = document.createElement("style");
       style.textContent = STYLE;

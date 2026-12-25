@@ -3,10 +3,12 @@ import { ProofreadRequest, ProofreadResponse } from "@/shared/contracts";
 import { readBoundedText } from "@/server/bounded-body";
 import { requireLearner } from "@/server/auth/request";
 import { errorResponse, jsonError, jsonOk, requestBodyErrorResponse } from "@/server/http";
+import { readDictionary } from "@/server/proofread/dictionary";
 import { proofread } from "@/server/proofread/service";
 import { providerAccessForRequest } from "@/server/models/access";
 import { ModelNotConfiguredError } from "@/server/models/errors";
 import { modelRequestClient } from "@/server/usage/request-telemetry";
+import { respectDictionary } from "@/shared/writing/dictionary";
 
 // The text is capped at 6000 UTF-16 units; this also caps its JSON envelope.
 const MAX_BODY_BYTES = 100_000;
@@ -43,10 +45,14 @@ export async function POST(request: Request) {
       providerAccess = providerAccessForRequest(learner, request);
     }
 
-    return jsonOk(ProofreadResponse.parse(await proofread(learner, input, {
-      providerAccess,
-      client,
-    })));
+    const answer = await proofread(learner, input, { providerAccess, client });
+    // The Mac app's check of selected text shows this answer as it is. Checks
+    // while typing name their sentences, keep the answer and apply the
+    // dictionary themselves, so a removed word is marked again at once.
+    if (client === "desktop" && !input.sentences) {
+      answer.suggestions = respectDictionary(answer.suggestions, readDictionary(learner.id));
+    }
+    return jsonOk(ProofreadResponse.parse(answer));
   } catch (error) {
     return errorResponse(error);
   }

@@ -2,9 +2,13 @@
 
 use std::sync::Arc;
 
+use crate::platform::{FocusedApp, Permission, Platform};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PermissionState {
     Granted,
+    /// Only some apps are allowed.
+    Partial,
     Missing,
 }
 
@@ -13,13 +17,71 @@ pub enum PermissionChange {
     InitialGranted,
     InitialMissing,
     Granted,
+    /// From some apps to all of them.
+    Widened,
+    /// From all apps to some of them.
+    Narrowed,
     Revoked,
     Unchanged,
 }
 
-pub const ACCESSIBILITY_NOTICE_TITLE: &str = "Accessibility is off";
-pub const ACCESSIBILITY_NOTICE_DETAIL: &str =
-    "Allow gloss to control your computer for checks and the dictation key, then try again.";
+pub const ACCESSIBILITY_NOTICE_TITLE: &str = "macOS blocks gloss in your apps";
+pub const ACCESSIBILITY_NOTICE_DETAIL: &str = "Allow gloss again for checks and the dictation key.";
+
+/// What the parts of macOS Settings are called, for the "?" texts. The name
+/// changed together with the choice of single apps.
+pub fn section_name(per_app: bool) -> &'static str {
+    if per_app { "System & App Protection Override" } else { "Accessibility" }
+}
+
+/// The title of the card after the check shortcut in an app macOS keeps
+/// gloss out of; None where gloss may work.
+pub fn blocked_title(platform: &dyn Platform, app: Option<FocusedApp>) -> Option<String> {
+    let blocked = match app {
+        Some(app) => platform.app_blocked(app),
+        None => platform.accessibility() == Permission::Missing,
+    };
+    let name = || app.and_then(|app| platform.app_name(app)).map(|name| name.trim().to_owned());
+    blocked.then(|| {
+        let place = name().filter(|name| !name.is_empty()).unwrap_or_else(|| "this app".to_owned());
+        format!("macOS blocks gloss in {place}")
+    })
+}
+
+/// The menu bar row that leads to the access steps, or None while gloss may
+/// work in the app in front.
+pub fn menu_row(platform: &dyn Platform, front: Option<&str>) -> Option<String> {
+    match platform.accessibility() {
+        Permission::Missing => Some("Allow gloss in your apps\u{2026}".to_owned()),
+        Permission::Partial => {
+            // The menu names the app it last saw in front. The answer is about
+            // the app in front now, so the two must be the same app.
+            let app = platform.focused_app()?;
+            let name = platform.app_name(app)?;
+            // In a browser with the gloss extension nothing is missing.
+            (Some(name.as_str()) == front && !platform.writing_app_owned(app) && platform.app_blocked(app))
+                .then(|| format!("Allow gloss in {name}\u{2026}"))
+        }
+        Permission::Granted | Permission::NotRequired => None,
+    }
+}
+
+/// The window a launch opens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FirstWindow {
+    Access,
+    Settings,
+}
+
+/// The very first launch without full access shows the steps; every other
+/// launch that opens a window opens Settings.
+pub fn first_window(first_launch: bool, access: Permission) -> FirstWindow {
+    if first_launch && matches!(access, Permission::Missing | Permission::Partial) {
+        FirstWindow::Access
+    } else {
+        FirstWindow::Settings
+    }
+}
 
 /// Runtime operations are injected so permission transitions can be tested
 /// without querying macOS or installing native monitors.
@@ -31,7 +93,8 @@ pub trait PermissionBackend: Send + Sync {
     fn stop_field_watcher(&self);
     fn permission_granted(&self);
     fn permission_revoked(&self);
-    fn request_accessibility_prompt(&self);
+    /// Any change after the first reading, once the work above is done.
+    fn access_changed(&self, _state: PermissionState) {}
 }
 
 pub struct PermissionMonitor<B> {
@@ -47,17 +110,20 @@ impl<B: PermissionBackend> PermissionMonitor<B> {
     pub fn refresh(&mut self) -> PermissionChange {
         let current = self.backend.permission();
         let change = match (self.last, current) {
-            (None, PermissionState::Granted) => PermissionChange::InitialGranted,
+            (None, PermissionState::Granted | PermissionState::Partial) => PermissionChange::InitialGranted,
             (None, PermissionState::Missing) => PermissionChange::InitialMissing,
-            (Some(PermissionState::Missing), PermissionState::Granted) => PermissionChange::Granted,
-            (Some(PermissionState::Granted), PermissionState::Missing) => PermissionChange::Revoked,
             (Some(previous), next) if previous == next => PermissionChange::Unchanged,
-            _ => PermissionChange::Unchanged,
+            (Some(PermissionState::Missing), _) => PermissionChange::Granted,
+            (Some(_), PermissionState::Missing) => PermissionChange::Revoked,
+            (Some(_), PermissionState::Granted) => PermissionChange::Widened,
+            (Some(_), PermissionState::Partial) => PermissionChange::Narrowed,
         };
         self.last = Some(current);
 
         match change {
-            PermissionChange::InitialGranted | PermissionChange::Granted => {
+            // The key monitor is taken anew when access widens: one installed
+            // with access to a few apps may not hear the key in the others.
+            PermissionChange::InitialGranted | PermissionChange::Granted | PermissionChange::Widened => {
                 self.backend.start_key_monitor();
                 self.backend.start_field_watcher();
                 self.backend.permission_granted();
@@ -71,16 +137,15 @@ impl<B: PermissionBackend> PermissionMonitor<B> {
                 self.backend.stop_field_watcher();
                 self.backend.permission_revoked();
             }
-            PermissionChange::Unchanged => {}
+            PermissionChange::Narrowed | PermissionChange::Unchanged => {}
+        }
+        if !matches!(
+            change,
+            PermissionChange::InitialGranted | PermissionChange::InitialMissing | PermissionChange::Unchanged
+        ) {
+            self.backend.access_changed(current);
         }
         change
-    }
-}
-
-/// Requests the system permission alert during the first-launch flow only.
-pub fn prompt_on_first_launch(backend: &dyn PermissionBackend, first_launch: bool) {
-    if first_launch && backend.permission() == PermissionState::Missing {
-        backend.request_accessibility_prompt();
     }
 }
 
@@ -88,6 +153,7 @@ pub fn prompt_on_first_launch(backend: &dyn PermissionBackend, first_launch: boo
 pub fn permission_state(permission: crate::platform::Permission) -> PermissionState {
     match permission {
         crate::platform::Permission::Granted => PermissionState::Granted,
+        crate::platform::Permission::Partial => PermissionState::Partial,
         crate::platform::Permission::Missing | crate::platform::Permission::NotRequired => PermissionState::Missing,
     }
 }
@@ -105,14 +171,14 @@ pub fn open_accessibility_settings(
     prompt: impl FnOnce(),
     open: impl FnOnce() -> bool,
 ) -> bool {
-    if permission == PermissionState::Missing {
+    if permission != PermissionState::Granted {
         prompt();
     }
     open()
 }
 
 pub const ACCESSIBILITY_SETTINGS_OPEN_ERROR: &str =
-    "System Settings could not be opened. Open macOS Settings > Privacy & Security > Accessibility and allow gloss.";
+    "System Settings could not be opened. Open it yourself, then Privacy & Security, and allow gloss.";
 
 #[cfg(test)]
 mod tests {
@@ -130,6 +196,9 @@ mod tests {
         revocations: AtomicUsize,
         prompts: AtomicUsize,
         settings_opens: AtomicUsize,
+        changes: Mutex<Vec<PermissionState>>,
+        blocked: Mutex<Vec<i32>>,
+        extension: std::sync::atomic::AtomicBool,
     }
 
     impl FakePlatform {
@@ -144,6 +213,9 @@ mod tests {
                 revocations: AtomicUsize::new(0),
                 prompts: AtomicUsize::new(0),
                 settings_opens: AtomicUsize::new(0),
+                changes: Mutex::new(Vec::new()),
+                blocked: Mutex::new(Vec::new()),
+                extension: std::sync::atomic::AtomicBool::new(false),
             })
         }
 
@@ -185,8 +257,8 @@ mod tests {
             self.revocations.fetch_add(1, Ordering::SeqCst);
         }
 
-        fn request_accessibility_prompt(&self) {
-            self.prompts.fetch_add(1, Ordering::SeqCst);
+        fn access_changed(&self, state: PermissionState) {
+            self.changes.lock().unwrap().push(state);
         }
     }
 
@@ -231,7 +303,7 @@ mod tests {
 
     impl crate::platform::Platform for FakePlatform {
         fn focused_app(&self) -> Option<crate::platform::FocusedApp> {
-            None
+            Some(crate::platform::FocusedApp { pid: 7 })
         }
 
         fn is_own_app(&self, _: crate::platform::FocusedApp) -> bool {
@@ -259,8 +331,25 @@ mod tests {
         fn accessibility(&self) -> crate::platform::Permission {
             match self.permission() {
                 PermissionState::Granted => crate::platform::Permission::Granted,
+                PermissionState::Partial => crate::platform::Permission::Partial,
                 PermissionState::Missing => crate::platform::Permission::Missing,
             }
+        }
+
+        fn app_blocked(&self, app: crate::platform::FocusedApp) -> bool {
+            match self.permission() {
+                PermissionState::Granted => false,
+                PermissionState::Partial => self.blocked.lock().unwrap().contains(&app.pid),
+                PermissionState::Missing => true,
+            }
+        }
+
+        fn writing_app_owned(&self, _: crate::platform::FocusedApp) -> bool {
+            self.extension.load(Ordering::SeqCst)
+        }
+
+        fn app_name(&self, app: crate::platform::FocusedApp) -> Option<String> {
+            (app.pid == 7).then(|| "Notes".to_owned())
         }
 
         fn request_accessibility(&self) {
@@ -346,12 +435,93 @@ mod tests {
             "production Accessibility handlers failed: settings={settings_response:?}, panel={panel_response:?}"
         );
         assert_eq!((settings_counts, panel_counts), ((1, 1), (1, 1)));
+    }
 
+    #[test]
+    fn access_to_some_apps_starts_the_watchers_and_is_not_full_access() {
+        let fake = FakePlatform::new(PermissionState::Partial);
+        let mut monitor = PermissionMonitor::new(fake.clone());
+        assert_eq!(monitor.refresh(), PermissionChange::InitialGranted);
+        assert_eq!(FakePlatform::count(&fake.watcher_starts), 1);
+
+        fake.set_permission(PermissionState::Granted);
+        assert_eq!(monitor.refresh(), PermissionChange::Widened);
+        assert_eq!(FakePlatform::count(&fake.key_starts), 2, "the dictation key is taken again with full access");
+
+        fake.set_permission(PermissionState::Partial);
+        assert_eq!(monitor.refresh(), PermissionChange::Narrowed);
+        assert_eq!(FakePlatform::count(&fake.revocations), 0, "gloss still works in some apps");
+        assert_eq!(FakePlatform::count(&fake.watcher_stops), 0);
+        assert_eq!(monitor.refresh(), PermissionChange::Unchanged);
+        assert_eq!(*fake.changes.lock().unwrap(), [PermissionState::Granted, PermissionState::Partial]);
+    }
+
+    #[test]
+    fn the_first_window_is_told_when_access_arrives_while_gloss_runs() {
         let fake = FakePlatform::new(PermissionState::Missing);
-        prompt_on_first_launch(fake.as_ref(), true);
-        assert_eq!(FakePlatform::count(&fake.prompts), 1);
-        prompt_on_first_launch(fake.as_ref(), false);
-        assert_eq!(FakePlatform::count(&fake.prompts), 1);
+        let mut monitor = PermissionMonitor::new(fake.clone());
+        monitor.refresh();
+        assert!(fake.changes.lock().unwrap().is_empty());
+        fake.set_permission(PermissionState::Granted);
+        monitor.refresh();
+        monitor.refresh();
+        assert_eq!(*fake.changes.lock().unwrap(), [PermissionState::Granted]);
+    }
+
+    #[test]
+    fn a_mac_that_already_allows_gloss_never_sees_the_steps() {
+        for first_launch in [true, false] {
+            assert_eq!(first_window(first_launch, Permission::Granted), FirstWindow::Settings);
+            assert_eq!(first_window(first_launch, Permission::NotRequired), FirstWindow::Settings);
+        }
+        assert_eq!(first_window(false, Permission::Missing), FirstWindow::Settings);
+        let allowed = FakePlatform::new(PermissionState::Granted);
+        let front = Some(FocusedApp { pid: 7 });
+        assert_eq!(menu_row(allowed.as_ref(), Some("Notes")), None);
+        assert_eq!(blocked_title(allowed.as_ref(), front), None);
+    }
+
+    #[test]
+    fn the_first_launch_without_full_access_shows_the_steps() {
+        assert_eq!(first_window(true, Permission::Missing), FirstWindow::Access);
+        assert_eq!(first_window(true, Permission::Partial), FirstWindow::Access);
+    }
+
+    #[test]
+    fn a_blocked_app_is_named_in_the_card_and_in_the_menu_and_an_allowed_one_is_not() {
+        let fake = FakePlatform::new(PermissionState::Partial);
+        let notes = Some(FocusedApp { pid: 7 });
+        assert_eq!(blocked_title(fake.as_ref(), notes), None);
+        assert_eq!(menu_row(fake.as_ref(), Some("Notes")), None);
+        fake.blocked.lock().unwrap().push(7);
+        assert_eq!(blocked_title(fake.as_ref(), notes).as_deref(), Some("macOS blocks gloss in Notes"));
+        assert_eq!(menu_row(fake.as_ref(), Some("Notes")).as_deref(), Some("Allow gloss in Notes\u{2026}"));
+        // The menu still names the app that was in front before: say nothing.
+        assert_eq!(menu_row(fake.as_ref(), Some("Mail")), None);
+        fake.extension.store(true, Ordering::SeqCst);
+        assert_eq!(menu_row(fake.as_ref(), Some("Notes")), None, "the browser extension works there");
+
+        fake.set_permission(PermissionState::Missing);
+        assert_eq!(blocked_title(fake.as_ref(), None).as_deref(), Some("macOS blocks gloss in this app"));
+        assert_eq!(menu_row(fake.as_ref(), None).as_deref(), Some("Allow gloss in your apps\u{2026}"));
+    }
+
+    #[test]
+    fn partial_access_asks_macos_for_all_apps() {
+        let prompts = AtomicUsize::new(0);
+        let ask = |state| {
+            open_accessibility_settings(
+                state,
+                || {
+                    prompts.fetch_add(1, Ordering::SeqCst);
+                },
+                || true,
+            )
+        };
+        assert!(ask(PermissionState::Partial));
+        assert_eq!(prompts.load(Ordering::SeqCst), 1);
+        assert!(ask(PermissionState::Granted));
+        assert_eq!(prompts.load(Ordering::SeqCst), 1);
     }
 
     #[test]

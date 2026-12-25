@@ -29,8 +29,13 @@ function render(view: CardViewModel): void {
   if (key === viewKey) return;
   viewKey = key;
   cancelFit();
-  renderMacCard(host, view, invoke);
-  // Resize on the current side of the word, after this view is laid out.
+  renderMacCard(host, view, invoke, fit);
+  fit();
+}
+
+// Resize on the current side of the word, after this view is laid out.
+function fit(): void {
+  cancelFit();
   pendingFit = requestAnimationFrame(() => {
     pendingFit = undefined;
     const height = Math.ceil(host.getBoundingClientRect().height);

@@ -479,10 +479,10 @@ describe("AI pages of the settings window", () => {
     expect(settings).toContain('provider === LOCAL_PROVIDER ? "Works" : "Key works"');
   });
 
-  it("keeps General and Shortcuts under a six-item sidebar backed by settings scripts", () => {
+  it("keeps General and Shortcuts under a seven-item sidebar backed by settings scripts", () => {
     const html = readFileSync("desktop/settings.html", "utf8");
     const labels = [...html.matchAll(/data-nav="(\w+)">[\s\S]*?<\/svg>([^<]+)</g)].map((match) => match[2]);
-    expect(labels).toEqual(["General", "Shortcuts", "Models", "Providers", "Usage", "Block list"]);
+    expect(labels).toEqual(["General", "Shortcuts", "Models", "Providers", "Usage", "Dictionary", "Block list"]);
     expect(html).toContain('src="/src/settings.ts"');
     expect(html).toContain('src="/src/ai-settings.ts"');
   });

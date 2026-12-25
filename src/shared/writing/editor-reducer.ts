@@ -5,6 +5,7 @@
 import { applyRange, canApply, splitSentences } from "./text";
 import type { Suggestion, SuggestionSource } from "@/shared/contracts";
 import type { RecheckSentences, SentenceRange } from "./types";
+import { respectDictionary } from "./dictionary";
 import { moveAssistedRanges, type WritingRange } from "../suggestions/expression-matches";
 
 export type UndoEntry = {
@@ -66,6 +67,8 @@ export type EditorAction =
   | { type: "dismiss"; id: string }
   | { type: "undo" }
   | { type: "receive"; source: SuggestionSource; forText: string; suggestions: Suggestion[] }
+  // The learner's own words changed: open fixes that respell them go away.
+  | { type: "respectDictionary"; words: readonly string[] }
   | { type: "receiveLearning"; forText: string; suggestions: Suggestion[] }
   // Cloud suggestions for one sentence. The suggestions are already ranges into
   // the current text; `sentenceText` must still sit at [start, end), otherwise the
@@ -228,6 +231,8 @@ export function editorReducer(doc: EditorDoc, action: EditorAction): EditorDoc {
   // Replacing the document is an intentional reset, not an edit that makes its
   // previous cloud suggestions stale or rebases them onto unrelated text.
   if (action.type === "replace") return next;
+  // Adding a word to the dictionary is the learner's choice, not a stale check.
+  if (action.type === "respectDictionary") return { ...next, stale: NO_STALE, applied: NO_APPLIED };
   // Apply and dismiss are decisions of their own; everything else that
   // disappears from a cloud check is reported as stale.
   const decided = new Set<string>(
@@ -342,6 +347,13 @@ function step(doc: EditorDoc, action: EditorAction): EditorDoc {
         undo: [...doc.undo, entry].slice(-MAX_UNDO),
         applied: ranges.length > 0 ? { ranges, text: next } : NO_APPLIED,
       };
+    }
+
+    case "respectDictionary": {
+      const suggestions = respectDictionary(doc.suggestions, action.words);
+      const unchanged = suggestions.length === doc.suggestions.length
+        && suggestions.every((item, index) => item === doc.suggestions[index]);
+      return unchanged ? doc : { ...doc, suggestions };
     }
 
     case "dismiss": {

@@ -3,6 +3,7 @@
 
 mod accessibility;
 mod api;
+mod app_links;
 mod audio;
 mod auto_check;
 #[cfg(target_os = "macos")]
@@ -24,6 +25,7 @@ mod engine_orphans;
 mod island;
 mod learning_journal;
 mod logging;
+mod login_item;
 mod platform;
 mod problem;
 mod provider_keys;
@@ -38,6 +40,7 @@ mod test_hook;
 mod text;
 mod text_epoch;
 mod tray;
+mod updates;
 mod wav;
 mod windows;
 mod writing;
@@ -203,12 +206,7 @@ struct AppAccessibilityBackend {
 #[cfg(target_os = "macos")]
 impl accessibility::PermissionBackend for AppAccessibilityBackend {
     fn permission(&self) -> accessibility::PermissionState {
-        match self.app.state::<AppState>().platform.accessibility() {
-            platform::Permission::Granted => accessibility::PermissionState::Granted,
-            platform::Permission::Missing | platform::Permission::NotRequired => {
-                accessibility::PermissionState::Missing
-            }
-        }
+        accessibility::permission_state(self.app.state::<AppState>().platform.accessibility())
     }
 
     fn start_key_monitor(&self) {
@@ -251,17 +249,22 @@ impl accessibility::PermissionBackend for AppAccessibilityBackend {
         self.app.state::<AppState>().update_account(|account| {
             account.notice = Some(accessibility::ACCESSIBILITY_NOTICE_DETAIL.to_owned());
         });
-        check::standalone_notice(
-            &self.app,
-            accessibility::ACCESSIBILITY_NOTICE_TITLE,
-            accessibility::ACCESSIBILITY_NOTICE_DETAIL,
-            Some(check::PanelAction::GrantAccessibility),
-        );
+        // Following the steps removes gloss from the list for a moment; the
+        // steps window already says what to do next.
+        if !windows::first_run_visible(&self.app) {
+            check::standalone_notice(
+                &self.app,
+                accessibility::ACCESSIBILITY_NOTICE_TITLE,
+                accessibility::ACCESSIBILITY_NOTICE_DETAIL,
+                Some(check::PanelAction::GrantAccessibility),
+            );
+        }
         state::publish(&self.app);
     }
 
-    fn request_accessibility_prompt(&self) {
-        self.app.state::<AppState>().platform.request_accessibility();
+    fn access_changed(&self, state: accessibility::PermissionState) {
+        windows::first_run_access_changed(&self.app, state);
+        state::publish(&self.app);
     }
 }
 
@@ -319,6 +322,7 @@ fn connect_local_session(app: &AppHandle) {
                 log::warn!("[gloss] provider keys could not be restored from the Mac Keychain");
             }
         }
+        commands::send_appearance(&app);
         state::refresh_account(&app).await;
         auto_check::runtime::start(&app);
     });
@@ -363,7 +367,7 @@ fn start_engine(app: AppHandle, app_data_dir: PathBuf, preferred_port: u16, secr
 }
 
 /// The first start of this launch worked. The app is already on its one local
-/// learner; only a first launch opens Settings and asks for Accessibility.
+/// learner; only a first launch opens a window, the access steps or Settings.
 fn engine_started(app: &AppHandle, origin: &str) {
     let first_launch = set_engine_origin(app, origin);
     engine_is_back(app);
@@ -372,14 +376,13 @@ fn engine_started(app: &AppHandle, origin: &str) {
     }
 }
 
-/// The first start failed: Settings says what to do.
+/// The first start failed: Settings says what to do, before any access step.
 fn engine_not_started(app: &AppHandle, notice: &str, problem: Option<&'static str>) {
     let state = app.state::<AppState>();
     state.update_account(|account| account.notice = Some(notice.into()));
     *lock(&state.engine_problem) = problem;
-    let first_launch = state.session().is_none();
     state::publish(app);
-    open_first_window(app, first_launch);
+    open_first_window(app, false);
 }
 
 /// Everything that waited for the server: the account, the text check and the
@@ -396,14 +399,14 @@ fn engine_is_back(app: &AppHandle) {
 fn open_first_window(app: &AppHandle, first_launch: bool) {
     let handle = app.clone();
     let opened = app.run_on_main_thread(move || {
-        #[cfg(target_os = "macos")]
-        accessibility::prompt_on_first_launch(&AppAccessibilityBackend { app: handle.clone() }, first_launch);
-        #[cfg(not(target_os = "macos"))]
-        let _ = first_launch;
-        windows::show_settings(&handle);
+        let access = handle.state::<AppState>().platform.accessibility();
+        let steps = accessibility::first_window(first_launch, access) == accessibility::FirstWindow::Access;
+        if !steps || !windows::show_first_run(&handle) {
+            windows::show_settings(&handle);
+        }
     });
     if opened.is_err() {
-        log::warn!("[gloss] the settings window could not be opened at launch");
+        log::warn!("[gloss] the first window could not be opened at launch");
     }
 }
 
@@ -529,7 +532,10 @@ pub fn run() {
     // Before anything starts a thread: a panic must reach the log.
     logging::install_panic_hook();
     let launched = Instant::now();
-    let app = tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(target_os = "macos")]
+    let builder = builder.menu(tray::app_menu);
+    let app = builder
         // Must come first: a second launch only opens the settings window.
         // A second launch (also how Windows and Linux pass a `gloss://` link)
         // opens the settings window, on the linked page if there is one.
@@ -579,12 +585,15 @@ pub fn run() {
             windows::start_presence_listener();
 
             let handle = app.handle().clone();
+            // Before the first window opens, so none of them changes colour.
+            handle.set_theme(handle.state::<AppState>().settings().appearance.theme());
             tray::build(&handle)?;
             log::info!("[gloss] menu bar icon ready after {} ms", launched.elapsed().as_millis());
             shortcuts::register_saved(&handle);
             start_engine(handle.clone(), app_data_dir, preferred_port, secret);
             start_accessibility_monitor(&handle);
             crate::daily_words::start_day_timer(&handle);
+            updates::start_timer(&handle);
             Ok(())
         })
         .on_window_event(|window, event| match event {
@@ -598,8 +607,7 @@ pub fn run() {
                     #[cfg(target_os = "macos")]
                     auto_check::runtime::card_escape();
                 } else {
-                    let _ = window.hide();
-                    windows::settings_closed(window.app_handle());
+                    windows::close_regular_window(window.app_handle(), window.label());
                 }
             }
             WindowEvent::Focused(false) if window.label() == "panel" => check::on_blur(window.app_handle()),
@@ -618,6 +626,10 @@ pub fn run() {
             commands::retry_dictation,
             commands::suspend_shortcuts,
             commands::set_check_as_you_type,
+            commands::set_check_for_updates,
+            commands::open_app_link,
+            commands::login_item_state,
+            commands::set_open_at_login,
             commands::save_disabled_programs,
             #[cfg(target_os = "macos")]
             commands::complete_auto_check,
@@ -644,6 +656,8 @@ pub fn run() {
             commands::badge_click,
             commands::card_accept,
             commands::card_dismiss,
+            commands::add_dictionary_word,
+            commands::set_appearance,
             commands::card_undo,
             commands::card_see_more,
             commands::card_open_words,
@@ -659,6 +673,9 @@ pub fn run() {
             commands::card_fit,
             commands::compact_fit,
             commands::resume_shortcuts,
+            commands::allow_access,
+            commands::first_run_close,
+            commands::first_run_state,
             commands::open_accessibility_settings,
             commands::open_microphone_settings,
             commands::open_settings_page,
@@ -689,6 +706,9 @@ pub fn run() {
             dictation::cancel(app);
             stop_engine(app);
         }
+        // The person opened gloss again from Applications or the Dock.
+        #[cfg(target_os = "macos")]
+        RunEvent::Reopen { .. } => windows::reopen(app),
         // macOS hands a `gloss://` link to the running app this way.
         RunEvent::Opened { urls } => {
             if let Some(link) = urls.iter().find(|url| url.scheme() == "gloss") {

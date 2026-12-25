@@ -11,6 +11,8 @@ use crate::logging::HideReason;
 pub(crate) mod windows_source;
 
 const SETTINGS: &str = "settings";
+/// The access steps of the first launch, and of every later "Allow".
+pub(crate) const FIRST_RUN: &str = "first-run";
 const PANEL: &str = "panel";
 const BADGE: &str = "badge";
 const CARD: &str = "card";
@@ -760,12 +762,123 @@ fn island_position(
     (x.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32, y.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32)
 }
 
-/// The settings window was closed: back to the menu bar, no Dock icon.
-pub fn settings_closed(app: &AppHandle) {
+/// What the steps window shows. The page asks for it on load and gets it again
+/// with every `first-run` event.
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FirstRunView {
+    access: crate::platform::Permission,
+    /// macOS lets the person choose single apps, which takes more steps.
+    per_app: bool,
+    /// What macOS calls the settings section.
+    section: &'static str,
+}
+
+pub fn first_run_view(state: &crate::state::AppState) -> FirstRunView {
+    let per_app = state.platform.access_per_app();
+    FirstRunView {
+        access: state.platform.accessibility(),
+        per_app,
+        section: crate::accessibility::section_name(per_app),
+    }
+}
+
+fn emit_first_run<R: Runtime>(app: &AppHandle<R>) {
+    use tauri::Emitter;
+    let _ = app.emit_to(FIRST_RUN, "first-run", first_run_view(&app.state::<crate::state::AppState>()));
+}
+
+/// The steps window. Most people need it once, so unlike the other windows it
+/// is created when it opens and gone when it closes.
+fn first_run_window<R: Runtime>(app: &AppHandle<R>) -> Option<tauri::WebviewWindow<R>> {
+    if let Some(window) = app.get_webview_window(FIRST_RUN) {
+        return Some(window);
+    }
+    let config = app.config().app.windows.iter().find(|window| window.label == FIRST_RUN)?;
+    tauri::WebviewWindowBuilder::from_config(app, config)
+        .and_then(|builder| builder.build())
+        .inspect_err(|error| log::warn!("[gloss] the access window could not be created: {error}"))
+        .ok()
+}
+
+/// Opens the access steps like a normal window (see `show_settings`). False
+/// when the window could not be created.
+pub fn show_first_run<R: Runtime>(app: &AppHandle<R>) -> bool {
+    let Some(window) = first_run_window(app) else { return false };
+    emit_first_run(app);
+    let _ = app.set_activation_policy(tauri::ActivationPolicy::Regular);
+    let _ = window.unminimize();
+    let _ = window.show();
+    let _ = window.set_focus();
+    true
+}
+
+/// gloss was opened again while it runs. It has no Dock icon, so a window must
+/// answer: the access steps while they are open, Settings otherwise.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn reopen(app: &AppHandle) {
+    if !(first_run_visible(app) && show_first_run(app)) {
+        show_settings(app);
+    }
+}
+
+pub fn first_run_visible(app: &AppHandle) -> bool {
+    app.get_webview_window(FIRST_RUN).and_then(|window| window.is_visible().ok()).unwrap_or(false)
+}
+
+/// The steps are read while System Settings is in front, so the window stays
+/// above it and leaves the middle of the screen.
+pub fn move_first_run_aside<R: Runtime>(app: &AppHandle<R>) {
+    let Some(window) = app.get_webview_window(FIRST_RUN) else { return };
+    let _ = window.set_always_on_top(true);
+    let (Ok(Some(monitor)), Ok(size), Ok(place)) =
+        (window.current_monitor(), window.outer_size(), window.outer_position())
+    else {
+        return;
+    };
+    let area = monitor.work_area();
+    let x = right_edge(area.position.x, area.size.width, size.width, 16.0 * monitor.scale_factor());
+    let _ = window.set_position(PhysicalPosition::new(x, place.y));
+}
+
+/// The left edge of a window that stands `gap` before the right screen edge.
+fn right_edge(left: i32, screen: u32, width: u32, gap: f64) -> i32 {
+    let room = f64::from(screen) - f64::from(width) - gap;
+    left + room.max(0.0).round() as i32
+}
+
+/// Access changed while gloss runs: the open steps window follows by itself.
+/// With full access it comes back to the front once, because the person is
+/// done in System Settings.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn first_run_access_changed(app: &AppHandle, state: crate::accessibility::PermissionState) {
+    if !first_run_visible(app) {
+        return;
+    }
+    emit_first_run(app);
+    if state == crate::accessibility::PermissionState::Granted
+        && let Some(window) = app.get_webview_window(FIRST_RUN)
+    {
+        let _ = window.set_always_on_top(false);
+        let _ = window.set_focus();
+    }
+}
+
+/// Hides Settings, or closes the steps window for good. The Dock icon goes
+/// with the last one.
+pub fn close_regular_window(app: &AppHandle, label: &str) {
+    if let Some(window) = app.get_webview_window(label) {
+        let _ = window.hide();
+        if label == FIRST_RUN {
+            let _ = window.destroy();
+        }
+    }
+    let other = if label == FIRST_RUN { SETTINGS } else { FIRST_RUN };
+    if app.get_webview_window(other).and_then(|window| window.is_visible().ok()).unwrap_or(false) {
+        return;
+    }
     #[cfg(target_os = "macos")]
     let _ = app.set_activation_policy(tauri::ActivationPolicy::Accessory);
-    #[cfg(not(target_os = "macos"))]
-    let _ = app;
 }
 
 /// True while gloss's own suggestion window (the panel or the card) holds
@@ -1828,6 +1941,16 @@ fn position_near_pointer(app: &AppHandle) -> Option<PhysicalPosition<i32>> {
 }
 
 #[cfg(test)]
+mod first_run_tests {
+    #[test]
+    fn the_steps_stand_at_the_right_edge_and_never_leave_the_screen() {
+        assert_eq!(super::right_edge(0, 1440, 480, 16.0), 944);
+        assert_eq!(super::right_edge(-1920, 1920, 960, 32.0), -992);
+        assert_eq!(super::right_edge(100, 400, 480, 16.0), 100);
+    }
+}
+
+#[cfg(test)]
 mod dictation_island_tests {
     use super::{
         ISLAND_WINDOW_HEIGHT, ISLAND_WINDOW_WIDTH, PillRect, island_frame, island_logical_size, island_position,
@@ -2223,7 +2346,8 @@ mod window_permission_tests {
 
     include!("../app_commands.rs");
 
-    const CAPABILITIES: [(&str, &str); 5] = [
+    const CAPABILITIES: [(&str, &str); 6] = [
+        ("first-run", include_str!("../capabilities/first-run.json")),
         ("settings", include_str!("../capabilities/settings.json")),
         ("panel", include_str!("../capabilities/panel.json")),
         ("card", include_str!("../capabilities/card.json")),
@@ -2232,7 +2356,8 @@ mod window_permission_tests {
     ];
 
     /// Keys, learning data and preferences: the settings window's alone.
-    const SETTINGS_ONLY: [&str; 18] = [
+    const SETTINGS_ONLY: [&str; 19] = [
+        "set_check_for_updates",
         "ai_settings_request",
         "open_key_page",
         "forget_texts",
@@ -2292,7 +2417,7 @@ mod window_permission_tests {
         for command in SETTINGS_ONLY {
             assert!(APP_COMMANDS.contains(&command), "{command} is not a command any more");
             assert!(passes(&app, "settings", command), "the settings window lost {command}");
-            for label in ["panel", "card", "badge", "dictation", "intruder"] {
+            for label in ["panel", "card", "badge", "dictation", "first-run", "intruder"] {
                 assert!(!passes(&app, label, command), "the {label} window may call {command}");
             }
         }

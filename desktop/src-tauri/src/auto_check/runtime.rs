@@ -578,7 +578,7 @@ pub fn start(app: &AppHandle) {
         return;
     }
     crate::writing::refresh_words(app);
-    if state.platform.accessibility() != platform::Permission::Granted {
+    if !state.platform.accessibility().works_somewhere() {
         log::info!("[gloss] as-you-type: Accessibility is off, not watching");
         return;
     }
@@ -1640,7 +1640,7 @@ impl Reader {
         if !settings.check_as_you_type {
             return false;
         }
-        if state.platform.accessibility() != platform::Permission::Granted {
+        if !state.platform.accessibility().works_somewhere() {
             return false;
         }
         if super::read_if_enabled(app_name, &settings, || ()).is_none() {
@@ -1785,7 +1785,7 @@ impl Reader {
                 if !state.platform.writing_access_allowed() {
                     return false;
                 }
-                if state.platform.accessibility() != platform::Permission::Granted {
+                if !state.platform.accessibility().works_somewhere() {
                     return false;
                 }
                 let settings = state.settings();
@@ -2074,8 +2074,7 @@ impl Reader {
     fn refresh_with_probe(&mut self, activated: bool) {
         // The metadata gates run through `with_state`, so headless tests take
         // the same branches as the app. Only the tray refresh needs the app.
-        let Some(granted) = self.with_state(|state| state.platform.accessibility() == platform::Permission::Granted)
-        else {
+        let Some(granted) = self.with_state(|state| state.platform.accessibility().works_somewhere()) else {
             return;
         };
         if !granted {
@@ -2136,6 +2135,12 @@ impl Reader {
             if self.observed.is_some() || self.field.is_some() {
                 log::info!("[gloss] as-you-type: skipped switched-off program {app_name:?}");
             }
+            self.forget_app(CompactHideReason::Privacy);
+            return;
+        }
+        // macOS keeps gloss out of this app: every read would fail and leave a
+        // grey badge. The menu bar and the check shortcut say why instead.
+        if self.with_state(|state| state.platform.app_blocked(frontmost)).unwrap_or(false) {
             self.forget_app(CompactHideReason::Privacy);
             return;
         }
@@ -7213,6 +7218,8 @@ mod reader_key_window_tests {
         secure: AtomicBool,
         secure_input: AtomicBool,
         permission: AtomicBool,
+        /// Access to some apps only, and not to the one in front.
+        blocked: AtomicBool,
         names: Mutex<HashMap<i32, String>>,
         /// Browser pids the extension currently owns. The writing gate and
         /// the ownership event read this instead of a native registry, so
@@ -7235,6 +7242,7 @@ mod reader_key_window_tests {
                 secure: AtomicBool::new(false),
                 secure_input: AtomicBool::new(false),
                 permission: AtomicBool::new(true),
+                blocked: AtomicBool::new(false),
                 names: Mutex::new(HashMap::from([(100, "Dia".to_owned()), (300, "Other".to_owned())])),
                 owned: Mutex::new(HashSet::new()),
                 fake_text: Mutex::new(None),
@@ -7285,7 +7293,13 @@ mod reader_key_window_tests {
             let _ = app;
             panic!("must not activate apps")
         }
+        fn app_blocked(&self, _: FocusedApp) -> bool {
+            self.blocked.load(Ordering::SeqCst)
+        }
         fn accessibility(&self) -> Permission {
+            if self.blocked.load(Ordering::SeqCst) {
+                return Permission::Partial;
+            }
             if self.permission.load(Ordering::SeqCst) { Permission::Granted } else { Permission::Missing }
         }
         fn selected_text(&self) -> Option<String> {
@@ -8013,6 +8027,18 @@ mod reader_key_window_tests {
         fix.nothing();
         assert_eq!(fix.reader.last_compact_hide, Some(CompactHideReason::Privacy));
         assert!(fix.reader.field.is_none());
+    }
+
+    #[test]
+    fn an_app_macos_keeps_gloss_out_of_shows_nothing_but_is_named_in_the_menu() {
+        let mut fix = Fixture::session(false);
+        fix.stub.blocked.store(true, Ordering::SeqCst);
+        fix.reader.refresh();
+        assert!(fix.reader.field.is_none(), "no badge and no grey badge there");
+        assert!(fix.reader.front.is_none());
+        assert_eq!(lock(&fix.state.current_program).as_deref(), Some("Dia"));
+        // An allowed app keeps working with the same partial access.
+        assert!(Reader::surface_allowed(&fix.state, "Dia"));
     }
 
     /// A reported owned browser holds without any DOM field marker: the

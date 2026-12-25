@@ -13,6 +13,7 @@ import type { KeyProblem } from "@/shared/provider-key-copy";
 import { readDraft, saveDraft } from "./draft";
 import { LanguageNote } from "./language-note";
 import { DictateButton } from "./dictate-button";
+import { respectDictionary } from "@/shared/writing/dictionary";
 import { canUndo, createDoc, editorReducer, planSafeFixes, reportApplied } from "./editor-reducer";
 import { InlinePopover } from "./inline-popover";
 import { pickSuggestion, popoverReducer, sortedIndex, suggestionForCaret, type PopoverState } from "./popover-state";
@@ -118,6 +119,11 @@ export type EditorScreenProps = {
   dictate?: Dictate;
 };
 
+// AI answers do not know the learner's dictionary, so its words come out here.
+function withoutOwnWords(suggestions: Suggestion[]): Suggestion[] {
+  return respectDictionary(suggestions, getPersonalDictionarySnapshot());
+}
+
 export function EditorScreen({
   initialText = "",
   draftOwner = null,
@@ -174,6 +180,8 @@ export function EditorScreen({
     getPersonalDictionarySnapshot,
     getEmptyPersonalDictionarySnapshot,
   );
+  // Words the learner added, here or in another place, are no longer marked.
+  useEffect(() => dispatch({ type: "respectDictionary", words: dictionaryWords }), [dictionaryWords]);
   const [learningState, setLearningState] = useState<{ text: string; status: LearningStatus }>({ text: "", status: "idle" });
   const reviewedFlags = useRef(new Set<string>());
   const lastManualCheck = useRef<string | null>(null);
@@ -629,12 +637,12 @@ export function EditorScreen({
     const suggestion = doc.suggestions.find((s) => s.id === id);
     if (!suggestion || suggestion.source !== "local" || !suggestion.candidates?.length) return;
     if (addPersonalDictionaryWord(suggestion.original) === null) {
-      showNotice("This word could not be added to the browser dictionary.");
+      showNotice("This word could not be added to the dictionary.");
       return;
     }
     dispatch({ type: "dismiss", id });
     setActiveId(null);
-    showNotice(`Added ${suggestion.original} to your browser dictionary.`);
+    showNotice(`Added ${suggestion.original} to your dictionary.`);
   };
 
   const dismiss = (id: string) => {
@@ -774,7 +782,7 @@ export function EditorScreen({
     send: checkSentences ?? (async () => ({ ok: false, reason: "unavailable" as const })),
     onSuggestions: (text, suggestions, remoteIds) => {
       if (remoteIds) for (const [local, remote] of remoteIds) remoteIdsRef.current.set(local, remote);
-      if (docRef.current.text === text) dispatch({ type: "receive", source: "ai", forText: text, suggestions });
+      if (docRef.current.text === text) dispatch({ type: "receive", source: "ai", forText: text, suggestions: withoutOwnWords(suggestions) });
     },
     onChecksLeft: (n) => { if (n !== undefined) noteChecksUsed(n); },
     onFailure: (reason) => { setStatus(reason === "quota" ? "quota" : reason === "unavailable" ? "unavailable" : "failed"); },
@@ -853,7 +861,7 @@ export function EditorScreen({
         showNotice("That sentence changed while we were looking at it.");
         return;
       }
-      const placed = offsetSuggestions(outcome.suggestions, where.start);
+      const placed = offsetSuggestions(withoutOwnWords(outcome.suggestions), where.start);
       dispatch({ type: "receiveSentence", sentenceText: flag.text, start: where.start, end: where.end, suggestions: placed });
       if (placed.length === 0) {
         showNotice("Nothing to change in that sentence.");
@@ -982,13 +990,14 @@ export function EditorScreen({
     if (drop !== textIntent?.getDropVersion()) return;
     if (outcome.ok) {
       lastManualCheck.current = text;
+      const found = withoutOwnWords(outcome.suggestions);
       if (selection) {
-        dispatch({ type: "receiveSentence", sentenceText: text, ...selection, suggestions: offsetSuggestions(outcome.suggestions, selection.start) });
+        dispatch({ type: "receiveSentence", sentenceText: text, ...selection, suggestions: offsetSuggestions(found, selection.start) });
       } else {
-        dispatch({ type: "receive", source: "ai", forText: text, suggestions: outcome.suggestions });
+        dispatch({ type: "receive", source: "ai", forText: text, suggestions: found });
       }
       setStatus("idle");
-      setCheckedClean(!selection && outcome.suggestions.length === 0);
+      setCheckedClean(!selection && found.length === 0);
       noteChecksUsed(outcome.checksLeft);
       // The whole text was just looked at; sentence badges for it would repeat that.
       for (const flag of detector.flagsFor(document, holdRanges, localRanges)) {

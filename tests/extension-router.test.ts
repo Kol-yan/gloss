@@ -1,3 +1,4 @@
+import { readDictionaryWords, writeDictionaryWordOperation } from "../extension/lib/dictionary.mjs";
 import { describe, expect, it, vi } from "vitest";
 import { createApi, errorFromResponse, readSuggestions, readWords } from "../extension/lib/api.mjs";
 import { createRouter, MAX_CHECKS_PER_MINUTE, saveToast, selectionToast } from "../extension/lib/router.mjs";
@@ -7,9 +8,7 @@ import {
   normalizeSite,
   pageChecks,
   readSettings,
-  readDictionaryWords,
   withSiteChecks,
-  writeDictionaryWordOperation,
   writeSettingsOperation,
 } from "../extension/lib/settings.mjs";
 import { accountLines, checksLine, highlightLine } from "../extension/lib/status.mjs";
@@ -1217,14 +1216,14 @@ describe("extension settings", () => {
     let stored: Record<string, unknown> = { ...DEFAULT_SETTINGS, checksOffSites: [], dictionaryWords: [] };
     const storage = {
       async get(defaults: Record<string, unknown>) { return { ...defaults, ...stored }; },
-      async set(next: Record<string, unknown>) { stored = { ...next }; },
+      async set(next: Record<string, unknown>) { stored = { ...stored, ...next }; },
     };
 
     await expect(writeDictionaryWordOperation("Somthing", "add", storage))
-      .resolves.toMatchObject({ ok: true, words: ["somthing"] });
+      .resolves.toMatchObject({ ok: true, words: ["Somthing"] });
     await writeSettingsOperation({ checksEnabled: false }, storage);
-    expect(stored.dictionaryWords).toEqual(["somthing"]);
-    expect(await readDictionaryWords(storage)).toEqual(["somthing"]);
+    expect(stored.dictionaryWords).toEqual(["Somthing"]);
+    expect(await readDictionaryWords(storage)).toEqual(["Somthing"]);
     await expect(writeDictionaryWordOperation("somthing", "remove", storage))
       .resolves.toMatchObject({ ok: true, words: [] });
     expect(await readDictionaryWords(storage)).toEqual([]);
@@ -1276,7 +1275,7 @@ describe("extension settings", () => {
       writeSettingsOperation({ checksOffSite: { host: "mail.example", off: true } }, storage),
     ]);
 
-    expect(globalSetting.ok).toBe(true);
+    expect(globalSetting).toMatchObject({ ok: true });
     expect(siteSetting).toMatchObject({
       ok: true,
       settings: { checksEnabled: false, checksOffSites: ["mail.example"] },

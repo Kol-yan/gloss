@@ -3,8 +3,10 @@ import { accountLines, checksLine, extensionSwitchLine, highlightLine } from "./
 import { brandFragment } from "./lib/brand.mjs";
 import { displayVersion } from "./lib/compat.mjs";
 import { extensionApi } from "./lib/extension-api.mjs";
+import { followAppearance } from "./lib/theme.mjs";
 
 const ext = extensionApi.api;
+followAppearance();
 const $ = (id) => document.getElementById(id);
 const browserChecks = $("browser-checks");
 const browserChecksStatus = $("browser-checks-status");

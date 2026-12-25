@@ -1,0 +1,18 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "first-run",
+  "description": "The access steps and the first try. Its sample text is checked inside the page.",
+  "windows": [
+    "first-run"
+  ],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "allow-first-run-close",
+    "allow-first-run-state",
+    "allow-login-item-state",
+    "allow-open-accessibility-settings",
+    "allow-open-app-link",
+    "allow-set-open-at-login"
+  ]
+}

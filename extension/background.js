@@ -12,6 +12,7 @@ import {
 import { createApi, isLoopbackOrigin } from "./lib/api.mjs";
 import { extensionVersion } from "./lib/compat.mjs";
 import {
+  MAC_APP_GENERAL_URL,
   MAC_APP_PROVIDERS_URL,
   MAC_APP_WRITING_FALLBACK_URL,
   macAppResponding,
@@ -20,14 +21,13 @@ import {
   waitForMacApp,
 } from "./lib/open-settings.mjs";
 import { markDismissedFindings, writeDismissedFindings } from "./lib/dismissals.mjs";
+import { readDictionaryWords, syncDictionary, writeDictionaryWordOperation } from "./lib/dictionary.mjs";
 import { createNativeLink } from "./lib/native-link.mjs";
 import { createRouter, saveToast, selectionToast } from "./lib/router.mjs";
 import {
   DEFAULT_SETTINGS,
   normalizeSite,
-  readDictionaryWords,
   readSettings,
-  writeDictionaryWordOperation,
   writeSettingsOperation,
 } from "./lib/settings.mjs";
 import { getHarperInitializationCount, handleLocalCheck } from "./writing-local-checker.js";
@@ -61,6 +61,7 @@ const macLink = createNativeLink({
     // and an error from before no longer holds checks back.
     forgetEngine();
     router.reset();
+    void syncWithMac(true);
   },
 });
 
@@ -209,6 +210,49 @@ ext.alarms?.onAlarm?.addListener((alarm) => {
   }).catch(() => undefined);
 });
 
+// The dictionary is one list with gloss for Mac, and the look is chosen there. This browser reads it again at
+// most this often while the person writes.
+const DICTIONARY_SYNC_MS = 5_000;
+let dictionarySyncedAt = 0;
+let dictionarySyncing = null;
+let dictionarySyncAgain = false;
+
+function syncWithMac(now = false) {
+  if (dictionarySyncing) {
+    // A change made during a sync goes out right after it.
+    dictionarySyncAgain ||= now;
+    return dictionarySyncing;
+  }
+  if (!now && Date.now() - dictionarySyncedAt < DICTIONARY_SYNC_MS) return Promise.resolve(false);
+  dictionarySyncedAt = Date.now();
+  const sync = async () => {
+    const { appOrigin } = await readStoredSettings();
+    if (!engineDiscoveryAllowed(appOrigin)) return false;
+    const { origin } = await currentEngine();
+    if (!origin) return false;
+    // The look chosen in the app. Pages follow the stored value.
+    const look = await serverApi.appearance({ origin });
+    if (look.ok) {
+      const { appearance } = await ext.storage.local.get({ appearance: "system" });
+      if (appearance !== look.appearance) await ext.storage.local.set({ appearance: look.appearance });
+    }
+    return syncDictionary((change) => serverApi.dictionary(change, { origin }), ext.storage.local);
+  };
+  dictionarySyncing = sync().catch(() => false).finally(() => {
+    dictionarySyncing = null;
+    if (!dictionarySyncAgain) return;
+    dictionarySyncAgain = false;
+    void syncWithMac(true);
+  });
+  return dictionarySyncing;
+}
+
+async function changeDictionary(word, operation) {
+  const answer = await writeDictionaryWordOperation(word, operation);
+  if (answer.ok) void syncWithMac(true);
+  return answer;
+}
+
 const router = createRouter({
   api, extensionId: ext.runtime.id, getSettings, getKnownSettings, randomToken: () => crypto.randomUUID(), epochStorage: ext.storage.local,
   sessionStorage: ext.storage.session,
@@ -246,7 +290,7 @@ async function closeLaunchTab(tab) {
 }
 
 async function openSettings(target = "settings") {
-  const appUrl = target === "fallback" ? MAC_APP_WRITING_FALLBACK_URL : MAC_APP_PROVIDERS_URL;
+  const appUrl = { fallback: MAC_APP_WRITING_FALLBACK_URL, mac: MAC_APP_GENERAL_URL }[target] ?? MAC_APP_PROVIDERS_URL;
   const appWasRunning = await macAppResponding();
   let handoffTab;
   try {
@@ -351,6 +395,7 @@ async function respond(message, sender) {
     const access = await router.authorizeLocal(sender);
     if (!access.ok) return { ok: false, error: access.error };
     try {
+      void syncWithMac();
       const dictionaryWords = await readDictionaryWords(ext.storage.local);
       const checked = await handleLocalCheck({ ...message, dictionaryWords });
       const result = checked.ok ? {
@@ -371,17 +416,18 @@ async function respond(message, sender) {
 
   if (message?.type === "dictionary.list") {
     if (!optionsPage(sender)) return { ok: false, error: "invalid" };
+    await syncWithMac(true);
     return { ok: true, words: await readDictionaryWords(ext.storage.local) };
   }
 
   if (message?.type === "dictionary.remove") {
     if (!optionsPage(sender)) return { ok: false, error: "invalid" };
-    return writeDictionaryWordOperation(message.word, "remove");
+    return changeDictionary(message.word, "remove");
   }
 
   if (message?.type === "dictionary.add") {
-    if (!websiteFrame(sender)) return { ok: false, error: "invalid" };
-    return writeDictionaryWordOperation(message.word, "add");
+    if (!websiteFrame(sender) && !optionsPage(sender)) return { ok: false, error: "invalid" };
+    return changeDictionary(message.word, "add");
   }
 
   if (message?.type === "dismissed-findings") {
@@ -411,6 +457,7 @@ async function respond(message, sender) {
     if (message.target === "options") await showOptions();
     else if (message.target === "settings") await openSettings();
     else if (message.target === "fallback") await openSettings("fallback");
+    else if (message.target === "mac") await openSettings("mac");
     else if (message.target === "app") await openApp("/");
     else if (message.target === "sign-in") await openApp("/onboarding");
     else if (message.target === "words") await openApp("/words");
