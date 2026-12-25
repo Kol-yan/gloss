@@ -421,6 +421,7 @@ export function createApi({ fetch, resolveOrigin, randomId, version = "", platfo
           textHash,
           suggestions: readSuggestions(text, result.data.suggestions),
           unknown,
+          outdated: readUnknown(result.data.outdated ?? [], sentences.length) ?? [],
           ...readRevisions(result.data),
         };
       }

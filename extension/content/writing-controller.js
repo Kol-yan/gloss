@@ -774,7 +774,8 @@
         state.checkSession.defer(batch);
         return;
       }
-      state.checkSession.complete(batch, answer.suggestions, answer.textHash, unknown);
+      state.checkSession.complete(batch, answer.suggestions, answer.textHash, unknown,
+        unknownIndices(answer.outdated, batch.sentences.length) ?? []);
       const unknownSet = new Set(unknown);
       batch.sentences.forEach((text, index) => {
         if (!unknownSet.has(index) && answer.contextToken) state.checkSentenceTokens.set(text, answer.contextToken);
@@ -903,7 +904,8 @@
     });
     const locals = state.localFindingsText === state.text
       ? state.localFindings : state.doc.suggestions.filter(visibleWithoutIdentity);
-    const merged = G.mergeCheckSuggestions(state.text, locals, model);
+    // A dismissed correction no longer holds back the AI wording of its sentence.
+    const merged = G.mergeCheckSuggestions(state.text, locals, model, (item) => state.refused.has(G.suggestionKey(item)));
     state.doc = G.editorReducer(state.doc, {
       type: "receive", source: "ai", forText: state.text, suggestions: merged.filter((item) => item.source === "ai"),
     });
@@ -1771,6 +1773,23 @@
       else if (code === "provider_key_missing") problemLine({ kind: "key_missing" }, null, "settings");
       else if (code === "model_not_selected") problemLine({ kind: "no_model" }, null, "settings");
     };
+    // Why AI does not answer now; true when there is such a line.
+    const aiProblem = () => {
+      if (state.providerPause && state.providerPause.retryAt > Date.now()) {
+        problemLine({
+          kind: "paused",
+          retryAtMs: state.providerPause.retryAt,
+          fallbackConfigured: state.providerPause.fallbackConfigured,
+          task: state.providerPause.task,
+        }, null, "fallback");
+      } else if (state.aiSetupFailure) setupProblem(state.aiSetupFailure);
+      else if (["quota", "quota_exceeded", "budget_exhausted"].includes(state.checkError)) problemLine({ kind: "quota" });
+      else if (state.checkError && state.checkError !== "ai_disabled") {
+        problemLine({ kind: "check_failed" });
+        retryCheck = true;
+      }
+      return statusLine !== null;
+    };
     if (tab === "checks" && state.localStatus === "pending") status = "Checking this field on your device…";
     else if (tab === "checks" && state.localStatus === "unavailable") problemLine({ kind: "device_unavailable" });
     else if (UPDATE_NEEDED.has(state.personalStatus)) {
@@ -1786,29 +1805,34 @@
     else if (!identityFresh) status = "Checking your account…";
     else if (tab !== "checks" && state.personalStatus === "signed_out") problemLine({ kind: "signed_out" }, null, "sign-in");
     else if (tab !== "checks" && state.personalStatus === "unavailable") offline();
-    else if (tab !== "learning" && state.providerPause && state.providerPause.retryAt > Date.now()) {
-      problemLine({
-        kind: "paused",
-        retryAtMs: state.providerPause.retryAt,
-        fallbackConfigured: state.providerPause.fallbackConfigured,
-        task: state.providerPause.task,
-      }, null, "fallback");
-    } else if (state.aiSetupFailure && tab !== "learning") {
-      setupProblem(state.aiSetupFailure);
-    } else if (tab !== "learning" && state.checkError && state.checkError !== "ai_disabled") {
-      if (["quota", "quota_exceeded", "budget_exhausted"].includes(state.checkError)) {
-        problemLine({ kind: "quota" });
-      } else {
-        problemLine({ kind: "check_failed" });
-        retryCheck = true;
-      }
-    } else if (tab === "learning" && state.learningStatus === "pending") {
+    else if (tab !== "learning" && aiProblem()) { /* The line is set. */ }
+    else if (tab === "learning" && state.learningStatus === "pending") {
       status = "Looking for matches in changed sentences…";
     } else if (tab === "learning" && state.learningStatus === "quota") {
       problemLine({ kind: "quota" }, { id: "open-gloss", label: "Open gloss" }, "app");
     } else if (tab === "learning" && (state.learningStatus === "failed" || state.learningStatus === "unavailable")) offline();
-    state.problemDot = Boolean(statusLine && statusLine.severity !== "good")
-      || Boolean(state.providerPause && state.providerPause.retryAt > Date.now());
+    const statusAction = () => {
+      const [again, account, target] = [retryCheck, retryIdentity, statusActionTarget];
+      return () => {
+        // A deliberate retry repeats the check that failed, no more than that.
+        if (again && CONNECTION_ERRORS.has(state.checkError)) {
+          state.recheckOnConnect = true;
+          void refreshIdentity(state);
+        } else if (again) checkOwnSentences(state, state.wholeCheckFailed);
+        else if (account) void refreshIdentity(state);
+        else if (target) void sender({ type: "open", target });
+      };
+    };
+    const lasting = () => (statusLine && statusLine.severity !== "good" ? statusLine : null);
+    const tabLine = statusLine;
+    const runTabAction = statusAction();
+    // The badge and the card name the problem whatever tab is open, so a
+    // correction from this device is not taken for everything AI has to say.
+    if (!lasting() && identityFresh) aiProblem();
+    state.problem = lasting();
+    state.runProblemAction = statusAction();
+    state.problemDot = state.problem !== null;
+    statusLine = tabLine;
     reportProblemDot(state.problemDot);
     const empty = tab === "checks"
       ? "No local suggestions on this field."
@@ -1853,20 +1877,13 @@
       status,
       statusLine,
       problem: state.problemDot === true,
+      problemLine: state.problem ?? null,
       empty: !identityFresh || statusLine || suggestions.length || dismissedSuggestions.length ? "" : empty,
       canUndo: identityFresh && G.canUndo?.(state.doc) === true,
       undoFixAll: identityFresh && state.fixAllUndo ? { count: state.fixAllUndo.count } : null,
       applying: Boolean(state.applying || state.fixingAll),
     }, {
-      onStatusAction: () => {
-        // A deliberate retry repeats the check that failed, no more than that.
-        if (retryCheck && CONNECTION_ERRORS.has(state.checkError)) {
-          state.recheckOnConnect = true;
-          void refreshIdentity(state);
-        } else if (retryCheck) checkOwnSentences(state, state.wholeCheckFailed);
-        else if (retryIdentity) void refreshIdentity(state);
-        else if (statusActionTarget) void sender({ type: "open", target: statusActionTarget });
-      },
+      onStatusAction: runTabAction,
       onCheckAll: () => checkWholeText(state),
       onSetup: () => void sender({ type: "open", target: "settings" }),
       onOpen: () => void refreshIdentity(state),
@@ -2252,6 +2269,8 @@
       : null;
     const common = {
       hover: () => undefined,
+      status: state.problem ?? null,
+      statusAction: () => state.runProblemAction?.(),
       close: (options) => closeCard(options),
       // A card closed from the keyboard hands focus back to its field.
       returnFocus: () => {
@@ -2469,6 +2488,8 @@
     state.dismissedSuggestions.delete(id);
     state.refused.delete(dismissedKey);
     state.restored.add(dismissedKey);
+    // A correction that is back holds the AI wording of its sentence again.
+    if (identityFresh && suggestion.source === "local") applySessionResults(state);
     if (suggestion.decisionKey) unsentDismissals.delete(suggestion.decisionKey);
     storeDismissal(state, "forget", dismissedKey);
     if (entry.context) state.suggestionsContext.set(id, entry.context);
@@ -2511,13 +2532,14 @@
     if (applyCard?.suggestion.id === id) closeCard();
     postDismissal(state, suggestion);
     sendDecision(state, suggestion, "rejected", context);
+    if (identityFresh && suggestion.source === "local") applySessionResults(state);
     requestRender();
   }
 
   async function applySuggestion(state, id, replacementOverride) {
     if (!fieldStillValid(state) || state.applying) return;
     let suggestion = state.doc.suggestions.find((item) => item.id === id);
-    if (!suggestion || suggestion.origin === "learning" || suggestion.category === "expression") return;
+    if (!suggestion || suggestion.origin === "learning") return;
     if (replacementOverride !== undefined
       && (suggestion.source !== "local" || !suggestion.candidates?.includes(replacementOverride))) return;
     if (replacementOverride !== undefined) suggestion = { ...suggestion, replacement: replacementOverride };

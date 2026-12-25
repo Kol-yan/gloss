@@ -297,10 +297,12 @@
       ? shared.openSuggestionCount(model)
       : (Array.isArray(model?.compactItems) ? model.compactItems.length : 0);
     const checking = model?.scanning === true;
+    const problem = model?.problem === true ? model.problemLine ?? model.statusLine ?? null : null;
     const accessibleName = typeof shared?.badgeAccessibleName === "function"
-      ? shared.badgeAccessibleName(total)
+      ? shared.badgeAccessibleName(total, problem)
       : (total > 0 ? `Open gloss writing suggestions, ${total} open` : "Open gloss writing suggestions");
     shared?.renderBadgeFace?.(widget, { total, checking, problem: model?.problem === true });
+    widget.setAttribute("title", shared?.badgeTitle?.(problem) ?? "Open gloss writing suggestions");
     widget.setAttribute("aria-label", checking ? `${accessibleName}, checking` : accessibleName);
   }
 

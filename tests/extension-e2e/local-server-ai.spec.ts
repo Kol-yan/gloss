@@ -855,3 +855,85 @@ test("shows one recovery step for a failed AI request and exhausted quota", asyn
     await context?.close().catch(() => undefined);
   }
 });
+
+test("offers a clearer version of a heavy sentence by itself, and says why when AI cannot", async () => {
+  const appRequests: AppRequest[] = [];
+  const blockedRequests: string[] = [];
+  const mockedResponses = new Map<string, MockResponse>();
+  let context: BrowserContext | null = null;
+  let cdp: CDPSession | null = null;
+  // The simulated provider knows this sentence (MOCK_REWRITES).
+  const heavy = "Due to the fact that the supplier did not make the delivery of the parts on time, the installation has not been started yet.";
+  const clear = "Because the supplier did not deliver the parts on time, the installation has not started yet.";
+  const badgeSays = (text: string) => expect.poll(async () =>
+    Boolean(await findAxNode(cdp!, "button", (name) => name.startsWith("Open gloss writing suggestions") && name.includes(text))), { timeout: 30_000 }).toBe(true);
+  const card = () => expect.poll(async () => Boolean(await findAxNode(cdp!, "dialog", (name) => name === "Writing suggestion")), { timeout: 10_000 }).toBe(true);
+  const open = async () => {
+    const page = await context!.newPage();
+    await page.goto(`${fixtureOrigin}/textarea`, { waitUntil: "domcontentloaded" });
+    await page.locator("#field").evaluate((field: HTMLElement) => { field.style.height = "180px"; field.style.maxWidth = "100%"; });
+    await page.locator("#field").focus();
+    await expect(page.locator("gloss-writing-panel")).toBeAttached({ timeout: 15_000 });
+    cdp = await context!.newCDPSession(page);
+    await cdp.send("Accessibility.enable");
+    await cdp.send("DOM.enable");
+    return page;
+  };
+  // Rests the pointer on the first word, as a reader would.
+  const hoverFirstWord = async (page: Page) => {
+    const box = await page.locator("#field").boundingBox();
+    if (!box) throw new Error("The field is not visible");
+    await page.mouse.move(box.x + 40, box.y + 26, { steps: 5 });
+    await card();
+  };
+
+  try {
+    context = await launchBrowser(path.join(workspace, "rewrite-profile"));
+    await guardBrowserNetwork(context, appRequests, blockedRequests, mockedResponses);
+    const worker = await waitForWorker(context);
+    await saveServerAddress(context, extensionIdOf(worker), appOrigin);
+    blockedRequests.length = 0;
+    const appPage = await context.newPage();
+    await appPage.goto(`${appOrigin}/privacy`, { waitUntil: "domcontentloaded" });
+    expect(await appPage.evaluate(async () => (await fetch("/api/access/guest", {
+      method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: "{}",
+    })).status)).toBe(200);
+    await appPage.close();
+
+    const page = await open();
+    await typeFixtureText(page, "#field", heavy);
+    await badgeSays("1 open");
+    await captureState(page, "rewrite-underline");
+    await hoverFirstWord(page);
+    await captureState(page, "rewrite-card");
+    await page.mouse.move(5, 5);
+    await page.keyboard.press("Escape");
+    await openPanel(cdp!);
+    await captureState(page, "rewrite-window");
+    const paid = appRequests.filter((request) => request.path === "/api/proofread" && !isMemoryOnly(request.body)
+      && (bodyText(request.body) === heavy || bodySentences(request.body).includes(heavy)));
+    expect(paid, "one request for the finished sentence").toHaveLength(1);
+    await clickAxNode(cdp!, "button", (name) => name.startsWith("Accept suggestion 1"));
+    await expect(page.locator("#field")).toHaveValue(clear);
+    await cdp!.detach();
+    await page.close();
+
+    mockedResponses.set("/api/proofread", { status: 429, body: { error: {
+      code: "rate_limited", message: "Please wait.", retryAt: Date.now() + 4 * 3_600_000,
+      scope: "provider", provider: "groq", task: "writing", fallbackConfigured: false,
+    } } });
+    const paused = await open();
+    await typeFixtureText(paused, "#field", "Recieve it today, please.");
+    await badgeSays("AI paused");
+    await hoverFirstWord(paused);
+    await captureState(paused, "ai-paused-card");
+    await paused.mouse.move(5, 5);
+    await paused.keyboard.press("Escape");
+    await openPanel(cdp!);
+    await captureState(paused, "ai-paused-window");
+    expect(blockedRequests, "the test must not reach a remote origin or provider").toEqual([]);
+  } finally {
+    await (cdp as CDPSession | null)?.detach().catch(() => undefined);
+    await context?.close().catch(() => undefined);
+  }
+});

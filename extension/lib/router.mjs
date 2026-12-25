@@ -731,7 +731,10 @@ export function createRouter({
       // Decisions the server already recorded for this answer's suggestion
       // ids, whichever field binding made them.
       decisions: new Map(),
-      ...(memoryOnly ? { unknown: Array.isArray(result.unknown) ? [...result.unknown] : [] } : {}),
+      ...(memoryOnly ? {
+        unknown: Array.isArray(result.unknown) ? [...result.unknown] : [],
+        outdated: Array.isArray(result.outdated) ? [...result.outdated] : [],
+      } : {}),
     };
     // A new field can refresh a partial lookup while the original field is
     // still showing actionable fixes. Keep its binding until the LRU evicts
@@ -748,7 +751,8 @@ export function createRouter({
     // A paid check is served only by a complete answer: a paid entry (no
     // unknown) or a full memory-only hit. A partial memory entry never
     // satisfies a paid check.
-    return entry.unknown === undefined || entry.unknown.length === 0;
+    // Nor does one that still holds answers of the previous prompt.
+    return entry.unknown === undefined || (entry.unknown.length === 0 && !entry.outdated?.length);
   }
 
   function hasFieldBinding(key, page, fieldId) {
@@ -765,7 +769,7 @@ export function createRouter({
       textHash: entry.textHash,
       suggestions: entry.suggestions.filter((sug) => !sug?.decisionKey || !dismissedKeys.has(sug.decisionKey)),
       contextToken: token,
-      ...(unknown !== undefined ? { unknown } : {}),
+      ...(unknown !== undefined ? { unknown, outdated: [...(entry.outdated ?? [])] } : {}),
     };
   }
 
