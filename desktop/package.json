@@ -5,7 +5,7 @@
   "type": "module",
   "license": "AGPL-3.0-only",
   "dependencies": {
-    "harper.js": "3.0.0"
+    "harper.js": "3.2.0"
   },
   "scripts": {
     "dev": "vite",
@@ -15,9 +15,9 @@
     "tauri": "tauri"
   },
   "devDependencies": {
-    "@tauri-apps/cli": "2.12.4",
+    "@tauri-apps/cli": "2.13.1",
     "typescript": "5.9.3",
-    "vite": "8.3.5"
+    "vite": "8.4.5"
   },
   "engines": {
     "node": ">=22.12"
