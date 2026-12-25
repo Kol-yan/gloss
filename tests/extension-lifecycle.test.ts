@@ -343,6 +343,24 @@ describe("extension lifecycle boundaries", () => {
     expect(main.stopCount).toBe(0);
   });
 
+  it.each([["no runtime", {}], ["no id", { runtime: {} }], ["no api", null]])(
+    "does nothing on a page that finished loading after the extension was reloaded: %s", (_name, api) => {
+    const events: string[] = [];
+    const scope: Record<string, unknown> = {
+      document: {
+        addEventListener() { events.push("listen"); },
+        dispatchEvent() { events.push("dispatch"); },
+        querySelectorAll() { events.push("remove what the live copy drew"); return []; },
+      },
+      Event,
+      GlossExtensionApi: { api },
+    };
+    expect(() => runInNewContext(readFileSync("extension/content/main.js", "utf8"), scope)).not.toThrow();
+    expect(events).toEqual([]);
+    // The live copy may still start here.
+    expect(scope.glossStarted).toBeUndefined();
+  });
+
   it("stops ownership immediately when a send finds the extension orphaned", async () => {
     const main = createMainHarness();
     main.replies[0].resolve({ ok: true, checks: onChecks });
