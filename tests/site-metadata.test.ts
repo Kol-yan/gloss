@@ -12,7 +12,7 @@ afterEach(() => vi.unstubAllEnvs());
 describe("site metadata", () => {
   it("says in the title and the description what gloss is", () => {
     expect(metadata.title).toEqual({ absolute: "gloss — English grammar checker and vocabulary practice for Mac and Chrome" });
-    expect(metadata.description).toContain("English as a second language");
+    expect(metadata.description).toMatch(/^For everyone who writes in English\. /);
   });
 
   it("lists only public pages, under the configured address", async () => {

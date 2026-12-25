@@ -1,5 +1,5 @@
 import type { Page } from "@playwright/test";
-import { expect, saveExpression, test } from "./fixtures";
+import { expect, finishOnboardingSetup, joinAsNewLearner, saveExpression, test } from "./fixtures";
 
 test("saves an expression from a suggestion and lists it", async ({ editor, page }) => {
   await page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "My words" }).click();
@@ -26,10 +26,25 @@ test("saves an expression from a suggestion and lists it", async ({ editor, page
   await expect(item).toContainText("to find a solution to a problem");
   // Accepting a suggestion is help, not knowledge, and is recorded as such.
   await expect(item).toContainText("Used with help");
-  await expect(item).toContainText("Used on your own: 0 of 2");
-  const activeRule = page.getByText("A word becomes active after you use it on your own twice, at least three days apart.", { exact: true });
-  await expect(activeRule).toHaveCount(1);
+  // An unused word has no progress line, and the rule waits behind the "?".
+  await expect(item).not.toContainText("Used on your own:");
+  const activeRule = page.getByText("A word becomes active after you use it on your own twice, at least three days apart.");
+  await expect(activeRule).toHaveCount(0);
+  await page.getByRole("button", { name: "How do words become active?" }).click();
   await expect(activeRule).toBeVisible();
+});
+
+test("practice these words opens a round of the words in Next up", async ({ page }) => {
+  await joinAsNewLearner(page);
+  await finishOnboardingSetup(page);
+  await page.goto("/expressions");
+  const nextUp = page.getByRole("region", { name: "Next up" });
+  await expect(nextUp.getByRole("listitem").first()).toBeVisible();
+  const listed = await nextUp.getByRole("listitem").count();
+  const prepared = page.waitForResponse((response) => response.url().endsWith("/api/practice/sessions") && response.request().method() === "POST");
+  await nextUp.getByRole("link", { name: /Practice th(ese words|is word)/ }).click();
+  await expect(page).toHaveURL(/\/practice\?expressions=/);
+  expect((await (await prepared).json()).total).toBe(listed);
 });
 
 test("practice now from my words opens the new practice with that word in the round", async ({ editor, page }) => {
@@ -81,4 +96,38 @@ test("practice now from my words opens the new practice with that word in the ro
   }
   await expect(summaryHeading).toBeVisible();
   await expect(session).toContainText("resolve");
+});
+
+test("the header keeps one line and the word row stays low on a phone", async ({ page }) => {
+  await joinAsNewLearner(page);
+  await finishOnboardingSetup(page);
+  await page.goto("/expressions");
+  await expect(page.getByRole("heading", { name: "My words", level: 1 })).toBeVisible();
+  for (const width of [320, 360, 390, 430]) {
+    await page.setViewportSize({ width, height: 844 });
+    const header = page.getByRole("banner").first();
+    expect((await header.boundingBox())!.height, `header at ${width}`).toBeLessThan(60);
+    const settings = (await header.getByRole("link", { name: "Settings" }).boundingBox())!;
+    expect(settings.x + settings.width, `Settings at ${width}`).toBeLessThanOrEqual(width);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth), `page at ${width}`).toBeLessThanOrEqual(width);
+  }
+  await page.setViewportSize({ width: 390, height: 844 });
+  // Three lines: the word with its sound, the meaning, the state.
+  const row = page.getByRole("list", { name: "Your words" }).getByRole("listitem").first();
+  expect((await row.boundingBox())!.height).toBeLessThan(135);
+});
+
+test("each label of the word line starts over its own zone", async ({ page }) => {
+  for (const width of [390, 1280, 1680]) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto("/");
+    const label = (await page.locator("#content .landing-river .wl-labels b", { hasText: "Active" }).boundingBox())!;
+    const zone = (await page.locator("#content .landing-river .wl-zone.is-active").boundingBox())!;
+    expect(label.x - zone.x, `at ${width}`).toBeGreaterThanOrEqual(0);
+    expect(label.x - zone.x, `at ${width}`).toBeLessThan(24);
+    // The other label lines up with the column of text above it.
+    const passive = (await page.locator("#content .landing-river .wl-labels b", { hasText: "Passive" }).boundingBox())!;
+    const heading = (await page.getByRole("heading", { name: "Turn the words you know into words you use." }).boundingBox())!;
+    expect(Math.abs(passive.x - heading.x), `at ${width}`).toBeLessThan(2);
+  }
 });
