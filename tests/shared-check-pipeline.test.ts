@@ -678,10 +678,23 @@ describe("merge of local and model fixes", () => {
 
   it("keeps unrelated local fixes and spacing when a model fix sits elsewhere", () => {
     const text = "She  go to work. I want to explain you the situation.";
-    const spacing = fix("local-space", "local", 3, "  ", " ", { category: "style" });
+    const spacing = fix("local-space", "local", 3, "  ", " ");
     const model = fix("ai-explain", "ai", text.indexOf("you the situation"), "you the situation", "the situation to you");
     const merged = mergeCheckSuggestions(text, [spacing], [model]);
     expect(merged.map((s) => s.id)).toEqual(["local-space", "ai-explain"]);
+  });
+
+  it("leaves the comma of a short remark alone, and still stops one between two clauses", () => {
+    const stop = (text: string, original: string, replacement: string): string[] => {
+      const start = text.indexOf(original);
+      const model: Suggestion = { id: "stop", source: "ai", category: "error", start, end: start + original.length, original, replacement, reason: "Comma splice.", meaning: null, meaningChange: false };
+      return mergeCheckSuggestions(text, [], [model]).map((shown) => shown.id);
+    };
+    expect(stop("Sounds good, see you at 6.", ", see", ". See")).toEqual([]);
+    expect(stop("The food was fine, nothing special.", ",", ";")).toEqual([]);
+    expect(stop("Order a cake for Marta, she is turning 40.", ",", ";")).toEqual(["stop"]);
+    expect(stop("Ring the plumber, the water is leaking.", ", the", ". The")).toEqual(["stop"]);
+    expect(stop("Sounds good, sea you at 6.", ", sea", ", see")).toEqual(["stop"]);
   });
 
   it("keeps a word to learn back while a mistake is in its words", () => {

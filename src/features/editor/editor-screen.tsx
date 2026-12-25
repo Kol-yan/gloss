@@ -13,6 +13,8 @@ import type { KeyProblem } from "@/shared/provider-key-copy";
 import { readDraft, saveDraft } from "./draft";
 import { LanguageNote } from "./language-note";
 import { DictateButton } from "./dictate-button";
+import { AdviceCheck } from "@/shared/writing/advice-check";
+import { mergeCheckSuggestions } from "@/shared/writing/check-pipeline";
 import { respectDictionary } from "@/shared/writing/dictionary";
 import { canUndo, createDoc, editorReducer, planSafeFixes, reportApplied } from "./editor-reducer";
 import { InlinePopover } from "./inline-popover";
@@ -161,7 +163,7 @@ export function EditorScreen({
   practiceHref = "/practice",
   dictate,
 }: EditorScreenProps) {
-  const [doc, dispatch] = useReducer(editorReducer, undefined, () => createDoc(initialText, initialSuggestions));
+  const [held, dispatch] = useReducer(editorReducer, undefined, () => createDoc(initialText, initialSuggestions));
   const [activeId, setActiveId] = useState<string | null>(null);
   const [status, setStatus] = useState<CheckStatus>(initialCheckStatus);
   // Set by a finished check; until then the number from the page is used.
@@ -180,6 +182,20 @@ export function EditorScreen({
     getPersonalDictionarySnapshot,
     getEmptyPersonalDictionarySnapshot,
   );
+  // The same rules as in the extension and the Mac app decide what of the
+  // findings is shown. Advice whose own text needs a fix is left out here.
+  const [adviceSeen, setAdviceSeen] = useState(0);
+  const advice = useMemo(() => (checkLocal
+    ? new AdviceCheck(async (text) => checkLocal(text, []), () => setAdviceSeen((seen) => seen + 1)) : null), [checkLocal]);
+  const doc = useMemo(() => {
+    const { text, suggestions } = held;
+    const cloud = suggestions.filter((s) => s.source === "ai");
+    const ready = advice ? advice.review(text, cloud, dictionaryWords)
+      .filter((s) => cloud.some((raw) => raw.id === s.id && raw.replacement === s.replacement)) : cloud;
+    return { ...held, suggestions: mergeCheckSuggestions(text, suggestions.filter((s) => s.source === "local"), ready, undefined, dictionaryWords) };
+    // adviceSeen changes when the device check of a piece of advice is done.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [held, advice, adviceSeen, dictionaryWords]);
   // Words the learner added, here or in another place, are no longer marked.
   useEffect(() => dispatch({ type: "respectDictionary", words: dictionaryWords }), [dictionaryWords]);
   const [learningState, setLearningState] = useState<{ text: string; status: LearningStatus }>({ text: "", status: "idle" });
