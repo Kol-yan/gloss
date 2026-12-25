@@ -92,8 +92,9 @@ export default function PrivacyPage() {
           <li><strong>Add to My words</strong> sends the word or phrase you selected and, when available,
             the surrounding sentence (up to 200 characters). The server can save that sentence with the
             word and send both to a model provider to suggest a meaning. Apply and Dismiss send your choice.</li>
-          <li>The extension stores only its settings, your local dictionary and coded marks of dismissed on-device suggestions
-            on your device. The settings are the server address, whether checks are on and the sites where you turned
+          <li>The extension stores only its settings, your dictionary and coded marks of dismissed on-device suggestions
+            on your device. With gloss for Mac the dictionary is one list with the app: the words go to gloss on the same Mac,
+            and never to a website, another server or a model provider. The settings are the server address, whether checks are on and the sites where you turned
             them off. The marks do not contain your words.</li>
           <li><strong>Check with gloss</strong> puts the selected text in the address of a new tab, so your browser
             history may keep it.</li>

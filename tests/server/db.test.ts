@@ -37,6 +37,7 @@ describe("openDatabase", () => {
         "daily_word_days",
         "daily_words",
         "detect_runs",
+        "dictionary_words",
         "erase_ops",
         "erase_requests",
         "erase_state",
@@ -137,6 +138,7 @@ describe("openDatabase", () => {
       "0044_practice_quota.sql",
       "0045_check_languages.sql",
       "0046_known_words.sql",
+      "0047_dictionary.sql",
     ]);
     const again = openDatabase(temp.path);
     expect(migrate(again)).toEqual([]);
@@ -184,6 +186,7 @@ describe("openDatabase", () => {
         "0044_practice_quota.sql",
         "0045_check_languages.sql",
         "0046_known_words.sql",
+        "0047_dictionary.sql",
       ]);
       expect(migrate(db, source)).toEqual([]);
       expect(db.prepare("SELECT id, quota_profile FROM learners WHERE id = ?").get(learnerId))
@@ -275,6 +278,7 @@ describe("openDatabase", () => {
         "0044_practice_quota.sql",
         "0045_check_languages.sql",
         "0046_known_words.sql",
+        "0047_dictionary.sql",
       ]);
       expect(db.prepare("SELECT * FROM guest_enrollments").get()).toEqual({
         id: "old-guest", ip_hash: "network-hash", created_at: "2026-11-04T12:00:00.000Z", source: "web",
@@ -358,6 +362,7 @@ describe("openDatabase", () => {
         "0044_practice_quota.sql",
         "0045_check_languages.sql",
         "0046_known_words.sql",
+        "0047_dictionary.sql",
       ]);
       const preserved = db.prepare("SELECT * FROM evidence_events WHERE id = 'old'").get() as Record<string, unknown>;
       expect(preserved).toMatchObject({ ...before as object, document_id: null });
@@ -449,6 +454,7 @@ describe("openDatabase", () => {
         "0044_practice_quota.sql",
         "0045_check_languages.sql",
         "0046_known_words.sql",
+        "0047_dictionary.sql",
       ]);
       const learnerColumnsAfter = db.prepare("PRAGMA table_info(learners)").all() as { name: string }[];
       expect(learnerColumnsAfter.slice(0, learnerColumnsBefore.length)).toEqual(learnerColumnsBefore);
@@ -596,6 +602,7 @@ describe("openDatabase", () => {
         "0044_practice_quota.sql",
         "0045_check_languages.sql",
         "0046_known_words.sql",
+        "0047_dictionary.sql",
       ]);
 
       const row = db.prepare("SELECT * FROM check_runs WHERE id = 'run-old'").get() as Record<string, unknown>;
@@ -721,6 +728,7 @@ describe("openDatabase", () => {
         "0044_practice_quota.sql",
         "0045_check_languages.sql",
         "0046_known_words.sql",
+        "0047_dictionary.sql",
       ]);
       const row = db.prepare("SELECT * FROM check_runs WHERE id = 'pre-routing-run'").get() as Record<string, unknown>;
       expect(row).toMatchObject({

@@ -5,6 +5,7 @@ import { LOCAL_PROBLEMS } from "./local-model-copy";
 import { z } from "zod";
 import { MAX_IPA_LENGTH } from "@/lib/pronunciation";
 import { CHECK_LANGUAGES } from "@/shared/writing/check-languages";
+import { MAX_DICTIONARY_WORD_LENGTH, MAX_DICTIONARY_WORDS } from "@/shared/writing/dictionary";
 
 export const MAX_TEXT_LENGTH = 6000;
 export const MAX_DETECT_SENTENCES = 8;
@@ -79,6 +80,23 @@ export const CheckLanguagesResponse = CheckMemoryState.extend({
   available: z.array(z.object({ code: CheckLanguageCode, label: z.string() })),
 });
 export type CheckLanguagesResponse = z.infer<typeof CheckLanguagesResponse>;
+
+// The look chosen in gloss for Mac; "system" follows the computer.
+export const Appearance = z.enum(["system", "light", "dark"]);
+export type Appearance = z.infer<typeof Appearance>;
+export const AppearanceBody = z.object({ appearance: Appearance });
+
+// The learner's own dictionary, kept by the Mac app's engine. A change names
+// words to add and to remove; the answer is always the whole list. `id` tells
+// a client when it meets another list, which it then joins with its own.
+const DictionaryWord = z.string().min(1).max(MAX_DICTIONARY_WORD_LENGTH);
+export const DictionaryRequest = z.object({
+  add: z.array(DictionaryWord).max(MAX_DICTIONARY_WORDS).optional(),
+  remove: z.array(DictionaryWord).max(MAX_DICTIONARY_WORDS).optional(),
+}).strict();
+export type DictionaryRequest = z.infer<typeof DictionaryRequest>;
+export const DictionaryResponse = z.object({ id: z.string(), words: z.array(z.string()) });
+export type DictionaryResponse = z.infer<typeof DictionaryResponse>;
 
 export const CheckMemoryDismissed = CheckMemoryState.pick({ textEpoch: true, decisionsRevision: true }).extend({
   keys: z.array(DecisionKey),

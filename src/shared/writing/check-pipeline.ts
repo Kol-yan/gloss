@@ -12,6 +12,7 @@
 import type { Suggestion } from "../contracts";
 import { canApply, plainSpaces, splitSentences, type Sentence } from "./text";
 import { checkedSentenceStarts, DEFAULT_CHECK_LANGUAGES, normalizeCheckLanguages } from "./check-languages";
+import { respectDictionary } from "./dictionary";
 import { effectiveEditKey, sortSuggestions } from "./editor-reducer";
 import { correctedText, diffSentenceWords, sameWordsIgnoringPunctuation, whitespaceActionLabel, type WordPart } from "../suggestions/sentence-groups";
 import type { SentenceRange } from "./types";
@@ -502,14 +503,18 @@ export class SentenceCheckSession {
  *   a mistake and there is one thing to decide at a time.
  * - Unrelated local fixes and spacing pass through unchanged.
  * - Words to learn come after all of that: see `pickWords` and `quietHints`.
- * A fix `dismissed` names is gone, and so is the model's copy of it.
+ * A fix `dismissed` names is gone, and so is the model's copy of it. Words of
+ * the learner's own `dictionary` are never respelled, by a rule or by the AI.
  */
 export function mergeCheckSuggestions(
   text: string,
   allLocals: readonly Suggestion[],
   allModel: readonly Suggestion[],
   dismissed: (suggestion: Suggestion) => boolean = () => false,
+  dictionary: readonly string[] = [],
 ): Suggestion[] {
+  allLocals = respectDictionary(allLocals, dictionary);
+  allModel = respectDictionary(allModel, dictionary);
   const gone = [...allLocals, ...allModel].filter((s) => dismissed(s));
   const open = (s: Suggestion) => !gone.some((fix) => fix.origin === s.origin && sameEdit(fix, s));
   const locals = gone.length ? allLocals.filter(open) : allLocals;

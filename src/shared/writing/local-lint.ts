@@ -4,8 +4,12 @@
 import { englishOffsets } from "./check-languages";
 import { pastTimeReplacement } from "./past-time-agreement";
 import { touchesMeaning } from "./text";
+import { dictionaryKey, dictionaryKeys } from "./dictionary";
+import { editDistance, looksLikeFix } from "./word-distance";
 import { SPELLING_FREQUENCY_DATA } from "./spelling-frequency-words";
 import type { Suggestion, SuggestionCategory } from "@/shared/contracts";
+
+export { editDistance, looksLikeFix };
 
 export type RawFix =
   | { type: "replace"; text: string }
@@ -109,37 +113,6 @@ export function gluedToPunctuation(text: string, start: number, end: number): bo
   const left = GLUE.has(text[start - 1] ?? "") && isLetter(text[start - 2]);
   const right = GLUE.has(text[end] ?? "") && isLetter(text[end + 1]);
   return left || right;
-}
-
-// Optimal string alignment distance: insert, delete, substitute, and swap two
-// neighbours, each costing one.
-export function editDistance(a: string, b: string): number {
-  const rows = a.length + 1;
-  const cols = b.length + 1;
-  const d: number[][] = Array.from({ length: rows }, (_, i) => {
-    const row = new Array<number>(cols).fill(0);
-    row[0] = i;
-    return row;
-  });
-  for (let j = 0; j < cols; j++) d[0][j] = j;
-  for (let i = 1; i < rows; i++) {
-    for (let j = 1; j < cols; j++) {
-      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
-      d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + cost);
-      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) {
-        d[i][j] = Math.min(d[i][j], d[i - 2][j - 2] + 1);
-      }
-    }
-  }
-  return d[rows - 1][cols - 1];
-}
-
-// A spelling fix is only worth showing when it looks like the word the learner
-// meant: at most 2 edits for words up to 6 letters, 3 up to 10, 4 beyond.
-export function looksLikeFix(word: string, candidate: string): boolean {
-  const from = word.toLowerCase();
-  const limit = from.length <= 6 ? 2 : from.length <= 10 ? 3 : 4;
-  return editDistance(from, candidate.toLowerCase()) <= limit;
 }
 
 type Candidate = { start: number; end: number; original: string; replacement: string };
@@ -462,8 +435,7 @@ function isCodeAt(ranges: readonly TextRange[], start: number, end: number): boo
 }
 
 function ignoredByDictionary(original: string, words: readonly string[]): boolean {
-  const word = original.normalize("NFC").toLocaleLowerCase("en");
-  return words.some((entry) => typeof entry === "string" && entry.normalize("NFC").trim().toLocaleLowerCase("en") === word);
+  return dictionaryKeys(words).has(dictionaryKey(original));
 }
 
 function ignoreSpelling(text: string, start: number, end: number, original: string, dictionaryWords: readonly string[]): boolean {
