@@ -19,6 +19,17 @@ import { MOCK_DEFAULT_DELAY_MS } from "@/server/models/mock-provider";
 // runtime; it is not a credential and never leaves the test process.
 const VISITOR_KEY = `sk-or-v1-${"journey".repeat(8)}`;
 
+// After a restart the new page can be visible before it reacts to a click: the
+// history marker of the earlier page is still there.
+async function openLevelStep(page: Page): Promise<void> {
+  const level = page.getByRole("radio", { name: /Intermediate/ });
+  await expect(async () => {
+    const start = page.getByRole("button", { name: "Get started" });
+    if (await start.isVisible()) await start.click({ timeout: 1_000 });
+    await expect(level).toBeVisible({ timeout: 1_000 });
+  }).toPass({ timeout: 15_000 });
+}
+
 const VIEWPORTS = [
   { width: 1280, height: 800 },
   { width: 390, height: 844 },
@@ -768,7 +779,7 @@ for (const viewport of VIEWPORTS) {
       expect((await initialGuest).status()).toBe(200);
       await waitForOnboardingHydration(page);
       await expect(page.getByRole("heading", { name: "Nice to meet you." })).toBeVisible();
-      await page.getByRole("button", { name: "Get started" }).click();
+      await openLevelStep(page);
       await page.getByRole("radio", { name: /Intermediate/ }).check();
       await page.getByLabel("Your language").selectOption("es");
 
@@ -791,7 +802,7 @@ for (const viewport of VIEWPORTS) {
       expect((await firstRestart).status()).toBe(200);
       await waitForOnboardingHydration(page);
       await expect(page.getByRole("heading", { name: "Nice to meet you." })).toBeVisible();
-      await page.getByRole("button", { name: "Get started" }).click();
+      await openLevelStep(page);
       await page.getByRole("radio", { name: /Intermediate/ }).check();
       await page.getByLabel("Your language").selectOption("es");
       await page.getByRole("button", { name: "Continue", exact: true }).click();
