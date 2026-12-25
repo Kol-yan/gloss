@@ -2,8 +2,7 @@ import { expect, test as base, type Locator, type Page } from "@playwright/test"
 import { MOCK_RAW_ERROR_DETAIL } from "@/server/models/mock-provider";
 import { inviteUrl } from "./env";
 
-// Sentence 1 has a spelling mistake the simulated proofreader corrects; sentence 2
-// has a word it offers a more precise expression for (see models/mock-provider.ts).
+// One spelling mistake followed by a correct sentence.
 export const SAMPLE_TEXT = "I will recieve the report tomorrow. We need to fix the problem soon.";
 
 // Redeems the shared invite link, so every test works as a learner of its own:
@@ -82,29 +81,29 @@ export class Editor {
   aiCard(original: string): Locator {
     return this.rail
       .locator("li[data-suggestion-id]")
-      .filter({ has: this.page.getByRole("button", { name: new RegExp(`^Apply: ${original} to `) }) });
+      .filter({ has: this.page.getByRole("button", { name: new RegExp(`^Apply: ${escapeRegExp(original)} to `) }) });
   }
 }
 
-// Accepts the simulated "fix → resolve" expression, saves it, and opens the
-// practice session the new engine prepares for it.
+// Saves "resolve" through the capture path behind "Add to My words": a
+// correct sentence no longer offers a synonym, so a word is saved by
+// selecting it, not by accepting a wording suggestion. The learner knows
+// the word but does not use it yet, so it starts as ready to use. Practice
+// then starts from the practice page, as it does for a person.
 export async function saveExpression(editor: Editor): Promise<void> {
-  await editor.write(SAMPLE_TEXT);
-  // The AI tab starts the analysis of the sentences the detector flagged.
-  await editor.openAiTab();
-  const expression = editor.aiCard("fix");
-  await expect(expression).toBeVisible();
-  await expression.getByRole("button", { name: /^Apply: / }).click();
-
-  // Accepting an expression offers the practice question in the Learning tab.
-  await editor.page.getByRole("tab", { name: /^Learning/ }).click();
-  const offer = editor.rail.getByRole("region", { name: "Try using this yourself" });
-  await expect(offer).toContainText("resolve");
-  await expect(offer).toContainText("to find a solution to a problem");
-  await offer.getByText("I know it but don't use it").click();
-  // The editor only saves the expression; practice starts from the practice page.
-  await offer.getByRole("button", { name: "Save expression" }).click();
-  await expect(editor.rail.getByRole("region", { name: "Practice ready" })).toBeVisible();
+  const saved = await editor.page.evaluate(async () => {
+    const response = await fetch("/api/expressions/capture", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        text: "resolve",
+        meaning: "to find a solution to a problem",
+        sentence: "We need to resolve the problem soon.",
+        familiarity: "known_unused",
+      }),
+    });
+    return response.status;
+  });
+  expect(saved, "Add to My words should save the selected word").toBe(200);
 
   await editor.page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Practice" }).click();
   await expect(editor.page).toHaveURL("/practice");

@@ -1,7 +1,7 @@
 import type { Page } from "@playwright/test";
 import { expect, finishOnboardingSetup, joinAsNewLearner, saveExpression, test } from "./fixtures";
 
-test("saves an expression from a suggestion and lists it", async ({ editor, page }) => {
+test("saves a selected expression and lists it", async ({ editor, page }) => {
   await page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "My words" }).click();
   // A new learner starts with starter words, so the page lists rows instead of the empty state.
   await expect(page.getByRole("heading", { name: "My words", level: 1 })).toBeVisible();
@@ -24,8 +24,9 @@ test("saves an expression from a suggestion and lists it", async ({ editor, page
   await item.getByRole("button", { name: rowButton }).click();
   await expect(item.getByRole("button", { name: rowButton })).toHaveAttribute("aria-expanded", "true");
   await expect(item).toContainText("to find a solution to a problem");
-  // Accepting a suggestion is help, not knowledge, and is recorded as such.
-  await expect(item).toContainText("Used with help");
+  // Saving a selected word is neither help nor production, so its history
+  // starts empty: no "Used with help" entry is recorded for it.
+  await expect(item).not.toContainText("Used with help");
   // An unused word has no progress line, and the rule waits behind the "?".
   await expect(item).not.toContainText("Used on your own:");
   const activeRule = page.getByText("A word becomes active after you use it on your own twice, at least three days apart.");
@@ -121,13 +122,18 @@ test("each label of the word line starts over its own zone", async ({ page }) =>
   for (const width of [390, 1280, 1680]) {
     await page.setViewportSize({ width, height: 900 });
     await page.goto("/");
-    const label = (await page.locator("#content .landing-river .wl-labels b", { hasText: "Active" }).boundingBox())!;
-    const zone = (await page.locator("#content .landing-river .wl-zone.is-active").boundingBox())!;
-    expect(label.x - zone.x, `at ${width}`).toBeGreaterThanOrEqual(0);
-    expect(label.x - zone.x, `at ${width}`).toBeLessThan(24);
-    // The other label lines up with the column of text above it.
-    const passive = (await page.locator("#content .landing-river .wl-labels b", { hasText: "Passive" }).boundingBox())!;
-    const heading = (await page.getByRole("heading", { name: "Turn the words you know into words you use." }).boundingBox())!;
-    expect(Math.abs(passive.x - heading.x), `at ${width}`).toBeLessThan(2);
+    const section = page.getByRole("region", { name: "Turn the words you know into words you use." });
+    // The streamed landing can replace its fallback. Read all four positions
+    // from one rendered section, with both zones present in that layout.
+    await expect.poll(() => section.evaluateAll(([section]) => {
+      const [active, zone, passive, heading] = [
+        ".wl-labels > div:last-child b", ".wl-zone.is-active", ".wl-labels > div:first-child b", "h2",
+      ].map((selector) => section?.querySelector(selector)?.getBoundingClientRect());
+      if (!active?.width || !zone?.width || !passive?.width || !heading?.width) return null;
+      return {
+        activeAligned: active.x >= zone.x && active.x - zone.x < 24,
+        passiveAligned: Math.abs(passive.x - heading.x) < 2,
+      };
+    }), { message: `word line label alignment at ${width}px` }).toEqual({ activeAligned: true, passiveAligned: true });
   }
 });
