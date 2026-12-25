@@ -26,6 +26,7 @@ import {
   type SuggestionView,
 } from "./suggestion-card";
 import { shorten } from "./card";
+import { renderStatusLine as renderProblemLine, statusLineFor } from "./status-line";
 
 export type WindowItem = SuggestionView & { id: string };
 
@@ -81,8 +82,6 @@ export type WindowHandlers = {
   renderExtras?: (host: Element) => void;
   onCopyFix?: (id: string) => void;
 };
-
-export const COULD_NOT_CHANGE_TEXT = "Couldn't change the text here";
 
 const KIND_ICONS: Record<SuggestionKind, IconName> = { correction: "shield", ai: "sparkle", learning: "book" };
 
@@ -188,20 +187,25 @@ function decisionButtons(item: WindowItem, handlers: WindowHandlers, position: s
   return buttons;
 }
 
-function failedNotice(item: WindowItem, model: WindowModel, handlers: WindowHandlers): Element[] {
-  if (model.failedId === undefined || item.id !== model.failedId) return [];
-  const notice = el("p", "gs-notice", COULD_NOT_CHANGE_TEXT);
-  notice.setAttribute("role", "status");
-  const nodes = [notice];
-  if (typeof handlers.onCopyFix === "function") {
-    const copy = actionButton("gs-pill", "Copy fix", () => {
+/** The refused write of the shown suggestion, as the shared status line at the
+ * bottom of the window. */
+function appendRefusedWrite(root: Element, item: WindowItem | undefined, model: WindowModel, handlers: WindowHandlers): void {
+  if (!item || model.failedId === undefined || item.id !== model.failedId) return;
+  const problem = statusLineFor({ kind: "text_not_changed", canCopy: typeof handlers.onCopyFix === "function" });
+  if (!problem) return;
+  const line = renderProblemLine(problem, {
+    onAction: () => {
       handlers.onCopyFix?.(item.id);
+      if (!copy) return;
       copy.textContent = "Copied";
-      (copy as HTMLButtonElement).disabled = true;
-    }, { "aria-label": "Copy the corrected sentence", "data-focus": "copy" });
-    nodes.push(copy);
-  }
-  return nodes;
+      copy.disabled = true;
+    },
+  });
+  line.setAttribute("class", `${line.getAttribute("class")} is-last-click`);
+  const copy = [...line.children].find((child) => child.getAttribute("class") === "st-action") as HTMLButtonElement | undefined;
+  copy?.setAttribute("data-focus", "copy");
+  copy?.setAttribute("aria-label", "Copy the corrected sentence");
+  root.append(line);
 }
 
 /** The counter row: one button per present kind, the current kind marked,
@@ -308,7 +312,6 @@ export function renderSuggestionWindow(root: Element, model: WindowModel, handle
         open.setAttribute("role", "listitem");
         open.setAttribute("data-id", item.id);
         open.append(...renderSuggestionBody(item, itemActions(item, handlers)));
-        open.append(...failedNotice(item, model, handlers));
         const actions = el("div", "gs-actions");
         actions.append(...decisionButtons(item, handlers, position));
         open.append(actions);
@@ -322,6 +325,7 @@ export function renderSuggestionWindow(root: Element, model: WindowModel, handle
     });
     if (items.length) root.append(list);
     if (typeof handlers.renderExtras === "function") handlers.renderExtras(root);
+    appendRefusedWrite(root, items[index], model, handlers);
     handlers.onPreview?.(items[index]?.id ?? null);
     return;
   }
@@ -332,7 +336,6 @@ export function renderSuggestionWindow(root: Element, model: WindowModel, handle
   slot.setAttribute("aria-label", `Suggestion ${position}`);
   slot.append(...renderSuggestionBody(item, itemActions(item, handlers)));
   root.append(slot);
-  root.append(...failedNotice(item, model, handlers));
   const actions = el("div", "gs-actions");
   actions.append(...decisionButtons(item, handlers, position));
   if (items.length > 1) {
@@ -349,6 +352,7 @@ export function renderSuggestionWindow(root: Element, model: WindowModel, handle
   root.append(actions);
   const counters = renderKindCounters(items, index, select);
   if (counters) root.append(counters);
+  appendRefusedWrite(root, item, model, handlers);
   handlers.onPreview?.(item.id);
 }
 

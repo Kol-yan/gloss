@@ -1,3 +1,4 @@
+import { statusLineFor, type StatusLineModel } from "../../src/shared/suggestions/ui/status-line";
 import type { MicrophoneAccess, Overview } from "./types";
 
 // Notices that General no longer shows: the first is outdated (the app sends
@@ -11,15 +12,43 @@ export function hiddenGeneralNotice(notice: string): boolean {
   return HIDDEN_NOTICES.has(notice);
 }
 
-// The one status line on General: a shortcut error first, then a notice.
-// Quota numbers are never shown here.
-export function generalStatus(
-  overview: Pick<Overview, "shortcutError" | "account">,
-): { text: string; kind: "error" | "notice" } | null {
-  if (overview.shortcutError) return { text: overview.shortcutError, kind: "error" };
+const UPDATE_TARGETS: Record<string, string> = {
+  "Update gloss for Mac.": "update_app",
+  "Update your gloss server.": "update_server",
+};
+
+// The one line at the bottom of the window. It is only for what has no row of
+// its own: a new version first, then the engine and the account. Everything
+// else is said in the row that has the problem.
+export function windowNotice(
+  overview: Pick<Overview, "account" | "engineProblem">,
+): StatusLineModel | null {
+  const line = (severity: StatusLineModel["severity"], text: string, reason: string, retry = true): StatusLineModel =>
+    ({ severity, text, action: retry ? { id: "retry", label: "Try again" } : null, reason, autoHideMs: null });
   const notice = overview.account.notice;
-  if (notice && !hiddenGeneralNotice(notice)) return { text: notice, kind: "notice" };
-  return null;
+  if (notice && UPDATE_TARGETS[notice]) {
+    const update = statusLineFor({ kind: "update", target: UPDATE_TARGETS[notice] });
+    // "Try again" would sound as if the update itself had failed.
+    return update && { ...update, action: { id: "retry", label: "Check again" } };
+  }
+  const engine = overview.engineProblem;
+  if (engine && /newer version of gloss/i.test(engine)) return line("error", "Update gloss for Mac", engine, false);
+  if (!notice || hiddenGeneralNotice(notice)) return null;
+  if (/^Can't reach gloss/.test(notice)) return statusLineFor({ kind: "offline" });
+  if (/^Cloud checking is switched off/.test(notice)) return line("warn", "AI checks are off", notice, false);
+  if (/workspace has ended/.test(notice)) return line("warn", "Signed out", notice);
+  return line("warn", "gloss needs attention", notice);
+}
+
+// Which shortcut rows a failed registration belongs to. The app reports one
+// sentence without naming the key. A right-side key is watched by the app
+// itself and never registered, so then the check shortcut is the only suspect.
+export function shortcutProblemRows(
+  overview: Pick<Overview, "shortcutError" | "settings">,
+): Array<"check" | "dictation"> {
+  if (!overview.shortcutError) return [];
+  return ["RightCommand", "RightOption", "RightControl"].includes(overview.settings.dictationShortcut)
+    ? ["check"] : ["check", "dictation"];
 }
 
 // What the Microphone row shows. An app version that cannot read the access

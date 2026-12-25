@@ -66,7 +66,7 @@ describe("web dictation provider pause", () => {
     expect(pauseChanges).toEqual([{ retryAt, task: "dictation", fallbackConfigured }]);
 
     const html = renderToStaticMarkup(createElement(ProviderPauseNotice, { pause: pauseChanges[0] }));
-    expect(html).toContain("AI checks paused until");
+    expect(html).toContain("AI paused");
     expect(html.includes("Set a fallback")).toBe(!fallbackConfigured);
     expect(html.includes('href="gloss://settings/models-dictation-fallback"')).toBe(!fallbackConfigured);
     expect(html.includes('aria-label="Set a fallback in Settings, Dictation tab, Fallback field"')).toBe(!fallbackConfigured);
@@ -75,10 +75,10 @@ describe("web dictation provider pause", () => {
   it("tells the panel notice the same facts the card shows", () => {
     const base = { retryAt, task: "writing" as const };
     const unset = renderToStaticMarkup(createElement(ProviderPauseNotice, { pause: { ...base, fallbackConfigured: false } }));
-    expect(unset).toMatch(/no fallback is set/);
+    expect(unset).toMatch(/No fallback is set/);
     expect(unset).not.toMatch(/because your provider hit a limit/);
     const set = renderToStaticMarkup(createElement(ProviderPauseNotice, { pause: { ...base, fallbackConfigured: true } }));
-    expect(set).not.toMatch(/no fallback is set/);
+    expect(set).not.toMatch(/No fallback is set/);
     expect(set).not.toMatch(/Set a fallback/);
   });
 

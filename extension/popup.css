@@ -32,6 +32,7 @@ body {
 
 header { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .brand-lockup { display: inline-flex; align-items: center; gap: 9px; }
+/* A scaled PNG: the round cut removes its soft edge on a sharp screen. */
 .brand-tile { display: block; width: 28px; height: 28px; border-radius: 50%; }
 .brand-name { color: var(--accent); font-size: 24px; font-weight: 650; letter-spacing: -0.01em; }
 .brand-word { color: var(--accent); font-weight: 600; }

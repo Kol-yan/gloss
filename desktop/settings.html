@@ -4,6 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>gloss settings</title>
+    <link rel="stylesheet" href="/src/suggestion-ui.css" />
     <link rel="stylesheet" href="/src/styles.css" />
     <link rel="stylesheet" href="/src/general.css" />
   </head>
@@ -28,25 +29,6 @@
       <div class="content">
     <main data-page="general">
       <h2 class="title">General</h2>
-
-      <section id="microphone-alert" class="permission-alert" role="alert" hidden>
-        <span class="icon-tile" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 4l9 16H3z"/><path d="M12 10v4M12 17.5h.01"/></svg></span>
-        <div class="setting-title">
-          <span class="setting-name">Microphone access is off</span>
-          <span class="q" tabindex="0" role="note" aria-label="Dictation needs it to hear you.">?<span class="tb" role="tooltip">Dictation needs it to hear you.</span></span>
-        </div>
-        <button id="microphone-alert-button" type="button" class="alert-button">Open System Settings</button>
-      </section>
-
-      <section id="accessibility-alert" class="permission-alert" role="alert" hidden>
-        <span class="icon-tile" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 4l9 16H3z"/><path d="M12 10v4M12 17.5h.01"/></svg></span>
-        <div class="setting-title">
-          <span class="setting-name">Accessibility is off</span>
-          <span class="q" tabindex="0" role="note" aria-label="gloss needs it to check text in other apps and to hear the dictation key.">?<span class="tb" role="tooltip">gloss needs it to check text in other apps and to hear the dictation key.</span></span>
-        </div>
-        <button id="accessibility" type="button" class="alert-button">Open System Settings</button>
-        <p id="accessibility-error" class="status" role="alert"></p>
-      </section>
 
       <section class="card">
         <div class="setting-row">
@@ -107,7 +89,7 @@
           <span class="icon-tile" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></span>
           <div class="setting-title">
             <span class="setting-name">Microphone</span>
-            <span class="q" tabindex="0" role="note" aria-label="Dictation needs it. macOS asks the first time you dictate.">?<span class="tb" role="tooltip">Dictation needs it. macOS asks the first time you dictate.</span></span>
+            <span id="microphone-about" class="q" tabindex="0" role="note" aria-label="Dictation needs it. macOS asks the first time you dictate.">?<span class="tb" role="tooltip">Dictation needs it. macOS asks the first time you dictate.</span></span>
           </div>
           <div class="setting-side">
             <span id="microphone-allowed" class="permission-result" hidden>
@@ -115,6 +97,7 @@
               <span class="permission-state" data-state="on">Allowed</span>
             </span>
             <span id="microphone-not-asked" class="permission-note" hidden>Not asked yet</span>
+            <span id="microphone-problem" hidden></span>
             <button id="microphone" type="button" class="link-button" hidden>Open System Settings</button>
           </div>
         </div>
@@ -124,15 +107,14 @@
             <span class="setting-name">Accessibility</span>
           </div>
           <div class="setting-side">
-            <span class="permission-result">
+            <span id="accessibility-problem" hidden></span>
+            <span id="accessibility-allowed" class="permission-result">
               <svg class="check-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.2 4.2L19 7"/></svg>
-              <span id="accessibility-status" class="permission-state" data-state="on">Allowed</span>
+              <span class="permission-state" data-state="on">Allowed</span>
             </span>
           </div>
         </div>
       </section>
-
-      <p id="status" class="status" aria-live="polite"></p>
 
       <details id="advanced" class="advanced">
         <summary>Advanced</summary>
@@ -220,6 +202,7 @@
           </select>
         </div>
         <button id="dictation-key" class="keys-button" type="button" aria-label="Record a custom dictation shortcut" hidden>Record a combination</button>
+        <p id="dictation-problem" class="row-problem" hidden></p>
         <p id="dictation-key-hint" class="hint">Custom shortcuts use a modifier and another key.</p>
         <p id="dictation-unavailable-note" class="hint" hidden>Right Command, Right Option and Right Control work only in the Mac app. Here, dictation needs a custom combination.</p>
         <div class="dictation-setting">
@@ -230,19 +213,19 @@
             <option value="30">30 minutes</option>
           </select>
         </div>
+        <p id="duration-problem" class="row-problem" hidden></p>
         <p id="dictation-limit" class="hint">The server may set a shorter limit.</p>
-        <p id="dictation-error" class="error" role="alert"></p>
         <p id="key-live" class="live" role="status" hidden>Dictation key is down.</p>
       </section>
 
       <section class="tile" aria-labelledby="check-heading">
         <h2 id="check-heading">Check: select text in any app and press <button id="check-key" class="keys keys-button" type="button" aria-label="Change the check shortcut">Control+Option+G</button></h2>
+        <p id="check-problem" class="row-problem" hidden></p>
         <p class="hint">gloss shows fixes in a small window, then puts the corrected text back in place. Click the shortcut to change it.</p>
         <p id="check-unavailable-note" class="hint" hidden>Check in other apps is unavailable until Accessibility is allowed on this Mac — the shortcut cannot read or replace text in other apps.</p>
       </section>
 
       <button id="reset-shortcuts" type="button" class="link-button">Reset to defaults</button>
-      <p id="shortcut-error" class="error" role="alert"></p>
     </main>
     <main data-page="blocklist" hidden>
       <h2 class="title">Block list</h2>
@@ -255,6 +238,7 @@
     </main>
     <div id="ai-root" class="ai-page" hidden></div>
       </div>
+      <div id="window-status" class="window-status" hidden></div>
     </div>
     <script type="module" src="/src/checker.ts"></script>
     <script type="module" src="/src/settings.ts"></script>

@@ -5,6 +5,7 @@ import type {
   AiProviderView, AiSettingsView, AiTask, AiUsageOperationRow, AiUsageView,
 } from "../../src/shared/ai-settings";
 import { LOCAL_PROVIDER } from "../../src/shared/ai-settings";
+import { PROBLEM_DOT_HTML, statusLineFor, statusRowHtml, type StatusProblem } from "../../src/shared/suggestions/ui/status-line";
 import { providerIcon } from "./ai-icons";
 import {
   groupHead, groupModels, humanModelName, modelTags, modelText, modelTitle, pickerKey, renderModelPicker,
@@ -51,39 +52,42 @@ const recommended = (phrase: string) =>
 
 // ---------------------------------------------------------------- Models
 
-// The one status line under the model card. It always stays one line: a long
-// model name gives way with "\u2026", and a failure's "?" opens with the full
-// name and the short reason.
+// What the last test or save did, shown in the row of its own model.
+// "place" tells the main list from the Fallback field: the same model may
+// stand in both.
+export type ModelPlace = "main" | "fallback";
 export type ModelStatus =
-  | { kind: "testing"; name: string }
-  | { kind: "ok"; name: string }
-  | { kind: "failed"; name: string; reason: string }
-  | { kind: "error"; text: string };
+  | { kind: "testing" | "ok"; key: string; place: ModelPlace }
+  | { kind: "unsaved"; key: string; place: ModelPlace; reason: string };
+
+// Test results of this session by task and model. They stay after the person
+// leaves the page, so a model that did not answer stays marked until it does.
+export type TestResults = ReadonlyMap<string, { ok: boolean; reason: string }>;
+const NO_RESULTS: TestResults = new Map();
+
+export function testResultKey(task: AiTask, modelKey: string): string {
+  return `${task}|${modelKey}`;
+}
 
 const FALLBACK_ABOUT = "Used when the main model hits a limit or stops answering.";
 
-function sentence(text: string): string {
-  const trimmed = text.trim();
-  return /[.!?]$/.test(trimmed) ? trimmed : `${trimmed}.`;
+function rowProblem(problem: StatusProblem, actionData: Record<string, string>): string {
+  const line = statusLineFor(problem);
+  return line ? statusRowHtml(line, actionData) : "";
 }
 
-// "before", the name, "after" on one line; only the name shrinks.
-function noteLine(before: string, name: string, after: string): string {
-  return `<span class="note-line">${before ? `<span>${esc(before)}&nbsp;</span>` : ""}` +
-    `<span class="note-name" title="${esc(name)}">${esc(name)}</span><span>${after}</span></span>`;
-}
-
-function statusLine(status: ModelStatus | null): string {
-  if (!status) return `<p class="ai-note" role="status"></p>`;
-  if (status.kind === "testing") {
-    return `<p class="ai-note" role="status"><span class="spin" aria-hidden="true"></span>${noteLine("Testing", status.name, "…")}</p>`;
+function modelProblem(key: string, place: ModelPlace, status: ModelStatus | null, failure: string | null): string {
+  const mine = status?.key === key && status.place === place ? status : null;
+  if (mine?.kind === "testing") {
+    return `<span class="st-line is-row" role="status"><span class="spin" aria-hidden="true"></span><span class="st-text">Testing\u2026</span></span>`;
   }
-  if (status.kind === "ok") return `<p class="ai-note ok" role="status">${noteLine("", status.name, "&nbsp;works.")}</p>`;
-  if (status.kind === "failed") {
-    return `<p class="ai-note bad" role="status">${noteLine("", status.name, "&nbsp;did not answer.")}` +
-      `${tip(`${status.name}: ${sentence(status.reason)} Pick another model.`)}</p>`;
+  if (mine?.kind === "ok") {
+    return `<span class="st-line is-row" role="status" data-severity="good"><i class="st-dot" aria-hidden="true"></i><span class="st-text">Works</span></span>`;
   }
-  return `<p class="ai-note bad" role="status"><span class="note-line"><span>Your choice was not saved.</span></span>${tip(sentence(status.text))}</p>`;
+  if (mine?.kind === "unsaved") {
+    return rowProblem({ kind: "not_saved", reason: mine.reason }, { action: "retry-save", choice: key, place });
+  }
+  return failure === null ? "" : rowProblem({ kind: "model_silent", reason: failure }, { action: "retry-model", choice: key, place });
 }
 
 const MIC = `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>`;
@@ -91,14 +95,16 @@ const SEARCH = `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="
 
 // A row of the short list: the same grid, type and spacing as a picker row,
 // with a radio instead of the check mark.
-function modelRow(task: AiTask, model: PickerModel, selected: boolean): string {
+function modelRow(task: AiTask, model: PickerModel, selected: boolean, problem: string): string {
   const dictation = task === "dictation";
-  const test = dictation && selected && model.checked !== false
+  // A row says one thing at a time: a problem replaces its marks.
+  const marks = problem ? "" : modelTags(model, dictation);
+  const test = dictation && selected && !problem && model.checked !== false
     ? `<button type="button" class="test" data-action="test-model" data-provider="${esc(model.provider)}" data-model="${esc(model.model)}">${MIC}Test</button>`
     : "";
   return `<div class="row mrow${selected ? " sel" : ""}" role="radio" aria-checked="${selected}" tabindex="0" ` +
     `data-action="choose" data-choice="${esc(pickerKey(model))}" title="${esc(modelTitle(model))}">` +
-    `<span class="radio" aria-hidden="true"></span>${modelText(model)}<span class="tags">${modelTags(model, dictation)}${test}</span></div>`;
+    `<span class="radio" aria-hidden="true"></span>${modelText(model)}<span class="tags">${marks}${problem}${test}</span></div>`;
 }
 
 // The full eligible list the server sends; older views carry only the short
@@ -111,8 +117,13 @@ function fullList(data: AiTaskViewOf): PickerModel[] {
 
 type AiTaskViewOf = NonNullable<AiSettingsView["tasks"][AiTask]>;
 
-function selectedBeyondList(data: AiTaskViewOf, providerName: (id: string) => string): PickerModel | null {
-  const selected = data.selected;
+function choiceOf(key: string): { provider: string; model: string } {
+  const at = key.indexOf("|");
+  return { provider: key.slice(0, at), model: key.slice(at + 1) };
+}
+
+function selectedBeyondList(data: AiTaskViewOf, selected: { provider: string; model: string } | null,
+  providerName: (id: string) => string): PickerModel | null {
   if (!selected) return null;
   const key = pickerKey(selected);
   if (data.models.some((model) => pickerKey(model) === key)) return null;
@@ -125,26 +136,38 @@ function selectedBeyondList(data: AiTaskViewOf, providerName: (id: string) => st
   };
 }
 
-function tabs(view: AiSettingsView, task: AiTask): string {
+function tabs(view: AiSettingsView, task: AiTask, results: TestResults): string {
   const current = TASKS.find((item) => item.id === task)!;
   return `<div class="head models-head"><div class="htabs" role="tablist">${TASKS.filter((item) => view.tasks[item.id]).map((item) =>
-    `<button type="button" role="tab" class="htab${item.id === task ? " on" : ""}" aria-selected="${item.id === task}" data-action="task" data-task="${item.id}">${item.label}</button>`).join("")}` +
+    `<button type="button" role="tab" class="htab${item.id === task ? " on" : ""}" aria-selected="${item.id === task}" data-action="task" data-task="${item.id}">${item.label}${hasFailure(view, item.id, results) ? PROBLEM_DOT_HTML : ""}</button>`).join("")}` +
     `${tip(current.about, true)}</div></div>`;
 }
 
-// A failed check of the saved main model, or else of the saved fallback, stays
-// on the status line until the choice changes; "works" is shown only right
-// after a test.
-function savedFailure(data: AiTaskViewOf, fallback: PickerModel | undefined): ModelStatus | null {
-  const primary = data.selected
-    ? fullList(data).concat(data.models as PickerModel[]).find((model) => pickerKey(model) === pickerKey(data.selected!))
-    : undefined;
-  for (const model of [primary, fallback]) {
-    if (model?.checkResult && !model.checkResult.ok) {
-      return { kind: "failed", name: model.name, reason: model.checkResult.message };
-    }
-  }
-  return null;
+// Why the chosen main model and fallback did not answer, or null. A test of
+// this session is newer than the result the server remembers.
+export function taskFailures(view: AiSettingsView, task: AiTask, results: TestResults = NO_RESULTS): Record<ModelPlace, string | null> {
+  const data = view.tasks[task];
+  const reason = (choice: { provider: string; model: string } | null | undefined): string | null => {
+    if (!data || !choice) return null;
+    const key = pickerKey(choice);
+    const tested = results.get(testResultKey(task, key));
+    if (tested) return tested.ok ? null : tested.reason;
+    const saved = [...fullList(data), ...data.models as PickerModel[], ...(data.fallbackModels ?? []) as PickerModel[]]
+      .find((model) => pickerKey(model) === key && model.checkResult)?.checkResult;
+    return saved && !saved.ok ? saved.message : null;
+  };
+  return { main: reason(data?.selected), fallback: reason(data?.backup) };
+}
+
+function hasFailure(view: AiSettingsView, task: AiTask, results: TestResults): boolean {
+  const failures = taskFailures(view, task, results);
+  return failures.main !== null || failures.fallback !== null;
+}
+
+/** Whether Models gets the dot in the sidebar: a chosen model of any task did
+ * not answer. */
+export function modelsHaveProblem(view: AiSettingsView, results: TestResults = NO_RESULTS): boolean {
+  return TASKS.some((item) => hasFailure(view, item.id, results));
 }
 
 export function renderModels(
@@ -156,6 +179,7 @@ export function renderModels(
   query = "",
   preset: PresetField | null = null,
   providerStates: PickerProviderState[] = [],
+  results: TestResults = NO_RESULTS,
 ): string {
   // A server from before the Answers choice has no such list.
   if (!view.tasks[task]) task = "practice";
@@ -164,11 +188,11 @@ export function renderModels(
   const dictation = task === "dictation";
   const providerName = (id: string) => view.providers.find((provider) => provider.id === id)?.name ?? id;
   const openRouterConnected = view.providers.some((provider) => provider.id === "openrouter" && provider.keyAdded);
-  if (data.models.length === 0 && fullList(data).length === 0 && !modelsOpen &&
+  if (data.models.length === 0 && fullList(data).length === 0 && !data.selected && !modelsOpen &&
     !(task !== "dictation" && openRouterConnected)) {
     const hasProviderKey = view.providers.some((provider) => provider.keyAdded);
     const title = hasProviderKey ? `No ${current.label} models yet` : "No models yet";
-    return `${tabs(view, task)}<div class="card model-card" id="ai-model-card"><div class="empty"><b>${title}</b>` +
+    return `${tabs(view, task, results)}<div class="card model-card" id="ai-model-card"><div class="empty"><b>${title}</b>` +
       `<button type="button" class="btn pri" data-action="go" data-page="providers">Add provider</button></div></div>`;
   }
   const selectedKey = data.selected ? pickerKey(data.selected) : "";
@@ -176,10 +200,19 @@ export function renderModels(
   const presetField = task !== "dictation" && openRouterConnected ? preset : null;
   const shortList = (data.models as PickerModel[]).filter((model) => model.checked !== false || model.provider === LOCAL_PROVIDER ||
     pickerKey(model) === selectedKey);
-  const extra = selectedBeyondList(data, providerName);
-  const groups = groupModels(extra ? [...shortList, extra] : shortList);
+  const failures = taskFailures(view, task, results);
+  const extra = selectedBeyondList(data, data.selected, providerName);
+  // A choice from the full list that was not saved has no row of its own yet;
+  // it gets one, so the message stands beside the model it is about.
+  const unsaved = status?.kind === "unsaved" && status.place === "main" ? status.key : null;
+  const tried = unsaved && unsaved !== selectedKey && !shortList.some((model) => pickerKey(model) === unsaved)
+    ? selectedBeyondList(data, choiceOf(unsaved), providerName) ?? undefined : undefined;
+  const groups = groupModels([...shortList, ...(extra ? [extra] : []), ...(tried ? [tried] : [])]);
   const rows = groups.map((group) => groupHead(group.provider, group.title) +
-    group.models.map((model) => modelRow(task, model, pickerKey(model) === selectedKey)).join("")).join("");
+    group.models.map((model) => {
+      const key = pickerKey(model);
+      return modelRow(task, model, key === selectedKey, modelProblem(key, "main", status, key === selectedKey ? failures.main : null));
+    }).join("")).join("");
   const total = fullList(data).length;
   const browse = `<button type="button" class="browse-row" data-action="toggle-models" aria-haspopup="listbox" aria-expanded="${modelsOpen}">` +
     `<span class="browse-icon">${SEARCH}</span><span>Browse all models <span class="count">(${total.toLocaleString("en-US")})</span></span></button>`;
@@ -206,6 +239,10 @@ export function renderModels(
       `A fallback must serve the same task and be a different model — add a provider, or choose a different main model.</p>` +
       `<p class="fallback-empty"><button type="button" class="link" data-action="go" data-page="providers">Add provider</button></p>`
     : "";
+  // An unsaved fallback is not the saved one, so its message names no key.
+  const fallbackProblem = status?.kind === "unsaved" && status.place === "fallback"
+    ? modelProblem(status.key, "fallback", status, null)
+    : backupKey ? modelProblem(backupKey, "fallback", status, failures.fallback) : "";
   const title = `<h3 class="fallback-title" id="ai-fallback-title">Fallback${tip(FALLBACK_ABOUT)}</h3>`;
   const triggerBody = selectedFallback
     ? `${logo(selectedFallback.provider)}${modelText(selectedFallback)}`
@@ -218,29 +255,45 @@ export function renderModels(
       fallbackEmptyNote +
       `<p class="fallback-empty">Needs a second model. <button type="button" class="link" data-action="go" data-page="providers">Add provider</button></p></section>`
     : `<section class="fallback-section" id="ai-fallback-field" tabindex="-1" aria-labelledby="ai-fallback-title">${title}` +
-      `<div class="fallback-picker">` +
+      `<div class="fallback-picker${fallbackProblem ? " has-problem" : ""}">` +
         `<button type="button" id="ai-fallback" class="fallback-trigger" data-action="toggle-fallback"` +
           ` aria-haspopup="listbox" aria-expanded="${fallbackOpen}" title="${selectedFallback ? esc(modelTitle(selectedFallback)) : "No fallback"}">` +
           `${triggerBody}<span class="chev" aria-hidden="true">⌄</span></button>` +
         (fallbackOpen
           ? `<div class="model-picker-wrap">${renderModelPicker(
               fallbackBase, backupKey, query, "set-fallback", "ai-fallback-picker", true, presetField, providerStates, dictation)}</div>`
-          : "") +
+          : "") + fallbackProblem +
       `</div></section>`;
-  return `${tabs(view, task)}
+  return `${tabs(view, task, results)}
     <div class="card model-card" id="ai-model-card" role="radiogroup" aria-label="${current.label} model">${rows}${browse}${mainPicker}
       <div class="foot"><button type="button" class="link" data-action="go" data-page="providers">+ Add provider</button></div></div>
-    ${statusLine(status ?? savedFailure(data, selectedFallback))}
     ${fallbackSection}`;
 }
 
 // ------------------------------------------------------------- Providers
 
-export function providerRow(provider: AiProviderView, menuOpen: boolean, note: string | null): string {
+/** What a provider row says about its key until the cause is gone. */
+export type ProviderProblem = Extract<StatusProblem, { kind: "key_rejected" | "test_unfinished" }>;
+
+const KEY_REFUSED: ReadonlySet<string> = new Set([
+  "That key did not work.",
+  "The local server asks for a key, or did not accept this one.",
+]);
+
+/** The row problem for a failed Test. Only a refused key is the key's fault;
+ * anything else asks to try again. */
+export function providerProblem(message: string): ProviderProblem {
+  if (KEY_REFUSED.has(message.trim())) return { kind: "key_rejected" };
+  return { kind: "test_unfinished", reason: message };
+}
+
+export function providerRow(provider: AiProviderView, menuOpen: boolean, note: string | null, problem: ProviderProblem | null = null): string {
   const label = provider.recommended ? recommended(provider.phrase) : `<span class="tag">${esc(provider.phrase)}</span>`;
   const local = provider.id === LOCAL_PROVIDER;
+  const failing = provider.keyAdded && !note && problem ? rowProblem(problem,
+    { action: problem.kind === "key_rejected" ? "replace-key" : "test-key", provider: provider.id }) : "";
   const right = provider.keyAdded
-    ? `<div class="ok">${note ? esc(note) : `<i></i>${local ? "Connected" : "Key added"}`}</div>
+    ? `${failing || `<div class="ok">${note ? esc(note) : `<i></i>${local ? "Connected" : "Key added"}`}</div>`}
        <div class="menu-wrap"><button type="button" class="dots" aria-label="${esc(provider.name)} ${local ? "options" : "key options"}" aria-haspopup="menu" aria-expanded="${menuOpen}" data-action="menu" data-provider="${esc(provider.id)}">···</button>${menuOpen
       ? `<div class="menu" role="menu">
           <button type="button" role="menuitem" data-action="test-key" data-provider="${esc(provider.id)}">Test</button>
@@ -248,12 +301,13 @@ export function providerRow(provider: AiProviderView, menuOpen: boolean, note: s
           <button type="button" role="menuitem" data-action="remove-key" data-provider="${esc(provider.id)}">Remove</button></div>` : ""}</div>`
     : `<div class="act"><button type="button" class="btn" data-action="add-key" data-provider="${esc(provider.id)}">${local ? "Set up" : "Add key"}</button></div><div></div>`;
   const serves = provider.serves ? `<span class="d">${esc(provider.serves)}</span>` : "";
-  return `<div class="row prow"><div class="mi">${logo(provider.id)}<div class="mname"><span class="pname">${esc(provider.name)}${label}${tip(provider.tooltip)}</span>${serves}</div></div>${right}</div>`;
+  return `<div class="row prow${failing ? " has-problem" : ""}"><div class="mi">${logo(provider.id)}<div class="mname"><span class="pname">${esc(provider.name)}${label}${failing ? "" : tip(provider.tooltip)}</span>${serves}</div></div>${right}</div>`;
 }
 
 export interface ProvidersState {
   menu: string | null;
   notes: Record<string, string>;
+  problems?: Record<string, ProviderProblem>;
 }
 
 // A provider that is listed under "More" still appears on the page once its
@@ -272,7 +326,7 @@ export function renderProviders(view: AiSettingsView, state: ProvidersState): st
     if (!rows.length) return "";
     const more = moreProviders(view, group).length > 0;
     return `<div class="eyebrow">${group}</div><div class="card">${rows.map((provider) =>
-      providerRow(provider, state.menu === provider.id, state.notes[provider.id] ?? null)).join("")}${more
+      providerRow(provider, state.menu === provider.id, state.notes[provider.id] ?? null, state.problems?.[provider.id] ?? null)).join("")}${more
       ? `<div class="foot"><button type="button" class="link" data-action="more" data-group="${group}">More ${group.toLowerCase()} providers <span class="chev">›</span></button></div>` : ""}</div>`;
   }).join("");
   return `<h2 class="title">Providers</h2><p class="sub">Add your API keys. Their models appear in Models.</p>${groups}`;

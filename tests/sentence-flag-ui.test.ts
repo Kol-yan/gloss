@@ -136,9 +136,10 @@ describe("suggestion rail with flagged sentences", () => {
 describe("check bar scanning status", () => {
   const base = { status: "idle", checksLeft: 5, textIsEmpty: false, length: 40, suggestionCount: 0, onCheck: noop, onOpenSheet: noop } as const;
 
-  it("says so only while a detector request is really running", () => {
-    expect(renderToStaticMarkup(createElement(CheckBar, { ...base, detectStatus: "scanning" }))).toContain("Looking for sentences to improve…");
-    expect(renderToStaticMarkup(createElement(CheckBar, { ...base, detectStatus: "idle" }))).not.toContain("Looking for");
+  it("stays silent while it looks for suggestions: nobody has to act on it", () => {
+    for (const detectStatus of ["scanning", "idle"] as const) {
+      expect(renderToStaticMarkup(createElement(CheckBar, { ...base, detectStatus }))).not.toContain("Looking for");
+    }
   });
 
   it("tells the learner when automatic suggestions are used up and the button still works", () => {
@@ -165,7 +166,9 @@ describe("provider pause notice", () => {
     const html = renderToStaticMarkup(createElement(ProviderPauseNotice, {
       pause: { retryAt: Date.now() + 60_000, task, fallbackConfigured: false } as never,
     }));
-    expect(html).toContain("AI checks paused until");
+    expect(html).toContain('class="st-line is-bare"');
+    expect(html).toContain('<span class="st-text">AI paused</span>');
+    expect(html).not.toContain("bg-caution");
     expect(html).toContain(`href="${target}"`);
     expect(html).toContain(`aria-label="Set a fallback in Settings, ${label}"`);
     expect(html).toContain("Set a fallback");
@@ -173,7 +176,7 @@ describe("provider pause notice", () => {
     const configured = renderToStaticMarkup(createElement(ProviderPauseNotice, {
       pause: { retryAt: Date.now() + 60_000, task: "writing", fallbackConfigured: true },
     }));
-    expect(configured).toContain("AI checks paused until");
+    expect(configured).toContain("AI paused");
     expect(configured).not.toContain("Set a fallback");
   });
 });

@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { AiSettingsView, AiUsageOperationRow, AiUsageView } from "@/shared/ai-settings";
 import { PROVIDER_ICONS } from "../desktop/src/ai-icons";
 import {
-  failedAddKeyState, formatSpent, logo, providerRow, renderAddKey, renderModels, renderMore, renderProviders,
+  failedAddKeyState, formatSpent, logo, providerProblem, providerRow, renderAddKey, renderModels, renderMore, renderProviders,
   renderUsage, TASKS,
 } from "../desktop/src/ai-view";
 import { dedupeModels, handlePickerKey, isPresetValue, planProbe, renderModelPicker } from "../desktop/src/model-picker";
@@ -250,8 +250,32 @@ describe("AI pages of the settings window", () => {
     expect(dictation).toMatch(/data-action="test-model" data-provider="meta" data-model="[^"]+"/);
     const settings = readFileSync("desktop/src/ai-settings.ts", "utf8");
     expect(settings).toMatch(/case "test-model"[\s\S]*?aiApi\.testKey\(owner, model\)/);
-    const status = renderModels(view, "dictation", { kind: "testing", name: "Muse Voice Transcribe" });
-    expect(status).toContain('<span>Testing&nbsp;</span><span class="note-name" title="Muse Voice Transcribe">Muse Voice Transcribe</span><span>\u2026</span>');
+  });
+
+  it("keeps a refused key in the provider's row until it works, and marks Providers", () => {
+    const groq = { ...view.providers.find((provider) => provider.id === "groq")!, keyAdded: true };
+    const refused = providerRow(groq, false, null, providerProblem("That key did not work."));
+    expect(refused).toContain('data-severity="error"');
+    expect(refused).toContain("Key not working");
+    expect(refused).toContain('data-action="replace-key" data-provider="groq">Update key</button>');
+    expect(refused).not.toContain("Key added");
+    // One "?" per row, and the name is not repeated.
+    expect(refused.match(/class="q"/g)).toHaveLength(1);
+    expect(refused).not.toContain("Groq key not working");
+    const unfinished = providerRow(groq, false, null, providerProblem("This provider is unreachable right now."));
+    expect(unfinished).toContain('data-severity="warn"');
+    expect(unfinished).toContain('data-action="test-key" data-provider="groq">Try again</button>');
+    const source = readFileSync("desktop/src/ai-settings.ts", "utf8");
+    // A refusal in a real check reaches the row through the app's own record.
+    expect(source).toContain('overview.problem?.kind === "key_rejected"');
+    expect(source).toMatch(/markSection\("providers"/);
+    expect(readFileSync("desktop/src-tauri/src/state.rs", "utf8")).toContain("problem: crate::problem::json(),");
+  });
+
+  it("does not choose a model when its ? or a button inside its row is used", () => {
+    const source = readFileSync("desktop/src/ai-settings.ts", "utf8");
+    expect(source).toContain('if (source.closest?.(".q")) return;');
+    expect(source).toContain("row === event.target");
   });
 
   it("opens preset help through the system browser and Escape returns to the list", () => {

@@ -162,7 +162,7 @@ describe("Accept and Dismiss keep the Mac rules", () => {
     byText(host, "button", "Accept")?.fire("click");
     window.show(model({ failed: "sentence-0" }));
     window.result({ kind: "accept", ok: false });
-    expect(host.queryAll(".gs-notice")[0].textContent).toBe("Couldn't change the text here");
+    expect(host.queryAll(".is-last-click")[0].textContent).toContain("Text not changed");
     expect(host.queryAll(".gs-status").some((node) => node.textContent.startsWith("Fixed"))).toBe(false);
     expect(byText(host, "button", "Undo")).toBeUndefined();
     // Unanswered: still no Fixed.
@@ -241,9 +241,25 @@ describe("Accept and Dismiss keep the Mac rules", () => {
 
   it("says so, with Copy fix, when the app refused the write", () => {
     const { host, sent } = mount(model({ failed: "sentence-0" }));
-    expect(host.queryAll(".gs-notice")[0].textContent).toBe("Couldn't change the text here");
+    expect(host.queryAll(".is-last-click")[0].textContent).toContain("Text not changed");
     byText(host, "button", "Copy fix")?.fire("click");
     expect(sent).toContainEqual(["card_copy_fix", { token: 0 }]);
+  });
+
+  it("shows one message at a time: the last click first, the lasting problem after it", () => {
+    const paused = { providerPauseUntil: Date.now() + 60_000, providerPauseFallbackConfigured: false };
+    const { host, window } = mount(model({ failed: "sentence-0", ...paused }));
+    // Both lines sit at the bottom of the window; the stylesheet shows one.
+    const lines = host.children.filter((child): child is El => child instanceof El && child.classNames().includes("st-line"));
+    expect(lines.map((line) => line.classNames().includes("is-last-click"))).toEqual([true, false]);
+    const css = readFileSync("desktop/src/suggestion-ui.css", "utf8");
+    expect(css).toContain(".gs-window:has(> .st-line.is-last-click) > .st-line:not(.is-last-click) { display: none; }");
+    expect(css).toContain(".gs-window:has(> .gs-status) > .st-line,");
+    expect(css).toContain(".gs-window:has(> .st-line) > .gs-empty:not(:has(button, .gs-spin)) { display: none; }");
+    window.show(model({ ...paused }));
+    expect(host.queryAll(".st-line")).toHaveLength(1);
+    expect(host.queryAll(".is-last-click")).toHaveLength(0);
+    expect(host.textContent).toContain("AI paused");
   });
 
   it("keeps the status line free of any system shortcut promise", () => {
@@ -381,7 +397,7 @@ describe("one look, no letter g in a square", () => {
     expect(logo).toContain("<circle");
     expect(logo).not.toContain("<rect");
     expect(read("desktop/src/styles.css")).not.toMatch(/^\.mark\b/m);
-    expect(read("desktop/src/styles.css")).toMatch(/\.brand-tile \{[^}]*border-radius: 50%/);
+    expect(read("desktop/src/styles.css")).not.toMatch(/\.brand-tile \{[^}]*border-radius: 50%/);
   });
 
   it("links the one shared stylesheet in all three webviews and no second copy", () => {

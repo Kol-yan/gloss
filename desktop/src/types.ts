@@ -51,6 +51,8 @@ export interface Overview {
   build?: string | null;
   /** The version the running engine reported; none until it answers. */
   engineVersion?: string | null;
+  /** Why the last check did not finish, as the app's own record says. */
+  problem?: { kind: string; provider?: string | null; target?: string | null } | null;
   /** Why the engine cannot open the saved data, in one sentence. */
   engineProblem?: string | null;
   /** The browser extension's link to the app; macOS only. */
