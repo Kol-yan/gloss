@@ -69,8 +69,12 @@ You need macOS 13.5 or later, the Xcode command line tools
    so it leaves the browsers alone; use a [bundle](#build-a-bundle) to try the
    connection. See the [extension setup guide](../extension/README.md#set-up).
 
-4. **Allow Accessibility.** Allow gloss to control your computer for checks
-   and the dictation key. The settings window opens the right place; the
+4. **Let gloss work in your apps.** On the first launch a window lists the
+   steps, opens System Settings and moves on by itself once access is given;
+   then it offers a sentence with one mistake to try. On macOS 27.3 and newer
+   choose **Override System Protections** in **System & App Protection
+   Override**: with **Choose Apps**, the dictation key and pasting may not
+   work. On older versions turn gloss on under **Accessibility**. The
    development process may appear under the terminal instead.
 
 5. **Try it.** Select a sentence in any app, for example *He go to school
@@ -116,7 +120,7 @@ xattr -dr com.apple.quarantine /Applications/gloss.app
 ```
 
 GitHub's unsigned artifact is ad-hoc signed; after installing a new build,
-turn gloss off and on again in the Accessibility list. Without
+give gloss access to your apps again (**General → Access to your apps**). Without
 `APPLE_SIGNING_IDENTITY`, a local build looks for a certificate named
 `Gloss Local Signing`; create one in Keychain Access to keep the Accessibility
 permission between builds. To sign and
@@ -141,7 +145,8 @@ hosted-spend ceilings and the AI switch still apply.
 
 Assets the app needs from macOS settings:
 
-- **Accessibility**: read the selection and paste the corrected text back, and
+- **Accessibility** (**System & App Protection Override** on macOS 27.3 and
+  newer): read the selection and paste the corrected text back, and
   notice the dictation key.
 - **Microphone**: dictation.
 
