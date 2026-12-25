@@ -957,7 +957,7 @@ test("keeps My words highlights quiet on a static page and suspends while hidden
   const instance = await startPanelHarness("diagnostic", "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"></head><body><p>trulytyped appears on this static page.</p></body></html>");
   harness = instance;
   const page = instance.page;
-  const enabled = await instance.worker.evaluate(async () => {
+  const turnOn = () => instance.worker.evaluate(async () => {
     const chromeApi = (globalThis as typeof globalThis & {
       chrome: {
         tabs: {
@@ -969,7 +969,10 @@ test("keeps My words highlights quiet on a static page and suspends while hidden
     const [tab] = await chromeApi.tabs.query({ active: true, currentWindow: true });
     return tab?.id === undefined ? null : chromeApi.tabs.sendMessage(tab.id, { type: "highlight", on: true }, { frameId: 0 });
   });
-  expect(enabled).toMatchObject({ ok: true, highlight: { on: true } });
+  // The content script starts after the page has loaded; nobody listens before.
+  await expect(async () => {
+    expect(await turnOn()).toMatchObject({ ok: true, highlight: { on: true } });
+  }).toPass({ timeout: 10_000 });
   const layer = page.locator("gloss-marks .layer");
   await expect.poll(() => layer.locator(".box").count(), { timeout: 10_000 }).toBeGreaterThan(0);
 

@@ -166,7 +166,7 @@ export function createGenerationGate(): GenerationGate {
 export type CheckWorker = {
   postMessage(message: { id: number; text: string }): void;
   terminate(): void;
-  onmessage: ((event: { data: { id: number; suggestions: Suggestion[]; ok?: boolean } }) => void) | null;
+  onmessage: ((event: { data: { id: number; suggestions: Suggestion[]; ok?: boolean } | { ready: true } }) => void) | null;
   onerror: ((event: unknown) => void) | null;
 };
 
@@ -193,6 +193,8 @@ export type LocalCheckReport =
   | { state: "working" };
 
 export type LocalChecker = {
+  /** Starts the worker, which loads the checker, before there is a text. */
+  warm(): void;
   /** Harper findings for `text`, or null when the check could not run even
    * after new attempts: that is not a text without mistakes. One check runs
    * at a time and only the newest waits: a text replaced while waiting is
@@ -208,7 +210,7 @@ export type LocalChecker = {
   dispose(): void;
 };
 
-/** Runs the offline check in one worker that is started on first use. A
+/** Runs the offline check in one worker that is started by warm() or on first use. A
  * worker error stops it, releases every waiting check and starts a new one
  * for the next request. */
 export function createLocalChecker(
@@ -217,6 +219,8 @@ export function createLocalChecker(
   report: (report: LocalCheckReport) => void = () => undefined,
 ): LocalChecker {
   let worker: CheckWorker | null = null;
+  // The worker said the checker is loaded, or has answered once.
+  let loaded = false;
   let nextId = 0;
   let disposed = false;
   let fault: LocalCheckFault = "worker";
@@ -238,7 +242,14 @@ export function createLocalChecker(
   function start(): CheckWorker {
     if (worker) return worker;
     const started = createWorker();
+    loaded = false;
     started.onmessage = (event) => {
+      if (worker === started && !loaded) {
+        loaded = true;
+        // A newer text may have waited through the loading.
+        if (next) makeWay();
+      }
+      if ("ready" in event.data) return;
       if (event.data.ok === false) fault = "load";
       const release = waiting.get(event.data.id);
       waiting.delete(event.data.id);
@@ -295,6 +306,19 @@ export function createLocalChecker(
   function stopGrace(): void {
     if (grace !== null) timers.clearTimer(grace);
     grace = null;
+  }
+
+  /** Releases the running check, which starts the waiting one. */
+  function makeWay(): void {
+    // Loading can take many seconds on a busy Mac. A new worker would begin
+    // again, and the person who types would never get a result.
+    if (!loaded) return;
+    grace ??= timers.setTimer(() => {
+      grace = null;
+      if (!next || next.text === running || pause !== null) return;
+      replaced = true;
+      stopWorker();
+    }, REPLACED_CHECK_GRACE_MS);
   }
 
   function remember(text: string, found: Suggestion[]): void {
@@ -372,6 +396,14 @@ export function createLocalChecker(
   }
 
   return {
+    warm() {
+      if (disposed) return;
+      try {
+        start();
+      } catch {
+        // The first check starts it again and reports the fault.
+      }
+    },
     check(text) {
       return new Promise((resolve) => {
         const known = remembered.get(text);
@@ -389,13 +421,7 @@ export function createLocalChecker(
         }
         next?.resolve([]);
         next = { text, resolve };
-        // Releases the running check, which starts the waiting one.
-        grace ??= timers.setTimer(() => {
-          grace = null;
-          if (!next || next.text === running || pause !== null) return;
-          replaced = true;
-          stopWorker();
-        }, REPLACED_CHECK_GRACE_MS);
+        makeWay();
       });
     },
     verify,
@@ -664,6 +690,7 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): {
     void call("report_local_check", { report: state }).catch(() => undefined);
   };
   const checker = createLocalChecker(deps.createWorker, timers, report);
+  checker.warm();
   const session = new SentenceCheckSession();
   // Focus memory lookups already made for a field token and text version.
   // Cleared on a generation reset or a text-epoch advance.

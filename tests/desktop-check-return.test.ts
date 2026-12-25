@@ -58,6 +58,7 @@ function harness() {
         onerror: null,
       };
       workers.push(worker);
+      setTimeout(() => worker.onmessage?.({ data: { ready: true } }), 0);
       return worker;
     },
   });
