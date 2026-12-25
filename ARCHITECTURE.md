@@ -170,7 +170,7 @@ Money is stored in micro-dollars (integers). Dates are UTC ISO strings; "today" 
 | `GET /api/me` | Learner, quotas, whether cloud features are available |
 | `POST /api/detect` | Classify changed sentences for correction, clarity and word choice |
 | `POST /api/proofread` | Cloud proofreading of the current text |
-| `POST /api/learning` | On-request opportunities to use saved expressions |
+| `POST /api/learning` | On-request opportunities to use the learner's words; the web editor's Learning tab uses it |
 | `GET /api/learning/journal` | Download the authenticated learner's learning journal as JSON |
 | `POST /api/learning/journal` | Merge a bounded JSON journal file into the authenticated learner's journal |
 | `POST /api/expressions/writing` | Record deterministic, unassisted real-writing matches |
@@ -286,6 +286,8 @@ The model does not return independent fragment edits. For each sentence with a
 definite mistake it returns the whole corrected sentence, with every fix applied
 together, and a short note per fix. Optional style and expression suggestions
 travel separately as `improvements` and are never mixed into the correction.
+In the same answer, `rewrites` holds a clearer version of each sentence that is
+heavy, unclear or unnatural, with a reason. There is no second request.
 
 The server compares each original sentence with its corrected version word by
 word (deterministic code in `src/server/proofread/diff.ts`), merges differences
@@ -295,7 +297,20 @@ shares with it. Applying every error suggestion of a sentence, in any order,
 gives exactly the corrected sentence, so checking the corrected text again finds
 nothing new. A sentence is kept with all of its fixes or none. Improvements are
 located as exact fragments of the original and dropped when they overlap an error
-fix. A "verify" mode (a server option for re-checking corrected text; no API route
+fix.
+
+A rewrite becomes one `style` suggestion over its whole sentence, in English
+only. The model starts from the corrected sentence, and
+`src/server/proofread/rewrites.ts` drops a rewrite that changes numbers, names,
+negation, strength ("must", "should", "may"), doubt, politeness, people, time or
+a link, or that differs by a word or two only. When in doubt it is dropped.
+Clients recognize a rewrite by its range (`isSentenceRewrite`). A correction goes
+first: `mergeCheckSuggestions` holds AI wording back while a correction touches
+it. After the corrections are accepted, `derive` moves the rewrite onto the
+corrected sentence without a request; after they are dismissed it shows as it
+is. Dismissing a rewrite hides every later rewrite of that exact sentence.
+
+A "verify" mode (a server option for re-checking corrected text; no API route
 uses it yet) reports errors only: a sentence that comes back unchanged has no
 suggestions.
 
@@ -313,7 +328,7 @@ sentence is in a chosen language: by alphabet for Cyrillic, by common words for
 Latin-script languages, and by the surrounding sentences when a sentence is too
 short to tell. Other sentences get no underline and no request. The server
 repeats the decision for proofreading and detection and answers left-out
-sentences with no fixes. The rule checker on the device and Learning suggestions
+sentences with no fixes. The rule checker on the device and words to learn
 read English sentences only. Dictation and translation do not use this setting.
 
 ## What counts as the same sentence
@@ -350,6 +365,20 @@ invariants a contributor must not break:
   point, "Not for me" hides it until it recurs three times more, undoing a
   correction removes its count, and learner sentence context is kept at most
   30 days and only when its span aligns with the original text.
+- **Words to learn while writing.** `readMyWords`
+  (`src/server/learning/my-words.ts`) is the one list of the learner's words:
+  practice words and saved expressions together. A proofreading request that
+  leaves anyway names up to eight of them, today's words first, and the answer
+  may offer one per sentence in place of what the learner wrote
+  (`src/server/proofread/word-offers.ts` is the deterministic check). There is
+  no second model request. A learner without words to learn sends the same
+  request as before. A dismissed word rests for 30 days in every text; an
+  accepted offer is recorded as help, never as independent use.
+- **How many hints show.** Mistakes always show. The shared core
+  (`src/shared/writing/check-pipeline.ts`) lets at most two words into a text,
+  and marks a hint `quiet` when its sentence already has one or its part of the
+  text has three. A quiet hint is in the list and in the counter, without a
+  line in the text.
 - **Learning in the editor.** The suggestion panel's Learning tab is
   learner-triggered: qualifying current text is sent for expression
   suggestions, results are cached per exact text, a late reply never
@@ -545,9 +574,15 @@ After a verified application, the client derives the new sentence's answer
 from the previous one and tells the engine which exact ranges changed. The
 engine rebases surviving fixes if it holds the source answer. A dismissal uses
 a keyed identity for the fix and exact sentence, independent of settings.
+A dismissed rewrite has one identity per sentence, whatever its wording.
 Dismissals have no age or count limit. Open clients hiding or showing fixes
 share a revision and read only changed keys to synchronize their display.
 These operations require neither model calls nor budget reservations.
+
+When the proofreading prompt changes, answers of the version before it stay
+readable. A memory-only lookup returns them and lists their positions in
+`outdated`. The client shows them and adds such sentences only to a request that
+leaves anyway and has room; the server then replaces each answer once.
 
 The database holds keyed identifiers and AES-GCM ciphertext. Each row's
 encryption key also depends on the input sentence. The separate cache key is

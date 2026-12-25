@@ -58,6 +58,7 @@ describe("parseProofreadOutput", () => {
     }
     expect(parseProofreadOutput(JSON.stringify({ corrections: [], improvements: [] }))).toEqual({
       corrections: [],
+      rewrites: [],
       improvements: [],
     });
   });
@@ -618,7 +619,7 @@ describe("prompt", () => {
 
   it("asks for errors only when verifying", () => {
     const [system] = buildProofreadMessages(splitSentences("Text."), "verify");
-    expect(system.content).toMatch(/"improvements" must always be an empty list/);
+    expect(system.content).toMatch(/"rewrites" and "improvements" must always be empty lists/);
     expect(system.content).not.toMatch(/at most 3 expression suggestions total/);
     expect(system.content).toMatch(/without its bracketed number/);
   });

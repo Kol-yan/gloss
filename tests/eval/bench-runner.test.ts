@@ -75,6 +75,58 @@ describe("bench datasets", () => {
   });
 });
 
+describe("the rewrite role", () => {
+  const judge = async (id: string, rewritten: string | null) => {
+    const item = (await loadDataset("rewrite")).find((entry) => entry.id === id)!;
+    const rewrites = rewritten === null ? [] : [{ sentence_index: 0, rewritten, reason: "Too long." }];
+    return ADAPTERS.rewrite.judge(item, JSON.stringify({ corrections: [], rewrites, improvements: [] }));
+  };
+
+  it("has at least 60 sentences of every kind", async () => {
+    const all = await loadDataset("rewrite");
+    expect(all.length).toBeGreaterThanOrEqual(60);
+    for (const group of ["heavy", "unnatural", "good"]) expect(all.filter((item) => item.group === group).length, group).toBeGreaterThanOrEqual(12);
+    for (const register of ["email", "chat", "note"]) expect(all.filter((item) => item.register === register).length, register).toBeGreaterThanOrEqual(12);
+  });
+
+  it("sends what the proofreader sends and tells a shown version from a refused one", async () => {
+    const [item] = await loadDataset("rewrite");
+    expect(ADAPTERS.rewrite.request(item, "fast")).toEqual(ADAPTERS.proofread.request({ ...item, group: "clean", errors: [] }, "fast"));
+    expect(await judge("heavy-01", item.reference!)).toMatchObject({ valid: true, score: { shown: "rewrite", text: item.reference, lost: [], refused: [] } });
+    const changed = "The meeting planned for Tuesday has been moved to Friday.";
+    expect(await judge("heavy-01", changed)).toMatchObject({ valid: true, score: { shown: "none", text: null, refused: [changed] } });
+    expect(await judge("good-01", null)).toMatchObject({ valid: true, score: { shown: "none", falseErrors: 0 } });
+  });
+});
+
+describe("the words role", () => {
+  const answer = (words: unknown[], rewrites: unknown[] = []) => JSON.stringify({ corrections: [], rewrites, improvements: [], words });
+
+  it("has at least 40 sentences, and its own answers pass the app's checks", async () => {
+    const all = await loadDataset("words");
+    expect(all.length).toBeGreaterThanOrEqual(40);
+    for (const group of ["fits", "none"]) expect(all.filter((item) => item.group === group).length, group).toBeGreaterThanOrEqual(20);
+    const missed = all.filter((item) => item.group === "fits").filter((item) => {
+      const result = ADAPTERS.words.judge(item, answer([{ sentence_index: 0, word: item.word, original: item.original, replacement: item.replacement, reason: "Fits." }]));
+      return !(result.role === "words" && result.score?.used.join() === item.word && result.score?.wrong.length === 0);
+    });
+    expect(missed.map((item) => item.id)).toEqual([]);
+  });
+
+  it("sends the words with the check, and counts a word in a clearer sentence and a wrong word", async () => {
+    const all = await loadDataset("words");
+    const item = all.find((entry) => entry.word === "postpone")!;
+    expect(ADAPTERS.words.request(item, "fast")?.messages[1].content).toContain("postpone: move something to a later date");
+    const rewritten = "We have to postpone the interview because the manager is ill.";
+    expect(ADAPTERS.words.judge(item, answer([], [{ sentence_index: 0, rewritten, reason: "Shorter." }])))
+      .toMatchObject({ score: { used: ["postpone"], wrong: [], text: rewritten } });
+    const other = all.find((entry) => entry.text.startsWith("I changed my password"))!;
+    expect(ADAPTERS.words.judge(other, answer([{ sentence_index: 0, word: "convert", original: "changed", replacement: "converted", reason: "Fits." }])))
+      .toMatchObject({ score: { used: ["convert"], wrong: ["convert"] } });
+    expect(ADAPTERS.words.judge(other, answer([]))).toMatchObject({ valid: true, score: { used: [], text: null } });
+  });
+});
+
 describe("practice roles", () => {
   it("send the app's own request and answer I don't know without a model", async () => {
     const items = await loadDataset("practice-output");

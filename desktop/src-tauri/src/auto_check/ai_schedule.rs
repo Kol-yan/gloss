@@ -206,6 +206,9 @@ impl CachedHunk {
             meaning: None,
             decision_key: None,
             ipa: None,
+            origin: None,
+            word: None,
+            quiet: false,
         })
     }
 }
@@ -1461,6 +1464,9 @@ mod tests {
             meaning: None,
             decision_key: None,
             ipa: None,
+            origin: None,
+            word: None,
+            quiet: false,
         };
         schedule.dismiss_sentence(value);
         let landed = schedule.filter_dismissed(value, vec![hunk(4, 6)]);
@@ -1783,6 +1789,9 @@ mod tests {
             meaning: None,
             decision_key: None,
             ipa: None,
+            origin: None,
+            word: None,
+            quiet: false,
         }
     }
 

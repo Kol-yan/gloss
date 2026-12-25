@@ -68,6 +68,17 @@ pub struct Suggestion {
     /// it across clients and restarts. Absent on older servers and local fixes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decision_key: Option<String>,
+    /// "learning" for a word the learner is learning; absent for fixes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
+    /// That word and its place in the order words are offered. Only the
+    /// shared check core in the webview reads it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub word: Option<serde_json::Value>,
+    /// Set by the shared check core: the suggestion waits in the window and
+    /// gets no line in the text.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub quiet: bool,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
@@ -87,6 +98,10 @@ pub struct ProofreadResponse {
     /// memory-only answer and absent otherwise.
     #[serde(default)]
     pub unknown: Option<Vec<usize>>,
+    /// Positions a memory-only lookup answered from before the last change of
+    /// the check. Newer servers only; the webview may send them once more.
+    #[serde(default)]
+    pub outdated: Option<Vec<usize>>,
     /// Check-memory revisions carried on newer proofread replies: the text
     /// epoch, the dismissal revision and the settings revision. Optional so
     /// older servers keep working unchanged.

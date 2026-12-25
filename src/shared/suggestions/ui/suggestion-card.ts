@@ -123,6 +123,12 @@ export function suggestionSubject(view: SuggestionView): string {
   return String(view.original || view.replacement || "");
 }
 
+/** Whether taking the suggestion changes the text. A word to learn does when
+ * it is offered in place of the person's own words. */
+export function offersChange(view: SuggestionView): boolean {
+  return viewKind(view) !== "learning" || bare(view.original) !== bare(view.replacement);
+}
+
 function hasFix(view: SuggestionView): boolean {
   return typeof view.replacement === "string" || typeof view.sentenceCorrected === "string";
 }
@@ -134,7 +140,7 @@ export function renderCategoryRow(view: SuggestionView): Element {
   const row = el("p", "gs-cat");
   row.append(uiIcon(KIND_ICONS[kind], `gs-ic gs-kind-${kind}`));
   row.append(el("span", "gs-cat-text", `${KIND_SOURCE_LABELS[kind]} · ${suggestionActionLabel(view)}`));
-  if (kind !== "learning") {
+  if (kind !== "learning" || offersChange(view)) {
     const why = view.sentenceGroup ? "One suggestion per sentence" : String(view.reason ?? "").trim();
     const info = el("span", "gs-infowrap");
     if (why) info.setAttribute("title", why);
@@ -343,17 +349,16 @@ function sentenceChangeParts(view: SuggestionView): WordPart[] | null {
   return diffSentenceWords(original, corrected);
 }
 
-/** The green block. A correction or AI fix is a button that accepts on
- * click with a "Click to accept" hint; a word to learn is never applied from
- * here and reads as plain text. While the model answer is on its way the
+/** The green block. A suggestion that changes the text is a button that accepts
+ * on click with a "Click to accept" hint; a word the person already wrote reads
+ * as plain text. While the model answer is on its way the
  * button is natively disabled, so click, Enter and Space do nothing. */
 export function renderFixBlock(view: SuggestionView, actions: SuggestionActions = {}): Element {
   const wrap = el("div", "gs-fixwrap");
-  const kind = viewKind(view);
   const parts = sentenceChangeParts(view);
   const context = sentenceContext(view);
   const inline = !view.sentenceGroup && !context.before && !context.after;
-  const canAccept = kind !== "learning" && typeof actions.accept === "function";
+  const canAccept = offersChange(view) && typeof actions.accept === "function";
   const block = el(canAccept ? "button" : "div", inline ? "gs-fix gs-fix-inline" : "gs-fix");
   if (parts) appendDiffParts(block, parts);
   else if (view.sentenceGroup) block.append(text(String(view.sentenceCorrected ?? view.replacement ?? "")));

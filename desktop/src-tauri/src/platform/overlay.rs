@@ -49,9 +49,25 @@ pub fn highlight_alpha() -> f64 {
 /// Puts highlights behind `lines`: highlights first, then lines on top.
 pub fn order_layers(highlights: &[Highlight], lines: &[Line]) -> Vec<Layer> {
     let mut layers: Vec<Layer> = highlights.iter().map(|item| Layer::Highlight(item.rect)).collect();
-    layers.extend(lines.iter().map(|line| Layer::Line(line.rect, line.tone)));
+    for line in lines {
+        match line.tone {
+            Tone::Word => layers.extend(dots(line.rect).map(|dot| Layer::Line(dot, line.tone))),
+            _ => layers.push(Layer::Line(line.rect, line.tone)),
+        }
+    }
     layers
 }
+
+/// The dotted line under a word to learn, as in the extension: square dots as
+/// high as the line, one dot of space between them.
+fn dots(line: Rect) -> impl Iterator<Item = Rect> {
+    let step = line.height * 2.0;
+    let count = if step > 0.0 { ((line.width / step).ceil() as usize).min(MAX_DOTS) } else { 0 };
+    (0..count).map(move |index| Rect { x: line.x + index as f64 * step, width: line.height, ..line })
+}
+
+/// Enough for the widest line of text; a bound for a wrong answer of an app.
+const MAX_DOTS: usize = 500;
 
 /// Draw order: highlights below, lines above.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -287,5 +303,19 @@ mod tests {
         assert_eq!(layers.len(), 2);
         assert!(matches!(layers[0], Layer::Highlight(_)));
         assert!(matches!(layers[1], Layer::Line(_, Tone::Error)));
+    }
+
+    #[test]
+    fn a_word_to_learn_is_dotted() {
+        let rect = Rect { x: 10.0, y: 1.0, width: 12.0, height: 2.0 };
+        let drawn = order_layers(&[], &[Line { rect, tone: Tone::Word }]);
+        let at: Vec<f64> = drawn
+            .iter()
+            .map(|layer| match layer {
+                Layer::Line(dot, Tone::Word) if dot.width == 2.0 && dot.height == 2.0 => dot.x,
+                other => panic!("unexpected layer {other:?}"),
+            })
+            .collect();
+        assert_eq!(at, vec![10.0, 14.0, 18.0]);
     }
 }

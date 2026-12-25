@@ -1322,6 +1322,8 @@ struct Reader {
     /// text change in the same field. The webview labels model requests
     /// from this instead of guessing from detach state.
     check_origin: CheckOrigin,
+    /// The field the badge was last shown for: another one starts its first check.
+    badge_field: Option<u64>,
     check_show: Option<windows::WindowShow>,
     overlay_check_show: Option<windows::WindowShow>,
     /// Dismissed suggestions, remembered by content so they do not come
@@ -1460,6 +1462,7 @@ impl Reader {
             projection_sequence: 0,
             check_started: Instant::now(),
             check_trigger: "check-start",
+            badge_field: None,
             check_origin: CheckOrigin::Focus,
             check_show: None,
             overlay_check_show: None,
@@ -3911,6 +3914,9 @@ impl Reader {
             log::info!("[gloss] as-you-type: card dismissed {} fixes in group {index}", dismissed.len());
         }
         self.refresh_after_edit();
+        if did && let (Some(app), Some(field)) = (self.app(), self.field.as_ref()) {
+            emit_dismissed_fixes(&app, field, &dismissed, false);
+        }
         did
     }
 
@@ -3978,6 +3984,9 @@ impl Reader {
                     {
                         lock(&MODEL).undismiss_sentence(&sentence);
                     }
+                }
+                if let Some(app) = self.app() {
+                    emit_dismissed_fixes(&app, &field, &suggestions, true);
                 }
                 self.suggestions.extend(suggestions);
                 self.suggestions.sort_by_key(|suggestion| (suggestion.start, suggestion.end));
@@ -4625,12 +4634,27 @@ impl Reader {
     /// It stays while a pause or a lasting problem lasts and goes with it.
     fn sync_problem_dot(&self) {
         let on = crate::problem::active() || self.provider_pause_deadline.is_some();
-        if crate::problem::set_dot(on)
-            && let Some(app) = self.app()
-        {
-            let _ = app.emit_to("badge", "badge-problem", on);
+        let changed = crate::problem::set_dot(on);
+        let Some(app) = self.app() else { return };
+        if changed || on {
+            let _ = app.emit_to("badge", "badge-problem", self.badge_problem(on));
+        }
+        if changed {
             crate::tray::set_problem(&app, on);
         }
+    }
+
+    /// What the badge says in words while something is wrong: the same fields
+    /// the card and the window read, or false when nothing is.
+    fn badge_problem(&self, on: bool) -> serde_json::Value {
+        if !on {
+            return serde_json::Value::Bool(false);
+        }
+        serde_json::json!({
+            "problem": crate::problem::json(),
+            "providerPauseUntil": self.provider_pause_until_ms,
+            "providerPauseFallbackConfigured": self.provider_pause_fallback_configured,
+        })
     }
 
     /// Shows or hides the field badge, logging one static reason code on
@@ -4671,6 +4695,15 @@ impl Reader {
         {
             timing.asked = true;
         }
+        // Another field forgets the ring of the one before, so the page hears
+        // about it first: after the checking state it would stop the new ring.
+        let field = self.field.as_ref().map(|field| field.token);
+        if fixes.is_some() && field.is_some() && self.badge_field != field {
+            self.badge_field = field;
+            if let Some(app) = self.app() {
+                let _ = app.emit_to("badge", "badge-field", ());
+            }
+        }
         // The page draws the new state before the window comes on screen.
         self.emit_badge_checking();
         #[cfg(test)]
@@ -4681,7 +4714,7 @@ impl Reader {
         let Some(app) = self.app() else { return };
         match fixes {
             Some(fixes) => {
-                let _ = app.emit_to("badge", "badge-problem", crate::problem::dot());
+                let _ = app.emit_to("badge", "badge-problem", self.badge_problem(crate::problem::dot()));
                 let _ = app.emit_to("badge", "badge", fixes);
                 self.place_badge();
                 windows::show_badge(&app, fixes, self.window_show(reason));
@@ -5255,18 +5288,23 @@ fn log_parameterized_attribute_names_once(token: u64, names: &[String]) {
 }
 
 /// The marks of a local check, moved from the normalized text the checker
-/// saw to the raw text of the field, with the extension's colours.
+/// saw to the raw text of the field, with the extension's colours: blue for AI
+/// wording, red for every correction, whoever found it.
 fn marks_for(raw_text: &str, suggestions: &[Suggestion]) -> Vec<Fix> {
     let map = PositionMap::new(raw_text);
     suggestions
         .iter()
-        .filter_map(|suggestion| {
+        .enumerate()
+        .filter(|(_, suggestion)| !suggestion.quiet)
+        .filter_map(|(index, suggestion)| {
             let (start, end) = map.raw_range(suggestion.start, suggestion.end)?;
-            let tone = match suggestion.category {
-                SuggestionCategory::Style => Tone::Style,
-                SuggestionCategory::Error | SuggestionCategory::Expression => Tone::Error,
+            let wording = suggestion.source != "local" && suggestion.category != SuggestionCategory::Error;
+            let tone = match suggestion.origin.as_deref() {
+                Some("learning") => Tone::Word,
+                _ if wording => Tone::Style,
+                _ => Tone::Error,
             };
-            Fix::new(start, end).map(|fix| fix.with_tone(tone))
+            Fix::new(start, end).map(|fix| fix.with_tone(tone).of(index))
         })
         .collect()
 }
@@ -5276,7 +5314,7 @@ fn visible_fixes(marks: &[Fix], offset: usize, visible_range: Option<(usize, usi
     let (from, to) = visible_range.map(|(start, length)| (start, start + length)).unwrap_or((0, units));
     marks
         .iter()
-        .map(|fix| Fix { start: fix.start + offset, end: fix.end + offset, tone: fix.tone })
+        .map(|fix| Fix { start: fix.start + offset, end: fix.end + offset, ..*fix })
         .filter(|fix| fix.end > from && fix.start < to)
         .collect()
 }
@@ -5334,6 +5372,29 @@ fn published_row_title(row: &CheckRow) -> &'static str {
         "ai" => "AI suggestion",
         _ => "Correction",
     }
+}
+
+/// Tells the check page which fixes the person dismissed or took back: AI
+/// wording waits for the corrections of its sentence, so the rows may change.
+fn emit_dismissed_fixes(app: &AppHandle, field: &TextField, suggestions: &[Suggestion], restored: bool) {
+    let fixes: Vec<serde_json::Value> = suggestions
+        .iter()
+        .map(|fix| {
+            serde_json::json!({
+                "start": fix.start, "end": fix.end, "original": fix.original, "replacement": fix.replacement,
+            })
+        })
+        .collect();
+    let _ = app.emit_to(
+        "settings",
+        "automatic-check-dismissed",
+        serde_json::json!({
+            "token": field.token,
+            "text": crate::text::normalize(&field.value),
+            "restored": restored,
+            "fixes": fixes,
+        }),
+    );
 }
 
 fn emit_check_reset(app: &AppHandle, generation: u64) {
@@ -5477,6 +5538,7 @@ pub async fn proofread_auto_check(
                     "suggestions": response.suggestions,
                     "textHash": response.text_hash,
                     "unknown": unknown,
+                    "outdated": response.outdated.unwrap_or_default(),
                 }))
             } else {
                 crate::problem::clear();
@@ -6165,6 +6227,9 @@ mod tests {
                     meaning: None,
                     decision_key: None,
                     ipa: None,
+                    origin: None,
+                    word: None,
+                    quiet: false,
                 });
             }
         }
@@ -6474,6 +6539,9 @@ mod tests {
             meaning: None,
             decision_key: None,
             ipa: None,
+            origin: None,
+            word: None,
+            quiet: false,
         }
     }
 
@@ -6484,22 +6552,51 @@ mod tests {
         let normalized = crate::text::normalize(raw);
         let go = normalized.find("go").unwrap();
         let their = normalized.find("Their is").unwrap();
-        let marks = marks_for(
-            raw,
-            &[
-                suggestion(go, go + 2, SuggestionCategory::Error),
-                suggestion(their, their + 8, SuggestionCategory::Style),
-            ],
-        );
+        let from_ai = |category| Suggestion { source: "ai".into(), ..suggestion(their, their + 8, category) };
+        let marks =
+            marks_for(raw, &[suggestion(go, go + 2, SuggestionCategory::Error), from_ai(SuggestionCategory::Style)]);
         let raw_go = raw.find("go").unwrap();
         let raw_their = raw.find("Their is").unwrap();
         assert_eq!(
             marks,
             vec![
-                Fix { start: raw_go, end: raw_go + 2, tone: Tone::Error },
-                Fix { start: raw_their, end: raw_their + 8, tone: Tone::Style },
+                Fix { start: raw_go, end: raw_go + 2, tone: Tone::Error, suggestion: Some(0) },
+                Fix { start: raw_their, end: raw_their + 8, tone: Tone::Style, suggestion: Some(1) },
             ]
         );
+        // AI wording is never red, and a correction always is.
+        let tone = |suggestion: Suggestion| marks_for(raw, &[suggestion])[0].tone;
+        assert_eq!(tone(from_ai(SuggestionCategory::Expression)), Tone::Style);
+        assert_eq!(tone(from_ai(SuggestionCategory::Error)), Tone::Error);
+        assert_eq!(tone(suggestion(their, their + 8, SuggestionCategory::Style)), Tone::Error);
+    }
+
+    #[test]
+    fn a_word_is_dotted_a_quiet_hint_has_no_line_and_each_line_knows_its_suggestion() {
+        let text = "She go home. We move it to later. It is big.";
+        let at = |part: &str| (text.find(part).unwrap(), text.find(part).unwrap() + part.len());
+        let ai = |part: &str, category| {
+            let (start, end) = at(part);
+            Suggestion { source: "ai".into(), ..suggestion(start, end, category) }
+        };
+        let word =
+            Suggestion { origin: Some("learning".into()), ..ai("move it to later", SuggestionCategory::Expression) };
+        let list = [
+            Suggestion { quiet: true, ..ai("home", SuggestionCategory::Expression) },
+            ai("go", SuggestionCategory::Error),
+            word,
+        ];
+        let marks = marks_for(text, &list);
+        assert_eq!(marks.iter().map(|fix| fix.tone).collect::<Vec<_>>(), vec![Tone::Error, Tone::Word]);
+        // Only the second sentence is on screen: its line still opens the
+        // word, not the first suggestion of the list.
+        let shown = visible_fixes(&marks, 0, Some((at("We").0, 21)), text.len());
+        let frame = Rect { x: 0.0, y: 0.0, width: 200.0, height: 40.0 };
+        let layout = underlines::layout(&shown, text.len(), Some(frame), |_| {
+            vec![Rect { x: 10.0, y: 4.0, width: 60.0, height: 16.0 }]
+        });
+        assert_eq!(card_target(&layout, &list, 2).map(|(index, _)| index), Some(2));
+        assert_eq!(layout.lines.len(), 1);
     }
 
     #[test]
@@ -6507,7 +6604,7 @@ mod tests {
         let marks = [Fix::new(3, 5).unwrap(), Fix::new(400, 410).unwrap(), Fix::new(900, 905).unwrap()];
         // A slice starting at 10 000; the screen shows 10 350..10 700.
         let visible = visible_fixes(&marks, 10_000, Some((10_350, 350)), 11_000);
-        assert_eq!(visible, vec![Fix { start: 10_400, end: 10_410, tone: Tone::Error }]);
+        assert_eq!(visible, vec![Fix { start: 10_400, end: 10_410, tone: Tone::Error, suggestion: None }]);
         // Without a visible range every mark is a candidate.
         assert_eq!(visible_fixes(&marks, 0, None, 1_000).len(), 3);
     }
@@ -6720,6 +6817,9 @@ mod tests {
             meaning: None,
             decision_key: None,
             ipa: None,
+            origin: None,
+            word: None,
+            quiet: false,
         }
     }
 
@@ -7341,6 +7441,7 @@ mod reader_key_window_tests {
                 projection_sequence: 0,
                 check_started: Instant::now(),
                 check_trigger: "check-start",
+                badge_field: None,
                 check_origin: CheckOrigin::Focus,
                 check_show: None,
                 overlay_check_show: None,
@@ -7392,6 +7493,9 @@ mod reader_key_window_tests {
                 meaning: None,
                 decision_key: None,
                 ipa: None,
+                origin: None,
+                word: None,
+                quiet: false,
             };
             reader.field = Some(field.clone());
             reader.suggestions = vec![suggestion];
@@ -7542,6 +7646,9 @@ mod reader_key_window_tests {
                 meaning: None,
                 decision_key: None,
                 ipa: None,
+                origin: None,
+                word: None,
+                quiet: false,
             },
             Suggestion {
                 id: "seen-local".into(),
@@ -7556,6 +7663,9 @@ mod reader_key_window_tests {
                 meaning: None,
                 decision_key: None,
                 ipa: None,
+                origin: None,
+                word: None,
+                quiet: false,
             },
         ];
         fix.stub.seed_fake_text(TEXT);
@@ -7656,6 +7766,9 @@ mod reader_key_window_tests {
             meaning: None,
             decision_key: None,
             ipa: None,
+            origin: None,
+            word: None,
+            quiet: false,
         };
         fix.reader.dismissals.dismiss(&text, &dismissible);
 
@@ -10331,6 +10444,9 @@ mod reader_key_window_tests {
                 meaning: None,
                 decision_key: None,
                 ipa: None,
+                origin: None,
+                word: None,
+                quiet: false,
             };
         let suggestions = vec![
             finding("go-local", "local", 4, 6, "go", "went"),

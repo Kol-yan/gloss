@@ -23,6 +23,12 @@ measures the evaluator that Practice uses.
 |---|---|---:|---:|---:|---:|---:|---:|
 | [proofread-v9](results/2026-11-03-proofread-v9.md), 2026-11-03 | gpt-oss-120b preset | 28/29 | 0 | 0 | 40 | 3.076 / 6.431 s | $0.003536 |
 
+The current prompt is [proofread-v10](results/2026-12-24-proofread-v10.md). It has
+no live run yet; that file lists the commands. Clearer versions of heavy
+sentences are measured by the bench role
+[`rewrite`](bench/README.md), and the learner's words offered in a text by
+[`words`](bench/README.md); neither has a live run yet.
+
 ## Other recorded runs
 
 - [Proofreading iterations](results/): v1–v8 document earlier prompt and model

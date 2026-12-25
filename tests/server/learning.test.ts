@@ -107,6 +107,16 @@ describe("separate Learning call", () => {
     for (let i = 0; i < 2; i++) decideSuggestion(learner, result.suggestions[0].id, "accepted");
     expect(listExpressions(learner).expressions[0].entries.map((entry) => entry.kind)).toEqual(["assisted_use"]);
   });
+  it("offers practice words too, for clients that still ask separately", async () => {
+    const { learner } = login();
+    db().prepare(`INSERT INTO word_progress (expression_id, learner_id, text, normalized, source, status, band, rung, level,
+      real_use_count, correct_answers, answers, next_at, created_at, updated_at)
+      VALUES ('practice-postpone', ?, 'postpone', 'postpone', 'starter', 'learning', 'common', 1, 'B2', 0, 0, 0, NULL, ?, ?)`)
+      .run(learner.id, "2026-01-01T00:00:00.000Z", "2026-01-01T00:00:00.000Z");
+    fetchMock.mockResolvedValueOnce(chatReply({ proposals: [] }));
+    expect((await postJson(learningRoute, input())).status).toBe(200);
+    expect(JSON.parse(sentBody().messages[1].content).expressions).toMatchObject([{ id: "practice-postpone", text: "postpone" }]);
+  });
   it("sends only the signed-in learner's newest 30 expressions and treats nothing fits as normal", async () => {
     const a = login();
     seedExpression(a.learner.id, { text: "private-other-word" });
@@ -124,9 +134,9 @@ describe("separate Learning call", () => {
     expect(messages[0].content).toContain("Nothing fits is the NORMAL answer");
     expect(messages[0].content).toContain("At most 2");
   });
-  it("never adds the saved list to detection or proofreading", async () => {
+  it("never adds saved words to detection, and names them to the proofreader only with a meaning", async () => {
     const { learner } = login();
-    seedExpression(learner.id, { text: "private-vocabulary-marker" });
+    seedExpression(learner.id, { text: "private-vocabulary-marker", meaning: "" });
     fetchMock.mockResolvedValueOnce(chatReply({ sentences: [{ sentence_index: 0, needs_correction: 0, needs_clarity: 0, needs_word_choice: 0 }] }));
     await postJson(detectRoute, { requestId: requestId(), sentences: [{ text, hash: await hashText(text) }] });
     fetchMock.mockResolvedValueOnce(proofreadReply([]));

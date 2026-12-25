@@ -400,7 +400,9 @@ describe("extension message router", () => {
           return json({ expressions: [{ expression: { text: currentCookieLearner === "learner-a" ? "alpha" : "beta", meaning: "" } }] });
         case "/api/proofread":
           return json({ textHash: HASH, suggestions: [],
-            ...(body.memoryOnly ? { unknown: body.sentences.map((_sentence: string, index: number) => index) } : {}) });
+            ...(body.memoryOnly ? {
+              unknown: body.sentences.map((_sentence: string, index: number) => index).slice(1), outdated: [0],
+            } : {}) });
         case "/api/detect":
           return json({
             sentences: (body as { sentences: { hash: string }[] }).sentences.map(({ hash }) => ({
@@ -462,8 +464,10 @@ describe("extension message router", () => {
     const sentences = Array.from({ length: 12 }, (_, index) => `This sentence is number ${index}.`);
     const lookup = { ...scope, memoryOnly: true, sentences };
     const unknown = sentences.map((_sentence, index) => index);
-    expect(await router.handle(lookup, me)).toMatchObject({ ok: true, unknown });
-    expect(await router.handle(lookup, me)).toMatchObject({ ok: true, unknown });
+    // The second lookup comes from the extension's own memory and says the same.
+    const known = { ok: true, unknown: unknown.slice(1), outdated: [0] };
+    expect(await router.handle(lookup, me)).toMatchObject(known);
+    expect(await router.handle(lookup, me)).toMatchObject(known);
     expect(await router.handle({ ...scope, text: sentences[0], sentences: [sentences[0]] }, me))
       .toMatchObject({ ok: false, error: "busy" });
     const checks = requests.filter(({ path }) => path === "/api/proofread");

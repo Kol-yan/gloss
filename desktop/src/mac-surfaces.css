@@ -30,6 +30,9 @@ body.badge .gs-badge.landing { transition-property: left, top; transition-timing
   body.badge .gs-badge.landing, .badge-anchor { transition: none; }
 }
 .gs-badge .badge-tip { position: absolute; top: calc(100% + 4px); right: 0; left: auto; white-space: nowrap;
+  /* The grown badge window is 140 wide (windows.rs BADGE_TIP_SIZE),
+   * the badge stands inside it. */
+  box-sizing: border-box; max-width: 118px; overflow: hidden; text-overflow: ellipsis;
   font: 400 12px/1.4 var(--gs-font); color: var(--gs-muted); background: var(--gs-surface);
   border: 1px solid var(--gs-border); border-radius: 6px; padding: 2px 8px; pointer-events: none; }
 

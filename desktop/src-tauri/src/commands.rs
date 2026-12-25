@@ -465,6 +465,12 @@ pub fn card_see_more(token: u64) {
     crate::auto_check::runtime::card_see_more(token);
 }
 
+/// "Open in My words" on the card of a word to learn.
+#[tauri::command]
+pub fn card_open_words(app: AppHandle) {
+    crate::tray::open_local_page(&app, "/expressions");
+}
+
 /// The learner asked for the corrected sentence on the clipboard after a
 /// refused write ("Copy fix" in the compact window).
 #[tauri::command]

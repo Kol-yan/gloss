@@ -19,6 +19,7 @@ pub const APP_COMMANDS: &[&str] = &[
     "card_fix_all",
     "card_hover_enter",
     "card_hover_leave",
+    "card_open_words",
     "card_see_more",
     "card_undo",
     "check_memory_dismissed",

@@ -16,6 +16,7 @@ import {
 } from "@/shared/suggestions/ui/status-line";
 import { El, installCardDom } from "./desktop-card-dom-shim";
 import { windowStatus, badgeHasProblem } from "../desktop/src/status-view";
+import { badgeAccessibleName, badgeTitle } from "@/shared/suggestions/view-model";
 import { pillActionKind, pillCopiedStatus, pillStatus } from "../desktop/src/island-state";
 
 const NOW = Date.UTC(2026, 11, 12, 18, 0, 0);
@@ -145,14 +146,19 @@ describe("the practice answer screen line", () => {
 });
 
 describe("the Mac windows map their view model to the line", () => {
-  it("shows a lasting problem first and the pause only in the window", () => {
+  it("shows a lasting problem first, then the pause", () => {
     const paused = { providerPauseUntil: NOW + 1000, providerPauseFallbackConfigured: false };
-    expect(windowStatus(paused, true, NOW)?.text).toBe("AI paused");
-    expect(windowStatus(paused, false, NOW)).toBeNull();
+    expect(windowStatus(paused, NOW)?.text).toBe("AI paused");
     const both = { ...paused, problem: { kind: "key_rejected" as const, provider: "Groq" } };
-    expect(windowStatus(both, true, NOW)?.text).toBe("Groq key not working");
-    expect(windowStatus(both, false, NOW)?.text).toBe("Groq key not working");
-    expect(windowStatus({ problem: { kind: "offline" as const } }, false, NOW)?.text).toBe("Offline");
+    expect(windowStatus(both, NOW)?.text).toBe("Groq key not working");
+    expect(windowStatus({ problem: { kind: "offline" as const } }, NOW)?.text).toBe("Offline");
+  });
+
+  it("gives the badge the same words, so a calm badge is not read as no mistakes", () => {
+    const line = windowStatus({ providerPauseUntil: NOW + 1000, providerPauseFallbackConfigured: false }, NOW)!;
+    expect(badgeTitle(line)).toBe(`AI paused. ${line.reason}`);
+    expect(badgeAccessibleName(2, line)).toBe(`Open gloss writing suggestions, 2 open. AI paused. ${line.reason}`);
+    expect([badgeTitle(), badgeAccessibleName(0)]).toEqual(["Open gloss writing suggestions", "Open gloss writing suggestions"]);
   });
 
   it("keeps the badge dot while a pause or a problem lasts and drops it after", () => {

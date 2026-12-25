@@ -5,6 +5,7 @@ import {
   CHECK_DETACH_EVENT,
   CHECK_RESET_EVENT,
   CHECK_RETRY_EVENT,
+  CHECK_DISMISSED_EVENT,
   LOCAL_CHECK_EVENT,
   projectCheck,
   startAutomaticCheck,
@@ -650,5 +651,85 @@ describe("projectCheck on the owner sample", () => {
     expect(trailing?.suggestion.checking).toBe(false);
     expect(projection.fixableIds).toContain("local-trailing");
     expect(projection.fixableIds.some((id) => firstSentence.some((row) => row.id === id))).toBe(true);
+  });
+});
+
+describe("a word to learn on the Mac", () => {
+  const text = "We have to move the meeting to a later date. She go home.";
+  const original = "move the meeting to a later date";
+  const word: Suggestion = {
+    id: "remote-word", source: "ai", origin: "learning", category: "expression", start: text.indexOf(original), end: text.indexOf(original) + original.length,
+    original, replacement: "postpone the meeting", reason: "One word says it.", meaningChange: false, meaning: "move something to a later date",
+    word: { text: "postpone", rank: 0 },
+  };
+  const fix: Suggestion = {
+    id: "remote-fix", source: "ai", category: "error", start: text.indexOf("go"), end: text.indexOf("go") + 2,
+    original: "go", replacement: "goes", reason: "Verb form.", meaningChange: false, meaning: null,
+  };
+
+  it("comes with the answer of the check, on the Learning tab, beside the mistake, from one request", async () => {
+    const h = harness(() => ({ status: "ready", suggestions: [word, fix], textHash: "h" }));
+    h.emit(LOCAL_CHECK_EVENT, localRequest(text, { elapsedMs: 0 }));
+    await h.flush(); h.advance(1500); await h.flush();
+    const rows = h.publishes().at(-1)?.rows ?? [];
+    expect(rows.map((row) => [row.tab, row.suggestion.replacement])).toEqual([["learning", "postpone the meeting"], ["checks", "goes"]]);
+    // Fix all is for mistakes.
+    expect(h.publishes().at(-1)?.fixableIds).not.toContain("remote-word");
+    h.advance(60_000); await h.flush();
+    expect(h.modelProofreads()).toHaveLength(1);
+    h.stop.dispose();
+  });
+});
+
+describe("a clearer version of a sentence on the Mac", () => {
+  const HEAVY = "Due to the fact that the parts were late, we did not start yet.";
+  const CLEAR = "The parts were late, so we did not start yet.";
+  const wording = (original: string, replacement: string, category: Suggestion["category"]): Suggestion => ({
+    id: `remote-${category}`, source: "ai", category, start: HEAVY.indexOf(original), end: HEAVY.indexOf(original) + original.length,
+    original, replacement, reason: "Too long.", meaningChange: false, meaning: null,
+  });
+  const rewrite = wording(HEAVY, CLEAR, "style");
+  const answer = (suggestions: Suggestion[]) => () => ({ status: "ready", suggestions, textHash: "h" });
+  const shown = (h: Harness) => h.publishes().at(-1)?.rows.map((row) => [row.tab, row.suggestion.replacement]);
+
+  it("appears by itself after the pause, on the AI tab, from one request", async () => {
+    const h = harness(answer([rewrite]));
+    h.emit(LOCAL_CHECK_EVENT, localRequest(HEAVY, { elapsedMs: 0 }));
+    await h.flush(); h.advance(1500); await h.flush();
+    expect(shown(h)).toEqual([["ai", CLEAR]]);
+    h.advance(60_000); await h.flush();
+    expect(h.modelProofreads()).toHaveLength(1);
+    h.stop.dispose();
+  });
+
+  it("waits for a correction, shows once Rust says it was dismissed, and waits again after Undo", async () => {
+    const correction = wording("late", "delayed", "error");
+    const h = harness(answer([correction, rewrite]));
+    h.emit(LOCAL_CHECK_EVENT, localRequest(HEAVY));
+    h.runTimers(); await h.flush();
+    expect(shown(h)).toEqual([["checks", "delayed"]]);
+    const { start, end, original, replacement } = correction;
+    const change = { token: 5, text: HEAVY, restored: false, fixes: [{ start, end, original, replacement }] };
+    h.emit(CHECK_DISMISSED_EVENT, { ...change, token: 6 });
+    expect(shown(h)).toEqual([["checks", "delayed"]]);
+    h.emit(CHECK_DISMISSED_EVENT, change);
+    expect(shown(h)).toEqual([["ai", CLEAR]]);
+    h.emit(CHECK_DISMISSED_EVENT, { ...change, restored: true });
+    expect(shown(h)).toEqual([["checks", "delayed"]]);
+    expect(h.modelProofreads()).toHaveLength(1);
+    h.stop.dispose();
+  });
+
+  it("asks for an answer of the older build again only together with changed text", async () => {
+    const h = harness((args) => args.memoryOnly === true
+      ? { status: "ready", suggestions: [], textHash: "h", unknown: [], outdated: [0] }
+      : { status: "ready", suggestions: [], textHash: "h" });
+    h.emit(LOCAL_CHECK_EVENT, localRequest(HEAVY, { origin: "focus", elapsedMs: 0 }));
+    await h.flush(); h.advance(5000); await h.flush();
+    expect(h.modelProofreads()).toHaveLength(0);
+    h.emit(LOCAL_CHECK_EVENT, localRequest(`${HEAVY} She go home now.`, { elapsedMs: 0 }));
+    await h.flush(); h.advance(5000); await h.flush();
+    expect(h.modelProofreads().map((call) => call.args.sentences)).toEqual([["She go home now.", HEAVY]]);
+    h.stop.dispose();
   });
 });

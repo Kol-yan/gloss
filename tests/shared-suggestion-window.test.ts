@@ -415,13 +415,13 @@ describe("suggestion window one at a time", () => {
 });
 
 describe("suggestion window word to learn", () => {
-  it("offers My words and Not now instead of Accept, so a saved word is never written in", () => {
+  it("offers My words instead of Accept for a word the person already wrote", () => {
     const opened: string[] = [];
     const dismissed: string[] = [];
     const box = root();
     drawWindow(
       box,
-      { items: [{ id: "w0", origin: "learning", original: "very tired", replacement: "exhausted" }], index: 0 },
+      { items: [{ id: "w0", origin: "learning", original: "exhausted", replacement: "exhausted" }], index: 0 },
       { onAccept: () => opened.push("accept"), onOpenWords: (id) => opened.push(id), onDismiss: (id) => dismissed.push(id) },
     );
     const open = box.queryAll(".gs-accept")[0];
@@ -433,6 +433,21 @@ describe("suggestion window word to learn", () => {
     box.queryAll(".gs-dismiss")[0].fire("click");
     expect(opened).toEqual(["w0"]);
     expect(dismissed).toEqual(["w0"]);
+  });
+
+  it("offers Accept and Not now for a word in place of the person's own words", () => {
+    const sent: string[] = [];
+    const box = root();
+    drawWindow(
+      box,
+      { items: [{ id: "w0", origin: "learning", original: "very tired", replacement: "exhausted" }], index: 0 },
+      { onAccept: (id) => sent.push(`accept ${id}`), onOpenWords: () => sent.push("words"), onDismiss: (id) => sent.push(`dismiss ${id}`) },
+    );
+    expect(box.queryAll(".gs-accept").map((button) => button.textContent)).toEqual(["Accept"]);
+    expect(box.queryAll(".gs-dismiss")[0].textContent).toBe("Not now");
+    box.queryAll(".gs-accept")[0].fire("click");
+    box.queryAll(".gs-dismiss")[0].fire("click");
+    expect(sent).toEqual(["accept w0", "dismiss w0"]);
   });
 });
 

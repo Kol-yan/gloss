@@ -25,11 +25,20 @@ export function openSuggestionCount(model: SuggestionListModel | null | undefine
   return Number(counts.checks ?? 0) + Number(counts.ai ?? 0) + Number(counts.learning ?? 0);
 }
 
+/** A lasting problem in words: the status line's text and its reason. */
+export type BadgeProblem = { text: string; reason: string };
+
 /** Accessible name of the field badge. The wording is shared so the Mac
  * badge announces the same text as the extension widget. */
-export function badgeAccessibleName(total: number): string {
-  if (total > 0) return `Open gloss writing suggestions, ${total} open`;
-  return "Open gloss writing suggestions";
+export function badgeAccessibleName(total: number, problem: BadgeProblem | null = null): string {
+  const name = total > 0 ? `Open gloss writing suggestions, ${total} open` : "Open gloss writing suggestions";
+  return problem ? `${name}. ${problem.text}. ${problem.reason}` : name;
+}
+
+/** The hover text of the badge: while something is wrong it says what, so a
+ * calm badge is not read as "no mistakes". */
+export function badgeTitle(problem: BadgeProblem | null = null): string {
+  return problem ? `${problem.text}. ${problem.reason}` : "Open gloss writing suggestions";
 }
 
 /** One-based position of the shown suggestion inside the compact list. */
