@@ -54,7 +54,7 @@ const progress = (learnerId: string, expressionId: string) => db().prepare(
 
 // A round whose tasks were just answered. Each word gets the given answers; the
 // last one belongs to the round.
-function finishRound(learnerId: string, words: Array<{ id: string; text: string; answers: Answer[]; taskType?: string; dontKnow?: boolean }>) {
+function finishRound(learnerId: string, words: Array<{ id: string; text: string; answers: Answer[]; taskType?: string; dontKnow?: boolean; written?: string }>) {
   const sessionId = newId();
   db().prepare(`INSERT INTO practice_sessions (id, learner_id, request_id, status, requested_size, total, created_at, started_at)
     VALUES (?, ?, ?, 'ready', 8, ?, ?, ?)`).run(sessionId, learnerId, newId(), words.length, at(-5 * MINUTE).toISOString(), at(-5 * MINUTE).toISOString());
@@ -66,10 +66,10 @@ function finishRound(learnerId: string, words: Array<{ id: string; text: string;
     const last = word.answers.at(-1)!;
     db().prepare(`INSERT INTO practice_session_items
       (id, learner_id, session_id, ordinal, expression_id, word_text, meaning, slot, word_status, start_rung, frequency, why, status,
-       task_type, answer_correct, hint_used, dont_know, answer_json, answered_at)
-      VALUES (?, ?, ?, ?, ?, ?, 'a meaning', 'learn', 'learning', 1, 'core', 'reason', 'answered', ?, ?, ?, ?, ?, ?)`)
+       task_type, answer_correct, hint_used, dont_know, submitted_answer, answer_json, answered_at)
+      VALUES (?, ?, ?, ?, ?, ?, 'a meaning', 'learn', 'learning', 1, 'core', 'reason', 'answered', ?, ?, ?, ?, ?, ?, ?)`)
       .run(eventId, learnerId, sessionId, ordinal, word.id, word.text, word.taskType ?? "cloze", Number(last.correct),
-        Number(last.usedHint ?? false), Number(word.dontKnow ?? false),
+        Number(last.usedHint ?? false), Number(word.dontKnow ?? false), word.written ?? null,
         JSON.stringify({ taskType: word.taskType ?? "cloze", aiVerdict: last.aiVerdict ?? null }), at(-MINUTE).toISOString());
   });
   return finishPracticeSession(learnerId, sessionId, { db: db(), now: NOW });
@@ -92,7 +92,23 @@ describe("the notes of a finished round", () => {
       { ...word("lodging"), answers: [MISS], taskType: "use_in_sentence" },
     ]);
     expect(words!.map((entry) => entry.note)).toEqual([
-      undefined, "With a hint", "You chose another word", "Right word, wrong spelling", undefined, "You did not know it yet", undefined,
+      undefined, "With a hint", "You chose another word", "Right word, wrong spelling", undefined, "You did not know it yet", "The word does not fit your sentence",
+    ]);
+  });
+
+  it("gives a short reason for every wrong answer in the learner's own words", () => {
+    const learner = login().learner.id;
+    const word = (text: string) => ({ id: seedWord(learner, text), text, answers: [MISS] });
+    const { words } = finishRound(learner, [
+      { ...word("resolve"), taskType: "define_in_own_words", written: "to start a new job" },
+      { ...word("bring up"), taskType: "use_in_sentence", written: "I brought up my lunch from the bag." },
+      { ...word("carry out"), taskType: "use_in_sentence", written: "They finished the plan on time." },
+      { ...word("lodging"), taskType: "define_in_own_words", written: "  " },
+      { ...word("rule out"), taskType: "use_in_sentence", written: "", dontKnow: true },
+    ]);
+    expect(words!.map((entry) => entry.note)).toEqual([
+      "You described something else", "The word does not fit your sentence", "Your sentence does not have the word",
+      "You left it blank", "You did not know it yet",
     ]);
   });
 });

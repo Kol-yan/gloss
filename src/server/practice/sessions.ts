@@ -53,6 +53,7 @@ import {
 import {
   choosePracticeTask, differentFromLast, orderByDifficulty, readyForOwnSentence, taskAnswerMode, taskInstruction, type PracticeFamiliarity, type PracticeTaskType, type TaskChoice,
 } from "./pedagogy";
+import { usesExpression } from "./feedback-guard";
 import { unavailablePracticeOutput, type PracticeOutputEvaluation } from "./output-evaluation";
 import { HIDDEN_CUE_AFTER_MS } from "./recall";
 import { containsPhraseForm, normalizeForMatch, phraseRanges, revealsPhrase } from "./text";
@@ -2542,14 +2543,14 @@ function buildFinishWords(
   now: Date,
 ): NonNullable<FinishResponse["words"]> {
   const items = tx.prepare(
-    `SELECT id, ordinal, expression_id, word_text, meaning, word_status, answer_json, output_evaluation_json,
+    `SELECT id, ordinal, expression_id, word_text, meaning, word_status, submitted_answer, answer_json, output_evaluation_json,
        answer_correct, hint_used, dont_know
      FROM practice_session_items
      WHERE learner_id = ? AND session_id = ? AND status = 'answered'
      ORDER BY ordinal`,
   ).all(learnerId, sessionId) as Array<{
     id: string; ordinal: number; expression_id: string; word_text: string; meaning: string;
-    word_status: string; answer_json: string | null; output_evaluation_json: string | null;
+    word_status: string; submitted_answer: string | null; answer_json: string | null; output_evaluation_json: string | null;
     answer_correct: number | null; hint_used: number; dont_know: number;
   }>;
   return items.slice(0, 8).map((item) => {
@@ -2639,16 +2640,32 @@ const FINISH_NOTES: Partial<Record<PracticeTaskType, { almost?: string; wrong: s
   example_completion: WROTE_WORD,
   context_recall: WROTE_WORD,
   meaning_to_word: WROTE_WORD,
+  define_in_own_words: { wrong: "You described something else" },
+  use_in_sentence: { wrong: "The word does not fit your sentence" },
 };
 
+// An answer in the learner's own words can also miss by saying nothing or by
+// leaving the word out.
+function wrongAnswerNote(taskType: string, item: { word_text: string; submitted_answer: string | null }): string | undefined {
+  if (!isPracticeTaskType(taskType)) return undefined;
+  if (taskType === "define_in_own_words" || taskType === "use_in_sentence") {
+    const written = item.submitted_answer?.trim();
+    if (written === "") return "You left it blank";
+    if (written && taskType === "use_in_sentence" && !usesExpression(written, item.word_text)) return "Your sentence does not have the word";
+  }
+  return FINISH_NOTES[taskType]?.wrong;
+}
+
 function finishOutcome(item: {
-  id: string; answer_correct: number | null; hint_used: number; dont_know: number; answer_json: string | null;
+  id: string; word_text: string; submitted_answer: string | null;
+  answer_correct: number | null; hint_used: number; dont_know: number; answer_json: string | null;
 }, almost: boolean): { outcome: "correct" | "hinted" | "almost" | "missed"; note?: string } {
   const taskType = finishAnswerVerdict(item.answer_json, "taskType", item.id) ?? "";
-  const notes = isPracticeTaskType(taskType) ? FINISH_NOTES[taskType] : undefined;
+  const almostNote = isPracticeTaskType(taskType) ? FINISH_NOTES[taskType]?.almost : undefined;
+  const wrongNote = wrongAnswerNote(taskType, item);
   if (Number(item.dont_know) === 1) return { outcome: "missed", note: "You did not know it yet" };
-  if (almost) return { outcome: "almost", ...(notes?.almost ? { note: notes.almost } : {}) };
-  if (Number(item.answer_correct) !== 1) return { outcome: "missed", ...(notes ? { note: notes.wrong } : {}) };
+  if (almost) return { outcome: "almost", ...(almostNote ? { note: almostNote } : {}) };
+  if (Number(item.answer_correct) !== 1) return { outcome: "missed", ...(wrongNote ? { note: wrongNote } : {}) };
   return Number(item.hint_used) === 1 ? { outcome: "hinted", note: "With a hint" } : { outcome: "correct" };
 }
 
