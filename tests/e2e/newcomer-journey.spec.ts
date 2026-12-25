@@ -717,7 +717,8 @@ for (const viewport of VIEWPORTS) {
       expect(example).not.toBe("");
       const showsWord = ` ${example.toLowerCase().replace(/[^a-z0-9]+/g, " ")} `.includes(` ${firstCheckedWord.toLowerCase()} `);
       await expect(page.getByRole("heading", { name: "Example" })).toHaveCount(showsWord ? 1 : 0);
-      await expect(page.getByText(/Used on your own:/).first()).toBeVisible();
+      // Nothing is used in the newcomer's own writing yet, so no word has a progress line.
+      await expect(page.getByText(/Used on your own:/)).toHaveCount(0);
       await shot(page, "my-words-expanded");
 
 

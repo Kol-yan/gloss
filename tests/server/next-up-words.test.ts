@@ -109,6 +109,10 @@ describe("GET /api/words: next up", () => {
     const texts = list?.words.map((word) => word.text) ?? [];
     expect(texts).not.toContain("finished");
     expect(texts).not.toContain("gone");
+    // The same meaning the row in the list shows.
+    for (const word of list?.words ?? []) {
+      expect(word.meaning ?? "").toBe(body.words.find((item) => item.expression.id === word.id)?.expression.meaning);
+    }
     for (const word of list?.words ?? []) {
       expect(word.reason.length).toBeGreaterThan(0);
       expect(word.activeProgress.requiredUses).toBe(2);

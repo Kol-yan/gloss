@@ -37,8 +37,9 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         <AppHeader />
         <AccessBootstrap />
         <FollowMacAppearance />
+        {/* scrollbar-gutter: on My words a short tab keeps the place of a long one where scrollbars take room. */}
         {/* relative: hidden screen-reader text stays inside this scroller, or it gives the page a second scrollbar */}
-        <main id="content" className="relative min-h-0 flex-1 overflow-y-auto">
+        <main id="content" className="relative min-h-0 flex-1 overflow-y-auto has-[#my-words-panel]:[scrollbar-gutter:stable]">
           {children}
         </main>
       </body>

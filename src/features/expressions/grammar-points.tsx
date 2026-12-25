@@ -18,7 +18,7 @@ export function WordsTabs({ tab, onTabChange }: { tab: WordsTab; onTabChange?: (
     { value: "grammar", label: "Grammar" },
   ];
   return (
-    <div role="tablist" aria-label="My words" className="mt-5 flex gap-1 border-b border-line">
+    <div role="tablist" aria-label="My words" className="mt-4 flex gap-1 border-b border-line">
       {tabs.map((item) => (
         <button
           key={item.value}
@@ -50,7 +50,7 @@ export function GrammarPoints({
 }) {
   if (points.length === 0) {
     return (
-      <section className="mt-3 border-t border-line py-8" aria-live="polite">
+      <section className="pb-8" aria-live="polite">
         <h2 className="text-lg font-semibold">No grammar points yet</h2>
         <p className="mt-1 max-w-xl text-sm leading-relaxed text-ink-muted">
           A point appears when you accept the same fix three times in two weeks.
@@ -59,9 +59,9 @@ export function GrammarPoints({
     );
   }
   return (
-    <ul aria-label="Your grammar points" className="mt-3 divide-y divide-line border-y border-line">
+    <ul aria-label="Your grammar points" className="divide-y divide-line">
       {points.map((point) => (
-        <li key={point.id} className="min-w-0 py-3">
+        <li key={point.id} className="min-w-0 py-3 first:pt-0">
           <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
             <span className="[overflow-wrap:anywhere] text-lg font-semibold leading-snug">{point.title}</span>
             <span className="flex-1" />

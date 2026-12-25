@@ -389,6 +389,12 @@ function nextUpCandidate(input: StoredWordInput & {
   };
 }
 
+const NEXT_UP_MEANING_MAX = 240;
+function shortMeaning(meaning: string | undefined): string | null {
+  const text = meaning?.replace(/\s+/gu, " ").trim() ?? "";
+  return text.length > NEXT_UP_MEANING_MAX ? `${text.slice(0, NEXT_UP_MEANING_MAX - 1).trimEnd()}\u2026` : text || null;
+}
+
 // Next up from the listed words. Runs only for the plain list, with no search
 // or state filter, because the section sits above that list.
 function buildNextUp(
@@ -421,6 +427,7 @@ function buildNextUp(
     });
   });
   const picks = rankNextUp(candidates, readOwnStems(db, learnerId, now));
+  const meanings = new Map(listed.map((word) => [normalizeWord(word.expression.text), word.expression.meaning]));
   const byId = new Map(candidates.map((candidate) => [candidate.word.normalized, candidate]));
   const day = now.toISOString().slice(0, 10);
   // Same rule as the daily limit in the engine: still brand new and introduced today.
@@ -434,6 +441,7 @@ function buildNextUp(
         id: candidate?.id ?? pick.word.expressionId,
         text: pick.word.text,
         ipa: candidate?.ipa ?? null,
+        meaning: shortMeaning(meanings.get(pick.word.normalized)),
         label: pick.label,
         reason: pick.reason,
         activeProgress: learningWordProgress(pick.word.realUseCount),
