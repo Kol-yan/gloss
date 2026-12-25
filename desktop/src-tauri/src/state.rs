@@ -89,6 +89,9 @@ pub struct Overview {
     pub build: Option<&'static str>,
     pub engine_version: Option<String>,
     pub engine_problem: Option<&'static str>,
+    /// Why the last check did not finish (`problem.rs`), so Settings can say
+    /// it in the row of the provider.
+    pub problem: serde_json::Value,
     /// Whether a browser with the gloss extension is connected.
     #[cfg(target_os = "macos")]
     pub extension_link: crate::browser_ownership::ExtensionLink,
@@ -227,6 +230,7 @@ impl AppState {
             build: option_env!("GLOSS_BUILD").filter(|build| !build.is_empty()),
             engine_version: lock(&self.engine_version).clone(),
             engine_problem: *lock(&self.engine_problem),
+            problem: crate::problem::json(),
             #[cfg(target_os = "macos")]
             extension_link: crate::browser_ownership::global_registry()
                 .extension_link(self.engine_ready.load(std::sync::atomic::Ordering::Acquire)),
@@ -348,4 +352,21 @@ pub fn forget_session_if_unauthorized(app: &AppHandle, error: &ApiError) {
         ..AccountView::default()
     };
     publish(app);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_overview_carries_the_recorded_problem() {
+        let directory = std::env::temp_dir().join(format!("gloss-overview-problem-{}", std::process::id()));
+        let state = AppState::new(SettingsStore::new(&directory));
+        // The local record is per thread in tests, so other tests cannot clear it.
+        crate::problem::set_local_failed(true);
+        let view = serde_json::to_value(state.overview()).unwrap();
+        crate::problem::set_local_failed(false);
+        assert!(view["problem"]["kind"].is_string(), "{view}");
+        let _ = std::fs::remove_dir_all(&directory);
+    }
 }

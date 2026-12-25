@@ -1,8 +1,11 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
-import { checkAsYouTypeNote, extensionLinkLabel, generalStatus, hiddenGeneralNotice, permissionView, tipShift } from "../desktop/src/general-view";
+import {
+  checkAsYouTypeNote, extensionLinkLabel, hiddenGeneralNotice, permissionView, shortcutProblemRows, tipShift, windowNotice,
+} from "../desktop/src/general-view";
 import { learningJournalExportMessage, learningJournalImportFailureMessage } from "../desktop/src/learning-journal";
+import { statusLineFor } from "../src/shared/suggestions/ui/status-line";
 import type { Account } from "../desktop/src/types";
 
 const OUTDATED_NOTICE = "This workspace uses your own OpenRouter key, which the desktop app cannot send yet.";
@@ -15,29 +18,58 @@ function account(notice: string | null, extra: Partial<Account> = {}): Account {
   };
 }
 
-describe("General status line", () => {
-  it("shows a shortcut error first and hides both outdated notices", () => {
-    expect(generalStatus({ shortcutError: "That shortcut is in use.", account: account("Some notice") }))
-      .toEqual({ text: "That shortcut is in use.", kind: "error" });
-    for (const notice of [OUTDATED_NOTICE, ACCESSIBILITY_DETAIL]) {
-      expect(hiddenGeneralNotice(notice)).toBe(true);
-      expect(generalStatus({ shortcutError: null, account: account(notice) })).toBeNull();
+describe("The line at the bottom of the window", () => {
+  const notice = (text: string | null, engineProblem: string | null = null) =>
+    windowNotice({ account: account(text), engineProblem });
+
+  it("says a new version in the shared words, before anything else", () => {
+    expect(notice("Update gloss for Mac.")).toMatchObject({ severity: "warn", text: "Update gloss for Mac", action: { label: "Check again" } });
+    expect(notice("Update your gloss server.")?.text).toBe("Update your gloss server");
+    const newer = "A newer version of gloss created your saved data. Install the latest gloss to open it. Nothing was changed.";
+    expect(notice(newer, newer)).toEqual({ severity: "error", text: "Update gloss for Mac", action: null, reason: newer, autoHideMs: null });
+  });
+
+  it("is empty when nothing is wrong, for outdated notices and for quotas", () => {
+    expect(notice(null)).toBeNull();
+    expect(notice(null, "gloss is starting.")).toBeNull();
+    for (const text of [OUTDATED_NOTICE, ACCESSIBILITY_DETAIL]) {
+      expect(hiddenGeneralNotice(text)).toBe(true);
+      expect(notice(text)).toBeNull();
     }
+    const quotas = account(null, { checks: { used: 2, limit: 9 }, dictationSeconds: { used: 60, limit: 900 } });
+    expect(windowNotice({ account: quotas, engineProblem: null })).toBeNull();
   });
 
-  it("passes other notices and returns null when nothing is wrong", () => {
-    expect(hiddenGeneralNotice("Sign in again to keep your learning history.")).toBe(false);
-    expect(generalStatus({ shortcutError: null, account: account("Sign in again to keep your learning history.") }))
-      .toEqual({ text: "Sign in again to keep your learning history.", kind: "notice" });
-    expect(generalStatus({ shortcutError: null, account: account(null) })).toBeNull();
+  it("keeps every other notice short, with its sentence behind the ?", () => {
+    expect(notice("Can't reach gloss at http://127.0.0.1:3000. Check that the server is running.")?.text).toBe("Offline");
+    expect(notice("Your workspace has ended. Try again to reconnect.")).toMatchObject({ text: "Signed out", action: { id: "retry" } });
+    expect(notice("Cloud checking is switched off on this server right now.")).toMatchObject({ text: "AI checks are off", action: null });
+    expect(notice("Something new.")).toMatchObject({ text: "gloss needs attention", reason: "Something new." });
   });
 
-  it("never shows quota numbers", () => {
-    const quotas = account(null, {
-      checks: { used: 2, limit: 9 },
-      dictationSeconds: { used: 60, limit: 900 },
-    });
-    expect(generalStatus({ shortcutError: null, account: quotas })).toBeNull();
+  it("never carries a shortcut or a permission: those have their own rows", () => {
+    expect(windowNotice({ account: account(null), engineProblem: null, shortcutError: "In use.", microphone: "missing" } as never)).toBeNull();
+    const html = readFileSync("desktop/settings.html", "utf8");
+    expect(html.match(/class="window-status"/g)).toHaveLength(1);
+    expect(html.indexOf('id="window-status"')).toBeGreaterThan(html.indexOf('id="ai-root"'));
+    expect(readFileSync("desktop/src/styles.css", "utf8")).toMatch(/\.settings\.page-failed \.window-status,/);
+  });
+});
+
+describe("Shortcut rows", () => {
+  const rows = (dictationShortcut: string, shortcutError: string | null) =>
+    shortcutProblemRows({ shortcutError, settings: { dictationShortcut } } as never);
+  it("blames the row whose keys could not be taken", () => {
+    expect(rows("RightCommand", "That shortcut is already used by another app.")).toEqual(["check"]);
+    expect(rows("Control+Alt+D", "That shortcut is already used by another app.")).toEqual(["check", "dictation"]);
+    expect(rows("Control+Alt+D", null)).toEqual([]);
+  });
+  it("has a place for the problem beside each shortcut and none at the page's end", () => {
+    const html = readFileSync("desktop/settings.html", "utf8");
+    const page = html.slice(html.indexOf('<main data-page="shortcuts" hidden>'), html.indexOf('<main data-page="blocklist" hidden>'));
+    for (const id of ["dictation-problem", "duration-problem", "check-problem"]) expect(page).toContain(`id="${id}"`);
+    expect(page).not.toContain("shortcut-error");
+    expect(page).not.toContain("dictation-error");
   });
 });
 
@@ -110,10 +142,11 @@ describe("Check as I type versus macOS consent", () => {
     expect(tray).toContain('"open" => open_editor(app)');
     expect(tray).toMatch(/pub fn open_editor\(app: &AppHandle\) \{\s*open_local_page\(app, "\/editor"\);/);
   });
-  it("shows the Settings failure where the button is", () => {
-    const html = readFileSync("desktop/settings.html", "utf8");
-    expect(html).toContain('id="accessibility-error"');
-    expect(readFileSync("desktop/src/settings.ts", "utf8")).toContain("run(accessibility, accessibilityError");
+  it("says in the row that System Settings did not open", () => {
+    expect(statusLineFor({ kind: "permission_off", permission: "accessibility", settingsFailed: true })).toMatchObject({
+      text: "Settings did not open", action: { id: "open-accessibility", label: "Allow" },
+    });
+    expect(readFileSync("desktop/src/settings.ts", "utf8")).toContain("accessibilitySettingsFailed = true");
   });
 });
 
@@ -131,30 +164,23 @@ describe("General page markup", () => {
     "Paste it into the browser extension to connect it by hand.",
     "Your words, progress and practice. They stay on this Mac.",
     "Paste the link into that browser. It works once.",
-    "gloss needs it to check text in other apps and to hear the dictation key.",
-    "Dictation needs it to hear you.",
   ];
 
   it("has the title, both shortcut rows with Change, and the permission rows", () => {
     expect(general).toContain('<h2 class="title">General</h2>');
     for (const id of ["general-check-key", "general-dictation-key", "change-check-key", "change-dictation-key", "microphone",
-      "microphone-row", "microphone-allowed", "microphone-not-asked", "accessibility-status"]) {
+      "microphone-row", "microphone-allowed", "microphone-not-asked", "accessibility-row"]) {
       expect(general).toContain(`id="${id}"`);
     }
     expect(general.match(/>Change<\/button>/g)).toHaveLength(2);
     expect(general).toContain("Open System Settings");
   });
 
-  it("has the Accessibility alert with its own button, hidden until it is needed", () => {
-    expect(general).toMatch(/<section id="accessibility-alert" class="permission-alert" role="alert" hidden>/);
-    expect(general).toContain("Accessibility is off");
-    expect(general).toMatch(/<button id="accessibility" type="button" class="alert-button">Open System Settings<\/button>/);
-  });
-
-  it("has the Microphone alert with its own button and the row states, all hidden until known", () => {
-    expect(general).toMatch(/<section id="microphone-alert" class="permission-alert" role="alert" hidden>/);
-    expect(general).toContain("Microphone access is off");
-    expect(general).toMatch(/<button id="microphone-alert-button" type="button" class="alert-button">Open System Settings<\/button>/);
+  it("says a missing permission in its own row, with no banner above the page", () => {
+    expect(html).not.toContain("permission-alert");
+    expect(html).not.toContain('id="status"');
+    const permissions = general.slice(general.indexOf('id="permissions"'), general.indexOf('id="advanced"'));
+    for (const id of ["microphone-problem", "accessibility-problem"]) expect(permissions).toContain(`<span id="${id}" hidden></span>`);
     expect(general).toMatch(/<span id="microphone-allowed" class="permission-result" hidden>/);
     expect(general).toMatch(/<span id="microphone-not-asked" class="permission-note" hidden>Not asked yet<\/span>/);
     expect(general).toMatch(/<button id="microphone" type="button" class="link-button" hidden>Open System Settings<\/button>/);

@@ -4,19 +4,22 @@
 import { providersToLoad } from "./provider-load";
 import { aiApi, type AiProviderModelsView } from "./ai-api";
 import {
-  failedAddKeyState, moreProviders, renderAddKey, renderModels, renderMore, renderOnboarding, renderOnboardingMore, renderProviders, renderUsage,
-  type AddKeyState, type ModelStatus,
+  failedAddKeyState, modelsHaveProblem, moreProviders, providerProblem, renderAddKey, renderModels, renderMore, renderOnboarding, renderOnboardingMore, renderProviders, renderUsage,
+  testResultKey, type AddKeyState, type ModelPlace, type ModelStatus, type ProviderProblem,
 } from "./ai-view";
 import { errorMessage, invoke, listen } from "./bridge";
 import { focusFallbackField } from "./fallback-field";
+import { markSection } from "./section-dots";
 import type { Overview } from "./types";
 import { dedupeModels, handlePickerKey, isPresetValue, nextBackupForPrimary, orderedChoiceKeys, pickerKey, planProbe, positionPicker,
-  humanModelName, type PickerModel, type PickerPlacement, type PickerProviderState } from "./model-picker";
+  type PickerModel, type PickerPlacement, type PickerProviderState } from "./model-picker";
 import { fallbackTaskFromSettingsPage } from "../../src/shared/suggestions/ui/fallback-link";
+import { STATUS_GOOD_NEWS_MS } from "../../src/shared/suggestions/ui/status-line";
 import { LOCAL_NO_KEY, LOCAL_PROVIDER, sameModelId, type AiSettingsView, type AiTask, type AiUsageView } from "../../src/shared/ai-settings";
 
 type Page = "general" | "shortcuts" | "blocklist" | "models" | "providers" | "usage";
 const PAGES: readonly Page[] = ["general", "shortcuts", "blocklist", "models", "providers", "usage"];
+const TEST_NOT_RUN = "The test could not run right now";
 const LOAD_FAILED = "Could not load your settings. Check that the server is running.";
 
 const root = document.getElementById("ai-root") as HTMLElement | null;
@@ -32,9 +35,20 @@ const providerStatesByTask = new Map<AiTask, PickerProviderState[]>();
 let usage: AiUsageView | null = null;
 let menu: string | null = null;
 const notes: Record<string, string> = {};
-// The one status line under the model card: a test that runs or just ended,
-// or a save that failed.
+// What a running test, a passed test or a failed save says in the row of its
+// model. A failed test lives in testResults, so it outlasts this page.
 let modelStatus: ModelStatus | null = null;
+const testResults = new Map<string, { ok: boolean; reason: string }>();
+let worksTimer: ReturnType<typeof setTimeout> | undefined;
+// Keys that failed a Test in this window, by provider id.
+const providerProblems: Record<string, ProviderProblem> = {};
+// The provider whose key a real check was refused with, by its shown name, as
+// the app reports it. A key that passed a test here is not blamed again until
+// the app reports something else.
+let refusedProvider: string | null = null;
+let refusalSettled = false;
+// The choice that could not be saved, for its Try again.
+let unsavedChoice: { primary: { provider: string; model: string }; backup: { provider: string; model: string } | null } | null = null;
 let fallbackOpen = false;
 let modelsOpen = false;
 let pickerQuery = "";
@@ -119,6 +133,81 @@ async function askForStep() {
     render();
     return;
   }
+}
+
+function shownProviderProblems(): Record<string, ProviderProblem> {
+  const refused = refusalSettled || !refusedProvider ? undefined
+    : view?.providers.find((provider) => provider.keyAdded && provider.name === refusedProvider);
+  return refused ? { [refused.id]: { kind: "key_rejected" }, ...providerProblems } : providerProblems;
+}
+
+function markSections() {
+  markSection("models", view !== null && modelsHaveProblem(view, testResults));
+  const problems = shownProviderProblems();
+  markSection("providers", view !== null && view.providers.some((provider) =>
+    provider.keyAdded && problems[provider.id]?.kind === "key_rejected"));
+}
+
+// A new, removed or working key starts with a clean slate.
+function forgetProvider(provider: string) {
+  delete providerProblems[provider];
+  if (view?.providers.find((item) => item.id === provider)?.name === refusedProvider) refusalSettled = true;
+  for (const key of testResults.keys()) if (key.split("|")[1] === provider) testResults.delete(key);
+}
+
+function hearOverview(overview: Overview) {
+  const refused = overview.problem?.kind === "key_rejected" ? overview.problem.provider ?? null : null;
+  if (refused === refusedProvider) return;
+  refusedProvider = refused;
+  refusalSettled = false;
+  // A redraw would empty the form of an open dialog.
+  if (page === "providers" && !dialog) render(); else markSections();
+}
+
+// Reads the choices for the dots in the sidebar while another page is open.
+async function refreshSections() {
+  if (page === "models" || page === "providers" || onboarding) return;
+  const revision = ++settingsLoadRevision;
+  try {
+    const next = await aiApi.load();
+    if (revision !== settingsLoadRevision) return;
+    modelBaseView = next;
+    view = withProviderModels(next);
+  } catch { /* the page itself says why once it is opened */ }
+  markSections();
+}
+
+function recordTest(taskId: AiTask, key: string, place: ModelPlace, result: { ok: boolean; reason: string }) {
+  testResults.set(testResultKey(taskId, key), result);
+  if (task !== taskId || modelStatus?.key !== key) return;
+  modelStatus = result.ok ? { kind: "ok", key, place } : null;
+  clearTimeout(worksTimer);
+  if (result.ok) {
+    worksTimer = setTimeout(() => {
+      if (modelStatus?.kind === "ok") { modelStatus = null; render(); }
+    }, STATUS_GOOD_NEWS_MS);
+  }
+}
+
+// The same test again, from the row that said "Did not answer".
+async function retryModel(choice: { provider: string; model: string }, place: ModelPlace) {
+  const taskId = task;
+  const key = pickerKey(choice);
+  // A voice model gloss knows is tested through its key, like the Test button.
+  const viaKey = taskId === "dictation" && view?.tasks.dictation.models
+    .some((model) => pickerKey(model) === key && model.checked !== false);
+  modelStatus = { kind: "testing", key, place };
+  render();
+  let result: { ok: boolean; reason: string };
+  try {
+    const answer = await (viaKey ? aiApi.testKey(choice.provider, choice.model)
+      : aiApi.checkModel(taskId, choice.provider, choice.model));
+    result = { ok: answer.ok, reason: answer.ok ? "" : answer.message };
+  } catch {
+    result = { ok: false, reason: TEST_NOT_RUN };
+  }
+  recordTest(taskId, key, place, result);
+  render();
 }
 
 function show(next: Page) {
@@ -304,6 +393,10 @@ function placePicker() {
 
 function render() {
   if (!root) return;
+  markSections();
+  // The page then holds the reason itself; the line at the bottom of the
+  // window would only repeat it.
+  document.body.classList.toggle("page-failed", loadError !== null && !root.hidden);
   if (onboarding) root.hidden = false;
   if (root.hidden) return;
   let html = "";
@@ -314,9 +407,9 @@ function render() {
   else if (page === "models") {
     html = renderModels(view, task, modelStatus, fallbackOpen, modelsOpen, pickerQuery,
       presetOpen || presetValue || presetError ? { open: presetOpen, value: presetValue, error: presetError } : { open: false, value: "", error: null },
-      providerStatesByTask.get(task) ?? []);
+      providerStatesByTask.get(task) ?? [], testResults);
   }
-  else html = renderProviders(view, { menu, notes });
+  else html = renderProviders(view, { menu, notes, problems: shownProviderProblems() });
   if (dialog && view) {
     const current = dialog;
     if (current.kind === "more") html += renderMore(view, current.group);
@@ -411,7 +504,9 @@ async function choose(primary: { provider: string; model: string },
     view = withProviderModels(next);
   } catch (failure) {
     if (generation !== chooseGeneration) return;
-    modelStatus = { kind: "error", text: errorMessage(failure) };
+    const place: ModelPlace = before.primary && pickerKey(before.primary) === pickerKey(primary) ? "fallback" : "main";
+    unsavedChoice = { primary, backup };
+    modelStatus = { kind: "unsaved", key: place === "main" ? pickerKey(primary) : backup ? pickerKey(backup) : "", place, reason: errorMessage(failure) };
   }
   render();
   if (!saved) return;
@@ -420,18 +515,21 @@ async function choose(primary: { provider: string; model: string },
   // way; the arrived result attaches on the next load.
   const probe = planProbe(before, { primary, backup }, isUnchecked);
   if (!probe) return;
-  const name = full.find((model) => pickerKey(model) === pickerKey(probe))?.name ?? humanModelName(probe.model);
-  modelStatus = { kind: "testing", name };
+  const probed = pickerKey(probe);
+  const place: ModelPlace = probed === pickerKey(primary) ? "main" : "fallback";
+  modelStatus = { kind: "testing", key: probed, place };
   render();
-  let result: ModelStatus;
+  let result: { ok: boolean; reason: string };
   try {
     const answer = await aiApi.checkModel(taskId, probe.provider, probe.model);
-    result = answer.ok ? { kind: "ok", name } : { kind: "failed", name, reason: answer.message };
+    result = { ok: answer.ok, reason: answer.ok ? "" : answer.message };
   } catch {
-    result = { kind: "failed", name, reason: "The test could not run right now" };
+    result = { ok: false, reason: TEST_NOT_RUN };
   }
-  if (generation !== chooseGeneration || task !== taskId) return;
-  modelStatus = result;
+  // The result is kept even when the person has moved on: the dot in the
+  // sidebar and the row show it later.
+  recordTest(taskId, probed, place, result);
+  if (generation !== chooseGeneration || task !== taskId) { markSections(); return; }
   const current = view?.tasks[taskId];
   const key = (choice: { provider: string; model: string } | null) =>
     choice ? `${choice.provider}|${choice.model}` : "";
@@ -475,6 +573,7 @@ async function submitKey(form: HTMLFormElement) {
   if (result.ok) {
     const provider = state.provider;
     closeDialog();
+    forgetProvider(provider);
     await refresh();
     notes[provider] = works(provider);
     render();
@@ -493,14 +592,23 @@ async function submitKey(form: HTMLFormElement) {
 async function testKey(provider: string) {
   notes[provider] = "Testing…";
   render();
+  let failure: string | null = null;
   try {
     const result = await aiApi.testKey(provider);
-    notes[provider] = result.ok ? works(provider) : result.message;
-  } catch (failure) {
-    notes[provider] = errorMessage(failure);
+    if (!result.ok) failure = result.message;
+  } catch (error) {
+    failure = errorMessage(error);
+  }
+  if (failure === null) {
+    forgetProvider(provider);
+    notes[provider] = works(provider);
+    setTimeout(() => { delete notes[provider]; render(); }, STATUS_GOOD_NEWS_MS);
+  } else {
+    // A failure stays in the row until a test passes or the key changes.
+    delete notes[provider];
+    providerProblems[provider] = providerProblem(failure);
   }
   render();
-  setTimeout(() => { delete notes[provider]; render(); }, 4000);
 }
 
 // Clicks the page itself already handled; the page redraws itself while handling
@@ -510,6 +618,8 @@ const handled = new WeakSet<Event>();
 function onClick(event: Event) {
   handled.add(event);
   const source = event.target as HTMLElement;
+  // The "?" of a row only explains; it never chooses the row under it.
+  if (source.closest?.(".q")) return;
   const target = source.closest<HTMLElement>("[data-action]");
   if (!target) {
     // Clicks on the search field, group titles or empty picker space keep the
@@ -605,6 +715,14 @@ function onClick(event: Event) {
     case "apply-preset":
       submitPreset(target.closest("#ai-fallback-picker") ? "fallback" : "main");
       break;
+    case "retry-model": {
+      const choice = choiceFrom(target.dataset.choice);
+      if (choice) void retryModel(choice, target.dataset.place === "fallback" ? "fallback" : "main");
+      break;
+    }
+    case "retry-save":
+      if (unsavedChoice) void choose(unsavedChoice.primary, unsavedChoice.backup);
+      break;
     case "go": show(pageAttr as Page); break;
     case "choose": {
       const primary = choiceFrom(target.dataset.choice);
@@ -630,7 +748,7 @@ function onClick(event: Event) {
     case "test-key": menu = null; void testKey(provider ?? ""); break;
     case "remove-key":
       menu = null;
-      void aiApi.removeKey(provider ?? "").then((next) => { view = next; render(); },
+      void aiApi.removeKey(provider ?? "").then((next) => { forgetProvider(provider ?? ""); view = next; render(); },
         (failure) => { loadError = errorMessage(failure); render(); });
       break;
     case "more": {
@@ -658,13 +776,15 @@ function onClick(event: Event) {
     case "test-model": {
       const owner = target.dataset.provider ?? "";
       const model = target.dataset.model ?? "";
-      const name = view?.tasks[task]?.models.find((item) => item.provider === owner && item.model === model)?.name ?? humanModelName(model);
-      modelStatus = { kind: "testing", name };
+      const taskId = task;
+      const key = pickerKey({ provider: owner, model });
+      modelStatus = { kind: "testing", key, place: "main" };
       render();
-      void aiApi.testKey(owner, model).then((result) => {
-        modelStatus = result.ok ? { kind: "ok", name } : { kind: "failed", name, reason: result.message };
+      void aiApi.testKey(owner, model).then((result) => ({ ok: result.ok, reason: result.ok ? "" : result.message }),
+        (failure) => ({ ok: false, reason: errorMessage(failure) })).then((result) => {
+        recordTest(taskId, key, "main", result);
         render();
-      }, (failure) => { modelStatus = { kind: "failed", name, reason: errorMessage(failure) }; render(); });
+      });
       break;
     }
     default: break;
@@ -785,7 +905,8 @@ if (root) {
       return;
     }
     const row = (event.target as HTMLElement).closest<HTMLElement>("[data-action=choose]");
-    if (row && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); row.click(); }
+    // Buttons inside the row act for themselves.
+    if (row && row === event.target && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); row.click(); }
   });
 }
 
@@ -817,6 +938,14 @@ for (const button of navButtons) {
 }
 show("general");
 void startStep();
+void refreshSections();
+void invoke<Overview>("get_overview").then(hearOverview).catch(() => {});
+void listen<Overview>("overview", hearOverview).catch(() => {});
+// Coming back to the window shows what changed while it was behind.
+window.addEventListener("focus", () => {
+  void refreshSections();
+  void invoke<Overview>("get_overview").then(hearOverview).catch(() => {});
+});
 
 // A `gloss://settings/<page>` link, for example the extension's Open Settings,
 // opens this window on that page. Asked once at start for a link that came
@@ -844,7 +973,10 @@ void invoke<string | null>("take_pending_settings_page").then(openLinkedPage).ca
 void listen<null>("engine-ready", () => {
   void startStep();
   if (page === "models" || page === "providers") void refresh();
-  else if (page === "usage") void refreshUsage();
+  else {
+    if (page === "usage") void refreshUsage();
+    void refreshSections();
+  }
 }).catch(() => {});
 void listen<string>("settings-page", (name) => {
   openLinkedPage(name);
