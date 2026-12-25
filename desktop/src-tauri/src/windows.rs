@@ -1384,6 +1384,9 @@ fn order_ns_window_front(window: &tauri::WebviewWindow, label: &str, diagnostics
         let ns_window: &objc2_app_kit::NSWindow = unsafe { &*ptr.cast::<objc2_app_kit::NSWindow>() };
         let was_visible = diagnostics.is_some() && ns_window.isVisible();
         ns_window.orderFrontRegardless();
+        if label == BADGE && ns_window.isVisible() {
+            crate::auto_check::runtime::badge_on_screen();
+        }
         if let Some((show, fixes)) = diagnostics {
             log_window_show(was_visible, ns_window.isVisible(), label, show, fixes);
         }
