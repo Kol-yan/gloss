@@ -731,27 +731,31 @@ describe("dictation pill sizes", () => {
 describe("dictation settings", () => {
   it("saves shortcut and duration atomically and restores controls after failure", async () => {
     const ids = [
-      "check-key", "dictation-key", "dictation-shortcut", "dictation-max-duration", "dictation-limit",
+      "check-key", "dictation-key", "dictation-shortcut", "dictation-max-duration", "dictation-enabled", "dictation-switch-problem",
       "dictation-problem", "duration-problem", "check-problem", "reset-shortcuts", "check-as-you-type",
       "disabled-programs", "disabled-programs-error", "permissions", "accessibility-problem",
       "accessibility-row", "accessibility-about", "accessibility-about-text", "accessibility-allowed", "microphone", "microphone-problem", "microphone-about",
       "microphone-row", "microphone-allowed", "microphone-not-asked", "key-live", "window-status",
-      "general-check-key", "general-dictation-key", "change-check-key", "change-dictation-key",
+      "general-main", "change-check-key", "check-waiting",
       "advanced", "server", "copy-server", "learning-journal", "export-learning-journal", "import-learning-journal",
       "learning-journal-status", "learning-import-confirmation", "learning-import-confirm", "learning-import-cancel",
       "forget-texts", "forget-texts-confirmation", "forget-texts-confirm", "forget-texts-cancel", "open-editor",
       "version", "check-as-you-type-note", "extension-link", "open-practice",
       "copy-signin-link", "practice-status", "signin-link-error",
-      "engine-version", "copy-version", "dictation-unavailable-note", "check-unavailable-note",
+      "copy-version",
       "check-languages", "check-languages-error",
       "login-row", "open-at-login", "login-toggle", "login-problem", "updates-row", "updates-note", "updates-error",
-      "appearance", "appearance-problem", "general-dictation-off", "dictation-about", "dictation-about-text", "dictation-how", "dictation-key-hint", "dictation-length",
+      "appearance", "appearance-problem", "dictation-about", "dictation-about-text", "dictation-length",
       "dictionary-form", "dictionary-word", "dictionary-words", "dictionary-empty", "dictionary-problem",
       "check-for-updates", "open-help", "report-problem", "help-error", "show-logs", "logs-error",
     ];
     const elements = new Map(ids.map((id) => [id, mockElement()]));
     const looks = ["system", "light", "dark"].map((value) => ({ value, checked: false }));
     Object.assign(elements.get("appearance")!, { querySelectorAll: () => looks });
+    let accessPlace = "after";
+    Object.assign(elements.get("general-main")!, {
+      before: () => { accessPlace = "before"; }, after: () => { accessPlace = "after"; },
+    });
     elements.get("dictation-shortcut")!.options = ["rightCommand", "rightOption", "rightControl", "custom", "off"].map((value) => ({
       value: value === "custom" ? value : value[0].toUpperCase() + value.slice(1),
       disabled: false,
@@ -859,6 +863,8 @@ describe("dictation settings", () => {
     expect(shown("accessibility-allowed")).toBe(false);
     expect(shown("window-status")).toBe(false);
     expect(dots.general).toBe(true);
+    expect(accessPlace).toBe("before");
+    expect(shown("check-waiting")).toBe(true);
     // A new version: the line at the bottom opens the page and asks nothing else.
     overviewHandler?.({ ...current, newVersion: "9.0.0" } as typeof current);
     expect(shown("window-status")).toBe(true);
@@ -877,6 +883,8 @@ describe("dictation settings", () => {
     expect(row("accessibility-problem")).toContain("Some apps");
     expect(shown("accessibility-allowed")).toBe(false);
     expect(dots.general).toBe(false);
+    expect(accessPlace).toBe("after");
+    expect(shown("check-waiting")).toBe(false);
     overviewHandler?.({ ...current, microphone: "notAsked" });
     expect(dots.general).toBe(false);
     expect(shown("microphone-problem")).toBe(false);
@@ -892,6 +900,8 @@ describe("dictation settings", () => {
     overviewHandler?.({ ...current, shortcutError: "That shortcut is already used by another app. Choose a different one." } as never);
     expect(row("check-problem")).toContain("Not working");
     expect(row("check-problem")).toContain("already used by another app");
+    // One "Change" in the row, not two.
+    expect(shown("change-check-key")).toBe(false);
     expect(shown("dictation-problem")).toBe(false);
     expect(dots.shortcuts).toBe(true);
     // Only what has no row of its own goes to the bottom of the window.
@@ -930,10 +940,11 @@ describe("dictation settings", () => {
     });
     expect(duration.value).toBe("30");
 
-    // Off: nothing to explain, record or limit, nobody is asked for the
+    // Off: nothing to record or limit, nobody is asked for the
     // microphone, and no red dot stays for it.
-    const details = ["dictation-how", "dictation-key-hint", "dictation-length", "dictation-limit"];
-    for (const id of details) expect(shown(id), id).toBe(true);
+    expect(shown("dictation-length")).toBe(true);
+    const enabled = elements.get("dictation-enabled")!;
+    expect(enabled.checked).toBe(true);
     shortcut.value = "Off";
     shortcut.dispatch("change");
     await flushMicrotasks();
@@ -941,11 +952,9 @@ describe("dictation settings", () => {
       command: "save_dictation_settings", args: { dictation: "Off", maxDurationMinutes: 30 },
     });
     expect(shortcut.value).toBe("Off");
-    for (const id of details) expect(shown(id), id).toBe(false);
+    expect(shown("dictation-length")).toBe(false);
     expect(elements.get("dictation-key")!.hidden).toBe(true);
-    expect(shown("general-dictation-off")).toBe(true);
-    expect(shown("general-dictation-key")).toBe(false);
-    expect(elements.get("dictation-about-text")!.textContent).toBe("Choose Start dictation in the menu bar.");
+    expect(enabled.checked).toBe(false);
     overviewHandler?.({ ...current, microphone: "missing" });
     expect(shown("microphone-row")).toBe(false);
     expect(shown("microphone-problem")).toBe(false);

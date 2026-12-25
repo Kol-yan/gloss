@@ -1,16 +1,21 @@
-// Settings "Block list" of the programs where gloss is off. The settings screen
-// owns storage and passes the current list in; this component only edits it and
-// reports the new value through onChange. Apps can be added by choosing one
-// of the running apps in the list, by the quick action for the app currently
-// in front, or (when no list is available) by typing the app's name.
+// The apps on Settings → Block list. The settings screen owns storage and
+// passes the current list in; this component only edits it and reports the new
+// value through onChange. An app is added from one menu: the app used last,
+// the other open apps, and "Choose another app…" for one that is closed. Where
+// the system cannot list open apps, its name is typed instead.
 
 export interface DisabledProgramsOptions {
   container: HTMLElement;
   disabledPrograms: readonly string[];
-  /** The program in front of the person right now, when the app knows it. */
+  /** The program the person used last, when the app knows it. */
   currentProgram: string | null;
-  /** Regular apps currently running, offered as a choice; may be absent. */
+  /** Regular apps currently running; empty or absent where unsupported. */
   availablePrograms?: readonly string[];
+  /** Asks for an app in a file dialog and answers with the name it runs under,
+   * or null when the person cancels. Absent where unsupported. */
+  chooseProgram?: () => Promise<string | null>;
+  /** A choice that failed, or null once the person tries again. */
+  onProblem?: (failure: unknown) => void;
   onChange: (programs: string[]) => void;
 }
 
@@ -18,125 +23,213 @@ function sameProgram(left: string, right: string): boolean {
   return left.trim().toLocaleLowerCase() === right.trim().toLocaleLowerCase();
 }
 
+function distinct(names: readonly string[]): string[] {
+  const trimmed = names.map((name) => name.trim()).filter(Boolean);
+  return trimmed.filter((name, index) => trimmed.findIndex((other) => sameProgram(other, name)) === index);
+}
+
+/** What the menu offers: the last used app first, then the other open ones. */
+export function appChoices(
+  options: Pick<DisabledProgramsOptions, "disabledPrograms" | "currentProgram" | "availablePrograms">,
+): Array<{ name: string; lastUsed: boolean }> {
+  const last = options.currentProgram?.trim() ?? "";
+  return distinct([last, ...(options.availablePrograms ?? [])])
+    .filter((name) => !options.disabledPrograms.some((program) => sameProgram(program, name)))
+    .map((name) => ({ name, lastUsed: name === last }));
+}
+
+// The app reports news about itself often. The page is drawn again only when
+// the news is about this list, and never while the menu is open or a name is
+// being typed, so nothing moves under the pointer and the focus stays.
+const newest = new WeakMap<HTMLElement, DisabledProgramsOptions>();
+const drawn = new WeakMap<HTMLElement, string>();
+const busy = new WeakSet<HTMLElement>();
+
 export function renderDisabledPrograms(options: DisabledProgramsOptions): void {
-  const { container, currentProgram, onChange } = options;
-  const available = (options.availablePrograms ?? []).map((n) => n.trim()).filter(Boolean);
-  const programs = options.disabledPrograms
-    .map((name) => name.trim())
-    .filter((name, index, all) => name !== "" && all.findIndex((other) => sameProgram(other, name)) === index);
-  const current = currentProgram?.trim() ?? "";
+  newest.set(options.container, options);
+  if (!busy.has(options.container)) refresh(options.container);
+}
 
-  function render() {
-    const children: HTMLElement[] = [];
+function content(options: DisabledProgramsOptions): string {
+  return JSON.stringify([options.disabledPrograms, options.currentProgram, options.availablePrograms, Boolean(options.chooseProgram)]);
+}
 
-    if (programs.length === 0) {
-      const empty = document.createElement("p");
-      empty.className = "hint";
-      empty.textContent = "You haven't turned off gloss for any apps.";
-      children.push(empty);
-    } else {
-      const list = document.createElement("ul");
-      list.className = "disabled-programs-list";
-      for (const program of programs) {
-        const row = document.createElement("li");
-        row.className = "disabled-programs-row";
+function refresh(container: HTMLElement): void {
+  const options = newest.get(container);
+  if (options && drawn.get(container) !== content(options)) draw(options);
+}
 
-        const name = document.createElement("span");
-        name.className = "disabled-programs-name";
-        name.textContent = program;
+function element<Tag extends keyof HTMLElementTagNameMap>(tag: Tag, className: string, text = ""): HTMLElementTagNameMap[Tag] {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text) node.textContent = text;
+  return node;
+}
 
-        const remove = document.createElement("button");
-        remove.type = "button";
-        remove.className = "link-button";
-        remove.textContent = "Turn on";
-        remove.setAttribute("aria-label", `Turn gloss back on in ${program}`);
-        remove.addEventListener("click", () => {
-          const index = programs.findIndex((other) => sameProgram(other, program));
-          if (index === -1) return;
-          programs.splice(index, 1);
-          render();
-          onChange([...programs]);
-        });
+function button(className: string, text: string): HTMLButtonElement {
+  const node = element("button", className, text);
+  node.type = "button";
+  return node;
+}
 
-        row.append(name, remove);
-        list.append(row);
-      }
-      children.push(list);
-    }
+function draw(options: DisabledProgramsOptions): void {
+  const { container, onChange } = options;
+  const programs = distinct(options.disabledPrograms);
+  drawn.set(container, content(options));
 
-    if (current !== "" && !programs.some((program) => sameProgram(program, current))) {
-      const turnOff = document.createElement("button");
-      turnOff.type = "button";
-      turnOff.className = "secondary disabled-programs-current";
-      turnOff.textContent = `Turn off in ${current}`;
-      turnOff.addEventListener("click", () => {
-        addProgram(current);
-      });
-      children.push(turnOff);
-    }
-
-    // Conscious choice: pick a running app from the list (the frontmost app
-    // is included even if the platform list missed it). Existing entries and
-    // the quick "current app" action above stay untouched.
-    const choices = [...available, ...(current !== "" ? [current] : [])]
-      .filter((name, index, all) => !programs.some((p) => sameProgram(p, name)) &&
-        all.findIndex((other) => sameProgram(other, name)) === index);
-    if (choices.length > 0) {
-      const pickRow = document.createElement("div");
-      pickRow.className = "disabled-programs-add";
-      const select = document.createElement("select");
-      select.className = "disabled-programs-input";
-      select.setAttribute("aria-label", "Running application to turn gloss off in");
-      for (const name of choices) {
-        const option = document.createElement("option");
-        option.value = name;
-        option.textContent = name;
-        select.append(option);
-      }
-      const pick = document.createElement("button");
-      pick.type = "button";
-      pick.className = "secondary";
-      pick.textContent = "Turn off in selected app";
-      pick.addEventListener("click", () => addProgram(select.value));
-      pickRow.append(select, pick);
-      children.push(pickRow);
-    }
-
-    // Fallback for platforms that cannot list running apps: type the app's
-    // name exactly as gloss sees it (usually the name in the app menu).
-    const addRow = document.createElement("div");
-    addRow.className = "disabled-programs-add";
-    const input = document.createElement("input");
-    input.type = "text";
-    input.placeholder = choices.length > 0 ? "Or type another app name" : "App name, e.g. Slack";
-    input.setAttribute("aria-label", "Application to turn gloss off in");
-    input.className = "disabled-programs-input";
-    const add = document.createElement("button");
-    add.type = "button";
-    add.className = "secondary";
-    add.textContent = "Turn off in this app";
-    const submit = () => {
-      addProgram(input.value);
-      input.value = "";
-      input.focus();
-    };
-    add.addEventListener("click", submit);
-    input.addEventListener("keydown", (event) => {
-      if (event.key === "Enter") { event.preventDefault(); submit(); }
-    });
-    addRow.append(input, add);
-    children.push(addRow);
-
-    container.replaceChildren(...children);
-  }
-
-  function addProgram(value: string) {
+  // The list may have changed since this was drawn, for example from the menu
+  // bar while the file dialog was open.
+  const saved = () => distinct(newest.get(container)?.disabledPrograms ?? options.disabledPrograms);
+  const save = (next: string[]) => {
+    busy.delete(container);
+    options.onProblem?.(null);
+    renderDisabledPrograms({ ...(newest.get(container) ?? options), disabledPrograms: next });
+    onChange(next);
+  };
+  const add = (value: string) => {
     const name = value.trim();
-    if (name === "" || programs.some((program) => sameProgram(program, name))) return;
-    programs.push(name);
-    render();
-    onChange([...programs]);
+    if (name !== "" && !saved().some((program) => sameProgram(program, name))) save([...saved(), name]);
+  };
+
+  const rows: HTMLElement[] = programs.map((program) => {
+    const row = element("div", "setting-row");
+    const title = element("div", "setting-title");
+    title.append(element("span", "setting-name", program));
+    const side = element("div", "setting-side");
+    const remove = button("link-button", "Remove");
+    remove.setAttribute("aria-label", `Remove ${program}`);
+    remove.addEventListener("click", () => save(saved().filter((other) => !sameProgram(other, program))));
+    side.append(remove);
+    row.append(title, side);
+    return row;
+  });
+  if (rows.length === 0) {
+    const row = element("div", "setting-row");
+    row.append(element("span", "permission-note", "No apps yet"));
+    rows.push(row);
   }
 
-  render();
+  const foot = element("div", "setting-row app-foot");
+  if ((options.availablePrograms ?? []).length > 0) menuFoot(foot, options, add);
+  else typedFoot(foot, options, add);
+  container.replaceChildren(...rows, foot);
+}
+
+function release(container: HTMLElement): void {
+  busy.delete(container);
+  refresh(container);
+}
+
+function menuFoot(foot: HTMLElement, options: DisabledProgramsOptions, add: (name: string) => void): void {
+  const { container, chooseProgram } = options;
+  const open = button("link-button app-add", "+ Add app");
+  open.setAttribute("aria-haspopup", "menu");
+  open.setAttribute("aria-expanded", "false");
+  foot.append(open);
+  let menu: HTMLElement | null = null;
+
+  const outside = (event: Event) => {
+    if (!foot.contains(event.target as Node)) close(false);
+  };
+  const close = (refocus: boolean) => {
+    if (!menu) return;
+    menu.remove();
+    menu = null;
+    open.setAttribute("aria-expanded", "false");
+    document.removeEventListener("pointerdown", outside, true);
+    release(container);
+    // The newest state may have redrawn the button.
+    if (refocus) container.querySelector<HTMLElement>(".app-add")?.focus();
+  };
+  const item = (name: string, run: () => void, note = "") => {
+    const row = button("app-menu-item", "");
+    row.setAttribute("role", "menuitem");
+    row.tabIndex = -1;
+    row.append(element("span", "", name));
+    if (note) row.append(element("small", "", note));
+    row.addEventListener("click", run);
+    return row;
+  };
+
+  open.addEventListener("click", () => {
+    if (menu) {
+      close(true);
+      return;
+    }
+    options.onProblem?.(null);
+    busy.add(container);
+    menu = element("div", "app-menu");
+    menu.setAttribute("role", "menu");
+    menu.setAttribute("aria-label", "Add app");
+    const list = element("div", "app-menu-list");
+    for (const choice of appChoices(options)) {
+      list.append(item(choice.name, () => {
+        close(false);
+        add(choice.name);
+        container.querySelector<HTMLElement>(".app-add")?.focus();
+      }, choice.lastUsed ? "Last used" : ""));
+    }
+    if (list.childElementCount > 0) menu.append(list);
+    if (chooseProgram) {
+      if (list.childElementCount > 0) menu.append(element("hr", ""));
+      menu.append(item("Choose another app\u2026", () => {
+        close(true);
+        chooseProgram().then((name) => { if (name) add(name); }, (failure) => options.onProblem?.(failure));
+      }));
+    }
+    foot.append(menu);
+    open.setAttribute("aria-expanded", "true");
+    document.addEventListener("pointerdown", outside, true);
+    menu.scrollIntoView({ block: "nearest" });
+    menu.querySelector<HTMLElement>(".app-menu-item")?.focus({ preventScroll: true });
+  });
+
+  foot.addEventListener("keydown", (event) => {
+    if (!menu) return;
+    const items = [...menu.querySelectorAll<HTMLElement>(".app-menu-item")];
+    const at = items.indexOf(document.activeElement as HTMLElement);
+    const to = event.key === "ArrowDown" ? (at + 1) % items.length
+      : event.key === "ArrowUp" ? (at <= 0 ? items.length : at) - 1
+      : event.key === "Home" ? 0
+      : event.key === "End" ? items.length - 1 : null;
+    if (to !== null) {
+      event.preventDefault();
+      items[to]?.focus();
+    } else if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      close(true);
+    } else if (event.key === "Tab") {
+      close(true);
+    }
+  });
+}
+
+// For systems that cannot list open apps: the name exactly as gloss sees it,
+// usually the one in the app's menu.
+function typedFoot(foot: HTMLElement, options: DisabledProgramsOptions, add: (name: string) => void): void {
+  const { container } = options;
+  const input = element("input", "");
+  input.type = "text";
+  input.placeholder = "App name, e.g. Slack";
+  input.setAttribute("aria-label", "App name");
+  input.autocomplete = "off";
+  input.spellcheck = false;
+  const submit = button("link-button", "Add");
+  const send = () => {
+    add(input.value);
+    container.querySelector<HTMLElement>(".app-foot input")?.focus();
+  };
+  input.addEventListener("input", () => {
+    if (input.value === "") busy.delete(container);
+    else busy.add(container);
+  });
+  submit.addEventListener("click", send);
+  input.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      send();
+    }
+  });
+  foot.append(input, submit);
 }

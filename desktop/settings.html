@@ -22,7 +22,6 @@
           <img class="brand-tile" src="/brand/logo.svg" alt="" width="20" height="20" />
           <div>
             <span id="version">gloss</span>
-            <span id="engine-version"></span>
             <button id="copy-version" type="button" class="link-button">Copy version</button>
           </div>
         </div>
@@ -31,7 +30,7 @@
     <main data-page="general">
       <h2 class="title">General</h2>
 
-      <section class="card">
+      <section id="general-main" class="card">
         <div class="setting-row">
           <div class="setting-title">
             <span class="setting-name">Practice</span>
@@ -65,23 +64,48 @@
         <p id="check-languages-error" class="row-error" role="alert"></p>
         <div class="setting-row">
           <div class="setting-title">
-            <span class="setting-name">Check selected text</span>
-            <span class="q" tabindex="0" role="note" aria-label="Select text in any app, then press the shortcut.">?<span class="tb" role="tooltip">Select text in any app, then press the shortcut.</span></span>
+            <span class="setting-name">Dictation</span>
+            <span class="q" tabindex="0" role="note" aria-label="Off stops the dictation key only. Start dictation in the menu bar still works.">?<span class="tb" role="tooltip">Off stops the dictation key only. Start dictation in the menu bar still works.</span></span>
           </div>
           <div class="setting-side">
-            <kbd class="keycap" id="general-check-key"></kbd>
-            <button id="change-check-key" type="button" class="link-button">Change</button>
+            <span id="dictation-switch-problem" hidden></span>
+            <label class="switch">
+              <input id="dictation-enabled" type="checkbox" role="switch" aria-label="Dictation" checked />
+              <span class="track" aria-hidden="true"></span>
+            </label>
           </div>
         </div>
-        <div class="setting-row">
+      </section>
+
+      <section id="permissions" class="card">
+        <div id="microphone-row" class="setting-row">
+          <span class="icon-tile" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></span>
           <div class="setting-title">
-            <span class="setting-name">Dictation</span>
-            <span id="dictation-about" class="q" tabindex="0" role="note" aria-label="Tap to start or stop, or hold while speaking.">?<span id="dictation-about-text" class="tb" role="tooltip">Tap to start or stop, or hold while speaking.</span></span>
+            <span class="setting-name">Microphone</span>
+            <span id="microphone-about" class="q" tabindex="0" role="note" aria-label="Dictation needs it. macOS asks the first time you dictate.">?<span class="tb" role="tooltip">Dictation needs it. macOS asks the first time you dictate.</span></span>
           </div>
           <div class="setting-side">
-            <kbd class="keycap" id="general-dictation-key"></kbd>
-            <span id="general-dictation-off" class="permission-note" hidden>Off</span>
-            <button id="change-dictation-key" type="button" class="link-button">Change</button>
+            <span id="microphone-allowed" class="permission-result" hidden>
+              <svg class="check-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.2 4.2L19 7"/></svg>
+              <span class="permission-state" data-state="on">Allowed</span>
+            </span>
+            <span id="microphone-not-asked" class="permission-note" hidden>Not asked yet</span>
+            <span id="microphone-problem" hidden></span>
+            <button id="microphone" type="button" class="link-button" hidden>Open System Settings</button>
+          </div>
+        </div>
+        <div id="accessibility-row" class="setting-row" hidden>
+          <span class="icon-tile" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="5" r="2"/><path d="M5 9l7 1.5L19 9M12 10.5V15l-3 5M12 15l3 5"/></svg></span>
+          <div class="setting-title">
+            <span class="setting-name">Access to your apps</span>
+            <span id="accessibility-about" class="q" tabindex="0" role="note" aria-label="In macOS this is Accessibility.">?<span id="accessibility-about-text" class="tb" role="tooltip">In macOS this is Accessibility.</span></span>
+          </div>
+          <div class="setting-side">
+            <span id="accessibility-problem" hidden></span>
+            <span id="accessibility-allowed" class="permission-result">
+              <svg class="check-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.2 4.2L19 7"/></svg>
+              <span class="permission-state" data-state="on">All apps</span>
+            </span>
           </div>
         </div>
       </section>
@@ -139,39 +163,6 @@
         <p id="help-error" class="row-error" role="alert"></p>
       </section>
 
-      <section id="permissions" class="card">
-        <div id="microphone-row" class="setting-row">
-          <span class="icon-tile" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></span>
-          <div class="setting-title">
-            <span class="setting-name">Microphone</span>
-            <span id="microphone-about" class="q" tabindex="0" role="note" aria-label="Dictation needs it. macOS asks the first time you dictate.">?<span class="tb" role="tooltip">Dictation needs it. macOS asks the first time you dictate.</span></span>
-          </div>
-          <div class="setting-side">
-            <span id="microphone-allowed" class="permission-result" hidden>
-              <svg class="check-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.2 4.2L19 7"/></svg>
-              <span class="permission-state" data-state="on">Allowed</span>
-            </span>
-            <span id="microphone-not-asked" class="permission-note" hidden>Not asked yet</span>
-            <span id="microphone-problem" hidden></span>
-            <button id="microphone" type="button" class="link-button" hidden>Open System Settings</button>
-          </div>
-        </div>
-        <div id="accessibility-row" class="setting-row" hidden>
-          <span class="icon-tile" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="5" r="2"/><path d="M5 9l7 1.5L19 9M12 10.5V15l-3 5M12 15l3 5"/></svg></span>
-          <div class="setting-title">
-            <span class="setting-name">Access to your apps</span>
-            <span id="accessibility-about" class="q" tabindex="0" role="note" aria-label="In macOS this is Accessibility.">?<span id="accessibility-about-text" class="tb" role="tooltip">In macOS this is Accessibility.</span></span>
-          </div>
-          <div class="setting-side">
-            <span id="accessibility-problem" hidden></span>
-            <span id="accessibility-allowed" class="permission-result">
-              <svg class="check-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.2 4.2L19 7"/></svg>
-              <span class="permission-state" data-state="on">All apps</span>
-            </span>
-          </div>
-        </div>
-      </section>
-
       <details id="advanced" class="advanced">
         <summary>Advanced</summary>
         <div class="advanced-body">
@@ -205,9 +196,12 @@
               </div>
             </div>
             <div class="setting-row">
-              <span class="setting-name">Writing checks</span>
+              <div class="setting-title">
+                <span class="setting-name">Checked texts</span>
+                <span class="q" tabindex="0" role="note" aria-label="Deletes the checks and suggestions gloss keeps. Your words and progress stay.">?<span class="tb" role="tooltip">Deletes the checks and suggestions gloss keeps. Your words and progress stay.</span></span>
+              </div>
               <div class="setting-side">
-                <button id="forget-texts" type="button" class="link-button" aria-haspopup="dialog">Forget my texts</button>
+                <button id="forget-texts" type="button" class="link-button danger" aria-haspopup="dialog">Forget my texts…</button>
               </div>
             </div>
           </section>
@@ -248,53 +242,63 @@
       </dialog>
       <dialog id="forget-texts-confirmation" class="learning-dialog" aria-labelledby="forget-texts-title" aria-describedby="forget-texts-summary">
         <h2 id="forget-texts-title">Forget my texts?</h2>
-        <p id="forget-texts-summary">This deletes stored writing checks and suggestions.</p>
+        <p id="forget-texts-summary">This deletes stored writing checks and suggestions. Your words and progress stay.</p>
         <div class="learning-dialog-actions">
           <button id="forget-texts-cancel" type="button" class="secondary" autofocus>Cancel</button>
-          <button id="forget-texts-confirm" type="button">Forget my texts</button>
+          <button id="forget-texts-confirm" type="button" class="danger-fill">Forget my texts</button>
         </div>
       </dialog>
     </main>
     <main data-page="shortcuts" hidden>
       <h2 class="title">Shortcuts</h2>
-      <section class="tile" aria-labelledby="dictation-heading">
-        <h2 id="dictation-heading">Dictation</h2>
-        <p id="dictation-how" class="hint">Tap the shortcut to start or stop dictation. Hold it while speaking and release to finish.</p>
-        <div class="dictation-setting">
-          <label for="dictation-shortcut">Shortcut</label>
-          <select id="dictation-shortcut" aria-describedby="dictation-key-hint">
-            <option value="RightCommand">Right Command</option>
-            <option value="RightOption">Right Option</option>
-            <option value="RightControl">Right Control</option>
-            <option value="custom">Custom combination</option>
-            <option value="Off">Off</option>
-          </select>
+      <section class="card">
+        <div class="setting-row">
+          <div class="setting-title">
+            <span class="setting-name">Check selected text</span>
+            <span class="q below" tabindex="0" role="note" aria-label="Select text in any app, then press the shortcut.">?<span class="tb" role="tooltip">Select text in any app, then press the shortcut.</span></span>
+          </div>
+          <div class="setting-side">
+            <span id="check-waiting" class="permission-note" hidden>Waiting for access</span>
+            <kbd id="check-key" class="keycap" aria-live="polite">Control+Option+G</kbd>
+            <span id="check-problem" hidden></span>
+            <button id="change-check-key" type="button" class="link-button" aria-label="Change the shortcut for Check selected text">Change</button>
+          </div>
         </div>
-        <button id="dictation-key" class="keys-button" type="button" aria-label="Record a custom dictation shortcut" hidden>Record a combination</button>
-        <p id="dictation-problem" class="row-problem" hidden></p>
-        <p id="dictation-key-hint" class="hint">Custom shortcuts use a modifier and another key.</p>
-        <p id="dictation-unavailable-note" class="hint" hidden>Right Command, Right Option and Right Control work only in the Mac app. Here, dictation needs a custom combination.</p>
-        <div id="dictation-length" class="dictation-setting">
-          <label for="dictation-max-duration">Maximum per recording</label>
-          <select id="dictation-max-duration" aria-describedby="dictation-limit">
-            <option value="5">5 minutes</option>
-            <option value="15">15 minutes</option>
-            <option value="30">30 minutes</option>
-          </select>
+        <div class="setting-row">
+          <div class="setting-title">
+            <label class="setting-name" for="dictation-shortcut">Dictation</label>
+            <span id="dictation-about" class="q" tabindex="0" role="note" aria-label="Tap to start or stop, or hold while speaking.">?<span id="dictation-about-text" class="tb" role="tooltip">Tap to start or stop, or hold while speaking.</span></span>
+          </div>
+          <div class="setting-side">
+            <span id="key-live" class="permission-note" role="status" hidden>Dictation key is down</span>
+            <span id="dictation-problem" hidden></span>
+            <button id="dictation-key" class="keycap" type="button" aria-label="Record a custom dictation shortcut" hidden>Record a combination</button>
+            <select id="dictation-shortcut">
+              <option value="RightCommand">Right Command</option>
+              <option value="RightOption">Right Option</option>
+              <option value="RightControl">Right Control</option>
+              <option value="custom">Custom combination</option>
+              <option value="Off">Off</option>
+            </select>
+          </div>
         </div>
-        <p id="duration-problem" class="row-problem" hidden></p>
-        <p id="dictation-limit" class="hint">The server may set a shorter limit.</p>
-        <p id="key-live" class="live" role="status" hidden>Dictation key is down.</p>
+        <div id="dictation-length" class="setting-row">
+          <div class="setting-title">
+            <label class="setting-name" for="dictation-max-duration">Longest recording</label>
+            <span class="q" tabindex="0" role="note" aria-label="The server may set a shorter limit.">?<span class="tb" role="tooltip">The server may set a shorter limit.</span></span>
+          </div>
+          <div class="setting-side">
+            <span id="duration-problem" hidden></span>
+            <select id="dictation-max-duration">
+              <option value="5">5 minutes</option>
+              <option value="15">15 minutes</option>
+              <option value="30">30 minutes</option>
+            </select>
+          </div>
+        </div>
       </section>
 
-      <section class="tile" aria-labelledby="check-heading">
-        <h2 id="check-heading">Check: select text in any app and press <button id="check-key" class="keys keys-button" type="button" aria-label="Change the check shortcut">Control+Option+G</button></h2>
-        <p id="check-problem" class="row-problem" hidden></p>
-        <p class="hint">gloss shows fixes in a small window, then puts the corrected text back in place. Click the shortcut to change it.</p>
-        <p id="check-unavailable-note" class="hint" hidden>Check in other apps is unavailable until macOS allows gloss in your apps — the shortcut cannot read or replace text in other apps.</p>
-      </section>
-
-      <button id="reset-shortcuts" type="button" class="link-button">Reset to defaults</button>
+      <div><button id="reset-shortcuts" type="button" class="link-button">Reset to defaults</button></div>
     </main>
     <main data-page="dictionary" hidden>
       <h2 class="title">Dictionary <span class="q below" tabindex="0" role="note" aria-label="gloss does not mark these words, on this Mac and in your browser.">?<span class="tb" role="tooltip">gloss does not mark these words, on this Mac and in your browser.</span></span></h2>
@@ -303,16 +307,14 @@
         <button type="submit">Add</button>
       </form>
       <p id="dictionary-problem" class="row-problem" hidden></p>
-      <ul id="dictionary-words" class="tile dictionary-words" aria-label="Dictionary words" hidden></ul>
+      <ul id="dictionary-words" class="card dictionary-words" aria-label="Dictionary words" hidden></ul>
       <p id="dictionary-empty" class="hint" hidden>No words yet.</p>
     </main>
     <main data-page="blocklist" hidden>
-      <h2 class="title">Block list</h2>
-      <p class="hint">gloss works everywhere and you can turn it off for specific apps.</p>
-      <section class="tile" aria-labelledby="disabled-programs-heading">
-        <h2 id="disabled-programs-heading">Blocked by you:</h2>
-        <div id="disabled-programs" class="disabled-programs"></div>
-        <p id="disabled-programs-error" class="error" role="alert"></p>
+      <h2 class="title">Block list <span class="q below" tabindex="0" role="note" aria-label="gloss is off in these apps.">?<span class="tb" role="tooltip">gloss is off in these apps.</span></span></h2>
+      <section class="card" aria-label="Block list">
+        <div id="disabled-programs"></div>
+        <p id="disabled-programs-error" class="row-error" role="alert"></p>
       </section>
     </main>
     <div id="ai-root" class="ai-page" hidden></div>

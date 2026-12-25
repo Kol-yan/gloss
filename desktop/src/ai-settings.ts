@@ -33,6 +33,7 @@ let modelBaseView: AiSettingsView | null = null;
 const providerModelsByTask = new Map<AiTask, Map<string, AiProviderModelsView>>();
 const providerStatesByTask = new Map<AiTask, PickerProviderState[]>();
 let usage: AiUsageView | null = null;
+let usageDetailsOpen = false;
 let menu: string | null = null;
 const notes: Record<string, string> = {};
 // What a running test, a passed test or a failed save says in the row of its
@@ -402,7 +403,7 @@ function render() {
   let html = "";
   if (onboarding && view) html = renderOnboarding(view, { menu, notes });
   else if (loadError) html = `<p class="error" role="alert">${loadError}</p>`;
-  else if (page === "usage") html = usage ? renderUsage(usage) : "";
+  else if (page === "usage") html = usage ? renderUsage(usage, usageDetailsOpen) : "";
   else if (!view) html = "";
   else if (page === "models") {
     html = renderModels(view, task, modelStatus, fallbackOpen, modelsOpen, pickerQuery,
@@ -793,6 +794,10 @@ function onClick(event: Event) {
 
 if (root) {
   root.addEventListener("click", onClick);
+  // The page is drawn again with fresh numbers; open details stay open.
+  root.addEventListener("toggle", (event) => {
+    if (event.target instanceof HTMLDetailsElement && event.target.classList.contains("usage-more")) usageDetailsOpen = event.target.open;
+  }, true);
   root.addEventListener("submit", (event) => {
     event.preventDefault();
     void submitKey(event.target as HTMLFormElement);

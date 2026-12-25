@@ -96,7 +96,7 @@ describe("General permission view", () => {
 
   it("names the row in plain words and the macOS section behind the ?", () => {
     const html = readFileSync("desktop/settings.html", "utf8");
-    const row = html.slice(html.indexOf('id="accessibility-row"'), html.indexOf('id="advanced"'));
+    const row = html.slice(html.indexOf('id="accessibility-row"'), html.indexOf('id="login-row"'));
     expect(row).toContain('<span class="setting-name">Access to your apps</span>');
     expect(row).toContain('data-state="on">All apps</span>');
     expect(accessSectionTip("System & App Protection Override")).toBe("In macOS this is System & App Protection Override.");
@@ -178,8 +178,8 @@ describe("General page markup", () => {
   const advanced = html.slice(html.indexOf(advancedOpening), html.indexOf("</details>", html.indexOf(advancedOpening)));
   const marks = [
     "A small gloss badge appears beside the field with the number of fixes.",
-    "Select text in any app, then press the shortcut.",
-    "Tap to start or stop, or hold while speaking.",
+    "Off stops the dictation key only. Start dictation in the menu bar still works.",
+    "Deletes the checks and suggestions gloss keeps. Your words and progress stay.",
     "Dictation needs it. macOS asks the first time you dictate.",
     "Paste it into the browser extension to connect it by hand.",
     "Your words, progress and practice. They stay on this Mac.",
@@ -188,20 +188,21 @@ describe("General page markup", () => {
     "They name the apps you use, never your text. Look before you share them.",
   ];
 
-  it("has the title, both shortcut rows with Change, and the permission rows", () => {
+  it("has the title, the permission rows and one dictation switch, but no keys", () => {
     expect(general).toContain('<h2 class="title">General</h2>');
-    for (const id of ["general-check-key", "general-dictation-key", "change-check-key", "change-dictation-key", "microphone",
+    for (const id of ["dictation-enabled", "microphone",
       "microphone-row", "microphone-allowed", "microphone-not-asked", "accessibility-row"]) {
       expect(general).toContain(`id="${id}"`);
     }
-    expect(general.match(/>Change<\/button>/g)).toHaveLength(2);
+    expect(general).not.toMatch(/keycap|>Change<|check-key|dictation-key/);
     expect(general).toContain("Open System Settings");
   });
 
   it("says a missing permission in its own row, with no banner above the page", () => {
     expect(html).not.toContain("permission-alert");
     expect(html).not.toContain('id="status"');
-    const permissions = general.slice(general.indexOf('id="permissions"'), general.indexOf('id="advanced"'));
+    const permissions = general.slice(general.indexOf('id="permissions"'), general.indexOf('id="login-row"'));
+    expect(general.indexOf('id="permissions"')).toBeGreaterThan(general.indexOf('id="general-main"'));
     for (const id of ["microphone-problem", "accessibility-problem"]) expect(permissions).toContain(`<span id="${id}" hidden></span>`);
     expect(general).toMatch(/<span id="microphone-allowed" class="permission-result" hidden>/);
     expect(general).toMatch(/<span id="microphone-not-asked" class="permission-note" hidden>Not asked yet<\/span>/);
@@ -236,6 +237,9 @@ describe("General page markup", () => {
     expect(sidebar).toContain('class="side-foot"');
     expect(sidebar).toContain('src="/brand/logo.svg"');
     expect(sidebar).toContain('id="version"');
+    // The engine's version stays in what "Copy version" copies.
+    expect(sidebar).not.toContain("engine-version");
+    expect(readFileSync("desktop/src/settings.ts", "utf8")).toContain("clipboard.writeText(versionDetails(latestOverview))");
     expect(general).not.toContain('id="version"');
     expect(general).not.toContain('<header class="brand">');
     expect(general).not.toContain('<footer class="footer">');
@@ -298,7 +302,7 @@ describe("Tip shift", () => {
 });
 
 describe("General behavior and styles", () => {
-  it("wires Change, Copy and Escape-to-hide-tooltip in settings.ts", () => {
+  it("wires the way to Shortcuts, Copy and Escape-to-hide-tooltip in settings.ts", () => {
     const settings = readFileSync("desktop/src/settings.ts", "utf8");
     expect(settings).toContain('[data-nav="shortcuts"]');
     expect(settings).toContain("navigator.clipboard.writeText");
@@ -319,9 +323,9 @@ describe("General behavior and styles", () => {
     expect(learningJournalImportFailureMessage(null)).toBe("That file could not be imported. Nothing changed.");
   });
 
-  it("keeps the General card at 580 px and the sidebar footer at the logo size", () => {
+  it("keeps every settings card at 580 px and the sidebar footer at the logo size", () => {
     const css = readFileSync("desktop/src/general.css", "utf8");
-    expect(css).toContain("max-width: calc(580px + 64px);");
+    expect(css).toMatch(/\.settings \.content main \{\s*max-width: calc\(580px \+ 64px\);/);
     expect(css).toMatch(/\.settings \.side-foot \.brand-tile \{\s*width: 20px;\s*height: 20px;/);
     expect(css).toMatch(/@media \(max-width: 760px\) \{\s*\.settings \.side-foot \{\s*display: none;/);
   });
