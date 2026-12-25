@@ -489,11 +489,14 @@ export type ExpressionsResponse = z.infer<typeof ExpressionsResponse>;
 export const PracticeSessionPrepareRequest = z.object({
   requestId: z.uuid(),
   size: z.number().int().min(1).max(8).optional(),
-  // The saved word the learner chose to practise now (My words button). It
-  // joins an open round when there is room, or takes the place of the last
-  // engine-picked word in a new round. A foreign, hidden or unknown id is
-  // ignored: an ordinary round is prepared.
+  // The word the learner chose to practise now (My words button). It comes
+  // next in an open round, or first in a new one, in the place of the last
+  // engine-picked word when the round is full. A foreign, hidden or unknown id
+  // is ignored: an ordinary round is prepared.
   expressionId: z.uuid().optional(),
+  // Additive, only with expressionId: a round of that one word with an easy
+  // task ("Try an easier task" after a round).
+  easier: z.boolean().optional(),
 }).strict();
 export type PracticeSessionPrepareRequest = z.infer<typeof PracticeSessionPrepareRequest>;
 
@@ -712,9 +715,11 @@ export const PracticeSessionFinishWord = z.object({
   // WordStatus is declared later in this file.
   beforeStatus: z.enum(["learning", "ready", "active", "hidden"]),
   status: z.enum(["learning", "ready", "active", "hidden"]),
+  // Kept for stored summaries; no screen shows when a word returns.
   comesBackText: z.string(),
   checked: z.boolean(),
-  // Additive: how the answer went, in plain words ("Correct", "Skipped").
+  // Additive: how the answer went, and what the learner did when the mark does
+  // not show it ("With a hint", "Skipped").
   outcome: z.enum(["correct", "hinted", "almost", "missed", "skipped", "unchecked"]).optional(),
   note: z.string().max(60).optional(),
   // Additive: what the finished screen shows when a row is opened, taken from
@@ -723,6 +728,13 @@ export const PracticeSessionFinishWord = z.object({
   example: z.string().max(500).optional(),
 }).strict();
 export type PracticeSessionFinishWord = z.infer<typeof PracticeSessionFinishWord>;
+
+export const PracticeRoundAdvice = z.object({
+  kind: z.enum(["easier_task", "less_often"]),
+  expressionId: z.uuid(),
+  word: z.string().min(1).max(120),
+}).strict();
+export type PracticeRoundAdvice = z.infer<typeof PracticeRoundAdvice>;
 
 export const PracticeSessionFinishResponse = z.object({
   sessionId: z.uuid(),
@@ -750,6 +762,8 @@ export const PracticeSessionFinishResponse = z.object({
   // Additive: answered words in session order. Unavailable answers are listed
   // unchecked with "No schedule change" and never moved schedule or status.
   words: z.array(PracticeSessionFinishWord).max(8).optional(),
+  // Additive: at most one piece of advice, about one word of the round.
+  advice: PracticeRoundAdvice.optional(),
 }).strict();
 export type PracticeSessionFinishResponse = z.infer<typeof PracticeSessionFinishResponse>;
 

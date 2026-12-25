@@ -400,11 +400,6 @@ export function WordRowDetails({
           </div>
         ) : null}
         {item.details ? <WordDetails details={item.details} /> : null}
-        {item.nextPracticeLabel ? (
-          <p className="text-sm text-ink-muted sm:col-span-2">
-            Next practice: <span className="font-medium text-ink">{item.nextPracticeLabel}</span>
-          </p>
-        ) : null}
         {item.entries.length > 0 ? (
           <ul className="divide-y divide-line text-sm sm:col-span-2" aria-label={`${expression.text} practice history`}>
             {item.entries.map((entry, entryIndex) => {
@@ -420,11 +415,11 @@ export function WordRowDetails({
             })}
           </ul>
         ) : null}
-        {(item.status !== "hidden" && item.due) || moves.length > 0 ? (
+        {item.status !== "hidden" || moves.length > 0 ? (
           <div className="flex flex-wrap items-center gap-2 sm:col-span-2" role="group" aria-label={`${expression.text} actions`}>
-            {item.status !== "hidden" && item.due ? (
+            {item.status !== "hidden" ? (
               <Link
-                href={item.expressionId ? `/practice?expression=${encodeURIComponent(item.expressionId)}` : "/practice"}
+                href={`/practice?expression=${encodeURIComponent(expression.id)}`}
                 className={buttonClasses("soft", "sm")}
               >
                 Practice now

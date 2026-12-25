@@ -112,6 +112,17 @@ after 30 days. A correct check plans the next one 30 days later; an error or
 never makes a word Active. When an open-ended answer evaluation is unavailable, the
 attempt is recorded without changing the word's rung or due date. Hidden words
 are not scheduled for practice. A practice answer never makes a word Active.
+The intervals order the words; they are not a lesson plan, so no screen names a
+return date. My words offers practice for every word that is not hidden. A right
+answer before the word's turn leaves that turn where it was, and repeating a
+word within a day counts once toward the next interval.
+
+A finished round gives at most one piece of advice. Three misses in a row offer
+an easier task: a round of that one word with a recognition task. Three right
+answers in a row without help offer to show the word less often: it rests for 30
+days, also from words of the day, and Undo takes that back. A word that keeps
+failing comes before one that goes well.
+
 These intervals and session limits are product rules, not validated mastery
 thresholds.
 
