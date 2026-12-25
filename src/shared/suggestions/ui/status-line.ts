@@ -7,7 +7,7 @@
 export type StatusSeverity = "warn" | "error" | "good";
 
 export type StatusActionId = "fallback" | "update-key" | "retry" | "open-microphone" | "open-models" | "open-gloss"
-  | "copy-fix" | "open-accessibility" | "change-shortcut" | "open-update";
+  | "copy-fix" | "open-accessibility" | "change-shortcut" | "open-update" | "open-login-items";
 
 export type StatusLineModel = {
   severity: StatusSeverity;
@@ -45,6 +45,9 @@ export type StatusProblem =
   | { kind: "permission_partial" }
   | { kind: "shortcut_not_working"; reason: string }
   | { kind: "new_version"; version: string }
+  // macOS keeps "Open at login" and has the last word on it.
+  | { kind: "login_item_off" }
+  | { kind: "login_item_refused" }
   | { kind: "not_saved"; reason: string }
   | { kind: "model_silent"; reason: string }
   | { kind: "test_unfinished"; reason: string };
@@ -286,6 +289,22 @@ export function statusLineFor(problem: StatusProblem, nowMs: number = Date.now()
         text: `Version ${problem.version} is out`,
         action: { id: "open-update", label: "Update" },
         reason: "Opens the download page. You install it yourself.",
+        autoHideMs: null,
+      };
+    case "login_item_off":
+      return {
+        severity: "warn",
+        text: "Off in macOS",
+        action: { id: "open-login-items", label: "Open System Settings" },
+        reason: "It was turned off in System Settings, General, Login Items. Turn it on there.",
+        autoHideMs: null,
+      };
+    case "login_item_refused":
+      return {
+        severity: "warn",
+        text: "Not saved",
+        action: { id: "open-login-items", label: "Open System Settings" },
+        reason: "macOS did not accept the change. Make it in System Settings, General, Login Items.",
         autoHideMs: null,
       };
     case "shortcut_not_working":

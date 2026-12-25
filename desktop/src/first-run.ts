@@ -4,6 +4,7 @@
 import { byId, errorMessage, invoke, listen } from "./bridge";
 import { accessScreen, type AccessStep, type FirstRunView } from "./first-run-view";
 import { createFirstTry, type TryWorker } from "./first-try";
+import { createLoginSwitch } from "./login-switch";
 import { installTips } from "./tips";
 import { statusLineFor, statusRowHtml } from "../../src/shared/suggestions/ui/status-line";
 
@@ -31,6 +32,13 @@ const firstTry = createFirstTry(
   },
   () => new Worker(new URL("./local-checker.worker.ts", import.meta.url), { type: "module" }) as unknown as TryWorker,
 );
+
+const login = createLoginSwitch({
+  row: byId<HTMLElement>("login-row"),
+  input: byId<HTMLInputElement>("open-at-login"),
+  toggle: byId<HTMLElement>("login-toggle"),
+  problem: byId<HTMLElement>("login-problem"),
+});
 
 let section = "";
 
@@ -77,6 +85,7 @@ function render(view: FirstRunView): void {
   if (!ready.hidden) return;
   ready.hidden = false;
   firstTry.start();
+  void login.refresh();
   readyTitle.focus();
 }
 
@@ -100,6 +109,10 @@ accessLater.addEventListener("click", close);
 readyDone.addEventListener("click", close);
 
 installTips();
+// Back from System Settings, where it can be changed too.
+window.addEventListener("focus", () => {
+  if (!ready.hidden) void login.refresh();
+});
 // Listening comes first, so no change can fall between the two.
 void listen<FirstRunView>("first-run", render)
   .then(() => invoke<FirstRunView>("first_run_state"))

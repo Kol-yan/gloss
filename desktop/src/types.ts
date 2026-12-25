@@ -68,6 +68,9 @@ export interface Overview {
   extensionLink?: "connected" | "reconnecting" | "none";
 }
 
+/** What macOS says about opening gloss at login. */
+export type LoginItem = "unavailable" | "off" | "on" | "blocked";
+
 export type SuggestionCategory = "error" | "style" | "expression";
 
 export interface Suggestion {

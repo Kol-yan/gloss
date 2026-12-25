@@ -88,6 +88,8 @@ describe("The window", () => {
   let elements: Map<string, Page>;
   let events: Map<string, (payload: unknown) => void>;
   let calls: string[];
+  let loginItem: string;
+  let accepts: boolean;
   let state: FirstRunView;
   let worker: { asked: Array<{ id: number; text: string }>; stopped: number; answer: ((data: unknown) => void) | null };
 
@@ -99,8 +101,10 @@ describe("The window", () => {
         return elements.get(id);
       },
       errorMessage: String,
-      invoke: async (command: string) => {
+      invoke: async (command: string, args?: { enabled?: boolean }) => {
         calls.push(command);
+        if (command === "login_item_state") return loginItem;
+        if (command === "set_open_at_login") return accepts ? (loginItem = args?.enabled ? "on" : "off") : loginItem;
         if (failing && command === "open_accessibility_settings") throw "no";
         return command === "first_run_state" ? state : undefined;
       },
@@ -119,6 +123,9 @@ describe("The window", () => {
     elements = new Map();
     events = new Map();
     calls = [];
+    loginItem = "off";
+    accepts = true;
+    vi.stubGlobal("window", { addEventListener: () => undefined });
     worker = { asked: [], stopped: 0, answer: null };
     vi.stubGlobal("Worker", class {
       set onmessage(handler: (event: { data: unknown }) => void) { worker.answer = (data) => handler({ data }); }
@@ -160,6 +167,40 @@ describe("The window", () => {
 
     worker.answer!({ id, text, suggestions: [], ok: true });
     expect(el("try-hint").textContent).toBe(TRY_DONE);
+  });
+
+  it("offers to open at login once gloss is ready, off until the person turns it on", async () => {
+    await open(NEW_MAC);
+    expect(calls).not.toContain("login_item_state");
+    events.get("first-run")!({ ...NEW_MAC, access: "granted" });
+    const input = el("open-at-login") as unknown as Page & { checked: boolean };
+    await vi.waitFor(() => expect(el("login-row").hidden).toBe(false));
+    expect(input.checked).toBe(false);
+    expect(calls).not.toContain("set_open_at_login");
+
+    input.checked = true;
+    input.fire("change");
+    await vi.waitFor(() => expect(loginItem).toBe("on"));
+    expect(el("login-problem").hidden).toBe(true);
+  });
+
+  it("goes back to off and says so when macOS does not accept it", async () => {
+    accepts = false;
+    await open({ ...NEW_MAC, access: "granted" });
+    const input = el("open-at-login") as unknown as Page & { checked: boolean };
+    await vi.waitFor(() => expect(el("login-row").hidden).toBe(false));
+    input.checked = true;
+    input.fire("change");
+    await vi.waitFor(() => expect(el("login-problem").innerHTML).toContain("Not saved"));
+    expect(input.checked).toBe(false);
+  });
+
+  it("has no such row on a Mac that cannot do it", async () => {
+    loginItem = "unavailable";
+    await open({ ...NEW_MAC, access: "granted" });
+    await vi.waitFor(() => expect(calls).toContain("login_item_state"));
+    await Promise.resolve();
+    expect(el("login-row").hidden).toBe(true);
   });
 
   it("says when the check cannot run instead of showing a clean text", async () => {

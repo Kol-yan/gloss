@@ -813,6 +813,15 @@ pub fn show_first_run<R: Runtime>(app: &AppHandle<R>) -> bool {
     true
 }
 
+/// gloss was opened again while it runs. It has no Dock icon, so a window must
+/// answer: the access steps while they are open, Settings otherwise.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn reopen(app: &AppHandle) {
+    if !(first_run_visible(app) && show_first_run(app)) {
+        show_settings(app);
+    }
+}
+
 pub fn first_run_visible(app: &AppHandle) -> bool {
     app.get_webview_window(FIRST_RUN).and_then(|window| window.is_visible().ok()).unwrap_or(false)
 }

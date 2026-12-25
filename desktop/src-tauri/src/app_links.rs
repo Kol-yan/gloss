@@ -1,5 +1,6 @@
 //! The pages and folders outside gloss that Settings and the menu open: help,
-//! the problem form, the page of a new version and the logs. Every address is fixed here; no window can pass one in.
+//! the problem form, the page of a new version, the logs and the macOS login
+//! items. Every address is fixed here; no window can pass one in.
 
 use serde::Deserialize;
 use tauri::{AppHandle, Manager};
@@ -20,6 +21,7 @@ pub enum AppLink {
     ReportProblem,
     Update,
     Logs,
+    LoginItems,
 }
 
 /// The bug form with the product and the version filled in, and nothing else:
@@ -68,6 +70,7 @@ pub fn open(app: &AppHandle, link: AppLink) -> Result<(), String> {
             .path()
             .app_log_dir()
             .is_ok_and(|folder| app.opener().open_path(folder.to_string_lossy(), None::<&str>).is_ok()),
+        AppLink::LoginItems => crate::login_item::open_settings(),
     };
     if opened {
         return Ok(());

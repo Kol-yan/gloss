@@ -239,6 +239,18 @@ pub fn open_app_link(app: AppHandle, link: crate::app_links::AppLink) -> Command
     crate::app_links::open(&app, link)
 }
 
+/// Whether macOS opens gloss at login, asked anew each time.
+#[tauri::command]
+pub async fn login_item_state() -> crate::login_item::LoginItem {
+    crate::login_item::state()
+}
+
+/// Asks macOS for the change and answers with what macOS says afterwards.
+#[tauri::command]
+pub async fn set_open_at_login(enabled: bool) -> crate::login_item::LoginItem {
+    crate::login_item::set(enabled)
+}
+
 /// Saves the programs in which automatic checking is switched off.
 #[tauri::command]
 pub fn save_disabled_programs(app: AppHandle, programs: Vec<String>) -> CommandResult<Overview> {

@@ -10,6 +10,9 @@
     "core:event:allow-unlisten",
     "allow-first-run-close",
     "allow-first-run-state",
-    "allow-open-accessibility-settings"
+    "allow-login-item-state",
+    "allow-open-accessibility-settings",
+    "allow-open-app-link",
+    "allow-set-open-at-login"
   ]
 }

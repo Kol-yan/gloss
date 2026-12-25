@@ -1,5 +1,5 @@
 import { statusLineFor, type StatusLineModel } from "../../src/shared/suggestions/ui/status-line";
-import type { MicrophoneAccess, Overview } from "./types";
+import type { LoginItem, MicrophoneAccess, Overview } from "./types";
 
 // Notices that General no longer shows: the first is outdated (the app sends
 // your own keys now), the second repeats the Accessibility alert above it.
@@ -49,6 +49,14 @@ export function windowNotice(
 // line at the bottom instead.
 export function updateNote(overview: Pick<Overview, "newVersion" | "versionChecked" | "settings">): string {
   return overview.settings.checkForUpdates !== false && overview.versionChecked && !overview.newVersion ? "Up to date" : "";
+}
+
+// The line in the "Open at login" row. `wanted` is what the person just asked
+// for, null when the state was only read.
+export function loginLine(state: LoginItem, wanted: boolean | null): StatusLineModel | null {
+  if (state === "blocked") return statusLineFor({ kind: "login_item_off" });
+  if (wanted === null || state === "unavailable" || (state === "on") === wanted) return null;
+  return statusLineFor({ kind: "login_item_refused" });
 }
 
 // Which shortcut rows a failed registration belongs to. The app reports one

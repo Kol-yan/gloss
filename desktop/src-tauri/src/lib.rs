@@ -25,6 +25,7 @@ mod engine_orphans;
 mod island;
 mod learning_journal;
 mod logging;
+mod login_item;
 mod platform;
 mod problem;
 mod provider_keys;
@@ -624,6 +625,8 @@ pub fn run() {
             commands::set_check_as_you_type,
             commands::set_check_for_updates,
             commands::open_app_link,
+            commands::login_item_state,
+            commands::set_open_at_login,
             commands::save_disabled_programs,
             #[cfg(target_os = "macos")]
             commands::complete_auto_check,
@@ -698,6 +701,9 @@ pub fn run() {
             dictation::cancel(app);
             stop_engine(app);
         }
+        // The person opened gloss again from Applications or the Dock.
+        #[cfg(target_os = "macos")]
+        RunEvent::Reopen { .. } => windows::reopen(app),
         // macOS hands a `gloss://` link to the running app this way.
         RunEvent::Opened { urls } => {
             if let Some(link) = urls.iter().find(|url| url.scheme() == "gloss") {

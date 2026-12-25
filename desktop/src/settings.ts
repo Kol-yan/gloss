@@ -10,6 +10,7 @@ import {
   learningJournalImportMessage,
 } from "./learning-journal";
 import { accessLine, accessSectionTip, checkAsYouTypeNote, extensionLinkLabel, permissionView, shortcutProblemRows, updateNote, versionDetails, versionLine, windowNotice } from "./general-view";
+import { createLoginSwitch } from "./login-switch";
 import { markSection } from "./section-dots";
 import { installTips } from "./tips";
 import { statusLineFor, statusRowHtml, type StatusLineModel } from "../../src/shared/suggestions/ui/status-line";
@@ -74,6 +75,12 @@ const updatesRow = byId<HTMLElement>("updates-row");
 const updatesNote = byId<HTMLElement>("updates-note");
 const updatesError = byId<HTMLElement>("updates-error");
 const checkForUpdates = byId<HTMLInputElement>("check-for-updates");
+const login = createLoginSwitch({
+  row: byId<HTMLElement>("login-row"),
+  input: byId<HTMLInputElement>("open-at-login"),
+  toggle: byId<HTMLElement>("login-toggle"),
+  problem: byId<HTMLElement>("login-problem"),
+});
 
 let os = "";
 let latestOverview: Overview | null = null;
@@ -736,6 +743,10 @@ resetShortcuts.addEventListener("click", () => {
   refusedChange = null;
   saveShortcut("Control+Alt+G", os === "macos" ? "RightCommand" : "Control+Alt+D");
 });
+
+// "Open at login" can be changed in System Settings as well.
+window.addEventListener("focus", () => void login.refresh());
+void login.refresh();
 
 // Coming back from System Settings should show a newly granted permission.
 window.addEventListener("focus", () => {

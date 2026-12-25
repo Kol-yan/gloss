@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
-import { updateNote, windowNotice } from "../desktop/src/general-view";
+import { loginLine, updateNote, windowNotice } from "../desktop/src/general-view";
 import type { Account } from "../desktop/src/types";
 import { statusKeepsIconDot, statusLineFor, statusLineIsShort } from "../src/shared/suggestions/ui/status-line";
 
@@ -18,8 +18,36 @@ const account = (notice: string | null): Account => ({
   dictationSeconds: null, notice, remembered: true, shortcutPressed: false,
 });
 
-describe("Settings", () => {
-  it("opens under Command-comma in every gloss window", () => {
+describe("Open at login", () => {
+  it("shows a switch for what macOS says, never for what gloss once saved", () => {
+    expect(loginLine("on", null)).toBeNull();
+    expect(loginLine("off", null)).toBeNull();
+    expect(everyday).toMatch(/<div id="login-row" class="setting-row" hidden>/);
+    expect(read("desktop/src-tauri/src/settings.rs")).not.toMatch(/at_login/);
+  });
+
+  it("leads to macOS when it was turned off there", () => {
+    expect(loginLine("blocked", null)).toMatchObject({
+      severity: "warn", text: "Off in macOS", action: { id: "open-login-items", label: "Open System Settings" },
+    });
+  });
+
+  it("says when macOS did not accept the change instead of showing it as done", () => {
+    const refused = loginLine("off", true);
+    expect(refused).toMatchObject({ text: "Not saved", action: { id: "open-login-items" } });
+    expect(refused?.reason).toContain("Login Items");
+    expect(loginLine("on", true)).toBeNull();
+    expect(loginLine("on", false)).toMatchObject({ text: "Not saved" });
+  });
+
+  it("reads the state again whenever the window comes to the front", () => {
+    expect(settings).toMatch(/window\.addEventListener\("focus", \(\) => void login\.refresh\(\)\)/);
+  });
+});
+
+describe("Opening gloss again", () => {
+  it("answers the macOS reopen event and offers Settings under Command-comma", () => {
+    expect(lib).toContain("RunEvent::Reopen { .. } => windows::reopen(app)");
     expect(lib).toMatch(/builder\.menu\(tray::app_menu\)/);
     expect(read("desktop/src-tauri/src/tray.rs")).toContain('SETTINGS_KEY: &str = "CmdOrCtrl+,"');
   });
@@ -103,7 +131,7 @@ describe("Help and Logs", () => {
 describe("The shared words", () => {
   it("keep every new line to five words", () => {
     for (const problem of [
-      { kind: "new_version", version: "10.20.30-alpha.11" }
+      { kind: "new_version", version: "10.20.30-alpha.11" }, { kind: "login_item_off" }, { kind: "login_item_refused" },
     ] as const) expect(statusLineIsShort(statusLineFor(problem)!)).toBe(true);
   });
 });

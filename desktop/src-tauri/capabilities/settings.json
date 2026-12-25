@@ -20,6 +20,7 @@
     "allow-forget-texts",
     "allow-get-overview",
     "allow-import-learning-journal",
+    "allow-login-item-state",
     "allow-note-auto-cache-hit",
     "allow-open-app-link",
     "allow-open-editor",
@@ -34,6 +35,7 @@
     "allow-save-shortcuts",
     "allow-set-check-as-you-type",
     "allow-set-check-for-updates",
+    "allow-set-open-at-login",
     "allow-suspend-shortcuts",
     "allow-take-pending-settings-page"
   ]

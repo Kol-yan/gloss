@@ -53,6 +53,13 @@ const STATES: Record<string, State> = {
       if (await page.locator("#try-field").inputValue() !== "He goes to school every day.") throw new Error("the fix was not written");
     },
   },
+  "ready-login-refused": {
+    page: "first-run", data: { ...NEW_MAC, access: "granted" }, act: async (page) => {
+      await underlined(page);
+      await page.locator("#login-toggle").click();
+      await page.locator("#login-problem .st-line").waitFor();
+    },
+  },
   "blocked-app": { page: "panel", data: { phase: "notice", title: "macOS blocks gloss in Notes", detail: "", action: "grantAccessibility" } },
 };
 
@@ -96,7 +103,8 @@ async function main(): Promise<void> {
         const data = ${JSON.stringify(state.data)}, handlers = {};
         window.__send = (event, access) => handlers[event]({ payload: { ...data, access } });
         window.__TAURI__ = {
-          core: { invoke: async (command) => (command === "first_run_state" || command === "panel_state" ? data : null) },
+          core: { invoke: async (command) => (command === "first_run_state" || command === "panel_state" ? data
+            : command === "login_item_state" || command === "set_open_at_login" ? data.login || "off" : null) },
           event: { listen: async (event, handler) => { handlers[event] = handler; return () => {}; } },
         };` });
       await page.goto(`${base}/${state.page}.html`);
