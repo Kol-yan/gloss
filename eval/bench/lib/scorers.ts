@@ -231,6 +231,35 @@ export function totalProofread(scores: ProofreadScore[]): ProofreadTotals {
 }
 
 // ---------------------------------------------------------------------------
+// Clearer sentences
+// ---------------------------------------------------------------------------
+
+/** What happened to one correct sentence. */
+export interface RewriteScore {
+  // `rewrite`: a clearer version of the whole sentence; `fragment`: other
+  // words for a part of it; `none`: left alone.
+  shown: "rewrite" | "fragment" | "none";
+  // The sentence with that suggestion taken, or null.
+  text: string | null;
+  // Error edits, all of them false alarms: every sentence here is correct.
+  falseErrors: number;
+  // Keep terms the shown text lost: a sign that the meaning changed.
+  lost: string[];
+  // Whole-sentence versions the model gave that the app refused to show.
+  refused: string[];
+}
+
+/** The keep terms `text` no longer contains. "a|b" is met by either wording,
+ * and a wording with "*" at one end by a part of a word ("*n't"). */
+export function missingTerms(text: string, keep: readonly string[]): string[] {
+  const inText = text.toLowerCase().replace(/\u2019/g, "'");
+  return keep.filter((term) => !term.toLowerCase().split("|").some((wording) => {
+    const part = wording.replace(/^\*|\*$/g, "");
+    return part === wording ? containsWords(inText, wording) : inText.includes(part);
+  }));
+}
+
+// ---------------------------------------------------------------------------
 // Dictation clean-up
 // ---------------------------------------------------------------------------
 

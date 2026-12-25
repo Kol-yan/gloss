@@ -26,18 +26,21 @@ import { buildPracticeFeedbackLines } from "@/server/practice/sessions";
 import { resolveProofread } from "@/server/proofread/edits";
 import { buildProofreadMessages, PROOFREAD_PROMPT_VERSION } from "@/server/proofread/prompt";
 import { parseProofreadOutput, PROOFREAD_JSON_SCHEMA } from "@/server/proofread/schema";
-import type { BenchRole, DictationItem, ItemFor, PracticeOutputItem, PracticePoolItem, ProofreadItem } from "./datasets";
+import type { BenchRole, DictationItem, ItemFor, PracticeOutputItem, PracticePoolItem, ProofreadItem, RewriteItem } from "./datasets";
 import {
+  missingTerms,
   scoreDictation,
   scoreProofread,
   type DictationScore,
   type ProofreadScore,
+  type RewriteScore,
 } from "./scorers";
 import type { ModelTier } from "@/server/models/access";
 import type { RoleCall } from "./target";
 
 export type RoleResult =
   | { role: "proofread"; valid: boolean; score: ProofreadScore | null; edits: string[]; improvements: number }
+  | { role: "rewrite"; valid: boolean; score: RewriteScore | null; reason: string }
   | { role: "dictation"; valid: boolean; score: DictationScore | null; output: string | null; appAccepted: boolean }
   | { role: "practice-output"; valid: boolean; acceptable: boolean; card: LearnerCard | null }
   | { role: "practice-pool"; valid: boolean; accepted: PoolExerciseText[]; rejected: PoolRejectedText[] };
@@ -94,6 +97,38 @@ const proofread: RoleAdapter<"proofread"> = {
       score: scoreProofread(text, item.errors, errors),
       edits: errors.map((edit) => `${edit.original} → ${edit.replacement}`),
       improvements: suggestions.length - errors.length,
+    };
+  },
+};
+
+// The same request as `proofread`, judged on its wording suggestions. It also
+// runs on earlier builds of the app, whose answers have no `rewrites`.
+const rewrite: RoleAdapter<"rewrite"> = {
+  role: "rewrite",
+  promptVersion: PROOFREAD_PROMPT_VERSION,
+  defaultTier: PROOFREAD_ROLE.tier,
+  request: (item: RewriteItem, tier) => proofread.request({ ...item, group: "clean", errors: [] }, tier),
+  judge(item: RewriteItem, content) {
+    const output = content === null ? null : parseProofreadOutput(content);
+    if (!output) return { role: "rewrite", valid: false, score: null, reason: "" };
+    const suggestions = resolveProofread(splitSentences(item.text), output, "check");
+    const wording = suggestions.filter((suggestion) => suggestion.category !== "error");
+    const whole = wording.find((suggestion) => suggestion.original === item.text);
+    const taken = whole ? [whole] : wording;
+    const shownText = taken.length === 0 ? null : [...taken].sort((a, b) => b.start - a.start)
+      .reduce((text, { start, end, replacement }) => text.slice(0, start) + replacement + text.slice(end), item.text);
+    const offered = (output as { rewrites?: { rewritten: string }[] }).rewrites ?? [];
+    return {
+      role: "rewrite",
+      valid: true,
+      score: {
+        shown: whole ? "rewrite" : taken.length > 0 ? "fragment" : "none",
+        text: shownText,
+        falseErrors: suggestions.length - wording.length,
+        lost: shownText === null ? [] : missingTerms(shownText, item.keep),
+        refused: whole ? [] : offered.map(({ rewritten }) => rewritten),
+      },
+      reason: taken[0]?.reason ?? "",
     };
   },
 };
@@ -252,5 +287,5 @@ const practicePool: RoleAdapter<"practice-pool"> = {
 };
 
 export const ADAPTERS: { [R in BenchRole]: RoleAdapter<R> } = {
-  proofread, dictation, "practice-output": practiceOutput, "practice-pool": practicePool,
+  proofread, rewrite, dictation, "practice-output": practiceOutput, "practice-pool": practicePool,
 };

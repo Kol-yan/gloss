@@ -22,7 +22,7 @@ const DEFAULT_TIMEOUT_MS = 60_000;
 const DEFAULT_MAX_CONSECUTIVE_FAILURES = 5;
 const CONTENT_LIMIT = 4000;
 
-export const USAGE = `Usage: npx tsx eval/bench/run.ts --role <proofread|dictation|practice-output|practice-pool> [options]
+export const USAGE = `Usage: npx tsx eval/bench/run.ts --role <proofread|rewrite|dictation|practice-output|practice-pool> [options]
 
   --role <name>              Role to benchmark (required).
   --provider <name>          openrouter | meta | openai   (env BENCH_PROVIDER; default openrouter,
@@ -161,6 +161,7 @@ function expectedOf(role: BenchRole, item: ItemFor<BenchRole>): { expected: stri
     const errors = (item as ItemFor<"proofread">).errors;
     return { expected: errors.map((error) => `${error.span} → ${error.fixes[0]}`).join("; "), expectedCount: errors.length };
   }
+  if (role === "rewrite") return { expected: (item as ItemFor<"rewrite">).text, expectedCount: 0 };
   if (role === "dictation") return { expected: (item as ItemFor<"dictation">).expected, expectedCount: 0 };
   if (role === "practice-output") return { expected: (item as ItemFor<"practice-output">).acceptable.join(" or "), expectedCount: 0 };
   if (role === "practice-pool") return { expected: "eight usable exercises", expectedCount: 8 };

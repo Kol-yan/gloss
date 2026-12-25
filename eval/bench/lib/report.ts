@@ -1,7 +1,7 @@
 // Turns per-item records into the Markdown summary. Pure: no I/O.
 import type { BenchRole } from "./datasets";
 import type { RoleResult } from "./roles";
-import { percentile, ratio, totalProofread, type ProofreadScore } from "./scorers";
+import { percentile, ratio, totalProofread, type ProofreadScore, type RewriteScore } from "./scorers";
 import type { CallStatus } from "./target";
 
 // The production provider deadline (src/server/models/meta.ts). A call slower
@@ -152,6 +152,29 @@ function qualityOf(role: BenchRole, attempted: ItemRecord[]): { quality: string;
       ],
     };
   }
+  if (role === "rewrite") {
+    const scored = attempted.map((record) => ({ group: record.group, score: record.result?.role === "rewrite" ? record.result.score : null }));
+    // A failed call counts as "no suggestion", as a learner would see it.
+    const heavy = scored.filter(({ group }) => group !== "good");
+    const good = scored.filter(({ group }) => group === "good");
+    const having = (items: typeof scored, test: (score: RewriteScore) => boolean) => items.filter(({ score }) => score && test(score)).length;
+    const share = (count: number, of: typeof scored) => `${count}/${of.length} (${pct(ratio(count, of.length))})`;
+    const helped = having(heavy, (score) => score.shown === "rewrite");
+    const rewritten = having(good, (score) => score.shown === "rewrite");
+    const lost = having(scored, (score) => score.lost.length > 0);
+    return {
+      quality: `heavy rewritten ${share(helped, heavy)}, good rewritten ${share(rewritten, good)}, lost a fact ${lost}`,
+      rows: [
+        ["Heavy or unnatural sentences with a clearer version (goal 70%)", share(helped, heavy)],
+        ["Heavy or unnatural sentences with other words for a part only", share(having(heavy, (score) => score.shown === "fragment"), heavy)],
+        ["Good sentences rewritten (goal 5% or less)", share(rewritten, good)],
+        ["Good sentences with any AI suggestion, single words included", share(having(good, (score) => score.shown !== "none" || score.falseErrors > 0), good)],
+        ["Shown texts that lost a keep term (goal 0; read the texts too)", `${lost}`],
+        ["Versions from the model that the app refused to show", `${scored.reduce((total, { score }) => total + (score?.refused.length ?? 0), 0)}`],
+        ["Correct sentences that got an error edit", share(having(scored, (score) => score.falseErrors > 0), scored)],
+      ],
+    };
+  }
   if (role === "dictation") {
     const results = attempted.flatMap((record) => (record.result?.role === "dictation" ? [record.result] : []));
     const scored = results.flatMap((result) => (result.score ? [result.score] : []));
@@ -281,6 +304,15 @@ function learnerTexts(records: ItemRecord[]): string[] {
       lines.push(`| ${record.id} | ${card.verdict} | ${[card.feedback, card.gotIt, card.fix, card.polish, card.example].map((text) => cell(text) || "-").join(" | ")} |`);
     }
   }
+  const rewrites = records.flatMap((record) => (record.result?.role === "rewrite" && record.result.score ? [{ record, result: record.result, score: record.result.score }] : []));
+  if (rewrites.length > 0) {
+    lines.push("", "## Sentences to read", "", "Read each pair: is it clearer, and does it say the same thing?", "",
+      "| Item | Sentence | Suggestion | Reason | Lost | Refused by the app |", "|---|---|---|---|---|---|");
+    for (const { record, result, score } of rewrites) {
+      if (score.shown === "none" && score.refused.length === 0 && record.group === "good") continue;
+      lines.push(`| ${record.id} | ${[record.expected, score.text ?? "", result.reason, score.lost.join(", "), score.refused.join(" / ")].map((text) => cell(text) || "-").join(" | ")} |`);
+    }
+  }
   const pools = records.flatMap((record) => (record.result?.role === "practice-pool" ? [{ record, result: record.result }] : []));
   if (pools.length > 0) {
     lines.push("", "## Exercises per word", "", "| Word | Kept | Dropped |", "|---|---:|---|");
@@ -297,6 +329,10 @@ export function isGood(record: ItemRecord): boolean {
   if (result?.role === "practice-pool") return result.valid && result.rejected.length === 0;
   if (record.status !== "ok" || !result?.valid) return false;
   if (result.role === "proofread") return result.score?.itemCorrect ?? false;
+  if (result.role === "rewrite") {
+    const { score } = result;
+    return score !== null && score.falseErrors === 0 && score.lost.length === 0 && score.shown === (record.group === "good" ? "none" : "rewrite");
+  }
   if (result.role === "dictation") return Boolean(result.score?.wordsPreserved && result.appAccepted && result.score.distance <= 0.05);
   return false;
 }
@@ -309,6 +345,7 @@ function detail(record: ItemRecord): string {
     return `expected ${record.expected || "no edits"}; got ${result.edits.join("; ") || "no edits"}` +
       (s ? ` (fixed ${s.fixedNear}/${s.expected}, stray ${s.falsePositives})` : "");
   }
+  if (result.role === "rewrite") return `${result.score?.shown ?? "none"}; error edits ${result.score?.falseErrors ?? 0}`;
   if (result.role === "dictation") {
     const s = result.score;
     const notes = [

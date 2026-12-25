@@ -7,6 +7,7 @@ writes a Markdown summary and a JSONL file with one record per item.
 | Role | Dataset | What is scored |
 |---|---|---|
 | `proofread` | `data/proofread.jsonl`: 200 short emails, chats and notes (160 with typical non-native mistakes, 40 clean) | Edits against the expected minimal corrections: precision, recall, F1; clean texts that got an edit |
+| `rewrite` | `data/rewrite.jsonl`: 72 correct sentences from short emails, chats and notes (22 heavy, 14 unnatural, 36 good) | Heavy and unnatural sentences that got a clearer version, good ones that were touched, facts that were lost |
 | `dictation` | `data/dictation.jsonl`: 51 messy spoken transcripts | Normalized edit distance to the expected clean text; word preservation; whether the app accepts the answer |
 | `practice-output` | `data/practice-output.jsonl`: 60 learner answers in a Practice round, 5 of them "I don't know" | Verdict accuracy and false passes, plus the full feedback text a learner reads |
 | `practice-pool` | `data/practice-pool.jsonl`: 20 words, each asked for one kind of task, and 56 recorded tasks for the app's quality check | Words with a usable round, exercises kept and dropped with the reason; for a recorded task, whether the check shows a good one and drops a bad one |
@@ -138,7 +139,7 @@ raise the price bound (never lower it), mirroring
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `--role` | required | `proofread`, `dictation`, `practice-output` or `practice-pool` |
+| `--role` | required | `proofread`, `rewrite`, `dictation`, `practice-output` or `practice-pool` |
 | `--provider` | `openrouter` | `openrouter`, `meta` or `openai` (any OpenAI-compatible endpoint). Env `BENCH_PROVIDER` |
 | `--model` | `@preset/gpt-oss-120b-balanced`; `muse-spark-1.3` for `meta` | Model id or OpenRouter preset. Env `BENCH_MODEL` |
 | `--base-url` | Meta: `https://api.meta.ai/v1` | Endpoint for `meta` and `openai` (required for `openai`). Env `BENCH_BASE_URL` |
@@ -223,6 +224,20 @@ neighbouring mistakes in one edit or one mistake in two.
   false alarm a learner would see.
 - *Items fully right*: every mistake fixed and nothing else touched.
 
+**Rewrites.** The request is the one `proofread` sends. An item is right when a
+heavy or unnatural sentence got a clearer version of the whole sentence, or a
+good one was left alone. Goals: at least 70% of heavy and unnatural sentences
+rewritten, at most 5% of good ones, no changed meaning.
+
+- *Lost a fact*: a shown text no longer has one of the item's `keep` terms. This
+  catches only listed terms, so read the "Sentences to read" table too: whether a
+  version is useful and means the same is a person's judgment.
+- *Refused by the app*: versions the model gave that
+  `src/server/proofread/rewrites.ts` dropped. Many good ones here mean that the
+  check is too strict.
+- The role also runs on builds from before rewrites: copy this directory over
+  the older one. Such a build can only change words inside a sentence.
+
 **Dictation.** The model's text is scored even when the app would reject it.
 
 - *Edit distance*: character-level Levenshtein distance to the closest
@@ -267,6 +282,10 @@ whole file on a problem, so a typo cannot silently change the answer key.
   once, `fixes`: accepted replacements for the whole span, `topic`). Spans must
   not overlap; texts must already be NFC-normalized, as the app's ranges
   require. Apart from the listed errors, each text must be correct.
+- `rewrite.jsonl`: `id`, `group` (`heavy`, `unnatural` or `good`), `register`,
+  `text` (one correct sentence), `keep` (terms a suggestion must still have;
+  `a|b` accepts either, `*` at one end matches a part of a word) and, except for
+  good ones, `reference` (one good rewrite).
 - `dictation.jsonl`: `id`, `transcript`, `expected`, optional `accept`
   (other acceptable clean texts), `keep` (terms that must survive) and `note`.
   Every expected word must have been spoken: the app rejects answers that add

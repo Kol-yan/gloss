@@ -75,6 +75,30 @@ describe("bench datasets", () => {
   });
 });
 
+describe("the rewrite role", () => {
+  const judge = async (id: string, rewritten: string | null) => {
+    const item = (await loadDataset("rewrite")).find((entry) => entry.id === id)!;
+    const rewrites = rewritten === null ? [] : [{ sentence_index: 0, rewritten, reason: "Too long." }];
+    return ADAPTERS.rewrite.judge(item, JSON.stringify({ corrections: [], rewrites, improvements: [] }));
+  };
+
+  it("has at least 60 sentences of every kind", async () => {
+    const all = await loadDataset("rewrite");
+    expect(all.length).toBeGreaterThanOrEqual(60);
+    for (const group of ["heavy", "unnatural", "good"]) expect(all.filter((item) => item.group === group).length, group).toBeGreaterThanOrEqual(12);
+    for (const register of ["email", "chat", "note"]) expect(all.filter((item) => item.register === register).length, register).toBeGreaterThanOrEqual(12);
+  });
+
+  it("sends what the proofreader sends and tells a shown version from a refused one", async () => {
+    const [item] = await loadDataset("rewrite");
+    expect(ADAPTERS.rewrite.request(item, "fast")).toEqual(ADAPTERS.proofread.request({ ...item, group: "clean", errors: [] }, "fast"));
+    expect(await judge("heavy-01", item.reference!)).toMatchObject({ valid: true, score: { shown: "rewrite", text: item.reference, lost: [], refused: [] } });
+    const changed = "The meeting planned for Tuesday has been moved to Friday.";
+    expect(await judge("heavy-01", changed)).toMatchObject({ valid: true, score: { shown: "none", text: null, refused: [changed] } });
+    expect(await judge("good-01", null)).toMatchObject({ valid: true, score: { shown: "none", falseErrors: 0 } });
+  });
+});
+
 describe("practice roles", () => {
   it("send the app's own request and answer I don't know without a model", async () => {
     const items = await loadDataset("practice-output");
