@@ -158,7 +158,10 @@ function isDatabaseError(error: unknown): boolean {
   return error instanceof Error && (error as Error & { code?: unknown }).code === "ERR_SQLITE_ERROR";
 }
 
-function readTaskChoice(db: DatabaseSync, learnerId: string, expressionId: string) {
+// `shownStatus`: for an answered task, the state the word had when the task was
+// shown. A right answer makes a new word "ready", and that must not take back
+// the question about how well the learner knew it before.
+function readTaskChoice(db: DatabaseSync, learnerId: string, expressionId: string, shownStatus?: string) {
   const progress = db.prepare(`SELECT answers, correct_answers, consecutive_errors, status, rung, word_check_answer, created_at
     FROM word_progress WHERE learner_id = ? AND expression_id = ?`)
     .get(learnerId, expressionId) as {
@@ -209,7 +212,9 @@ function readTaskChoice(db: DatabaseSync, learnerId: string, expressionId: strin
     consecutiveErrors: Number(progress?.consecutive_errors ?? 0),
     familiarity,
     familiarityFell: familiarity !== said,
-    familiarityQuestion: !rated && engineFamiliarity === null,
+    // My words already calls a ready word known: asking how well the learner
+    // knows it would contradict that.
+    familiarityQuestion: !rated && engineFamiliarity === null && (shownStatus ?? progress?.status) !== "ready",
     reaction: reaction === "already_know" || reaction === "too_easy" || reaction === "not_relevant" || reaction === "too_hard" ? reaction : null,
     status: progress?.status === "active" || progress?.status === "ready" || progress?.status === "hidden" ? progress.status : "learning",
     lastTaskType: isPracticeTaskType(lastTaskType) ? lastTaskType : null,
@@ -247,6 +252,19 @@ export function preparePracticeSession(
     }
 
     const chosenId = input.expressionId ? engineWordId(tx, learner.id, input.expressionId) : undefined;
+    // "Practice these words": a round of exactly these words. A round open
+    // elsewhere gives up the ones it has not finished and is continued later.
+    // Words that cannot be practised are left out; with none left the request
+    // is for an ordinary round.
+    const listed = input.expressionIds
+      ? [...new Set(input.expressionIds.map((id) => engineWordId(tx, learner.id, id)))]
+        .filter((id) => chosenWordHasMeaning(tx, learner.id, id))
+      : [];
+    if (listed.length > 0) {
+      const open = openRoundOfWords(tx, learner.id, listed);
+      if (open) return open;
+    }
+    const listedWords = takeWordsForRound(tx, learner.id, listed, nowDate);
     // "Try an easier task": a round of this one word. A round open elsewhere
     // stays as it is and is continued afterwards.
     const easierWord = input.easier && chosenId && chosenWordHasMeaning(tx, learner.id, chosenId)
@@ -260,8 +278,9 @@ export function preparePracticeSession(
     // one whose every task is already answered: a reload after the last
     // answer (before the summary) must not start a second round and hide
     // the first round's result.
-    if (chosenId && !easierWord) {
-      addWordToOpenRound(learner.id, chosenId, true, { db: tx, now: nowDate });
+    // The same holds for a list with no word left to practise.
+    if ((chosenId && !easierWord) || (input.expressionIds && listedWords.length === 0)) {
+      if (chosenId) addWordToOpenRound(learner.id, chosenId, true, { db: tx, now: nowDate });
       const open = tx.prepare(
         `SELECT id FROM practice_sessions
          WHERE learner_id = ? AND status IN ('preparing', 'ready')
@@ -284,7 +303,8 @@ export function preparePracticeSession(
 
     // Selection reserves new-word places, so replay lookup must happen first
     // and both operations must share this write transaction.
-    let picked = easierWord ? [easierWord] : pickSessionWords(learner.id, size, { db: tx, now: nowDate }).slice(0, size);
+    const exactWords = easierWord ? [easierWord] : listedWords;
+    let picked = exactWords.length > 0 ? exactWords : pickSessionWords(learner.id, size, { db: tx, now: nowDate }).slice(0, size);
     // The learner's chosen word must be in this new round. It takes
     // the place of the last engine-picked word when the engine did not pick
     // it itself, so the round does not grow. A foreign, unknown or hidden
@@ -306,7 +326,7 @@ export function preparePracticeSession(
     // the engine's choice; the rest of the lesson stays the engine's.
     // The rule shapes the full lesson only; a shorter round requested through
     // the API keeps the engine's composition.
-    const daily = size === SESSION_SIZE && !easierWord
+    const daily = size === SESSION_SIZE && exactWords.length === 0
       ? readLessonWordsOfTheDay(tx, learner, nowDate, config, deps.providerAccess)
       : { applies: false, words: [] };
     const plan = daily.applies ? planLesson(picked, daily.words, size) : { words: picked, ownSentence: [] };
@@ -927,7 +947,11 @@ export function nextPracticeExercise(learnerId: string, sessionId: string, deps:
       if (item.status === "ready") {
         const now = (deps.now ?? new Date()).toISOString();
         tx.prepare(
-          `UPDATE practice_session_items SET status = 'issued', issued_at = COALESCE(issued_at, ?)
+          // The word may have moved since the round was planned.
+          `UPDATE practice_session_items SET status = 'issued', issued_at = COALESCE(issued_at, ?),
+             word_status = COALESCE((SELECT p.status FROM word_progress p
+               WHERE p.learner_id = practice_session_items.learner_id
+                 AND p.expression_id = practice_session_items.expression_id), word_status)
            WHERE id = ? AND learner_id = ? AND session_id = ? AND status = 'ready'`,
         ).run(now, String(item.id), learnerId, sessionId);
         tx.prepare(
@@ -1464,6 +1488,54 @@ function skipIssuedItem(
      WHERE id = ? AND learner_id = ? AND session_id = ? AND status = 'issued'`,
   ).run(JSON.stringify(answerView), now.toISOString(), String(item.id), learnerId, sessionId);
   return answerView;
+}
+
+// The latest open round when it holds none but the listed words: a reload of the
+// page goes on with it instead of starting the same words again.
+function openRoundOfWords(tx: DatabaseSync, learnerId: string, expressionIds: readonly string[]): string | null {
+  const open = tx.prepare(
+    `SELECT id FROM practice_sessions
+     WHERE learner_id = ? AND status IN ('preparing', 'ready')
+     ORDER BY created_at DESC, rowid DESC LIMIT 1`,
+  ).get(learnerId) as { id: string } | undefined;
+  if (!open) return null;
+  const items = tx.prepare("SELECT expression_id FROM practice_session_items WHERE learner_id = ? AND session_id = ?")
+    .all(learnerId, open.id) as Array<{ expression_id: string }>;
+  return items.length > 0 && items.every((item) => expressionIds.includes(item.expression_id)) ? open.id : null;
+}
+
+// The listed words as a round's words. A word waiting in an open round leaves
+// that round first, so that it is never open in two places.
+function takeWordsForRound(tx: DatabaseSync, learnerId: string, expressionIds: readonly string[], now: Date): SessionWord[] {
+  return expressionIds.flatMap((expressionId) => {
+    const status = tx.prepare("SELECT status FROM word_progress WHERE learner_id = ? AND expression_id = ?")
+      .get(learnerId, expressionId) as { status: string } | undefined;
+    if (status?.status === "hidden") return [];
+    leaveOpenRounds(tx, learnerId, expressionId);
+    const word = pickSavedWordForOpenRound(tx, learnerId, expressionId, now, true, true);
+    return word ? [word] : [];
+  });
+}
+
+function leaveOpenRounds(tx: DatabaseSync, learnerId: string, expressionId: string): void {
+  const waiting = tx.prepare(
+    `SELECT i.id, i.session_id, i.ordinal FROM practice_session_items i
+     JOIN practice_sessions s ON s.id = i.session_id AND s.learner_id = i.learner_id
+     WHERE i.learner_id = ? AND i.expression_id = ? AND s.status IN ('preparing', 'ready')
+       AND i.status IN ('pending', 'generating', 'ready', 'issued')`,
+  ).all(learnerId, expressionId) as Array<{ id: string; session_id: string; ordinal: number }>;
+  for (const item of waiting) {
+    tx.prepare("DELETE FROM practice_session_items WHERE id = ? AND learner_id = ?").run(item.id, learnerId);
+    // Places stay without gaps: a word added later takes the place `total`.
+    const later = tx.prepare(
+      "SELECT id FROM practice_session_items WHERE learner_id = ? AND session_id = ? AND ordinal > ? ORDER BY ordinal",
+    ).all(learnerId, item.session_id, item.ordinal) as Array<{ id: string }>;
+    for (const { id } of later) {
+      tx.prepare("UPDATE practice_session_items SET ordinal = ordinal - 1 WHERE id = ? AND learner_id = ?").run(id, learnerId);
+    }
+    tx.prepare("UPDATE practice_sessions SET total = total - 1 WHERE id = ? AND learner_id = ?").run(item.session_id, learnerId);
+    refreshSessionStatus(tx, learnerId, item.session_id);
+  }
 }
 
 // The engine keeps one word per text: a word that was in the starter set before
@@ -2247,7 +2319,7 @@ function publicExercise(item: ItemRow, db: DatabaseSync) {
     ? outputTaskPresentation(exercise.taskType, String(item.word_text), String(item.meaning),
         Boolean(exercise.isWordOfDay && exercise.situation?.trim()), [exercise.example, readSourceSentence(db, item)])
     : null;
-  const choice = readTaskChoice(db, item.learner_id, item.expression_id);
+  const choice = readTaskChoice(db, item.learner_id, item.expression_id, item.status === "answered" ? item.word_status : undefined);
   const hintLevel = Math.min(Number(item.hint_level ?? 0), exercise.hintSteps.length);
   return PracticeSessionExercise.parse({
     exerciseId: String(item.id),
@@ -2287,7 +2359,7 @@ function findPendingFamiliarity(db: DatabaseSync, learnerId: string, sessionId: 
     ORDER BY i.ordinal LIMIT 1`).get(learnerId, sessionId) as ItemRow | undefined;
   if (!item) return null;
   try {
-    if (!readTaskChoice(db, learnerId, String(item.expression_id)).familiarityQuestion) return null;
+    if (!readTaskChoice(db, learnerId, String(item.expression_id), item.word_status).familiarityQuestion) return null;
     return {
       exercise: publicExercise(item, db),
       answer: answerForCurrentTranslation(db, learnerId, item, JSON.parse(String(item.answer_json))),

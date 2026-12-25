@@ -521,6 +521,10 @@ export const PracticeSessionPrepareRequest = z.object({
   // engine-picked word when the round is full. A foreign, hidden or unknown id
   // is ignored: an ordinary round is prepared.
   expressionId: z.uuid().optional(),
+  // Additive, instead of expressionId: a round of exactly these words
+  // ("Practice these words" in Next up). Foreign, hidden, deleted and unknown
+  // ids are left out; with none left an ordinary round is prepared.
+  expressionIds: z.array(z.uuid()).min(1).max(8).optional(),
   // Additive, only with expressionId: a round of that one word with an easy
   // task ("Try an easier task" after a round).
   easier: z.boolean().optional(),
@@ -1012,6 +1016,8 @@ export const NextUpWord = z.object({
   text: z.string().max(120),
   ipa: z.string().nullable(),
   label: NextUpLabel,
+  // Additive: what the word means, in one line. Null when none is known.
+  meaning: z.string().max(240).nullable().optional(),
   reason: z.string().min(1).max(120),
   activeProgress: LearningWordProgress,
 }).strict();

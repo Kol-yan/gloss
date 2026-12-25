@@ -59,7 +59,7 @@ export default function InstallPage() {
           <li>In the window that opens, drag <BrandName /> into Applications. Then open it from your Applications folder.</li>
           <li>macOS says it could not check the app. That is expected: choose <strong>Done</strong>, not Move to Trash.</li>
           <li>Open System Settings → Privacy &amp; Security, scroll down to Security and choose <strong>Open Anyway</strong>. Confirm with your password.</li>
-          <li>The <BrandName /> window says that Accessibility is off. Choose <strong>Open System Settings</strong> there and turn on <BrandName /> in the list.</li>
+          <li>The <BrandName /> window says <strong>Let gloss work in your apps</strong>. Choose <strong>Open System Settings</strong> there and follow the steps it shows. (macOS calls this section Accessibility, or System &amp; App Protection Override from macOS 27.3.)</li>
           <li>Try it: type <q>He go to school yesterday.</q> in TextEdit and pause. A round badge with the number of fixes appears at the text; click it to see them.</li>
         </Steps>
         <p>
@@ -73,7 +73,7 @@ export default function InstallPage() {
         <Command>xattr -dr com.apple.quarantine /Applications/gloss.app</Command>
         <p className="font-semibold">Permissions</p>
         <ul className="flex list-disc flex-col gap-1.5 pl-5">
-          <li><strong>Accessibility</strong>: to read the text you selected, paste the fix back and notice the dictation key.</li>
+          <li><strong>Access to your apps</strong> (Accessibility in macOS): to check text in other apps, paste the fix back and notice the dictation key. If Settings → General in <BrandName /> says <strong>Off</strong> here, choose <strong>Allow</strong> next to it.</li>
           <li><strong>Microphone</strong>: for dictation. macOS asks the first time you use it.</li>
         </ul>
       </Section>
@@ -99,7 +99,7 @@ export default function InstallPage() {
         <p><BrandName /> does not update itself yet. Your words, settings and keys stay when you install a new version over the old one.</p>
         <Steps>
           <li>Mac app: choose Quit gloss in its menu bar icon. Download the new version, drag it into Applications and choose Replace.</li>
-          <li>Open it as you did the first time. If checks in other apps stopped, turn <BrandName /> off and on again in System Settings → Privacy &amp; Security → Accessibility.</li>
+          <li>Open it as you did the first time. If checks in other apps stopped, open Settings → General in <BrandName />: when <strong>Access to your apps</strong> says <strong>Off</strong>, choose <strong>Allow</strong>. When it says <strong>All apps</strong>, turn <BrandName /> off and on again in System Settings → Privacy &amp; Security (Accessibility).</li>
           <li>Extension: download it again, put the new files in the same folder and press the reload arrow on the <BrandName /> card in <code>chrome://extensions</code>.</li>
         </Steps>
       </Section>

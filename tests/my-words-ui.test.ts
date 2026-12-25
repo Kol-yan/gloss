@@ -2,7 +2,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { AppHeader } from "@/components/app-header";
-import { ACTIVE_RULE, ExpressionsScreen, frequencyLabel, MyWordsExample, TranslationDetail, isMyWordsExample, WordRowDetails, wordMoves } from "@/features/expressions/expressions-screen";
+import { ACTIVE_RULE, ExpressionsScreen, MY_WORDS_HELP_LABEL, frequencyLabel, MyWordsExample, TranslationDetail, isMyWordsExample, WordRowDetails, wordMoves } from "@/features/expressions/expressions-screen";
 import type { LearningWord } from "@/shared/contracts";
 import WordsPage, { metadata } from "@/app/words/page";
 
@@ -49,11 +49,17 @@ describe("My words section", () => {
       activeProgress: { acceptedUses, requiredUses: 2 },
     }));
     const html = renderToStaticMarkup(createElement(ExpressionsScreen, { items }));
-    expect(html.split(ACTIVE_RULE)).toHaveLength(2);
+    // The rule waits behind the "?" next to the heading.
+    expect(html).not.toContain(ACTIVE_RULE);
+    expect(html).not.toContain("Words you save and practice stay together here.");
+    expect(html).toContain(`aria-label="${MY_WORDS_HELP_LABEL}"`);
     expect(html).toContain('for="my-words-search"');
     expect(html).toContain('for="my-words-sort"');
     expect(html).toContain('aria-label="Filter words by state"');
-    expect(html).toContain("0 of 2");
+    // The meaning stands in the row; only a started word has a progress line.
+    expect(html.match(/a sample word/g)).toHaveLength(3);
+    expect(html).not.toContain("0 of 2");
+    expect(html.match(/role="progressbar"/g)).toHaveLength(2);
     expect(html).toContain("1 of 2");
     expect(html).toContain("2 of 2");
     expect(html.match(/aria-controls="word-details-/g)).toHaveLength(3);
@@ -76,7 +82,7 @@ describe("My words section", () => {
 
   it("keeps the explanation on the empty state", () => {
     const html = renderToStaticMarkup(createElement(ExpressionsScreen, { items: [] }));
-    expect(html.split(ACTIVE_RULE)).toHaveLength(3);
+    expect(html.split(ACTIVE_RULE)).toHaveLength(2);
   });
 
   it("renders the translation detail only when a translation exists", () => {

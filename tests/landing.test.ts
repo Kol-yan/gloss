@@ -38,12 +38,32 @@ describe("landing", () => {
     expect(html).toContain('href="/privacy"');
   });
 
+  it("gives every tile the size of its picture", () => {
+    const html = renderToStaticMarkup(createElement(Landing));
+    const tiles = [...html.matchAll(/src="\/landing\/(tile-\w+\.png)"[^>]*width="(\d+)" height="(\d+)"/g)];
+    expect(tiles).toHaveLength(3);
+    for (const [, name, width, height] of tiles) {
+      const png = readFileSync(path.join(process.cwd(), "public/landing", name));
+      expect([png.readUInt32BE(16), png.readUInt32BE(20)], name).toEqual([Number(width), Number(height)]);
+    }
+  });
+
+  it("keeps one documented command for the pictures of the README", () => {
+    const read = (file: string) => readFileSync(path.join(process.cwd(), file), "utf8");
+    expect(JSON.parse(read("package.json")).scripts.screenshots).toBe("tsx tests/readme-shots.ts");
+    expect(read("docs/development.md")).toContain("npm run screenshots");
+    const script = read("tests/readme-shots.ts");
+    const pictures = [...read("README.md").matchAll(/src="(?:docs\/screenshots|public\/landing)\/([\w-]+\.png)"/g)].map((match) => match[1]);
+    expect(pictures).toHaveLength(4);
+    for (const picture of pictures) expect(script).toContain(`"${picture}"`);
+  });
+
   it("carries the approved copy, the product stage with a poster and the learning heading", () => {
     const html = renderToStaticMarkup(createElement(Landing));
     expect(html).toContain("turns words from your own writing into practice.");
     expect(html).toContain("Free local grammar checks · Open source · Bring your own AI key for cloud features");
     expect(html).toContain("Turn the words you know into words you use.");
-    expect(html).toContain("For people who write in English as a second language.");
+    expect(html).toContain("For everyone who writes in English.");
     expect(html).toContain("<b>Without a key:</b> grammar, spelling and punctuation checks on your device.");
     expect(html).toContain("<b>With your own AI key in the Mac app:</b> AI suggestions, dictation and practice.");
     expect(html).toContain("macOS 13.5 or later, Apple silicon (M1 or newer)");

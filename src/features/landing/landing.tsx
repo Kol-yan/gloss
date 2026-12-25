@@ -18,9 +18,9 @@ import "./landing.css";
 
 // Each tile shows a real gloss screen with the whole sentence inside it, never cut at an edge.
 const BLOCKS = [
-  { title: "Check as you write", text: "Grammar and punctuation, in the gloss editor, the Mac app and supported text fields.", image: "/landing/tile-check.png", width: 721, height: 324 },
-  { title: "Dictate", text: "Hold a key, speak, and clean text lands where you were typing.", image: "/landing/tile-dictate.png", width: 502, height: 193 },
-  { title: "Keep your words", text: "Save words and phrases. gloss marks them again when you write.", image: "/landing/tile-words.png", width: 721, height: 335 },
+  { title: "Check as you write", text: "Grammar and punctuation, in the gloss editor, the Mac app and supported text fields.", image: "/landing/tile-check.png", width: 756, height: 310 },
+  { title: "Dictate", text: "Hold a key, speak, and clean text lands where you were typing.", image: "/landing/tile-dictate.png", width: 504, height: 194 },
+  { title: "Keep your words", text: "Save words and phrases. gloss marks them again when you write.", image: "/landing/tile-words.png", width: 756, height: 374 },
 ] as const;
 
 const TOOLS = [
@@ -64,7 +64,7 @@ export function Landing({ demo = false }: { demo?: boolean }) {
           </Link>
           <h1 id="landing-headline">Write it right. Then make the words your own.</h1>
           <p className="landing-lede">
-            <span className="landing-for">For people who write in English as a second language.</span>{" "}
+            <span className="landing-for">For everyone who writes in English.</span>{" "}
             <BrandedText text="gloss checks your English as you type, in the browser and on your Mac, and turns words from your own writing into practice." />
           </p>
           {/* CSS shows one of the two: a phone or tablet cannot run the Mac app. */}

@@ -5,10 +5,12 @@ import { useEffect, useId, useRef, useState } from "react";
 import { buttonClasses } from "@/components/ui/button";
 import { VocabularyPronunciation } from "@/components/vocabulary-pronunciation";
 import { WordReason } from "@/components/word-reason";
+import { sanitizeIpa } from "@/lib/pronunciation";
 import { CheckIcon, CrossIcon, DashIcon, TildeIcon } from "@/components/ui/icons";
 import type { GrammarPoint, HistoryEntry, HistoryEntryKind, LearningWord, NextUpList, Verdict, WordStatus, WordsQuery } from "@/shared/contracts";
 import { GrammarPoints, WordsTabs, type WordsTab } from "./grammar-points";
 import { NextUp } from "./next-up";
+import { OwnUseProgress, WORD_ROW_PHONE, WordMeaning } from "./word-row";
 
 export const STAGE_LABEL: Record<WordStatus, string> = {
   learning: "Learning",
@@ -53,6 +55,10 @@ const KIND_LABEL: Record<HistoryEntryKind, string> = {
 
 // Active is reached only through independent use over time. The sentence keeps the rule readable without a score.
 export const ACTIVE_RULE = "A word becomes active after you use it on your own twice, at least three days apart.";
+
+// Shown behind the "?" next to the heading, never open on the page.
+export const MY_WORDS_EXPLANATION = `Words you save and practice stay together here. ${ACTIVE_RULE}`;
+export const MY_WORDS_HELP_LABEL = "How do words become active?";
 
 function normalizedWords(value: string): string {
   return value.toLocaleLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim().replace(/\s+/gu, " ");
@@ -177,24 +183,23 @@ export function ExpressionsScreen({
     <main aria-busy={isLoading} className="mx-auto w-full max-w-3xl px-4 py-6 sm:px-6 sm:py-9">
       <header>
         <p className="eyebrow">Library</p>
-        <h1 className="mt-1 text-3xl font-semibold leading-tight tracking-tight">My words</h1>
-        <p className="mt-2 max-w-2xl text-sm leading-relaxed text-ink-muted">
-          Words you save and practice stay together here. Each one shows where it is on the way to active use.
-        </p>
-        <p className="mt-1 max-w-2xl text-sm leading-relaxed text-ink-muted">{ACTIVE_RULE}</p>
+        <div className="mt-1 flex items-center gap-1">
+          <h1 className="text-3xl font-semibold leading-tight tracking-tight">My words</h1>
+          <WordReason reason={MY_WORDS_EXPLANATION} label={MY_WORDS_HELP_LABEL} />
+        </div>
       </header>
 
       {onTabChange ? <WordsTabs tab={tab} onTabChange={onTabChange} /> : null}
 
       {onTabChange && tab === "grammar" ? (
-        <div id="my-words-panel" role="tabpanel" aria-labelledby="my-words-tab-grammar">
+        <div id="my-words-panel" role="tabpanel" className="mt-5" aria-labelledby="my-words-tab-grammar">
           <GrammarPoints points={grammarPoints ?? []} onNotForMe={onGrammarNotForMe} />
         </div>
       ) : (
-      <div id="my-words-panel" role={onTabChange ? "tabpanel" : undefined} aria-labelledby={onTabChange ? "my-words-tab-words" : undefined}>
+      <div id="my-words-panel" className="mt-5" role={onTabChange ? "tabpanel" : undefined} aria-labelledby={onTabChange ? "my-words-tab-words" : undefined}>
       {nextUp && !isFiltered ? <NextUp nextUp={nextUp} totalWords={items.length} listId={listId} /> : null}
 
-      <section aria-label="Find and sort words" className="mt-5 grid gap-3 sm:grid-cols-[minmax(0,1fr)_12rem]">
+      <section aria-label="Find and sort words" className="mt-5 grid gap-3 first:mt-0 sm:grid-cols-[minmax(0,1fr)_12rem]">
         <div className="flex min-w-0 flex-col gap-1.5">
           <label htmlFor={searchId} className="text-sm font-semibold">Search words</label>
           <input
@@ -268,34 +273,38 @@ export function ExpressionsScreen({
             const { expression } = item;
             const rowExpanded = expanded?.id === expression.id && expanded.queryKey === queryKey;
             const detailsId = `word-details-${index}`;
-            const progress = Math.min(item.activeProgress.acceptedUses, item.activeProgress.requiredUses);
+            const hasIpa = Boolean(sanitizeIpa(expression.ipa, expression.text));
             const toggle = () => setExpanded(rowExpanded ? null : { id: expression.id, queryKey });
             return (
               <li key={expression.id} className="min-w-0">
-                {/* Fixed tracks, so state, Details, transcription and Listen sit in the same place in every row. */}
-                <div className="grid min-w-0 grid-cols-1 items-center gap-x-4 gap-y-1.5 py-3 sm:grid-cols-[minmax(0,1fr)_12rem_13rem]">
-                  <div className="flex min-w-0 items-center gap-x-1">
-                    <button
-                      type="button"
-                      aria-expanded={rowExpanded}
-                      aria-controls={detailsId}
-                      aria-describedby={`${metaId}-${index}`}
-                      onClick={toggle}
-                      className="min-w-0 rounded-chip py-0.5 text-left"
-                    >
-                      <span className="[overflow-wrap:anywhere] text-lg font-semibold leading-snug">{expression.text}</span>
-                    </button>
-                    <WordReason reason={item.reason} className="shrink-0" />
+                {/* Fixed tracks, so state, Details, transcription and Listen sit in the same place in every row.
+                    On a phone the row is three short lines: the word with its sound, the meaning, the state. */}
+                <div className="grid min-w-0 grid-cols-[fit-content(62%)_minmax(0,1fr)_2.5rem] items-center gap-x-2 gap-y-1 py-3 sm:grid-cols-[minmax(0,1fr)_12rem_13rem] sm:gap-x-4 sm:gap-y-1.5">
+                  <div className="contents min-w-0 sm:col-start-1 sm:row-start-1 sm:block">
+                    <div className={`row-start-1 flex min-w-0 items-center gap-x-1 ${hasIpa ? "col-start-1" : "col-span-2 col-start-1"}`}>
+                      <button
+                        type="button"
+                        aria-expanded={rowExpanded}
+                        aria-controls={detailsId}
+                        aria-describedby={`${metaId}-${index}`}
+                        onClick={toggle}
+                        className="min-w-0 rounded-chip py-0.5 text-left"
+                      >
+                        <span className="[overflow-wrap:anywhere] text-lg font-semibold leading-snug">{expression.text}</span>
+                      </button>
+                      <WordReason reason={item.reason} className="shrink-0" />
+                    </div>
+                    <WordMeaning meaning={expression.meaning} className="col-span-2 col-start-1 row-start-2" />
                   </div>
-                  <div className="order-2 min-w-0 sm:order-none sm:col-start-3 sm:row-start-1">
-                    <VocabularyPronunciation text={expression.text} ipa={expression.ipa} allowPhrase column />
+                  <div className="contents min-w-0 sm:col-start-3 sm:row-start-1 sm:block">
+                    <VocabularyPronunciation text={expression.text} ipa={expression.ipa} allowPhrase column phoneClasses={WORD_ROW_PHONE} />
                   </div>
                   <div
                     id={`${metaId}-${index}`}
                     onClick={toggle}
-                    className="order-3 grid min-w-0 cursor-pointer grid-cols-[7.5rem_4.5rem] items-center rounded-chip text-left sm:order-none sm:col-start-2 sm:row-start-1"
+                    className="col-span-full flex min-w-0 cursor-pointer items-center justify-between rounded-chip text-left sm:col-span-1 sm:col-start-2 sm:row-start-1 sm:grid sm:grid-cols-[7.5rem_4.5rem]"
                   >
-                    <span className="flex flex-col items-start gap-0.5">
+                    <span className="flex items-center gap-0.5 sm:flex-col sm:items-start">
                       <span className="rounded-full bg-surface px-2.5 py-1 text-xs font-semibold text-ink-muted">
                         {STAGE_LABEL[item.status]}
                       </span>
@@ -308,24 +317,7 @@ export function ExpressionsScreen({
                       Details
                     </span>
                   </div>
-                  <div className="order-4 flex min-w-0 items-center gap-3 sm:order-none sm:col-span-2 sm:col-start-1 sm:row-start-2">
-                    <p className="shrink-0 text-xs text-ink-muted">
-                      Used on your own: <span className="font-semibold text-ink">{progress} of {item.activeProgress.requiredUses}</span>
-                    </p>
-                    <span
-                      role="progressbar"
-                      aria-label={`${expression.text} progress to active use`}
-                      aria-valuemin={0}
-                      aria-valuemax={item.activeProgress.requiredUses}
-                      aria-valuenow={progress}
-                      className="h-1.5 min-w-8 flex-1 overflow-hidden rounded-full bg-line/60"
-                    >
-                      <span
-                        className="block h-full rounded-full bg-accent transition-[width]"
-                        style={{ width: `${(progress / item.activeProgress.requiredUses) * 100}%` }}
-                      />
-                    </span>
-                  </div>
+                  <OwnUseProgress word={expression.text} progress={item.activeProgress} className="col-span-full sm:col-span-2 sm:col-start-1 sm:row-start-2" />
                 </div>
 
                 {rowExpanded ? <WordRowDetails item={item} id={detailsId} onMove={onMove} /> : null}

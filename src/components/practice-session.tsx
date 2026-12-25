@@ -990,13 +990,28 @@ export interface PracticeSessionProps {
   // The saved word chosen from My words (?expression=ID). It is offered to
   // the server once, at the start of the first round in this mount.
   expressionId?: string;
+  // "Practice these words": a round of exactly these.
+  expressionIds?: string[];
 }
 
 const EXPRESSION_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const MAX_REQUESTED_WORDS = 8;
+
+// The words the page address asks for, as part of the prepare request. The
+// address is not trusted: broken ids are dropped, the server drops the ones
+// that are not the learner's to practise.
+export function requestedPracticeWords(
+  expressionId?: string,
+  expressionIds?: readonly string[],
+): { expressionIds: string[] } | { expressionId: string } | undefined {
+  const listed = [...new Set(expressionIds ?? [])].filter((id) => EXPRESSION_UUID.test(id)).slice(0, MAX_REQUESTED_WORDS);
+  if (listed.length > 0) return { expressionIds: listed };
+  return expressionId && EXPRESSION_UUID.test(expressionId) ? { expressionId } : undefined;
+}
 
 export function PracticeSession(props: PracticeSessionProps) {
   if (props.initialFixture || props.client) return <PracticeSessionBody {...props} />;
-  return <PracticeSessionAccess expressionId={props.expressionId} />;
+  return <PracticeSessionAccess expressionId={props.expressionId} expressionIds={props.expressionIds} />;
 }
 
 type PracticeProgress = { total: number; done: number; current: number | null };
@@ -1071,7 +1086,7 @@ function renderSentence(sentence: string, range: PracticeSessionExercise["marked
 // Errors come first: they are what the learner should look at.
 const VERDICT_ORDER = { missed: 0, almost: 1 } as const;
 
-function PracticeSessionAccess({ expressionId }: { expressionId?: string }) {
+function PracticeSessionAccess({ expressionId, expressionIds }: Pick<PracticeSessionProps, "expressionId" | "expressionIds">) {
   const access = useAccess();
   const { result, reload } = useLoad(getMe);
 
@@ -1101,12 +1116,12 @@ function PracticeSessionAccess({ expressionId }: { expressionId?: string }) {
           ? <PracticeNeedsKeyNotice className="mx-auto max-w-xl" />
           : <DemoSpentNotice className="mx-auto max-w-xl" />}</div>
       ) : null}
-      <PracticeSessionBody key={identity} client={livePracticeSessionClient} expressionId={expressionId} />
+      <PracticeSessionBody key={identity} client={livePracticeSessionClient} expressionId={expressionId} expressionIds={expressionIds} />
     </div>
   );
 }
 
-function PracticeSessionBody({ client, initialFixture, expressionId }: PracticeSessionProps) {
+function PracticeSessionBody({ client, initialFixture, expressionId, expressionIds }: PracticeSessionProps) {
   const access = useAccess();
   const start = useMemo(() => initialState(initialFixture), [initialFixture]);
   const sessionClient = useMemo(
@@ -1153,9 +1168,7 @@ function PracticeSessionBody({ client, initialFixture, expressionId }: PracticeS
   // A malformed ?expression= value is ignored entirely; a well-formed one
   // is applied once per mount, so a reload cannot add the word twice or
   // start a second round (the server also deduplicates within a round).
-  const requestedExpressionId = !initialFixture && expressionId && EXPRESSION_UUID.test(expressionId)
-    ? expressionId
-    : undefined;
+  const requestedWords = initialFixture ? undefined : requestedPracticeWords(expressionId, expressionIds);
   const expressionAppliedRef = useRef(false);
   const easierWordRef = useRef<string | undefined>(undefined);
   const choiceRefs = useRef<Array<HTMLButtonElement | null>>([]);
@@ -1349,9 +1362,7 @@ function PracticeSessionBody({ client, initialFixture, expressionId }: PracticeS
       setHintPending(false);
       setReactionsOpen(false);
       setSavedFeedback([]); setReviewMenuOpen(false); setReactionsOpen(false);
-      const wantedExpressionId = !startAnotherRound && requestedExpressionId && !expressionAppliedRef.current
-        ? requestedExpressionId
-        : undefined;
+      const wantedWords = !startAnotherRound && !expressionAppliedRef.current ? requestedWords : undefined;
       const active = startAnotherRound
         ? null
         : await sessionClient.active({ signal: run.controller.signal });
@@ -1362,11 +1373,12 @@ function PracticeSessionBody({ client, initialFixture, expressionId }: PracticeS
       }
       if (active && !isApiFailure(active) && active.data.session) {
         let resumed = active.data.session;
-        if (wantedExpressionId) {
+        if (wantedWords) {
           // Offer the chosen word to the open round first; the server adds
-          // it when there is room and otherwise just continues the round.
+          // it when there is room and otherwise just continues the round. For a
+          // list of words it answers with a round of its own.
           const joined = await sessionClient.prepare(
-            { requestId: newRequestId(), size: 8, expressionId: wantedExpressionId },
+            { requestId: newRequestId(), size: 8, ...wantedWords },
             { signal: run.controller.signal },
           );
           if (!isCurrentRun(run)) return;
@@ -1393,7 +1405,7 @@ function PracticeSessionBody({ client, initialFixture, expressionId }: PracticeS
       }
       const result = await sessionClient.prepare(
         { requestId: newRequestId(), size: 8, ...(easierWordId ? { expressionId: easierWordId, easier: true }
-          : wantedExpressionId ? { expressionId: wantedExpressionId } : {}) },
+          : wantedWords ?? {}) },
         { signal: run.controller.signal },
       );
       if (!isCurrentRun(run)) return;
@@ -1401,7 +1413,7 @@ function PracticeSessionBody({ client, initialFixture, expressionId }: PracticeS
         setFailure(result, "prepare");
         return;
       }
-      if (wantedExpressionId) expressionAppliedRef.current = true;
+      if (wantedWords) expressionAppliedRef.current = true;
       const prepared = result.data;
       setReadiness(prepared);
       setSessionId(prepared.sessionId);

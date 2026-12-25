@@ -9,7 +9,7 @@ import { LocalRoot } from "@/features/landing/local-root";
 export const metadata: Metadata = {
   title: { absolute: "gloss — English grammar checker and vocabulary practice for Mac and Chrome" },
   description:
-    "For people who write in English as a second language. gloss checks your English as you type, on your Mac and in Chrome, and turns words from your own writing into practice.",
+    "For everyone who writes in English. gloss checks your English as you type, on your Mac and in Chrome, and turns words from your own writing into practice.",
 };
 
 // The switch is read at request time. With the demo on, "Check with gloss" links from the

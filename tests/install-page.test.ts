@@ -7,6 +7,8 @@ import { dirname, join } from "node:path";
 import { binary } from "harper.js/binary";
 import { describe, expect, it } from "vitest";
 import InstallPage from "@/app/install/page";
+import { accessScreen } from "../desktop/src/first-run-view";
+import { statusLineFor } from "@/shared/suggestions/ui/status-line";
 import { NotReady } from "@/features/download/not-ready";
 import { collectLints, createLinter } from "@/shared/writing/harper-lint";
 import { mapLints } from "@/shared/writing/local-lint";
@@ -19,10 +21,25 @@ describe("install page", () => {
     expect(html.indexOf("Open Anyway")).toBeGreaterThan(0);
     expect(html.indexOf("Open Anyway")).toBeLessThan(html.indexOf("Terminal"));
     expect(html).toContain("not signed with an Apple Developer ID yet");
-    expect(html).toContain("<strong>Accessibility</strong>");
+    expect(html).toContain("<strong>Access to your apps</strong> (Accessibility in macOS)");
     expect(html).toContain("<strong>Microphone</strong>");
     expect(html).toContain('href="/download/mac"');
     expect(html).toContain("Mac with Apple silicon (M1 or newer); there is no Intel build");
+  });
+
+  it("names the access as the app does, with the macOS name beside it", () => {
+    expect(html).not.toContain("Accessibility is off");
+    const page = html.replace(/<[^>]+>/g, "").replaceAll("&amp;", "&");
+    expect(page).toContain("If Settings → General in gloss says Off here, choose Allow next to it.");
+    expect(page).toContain("When it says All apps, turn");
+    // The same words on the screens of the app.
+    const line = statusLineFor({ kind: "permission_off", permission: "accessibility" });
+    expect([line?.text, line?.action?.label]).toEqual(["Off", "Allow"]);
+    const settings = readFileSync(join(process.cwd(), "desktop/settings.html"), "utf8");
+    expect(settings).toContain('<span class="setting-name">Access to your apps</span>');
+    expect(settings).toContain('data-state="on">All apps</span>');
+    const screen = accessScreen({ access: "missing", perApp: false, section: "Accessibility" });
+    expect(html).toContain(`<strong>${screen?.title}</strong>`);
   });
 
   it("gives the extension steps for loading it by hand", () => {

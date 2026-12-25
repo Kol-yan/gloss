@@ -37,6 +37,16 @@ describe("Grammar next to Words", () => {
     expect(html).not.toContain(NOT_FOR_ME_HELP);
   });
 
+  it("draws one line under the tabs and starts where Words starts", () => {
+    const panel = (tab: "words" | "grammar", points: GrammarPoint[]) => renderToStaticMarkup(createElement(ExpressionsScreen, {
+      items: SAMPLE_HISTORY, tab, onTabChange: () => undefined, grammarPoints: points,
+    })).match(/<div id="my-words-panel"[^>]*>(<[^>]+>)/)!;
+    expect(panel("grammar", POINTS)[1]).not.toMatch(/\bborder-(y|t)\b|\bmt-/);
+    expect(panel("grammar", [])[1]).not.toMatch(/\bborder-(y|t)\b|\bmt-/);
+    const margin = (html: string) => html.match(/<div[^>]*class="([^"]*)"/)![1];
+    expect(margin(panel("grammar", POINTS)[0])).toBe(margin(panel("words", POINTS)[0]));
+  });
+
   it("hides the words controls on the Grammar tab and says what an empty list means", () => {
     const grammar = renderToStaticMarkup(createElement(ExpressionsScreen, {
       items: SAMPLE_HISTORY, tab: "grammar", onTabChange: () => undefined, grammarPoints: [],
