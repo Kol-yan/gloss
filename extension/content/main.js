@@ -40,6 +40,7 @@
     cancelResume();
     checksGeneration += 1;
     checks.setEnabled(false);
+    globalThis.glossEarlyTyping?.forget();
     highlight.stop();
     ui.hideToast?.();
     globalThis.glossBrowserOwnership?.stop?.();

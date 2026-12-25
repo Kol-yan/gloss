@@ -1,5 +1,8 @@
 // Field eligibility rules shared by the current registry and its unit tests.
 (() => {
+  if (globalThis.glossFieldPolicy) return;
+  // A label is a few words; a longer one is a page of instructions.
+  const MAX_LABEL_LENGTH = 200;
   // In names, ids and hints the word may be glued to others ("accesstoken").
   const SECRET_NAME = /\b(?!(?:com|by|sur|tres|over|under)pass\b)[a-z]*pass(?![a-z])|passw|passcode|passphrase|passkey|passport|pwd|token|secret|(?:api|private|ssh|gpg|pgp) ?key|ssh (?:rsa|ed25519)|mnemonic|\bseeds?\b|seed ?(?:phrase|word)|recovery|otp|2fa|one ?time|verification|cvv|cvc|card|iban|ssn|pin\b/;
   // A label is prose people read, so only whole words count in it: "Carbon
@@ -34,5 +37,55 @@
     return field.isContentEditable ? "editable" : null;
   }
 
-  globalThis.glossFieldPolicy = Object.freeze({ fieldKind });
+  function attributesFor(element) {
+    const attributes = {};
+    for (const name of ["spellcheck", "autocomplete", "data-gloss", "data-gramm", "data-enable-grammarly", "name", "id", "aria-label", "placeholder"]) {
+      const value = element.getAttribute(name);
+      if (value !== null) attributes[name] = value;
+    }
+    if (element.closest('[data-gloss="off"]')) attributes["data-gloss"] = "off";
+    return attributes;
+  }
+
+  // The text of one label without the text of the fields inside it: a label
+  // often wraps its own field, whose value is never read for this.
+  function labelText(node) {
+    let text = "";
+    const visit = (parent) => {
+      for (const child of parent.childNodes) {
+        if (text.length >= MAX_LABEL_LENGTH) return;
+        if (child.nodeType === 3) text += child.data;
+        else if (child.nodeType === 1 && !child.isContentEditable
+          && !child.matches("input, textarea, select, script, style")) {
+          text += " ";
+          visit(child);
+          text += " ";
+        }
+      }
+    };
+    if (node && !node.isContentEditable) visit(node);
+    return text.slice(0, MAX_LABEL_LENGTH);
+  }
+
+  // Everything that names the field: <label for>, a wrapping <label> and the
+  // elements of aria-labelledby.
+  function labelsFor(element) {
+    const named = (element.getAttribute("aria-labelledby") ?? "").split(/\s+/).filter(Boolean)
+      .map((id) => element.getRootNode?.().getElementById?.(id));
+    return [...(element.labels ?? []), ...named].filter(Boolean).map(labelText);
+  }
+
+  function fieldKindForElement(element) {
+    return fieldKind({
+      tag: element.tagName,
+      type: element.getAttribute("type") ?? "text",
+      readOnly: element.readOnly === true,
+      disabled: element.disabled === true,
+      isContentEditable: element.isContentEditable,
+      attributes: attributesFor(element),
+      labels: labelsFor(element),
+    });
+  }
+
+  globalThis.glossFieldPolicy = Object.freeze({ fieldKind, fieldKindForElement });
 })();
