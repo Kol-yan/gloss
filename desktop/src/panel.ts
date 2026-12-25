@@ -20,7 +20,7 @@ const CATEGORY_LABEL: Record<Suggestion["category"], string> = {
 
 const ACTION_LABEL: Record<PanelAction, string> = {
   openSettings: "Open settings",
-  grantAccessibility: "Open Accessibility settings",
+  grantAccessibility: "Allow",
   openMicrophoneSettings: "Open Microphone settings",
 };
 
@@ -122,7 +122,7 @@ function renderChecking(preview: string) {
 
 function renderNotice(heading: string, detail: string, action: PanelAction | null) {
   title.textContent = "gloss";
-  content.replaceChildren(element("h2", "notice-title", heading), element("p", undefined, detail));
+  content.replaceChildren(element("h2", "notice-title", heading), ...(detail ? [element("p", undefined, detail)] : []));
   const buttons = [button("Close", dismiss)];
   if (action) buttons.push(button(ACTION_LABEL[action], () => void invoke("panel_action", { action }), "primary"));
   actions.replaceChildren(...buttons);

@@ -179,6 +179,10 @@ test.describe("extension check timing on the virtual clock", () => {
       }
     };
 
+    // Only text the extension saw being typed is sent, so it has to be there
+    // before the first key: it asks who the person is when a field gets focus.
+    await page.locator("#field").focus();
+    await expect.poll(() => instance!.apiRequests.some((request) => request.path === "/api/me"), { timeout: 15_000 }).toBe(true);
     await page.locator("#field").pressSequentially(standard);
     await expectFix(page);
     expect(modelRequests(instance!)).toHaveLength(1);

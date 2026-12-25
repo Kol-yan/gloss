@@ -18,6 +18,11 @@ function getLinter(): Promise<LocalLinter> {
   return linter;
 }
 
+/** Loads the checker ahead of the first text. */
+export async function loadLocalChecker(): Promise<void> {
+  await getLinter();
+}
+
 export async function checkLocalText(text: string): Promise<Suggestion[]> {
   return checkLocalTextWithLinter(text, await getLinter());
 }

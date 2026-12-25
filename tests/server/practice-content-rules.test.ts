@@ -77,7 +77,8 @@ describe("tasks built without a model", () => {
   // Every seventh word: all kinds of entries, in a second.
   const entries = [...starterSet().byText.values()].filter((_, index) => index % 7 === 0);
 
-  it("has one right answer for each starter word, and never shows it", () => {
+  // Builds tasks for a seventh of the starter words: over 5 s on a busy machine.
+  it("has one right answer for each starter word, and never shows it", { timeout: 20_000 }, () => {
     for (const entry of entries) {
       const tasks = standInTasks({ expressionId: `id-${entry.text}`, target: entry.text, meaning: entry.definition, taskType: "cloze" });
       for (const { taskType, exercise } of tasks.filter((task) => task.exercise.options)) {

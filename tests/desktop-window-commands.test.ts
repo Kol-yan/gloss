@@ -8,7 +8,7 @@ import { describe, expect, it } from "vitest";
 // refusals. This file keeps the lists and the window code in step.
 
 const TAURI = "desktop/src-tauri";
-const WINDOWS = ["settings", "panel", "card", "badge", "dictation"] as const;
+const WINDOWS = ["settings", "panel", "card", "badge", "dictation", "first-run"] as const;
 type WindowLabel = (typeof WINDOWS)[number];
 
 const read = (path: string) => readFileSync(path, "utf8");

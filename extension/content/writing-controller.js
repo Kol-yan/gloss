@@ -15,6 +15,7 @@
     || typeof G.buildCheckRows !== "function" || typeof G.fixAllCandidates !== "function") {
     globalThis.glossWritingChecks = Object.freeze({
       setEnabled() {},
+      setDictionary() {},
       isEnabled: () => false,
       unsupportedEditorOnPage: () => F?.unsupportedEditorIn?.(document.activeElement)?.name ?? null,
     });
@@ -23,9 +24,14 @@
 
   const MAX_LOCAL_LENGTH = 6000;
   const MAX_SENTENCE_LENGTH = 6000;
-  // Fields shorter than this are never checked and get no badge, as in the
-  // reference product: single-line inputs have no room for the badge.
+  // Single-line inputs shorter than this are never checked and get no badge,
+  // as in the reference product.
   const MIN_FIELD_HEIGHT = 38;
+  // A textarea or an editor may be one line high until the person writes more.
+  // The invisible ones that code editors keep for the keyboard are smaller or
+  // almost without width.
+  const MIN_MULTILINE_HEIGHT = 18;
+  const MIN_MULTILINE_WIDTH = 60;
   const OWN_USE_BATCH_SIZE = 50;
   const LOCAL_PAUSE_MS = 280;
   // Always present in the packaged platform: no legacy automatic fallback.
@@ -44,6 +50,8 @@
   const fields = new Map();
   const managedTimers = new Map();
   let enabled = false;
+  // The learner's own words: no check on the page may mark them.
+  let dictionaryWords = [];
   let listening = false;
   // Codes of lib/api.mjs: the extension and its server no longer fit together.
   const UPDATE_NEEDED = new Set(["update_extension", "update_app", "update_server"]);
@@ -294,11 +302,12 @@
     }
   }
 
-  // Short fields (single-line inputs) are never checked: no underlines,
-  // no badge, no model calls for them.
-  function fieldTallEnough(element) {
+  // Short single-line inputs are never checked: no underlines, no badge, no
+  // model calls for them.
+  function fieldTallEnough({ element, kind }) {
     try {
-      const height = element?.getBoundingClientRect?.().height;
+      const { width, height } = element.getBoundingClientRect();
+      if (kind !== "input") return Math.round(height) >= MIN_MULTILINE_HEIGHT && width >= MIN_MULTILINE_WIDTH;
       // Browser zoom can turn the minimum 38px field into a fractional box just below the threshold.
       return typeof height === "number" && Math.round(height) >= MIN_FIELD_HEIGHT;
     } catch {
@@ -314,7 +323,7 @@
         const style = getComputedStyle(element);
         if (style.display === "none" || style.visibility === "hidden" || style.visibility === "collapse") return false;
       }
-      return F.resolve(state.element) === state.field && fieldTallEnough(state.element);
+      return F.resolve(state.element) === state.field && fieldTallEnough(state.field);
     } catch {
       return false;
     }
@@ -340,7 +349,7 @@
     let field;
     try { field = F.resolve(target); } catch { field = null; }
     if (!field) return null;
-    if (!fieldTallEnough(field.element)) return null;
+    if (!fieldTallEnough(field)) return null;
     const existing = fields.get(field.element);
     if (existing) return fieldStillValid(existing) ? existing : null;
     const snapshot = F.snapshot(field);
@@ -400,6 +409,8 @@
       checkSentenceTokens: new Map(),
       memoryLookupKey: null,
       focusText: null,
+      // The account and the text were looked at since this field was entered.
+      entered: false,
       intentRanges: [],
       editedAt: null,
       lastCaret: null,
@@ -894,7 +905,7 @@
     const locals = state.localFindingsText === state.text
       ? state.localFindings : state.doc.suggestions.filter(visibleWithoutIdentity);
     // A dismissed correction no longer holds back the AI wording of its sentence.
-    const merged = G.mergeCheckSuggestions(state.text, locals, model, (item) => state.refused.has(G.suggestionKey(item)));
+    const merged = G.mergeCheckSuggestions(state.text, locals, model, (item) => state.refused.has(G.suggestionKey(item)), dictionaryWords);
     state.doc = G.editorReducer(state.doc, {
       type: "receive", source: "ai", forText: state.text, suggestions: merged.filter((item) => item.source === "ai"),
     });
@@ -1222,6 +1233,17 @@
       state.localTimer = 0;
       void runLocal(state);
     }, LOCAL_PAUSE_MS);
+  }
+
+  // The learner's own words. Fixes already on the page follow a change at once.
+  function setDictionary(words) {
+    dictionaryWords = Array.isArray(words) ? words : [];
+    if (!enabled) return;
+    for (const state of fields.values()) {
+      if (!fieldStillValid(state)) continue;
+      applySessionResults(state);
+      if (active === state) requestRender();
+    }
   }
 
   function refreshLocalChecks() {
@@ -2639,6 +2661,7 @@
     ui.setNotice(null);
     updatePanel(state);
     if (refresh) {
+      state.entered = true;
       state.focusText = state.text;
       void refreshIdentity(state).then((current) => {
         if (!current || active !== state || !fieldStillValid(state)) return;
@@ -2816,7 +2839,9 @@
       state.pendingInput = null;
       return;
     }
-    activate(state, { refresh: false, local: false });
+    // A field that only now grew tall enough was not looked at on focus.
+    const grown = !state.entered;
+    activate(state, { refresh: grown, local: grown });
     const snapshot = readCurrent(state);
     if (!snapshot) return;
     if (state.composing || event.isComposing === true) {
@@ -3086,6 +3111,7 @@
   globalThis.glossWritingChecks = Object.freeze({
     setEnabled,
     refreshLocalChecks,
+    setDictionary,
     resumeAutoCheck,
     isEnabled: () => enabled,
     unsupportedEditorOnPage,

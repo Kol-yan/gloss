@@ -2,7 +2,10 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import type { AiSettingsView } from "@/shared/ai-settings";
-import { renderModels, usageCost, usageMonth, renderUsage } from "../desktop/src/ai-view";
+import {
+  modelsHaveProblem, renderModels, renderUsage, taskFailures, usageCost, usageMonth, type ModelStatus,
+} from "../desktop/src/ai-view";
+import { statusLineFor } from "@/shared/suggestions/ui/status-line";
 import {
   changedChoice, dedupeModels, filterModels, groupModels, handlePickerKey, isPresetValue,
   nextBackupForPrimary, orderedChoiceKeys, planProbe, positionPicker, PRESET_HELP_LINK, PRESET_HELP_PAGE, renderModelPicker,
@@ -414,38 +417,79 @@ describe("model picker rendering", () => {
       .toContain("No fallback");
   });
 
-  // The visible words of the status line, without the "?" text.
-  const noteText = (html: string) => {
-    const note = /<p class="ai-note[^"]*" role="status">([\s\S]*?)<\/p>/.exec(html)?.[1] ?? "";
-    return note.replace(/<span class="q[\s\S]*?<\/span><\/span>/g, "").replace(/<[^>]+>/g, "").replaceAll("&nbsp;", " ");
+  // The HTML of one model's row, and of the Fallback field.
+  const rowOf = (html: string, key: string) => {
+    const at = html.indexOf(`data-choice="${key}"`);
+    return at < 0 ? "" : html.slice(html.lastIndexOf('<div class="row mrow', at), html.indexOf("</span></div>", at));
   };
+  const fallbackOf = (html: string) => html.slice(html.indexOf('id="ai-fallback-field"'));
+  const MAIN = "groq|openai/gpt-oss-120b";
+  const silent = (key = MAIN, reason = "This key cannot access the model") => new Map([[`writing|${key}`, { ok: false, reason }]]);
+  const draw = (view: ReturnType<typeof writingView>, status: ModelStatus | null, results = new Map<string, { ok: boolean; reason: string }>()) =>
+    renderModels(view, "writing", status, false, false, "", null, [], results);
 
-  it("renders Testing, works, failure and save-error status lines", () => {
-    expect(noteText(renderModels(writingView(), "writing", { kind: "testing", name: "GPT-OSS 120B" })))
-      .toBe("Testing GPT-OSS 120B\u2026");
-    const ok = renderModels(writingView(), "writing", { kind: "ok", name: "GPT-OSS 120B" });
-    expect(noteText(ok)).toBe("GPT-OSS 120B works.");
-    const failed = renderModels(writingView(), "writing",
-      { kind: "failed", name: "GPT-OSS 120B", reason: "Timed out" });
-    expect(noteText(failed)).toBe("GPT-OSS 120B did not answer.");
-    expect(failed).toContain("Pick another model.");
-    expect(failed).not.toContain("set a fallback");
-    const error = renderModels(writingView(), "writing", { kind: "error", text: "Offline" });
-    expect(noteText(error)).toBe("Your choice was not saved.");
+  it("says a model did not answer in the row of that model, and nowhere else", () => {
+    const html = draw(writingView(), null, silent());
+    const row = rowOf(html, MAIN);
+    expect(row).toContain('data-severity="error"');
+    expect(row).toContain('<span class="st-text">Did not answer</span>');
+    expect(row).toContain(`data-action="retry-model" data-choice="${MAIN}" data-place="main">Try again</button>`);
+    expect(row).toContain('aria-label="This key cannot access the model. Try again or pick another model."');
+    // The row says one thing at a time, and nothing hangs under the list.
+    expect(row).not.toContain("Recommended");
+    expect(html.match(/Did not answer/g)).toHaveLength(1);
+    expect(html).not.toContain("ai-note");
+    expect(readFileSync("desktop/src/styles.css", "utf8")).not.toContain("ai-note");
   });
 
-  it("keeps a long model name on one status line and puts the full name behind the ?", () => {
-    const name = "Qwen: Qwen3 Coder Next 480B A35B Instruct (high-throughput reasoning preview edition)";
-    const failed = renderModels(writingView(), "writing", { kind: "failed", name, reason: "This key cannot access the model" });
-    // Only the name may shrink; the rest of the line never wraps.
-    expect(failed).toContain(`<span class="note-name" title="${name}">${name}</span><span>&nbsp;did not answer.</span>`);
-    expect(failed).toContain(`aria-label="${name}: This key cannot access the model. Pick another model."`);
-    const css = readFileSync("desktop/src/styles.css", "utf8");
-    expect(css).toMatch(/\.ai-note \.note-line \{[^}]*white-space: nowrap/);
-    expect(css).toMatch(/\.note-line > \.note-name \{[^}]*text-overflow: ellipsis/);
-    for (const status of [{ kind: "testing", name }, { kind: "ok", name }] as const) {
-      expect(renderModels(writingView(), "writing", status)).toContain(`<span class="note-name" title="${name}">`);
-    }
+  it("always shows the row of the chosen model, also when only the full list has it", () => {
+    const view = writingView();
+    view.tasks.writing.selected = { provider: "openrouter", model: "vendor/hidden-model" };
+    const key = "openrouter|vendor/hidden-model";
+    expect(rowOf(draw(view, null, silent(key)), key)).toContain("Did not answer");
+    // Not even an empty list hides it.
+    view.tasks.writing.models = [];
+    (view.tasks.writing as unknown as { allModels: PickerModel[] }).allModels = [];
+    expect(rowOf(draw(view, null, silent(key)), key)).toContain("Did not answer");
+  });
+
+  it("shows Testing and Works in the same row, and a newer passed test clears the saved failure", () => {
+    expect(rowOf(draw(writingView(), { kind: "testing", key: MAIN, place: "main" }, silent()), MAIN)).toContain("Testing\u2026");
+    expect(rowOf(draw(writingView(), { kind: "ok", key: MAIN, place: "main" }), MAIN)).toContain('<span class="st-text">Works</span>');
+    const view = writingView();
+    const chosen = view.tasks.writing.models.find((model) => `${model.provider}|${model.model}` === MAIN) as PickerModel;
+    chosen.checkResult = { ok: false, message: "This key cannot access the model" };
+    (view.tasks.writing as unknown as { allModels: PickerModel[] }).allModels = view.tasks.writing.models as PickerModel[];
+    expect(taskFailures(view, "writing").main).toBe("This key cannot access the model");
+    expect(taskFailures(view, "writing", new Map([[`writing|${MAIN}`, { ok: true, reason: "" }]])).main).toBeNull();
+  });
+
+  it("puts a fallback's failure in the Fallback field, not in the list", () => {
+    const view = writingView();
+    view.tasks.writing.backup = { provider: "openrouter", model: "vendor/spare" };
+    const html = draw(view, null, silent("openrouter|vendor/spare"));
+    expect(fallbackOf(html)).toContain("Did not answer");
+    expect(html.slice(0, html.indexOf('id="ai-fallback-field"'))).not.toContain("Did not answer");
+  });
+
+  it("says a choice was not saved in the row of the model that was tried", () => {
+    const tried = "openrouter|vendor/tried";
+    const html = draw(writingView(), { kind: "unsaved", key: tried, place: "main", reason: "Offline" });
+    expect(rowOf(html, tried)).toContain("Not saved");
+    expect(rowOf(html, tried)).toContain('data-severity="warn"');
+    expect(rowOf(html, tried)).toContain('aria-checked="false"');
+    expect(rowOf(html, MAIN)).not.toContain("Not saved");
+  });
+
+  it("marks the tab and the section of a task whose model did not answer", () => {
+    const view = writingView();
+    expect(modelsHaveProblem(view)).toBe(false);
+    const results = silent();
+    expect(modelsHaveProblem(view, results)).toBe(true);
+    const html = renderModels(view, "practice", null, false, false, "", null, [], results);
+    const tab = (task: string) => new RegExp(`data-task="${task}">([\\s\\S]*?)</button>`).exec(html)?.[1] ?? "";
+    expect(tab("writing")).toContain("st-dot is-error");
+    expect(tab("practice")).not.toContain("st-dot");
   });
 
   it("shows one question mark per tabs plus Fallback and the empty Add provider state", () => {
@@ -474,19 +518,15 @@ describe("model picker rendering", () => {
       expect(tips.length).toBeGreaterThan(0);
       for (const text of tips) expect(words(text)).toBeLessThanOrEqual(25);
     }
-    // The worst stock case: the longest catalog name with every reason the app
-    // can return for a failed check (server check results and the local one).
-    const longName = "Qwen: Qwen3 Coder Next 480B A35B Instruct (high-throughput reasoning preview edition)";
     for (const reason of [
       "The provider did not answer the check right now",
       "Did not answer in the format gloss needs",
       "This key cannot access the model",
       "The test could not run right now",
     ]) {
-      const failed = renderModels(writingView(), "writing", { kind: "failed", name: longName, reason });
-      const tip = /<p class="ai-note bad"[^]*?aria-label="([^"]+)"/.exec(failed)?.[1] ?? "";
-      expect(tip.startsWith(`${longName}: ${reason}.`)).toBe(true);
-      expect(words(tip)).toBeLessThanOrEqual(25);
+      const line = statusLineFor({ kind: "model_silent", reason })!;
+      expect(line.reason.startsWith(`${reason}.`)).toBe(true);
+      expect(words(line.reason)).toBeLessThanOrEqual(25);
     }
     const usage = renderUsage({ month: "2026-11", rows: [
       { provider: "groq", providerName: "Groq", costMicros: 100_000, requests: 10, priceUnknown: true, unpricedRequests: 2 },

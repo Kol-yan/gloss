@@ -341,6 +341,18 @@ const darkLines = (prefix, section = "colorDark", rename = {}) =>
 const radiusLines = (prefix, keys) => keys.map((k) => `${prefix}${k}: ${TOKENS.radius[k]};`);
 const spaceLines = () => Object.entries(TOKENS.space).map(([k, v]) => `--space-${k}: ${v};`);
 const BASIC = ["paper", "card", "ink", "ink-muted", "line", "accent", "accent-strong", "accent-soft", "on-accent"];
+// One line per group, as src/shared/suggestions/ui/styles.ts writes them.
+const SUGGESTION_VARS = [
+  [["surface", "--gs-surface"], ["border", "--gs-border"], ["hair", "--gs-hair"], ["ink", "--gs-ink"]],
+  [["muted", "--gs-muted"], ["faint", "--gs-faint"], ["accent", "--gs-accent"], ["brand", "--gs-brand"]],
+  [["fixBg", "--gs-fix-bg"], ["fixBgHover", "--gs-fix-bg-hover"], ["ins", "--gs-ins"], ["del", "--gs-del"], ["err", "--gs-err"]],
+  [["underlineCheck", "--gs-u-check"], ["underlineAi", "--gs-u-ai"], ["underlineLearn", "--gs-u-learn"], ["underlineWait", "--gs-u-wait"]],
+  [["kindCheck", "--gs-k-check"], ["kindAi", "--gs-k-ai"], ["kindLearn", "--gs-k-learn"]],
+  [["onAccent", "--gs-on-accent"], ["accentHover", "--gs-accent-hover"], ["soft", "--gs-soft"], ["skeleton", "--gs-skeleton"], ["current", "--gs-current"]],
+  [["warnBg", "--gs-warn-bg"], ["warn", "--gs-warn"], ["badge", "--gs-badge"], ["checking", "--gs-checking"], ["hint", "--gs-hint"], ["onHint", "--gs-on-hint"]],
+  [["diffDel", "--gs-diff-del"], ["diffIns", "--gs-diff-ins"]],
+];
+const suggestionVars = (tokens) => SUGGESTION_VARS.map((group) => group.map(([key, name]) => `${name}: ${tokens[key]};`).join(" "));
 const REGIONS = {
   "web-light": {
     file: WEB.file,
@@ -354,7 +366,8 @@ const REGIONS = {
       ...spaceLines(),
     ],
   },
-  "web-dark": { file: WEB.file, indent: "    ", lines: () => darkLines("--color-") },
+  "web-system-dark": { file: WEB.file, indent: "    ", lines: () => darkLines("--color-") },
+  "web-dark": { file: WEB.file, indent: "  ", lines: () => darkLines("--color-") },
   "desktop-light": {
     file: "desktop/src/styles.css",
     indent: "  ",
@@ -372,7 +385,8 @@ const REGIONS = {
     indent: "  ",
     lines: () => [`--font-sans: ${TOKENS.type.sans};`, ...colorLines("--", BASIC)],
   },
-  "popup-dark": { file: "extension/popup.css", indent: "    ", lines: () => darkLines("--", "colorDarkPopup") },
+  "popup-system-dark": { file: "extension/popup.css", indent: "    ", lines: () => darkLines("--", "colorDarkPopup") },
+  "popup-dark": { file: "extension/popup.css", indent: "  ", lines: () => darkLines("--", "colorDarkPopup") },
   "options-light": {
     file: "extension/options.css",
     indent: "  ",
@@ -383,21 +397,21 @@ const REGIONS = {
       ...spaceLines(),
     ],
   },
-  "options-dark": { file: "extension/options.css", indent: "    ", lines: () => darkLines("--", "colorDarkOptions", { card: "surface" }) },
+  "options-system-dark": { file: "extension/options.css", indent: "    ", lines: () => darkLines("--", "colorDarkOptions", { card: "surface" }) },
+  "options-dark": { file: "extension/options.css", indent: "  ", lines: () => darkLines("--", "colorDarkOptions", { card: "surface" }) },
   "suggestion-tokens": {
     file: "src/shared/suggestions/ui/styles.ts",
     indent: "  ",
     lines: () => Object.entries(TOKENS.suggestion).map(([k, v]) => `${k}: ${JSON.stringify(v)},`),
   },
-  "suggestion-vars": {
-    file: "desktop/src/suggestion-ui.css",
+  "suggestion-tokens-dark": {
+    file: "src/shared/suggestions/ui/styles.ts",
     indent: "  ",
-    lines: () => {
-      const cssName = { surface: "--gs-surface", border: "--gs-border", hair: "--gs-hair", ink: "--gs-ink", muted: "--gs-muted", faint: "--gs-faint", accent: "--gs-accent", brand: "--gs-brand", fixBg: "--gs-fix-bg", fixBgHover: "--gs-fix-bg-hover", ins: "--gs-ins", del: "--gs-del", err: "--gs-err", underlineCheck: "--gs-u-check", underlineAi: "--gs-u-ai", underlineLearn: "--gs-u-learn", underlineWait: "--gs-u-wait" };
-      const groups = [["surface", "border", "hair", "ink"], ["muted", "faint", "accent", "brand"], ["fixBg", "fixBgHover", "ins", "del", "err"], ["underlineCheck", "underlineAi", "underlineLearn", "underlineWait"]];
-      return groups.map((g) => g.map((k) => `${cssName[k]}: ${TOKENS.suggestion[k]};`).join(" "));
-    },
+    lines: () => Object.entries(TOKENS.suggestionDark).map(([k, v]) => `${k}: ${JSON.stringify(v)},`),
   },
+  "suggestion-vars": { file: "desktop/src/suggestion-ui.css", indent: "  ", lines: () => suggestionVars(TOKENS.suggestion) },
+  "suggestion-vars-system-dark": { file: "desktop/src/suggestion-ui.css", indent: "    ", lines: () => suggestionVars(TOKENS.suggestionDark) },
+  "suggestion-vars-dark": { file: "desktop/src/suggestion-ui.css", indent: "  ", lines: () => suggestionVars(TOKENS.suggestionDark) },
   "extension-ui-light": {
     file: "extension/content/ui.js",
     indent: "      ",

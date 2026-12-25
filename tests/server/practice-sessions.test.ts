@@ -2658,14 +2658,14 @@ describe("a saved word chosen from My words", () => {
     expect(sessionCount(learner.learner.id)).toBe(1);
   });
 
-  it("adds the chosen word to an open round with room, and a reload adds nothing twice", async () => {
+  it("puts the chosen word next in an open round with room, and a reload adds nothing twice", async () => {
     const { learner, session } = await openRoundWith("resolve");
     const chosenId = seedDueWord(learner.learner.id, "lantern");
     const joined = preparePracticeSession(learner.learner, { requestId: crypto.randomUUID(), size: 8, expressionId: chosenId });
     expect(joined.sessionId).toBe(session.sessionId);
     expect(joined.total).toBe(2);
     expect(chosenItems(learner.learner.id, session.sessionId).map((item) => item.word_text))
-      .toEqual(["resolve", "lantern"]);
+      .toEqual(["lantern", "resolve"]);
 
     // A page reload re-offers the same word: the round continues unchanged.
     const reloaded = preparePracticeSession(learner.learner, { requestId: crypto.randomUUID(), size: 8, expressionId: chosenId });
@@ -2676,15 +2676,15 @@ describe("a saved word chosen from My words", () => {
       .filter((item) => item.expression_id === chosenId)).toHaveLength(1);
   });
 
-  it("continues a full open round without the chosen word and without a second round", async () => {
+  it("gives the chosen word a place in a full open round without a second round", async () => {
     const { learner, session } = await openRoundWith("resolve");
     db().prepare("UPDATE practice_sessions SET total = 8 WHERE id = ?").run(session.sessionId);
     const chosenId = seedDueWord(learner.learner.id, "lantern");
     const continued = preparePracticeSession(learner.learner, { requestId: crypto.randomUUID(), size: 8, expressionId: chosenId });
-    expect(continued.sessionId).toBe(session.sessionId);
+    expect(continued).toMatchObject({ sessionId: session.sessionId, total: 8 });
     expect(sessionCount(learner.learner.id)).toBe(1);
     expect(chosenItems(learner.learner.id, session.sessionId)
-      .some((item) => item.expression_id === chosenId)).toBe(false);
+      .some((item) => item.expression_id === chosenId)).toBe(true);
   });
 
   it("prepares an ordinary round for a foreign, unknown or hidden word id", () => {

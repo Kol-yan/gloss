@@ -160,7 +160,8 @@ describe("ambient sends at a positive epoch", () => {
     await h.flush();
     expect(h.proofreads()).toMatchObject([{ args: { batchText: sentences[500], sentences: [sentences[500]], knownEpoch: 1 } }]);
     h.stop.dispose();
-  });
+    // About 2 s alone, but over 5 s while other builds share the machine.
+  }, 30_000);
 
   it("sends unchanged text once, then reuses the answers", async () => {
     const h = harness(readyEmpty);

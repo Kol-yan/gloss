@@ -251,6 +251,7 @@ function createPopupHarness(
     highlightLine,
     brandFragment: (value: unknown) => value,
     displayVersion: () => "gloss 0.1.0",
+    followAppearance: () => undefined,
   };
   runInNewContext(source, realm);
   return (async () => {

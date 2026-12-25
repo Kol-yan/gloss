@@ -139,6 +139,7 @@ async function createPopupHarness(options: {
     extensionSwitchLine,
     brandFragment: (value: unknown) => value,
     displayVersion: () => "gloss 0.1.0",
+    followAppearance: () => undefined,
   };
   runInNewContext(source, realm);
   const initPromise = realm.__popupInit as Promise<void>;

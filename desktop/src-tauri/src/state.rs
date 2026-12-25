@@ -45,6 +45,8 @@ pub struct AppState {
     pub engine_version: Mutex<Option<String>>,
     /// Why the engine cannot use the saved data, while that is so.
     pub engine_problem: Mutex<Option<&'static str>>,
+    /// What the last look for a newer version found.
+    pub updates: Mutex<crate::updates::UpdateRecord>,
 }
 
 /// Locks a mutex even if a thread panicked while holding it: the data is
@@ -79,6 +81,8 @@ pub struct Overview {
     pub account: AccountView,
     pub os: &'static str,
     pub accessibility: Permission,
+    /// What macOS calls the settings section for it.
+    pub access_section: &'static str,
     /// Microphone access for dictation, read without a prompt.
     pub microphone: MicrophoneAccess,
     pub shortcut_error: Option<String>,
@@ -89,6 +93,13 @@ pub struct Overview {
     pub build: Option<&'static str>,
     pub engine_version: Option<String>,
     pub engine_problem: Option<&'static str>,
+    /// A newer version of this app, while looking for one is on.
+    pub new_version: Option<String>,
+    /// The list of versions was read lately, so "up to date" is true.
+    pub version_checked: bool,
+    /// Why the last check did not finish (`problem.rs`), so Settings can say
+    /// it in the row of the provider.
+    pub problem: serde_json::Value,
     /// Whether a browser with the gloss extension is connected.
     #[cfg(target_os = "macos")]
     pub extension_link: crate::browser_ownership::ExtensionLink,
@@ -98,6 +109,7 @@ impl AppState {
     pub fn new(store: SettingsStore) -> Self {
         let settings = store.load();
         let credentials = Credentials::new(store.directory());
+        let updates = crate::updates::UpdateRecord::load(store.directory());
         Self {
             engine_ready: AtomicBool::new(false),
             store,
@@ -119,6 +131,7 @@ impl AppState {
             text_epoch: Mutex::new(crate::text_epoch::EpochGate::default()),
             engine_version: Mutex::new(None),
             engine_problem: Mutex::new(None),
+            updates: Mutex::new(updates),
         }
     }
 
@@ -212,6 +225,19 @@ impl AppState {
         change(&mut lock(&self.account));
     }
 
+    /// The menu bar row for missing access, or None while gloss may work.
+    pub fn access_row(&self, front: Option<&str>) -> Option<String> {
+        crate::accessibility::menu_row(self.platform.as_ref(), front)
+    }
+
+    /// The version to offer; nothing while the person has the check off.
+    pub fn new_version(&self) -> Option<String> {
+        if !self.settings().check_for_updates {
+            return None;
+        }
+        lock(&self.updates).newer_than(env!("CARGO_PKG_VERSION"))
+    }
+
     pub fn overview(&self) -> Overview {
         Overview {
             settings: self.settings(),
@@ -220,6 +246,7 @@ impl AppState {
             account: lock(&self.account).clone(),
             os: platform::os_name(),
             accessibility: self.platform.accessibility(),
+            access_section: crate::accessibility::section_name(self.platform.access_per_app()),
             microphone: self.platform.microphone(),
             shortcut_error: lock(&self.shortcuts).error.clone(),
             input_monitoring: crate::push_to_talk::state(),
@@ -227,6 +254,9 @@ impl AppState {
             build: option_env!("GLOSS_BUILD").filter(|build| !build.is_empty()),
             engine_version: lock(&self.engine_version).clone(),
             engine_problem: *lock(&self.engine_problem),
+            new_version: self.new_version(),
+            version_checked: lock(&self.updates).current_at(settings::now_epoch()),
+            problem: crate::problem::json(),
             #[cfg(target_os = "macos")]
             extension_link: crate::browser_ownership::global_registry()
                 .extension_link(self.engine_ready.load(std::sync::atomic::Ordering::Acquire)),
@@ -348,4 +378,21 @@ pub fn forget_session_if_unauthorized(app: &AppHandle, error: &ApiError) {
         ..AccountView::default()
     };
     publish(app);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_overview_carries_the_recorded_problem() {
+        let directory = std::env::temp_dir().join(format!("gloss-overview-problem-{}", std::process::id()));
+        let state = AppState::new(SettingsStore::new(&directory));
+        // The local record is per thread in tests, so other tests cannot clear it.
+        crate::problem::set_local_failed(true);
+        let view = serde_json::to_value(state.overview()).unwrap();
+        crate::problem::set_local_failed(false);
+        assert!(view["problem"]["kind"].is_string(), "{view}");
+        let _ = std::fs::remove_dir_all(&directory);
+    }
 }

@@ -1,7 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { Suggestion } from "../src/shared/contracts";
 import {
   type CheckWorker,
+  REPLACED_CHECK_GRACE_MS,
   completeAutoCheckArgs,
   createGenerationGate,
   createLocalChecker,
@@ -130,6 +131,71 @@ describe("local checker", () => {
       return worker;
     }, timers);
     await expect(refusing.check("x")).resolves.toBeNull();
+  });
+
+  it("starts loading the checker before the first text, in the worker that checks it", async () => {
+    const workers: FakeWorker[] = [];
+    const checker = createLocalChecker(() => {
+      const worker = fakeWorker();
+      workers.push(worker);
+      return worker;
+    });
+    checker.warm();
+    expect(workers).toHaveLength(1);
+    const first = checker.check("Sh go");
+    answer(workers[0], 0, [SUGGESTION]);
+    await expect(first).resolves.toEqual([SUGGESTION]);
+    expect(workers).toHaveLength(1);
+  });
+
+  it("does not stop a checker that is still loading when the person types on", async () => {
+    vi.useFakeTimers();
+    try {
+      const workers: FakeWorker[] = [];
+      const checker = createLocalChecker(() => {
+        const worker = fakeWorker();
+        workers.push(worker);
+        return worker;
+      });
+      const first = checker.check("one");
+      const newest = checker.check("one two");
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(workers).toHaveLength(1);
+      expect(workers[0].terminated).toBe(false);
+      answer(workers[0], 0, []);
+      await expect(first).resolves.toEqual([]);
+      answer(workers[0], 1, [SUGGESTION]);
+      await expect(newest).resolves.toEqual([SUGGESTION]);
+
+      // Loaded: an old text that takes long makes way as before.
+      const long = checker.check("one two three");
+      void checker.check("one two three four");
+      await vi.advanceTimersByTimeAsync(REPLACED_CHECK_GRACE_MS);
+      expect(workers[0].terminated).toBe(true);
+      await expect(long).resolves.toEqual([]);
+      checker.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("makes way for the newest text once the checker has loaded behind a long one", async () => {
+    vi.useFakeTimers();
+    try {
+      const worker = fakeWorker();
+      const checker = createLocalChecker(() => worker);
+      const long = checker.check("long");
+      void checker.check("short");
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(worker.terminated).toBe(false);
+      worker.onmessage?.({ data: { ready: true } });
+      await vi.advanceTimersByTimeAsync(REPLACED_CHECK_GRACE_MS);
+      expect(worker.terminated).toBe(true);
+      await expect(long).resolves.toEqual([]);
+      checker.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("dispose stops the worker and releases the waiting checks", async () => {

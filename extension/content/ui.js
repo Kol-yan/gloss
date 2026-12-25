@@ -6,6 +6,35 @@
   // suggestion stylesheet (src/shared/suggestions/ui/styles.ts), exposed to
   // content scripts through globalThis.GlossWriting. This file keeps only the
   // styles of its own surfaces: toasts, word tips and today's words.
+  // The dark look, for the system theme and for the one chosen in gloss for Mac.
+  const dark = (host) => `
+      ${host} {
+        /* gloss-tokens:begin extension-ui-dark */
+        --g-ink: #e9efef;
+        --g-card: #1f282b;
+        --g-line: #35444a;
+        --g-accent: #8fd9cf;
+        --g-accent-strong: #8fd9cf;
+        --g-ink-muted: #9fb1b7;
+        --g-line-strong: #7f9298;
+        --g-error-mark: #e2705a;
+        --g-info-mark: #6aa5e6;
+        --g-success: #7fd9b0;
+        --g-white: #14191b;
+        --g-quiet-line: #526462;
+        --g-mark: #69d7b4;
+        --g-on-accent: #10201f;
+        /* gloss-tokens:end extension-ui-dark */
+      }
+      ${host} .panel { color: var(--g-ink); background: var(--g-card); border-color: var(--g-line); }
+      ${host} button { background: var(--g-accent); border-color: var(--g-accent); color: var(--g-on-accent); }
+      ${host} button.quiet { background: transparent; color: var(--g-accent); border-color: var(--g-quiet-line); }
+      ${host} button.close, ${host} .tip .label { color: var(--g-ink-muted); }
+      ${host} .daily-word-highlight { background: rgb(63 184 170 / .18); border-bottom-color: var(--g-mark); }
+      ${host} .daily-mark { color: var(--g-mark); text-shadow: 0 0 2px var(--g-card); }
+      ${host} .toast input { background: var(--g-white); border-color: var(--g-line-strong); }
+  `;
+
   const STYLE = `
     :host { all: initial;
       /* gloss-tokens:begin extension-ui-light */
@@ -58,37 +87,31 @@
     .daily-word-highlight { position: fixed; pointer-events: none; z-index: 3; background: rgb(13 122 114 / .12); border-bottom: 2px solid var(--g-accent); border-radius: 2px; }
     .daily-mark { position: fixed; pointer-events: none; z-index: 3; color: var(--g-mark); font: 700 14px/1 system-ui, sans-serif; text-shadow: 0 0 2px var(--g-card); }
     .gs-card.float { position: fixed; pointer-events: auto; z-index: 1; }
-    @media (prefers-color-scheme: dark) {
-      :host {
-        /* gloss-tokens:begin extension-ui-dark */
-        --g-ink: #e9efef;
-        --g-card: #1f282b;
-        --g-line: #35444a;
-        --g-accent: #8fd9cf;
-        --g-accent-strong: #8fd9cf;
-        --g-ink-muted: #9fb1b7;
-        --g-line-strong: #7f9298;
-        --g-error-mark: #e2705a;
-        --g-info-mark: #6aa5e6;
-        --g-success: #7fd9b0;
-        --g-white: #14191b;
-        --g-quiet-line: #526462;
-        --g-mark: #69d7b4;
-        --g-on-accent: #10201f;
-        /* gloss-tokens:end extension-ui-dark */
-      }
-      .panel { color: var(--g-ink); background: var(--g-card); border-color: var(--g-line); }
-      button { background: var(--g-accent); border-color: var(--g-accent); color: var(--g-on-accent); }
-      button.quiet { background: transparent; color: var(--g-accent); border-color: var(--g-quiet-line); }
-      button.close, .tip .label { color: var(--g-ink-muted); }
-      .daily-word-highlight { background: rgb(63 184 170 / .18); border-bottom-color: var(--g-mark); }
-      .daily-mark { color: var(--g-mark); text-shadow: 0 0 2px var(--g-card); }
-      .toast input { background: var(--g-white); border-color: var(--g-line-strong); }
-    }
+    @media (prefers-color-scheme: dark) { ${dark(':host(:not([data-theme="light"]))')} }
+    ${dark(':host([data-theme="dark"])')}
   `;
 
   let host = null;
   let shadow = null;
+  let theme = null;
+  const themedHosts = new Set();
+
+  // "light" and "dark" are the choice made in gloss for Mac; anything else
+  // leaves the look to the system.
+  function setTheme(value) {
+    theme = value === "light" || value === "dark" ? value : null;
+    for (const node of themedHosts) showTheme(node);
+  }
+
+  function showTheme(node) {
+    if (theme) node.setAttribute("data-theme", theme);
+    else node.removeAttribute("data-theme");
+  }
+
+  function themeHost(node) {
+    themedHosts.add(node);
+    showTheme(node);
+  }
 
   // Fixed children use viewport coordinates. A stacking layer keeps solid
   // underlines above page surfaces without intercepting the page's input.
@@ -97,6 +120,7 @@
     if (!host) {
       host = document.createElement("gloss-ui");
       host.setAttribute("style", "all: initial !important; display: block !important; position: fixed !important; top: 0 !important; left: 0 !important; pointer-events: none !important; width: 0 !important; height: 0 !important; overflow: visible !important; z-index: 2147483646 !important;");
+      themeHost(host);
       shadow = host.attachShadow({ mode: "closed" });
       const style = document.createElement("style");
       style.textContent = STYLE + (shared()?.SUGGESTION_UI_CSS ?? "");
@@ -538,6 +562,8 @@
   }
 
   globalThis.glossUi = Object.freeze({
+    setTheme,
+    themeHost,
     flashRanges,
     focusCard,
     hideCard,

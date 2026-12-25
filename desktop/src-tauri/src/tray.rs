@@ -7,10 +7,11 @@ use std::sync::{
 };
 
 use tauri::image::Image;
-use tauri::menu::{CheckMenuItem, IsMenuItem, Menu, MenuItem, MenuItemKind, PredefinedMenuItem};
+use tauri::menu::{CheckMenuItem, IsMenuItem, Menu, MenuItem, MenuItemKind, PredefinedMenuItem, Submenu};
 use tauri::tray::{TrayIcon, TrayIconBuilder};
 use tauri::{AppHandle, Manager};
 
+use crate::app_links::{self, AppLink};
 use crate::settings;
 use crate::state::{AppState, lock};
 use crate::{check, dictation, shortcuts, windows};
@@ -24,11 +25,14 @@ const ICON_ACTIVE_PROBLEM: &[u8] = include_bytes!("../icons/tray-active-problem.
 // Menu item ids; every rebuild uses the same ids, so positional removal (not
 // id lookup) decides which rows leave the persistent root.
 const STATUS_ITEM: &str = "status";
+const ALLOW_ITEM: &str = "allow";
 const CHECK_ITEM: &str = "check";
 const DICTATE_ITEM: &str = "dictate";
 const TOGGLE_APP_ITEM: &str = "toggle-app";
 const SNOOZE_APP_ITEM: &str = "snooze-app";
 const RESET_BADGE_ITEM: &str = "reset-badge";
+/// macOS's own key for the settings of an app.
+const SETTINGS_KEY: &str = "CmdOrCtrl+,";
 /// The row that forgets where the badge was dragged in the app in front.
 pub(crate) const RESET_BADGE_TEXT: &str = "Reset badge position";
 
@@ -62,6 +66,8 @@ pub(crate) struct MenuContent {
     /// Visible words and their used-today state, in menu order.
     pub words: Vec<(String, bool)>,
     pub status: String,
+    /// "Allow gloss in Notes…" while macOS keeps gloss out of the app in front.
+    pub allow: Option<String>,
     pub dictate: String,
     pub toggle: Option<String>,
     pub snooze: Option<String>,
@@ -69,6 +75,8 @@ pub(crate) struct MenuContent {
     /// front: the menu offers to put it back.
     pub reset_badge: bool,
     pub check_shortcut: String,
+    /// A newer version of gloss, offered above Settings.
+    pub new_version: Option<String>,
 }
 
 /// Remembers the last content published into the attached root. Only a
@@ -186,6 +194,7 @@ fn build_any_root(app: &AppHandle, content: &MenuContent) -> (Option<Menu<tauri:
 
 fn menu_event_handler() -> impl Fn(&AppHandle, tauri::menu::MenuEvent) + Send + Sync + 'static {
     |app, event| match event.id.as_ref() {
+        "allow" => drop(check::allow_access(app)),
         "check" => check::start(app),
         "dictate" => dictation::toggle(app),
         "toggle-app" => toggle_front_program(app),
@@ -195,6 +204,9 @@ fn menu_event_handler() -> impl Fn(&AppHandle, tauri::menu::MenuEvent) + Send + 
         "practice" => open_local_page(app, "/practice"),
         "my-words" => open_local_page(app, "/expressions"),
         "settings" => windows::show_settings(app),
+        "update" => drop(app_links::open(app, AppLink::Update)),
+        "help" => drop(app_links::open(app, AppLink::Help)),
+        "report-problem" => drop(app_links::open(app, AppLink::ReportProblem)),
         "quit" => app.exit(0),
         _ => {}
     }
@@ -315,20 +327,18 @@ fn menu_content(app: &AppHandle) -> MenuContent {
         (false, _) if starting => "Starting\u{2026}".to_string(),
         (false, _) => "Not signed in".to_string(),
     };
-    let dictate_text = if recording {
-        format!("Stop dictation (tap or hold {})", shortcuts::label(&stored.dictation_shortcut))
-    } else {
-        format!("Start dictation (tap or hold {})", shortcuts::label(&stored.dictation_shortcut))
-    };
+    let dictate_text = dictate_text(recording, &stored.dictation_shortcut);
     let app_menu = front_app_menu(front.as_deref(), &stored);
     MenuContent {
         words: crate::daily_words::visible_word_rows(&words),
         status: status_text,
+        allow: state.access_row(front.as_deref()),
         dictate: dictate_text,
         toggle: app_menu.as_ref().map(|(toggle, _)| toggle.clone()),
         snooze: app_menu.as_ref().map(|(_, snooze)| snooze.clone()),
         reset_badge: windows::badge_place_saved(app),
         check_shortcut: stored.check_shortcut,
+        new_version: state.new_version(),
     }
 }
 
@@ -453,13 +463,15 @@ fn build_items(app: &AppHandle, content: &MenuContent) -> tauri::Result<Vec<Menu
     let open = MenuItem::with_id(app, "open", "Open gloss editor", true, None::<&str>)?;
     let practice = MenuItem::with_id(app, "practice", "Practice", true, None::<&str>)?;
     let my_words = MenuItem::with_id(app, "my-words", "My words", true, None::<&str>)?;
-    let settings_item = MenuItem::with_id(app, "settings", "Settings…", true, None::<&str>)?;
+    let settings_item = settings_item(app)?;
+    let [help_page, report] = help_items(app)?;
+    let help = Submenu::with_id_and_items(app, "help-menu", "Help", true, &[&help_page, &report])?;
     let quit = MenuItem::with_id(app, "quit", "Quit gloss", true, None::<&str>)?;
     // `menu_content` always fills or clears both app rows together; an
     // unpaired pair is an internal mismatch, so the build fails the same
     // way a missing native row would and the old menu stays attached.
     let app_rows = app_section(content).ok_or(tauri::Error::FailedToReceiveMessage)?;
-    if !app_rows.is_empty() {
+    if content.allow.is_none() && !app_rows.is_empty() {
         for (id, text) in app_rows {
             items.push(MenuItemKind::MenuItem(MenuItem::with_id(app, id, text, true, None::<&str>)?));
         }
@@ -468,7 +480,13 @@ fn build_items(app: &AppHandle, content: &MenuContent) -> tauri::Result<Vec<Menu
     let separator = PredefinedMenuItem::separator(app)?;
     let separator2 = PredefinedMenuItem::separator(app)?;
     let separator3 = PredefinedMenuItem::separator(app)?;
-    items.push(MenuItemKind::MenuItem(status));
+    let separator4 = PredefinedMenuItem::separator(app)?;
+    // The way to the access steps takes the place of "gloss is ready" and of
+    // the switches for the app in front, which would do nothing there.
+    items.push(MenuItemKind::MenuItem(match content.allow.as_deref() {
+        Some(allow) => MenuItem::with_id(app, ALLOW_ITEM, allow, true, None::<&str>)?,
+        None => status,
+    }));
     items.push(MenuItemKind::Predefined(separator));
     items.push(MenuItemKind::MenuItem(check_item));
     items.push(MenuItemKind::MenuItem(dictate));
@@ -476,10 +494,45 @@ fn build_items(app: &AppHandle, content: &MenuContent) -> tauri::Result<Vec<Menu
     items.push(MenuItemKind::MenuItem(open));
     items.push(MenuItemKind::MenuItem(practice));
     items.push(MenuItemKind::MenuItem(my_words));
-    items.push(MenuItemKind::MenuItem(settings_item));
     items.push(MenuItemKind::Predefined(separator3));
+    if let Some(version) = content.new_version.as_deref() {
+        let text = format!("Update to {version}");
+        items.push(MenuItemKind::MenuItem(MenuItem::with_id(app, "update", text, true, None::<&str>)?));
+    }
+    items.push(MenuItemKind::MenuItem(settings_item));
+    items.push(MenuItemKind::Submenu(help));
+    items.push(MenuItemKind::Predefined(separator4));
     items.push(MenuItemKind::MenuItem(quit));
     Ok(items)
+}
+
+fn settings_item(app: &AppHandle) -> tauri::Result<MenuItem<tauri::Wry>> {
+    MenuItem::with_id(app, "settings", "Settings…", true, Some(SETTINGS_KEY))
+}
+
+fn help_items(app: &AppHandle) -> tauri::Result<[MenuItem<tauri::Wry>; 2]> {
+    Ok([
+        MenuItem::with_id(app, "help", "gloss Help", true, None::<&str>)?,
+        MenuItem::with_id(app, "report-problem", "Report a problem…", true, None::<&str>)?,
+    ])
+}
+
+/// The menu at the top of the screen while a gloss window is in front: the
+/// standard one with Settings and Help where every Mac app has them. A key in
+/// the menu of the icon works only while that menu is open, so Command-comma
+/// needs this one. Its rows share the ids of the icon's menu, whose handler
+/// hears every menu of the app.
+#[cfg(target_os = "macos")]
+pub fn app_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
+    let menu = Menu::default(app)?;
+    if let Some(about) = menu.items()?.first().and_then(MenuItemKind::as_submenu) {
+        about.insert_items(&[&settings_item(app)?, &PredefinedMenuItem::separator(app)?], 2)?;
+    }
+    if let Some(help) = menu.get(tauri::menu::HELP_SUBMENU_ID).as_ref().and_then(MenuItemKind::as_submenu) {
+        let [help_page, report] = help_items(app)?;
+        help.append_items(&[&help_page, &report])?;
+    }
+    Ok(menu)
 }
 
 /// Row ids of the minimal menu, in order. Practice and My words stay here
@@ -653,6 +706,16 @@ pub(crate) fn open_local_page(app: &AppHandle, path: &str) {
     windows::open_local_page(app, path);
 }
 
+/// The dictation row. Without a key it promises none.
+fn dictate_text(recording: bool, shortcut: &str) -> String {
+    let action = if recording { "Stop dictation" } else { "Start dictation" };
+    if settings::dictation_key_is_off(shortcut) {
+        action.into()
+    } else {
+        format!("{action} (tap or hold {})", shortcuts::label(shortcut))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -670,12 +733,21 @@ mod tests {
         MenuContent {
             words: words.iter().map(|(text, used)| ((*text).to_owned(), *used)).collect(),
             status: "Not signed in".into(),
+            allow: None,
             dictate: "Start dictation".into(),
             toggle: Some("Turn off gloss in TextEdit".into()),
             snooze: Some("Turn off gloss in TextEdit for 1 hour".into()),
             reset_badge: false,
             check_shortcut: "Cmd+Shift+K".into(),
+            new_version: None,
         }
+    }
+
+    #[test]
+    fn the_dictation_row_stays_without_a_key() {
+        assert_eq!(dictate_text(false, "RightCommand"), "Start dictation (tap or hold Right Command)");
+        assert_eq!(dictate_text(false, "Off"), "Start dictation");
+        assert_eq!(dictate_text(true, "Off"), "Stop dictation");
     }
 
     #[test]
@@ -912,6 +984,9 @@ mod tests {
         let mut snooze = base.clone();
         snooze.snooze = None;
         assert!(gate.needs_rebuild(&snooze));
+        let mut version = base.clone();
+        version.new_version = Some("0.1.0-alpha.2".into());
+        assert!(gate.needs_rebuild(&version));
         let mut shortcut = base;
         shortcut.check_shortcut = "Cmd+Shift+J".into();
         assert!(gate.needs_rebuild(&shortcut));

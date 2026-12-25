@@ -33,7 +33,7 @@ export const practiceFixtureSummaryWords: NonNullable<PracticeSessionFinishRespo
 
 // A round with one right answer, one miss and one skip, to prove each word says how it went.
 export const practiceFixtureMixedWords: NonNullable<PracticeSessionFinishResponse["words"]> = [
-  { word: "resolve", beforeStatus: "learning", status: "ready", comesBackText: "in 3 days", checked: true, outcome: "correct", note: "You remembered the word" },
+  { word: "resolve", beforeStatus: "learning", status: "ready", comesBackText: "in 3 days", checked: true, outcome: "correct" },
   { word: "bring up", beforeStatus: "learning", status: "learning", comesBackText: "later today", checked: true, outcome: "missed", note: "You chose another word" },
   { word: "carry out", beforeStatus: "learning", status: "learning", comesBackText: "Comes back next round", checked: false, outcome: "skipped", note: "Skipped" },
 ];
@@ -44,21 +44,23 @@ export const practiceFixtureLongSummaryWords: NonNullable<PracticeSessionFinishR
   ...practiceFixtureSummaryWords,
   { word: "take into account", beforeStatus: "learning", status: "ready", comesBackText: "in 2 days", checked: true, outcome: "correct" },
   { word: "adapt", beforeStatus: "ready", status: "ready", comesBackText: "in 4 days", checked: true, outcome: "correct" },
-  { word: "carry out", beforeStatus: "learning", status: "learning", comesBackText: "No schedule change", checked: false, outcome: "unchecked" },
+  { word: "carry out", beforeStatus: "learning", status: "learning", comesBackText: "No schedule change", checked: false, outcome: "unchecked", note: "We could not check it" },
   { word: "keep track of", beforeStatus: "learning", status: "ready", comesBackText: "tomorrow", checked: true, outcome: "correct" },
 ];
+
+export const practiceFixtureAdviceId = "00000000-0000-4000-8000-0000000000a1";
 
 // A finished round with misses, an almost and rows that open.
 export const practiceFixtureErrorSummaryWords: NonNullable<PracticeSessionFinishResponse["words"]> = [
   { word: "lodging", beforeStatus: "learning", status: "learning", comesBackText: "tomorrow", checked: true, outcome: "correct",
     meaning: "a place to stay for a short time", example: "The conference provided lodging for speakers." },
-  { word: "go on", beforeStatus: "learning", status: "learning", comesBackText: "tomorrow", checked: true, outcome: "almost",
+  { word: "go on", beforeStatus: "learning", status: "learning", comesBackText: "tomorrow", checked: true, outcome: "almost", note: "Right word, wrong spelling",
     meaning: "continue doing something", example: "She went on talking after the bell." },
-  { word: "in the meantime", beforeStatus: "learning", status: "learning", comesBackText: "later today", checked: true, outcome: "missed",
+  { word: "in the meantime", beforeStatus: "learning", status: "learning", comesBackText: "later today", checked: true, outcome: "missed", note: "You chose another word",
     meaning: "while you wait for something you expect", example: "The new laptop arrives on Friday. In the meantime, I’m using my old one." },
   { word: "go off", beforeStatus: "learning", status: "learning", comesBackText: "tomorrow", checked: true, outcome: "correct",
     meaning: "of an alarm: start ringing", example: "My alarm didn’t go off, so I missed the train." },
-  { word: "rule out", beforeStatus: "learning", status: "learning", comesBackText: "later today", checked: true, outcome: "missed",
+  { word: "rule out", beforeStatus: "learning", status: "learning", comesBackText: "later today", checked: true, outcome: "missed", note: "You chose another word",
     meaning: "decide that something is not possible", example: "The doctor ruled out a broken bone." },
   { word: "take in", beforeStatus: "learning", status: "learning", comesBackText: "in 3 days", checked: true, outcome: "correct",
     meaning: "understand something fully", example: "There was too much news to take in." },
@@ -76,6 +78,7 @@ export type PracticeFixtureName =
   | "end"
   | "end-long"
   | "end-wait"
+  | "end-empty"
   | "end-mixed"
   | "end-errors"
   | "end-clean"
@@ -508,6 +511,8 @@ export function createFixturePracticeClient(name: PracticeFixtureName): Practice
       if (!lastExercise || !lastAnswer || input.exerciseId !== lastExercise.exerciseId) return failure("That feedback is no longer available.");
       return ok({ exerciseId: input.exerciseId, action: input.action, recorded: true });
     },
+    async lessOften() { return ok({ status: "ready" as const }); },
+    async undoLessOften() { return ok({ status: "ready" as const }); },
     async finish(): Promise<ApiResult<PracticeSessionFinishResponse>> {
       if (name === "end-wait") {
         return ok({

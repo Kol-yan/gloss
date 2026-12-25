@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { DemoSpentNotice } from "@/components/invite-required";
 import {
+  changeDictionary,
   createExpression,
   detectGated,
   dictate,
@@ -21,6 +22,7 @@ import {
   recordMistake,
   forgetMistake,
   registerForgetScope,
+  getDictionary,
   getEdgeWords,
   hideGrammarPoint,
   listExpressions,
@@ -37,6 +39,7 @@ import { getSelectionSnapshot, getServerSelectionSnapshot, subscribeSelection } 
 import type { Familiarity, PracticeOffer } from "./practice-offer";
 import { hashText } from "@/lib/text";
 import type { GrammarNotice, Suggestion } from "@/shared/contracts";
+import { connectPersonalDictionary } from "@/shared/writing/personal-dictionary";
 import type { WritingRange } from "@/lib/expression-matches";
 import { cloudAiAvailable, keyProblem, serverHasNoKey } from "./cloud-access";
 import { EditorScreen } from "./editor-screen";
@@ -87,6 +90,14 @@ export function EditorSession({ recheckSentences = NO_RECHECK }: { recheckSenten
       else intentGate.setScope(scope, rememberTextEpoch(learnerId, update.epoch));
     });
   }, [intentGate, learnerId, authenticatedEpoch, learnerRevision]);
+
+  // Only gloss on this Mac keeps the shared dictionary. On the website the
+  // words stay in this browser.
+  const onThisMac = access.session?.localDesktop === true;
+  useEffect(() => {
+    if (!onThisMac || !learnerId) return;
+    return connectPersonalDictionary({ read: getDictionary, change: changeDictionary });
+  }, [onThisMac, learnerId]);
 
   // "Forget my texts" from the Settings UI takes no arguments: the scope it
   // needs is registered here. Hold drops grants and L1 synchronously before

@@ -244,13 +244,13 @@ describe("learner-facing reasons", () => {
     expect(reasonFor(word({ expressionId: "a", source: "word_check", wordCheckAnswer: "not_sure" })))
       .toBe("You were unsure about this word.");
     expect(reasonFor(word({ expressionId: "a", status: "active", realUseCount: 2 })))
-      .toBe("You have used this word on your own, so a quick review is due.");
+      .toBe("You have used this word on your own, so a quick review keeps it fresh.");
     expect(reasonFor(word({ expressionId: "a", realUseCount: 1 })))
       .toBe("You have used this word on your own once, so keep using it.");
     expect(reasonFor(word({ expressionId: "a", consecutiveErrors: 1 })))
       .toBe("This word was tricky last time, so you can try it again.");
     expect(reasonFor(word({ expressionId: "a", answers: 1 })))
-      .toBe("You are still learning this word, so a quick review is due.");
+      .toBe("You are still learning this word, so a quick review helps.");
     expect(reasonFor(word({ expressionId: "a", source: "saved", savedByUser: true, savedFamiliarity: "new" })))
       .toBe("You saved this word to learn.");
     expect(reasonFor(word({ expressionId: "a", source: "saved", savedByUser: true, savedFamiliarity: "used" })))
@@ -261,7 +261,7 @@ describe("learner-facing reasons", () => {
       .toBe("This word was in your starting vocabulary set.");
     expect(reasonFor(word({ expressionId: "a", status: "hidden" }))).toBe("You hid this word for now.");
     expect(dailyReasonFor(word({ expressionId: "a", status: "active", realUseCount: 2 }), true))
-      .toBe("You have used this word on your own, so a quick review is due, and it stays on today's list.");
+      .toBe("You have used this word on your own, so a quick review keeps it fresh, and it stays on today's list.");
   });
 
   it("keeps a forty-word offer sample to one plain sentence per word", () => {

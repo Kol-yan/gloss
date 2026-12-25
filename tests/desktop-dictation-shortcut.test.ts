@@ -13,6 +13,8 @@ describe("dictation shortcut guidance", () => {
       expect(copy).toContain("hold");
     }
     expect(tray).toContain("tap or hold");
+    // Without a key the menu row promises none.
+    expect(tray).toMatch(/if settings::dictation_key_is_off\(shortcut\) \{\s*action\.into\(\)/);
     expect(onboarding).toContain("tap your shortcut to start or stop");
   });
 });

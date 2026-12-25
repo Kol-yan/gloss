@@ -76,7 +76,8 @@ pub enum Action {
     Arm(Duration),
     /// Run the offline rule checker for the current field.
     CheckLocally,
-    /// Hide the badge (field gone, empty, too long or no fixes).
+    /// No count to show (field gone, empty, too long, edited or no fixes).
+    /// The reader decides between the ring, the calm badge and none.
     HideBadge,
     /// Show the badge with this many fixes and this field token.
     ShowBadge { fixes: usize, token: u64 },

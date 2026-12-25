@@ -82,7 +82,7 @@ test("a learner with no due words gets an empty practice session", async ({ edit
   await expect(page).toHaveURL("/practice");
   // A new visit after a finished round starts a new one; nothing is due.
   await page.goto("/practice");
-  await expect(page.getByRole("heading", { name: "Nothing to practice right now" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "That is all for now" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Start another round" })).toHaveCount(0);
   expect(await page.evaluate(async () => {
     const response = await fetch("/api/practice/sessions");

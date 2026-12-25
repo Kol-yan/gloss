@@ -613,8 +613,8 @@ describe("learning event journal (migration 0027)", () => {
         productive: false,
         correct: true,
         usedHint: false,
-      }, { db: destination.db, now: new Date("2026-11-19T10:00:00.000Z") });
-      expect(result.comesBackAt).toBe("2026-11-26T10:00:00.000Z");
+      }, { db: destination.db, now: new Date("2026-11-21T10:00:00.000Z") });
+      expect(result.comesBackAt).toBe("2026-11-28T10:00:00.000Z");
     } finally {
       destination.cleanup();
     }

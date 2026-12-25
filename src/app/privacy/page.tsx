@@ -68,6 +68,8 @@ export default function PrivacyPage() {
             three copies. They hold your words, progress and settings, and the short phrases of your grammar rules, but not
             the text of your checks, the sentences you corrected or your keys. A word you delete stays in the copies made
             before that.</li>
+          <li>Once a day the app asks GitHub if there is a newer version. The request says nothing about you or your
+            texts, but GitHub sees your network address. You can turn this off in Settings, General.</li>
           <li>To read a selection or paste a fix, the app may use the clipboard for a moment and then puts your previous
             clipboard back.</li>
           <li>It asks for Accessibility (to read the selection, paste the fix and notice the dictation key) and Microphone
@@ -90,8 +92,9 @@ export default function PrivacyPage() {
           <li><strong>Add to My words</strong> sends the word or phrase you selected and, when available,
             the surrounding sentence (up to 200 characters). The server can save that sentence with the
             word and send both to a model provider to suggest a meaning. Apply and Dismiss send your choice.</li>
-          <li>The extension stores only its settings, your local dictionary and coded marks of dismissed on-device suggestions
-            on your device. The settings are the server address, whether checks are on and the sites where you turned
+          <li>The extension stores only its settings, your dictionary and coded marks of dismissed on-device suggestions
+            on your device. With gloss for Mac the dictionary is one list with the app: the words go to gloss on the same Mac,
+            and never to a website, another server or a model provider. The settings are the server address, whether checks are on and the sites where you turned
             them off. The marks do not contain your words.</li>
           <li><strong>Check with gloss</strong> puts the selected text in the address of a new tab, so your browser
             history may keep it.</li>

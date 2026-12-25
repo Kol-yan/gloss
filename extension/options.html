@@ -12,52 +12,65 @@
       <p class="brand">gloss</p>
       <h1>Extension settings</h1>
 
-      <form id="settings">
-        <details class="advanced">
-          <summary>Advanced</summary>
-          <fieldset id="controls" disabled>
-            <label for="app-origin">Server address</label>
-            <input id="app-origin" name="appOrigin" type="url" placeholder="https://gloss.li" required autocomplete="off" spellcheck="false" aria-describedby="address-help status" />
-            <p id="address-help">An HTTPS address without a path, or HTTP on localhost or 127.0.0.1 for a local server. Website access is granted when you install <span class="brand-word">gloss</span>.</p>
-            <div class="actions">
-              <button type="submit">Save address</button>
-              <button id="use-default" class="secondary" type="button">Use the default</button>
-              <button id="test" class="secondary" type="button">Check connection</button>
-            </div>
-          </fieldset>
-        </details>
-        <p id="status" role="status" aria-live="polite">Loading settings…</p>
-      </form>
-
-      <section aria-labelledby="sign-in-title">
-        <h2 id="sign-in-title">Your workspace</h2>
-        <p>The extension uses your <span class="brand-word">gloss</span> session in this browser. If you have none yet, open <span class="brand-word">gloss</span> once and it starts one for you.</p>
-        <p class="hint">For AI, you need <span class="brand-word">gloss</span> for Mac. <a href="https://gloss.li">Get it</a>.</p>
-      </section>
+      <div id="connection" class="connection" aria-live="polite"></div>
+      <p id="get-mac" class="hint" hidden>No <span class="brand-word">gloss</span> for Mac yet? <a href="https://gloss.li">Get it</a>.</p>
 
       <section aria-labelledby="checks-title">
         <h2 id="checks-title">Writing checks</h2>
-        <label class="check"><input id="checks-enabled" type="checkbox" disabled /> Check my writing in text fields on all sites</label>
-        <p class="hint">After you pause typing, the text of the field you are writing in is sent to your <span class="brand-word">gloss</span> server for a cloud check. Each check counts toward your daily allowance. Password and other structured fields are never checked.</p>
-        <h3 id="languages-title">Languages to check</h3>
-        <p class="hint">Languages other than English are checked by AI only.</p>
+        <div class="check-row">
+          <label class="check"><input id="checks-enabled" type="checkbox" disabled /> Check my writing on all sites</label>
+          <span id="checks-help" class="q" tabindex="0" role="note"></span>
+        </div>
+        <div id="checks-problem" class="problem"></div>
+        <h3 id="languages-title">Languages to check <span class="q" tabindex="0" role="note" aria-label="Languages other than English are checked by AI only.">?<span class="tb" role="tooltip">Languages other than English are checked by AI only.</span></span></h3>
         <div id="check-languages" class="languages" role="group" aria-labelledby="languages-title"></div>
         <p id="languages-status" class="hint" role="status"></p>
-        <h3>Sites where checks are off</h3>
-        <p id="off-sites-help" class="hint"></p>
-        <ul id="off-sites"></ul>
-        <p id="no-off-sites" class="hint">None. Turn checks off from the toolbar window to add one.</p>
+        <h3 id="off-sites-title">Sites where checks are off</h3>
+        <form id="add-site" class="adds" novalidate>
+          <input id="new-site" type="text" placeholder="example.com" aria-label="Add a site" autocomplete="off" autocapitalize="off" spellcheck="false" />
+          <button type="submit" class="secondary">Add</button>
+        </form>
+        <div id="sites-problem" class="problem"></div>
+        <ul id="off-sites" aria-labelledby="off-sites-title"></ul>
       </section>
 
       <section aria-labelledby="dictionary-title">
-        <h2 id="dictionary-title">Personal dictionary</h2>
-        <p class="hint">Words in your personal dictionary are ignored by writing checks on every site. They stay in this browser and are never sent to your <span class="brand-word">gloss</span> server.</p>
-        <ul id="dictionary-words" aria-label="Personal dictionary words" hidden></ul>
-        <p id="no-dictionary-words" class="hint" hidden>No saved words yet. Choose "Add to dictionary" on a spelling suggestion to keep a word from being flagged.</p>
-        <p id="dictionary-status" class="dictionary-status" role="status" aria-live="polite"></p>
+        <h2 id="dictionary-title">Dictionary <span id="dictionary-help" class="q" tabindex="0" role="note"></span></h2>
+        <form id="add-word" class="adds" novalidate>
+          <input id="new-word" type="text" placeholder="Add a word" aria-label="Add a word" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="64" />
+          <button type="submit" class="secondary">Add</button>
+        </form>
+        <div id="dictionary-problem" class="problem"></div>
+        <ul id="dictionary-words" aria-labelledby="dictionary-title" hidden></ul>
+        <p id="no-dictionary-words" class="hint" hidden>No words yet.</p>
       </section>
 
-      <p class="privacy">This extension stores only your server address, whether writing checks are on, the sites where you turned them off, your personal dictionary, and coded marks of the spelling and grammar suggestions you dismissed. The marks do not contain your words, and all of this stays on this device. Words you add to My words travel to your server with fetch requests; personal dictionary words never leave this browser. Nothing is put in page addresses or browser history. “Check with <span class="brand-word">gloss</span>” still opens the editor with the selection in the address fragment.</p>
+      <section class="more">
+        <details>
+          <summary>What this extension stores</summary>
+          <ul class="stores">
+            <li>The server address, whether checks are on, and the sites where they are off.</li>
+            <li>Your dictionary. With <span class="brand-word">gloss</span> for Mac it is one list with the app: the words go to <span class="brand-word">gloss</span> on this Mac, and never to a website or an AI provider.</li>
+            <li>Coded marks of the suggestions you dismissed. They do not contain your words.</li>
+          </ul>
+          <p class="hint">All of this stays on this computer. Words you add to My words go to the server you are connected to. “Check with <span class="brand-word">gloss</span>” opens the editor with your selection in the page address, so browser history may keep it.</p>
+        </details>
+        <form id="settings">
+          <details class="advanced">
+            <summary>Advanced</summary>
+            <fieldset id="controls" disabled>
+              <label for="app-origin">Server address</label>
+              <input id="app-origin" name="appOrigin" type="url" placeholder="https://gloss.li" required autocomplete="off" spellcheck="false" aria-describedby="address-help status" />
+              <p id="address-help">An HTTPS address without a path, or HTTP on localhost or 127.0.0.1 for a local server.</p>
+              <div class="actions">
+                <button type="submit">Save address</button>
+                <button id="use-default" class="secondary" type="button">Use the default</button>
+              </div>
+            </fieldset>
+            <p id="status" role="status" aria-live="polite"></p>
+          </details>
+        </form>
+      </section>
       <p id="version" class="version"></p>
     </main>
   </body>

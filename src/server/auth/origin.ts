@@ -7,6 +7,7 @@ const READ_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 // and settings stay with the website and the Mac app.
 const EXTENSION_WRITES = [
   "/api/ai-settings/check-languages",
+  "/api/ai-settings/dictionary",
   "/api/check-memory/applied",
   "/api/check-memory/dismissed",
   "/api/detect",

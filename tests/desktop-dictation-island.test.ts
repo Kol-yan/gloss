@@ -4,7 +4,8 @@ import ts from "typescript";
 import { describe, expect, it } from "vitest";
 
 import { PILL, pillSize, reduceIslandState, type IslandPhase, type IslandState } from "../desktop/src/island-state";
-import { generalStatus, permissionView, tipShift } from "../desktop/src/general-view";
+import { accessLine, windowNotice, shortcutProblemRows, permissionView } from "../desktop/src/general-view";
+import { statusLineFor, statusRowHtml } from "../src/shared/suggestions/ui/status-line";
 
 function islandState(recordingId: number, phase: IslandPhase, overrides: Partial<IslandState> = {}): IslandState {
   return {
@@ -731,21 +732,27 @@ describe("dictation settings", () => {
   it("saves shortcut and duration atomically and restores controls after failure", async () => {
     const ids = [
       "check-key", "dictation-key", "dictation-shortcut", "dictation-max-duration", "dictation-limit",
-      "dictation-error", "reset-shortcuts", "shortcut-error", "check-as-you-type",
-      "disabled-programs", "disabled-programs-error", "permissions", "accessibility-alert", "accessibility",
-      "accessibility-row", "accessibility-status", "microphone", "microphone-alert", "microphone-alert-button",
-      "microphone-row", "microphone-allowed", "microphone-not-asked", "key-live", "status",
+      "dictation-problem", "duration-problem", "check-problem", "reset-shortcuts", "check-as-you-type",
+      "disabled-programs", "disabled-programs-error", "permissions", "accessibility-problem",
+      "accessibility-row", "accessibility-about", "accessibility-about-text", "accessibility-allowed", "microphone", "microphone-problem", "microphone-about",
+      "microphone-row", "microphone-allowed", "microphone-not-asked", "key-live", "window-status",
       "general-check-key", "general-dictation-key", "change-check-key", "change-dictation-key",
       "advanced", "server", "copy-server", "learning-journal", "export-learning-journal", "import-learning-journal",
       "learning-journal-status", "learning-import-confirmation", "learning-import-confirm", "learning-import-cancel",
       "forget-texts", "forget-texts-confirmation", "forget-texts-confirm", "forget-texts-cancel", "open-editor",
-      "version", "accessibility-error", "check-as-you-type-note", "extension-link", "open-practice",
+      "version", "check-as-you-type-note", "extension-link", "open-practice",
       "copy-signin-link", "practice-status", "signin-link-error",
       "engine-version", "copy-version", "dictation-unavailable-note", "check-unavailable-note",
       "check-languages", "check-languages-error",
+      "login-row", "open-at-login", "login-toggle", "login-problem", "updates-row", "updates-note", "updates-error",
+      "appearance", "appearance-problem", "general-dictation-off", "dictation-about", "dictation-about-text", "dictation-how", "dictation-key-hint", "dictation-length",
+      "dictionary-form", "dictionary-word", "dictionary-words", "dictionary-empty", "dictionary-problem",
+      "check-for-updates", "open-help", "report-problem", "help-error", "show-logs", "logs-error",
     ];
     const elements = new Map(ids.map((id) => [id, mockElement()]));
-    elements.get("dictation-shortcut")!.options = ["rightCommand", "rightOption", "rightControl", "custom"].map((value) => ({
+    const looks = ["system", "light", "dark"].map((value) => ({ value, checked: false }));
+    Object.assign(elements.get("appearance")!, { querySelectorAll: () => looks });
+    elements.get("dictation-shortcut")!.options = ["rightCommand", "rightOption", "rightControl", "custom", "off"].map((value) => ({
       value: value === "custom" ? value : value[0].toUpperCase() + value.slice(1),
       disabled: false,
       hidden: false,
@@ -762,6 +769,9 @@ describe("dictation settings", () => {
       },
       os: "macos", accessibility: "granted", microphone: "granted", shortcutError: null, inputMonitoring: "on", version: "1.0.0",
     });
+    const dots: Record<string, boolean> = {};
+    const row = (id: string) => (elements.get(id) as unknown as { innerHTML?: string }).innerHTML ?? "";
+    const press = (id: string) => elements.get(id)!.dispatch("click", { target: { closest: () => ({}) } });
     let current = overview("RightCommand", 15);
     let failNextSave = false;
     let overviewHandler: ((value: ReturnType<typeof overview>) => void) | undefined;
@@ -774,17 +784,27 @@ describe("dictation settings", () => {
       .replace(/^import \{ renderCheckLanguages \} from "\.\/check-languages";\n/m, "")
       .replace(/^import \{\n[\s\S]*?\} from "\.\/learning-journal";\n/m, "")
       .replace(/^import \{[^}]*\} from "\.\/general-view";\n/m, "")
+      .replace(/^import .* from "\.\/login-switch";\n/m, "")
+      .replace(/^import .* from "\.\/dictionary-page";\n/m, "")
+      .replace(/^import .* from "\.\/section-dots";\n/m, "")
+      .replace(/^import .* from "\.\/tips";\n/m, "")
+      .replace(/^import .* from "[^"]*\/status-line";\n/m, "")
       .replace(/^import type \{ Overview \} from "\.\/types";\n/m, "")
       .replace(/^import type \{ ForgetTextsResponse \} from "[^"]+";\n/m, "")
       .replaceAll("import.meta.url", '"http://localhost"');
     runInNewContext(ts.transpile(source, { target: ts.ScriptTarget.ES2022 }), {
       byId: (id: string) => elements.get(id),
       automaticCheck: undefined,
-      generalStatus,
+      windowNotice, shortcutProblemRows, statusLineFor, statusRowHtml,
+      markSection: (section: string, problem: boolean) => { dots[section] = problem; },
       checkAsYouTypeNote: () => "",
+      updateNote: () => "",
+      createDictionaryPage: () => ({ refresh: async () => undefined, show: () => undefined }),
+      createLoginSwitch: () => ({ refresh: async () => undefined }),
       extensionLinkLabel: () => "",
+      accessLine, accessSectionTip: () => "",
       permissionView,
-      tipShift,
+      installTips: () => undefined,
       versionLine: () => "", versionDetails: () => "",
       renderDisabledPrograms: () => undefined,
       renderCheckLanguages: () => undefined,
@@ -815,42 +835,72 @@ describe("dictation settings", () => {
       document: { createElement: () => mockElement(), addEventListener() {} },
     });
     await flushMicrotasks();
-    expect(elements.get("accessibility-status")?.textContent).toBe("Allowed");
-    expect(elements.get("accessibility-status")?.dataset.state).toBe("on");
-    expect(elements.get("accessibility-alert")?.getAttribute("hidden")).toBe("");
-    expect(elements.get("accessibility-row")?.getAttribute("hidden")).toBeNull();
     const shown = (id: string) => elements.get(id)?.getAttribute("hidden") === null;
-    expect(shown("microphone-row")).toBe(true);
+    expect(shown("accessibility-row")).toBe(true);
+    expect(shown("accessibility-allowed")).toBe(true);
+    expect(shown("accessibility-problem")).toBe(false);
     expect(shown("microphone-allowed")).toBe(true);
     expect(shown("microphone-not-asked")).toBe(false);
     expect(shown("microphone")).toBe(false);
-    expect(shown("microphone-alert")).toBe(false);
-    expect(shown("permissions")).toBe(true);
-    overviewHandler?.({ ...current, accessibility: "missing" });
-    expect(elements.get("accessibility-status")?.textContent).toBe("Off");
-    expect(elements.get("accessibility-status")?.dataset.state).toBe("off");
-    expect(elements.get("accessibility-alert")?.getAttribute("hidden")).toBeNull();
-    expect(elements.get("accessibility-row")?.getAttribute("hidden")).toBe("");
-    // Microphone access off: its alert replaces the row; with both off the
-    // permissions card has nothing left and hides.
+    expect(shown("microphone-problem")).toBe(false);
+    expect(dots).toEqual({ general: false, shortcuts: false });
+    // A missing permission: a red dot, "Off", "Allow" and one "?" in its row,
+    // and the dot beside General.
     overviewHandler?.({ ...current, accessibility: "missing", microphone: "missing" });
-    expect(shown("microphone-alert")).toBe(true);
-    expect(shown("microphone-row")).toBe(false);
-    expect(shown("permissions")).toBe(false);
+    for (const id of ["accessibility-problem", "microphone-problem"]) {
+      expect(shown(id)).toBe(true);
+      expect(row(id)).toContain('data-severity="error"');
+      expect(row(id)).toContain('<span class="st-text">Off</span>');
+      expect(row(id)).toContain(">Allow</button>");
+      expect(row(id).match(/class="q"/g)).toHaveLength(1);
+    }
+    expect(shown("microphone-row")).toBe(true);
+    expect(shown("microphone-about")).toBe(false);
+    expect(shown("accessibility-allowed")).toBe(false);
+    expect(shown("window-status")).toBe(false);
+    expect(dots.general).toBe(true);
+    // A new version: the line at the bottom opens the page and asks nothing else.
+    overviewHandler?.({ ...current, newVersion: "9.0.0" } as typeof current);
+    expect(shown("window-status")).toBe(true);
+    const before = calls.length;
+    elements.get("window-status")!.dispatch("click", { target: { closest: () => ({ dataset: { statusAction: "open-update" } }) } });
+    expect(calls.slice(before)).toEqual([{ command: "open_app_link", args: { link: "update" } }]);
+    overviewHandler?.({ ...current, accessibility: "missing", microphone: "missing" });
+    press("microphone-problem");
+    expect(calls.filter((call) => call.command === "open_microphone_settings")).toHaveLength(1);
+    press("accessibility-problem");
+    expect(calls.filter((call) => call.command === "allow_access")).toHaveLength(1);
+    // Access to a few apps is said in amber, never as "All apps", and leaves
+    // no red dot: it can be the person's own choice.
+    overviewHandler?.({ ...current, accessibility: "partial" });
+    expect(row("accessibility-problem")).toContain('data-severity="warn"');
+    expect(row("accessibility-problem")).toContain("Some apps");
+    expect(shown("accessibility-allowed")).toBe(false);
+    expect(dots.general).toBe(false);
     overviewHandler?.({ ...current, microphone: "notAsked" });
-    expect(shown("microphone-alert")).toBe(false);
+    expect(dots.general).toBe(false);
+    expect(shown("microphone-problem")).toBe(false);
     expect(shown("microphone-not-asked")).toBe(true);
-    expect(shown("microphone-allowed")).toBe(false);
-    expect(shown("microphone")).toBe(false);
+    expect(shown("microphone-about")).toBe(true);
     // An older app sends no microphone field: only the way to System Settings.
     const older: Partial<typeof current> = { ...current };
     delete older.microphone;
     overviewHandler?.(older as typeof current);
     expect(shown("microphone")).toBe(true);
     expect(shown("microphone-allowed")).toBe(false);
-    elements.get("microphone-alert-button")!.dispatch("click");
-    expect(calls.filter((call) => call.command === "open_microphone_settings")).toHaveLength(1);
+    // Keys another app holds: said beside the shortcut, and beside Shortcuts.
+    overviewHandler?.({ ...current, shortcutError: "That shortcut is already used by another app. Choose a different one." } as never);
+    expect(row("check-problem")).toContain("Not working");
+    expect(row("check-problem")).toContain("already used by another app");
+    expect(shown("dictation-problem")).toBe(false);
+    expect(dots.shortcuts).toBe(true);
+    // Only what has no row of its own goes to the bottom of the window.
+    overviewHandler?.({ ...current, account: { ...current.account, notice: "Update gloss for Mac." } } as never);
+    expect(shown("window-status")).toBe(true);
+    expect(row("window-status")).toContain("Update gloss for Mac");
+    expect(dots).toEqual({ general: false, shortcuts: false });
     overviewHandler?.(current);
+    expect(shown("window-status")).toBe(false);
 
     const shortcut = elements.get("dictation-shortcut")!;
     shortcut.value = "RightOption";
@@ -861,16 +911,58 @@ describe("dictation settings", () => {
       command: "save_dictation_settings", args: { dictation: "RightOption", maxDurationMinutes: 15 },
     });
     expect(shortcut.value).toBe("RightCommand");
-    expect(elements.get("dictation-error")?.textContent).toBe("Could not save settings.");
+    expect(row("dictation-problem")).toContain('data-severity="warn"');
+    expect(row("dictation-problem")).toContain("Not saved");
+    expect(row("dictation-problem")).toContain("Could not save settings.");
+    expect(shown("duration-problem")).toBe(false);
+    press("dictation-problem");
+    await flushMicrotasks();
+    expect(calls.filter((call) => call.command === "save_dictation_settings")).toHaveLength(2);
+    expect(shown("dictation-problem")).toBe(false);
+    expect(shortcut.value).toBe("RightOption");
 
     const duration = elements.get("dictation-max-duration")!;
     duration.value = "30";
     duration.dispatch("change");
     await flushMicrotasks();
     expect(calls).toContainEqual({
-      command: "save_dictation_settings", args: { dictation: "RightCommand", maxDurationMinutes: 30 },
+      command: "save_dictation_settings", args: { dictation: "RightOption", maxDurationMinutes: 30 },
     });
     expect(duration.value).toBe("30");
+
+    // Off: nothing to explain, record or limit, nobody is asked for the
+    // microphone, and no red dot stays for it.
+    const details = ["dictation-how", "dictation-key-hint", "dictation-length", "dictation-limit"];
+    for (const id of details) expect(shown(id), id).toBe(true);
+    shortcut.value = "Off";
+    shortcut.dispatch("change");
+    await flushMicrotasks();
+    expect(calls).toContainEqual({
+      command: "save_dictation_settings", args: { dictation: "Off", maxDurationMinutes: 30 },
+    });
+    expect(shortcut.value).toBe("Off");
+    for (const id of details) expect(shown(id), id).toBe(false);
+    expect(elements.get("dictation-key")!.hidden).toBe(true);
+    expect(shown("general-dictation-off")).toBe(true);
+    expect(shown("general-dictation-key")).toBe(false);
+    expect(elements.get("dictation-about-text")!.textContent).toBe("Choose Start dictation in the menu bar.");
+    overviewHandler?.({ ...current, microphone: "missing" });
+    expect(shown("microphone-row")).toBe(false);
+    expect(shown("microphone-problem")).toBe(false);
+    expect(dots.general).toBe(false);
+    overviewHandler?.({ ...current, accessibility: "missing" });
+    expect(row("accessibility-problem")).not.toContain("dictation key");
+    // Resetting brings the key and its rows back.
+    elements.get("reset-shortcuts")!.dispatch("click");
+    await flushMicrotasks();
+    expect(calls).toContainEqual({ command: "save_shortcuts", args: { check: "Control+Alt+G", dictation: "RightCommand" } });
+
+    // Appearance: the choice goes to the app, and the saved one shows.
+    elements.get("appearance")!.dispatch("change", { target: { value: "dark" } });
+    await flushMicrotasks();
+    expect(calls).toContainEqual({ command: "set_appearance", args: { appearance: "dark" } });
+    overviewHandler?.({ ...current, settings: { ...current.settings, appearance: "dark" } } as never);
+    expect(looks.map((look) => look.checked)).toEqual([false, false, true]);
   });
 });
 

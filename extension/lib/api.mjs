@@ -488,6 +488,27 @@ export function createApi({ fetch, resolveOrigin, randomId, version = "", platfo
       return { ok: true, languages: chosen, available: available.map(({ code, label }) => ({ code, label })), ...readRevisions(result.data) };
     },
 
+    // The dictionary gloss for Mac keeps: read, or changed when words to add or
+    // remove are given. Only the engine on this computer has one, and only it is
+    // asked: these words never go to another server.
+    async dictionary(change, context) {
+      if (!isLoopbackOrigin(context?.origin)) return { ok: false, error: "unavailable" };
+      const result = await call("/api/ai-settings/dictionary", { ...(change ? { method: "POST", body: change } : {}), context });
+      if (!result.ok) return result;
+      const { id, words } = result.data ?? {};
+      if (!isText(id) || !id || !Array.isArray(words) || !words.every(isText)) return { ok: false, error: "unavailable" };
+      return { ok: true, id, words };
+    },
+
+    // Light or dark as chosen in gloss for Mac, or "system".
+    async appearance(context) {
+      if (!isLoopbackOrigin(context?.origin)) return { ok: false, error: "unavailable" };
+      const result = await call("/api/ai-settings/appearance", { context });
+      if (!result.ok) return result;
+      const { appearance } = result.data ?? {};
+      return ["system", "light", "dark"].includes(appearance) ? { ok: true, appearance } : { ok: false, error: "unavailable" };
+    },
+
     async checkMemoryState(context) {
       const result = await call("/api/check-memory/state", { context, learnerBound: true });
       if (!result.ok) return result;

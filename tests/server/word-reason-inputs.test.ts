@@ -87,7 +87,7 @@ describe("reason sentences agree with the word's inputs", () => {
   });
 
   it("does not claim own use for an active word that has none", () => {
-    expect(reasonFor(build({ status: "active", realUseCount: 0 }))).toBe("A quick review of this word is due.");
+    expect(reasonFor(build({ status: "active", realUseCount: 0 }))).toBe("A quick review keeps this word fresh.");
   });
 
   it("gives a ready word without a known-unused mark and without use the ready sentence", () => {

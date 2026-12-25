@@ -21,6 +21,7 @@ import {
   type CardResult,
   type MacCompactModel,
 } from "./window-model";
+import { addWord } from "./add-word";
 import type { Send } from "./card-view";
 
 /** How long the Fixed / Dismissed line stays when nothing else happens. */
@@ -137,6 +138,10 @@ export function createCompactWindow(env: CompactEnv): CompactWindow {
       const found = find(id);
       if (awaiting || !found) return;
       sendDecision("dismiss", "card_dismiss", { token: found.token });
+    },
+    onAddToDictionary: (id) => {
+      const found = find(id);
+      if (found) void addWord(env.host, found.original ?? "", env.send, env.fit);
     },
     onUndo: () => {
       if (awaiting || !status || !undoable) return;

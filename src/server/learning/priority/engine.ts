@@ -17,7 +17,10 @@ import { learnerLevel, levelRank, usefulnessOrder, wordCheckNeeds, type CefrLeve
 import { entryRung, estimateBand, normalizeWord, starterFrequency, wordCheckOutcome, type WordCheckAnswer } from "./intake";
 import { readIndependentUseEvents, readPracticeAnswerHistory } from "../journal";
 import { appendLearningEvent, appendWordProgressSeed } from "../events";
-import { recordAnswer, applyRealUse, productiveAfterAnswer, applyReaction, comebackAfter, markKnown, staysKnown } from "./rules";
+import {
+  recordAnswer, applyRealUse, productiveAfterAnswer, applyReaction, comebackAfter, extendSuccessStreak, markKnown, NO_SUCCESS, restEndsAt,
+  staysKnown, type SuccessStreak,
+} from "./rules";
 import { dailyLearnAllowance, isBelowLevelSeed, isBrandNew, isUserSaved, pickWords, slotFor, toSessionWord } from "./scheduler";
 import {
   ACCURACY_WINDOW,
@@ -172,10 +175,9 @@ function enrichWords(db: DatabaseSync, learnerId: string, words: StoredWord[], n
   if (!words.length) return words;
   const saved = savedExpressionFacts(db, learnerId);
   const wanted = new Set(words.map((word) => word.normalized));
-  const successStreaks = new Map<string, number>();
-  const brokenStreaks = new Set<string>();
+  const successStreaks = new Map<string, SuccessStreak>();
   const attempted = new Set<string>();
-  const events = readPracticeAnswerHistory(db, learnerId).reverse();
+  const events = readPracticeAnswerHistory(db, learnerId);
   for (const event of events) {
     if (event.normalizedText) attempted.add(event.normalizedText);
     // A provider outage records the attempt but is not evidence of success or
@@ -183,12 +185,9 @@ function enrichWords(db: DatabaseSync, learnerId: string, words: StoredWord[], n
     if (event.aiVerdict === "unavailable") continue;
     if (!event.normalizedText) continue;
     const normalized = event.normalizedText;
-    if (!wanted.has(normalized) || brokenStreaks.has(normalized)) continue;
-    if (event.correct === 1 && event.usedHint === 0 && event.aiVerdict !== "almost") {
-      successStreaks.set(normalized, (successStreaks.get(normalized) ?? 0) + 1);
-    } else {
-      brokenStreaks.add(normalized);
-    }
+    if (!wanted.has(normalized)) continue;
+    successStreaks.set(normalized, extendSuccessStreak(successStreaks.get(normalized) ?? NO_SUCCESS,
+      event.correct === 1 && event.usedHint === 0 && event.aiVerdict !== "almost", event.createdAt));
   }
 
   // Words the learner rated in practice or moved by hand in My words.
@@ -198,6 +197,9 @@ function enrichWords(db: DatabaseSync, learnerId: string, words: StoredWord[], n
        UNION SELECT expression_id FROM word_move_undo WHERE learner_id = :learner`,
     )
     .all({ learner: learnerId }) as unknown as { expression_id: string }[]).map((row) => row.expression_id));
+  const restEnds = new Map((db
+    .prepare("SELECT expression_id, moved_at FROM word_move_undo WHERE learner_id = ? AND moved_to = previous_status")
+    .all(learnerId) as unknown as { expression_id: string; moved_at: string }[]).map((row) => [row.expression_id, restEndsAt(row.moved_at)]));
 
   const day = now.toISOString().slice(0, 10);
   const dayStart = `${day}T00:00:00.000Z`;
@@ -253,7 +255,8 @@ function enrichWords(db: DatabaseSync, learnerId: string, words: StoredWord[], n
       savedByUser: Boolean(savedFact),
       savedAt: savedFact?.savedAt ?? null,
       savedFamiliarity: savedFact?.familiarity,
-      successStreak: successStreaks.get(word.normalized) ?? 0,
+      successStreak: successStreaks.get(word.normalized)?.count ?? 0,
+      resting: word.nextAt !== null && word.nextAt === restEnds.get(word.expressionId) && Date.parse(word.nextAt) > now.getTime(),
       dailyShows: dailyShows.get(word.normalized) ?? 0,
       consecutiveSessions: consecutive.get(word.normalized) ?? 0,
     };
@@ -813,17 +816,16 @@ export const OPEN_ROUND_EXTRA_REASON = "You saved this word just now.";
 // `extraAllowed`: the round has not yet taken its one extra saved word. Such a
 // word does not count against the daily limit of new words (its "introduced"
 // day stays empty), because the learner chose it from their own text.
-// `ignoreShowLimits`: starting a new round for a word the learner explicitly
-// chose (the "Practice now" button) ignores the daily-shows and
-// consecutive-sessions limits; joining an open round or a word saved from
-// text keeps them.
+// `chosen`: the learner picked this very word ("Practice now", "Try an easier
+// task"), so it is taken whatever its turn, the show limits and the day's new
+// words say. A word saved from text keeps all of them.
 export function pickSavedWordForOpenRound(
   tx: DatabaseSync,
   learnerId: string,
   expressionId: string,
   now: Date,
   extraAllowed = false,
-  ignoreShowLimits = false,
+  chosen = false,
 ): SessionWord | null {
   if (!learnerId) throw new TypeError("A learner id is required");
   materializeSavedWords(tx, learnerId, now);
@@ -832,8 +834,8 @@ export function pickSavedWordForOpenRound(
   if (!word || word.status === "hidden") return null;
   const nowMs = now.getTime();
   const due = word.nextAt === null || (Number.isFinite(Date.parse(word.nextAt)) && Date.parse(word.nextAt) <= nowMs);
-  if (!due) return null;
-  if (!ignoreShowLimits && ((word.dailyShows ?? 0) >= MAX_DAILY_SHOWS || (word.consecutiveSessions ?? 0) >= MAX_CONSECUTIVE_SESSIONS)) return null;
+  if (!chosen && !due) return null;
+  if (!chosen && ((word.dailyShows ?? 0) >= MAX_DAILY_SHOWS || (word.consecutiveSessions ?? 0) >= MAX_CONSECUTIVE_SESSIONS)) return null;
   if (reservedExpressions(tx, learnerId).has(word.normalized)) return null;
   const today = now.toISOString().slice(0, 10);
   if (isBrandNew(word)) {
@@ -843,6 +845,7 @@ export function pickSavedWordForOpenRound(
       accuracy: readAccuracy(tx, learnerId),
     });
     if (allowance <= 0) {
+      if (chosen && !isUserSaved(word)) return toSessionWord(word, slotFor(word));
       if (!extraAllowed || !isUserSaved(word)) return null;
       return { ...toSessionWord(word, slotFor(word)), reason: OPEN_ROUND_EXTRA_REASON };
     }
@@ -983,6 +986,38 @@ export function setWordStatus(
   }, db);
 }
 
+// "Show it less often": the word keeps its state and rests for REST_DAYS. The
+// move is stored like the moves above, with the same state on both sides, so
+// the same Undo takes it back. An active word already returns only for a light
+// check, and a hidden one never does.
+export function restWord(
+  input: { learnerId: string; expressionId: string },
+  deps: { db?: DatabaseSync; now?: Date } = {},
+): { status: WordStatus } {
+  const db = deps.db ?? getDb();
+  const now = deps.now ?? new Date();
+  return immediate((tx) => {
+    const word = findWord(tx, input.learnerId, input.expressionId, now);
+    if (word.status === "active" || word.status === "hidden") throw new ConflictError();
+    // A repeated request keeps the first snapshot, so Undo still works.
+    if (word.resting) return { status: word.status };
+    const iso = now.toISOString();
+    const nextAt = restEndsAt(iso);
+    tx.prepare(
+      `INSERT OR REPLACE INTO word_move_undo
+         (learner_id, expression_id, moved_to, previous_status, previous_rung, previous_consecutive_errors, previous_next_at,
+          previous_known_since, moved_at)
+       SELECT learner_id, expression_id, status, status, rung, consecutive_errors, next_at, known_since, ?
+       FROM word_progress WHERE learner_id = ? AND expression_id = ?`,
+    ).run(iso, input.learnerId, word.expressionId);
+    tx.prepare("UPDATE word_progress SET next_at = ?, updated_at = ? WHERE learner_id = ? AND expression_id = ?")
+      .run(nextAt, iso, input.learnerId, word.expressionId);
+    syncExpressionSchedule(tx, input.learnerId, word.normalized, nextAt);
+    appendWordProgressSeed(tx, input.learnerId, word.expressionId, iso);
+    return { status: word.status };
+  }, db);
+}
+
 // Undo the last hand move of a word: status, rung, error streak and next
 // review time come back exactly as the server saw them before the move. It
 // answers a conflict when there is nothing to undo, the snapshot is older than
@@ -1012,7 +1047,11 @@ export function undoWordMove(
       } | undefined;
     if (!snapshot) throw new ConflictError();
     const fresh = now.getTime() - new Date(snapshot.moved_at).getTime() <= WORD_MOVE_UNDO_MS;
-    const untouched = word.status === snapshot.moved_to;
+    // A rest keeps the state, so the date and the last answer tell whether the
+    // word changed since.
+    const rested = snapshot.moved_to === snapshot.previous_status;
+    const untouched = word.status === snapshot.moved_to && (!rested
+      || (word.nextAt === restEndsAt(snapshot.moved_at) && !(word.lastPracticedAt && word.lastPracticedAt > snapshot.moved_at)));
     if (!fresh || !untouched) {
       tx.prepare("DELETE FROM word_move_undo WHERE learner_id = ? AND expression_id = ?").run(input.learnerId, word.expressionId);
       throw new ConflictError();

@@ -203,6 +203,9 @@ async function clickAxMouse(cdp: CDPSession, role: string, matches: (name: strin
 }
 
 test.describe("sentence suggestions through the Mac app connection path", () => {
+  // The extension looks for the app on macOS only; the macOS job runs this.
+  test.skip(process.platform !== "darwin", "gloss for Mac is the only app the extension connects to");
+
   let packageParent = "";
   let profileParent = "";
   let engine: Server | null = null;

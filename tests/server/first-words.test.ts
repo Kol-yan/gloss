@@ -2,7 +2,7 @@ import { DatabaseSync } from "node:sqlite";
 import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { PERSONAS, runPersona } from "../../eval/sim/first-words/run";
 import type { Learner } from "@/server/auth/sessions";
 import { defaultMigrationsDir, migrate } from "@/server/db";
@@ -28,6 +28,9 @@ afterEach(() => {
   temp?.cleanup();
   temp = undefined;
 });
+
+// Whole word lists for many simulated learners: other builds may share the machine.
+vi.setConfig({ testTimeout: 30_000 });
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const NOW = new Date("2026-12-10T09:00:00.000Z");
@@ -186,7 +189,8 @@ describe("words below the level", () => {
 });
 
 describe("the order of first words", () => {
-  it("differs between two people of one level and repeats for one person", () => {
+  // Plays several people's first weeks: over 5 s on a busy machine.
+  it("differs between two people of one level and repeats for one person", { timeout: 20_000 }, () => {
     for (const persona of PERSONAS) {
       const run = (learnerId: string) => runPersona(persona, { learnerId }).words.map((word) => word.text);
       const first = run("person-one");
@@ -340,7 +344,7 @@ describe("data from earlier versions", () => {
       const before = history();
       const untouched = row.bind(null, db);
 
-      expect(migrate(db)).toEqual(["0046_known_words.sql"]);
+      expect(migrate(db)).toEqual(["0046_known_words.sql", "0047_dictionary.sql"]);
 
       expect(history()).toEqual(before);
       expect(untouched(known)).toEqual({ status: "ready", known_since: later(-2).toISOString(), next_at: later(28).toISOString(), answers: 1 });

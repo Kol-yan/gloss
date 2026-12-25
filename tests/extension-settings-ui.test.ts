@@ -4,12 +4,16 @@ import { DEFAULT_ORIGIN, originPermission, parseAppOrigin } from "../extension/c
 import {
   DEFAULT_SETTINGS,
   MAX_OFF_SITES,
+  displaySite,
   readSettings,
+  siteFromInput,
   withSiteChecks,
   writeSettingsOperation,
 } from "../extension/lib/settings.mjs";
-import { accountLines } from "../extension/lib/status.mjs";
-import { describe, expect, it } from "vitest";
+import { connectionProblem } from "../extension/lib/status.mjs";
+import { MAX_DICTIONARY_WORDS, normalizeDictionaryWord } from "../extension/lib/dictionary.mjs";
+import { STATUS_LINE_CSS, renderStatusLine, statusLineFor } from "../src/shared/suggestions/ui/status-line";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 type Listener = (event?: { preventDefault?: () => void }) => unknown;
 
@@ -33,6 +37,24 @@ class OptionsElement {
     this.attributes.set(name, value);
   }
 
+  removeAttribute(name: string): void {
+    this.attributes.delete(name);
+  }
+
+  // Every word in it, as a person reads them.
+  get words(): string {
+    return [this.textContent, ...this.children.map((child) => typeof child === "string" ? child : child.words)].join(" ").trim();
+  }
+
+  find(test: (element: OptionsElement) => boolean): OptionsElement | undefined {
+    if (test(this)) return this;
+    for (const child of this.children) {
+      const found = typeof child === "string" ? undefined : child.find(test);
+      if (found) return found;
+    }
+    return undefined;
+  }
+
   append(...children: OptionsElement[]): void {
     this.children.push(...children);
   }
@@ -44,11 +66,18 @@ class OptionsElement {
   focus(): void {}
 }
 
-async function createOptionsHarness(initialSites: string[] = [], initialWords: string[] = [], serverDown = false) {
+type Status = { ok: boolean; error?: string; byok?: boolean; origin?: string; starting?: boolean };
+const MAC: Status = { ok: true, byok: true, origin: "http://127.0.0.1:43180" };
+
+async function createOptionsHarness(initialSites: string[] = [], initialWords: string[] = [], serverDown = false, firstStatus: Status = MAC) {
+  let status = serverDown ? { ok: false, error: "app_closed" } : firstStatus;
+  let refuseWrites = false;
+  const opened: string[] = [];
   const selectors = [
-    "#settings", "#controls", "#app-origin", "#status", "#use-default", "#test",
-    "#checks-enabled", "#off-sites", "#no-off-sites", "#off-sites-help",
-    "#dictionary-words", "#no-dictionary-words", "#dictionary-status", "#version", "#check-languages", "#languages-status",
+    "#settings", "#controls", "#app-origin", "#status", "#use-default", "#checks-enabled", "#checks-help", "#checks-problem",
+    "#off-sites", "#add-site", "#new-site", "#sites-problem", "#connection", "#get-mac",
+    "#dictionary-words", "#no-dictionary-words", "#dictionary-problem", "#dictionary-help", "#add-word", "#new-word",
+    "#version", "#check-languages", "#languages-status",
   ];
   const elements = new Map(selectors.map((selector) => [selector, new OptionsElement()]));
   let stored = { ...DEFAULT_SETTINGS, checksOffSites: initialSites };
@@ -65,7 +94,17 @@ async function createOptionsHarness(initialSites: string[] = [], initialWords: s
   const extension = {
     runtime: {
       getManifest: () => ({ version: "0.1.0" }),
-      async sendMessage(message: { type: string; patch?: Record<string, unknown>; word?: string; languages?: string[] }) {
+      async sendMessage(message: { type: string; patch?: Record<string, unknown>; word?: string; languages?: string[]; target?: string }) {
+        if (refuseWrites) return { ok: false, error: "unavailable" };
+        if (message.type === "open") {
+          opened.push(String(message.target));
+          return { ok: true };
+        }
+        if (message.type === "dictionary.add" && typeof message.word === "string") {
+          dictionaryRequests.push({ type: message.type, word: message.word });
+          savedWords = [...savedWords, message.word];
+          return { ok: true, words: [...savedWords] };
+        }
         if (message.type === "settings.write" && message.patch) {
           settingsWrites.push(message);
           return writeSettingsOperation(message.patch, backgroundStorage);
@@ -87,7 +126,7 @@ async function createOptionsHarness(initialSites: string[] = [], initialWords: s
             { code: "en", label: "English" }, { code: "ru", label: "Russian" }, { code: "es", label: "Spanish" },
           ] };
         }
-        if (message.type === "status") return { ok: true, checks: { used: 0, limit: 30 } };
+        if (message.type === "status") return status;
         return { ok: false, error: "invalid" };
       },
     },
@@ -101,14 +140,19 @@ async function createOptionsHarness(initialSites: string[] = [], initialWords: s
   };
   const source = readFileSync("extension/options.js", "utf8")
     .replace(/^import .*;$/gm, "")
-    .replace("void Promise.all([loadSettings(), loadDictionary(), loadLanguages()]);", "globalThis.__optionsInit = Promise.all([loadSettings(), loadDictionary(), loadLanguages()]);");
+    .replace("void Promise.all([loadSettings(), ", "globalThis.__optionsInit = Promise.all([loadSettings(), ");
   const realm: Record<string, unknown> = {
     browser: extension,
     extensionApi: { api: extension },
     document: {
       querySelector: (selector: string) => elements.get(selector),
       createElement: () => new OptionsElement(),
+      head: new OptionsElement(),
     },
+    setTimeout, clearTimeout,
+    followAppearance: () => undefined,
+    connectionProblem, displaySite, siteFromInput, MAX_DICTIONARY_WORDS, normalizeDictionaryWord,
+    STATUS_LINE_CSS, statusLineFor, renderStatusLine,
     window: { addEventListener: () => undefined },
     Option: class extends OptionsElement {
       constructor(text: string, value: string) { super(); this.textContent = text; this.value = value; }
@@ -121,12 +165,26 @@ async function createOptionsHarness(initialSites: string[] = [], initialWords: s
     MAX_OFF_SITES,
     readSettings,
     withSiteChecks,
-    accountLines,
   };
+  vi.stubGlobal("document", realm.document);
   runInNewContext(source, realm);
   await (realm.__optionsInit as Promise<void>);
+  const press = async (selector: string, action: string) => {
+    const button = elements.get(selector)!.find((element) => element.attributes.get("data-status-action") === action);
+    await button?.listeners.get("click")?.();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  };
+  const submit = async (form: string, input: string, value: string) => {
+    elements.get(input)!.value = value;
+    await elements.get(form)!.listeners.get("submit")?.({ preventDefault() {} });
+  };
   return {
     elements,
+    opened,
+    press,
+    submit,
+    set status(next: Status) { status = next; },
+    set refuseWrites(next: boolean) { refuseWrites = next; },
     settingsWrites,
     languageWrites,
     dictionaryRequests,
@@ -135,6 +193,8 @@ async function createOptionsHarness(initialSites: string[] = [], initialWords: s
     get savedWords() { return savedWords; },
   };
 }
+
+afterEach(() => { vi.unstubAllGlobals(); });
 
 describe("extension options settings transport", () => {
   it("adds and removes a language to check through the server", async () => {
@@ -158,7 +218,7 @@ describe("extension options settings transport", () => {
   it("says how to get the languages when no server answers", async () => {
     const options = await createOptionsHarness([], [], true);
     expect(options.elements.get("#check-languages")!.children).toEqual([]);
-    expect(options.elements.get("#languages-status")!.textContent).toBe("Connect gloss to choose languages.");
+    expect(options.elements.get("#languages-status")!.textContent).toBe("Open gloss to choose languages.");
   });
 
   it("sends settings changes through the background operation", async () => {
@@ -189,43 +249,78 @@ describe("extension options settings transport", () => {
     expect(options.stored.checksOffSites).toEqual([]);
   });
 
-  it("lists saved dictionary words and removes one through the background", async () => {
-    const options = await createOptionsHarness([], ["recieve", "teh"]);
+  it("adds a word and removes one through the background", async () => {
+    const options = await createOptionsHarness([], ["Figma"]);
     const list = options.elements.get("#dictionary-words")!;
-
-    expect(list.children.map((item) => item.children[0]?.textContent)).toEqual(["recieve", "teh"]);
-    expect(list.hidden).toBe(false);
-    expect(options.elements.get("#no-dictionary-words")?.hidden).toBe(true);
-    expect(options.dictionaryRequests).toEqual([{ type: "dictionary.list" }]);
-
-    const remove = list.children[0]?.children[1];
-    expect(remove?.textContent).toBe("Remove");
-    expect(remove?.attributes.get("aria-label")).toBe("Remove recieve from your personal dictionary");
-    await remove?.listeners.get("click")?.();
-
-    expect(options.dictionaryRequests[1]).toEqual({ type: "dictionary.remove", word: "recieve" });
-    expect(options.savedWords).toEqual(["teh"]);
-    expect(options.elements.get("#dictionary-words")?.children.map((item) => item.children[0]?.textContent))
-      .toEqual(["teh"]);
-    expect(options.elements.get("#dictionary-status")?.textContent)
-      .toBe("Removed recieve from your personal dictionary.");
-
-    await options.elements.get("#dictionary-words")?.children[0]?.children[1]?.listeners.get("click")?.();
-
-    expect(options.dictionaryRequests[2]).toEqual({ type: "dictionary.remove", word: "teh" });
-    expect(options.elements.get("#dictionary-words")?.children).toEqual([]);
-    expect(options.elements.get("#dictionary-words")?.hidden).toBe(true);
-    expect(options.elements.get("#no-dictionary-words")?.hidden).toBe(false);
-    expect(options.elements.get("#dictionary-status")?.textContent)
-      .toBe("Removed teh from your personal dictionary.");
+    expect(options.elements.get("#no-dictionary-words")!.hidden).toBe(true);
+    await options.submit("#add-word", "#new-word", " Vercel ");
+    expect(options.savedWords).toEqual(["Figma", "Vercel"]);
+    expect(options.elements.get("#new-word")!.value).toBe("");
+    expect(list.children.map((item) => item.children[0].textContent)).toEqual(["Figma", "Vercel"]);
+    expect(list.children[0].children[1].attributes.get("aria-label")).toBe("Remove Figma");
+    await list.children[0].children[1].listeners.get("click")?.();
+    expect(options.savedWords).toEqual(["Vercel"]);
+    await list.children[0].children[1].listeners.get("click")?.();
+    expect(list.hidden).toBe(true);
+    expect(options.elements.get("#no-dictionary-words")!.hidden).toBe(false);
   });
 
-  it("shows a clear empty state when the personal dictionary has no words", async () => {
+  it("refuses two words and keeps them in the field", async () => {
     const options = await createOptionsHarness();
+    await options.submit("#add-word", "#new-word", "two words");
+    expect(options.savedWords).toEqual([]);
+    expect(options.elements.get("#new-word")!.value).toBe("two words");
+    expect(options.elements.get("#dictionary-problem")!.words).toContain("One word at a time");
+  });
 
-    expect(options.elements.get("#dictionary-words")?.children).toEqual([]);
-    expect(options.elements.get("#dictionary-words")?.hidden).toBe(true);
-    expect(options.elements.get("#no-dictionary-words")?.hidden).toBe(false);
-    expect(options.elements.get("#dictionary-status")?.textContent).toBe("");
+  it("says a word was not saved and saves it with Try again", async () => {
+    const options = await createOptionsHarness();
+    options.refuseWrites = true;
+    await options.submit("#add-word", "#new-word", "Vercel");
+    expect(options.elements.get("#dictionary-problem")!.words).toContain("Not saved");
+    options.refuseWrites = false;
+    await options.press("#dictionary-problem", "retry");
+    expect(options.savedWords).toEqual(["Vercel"]);
+    expect(options.elements.get("#dictionary-problem")!.children).toEqual([]);
+  });
+
+  it("turns checks off for a site from its name or its address", async () => {
+    const options = await createOptionsHarness();
+    await options.submit("#add-site", "#new-site", "https://www.example.com/page?x=1");
+    expect(options.stored.checksOffSites).toEqual(["www.example.com"]);
+    expect(options.elements.get("#off-sites")!.children[0].children[0].textContent).toBe("example.com");
+    await options.submit("#add-site", "#new-site", "not a site");
+    expect(options.stored.checksOffSites).toHaveLength(1);
+    expect(options.elements.get("#sites-problem")!.words).toContain("Not a site address");
+  });
+});
+
+describe("the connection line", () => {
+  const line = (options: Awaited<ReturnType<typeof createOptionsHarness>>) => options.elements.get("#connection")!;
+
+  it("says it is connected to gloss for Mac, with nothing to press", async () => {
+    const options = await createOptionsHarness();
+    expect(line(options).words).toContain("Connected to gloss for Mac");
+    expect(line(options).children[0].attributes.get("data-severity")).toBe("good");
+    expect(options.elements.get("#get-mac")!.hidden).toBe(true);
+    expect(options.elements.get("#checks-help")!.attributes.get("aria-label")).toContain("goes to gloss on this Mac");
+  });
+
+  it("says Not connected and opens the Mac app", async () => {
+    const options = await createOptionsHarness([], [], true);
+    expect(line(options).words).toContain("Not connected");
+    expect(line(options).children[0].attributes.get("data-severity")).toBe("warn");
+    expect(options.elements.get("#get-mac")!.hidden).toBe(false);
+    await options.press("#connection", "open-gloss");
+    expect(options.opened).toEqual(["mac"]);
+  });
+
+  it("never says Mac about another server", async () => {
+    const options = await createOptionsHarness([], [], false, { ok: true, origin: "https://gloss.example" });
+    expect(line(options).words).toContain("Connected to gloss.example");
+    expect(options.elements.get("#checks-help")!.attributes.get("aria-label")).toContain("goes to your gloss server");
+    expect(options.elements.get("#dictionary-help")!.attributes.get("aria-label")).toBe("gloss does not mark these words in this browser.");
+    expect(connectionProblem({ ok: false, error: "unreachable" }, false)).toEqual({ kind: "offline" });
+    expect(connectionProblem({ ok: false, error: "update_app" }, true)).toEqual({ kind: "update", target: "update_app" });
   });
 });

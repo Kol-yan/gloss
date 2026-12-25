@@ -91,6 +91,8 @@ export interface StoredWord {
   successStreak?: number;
   dailyShows?: number;
   consecutiveSessions?: number;
+  // The learner asked to see the word less often and the rest is not over.
+  resting?: boolean;
   status: WordStatus;
   band: FrequencyBand;
   rung: number;

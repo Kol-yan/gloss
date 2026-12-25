@@ -13,7 +13,7 @@
 
 .brand-word { color: var(--color-accent); font-weight: 600; }
 .brand-lockup { display: inline-flex; align-items: center; gap: 10px; color: var(--color-accent); }
-.brand-tile { display: block; width: 34px; height: 34px; border-radius: 50%; flex: none; }
+.brand-tile { display: block; width: 34px; height: 34px; flex: none; }
 .brand-name { font: 32px/1 "Brygada 1918", Georgia, serif; letter-spacing: -.04em; }
 
 /*
@@ -118,9 +118,11 @@
   }
 }
 
+/* The system theme, unless gloss for Mac chose another one (data-theme on the
+   page, src/features/appearance). */
 @media (prefers-color-scheme: dark) {
-  :root {
-    /* gloss-tokens:begin web-dark (generated from brand/tokens.json by brand/generate.mjs; edit the JSON) */
+  :root:not([data-theme="light"]) {
+    /* gloss-tokens:begin web-system-dark (generated from brand/tokens.json by brand/generate.mjs; edit the JSON) */
     --color-paper: #14191b;
     --color-paper-deep: #101517;
     --color-surface: #1a2124;
@@ -146,15 +148,54 @@
     --color-neutral-soft: #2a3438;
     --color-caution-mark: #d9962e;
     --color-error-mark: #e2705a;
-    /* gloss-tokens:end web-dark */
+    /* gloss-tokens:end web-system-dark */
     --color-glow: rgb(255 255 255 / 0.04);
   }
+}
+
+:root[data-theme="dark"] {
+  /* gloss-tokens:begin web-dark (generated from brand/tokens.json by brand/generate.mjs; edit the JSON) */
+  --color-paper: #14191b;
+  --color-paper-deep: #101517;
+  --color-surface: #1a2124;
+  --color-card: #1f282b;
+  --color-ink: #e9efef;
+  --color-ink-muted: #9fb1b7;
+  --color-line: #35444a;
+  --color-line-strong: #7f9298;
+  --color-accent: #8fd9cf;
+  --color-accent-strong: #a2e4db;
+  --color-accent-soft: #203e3b;
+  --color-on-accent: #102629;
+  --color-success: #7fd9b0;
+  --color-success-soft: #133528;
+  --color-caution: #f0b862;
+  --color-caution-soft: #3b2a10;
+  --color-error: #f2907c;
+  --color-error-soft: #412019;
+  --color-info: #8fbcf0;
+  --color-info-soft: #182c42;
+  --color-info-mark: #6aa5e6;
+  --color-neutral: #bccacf;
+  --color-neutral-soft: #2a3438;
+  --color-caution-mark: #d9962e;
+  --color-error-mark: #e2705a;
+  /* gloss-tokens:end web-dark */
+  --color-glow: rgb(255 255 255 / 0.04);
 }
 
 @layer base {
   html {
     color-scheme: light dark;
     -webkit-text-size-adjust: 100%;
+  }
+
+  html[data-theme="light"] {
+    color-scheme: light;
+  }
+
+  html[data-theme="dark"] {
+    color-scheme: dark;
   }
 
   body {

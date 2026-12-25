@@ -764,11 +764,11 @@ test("checks spelling with no signed-in session, applies a candidate, and keeps 
 
     const options = await second.context.newPage();
     await options.goto(`chrome-extension://${second.extensionId}/options.html`, { waitUntil: "domcontentloaded" });
-    await expect(options.getByRole("heading", { name: "Personal dictionary" })).toBeVisible();
+    await expect(options.getByRole("heading", { name: "Dictionary" })).toBeVisible();
     await expect(options.getByText("somthing", { exact: true })).toBeVisible();
     await expect(options.getByText("wrtten", { exact: true })).toBeVisible();
     await options.screenshot({ path: path.join(screenshotDirectory, "extension-personal-dictionary-options.png"), fullPage: true });
-    await options.getByRole("button", { name: "Remove wrtten from your personal dictionary" }).click();
+    await options.getByRole("button", { name: "Remove wrtten" }).click();
     await expect(options.getByText("wrtten", { exact: true })).toHaveCount(0);
 
     await restartedField.focus();
@@ -823,8 +823,8 @@ test("refreshes repeated spelling suggestions in open fields when dictionary wor
 
   const options = await instance.context.newPage();
   await options.goto(`chrome-extension://${instance.extensionId}/options.html`, { waitUntil: "domcontentloaded" });
-  await expect(options.getByRole("button", { name: "Remove somthing from your personal dictionary" })).toBeVisible();
-  await options.getByRole("button", { name: "Remove somthing from your personal dictionary" }).click();
+  await expect(options.getByRole("button", { name: "Remove somthing" })).toBeVisible();
+  await options.getByRole("button", { name: "Remove somthing" }).click();
   await page.bringToFront();
   await page.bringToFront();
   await page.locator("#apply").focus();
@@ -845,8 +845,8 @@ test("refreshes repeated spelling suggestions in open fields when dictionary wor
   await expect.poll(() => otherSite.locator("gloss-ui .gs-line").count(), { timeout: 30_000 }).toBe(1);
 
   await options.reload({ waitUntil: "domcontentloaded" });
-  await expect(options.getByRole("button", { name: "Remove wrtten from your personal dictionary" })).toBeVisible();
-  await options.getByRole("button", { name: "Remove wrtten from your personal dictionary" }).click();
+  await expect(options.getByRole("button", { name: "Remove wrtten" })).toBeVisible();
+  await options.getByRole("button", { name: "Remove wrtten" }).click();
   await page.bringToFront();
   await page.bringToFront();
   await page.locator("#apply").focus();
@@ -957,7 +957,7 @@ test("keeps My words highlights quiet on a static page and suspends while hidden
   const instance = await startPanelHarness("diagnostic", "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"></head><body><p>trulytyped appears on this static page.</p></body></html>");
   harness = instance;
   const page = instance.page;
-  const enabled = await instance.worker.evaluate(async () => {
+  const turnOn = () => instance.worker.evaluate(async () => {
     const chromeApi = (globalThis as typeof globalThis & {
       chrome: {
         tabs: {
@@ -969,7 +969,10 @@ test("keeps My words highlights quiet on a static page and suspends while hidden
     const [tab] = await chromeApi.tabs.query({ active: true, currentWindow: true });
     return tab?.id === undefined ? null : chromeApi.tabs.sendMessage(tab.id, { type: "highlight", on: true }, { frameId: 0 });
   });
-  expect(enabled).toMatchObject({ ok: true, highlight: { on: true } });
+  // The content script starts after the page has loaded; nobody listens before.
+  await expect(async () => {
+    expect(await turnOn()).toMatchObject({ ok: true, highlight: { on: true } });
+  }).toPass({ timeout: 10_000 });
   const layer = page.locator("gloss-marks .layer");
   await expect.poll(() => layer.locator(".box").count(), { timeout: 10_000 }).toBeGreaterThan(0);
 

@@ -5,6 +5,7 @@ import path from "node:path";
 import { chromium, expect, test, type BrowserContext, type Locator, type Page } from "@playwright/test";
 import { expectNoRawErrorText, waitForOnboardingHydration } from "./fixtures";
 import { BASE_URL, inviteUrl } from "./env";
+import { MOCK_DEFAULT_DELAY_MS } from "@/server/models/mock-provider";
 
 // The full newcomer path on the real stack: production build and mock providers.
 // The journey uses loopback-only guest access; separate tests cover the own-key
@@ -18,11 +19,26 @@ import { BASE_URL, inviteUrl } from "./env";
 // runtime; it is not a credential and never leaves the test process.
 const VISITOR_KEY = `sk-or-v1-${"journey".repeat(8)}`;
 
+// After a restart the new page can be visible before it reacts to a click: the
+// history marker of the earlier page is still there.
+async function openLevelStep(page: Page): Promise<void> {
+  const level = page.getByRole("radio", { name: /Intermediate/ });
+  await expect(async () => {
+    const start = page.getByRole("button", { name: "Get started" });
+    if (await start.isVisible()) await start.click({ timeout: 1_000 });
+    await expect(level).toBeVisible({ timeout: 1_000 });
+  }).toPass({ timeout: 15_000 });
+}
+
 const VIEWPORTS = [
   { width: 1280, height: 800 },
   { width: 390, height: 844 },
 ];
 const PREPARING_STATUS = /Preparing your practice|Your next exercise is getting ready|Getting your next word/i;
+
+// The same as FIRST_TASK_WAIT_MS in src/server/practice/sessions.ts, which
+// opens the database when it is imported.
+const FIRST_TASK_WAIT_MS = 6_000;
 
 async function launchJourney(viewport: { width: number; height: number }): Promise<{
   context: BrowserContext;
@@ -763,7 +779,7 @@ for (const viewport of VIEWPORTS) {
       expect((await initialGuest).status()).toBe(200);
       await waitForOnboardingHydration(page);
       await expect(page.getByRole("heading", { name: "Nice to meet you." })).toBeVisible();
-      await page.getByRole("button", { name: "Get started" }).click();
+      await openLevelStep(page);
       await page.getByRole("radio", { name: /Intermediate/ }).check();
       await page.getByLabel("Your language").selectOption("es");
 
@@ -786,7 +802,7 @@ for (const viewport of VIEWPORTS) {
       expect((await firstRestart).status()).toBe(200);
       await waitForOnboardingHydration(page);
       await expect(page.getByRole("heading", { name: "Nice to meet you." })).toBeVisible();
-      await page.getByRole("button", { name: "Get started" }).click();
+      await openLevelStep(page);
       await page.getByRole("radio", { name: /Intermediate/ }).check();
       await page.getByLabel("Your language").selectOption("es");
       await page.getByRole("button", { name: "Continue", exact: true }).click();
@@ -891,7 +907,10 @@ for (const viewport of VIEWPORTS) {
       await expect(checkAnswer).toBeVisible({ timeout: 90_000 });
       const firstTaskWaitMs = Date.now() - startedAt;
       if (isSlowModel) {
-        expect(firstTaskWaitMs).toBeGreaterThanOrEqual(20_000);
+        // A round waits a moment for its own task, then starts with a stand-in
+        // one instead of holding the learner until the slow model answers.
+        expect(firstTaskWaitMs).toBeGreaterThanOrEqual(FIRST_TASK_WAIT_MS);
+        expect(firstTaskWaitMs).toBeLessThan(MOCK_DEFAULT_DELAY_MS);
         const sessionId = await activeSessionId(page);
         const readiness = await page.evaluate(async (id) => {
           const response = await fetch(`/api/practice/sessions/${id}`);

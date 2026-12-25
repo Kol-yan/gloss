@@ -112,7 +112,7 @@ function harness(proofread: (args: Record<string, unknown>) => unknown = () => (
   status: "ready",
   suggestions: modelAnswers(),
   textHash: "fixture-hash",
-})) {
+}), readDictionary?: AutomaticCheckDeps["readDictionary"]) {
   const calls: Array<{ command: string; args: Record<string, unknown> }> = [];
   const handlers = new Map<string, (payload: unknown) => void>();
   const queue = new Map<number, { run: () => void; at: number }>();
@@ -134,6 +134,7 @@ function harness(proofread: (args: Record<string, unknown>) => unknown = () => (
     invoke: fakeInvoke as AutomaticCheckDeps["invoke"],
     listen: fakeListen as AutomaticCheckDeps["listen"],
     createWorker: fakeWorker,
+    readDictionary,
     timers: {
       setTimer: (run, ms) => {
         nextTimer += 1;
@@ -223,6 +224,26 @@ describe("the Mac check on the owner sample with four trailing spaces", () => {
     }
     expect(final.fixableIds).toContain("local-trailing");
     expect(final.fixableIds.every((id) => id.startsWith("local-"))).toBe(true);
+    h.stop.dispose();
+  });
+
+  it("takes a dictionary word out of the AI answer at once, without asking again", async () => {
+    const h = harness(undefined, async () => []);
+    h.emit(LOCAL_CHECK_EVENT, localRequest(TEXT));
+    h.runTimers();
+    await h.flush();
+    // A fix of the model that respells exactly one word.
+    const wrong = modelAnswers().find((item) => /^\p{L}+$/u.test(item.original) && /^\p{L}+$/u.test(item.replacement))!;
+    const shown = () => h.publishes().at(-1)!.suggestions.filter((item) => item.original === wrong.original && item.start === wrong.start);
+    expect(shown()).toHaveLength(1);
+    h.stop.setDictionary([wrong.original]);
+    await h.flush();
+    expect(shown()).toEqual([]);
+    expect(h.modelProofreads()).toHaveLength(1);
+    h.stop.setDictionary([]);
+    await h.flush();
+    expect(shown()).toHaveLength(1);
+    expect(h.modelProofreads()).toHaveLength(1);
     h.stop.dispose();
   });
 

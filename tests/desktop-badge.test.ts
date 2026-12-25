@@ -76,6 +76,25 @@ it("shows the checking ring while Rust says a model check is on its way, with th
   expect(badge.getAttribute("data-state")).toBe("count");
 });
 
+it("keeps the same running ring when the count comes in, so it does not jump", async () => {
+  vi.useFakeTimers();
+  const { badge, handlers } = await loadBadge();
+  handlers.get("badge-checking")!(true);
+  handlers.get("badge")!(0);
+  const [ring] = badge.queryAll(".gs-badge-arc");
+  handlers.get("badge")!(3);
+  handlers.get("badge-problem")!(true);
+  expect(badge.queryAll(".gs-badge-arc")).toEqual([ring]);
+  expect(badge.queryAll(".gs-badge-arc")[0]).toBe(ring);
+  expect(badge.queryAll(".gs-badge-num").map((node) => node.textContent)).toEqual(["3"]);
+  expect(badge.queryAll(".gs-badge-mark")).toHaveLength(0);
+  expect(badge.queryAll(".gs-badge-problem")).toHaveLength(1);
+  expect(ring.getAttribute("style")).toBe("pointer-events: none");
+  handlers.get("badge-checking")!(false);
+  await vi.advanceTimersByTimeAsync(WAIT_STAYS_MS);
+  expect(badge.queryAll(".gs-badge-arc")).toHaveLength(0);
+});
+
 it("stops turning at once when the badge moves to another field, whose first check shows at once", async () => {
   vi.useFakeTimers();
   const { badge, handlers } = await loadBadge();

@@ -6,7 +6,8 @@
 
 export type StatusSeverity = "warn" | "error" | "good";
 
-export type StatusActionId = "fallback" | "update-key" | "retry" | "open-microphone" | "open-models" | "open-gloss";
+export type StatusActionId = "fallback" | "update-key" | "retry" | "open-microphone" | "open-models" | "open-gloss"
+  | "copy-fix" | "open-accessibility" | "change-shortcut" | "open-update" | "open-login-items";
 
 export type StatusLineModel = {
   severity: StatusSeverity;
@@ -34,7 +35,30 @@ export type StatusProblem =
   | { kind: "device_unavailable" }
   | { kind: "copy_failed" }
   | { kind: "failed" }
-  | { kind: "copied"; reason?: string };
+  | { kind: "copied"; reason?: string }
+  | { kind: "text_not_changed"; canCopy: boolean }
+  // Shown in the row of the thing that has the problem, so none of these
+  // repeats its name.
+  | { kind: "permission_off"; permission: "microphone" | "accessibility"; settingsFailed?: boolean;
+    /** What macOS calls the settings section for access to other apps. */ section?: string;
+    /** False when dictation has no key. */ dictationKey?: boolean }
+  // Access to a few apps only, which macOS 27.3 and newer offer.
+  | { kind: "permission_partial"; dictationKey?: boolean }
+  | { kind: "shortcut_not_working"; reason: string }
+  | { kind: "new_version"; version: string }
+  // macOS keeps "Open at login" and has the last word on it.
+  | { kind: "login_item_off" }
+  | { kind: "login_item_refused" }
+  | { kind: "not_saved"; reason: string }
+  | { kind: "not_one_word" }
+  | { kind: "not_a_site" }
+  // What the browser extension is connected to: gloss for Mac, or the host
+  // name of another server.
+  | { kind: "connected"; to: "mac" | string }
+  | { kind: "connecting" }
+  | { kind: "not_connected"; reason: string; canOpen: boolean }
+  | { kind: "model_silent"; reason: string }
+  | { kind: "test_unfinished"; reason: string };
 
 /** While a pause says "no fallback is set", the person may add one at any
  * time. Hosts ask again after this long instead of waiting out the whole
@@ -64,6 +88,11 @@ export function pauseHoldUntilMs(
 /** How long good news such as "Copied" stays visible. */
 export const STATUS_GOOD_NEWS_MS = 4000;
 export const STATUS_MAX_WORDS = 5;
+
+function sentence(text: string): string {
+  const trimmed = text.trim();
+  return !trimmed || /[.!?]$/u.test(trimmed) ? trimmed : `${trimmed}.`;
+}
 
 export const STATUS_DOT_COLORS: Record<StatusSeverity, string> = {
   warn: "#b7791f",
@@ -233,6 +262,126 @@ export function statusLineFor(problem: StatusProblem, nowMs: number = Date.now()
         reason: problem.reason ?? "",
         autoHideMs: STATUS_GOOD_NEWS_MS,
       };
+    case "text_not_changed":
+      return {
+        severity: "error",
+        text: "Text not changed",
+        action: problem.canCopy ? { id: "copy-fix", label: "Copy fix" } : null,
+        reason: `gloss could not change the text here.${problem.canCopy ? " Copy the fix and paste it yourself." : ""}`,
+        autoHideMs: null,
+      };
+    case "permission_off": {
+      const microphone = problem.permission === "microphone";
+      return {
+        severity: "error",
+        text: problem.settingsFailed ? "Settings did not open" : "Off",
+        action: { id: microphone ? "open-microphone" : "open-accessibility", label: "Allow" },
+        reason: problem.settingsFailed
+          ? `Open System Settings, Privacy & Security, ${microphone ? "Microphone" : problem.section ?? "Accessibility"} yourself and allow gloss.`
+          : microphone ? "Dictation needs it to hear you."
+            : `gloss needs it to check text in other apps${problem.dictationKey === false ? "" : " and to hear the dictation key"}.`,
+        autoHideMs: null,
+      };
+    }
+    case "permission_partial":
+      return {
+        severity: "warn",
+        text: "Some apps",
+        action: { id: "open-accessibility", label: "Allow all apps" },
+        reason: `gloss stays off in the other apps, and ${problem.dictationKey === false ? "" : "the dictation key and "}pasting may not work.`,
+        autoHideMs: null,
+      };
+    case "new_version":
+      return {
+        severity: "good",
+        text: `Version ${problem.version} is out`,
+        action: { id: "open-update", label: "Update" },
+        reason: "Opens the download page. You install it yourself.",
+        autoHideMs: null,
+      };
+    case "login_item_off":
+      return {
+        severity: "warn",
+        text: "Off in macOS",
+        action: { id: "open-login-items", label: "Open System Settings" },
+        reason: "It was turned off in System Settings, General, Login Items. Turn it on there.",
+        autoHideMs: null,
+      };
+    case "login_item_refused":
+      return {
+        severity: "warn",
+        text: "Not saved",
+        action: { id: "open-login-items", label: "Open System Settings" },
+        reason: "macOS did not accept the change. Make it in System Settings, General, Login Items.",
+        autoHideMs: null,
+      };
+    case "shortcut_not_working":
+      return {
+        severity: "error",
+        text: "Not working",
+        action: { id: "change-shortcut", label: "Change" },
+        reason: sentence(problem.reason),
+        autoHideMs: null,
+      };
+    // The previous choice stays in place, so gloss still works.
+    case "not_saved":
+      return {
+        severity: "warn",
+        text: "Not saved",
+        action: { id: "retry", label: "Try again" },
+        reason: sentence(problem.reason),
+        autoHideMs: null,
+      };
+    case "not_one_word":
+      return {
+        severity: "warn",
+        text: "One word at a time",
+        action: null,
+        reason: "A dictionary word has letters only: no spaces and no numbers.",
+        autoHideMs: null,
+      };
+    case "not_a_site":
+      return {
+        severity: "warn",
+        text: "Not a site address",
+        action: null,
+        reason: "Write it the way the browser shows it, such as example.com.",
+        autoHideMs: null,
+      };
+    case "connected":
+      return {
+        severity: "good",
+        text: problem.to === "mac" ? "Connected to gloss for Mac" : `Connected to ${problem.to}`,
+        action: null,
+        reason: problem.to === "mac" ? "" : "The text you check goes to this server.",
+        autoHideMs: null,
+      };
+    case "connecting":
+      return { severity: "warn", text: "Connecting to gloss for Mac", action: null, reason: "", autoHideMs: null };
+    case "not_connected":
+      return {
+        severity: "warn",
+        text: "Not connected",
+        action: problem.canOpen ? { id: "open-gloss", label: "Open gloss" } : null,
+        reason: sentence(problem.reason),
+        autoHideMs: null,
+      };
+    case "model_silent":
+      return {
+        severity: "error",
+        text: "Did not answer",
+        action: { id: "retry", label: "Try again" },
+        reason: `${sentence(problem.reason)} Try again or pick another model.`,
+        autoHideMs: null,
+      };
+    case "test_unfinished":
+      return {
+        severity: "warn",
+        text: "Test didn't finish",
+        action: { id: "retry", label: "Try again" },
+        reason: sentence(problem.reason),
+        autoHideMs: null,
+      };
   }
 }
 
@@ -249,24 +398,51 @@ export function statusKeepsIconDot(model: StatusLineModel | null): boolean {
 
 export const STATUS_LINE_CSS = [
   ".st-line { display: flex; align-items: center; gap: 8px; box-sizing: border-box; width: 100%; min-height: 28px;",
-  "  margin-top: 8px; padding-top: 8px; border-top: 1px solid #eeebe6; font-size: 13px; line-height: 1.4; color: #203139; }",
+  "  margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--st-hair, #eeebe6); font-size: 13px; line-height: 1.4; color: var(--st-ink, #203139); }",
   ".st-line.is-bare { margin-top: 0; padding-top: 0; border-top: 0; }",
-  ".st-dot { width: 8px; height: 8px; flex: none; border-radius: 50%; background: #b7791f; }",
-  ".st-line[data-severity=\"error\"] .st-dot { background: #a03a26; }",
-  ".st-line[data-severity=\"good\"] .st-dot { background: #0a665f; }",
+  // In the row of the thing that has the problem: as wide as its words.
+  ".st-line.is-row { display: inline-flex; width: auto; max-width: 100%; min-height: 24px; margin: 0; padding: 0; border: 0; }",
+  // One message at a time in the suggestion window: what the last click did
+  // comes first, and a lasting problem returns after it. The problem line also
+  // replaces the sentence that would say the same thing above it.
+  ".gs-window:has(> .gs-status) > .st-line, .gs-window:has(> .st-line.is-last-click) > .st-line:not(.is-last-click) { display: none; }",
+  ".gs-window:has(> .st-line) > .gs-empty:not(:has(button, .gs-spin)) { display: none; }",
+  ".st-dot { display: inline-block; width: 8px; height: 8px; flex: none; border-radius: 50%; background: var(--st-warn, #b7791f); }",
+  ".st-dot.is-error, .st-line[data-severity=\"error\"] .st-dot { background: var(--st-error, #a03a26); }",
+  ".st-line[data-severity=\"good\"] .st-dot { background: var(--st-good, #0a665f); }",
   ".st-text { min-width: 0; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }",
   ".st-action { display: inline-flex; align-items: center; flex: none; min-height: 24px; box-sizing: border-box; border: 0;",
-  "  padding: 2px 0; background: transparent; color: #0a665f; font: inherit; font-size: 13px; font-weight: 600;",
+  "  padding: 2px 0; background: transparent; color: var(--st-action, #0a665f); font: inherit; font-size: 13px; font-weight: 600;",
   "  white-space: nowrap; cursor: pointer; }",
   ".st-action:hover:not(:disabled) { background: transparent; border-color: transparent; text-decoration: underline; text-underline-offset: 2px; }",
-  ".st-action:focus-visible, .st-q:focus-visible { outline: 2px solid #0d7a72; outline-offset: 2px; }",
+  ".st-action:focus-visible, .st-q:focus-visible { outline: 2px solid var(--st-action, #0d7a72); outline-offset: 2px; }",
   ".st-sp { flex: 1; }",
   ".st-q { display: inline-grid; place-items: center; flex: none; width: 16px; height: 16px; box-sizing: border-box; padding: 0;",
-  "  border-radius: 50%; border: 1px solid #8a9aa0; background: transparent; color: #51656e; font: 700 10px system-ui; cursor: help; }",
+  "  border-radius: 50%; border: 1px solid var(--st-q-edge, #8a9aa0); background: transparent; color: var(--st-q, #51656e); font: 700 10px system-ui; cursor: help; }",
   ".st-line.is-dark { border-top: 0; margin-top: 0; padding-top: 0; color: #fff; }",
   ".st-line.is-dark .st-action { color: #8fe0d4; }",
   ".st-line.is-dark .st-q { border-color: #8a9aa0; color: #cfd8db; }",
 ].join("\n");
+
+function escapeHtml(text: string): string {
+  return text.replace(/&/gu, "&amp;").replace(/</gu, "&lt;").replace(/>/gu, "&gt;").replace(/"/gu, "&quot;");
+}
+
+/** The same line as HTML text, for the settings pages, which are built from
+ * strings. It sits in the row that has the problem; its "?" is the one the
+ * settings pages use everywhere. `actionData` names what the action is for. */
+export function statusRowHtml(model: StatusLineModel, actionData: Record<string, string> = {}): string {
+  const data = Object.entries(actionData).map(([name, value]) => ` data-${name}="${escapeHtml(value)}"`).join("");
+  const reason = escapeHtml(model.reason);
+  return `<span class="st-line is-row" role="status" data-severity="${model.severity}"><i class="st-dot" aria-hidden="true"></i>` +
+    `<span class="st-text">${escapeHtml(model.text)}</span>` +
+    (model.action ? `<button type="button" class="st-action" data-status-action="${model.action.id}"${data}>${escapeHtml(model.action.label)}</button>` : "") +
+    (reason ? `<span class="q" tabindex="0" role="note" aria-label="${reason}">?<span class="tb" role="tooltip">${reason}</span></span>` : "") +
+    `</span>`;
+}
+
+/** The dot beside a section or tab name whose page holds a problem. */
+export const PROBLEM_DOT_HTML = `<i class="st-dot is-error" role="img" aria-label="needs attention"></i>`;
 
 type Doc = {
   createElement(tag: string): Element;

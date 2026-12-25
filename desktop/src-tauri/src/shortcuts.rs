@@ -5,6 +5,7 @@ use std::str::FromStr;
 use tauri::{AppHandle, Manager};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutEvent, ShortcutState};
 
+use crate::settings::dictation_key_is_off;
 use crate::state::{AppState, lock};
 use crate::{check, dictation, push_to_talk};
 
@@ -31,8 +32,8 @@ pub fn parse(accelerator: &str) -> Result<Shortcut, String> {
 pub fn apply(app: &AppHandle, check_accelerator: &str, dictation_accelerator: &str) -> Result<(), String> {
     let check = parse(check_accelerator)?;
     // A bare right-side modifier is watched by the native monitor, not
-    // registered as an ordinary global shortcut.
-    if push_to_talk::dedicated_keycode(dictation_accelerator).is_some() {
+    // registered as an ordinary global shortcut. "Off" has no key at all.
+    if dictation_key_is_off(dictation_accelerator) || push_to_talk::dedicated_keycode(dictation_accelerator).is_some() {
         return apply_one(app, check, None);
     }
     let dictate = parse(dictation_accelerator)?;
@@ -216,6 +217,15 @@ mod tests {
         assert_eq!(label_for("RightControl", true), "Right Control");
         assert!(parse("RightCommand").is_err(), "a bare modifier is not a global shortcut");
         assert_eq!(label("Control+Alt+G"), "⌃⌥G");
+    }
+
+    #[test]
+    fn off_is_no_key_to_register_or_watch() {
+        use crate::settings::DICTATION_OFF;
+        assert!(dictation_key_is_off(DICTATION_OFF));
+        assert!(parse(DICTATION_OFF).is_err(), "it must not become a global shortcut");
+        assert_eq!(push_to_talk::dedicated_keycode(DICTATION_OFF), None);
+        assert_eq!(label(DICTATION_OFF), "Off");
     }
 
     #[test]

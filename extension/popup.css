@@ -32,6 +32,7 @@ body {
 
 header { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .brand-lockup { display: inline-flex; align-items: center; gap: 9px; }
+/* A scaled PNG: the round cut removes its soft edge on a sharp screen. */
 .brand-tile { display: block; width: 28px; height: 28px; border-radius: 50%; }
 .brand-name { color: var(--accent); font-size: 24px; font-weight: 650; letter-spacing: -0.01em; }
 .brand-word { color: var(--accent); font-weight: 600; }
@@ -77,9 +78,10 @@ input[role="switch"]:checked { background: var(--accent); }
 input[role="switch"]:checked::after { transform: translateX(17px); }
 input[role="switch"]:disabled { cursor: default; opacity: 0.45; }
 
+/* The system theme, or the one chosen in gloss for Mac (data-theme, lib/theme.mjs). */
 @media (prefers-color-scheme: dark) {
-  :root {
-    /* gloss-tokens:begin popup-dark (generated from brand/tokens.json by brand/generate.mjs; edit the JSON) */
+  :root:not([data-theme="light"]) {
+    /* gloss-tokens:begin popup-system-dark (generated from brand/tokens.json by brand/generate.mjs; edit the JSON) */
     --paper: #18272c;
     --card: #203139;
     --ink: #e9efed;
@@ -89,8 +91,26 @@ input[role="switch"]:disabled { cursor: default; opacity: 0.45; }
     --accent-strong: #a2e4db;
     --accent-soft: #203e3b;
     --on-accent: #102629;
-    /* gloss-tokens:end popup-dark */
+    /* gloss-tokens:end popup-system-dark */
     color-scheme: dark;
     --switch-off: #637776;
   }
+}
+
+:root[data-theme="light"] { color-scheme: light; }
+
+:root[data-theme="dark"] {
+  /* gloss-tokens:begin popup-dark (generated from brand/tokens.json by brand/generate.mjs; edit the JSON) */
+  --paper: #18272c;
+  --card: #203139;
+  --ink: #e9efed;
+  --ink-muted: #c0cdcc;
+  --line: #526462;
+  --accent: #8fd9cf;
+  --accent-strong: #a2e4db;
+  --accent-soft: #203e3b;
+  --on-accent: #102629;
+  /* gloss-tokens:end popup-dark */
+  color-scheme: dark;
+  --switch-off: #637776;
 }

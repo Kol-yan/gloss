@@ -28,6 +28,8 @@ import {
   SuggestionDecisionResponse,
   TranscribeResponse,
   CheckLanguagesResponse,
+  AppearanceBody,
+  DictionaryResponse,
   CheckMemoryState,
   CheckMemoryDismissed,
   WordsResponse,
@@ -35,6 +37,7 @@ import {
   type ApiErrorCode,
   type CreateExpressionRequest,
   type DetectSentenceRequest,
+  type DictionaryRequest,
   type RecordMistakeRequest,
   type SuggestionDecision,
   type WritingEvidenceRequest,
@@ -344,6 +347,19 @@ export function detectGated(
 /** Saves the languages writing checks cover, for every app of this learner. */
 export function saveCheckLanguages(languages: readonly string[]) {
   return call("/api/ai-settings/check-languages", { ...postJson({ languages }), method: "PUT" }, CheckLanguagesResponse);
+}
+
+/** The dictionary this computer's gloss keeps; other servers have none. */
+export function getAppearance() {
+  return call("/api/ai-settings/appearance", { method: "GET" }, AppearanceBody);
+}
+
+export function getDictionary() {
+  return call("/api/ai-settings/dictionary", { method: "GET" }, DictionaryResponse);
+}
+
+export function changeDictionary(change: DictionaryRequest) {
+  return call("/api/ai-settings/dictionary", postJson(change), DictionaryResponse);
 }
 
 // Check-memory endpoints (wave 4): revisions and dismissal keys travel

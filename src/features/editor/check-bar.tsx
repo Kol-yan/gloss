@@ -98,9 +98,6 @@ export function CheckBar({
       {localCheckStatus === "starting" ? (
         <p role="status" className="mb-2 text-sm leading-snug text-ink-muted">Starting on-device checks…</p>
       ) : null}
-      {detectStatus === "scanning" ? (
-        <p role="status" className="mb-2 text-sm leading-snug text-ink-muted">Looking for sentences to improve…</p>
-      ) : null}
       {detectStatus === "quota" ? (
         <p role="status" className="mb-2 flex items-start gap-1.5 text-sm leading-snug text-caution">
           <AlertIcon size={16} className="mt-0.5 shrink-0" />

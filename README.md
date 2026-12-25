@@ -9,7 +9,7 @@ the wording worth learning and brings it back until you use it yourself.
 
 Free grammar checks on your device · Open source · Your own AI key or a local model
 
-<img src="docs/screenshots/editor.png" alt="The editor: three mistakes underlined in an email, with a fix and a reason for each" width="830">
+<img src="docs/screenshots/check.png" alt="An email in the browser: four mistakes are underlined, and a small card offers have instead of has" width="830">
 
 ## What it does
 
@@ -20,6 +20,8 @@ and suggests more precise wording. It can check six languages besides English.
 **Takes dictation.** In the Mac app, hold a key, speak, and clean text lands where
 you were typing.
 
+<img src="public/landing/tile-dictate.png" alt="The dictation bar: the words as you say them, the time and the sound level" width="380">
+
 **Helps you learn, if you want.** Save words from your writing. In short practice
 rounds you recognize a word, recall it, then use it in your own sentence.
 
@@ -27,7 +29,7 @@ rounds you recognize a word, recall it, then use it in your own sentence.
 
 A word becomes Active only after you use it yourself twice, at least 3 days apart.
 
-<img src="docs/screenshots/my-words.png" alt="My words: saved expressions with their status, pronunciation and progress" width="830">
+<img src="docs/screenshots/my-words.png" alt="My words: what to learn next, why, how it sounds and how often you have used it yourself" width="830">
 
 ## Status
 

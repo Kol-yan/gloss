@@ -16,6 +16,10 @@ const EXTENSION_BROWSERS: &[&str] = &[
     "Arc",
 ];
 
+pub fn dictation_key_is_off(shortcut: &str) -> bool {
+    shortcut == "Off"
+}
+
 #[derive(Debug, Clone)]
 pub struct Settings {
     pub server_url: String,

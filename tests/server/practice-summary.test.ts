@@ -185,6 +185,7 @@ describe("practice summary words", () => {
         beforeStatus: "ready",
         status: "hidden",
         comesBackText: "Hidden from practice",
+        note: "Hidden from practice",
         checked: true,
       });
       expect(finish.words![1]).toMatchObject({

@@ -2,6 +2,8 @@ import type { Metadata, Viewport } from "next";
 import { AppHeader } from "@/components/app-header";
 import { AccessBootstrap } from "@/components/invite-required";
 import { resolveMetadataBase } from "@/lib/public-url";
+import { FollowMacAppearance } from "@/features/appearance/follow-mac";
+import { APPEARANCE_SCRIPT } from "@/features/appearance/theme";
 import "./globals.css";
 
 export const metadata: Metadata = {
@@ -20,7 +22,11 @@ export const viewport: Viewport = {
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en" className="antialiased">
+    // The script below may set data-theme before React starts.
+    <html lang="en" className="antialiased" suppressHydrationWarning>
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: APPEARANCE_SCRIPT }} />
+      </head>
       <body className="flex h-dvh flex-col">
         <a
           href="#content"
@@ -30,6 +36,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         </a>
         <AppHeader />
         <AccessBootstrap />
+        <FollowMacAppearance />
         {/* relative: hidden screen-reader text stays inside this scroller, or it gives the page a second scrollbar */}
         <main id="content" className="relative min-h-0 flex-1 overflow-y-auto">
           {children}

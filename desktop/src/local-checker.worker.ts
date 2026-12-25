@@ -1,5 +1,5 @@
 // Keeps Harper WASM off the settings window's main thread.
-import { checkLocalText } from "./local-checker";
+import { checkLocalText, loadLocalChecker } from "./local-checker";
 import type { Suggestion } from "../../src/shared/contracts";
 
 type Request = { id: number; text: string };
@@ -7,7 +7,7 @@ type Response = Request & { suggestions: Suggestion[]; ok: boolean };
 
 const scope = self as unknown as {
   onmessage: ((event: MessageEvent<Request>) => void) | null;
-  postMessage: (message: Response) => void;
+  postMessage: (message: Response | { ready: true }) => void;
 };
 
 scope.onmessage = async ({ data }) => {
@@ -17,3 +17,6 @@ scope.onmessage = async ({ data }) => {
     scope.postMessage({ ...data, suggestions: [], ok: false });
   }
 };
+
+// The next text tries again and says when the checker cannot load.
+void loadLocalChecker().then(() => scope.postMessage({ ready: true }), () => undefined);
