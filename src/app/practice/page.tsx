@@ -51,5 +51,9 @@ async function PracticePageContent({ searchParams }: { searchParams: SearchParam
   }
   const expressionId = typeof query.expression === "string" ? query.expression : undefined;
 
-  return <PracticeSession initialFixture={fixture} expressionId={expressionId} />;
+  // Next up sends its words as one list. A foreign or broken id in it is
+  // ignored later, so a stale link still opens practice.
+  const expressionIds = typeof query.expressions === "string" ? query.expressions.split(",") : undefined;
+
+  return <PracticeSession initialFixture={fixture} expressionId={expressionId} expressionIds={expressionIds} />;
 }

@@ -4,6 +4,7 @@ import {
   practiceFixtureExercises,
   type PracticeFixtureName,
 } from "@/lib/practice-session-fixtures";
+import { requestedPracticeWords } from "@/components/practice-session";
 import { livePracticeSessionClient } from "@/lib/practice-session-client";
 import { forgetProviderKey, saveProviderKey, setCurrentSession } from "@/features/api/access-store";
 import type {
@@ -367,5 +368,21 @@ describe("local practice fixture client", () => {
       "preparing", "recognise", "meaning", "gap", "recall", "correct", "wrong", "end", "waiting", "error",
     ];
     for (const name of names) expect(createFixturePracticeClient(name)).toBeDefined();
+  });
+});
+
+describe("the words asked for in the page address", () => {
+  const one = "11111111-1111-4111-8111-111111111111";
+  const two = "22222222-2222-4222-8222-222222222222";
+
+  it("sends a list as a list, without broken or repeated ids", () => {
+    expect(requestedPracticeWords(undefined, [one, "broken", two, one, ""])).toEqual({ expressionIds: [one, two] });
+    expect(requestedPracticeWords(undefined, Array.from({ length: 12 }, () => crypto.randomUUID()))).toMatchObject({ expressionIds: { length: 8 } });
+  });
+
+  it("keeps the single word and ignores an address with nothing usable", () => {
+    expect(requestedPracticeWords(one)).toEqual({ expressionId: one });
+    expect(requestedPracticeWords(one, ["broken"])).toEqual({ expressionId: one });
+    expect(requestedPracticeWords("broken", [])).toBeUndefined();
   });
 });
