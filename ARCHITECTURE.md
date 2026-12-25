@@ -285,6 +285,8 @@ The model does not return independent fragment edits. For each sentence with a
 definite mistake it returns the whole corrected sentence, with every fix applied
 together, and a short note per fix. Optional style and expression suggestions
 travel separately as `improvements` and are never mixed into the correction.
+In the same answer, `rewrites` holds a clearer version of each sentence that is
+heavy, unclear or unnatural, with a reason. There is no second request.
 
 The server compares each original sentence with its corrected version word by
 word (deterministic code in `src/server/proofread/diff.ts`), merges differences
@@ -294,7 +296,20 @@ shares with it. Applying every error suggestion of a sentence, in any order,
 gives exactly the corrected sentence, so checking the corrected text again finds
 nothing new. A sentence is kept with all of its fixes or none. Improvements are
 located as exact fragments of the original and dropped when they overlap an error
-fix. A "verify" mode (a server option for re-checking corrected text; no API route
+fix.
+
+A rewrite becomes one `style` suggestion over its whole sentence, in English
+only. The model starts from the corrected sentence, and
+`src/server/proofread/rewrites.ts` drops a rewrite that changes numbers, names,
+negation, strength ("must", "should", "may"), doubt, politeness, people, time or
+a link, or that differs by a word or two only. When in doubt it is dropped.
+Clients recognize a rewrite by its range (`isSentenceRewrite`). A correction goes
+first: `mergeCheckSuggestions` holds AI wording back while a correction touches
+it. After the corrections are accepted, `derive` moves the rewrite onto the
+corrected sentence without a request; after they are dismissed it shows as it
+is. Dismissing a rewrite hides every later rewrite of that exact sentence.
+
+A "verify" mode (a server option for re-checking corrected text; no API route
 uses it yet) reports errors only: a sentence that comes back unchanged has no
 suggestions.
 
@@ -544,9 +559,15 @@ After a verified application, the client derives the new sentence's answer
 from the previous one and tells the engine which exact ranges changed. The
 engine rebases surviving fixes if it holds the source answer. A dismissal uses
 a keyed identity for the fix and exact sentence, independent of settings.
+A dismissed rewrite has one identity per sentence, whatever its wording.
 Dismissals have no age or count limit. Open clients hiding or showing fixes
 share a revision and read only changed keys to synchronize their display.
 These operations require neither model calls nor budget reservations.
+
+When the proofreading prompt changes, answers of the version before it stay
+readable. A memory-only lookup returns them and lists their positions in
+`outdated`. The client shows them and adds such sentences only to a request that
+leaves anyway and has room; the server then replaces each answer once.
 
 The database holds keyed identifiers and AES-GCM ciphertext. Each row's
 encryption key also depends on the input sentence. The separate cache key is

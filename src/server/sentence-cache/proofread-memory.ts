@@ -13,11 +13,9 @@ import { ModelNotConfiguredError, UnknownModelError } from "../models/errors";
 import { PROOFREAD_ROLE } from "../models/roles";
 import { requireTextEpoch, textEpoch } from "../privacy/text-epoch";
 import { readCheckLanguages } from "../proofread/check-languages";
-import { PROOFREAD_PROMPT_VERSION } from "../proofread/prompt";
-import { PROOFREAD_JSON_SCHEMA, type ProofreadOutput } from "../proofread/schema";
-import { resolveSentenceAnswers } from "../proofread/sentence-results";
+import type { ProofreadOutput } from "../proofread/schema";
+import { proofreadContexts, resolveSentenceAnswers } from "../proofread/sentence-results";
 import { deriveSentenceResult } from "./index";
-import { sentenceContexts } from "./context";
 import { decisionsRevision, filterDismissedFixes } from "./decisions";
 
 type ContextDeps = { db?: DatabaseSync; config?: AppConfig; providerAccess?: ProviderAccess };
@@ -34,9 +32,7 @@ export function proofreadMemoryContext(learner: Learner, deps: ContextDeps = {})
     const route = resolveTextRoute(access, config, PROOFREAD_ROLE.tier, db);
     const byok = access.apiKey !== undefined;
     const { primary } = selectTextModelRoute(route, "proofread", byok ? "byok" : "hosted", db);
-    return sentenceContexts(db, learner.id, "proofread", byok, {
-      provider: primary.provider, model: primary.model, mode: "check",
-    }, ["proofread", PROOFREAD_PROMPT_VERSION, PROOFREAD_JSON_SCHEMA, primary.baseUrl]);
+    return proofreadContexts(db, learner.id, byok, primary, "check");
   } catch (error) {
     if (!(error instanceof ModelNotConfiguredError || error instanceof UnknownModelError)) throw error;
     return undefined;
@@ -73,7 +69,8 @@ export function recordAppliedFix(learner: Learner, input: CheckMemoryAppliedRequ
     throw new ConflictError();
   }
   const source = [{ index: 0, start: 0, end: before.length, text: before }];
-  return deriveSentenceResult<ProofreadOutput>({ db, learnerId: learner.id, epoch, ...contexts },
+  const derive = (places: { context: string; legacyContext?: string }) => deriveSentenceResult<ProofreadOutput>(
+    { db, learnerId: learner.id, epoch, stillCurrent: contexts.stillCurrent, ...places },
     before, target[0].text, (answer) => {
       const visible = filterDismissedFixes(db, learner.id, source, resolveSentenceAnswers(source, [answer], "check"));
       const rebased = visible.flatMap((fix) => {
@@ -81,6 +78,9 @@ export function recordAppliedFix(learner: Learner, input: CheckMemoryAppliedRequ
         if (!moved || moved.start < target[0].start || moved.end > target[0].end) return [];
         return [{ ...moved, start: moved.start - target[0].start, end: moved.end - target[0].start }];
       });
-      return { corrections: [], improvements: [], rebased };
+      return { corrections: [], rewrites: [], improvements: [], rebased };
     });
+  const { context, legacyContext, previous } = contexts;
+  // A sentence known only from the previous prompt stays an answer of that prompt.
+  return derive({ context, legacyContext }) || (previous !== undefined && derive(previous));
 }

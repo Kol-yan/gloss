@@ -215,7 +215,10 @@ table in
 | `openai/gpt-oss-120b`, range of listed providers | 0.03–0.35 | 0.107–0.95 |
 | `openai/gpt-oss-120b`, bound used for reservations | 0.70 | 1.90 |
 
-The proofreading prompt is measured on its own corpus. In the committed run
+The proofreading prompt is measured on its own corpus. The current version is
+[`proofread-v10`](../eval/results/2026-12-24-proofread-v10.md), which adds clearer
+versions of heavy sentences; its live run is still to be done. In the last
+measured run
 [`proofread-v9`](../eval/results/2026-11-03-proofread-v9.md):
 
 - 28 of 29 planted errors were found;

@@ -62,6 +62,18 @@ const WORD = /[\p{L}\p{M}\p{N}]+(?:['’‐‑-][\p{L}\p{M}\p{N}]+)*/gu;
 /** One request to the proofreader. `text` is `sentences` joined by single spaces. */
 export type CheckBatch = { text: string; sentences: string[] };
 
+/**
+ * A rewrite: AI wording that replaces its whole sentence. It is recognized by
+ * its range, so it needs no field of its own in stored or older data.
+ */
+export function isSentenceRewrite(
+  fix: Pick<Suggestion, "source" | "origin" | "category" | "start" | "end">,
+  sentence: Pick<Sentence, "start" | "end">,
+): boolean {
+  return fix.source === "ai" && fix.origin !== "learning" && fix.category === "style"
+    && fix.start === sentence.start && fix.end === sentence.end && fix.end > fix.start;
+}
+
 /** A model fix in document coordinates. `remoteId` is the id the model gave it. */
 export type CheckResult = { suggestion: Suggestion; remoteId: string; textHash?: string };
 
@@ -124,6 +136,9 @@ export class SentenceCheckSession {
   private readonly inFlight = new Set<string>();
   private readonly reading = new Set<string>();
   private readonly failed = new Set<string>();
+  // Answered from before the last change of the check: shown, and sent once
+  // more when a request with room leaves anyway.
+  private readonly outdated = new Set<string>();
   // Decision keys the user dismissed. Session-wide: a dismissed fix stays
   // hidden in every later result and in answers that arrive late.
   private readonly dismissed = new Set<string>();
@@ -200,6 +215,7 @@ export class SentenceCheckSession {
       length = next;
     }
     if (picked.length === 0) return null;
+    if (!memoryOnly && this.outdated.size > 0) length = this.addOutdated(positions, covered, picked, length, isAllowed);
     const batch: CheckBatch = { text: picked.join(" "), sentences: picked };
     const keys = picked.map(sentenceKey);
     this.outstanding.set(batch, { keys, memoryOnly });
@@ -208,12 +224,42 @@ export class SentenceCheckSession {
     return batch;
   }
 
+  // Fills the rest of a request with outdated sentences of the same text. It
+  // never starts a request for them.
+  private addOutdated(
+    positions: readonly Sentence[],
+    covered: ReadonlySet<number>,
+    picked: string[],
+    length: number,
+    isAllowed?: (sentence: string, occurrence: number, position: Sentence) => boolean,
+  ): number {
+    const seen = new Set(picked.map(sentenceKey));
+    const occurrences = new Map<string, number>();
+    let total = length;
+    for (const position of positions) {
+      const { text: sentence } = position;
+      const key = sentenceKey(sentence);
+      const occurrence = occurrences.get(sentence) ?? 0;
+      occurrences.set(sentence, occurrence + 1);
+      if (!this.outdated.has(key) || this.inFlight.has(key) || seen.has(key)) continue;
+      if (!isModelCheckable(sentence) || !covered.has(position.start)) continue;
+      if (isAllowed && !isAllowed(sentence, occurrence, position)) continue;
+      if (picked.length >= CHECK_BATCH_MAX_SENTENCES) break;
+      if (total + 1 + sentence.length > CHECK_BATCH_MAX_TEXT_LENGTH) continue;
+      seen.add(key);
+      picked.push(sentence);
+      total += 1 + sentence.length;
+    }
+    return total;
+  }
+
   /**
    * Stores the answer for a batch. Suggestions must be ranges into `batch.text`;
    * each one is kept only when it is valid and lies inside one sentence, and is
    * rebased to that sentence. `unknown` holds zero-based indices of sentences
    * the engine did not know (a cache-only lookup): they leave the in-flight set,
    * no answer is stored for them, and a later text change may send them.
+   * `outdated` holds indices whose answer predates the last change of the check.
    * Returns false when the batch is stale.
    */
   complete(
@@ -221,6 +267,7 @@ export class SentenceCheckSession {
     suggestions: readonly Suggestion[],
     textHash?: string,
     unknown: readonly number[] = [],
+    outdated: readonly number[] = [],
   ): boolean {
     const reservation = this.outstanding.get(batch);
     if (!reservation) return false;
@@ -263,6 +310,8 @@ export class SentenceCheckSession {
       // A sentence with no fix is still an answer: it is not sent again.
       this.answers.set(key, { fixes: fixes[index], textHash });
       this.failed.delete(key);
+      if (memoryOnly && outdated.includes(index)) this.outdated.add(key);
+      else this.outdated.delete(key);
     });
     this.outstanding.delete(batch);
     return true;
@@ -292,6 +341,7 @@ export class SentenceCheckSession {
     this.inFlight.clear();
     this.reading.clear();
     this.failed.clear();
+    this.outdated.clear();
     this.outstanding.clear();
     if (!options.keepDismissals) this.dismissed.clear();
   }
@@ -435,6 +485,8 @@ export class SentenceCheckSession {
     const busy = memoryOnly ? this.reading : this.inFlight;
     for (const key of keys) {
       busy.delete(key);
+      // An answer that is already shown is not asked about again after a failure.
+      if (failed) this.outdated.delete(key);
       if (failed && !memoryOnly && !this.answers.has(key)) this.failed.add(key);
     }
     this.outstanding.delete(batch);
@@ -446,16 +498,28 @@ export class SentenceCheckSession {
  * - A local fix that is the same edit as a model fix is kept (it stays a local,
  *   bulk-safe fix) and the model copy is dropped.
  * - A local fix whose span disagrees with a model fix is dropped: the model wins.
+ * - A fix of a mistake goes before AI wording about the same words. The wording
+ *   waits: it shows once the fix is accepted or dismissed, so it never hides
+ *   a mistake and there is one thing to decide at a time.
  * - Unrelated local fixes, spacing and Learning items pass through unchanged.
+ * A fix `dismissed` names is gone, and so is the model's copy of it.
  */
 export function mergeCheckSuggestions(
   text: string,
-  locals: readonly Suggestion[],
-  model: readonly Suggestion[],
+  allLocals: readonly Suggestion[],
+  allModel: readonly Suggestion[],
+  dismissed: (suggestion: Suggestion) => boolean = () => false,
 ): Suggestion[] {
+  const gone = [...allLocals, ...allModel].filter((s) => s.origin !== "learning" && dismissed(s));
+  const open = (s: Suggestion) => s.origin === "learning" || !gone.some((fix) => sameEdit(fix, s));
+  const locals = gone.length ? allLocals.filter(open) : allLocals;
+  const model = gone.length ? allModel.filter(open) : allModel;
   const learning = uniqueById([...locals, ...model].filter((s) => s.origin === "learning" && isValidSuggestion(text, s)));
   const localFixes = firstByEdit(fixesOnly(text, locals));
-  const modelFixes = firstByEdit(fixesOnly(text, model));
+  const allModelFixes = firstByEdit(fixesOnly(text, model));
+  const mistakes = [...localFixes, ...allModelFixes].filter((fix) => fix.category === "error");
+  const modelFixes = allModelFixes.filter((fix) => fix.category === "error"
+    || !mistakes.some((mistake) => touchesWording(mistake, fix)));
   const keptModel = new Set(modelFixes);
   const keptLocal: Suggestion[] = [];
   for (const local of localFixes) {
@@ -578,6 +642,13 @@ function spansConflict(a: Pick<Suggestion, "start" | "end">, b: Pick<Suggestion,
   return a.start < b.end && b.start < a.end;
 }
 
+// A missing period sits right after the last word of its sentence, so for
+// wording the end of the range counts as inside.
+function touchesWording(mistake: Suggestion, wording: Suggestion): boolean {
+  return spansConflict(mistake, wording)
+    || (mistake.start === mistake.end && wording.start < mistake.start && mistake.start === wording.end);
+}
+
 function fixesOnly(text: string, list: readonly Suggestion[]): Suggestion[] {
   return list.filter(
     (s) => s.origin !== "learning" && s.original !== s.replacement && isValidSuggestion(text, s),
@@ -677,8 +748,10 @@ function isModelFix(s: Suggestion): boolean {
   return s.source === "ai" && s.origin !== "learning";
 }
 
+// AI wording is never bundled: its row says what it is and why, and a
+// correction of the same sentence stays a correction.
 function isRewriteFix(s: Suggestion): boolean {
-  return isModelFix(s) && isRewriteChange(s.original, s.replacement);
+  return isModelFix(s) && s.category === "error" && isRewriteChange(s.original, s.replacement);
 }
 
 function sentenceRow(sentence: Sentence, members: readonly Suggestion[]): CheckRow {
@@ -855,6 +928,17 @@ function rebaseFix(
 ): CachedFix | null {
   const start = source.start + fix.suggestion.start;
   const end = source.start + fix.suggestion.end;
+  const rewrite = isSentenceRewrite({ ...fix.suggestion, start, end }, source);
+  if (rewrite && !edits.some((edit) => edit.start === start && edit.end === end)) {
+    // Fixes inside the sentence were accepted. The rewrite was made from the
+    // fixed sentence, so it still fits as long as that is one sentence.
+    const span = mappedSentenceSpan(source, edits);
+    if (span.start !== target.start || span.end !== target.end || fix.suggestion.replacement === target.text) return null;
+    return {
+      remoteId: fix.remoteId,
+      suggestion: { ...fix.suggestion, start: 0, end: target.text.length, original: target.text },
+    };
+  }
   // The fix itself was applied (or its span was touched): it is consumed.
   for (const edit of edits) {
     if (spansConflict({ start, end }, edit)) return null;

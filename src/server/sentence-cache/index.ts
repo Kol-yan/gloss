@@ -63,6 +63,11 @@ export interface SentenceCachePlanOptions<T = unknown> {
   /** Earlier-build (key_version 1) context hash. Given only when the request's
    * settings match the learner's frozen snapshot; enables the legacy probe. */
   legacyContext?: string;
+  /** The contexts of the prompt before this one. A read-only lookup answers
+   * from them when the current context knows nothing, and names those inputs in
+   * `outdated`. Any other plan treats them as misses, so each such answer is
+   * replaced once, when its sentence is sent. */
+  previous?: { context: string; legacyContext?: string };
   forceFresh?: boolean;
   /** Answers stored hits and returns misses as unknown without claiming or
    * waiting on a flight, so a memory-only lookup never blocks a model call. */
@@ -134,6 +139,7 @@ export function planSentenceResults<T>(options: SentenceCachePlanOptions<T>, inp
   const misses: string[] = [];
   const hits = new Map<string, T[]>();
   const facts = new Set<string>();
+  const outdated = new Set<string>();
   const owned = new Map<string, { id: string; flight: Flight; flightKey: string }>();
   const answers = new Map<string, T | Promise<T | null> | null>();
   const lookup = db.prepare(`SELECT nonce, ciphertext FROM sentence_results
@@ -245,11 +251,33 @@ export function planSentenceResults<T>(options: SentenceCachePlanOptions<T>, inp
     return null;
   }
 
+  // An answer or a checked fact of the previous prompt, left where it is.
+  function readPrevious(input: string): { answer: T; fromFact: boolean } | null {
+    const { previous } = options;
+    if (!previous) return null;
+    const legacyAnswers = db.prepare(`SELECT nonce, ciphertext FROM sentence_results
+      WHERE id = ? AND learner_id = ? AND key_version = 1`);
+    const legacyFacts = db.prepare("SELECT 1 FROM sentence_facts WHERE id = ? AND learner_id = ? AND key_version = 1");
+    const places = [
+      { context: previous.context, answers: lookup, facts: factLookup },
+      ...(previous.legacyContext ? [{ context: previous.legacyContext, answers: legacyAnswers, facts: legacyFacts }] : []),
+    ].map((place) => ({ ...place, id: sentenceCacheId(learnerId, place.context, input, kId) }));
+    for (const { context, answers: stored, id } of places) {
+      const row = stored.get(id, learnerId) as EncryptedAnswer | undefined;
+      const answer = row ? readAnswer(row, input, id, context) : null;
+      if (answer !== null) return { answer, fromFact: false };
+    }
+    if (!options.factAnswer || !places.some(({ facts: stored, id }) => stored.get(id, learnerId))) return null;
+    return { answer: options.factAnswer(), fromFact: true };
+  }
+
   const claim = (input: string) => {
     const id = sentenceCacheId(learnerId, ctx, input, kId);
     if (options.readOnly) {
-      const known = readKnown(input, id);
+      const current = readKnown(input, id);
+      const known = current ?? readPrevious(input);
       if (known !== null) {
+        if (current === null) outdated.add(input);
         if (known.fromFact) facts.add(input);
         hits.set(input, [...(hits.get(input) ?? []), known.answer]);
         answers.set(input, known.answer);
@@ -331,6 +359,7 @@ export function planSentenceResults<T>(options: SentenceCachePlanOptions<T>, inp
   return {
     claims, misses, hits, commit, migrated,
     facts: facts as ReadonlySet<string>,
+    outdated: outdated as ReadonlySet<string>,
     results: () => Promise.all(inputs.map((input) => answers.get(input) ?? null)),
   };
 }
@@ -364,7 +393,7 @@ export function deriveSentenceResult<T>(
   return runImmediate(db, () => {
     if (textEpoch(learnerId, db) !== epoch || options.stillCurrent?.() === false) return false;
     const lookup = planSentenceResults<T | null>({
-      ...options, readOnly: true, forceFresh: false, factAnswer: () => null,
+      ...options, readOnly: true, forceFresh: false, previous: undefined, factAnswer: () => null,
     }, before === after ? [before] : [before, after]);
     const source = lookup.hits.get(before)?.[0];
     if (source === undefined) return false;

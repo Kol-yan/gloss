@@ -777,7 +777,7 @@ describe("check rows", () => {
   it("keeps a word row beside the sentence row of a rewrite in the same sentence", () => {
     const text = "She go to work yesterday.";
     const word = fix("ai-goes", "ai", 4, "go", "goes");
-    const rewrite = fix("ai-office", "ai", text.indexOf("to work yesterday"), "to work yesterday", "to the office today", { category: "style" });
+    const rewrite = fix("ai-office", "ai", text.indexOf("to work yesterday"), "to work yesterday", "to the office today");
     const rows = buildCheckRows(text, [word, rewrite]);
     expect(rows.map((r) => [r.id, r.group, r.memberIds])).toEqual([
       ["sentence-0-25", true, ["ai-office"]],
@@ -786,19 +786,19 @@ describe("check rows", () => {
     expect(rows[0].sentenceCorrected).toBe("She go to the office today.");
   });
 
-  it("puts a style rewrite on the AI tab", () => {
+  it("keeps AI wording in a row of its own on the AI tab, never as a corrected sentence", () => {
     const text = "I want to explain you the situation.";
     const rows = buildCheckRows(text, [
       fix("ai-style", "ai", text.indexOf("you the situation"), "you the situation", "the situation to you", { category: "style" }),
     ]);
-    expect(rows[0].group).toBe(true);
+    expect(rows[0].group).toBe(false);
     expect(rows[0].tab).toBe("ai");
   });
 
   it("keeps spacing as its own row, even inside a sentence with a model rewrite", () => {
     const text = "She  go to work yesterday.";
     const spacing = fix("local-space", "local", 3, "  ", " ", { category: "style" });
-    const rewrite = fix("ai-office", "ai", text.indexOf("to work yesterday"), "to work yesterday", "to the office today", { category: "style" });
+    const rewrite = fix("ai-office", "ai", text.indexOf("to work yesterday"), "to work yesterday", "to the office today");
     const rows = buildCheckRows(text, [spacing, rewrite]);
     expect(rows.map((r) => [r.id, r.group])).toEqual([
       ["sentence-0-26", true],

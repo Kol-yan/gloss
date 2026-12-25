@@ -93,7 +93,7 @@ describe("mock proofread of a sentence", () => {
   it("returns no improvements in verify mode", async () => {
     vi.spyOn(console, "warn").mockImplementation(() => undefined);
     const sentences = splitSentences(ORIGINAL);
-    expect(proofreadSystemPrompt("verify")).toContain('"improvements" must always be an empty list');
+    expect(proofreadSystemPrompt("verify")).toContain('"rewrites" and "improvements" must always be empty lists');
     const content = await mockAnswer(buildProofreadMessages(sentences, "verify"), PROOFREAD_JSON_SCHEMA.name);
     const output = parseProofreadOutput(content);
     expect(output).not.toBeNull();

@@ -1,6 +1,7 @@
 import { createHmac } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import type { Suggestion } from "../../shared/contracts";
+import { isSentenceRewrite } from "../../shared/writing/check-pipeline";
 import { normalizeText, plainSpaces, type Sentence } from "../../shared/writing/text";
 import { getDb, immediate } from "../db";
 import { RateLimitedError } from "../errors";
@@ -64,10 +65,14 @@ export function filterDismissedFixes(
   return suggestions.flatMap((fix) => {
     const sentence = sentences.find(({ start, end }) => fix.start >= start && fix.end <= end);
     if (!sentence) return [fix];
-    const decisionKey = createHmac("sha256", kId).update(JSON.stringify([
-      "gloss fix decision v1", learnerId, plainSpaces(normalizeText(sentence.text)),
-      fix.category, plainSpaces(normalizeText(fix.original)), normalizeText(fix.replacement),
-    ])).digest("hex");
+    // A dismissed rewrite means "leave this sentence as it is", so the key
+    // has no wording: another model's version of it stays away too.
+    const decisionKey = createHmac("sha256", kId).update(JSON.stringify(isSentenceRewrite(fix, sentence)
+      ? ["gloss rewrite decision v1", learnerId, plainSpaces(normalizeText(sentence.text))]
+      : [
+        "gloss fix decision v1", learnerId, plainSpaces(normalizeText(sentence.text)),
+        fix.category, plainSpaces(normalizeText(fix.original)), normalizeText(fix.replacement),
+      ])).digest("hex");
     // An in-session derived fix can still carry the key of the original
     // fix. Honor that action while assigning the derived sentence its key.
     const keys = fix.decisionKey && fix.decisionKey !== decisionKey ? [decisionKey, fix.decisionKey] : [decisionKey];

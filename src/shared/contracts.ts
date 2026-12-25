@@ -197,6 +197,9 @@ export const ProofreadResponse = z.object({
   // memory-only lookup could not answer from memory. Present on every
   // memory-only answer and absent otherwise.
   unknown: z.array(z.number().int().nonnegative()).optional(),
+  // Positions of sentences a memory-only lookup answered from before the last
+  // change of the check. They are shown, and may join a later request once.
+  outdated: z.array(z.number().int().nonnegative()).optional(),
   sentenceMemory: z.array(z.object({
     index: z.number().int().nonnegative(),
     source: z.enum(["fact", "derived"]),

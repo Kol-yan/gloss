@@ -31,6 +31,20 @@ vi.mock("next/headers", () => ({
   headers: async () => new Headers({ host: "localhost:3000" }),
 }));
 
+// The upgrade fixtures hold answers of the prompt before rewrites. Their tests
+// are about settings and key versions, so there that prompt stays the current one.
+const prompt = vi.hoisted(() => ({ fixture: false }));
+vi.mock("@/server/proofread/sentence-results", async (importOriginal) => {
+  const original = await importOriginal<typeof import("@/server/proofread/sentence-results")>();
+  return {
+    ...original,
+    proofreadContexts: (...args: Parameters<typeof original.proofreadContexts>) => {
+      const contexts = original.proofreadContexts(...args);
+      return prompt.fixture ? { ...contexts, ...contexts.previous!, previous: undefined } : contexts;
+    },
+  };
+});
+
 installApp();
 
 const past = "She go home yesterday.";
@@ -407,6 +421,8 @@ describe("model settings saves keep sentence answers", () => {
 
 describe("b7af8d8 sentence memory upgrade", () => {
   useFixtureEnvironment();
+  beforeEach(() => { prompt.fixture = true; });
+  afterEach(() => { prompt.fixture = false; });
   const engineLog = captureInfo();
 
   const memoryLines = () => engineLog().filter((line) => line.startsWith("[gloss] sentence memory"));

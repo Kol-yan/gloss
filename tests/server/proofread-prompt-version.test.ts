@@ -11,9 +11,9 @@ function promptHash(mode: "check" | "verify"): string {
 
 describe("proofread prompt version", () => {
   it("pins the version and both prompt hashes", () => {
-    expect(PROOFREAD_PROMPT_VERSION, updateMessage).toBe("proofread-v9");
-    expect(promptHash("check"), updateMessage).toBe("6c71c2023535b3affdbd8fb3b633859a3f99c5e6c37fcb869a2978331554658b");
-    expect(promptHash("verify"), updateMessage).toBe("0891d84ee5a74cd9a20f72a7cf232fe4da310a5a865bf8bdf88887677c88edba");
+    expect(PROOFREAD_PROMPT_VERSION, updateMessage).toBe("proofread-v10");
+    expect(promptHash("check"), updateMessage).toBe("9a3b2e03debf2e95c905bce5ba389a891757a0aa1f61de41aae9ed5f94736ecf");
+    expect(promptHash("verify"), updateMessage).toBe("f32ca654f5001377f4525a383b791a6911e569135b4f787659aaf4ef96a3b76a");
   });
 
   it("has a result for the pinned prompt version", async () => {

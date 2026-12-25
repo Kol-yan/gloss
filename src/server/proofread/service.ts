@@ -30,11 +30,10 @@ import { chatWithRoute, selectTextModelRoute } from "../models/dispatch";
 import { settledTextCostMicros, type TextPrice } from "../models/prices";
 import { PROOFREAD_ROLE } from "../models/roles";
 import { planSentenceResults } from "../sentence-cache";
-import { sentenceContexts } from "../sentence-cache/context";
 import { filterDismissedFixes } from "../sentence-cache/decisions";
 import { checkMemoryState, memoryRevisions } from "../sentence-cache/proofread-memory";
-import { missMessages, readProofreadMisses, resolveSentenceAnswers } from "./sentence-results";
-import { buildProofreadMessages, PROOFREAD_PROMPT_VERSION } from "./prompt";
+import { missMessages, proofreadContexts, readProofreadMisses, resolveSentenceAnswers } from "./sentence-results";
+import { buildProofreadMessages } from "./prompt";
 import { readCheckLanguages } from "./check-languages";
 import { resolveProofread, type ProofreadMode } from "./edits";
 import { PROOFREAD_JSON_SCHEMA, parseProofreadOutput, type ProofreadOutput } from "./schema";
@@ -49,7 +48,7 @@ export interface ProofreadDeps extends ServerDeps {
   client?: ModelRequestClient;
 }
 
-const emptyProofreadAnswer = (): ProofreadOutput => ({ corrections: [], improvements: [] });
+const emptyProofreadAnswer = (): ProofreadOutput => ({ corrections: [], rewrites: [], improvements: [] });
 
 function sentenceMemory(sentences: readonly Sentence[], answers: readonly (ProofreadOutput | null)[], facts?: ReadonlySet<string>) {
   return sentences.flatMap<{ index: number; source: "fact" | "derived" }>(({ text }, index) => {
@@ -158,15 +157,13 @@ async function memoryOnlyProofread(
   // configured route there is no context to match, so every sentence is
   // unknown; the lookup still answers without a model call.
   let planned: { provider: string; model: string; baseUrl?: string } | undefined;
-  let contexts: ReturnType<typeof sentenceContexts> | undefined;
+  let contexts: ReturnType<typeof proofreadContexts> | undefined;
   try {
     const access = resolveProviderAccess(learner.id, deps.providerAccess, db);
     const route = resolveTextRoute(access, config, PROOFREAD_ROLE.tier, db);
     const selection = selectTextModelRoute(route, "proofread", access.apiKey === undefined ? "hosted" : "byok", db);
     planned = selection.primary;
-    contexts = sentenceContexts(db, learner.id, "proofread", access.apiKey !== undefined, {
-      provider: planned.provider, model: planned.model, mode,
-    }, ["proofread", PROOFREAD_PROMPT_VERSION, PROOFREAD_JSON_SCHEMA, planned.baseUrl]);
+    contexts = proofreadContexts(db, learner.id, access.apiKey !== undefined, planned, mode);
   } catch (error) {
     if (!(error instanceof ModelNotConfiguredError)) throw error;
   }
@@ -183,6 +180,9 @@ async function memoryOnlyProofread(
 
   const cached = found.filter((answer) => answer !== null).length;
   const unknown = results.flatMap((answer, index) => (answer === null ? [index] : []));
+  // Answers from before rewrites are shown as they are; the client may add
+  // these sentences to a later request it sends anyway.
+  const outdated = covered.plain.flatMap(({ text: sentence }, index) => (reuse?.outdated.has(sentence) ? [index] : []));
   const resolved = fromText(text, resolveSentenceAnswers(
     covered.plain,
     results.map((answer) => answer ?? emptyProofreadAnswer()),
@@ -214,7 +214,7 @@ async function memoryOnlyProofread(
   }
   console.info(`[gloss] sentence reuse role=proofread client=${client} cached=${cached} sent=0`);
   return {
-    checkRunId: runId, textHash, unknown, ...reply,
+    checkRunId: runId, textHash, unknown, ...(outdated.length ? { outdated } : {}), ...reply,
     sentenceMemory: sentenceMemory(covered.plain, results, reuse ? reuse.facts : undefined),
     quota: getQuotaUsage(learner, { db, now }).proofread,
   };
@@ -297,11 +297,7 @@ export async function runCheckJob(
   const selection = job.reuse ? selectTextModelRoute(route, job.purpose,
     access.apiKey === undefined ? "hosted" : "byok", db) : undefined;
   const planned = selection?.primary ?? route;
-  const contexts = job.reuse && sentenceContexts(db, learner.id, job.purpose, access.apiKey !== undefined, {
-    provider: planned.provider,
-    model: planned.model,
-    mode: job.reuse.mode,
-  }, [job.purpose, PROOFREAD_PROMPT_VERSION, job.jsonSchema, planned.baseUrl]);
+  const contexts = job.reuse && proofreadContexts(db, learner.id, access.apiKey !== undefined, planned, job.reuse.mode);
   const covered = job.reuse && coveredSentences(db, learner.id, job.reuse.sentences);
   const reuse = covered && contexts && planSentenceResults<ProofreadOutput>({
     db, learnerId: learner.id, epoch, ...contexts, forceFresh: input.fresh, now: deps.now, factAnswer: emptyProofreadAnswer,
