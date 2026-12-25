@@ -270,6 +270,7 @@ desktop/
         ├── tray.rs, windows.rs   menu-bar icon and window placement
         ├── updates.rs            the daily look for a newer version
         ├── login_item.rs         Open at login, kept by macOS
+        ├── app_choice.rs         an app picked from its folder for the Block list
         ├── app_links.rs          help, the problem form, the download page, the logs
         └── state.rs, commands.rs app state and the commands the windows call
 ```
@@ -281,9 +282,15 @@ desktop/
   ones, and never chooses an edit flagged as changing the meaning. Before
   pasting, the app returns focus to the app you came from and, where the
   Accessibility API can tell, checks that the same text is still selected.
-- **Dictation without a key.** With **Off** in **Settings → Shortcuts** no key
-  is watched, and the microphone is not asked for until you choose **Start
-  dictation** in the menu.
+- **Dictation without a key.** With the **Dictation** switch off in
+  **Settings → General** (or **Off** in **Settings → Shortcuts**) no key is
+  watched, and the microphone is not asked for until you choose **Start
+  dictation** in the menu. Switching it on gives back the key you had. Keys are
+  changed only in **Settings → Shortcuts**.
+- **Block list.** gloss stays off in the apps on **Settings → Block list**. The
+  list keeps the name macOS shows for a running app, which can differ from the
+  name of its file; **Choose another app…** reads that name from the app itself
+  (`app_choice.rs`).
 - **Dictation.** The default microphone is recorded at its own rate, mixed
   to mono, resampled to 16 kHz and sent to `POST /api/speech/dictate`, the
   route that adds the word-preserving clean-up. (`/api/speech/transcribe` is
