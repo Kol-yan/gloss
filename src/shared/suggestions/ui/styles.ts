@@ -143,7 +143,6 @@ export const SUGGESTION_UI_CSS = [
   ".gs-kind .gs-ic { width: 13px; height: 13px; }",
   ".gs-kind.is-current { background: #f0f3f4; color: var(--gs-ink); }",
   ".gs-kind:hover { color: var(--gs-ink); }",
-  ".gs-notice { font-size: 12px; font-weight: 600; color: var(--gs-del); }",
   ".gs-empty { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 12px 0 8px; text-align: center; }",
   ".gs-empty .gs-allgood-ic { width: 28px; height: 28px; color: var(--gs-brand); }",
   ".gs-empty .gs-notchecked-ic { width: 24px; height: 24px; color: var(--gs-muted); }",
