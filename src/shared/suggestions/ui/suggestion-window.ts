@@ -25,7 +25,7 @@ import {
   viewKind,
   type SuggestionView,
 } from "./suggestion-card";
-import { shorten } from "./card";
+import { kindOf, shorten } from "./card";
 import { renderStatusLine as renderProblemLine, statusLineFor } from "./status-line";
 
 export type WindowItem = SuggestionView & { id: string };
@@ -143,7 +143,6 @@ export function renderFixAllSection(count: number, onFixAll: () => void, disable
 function itemActions(item: WindowItem, handlers: WindowHandlers) {
   return {
     accept: (replacement?: string) => handlers.onAccept?.(item.id, replacement),
-    ...(typeof handlers.onAddToDictionary === "function" ? { addToDictionary: () => handlers.onAddToDictionary?.(item.id) } : {}),
     ...(typeof handlers.onListen === "function" ? {
       listen: (button: Element) => handlers.onListen?.(item.id, button),
       listenAvailable: handlers.listenAvailable?.(item) ?? true,
@@ -185,6 +184,17 @@ function decisionButtons(item: WindowItem, handlers: WindowHandlers, position: s
     "data-focus": "dismiss", "aria-label": learning ? `Not now, suggestion ${position}` : `Dismiss suggestion ${position}`,
   }));
   return buttons;
+}
+
+/** "Add to dictionary" on a line of its own: beside Accept, Dismiss and the
+ * arrows it does not fit the width of the window. */
+function dictionaryLink(item: WindowItem, handlers: WindowHandlers): Element[] {
+  if (kindOf(item) !== "spelling" || typeof handlers.onAddToDictionary !== "function") return [];
+  const row = el("div", "gs-links");
+  row.append(actionButton("gs-link", "Add to dictionary", () => handlers.onAddToDictionary?.(item.id), {
+    "data-focus": "add", "aria-label": `Add ${item.original ?? ""} to dictionary`,
+  }));
+  return [row];
 }
 
 /** The refused write of the shown suggestion, as the shared status line at the
@@ -314,7 +324,7 @@ export function renderSuggestionWindow(root: Element, model: WindowModel, handle
         open.append(...renderSuggestionBody(item, itemActions(item, handlers)));
         const actions = el("div", "gs-actions");
         actions.append(...decisionButtons(item, handlers, position));
-        open.append(actions);
+        open.append(actions, ...dictionaryLink(item, handlers));
         list.append(open);
       } else {
         const holder = el("div", "gs-rowholder");
@@ -349,7 +359,7 @@ export function renderSuggestionWindow(root: Element, model: WindowModel, handle
     );
     actions.append(arrows);
   }
-  root.append(actions);
+  root.append(actions, ...dictionaryLink(item, handlers));
   const counters = renderKindCounters(items, index, select);
   if (counters) root.append(counters);
   appendRefusedWrite(root, item, model, handlers);

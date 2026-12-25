@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { Suspense } from "react";
 import { connection } from "next/server";
+import { FollowMacAppearance } from "@/features/appearance/follow-mac";
 import { Landing } from "@/features/landing/landing";
 import { getConfig, isDemoEnabled, isEmbeddedLocalModeActive } from "@/server/config";
 import { LocalRoot } from "@/features/landing/local-root";
@@ -19,7 +20,7 @@ async function ConfiguredLanding() {
   // The desktop engine serves this root on the learner's own computer: show
   // the way into the app pages instead of the public landing. gloss.li is
   // never embedded local mode, so it stays a landing elsewhere.
-  if (isEmbeddedLocalModeActive(config)) return <LocalRoot />;
+  if (isEmbeddedLocalModeActive(config)) return <><FollowMacAppearance known /><LocalRoot /></>;
   return <Landing demo={isDemoEnabled(config)} />;
 }
 

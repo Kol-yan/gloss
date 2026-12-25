@@ -3,8 +3,8 @@
 // into one <style> element: the extension into its closed shadow roots, the
 // Mac app into its webview documents. Tokens are custom properties on the
 // host element (`:host`) or the document root (`:root`), so a page's own
-// variables never leak in. The look is light only, near-white, like the
-// approved frames: the same card and window on every page and in every app.
+// variables never leak in. The look follows the system theme. A host that has
+// its own choice sets data-theme="light" or "dark" on the same element.
 
 import { DIFF_MARK_CSS } from "./card";
 import { STATUS_LINE_CSS } from "./status-line";
@@ -28,23 +28,109 @@ export const SUGGESTION_TOKENS = {
   underlineAi: "#3b78b5",
   underlineLearn: "#0d7a72",
   underlineWait: "#b9c2c5",
+  kindCheck: "#b8402a",
+  kindAi: "#3b78b5",
+  kindLearn: "#0d7a72",
+  onAccent: "#ffffff",
+  accentHover: "#08554f",
+  soft: "#ececea",
+  skeleton: "#eef0ef",
+  current: "#f0f3f4",
+  warnBg: "#fbefd9",
+  warn: "#7a4708",
+  badge: "#ffffff",
+  checking: "#dfe3e4",
+  hint: "#203139",
+  onHint: "#ffffff",
+  diffDel: "#f9ded7",
+  diffIns: "#cdeae0",
   radius: "14px",
   radiusFix: "8px",
   /* gloss-tokens:end suggestion-tokens */
 } as const;
 
+/** Underlines lie on the text of a page or an app, not on our surface, so they
+ * keep one colour in both themes. */
+export const SUGGESTION_DARK_TOKENS = {
+  /* gloss-tokens:begin suggestion-tokens-dark */
+  surface: "#1f282b",
+  border: "#35444a",
+  hair: "#2c383d",
+  ink: "#e9efef",
+  muted: "#9fb1b7",
+  faint: "#7f9298",
+  accent: "#a2e4db",
+  brand: "#8fd9cf",
+  fixBg: "#133528",
+  fixBgHover: "#203e3b",
+  ins: "#7fd9b0",
+  del: "#f2907c",
+  err: "#f2907c",
+  underlineCheck: "#b8402a",
+  underlineAi: "#3b78b5",
+  underlineLearn: "#0d7a72",
+  underlineWait: "#b9c2c5",
+  kindCheck: "#e2705a",
+  kindAi: "#6aa5e6",
+  kindLearn: "#8fd9cf",
+  onAccent: "#102629",
+  accentHover: "#c0efe8",
+  soft: "#2a3438",
+  skeleton: "#2a3438",
+  current: "#2a3438",
+  warnBg: "#3b2a10",
+  warn: "#f0b862",
+  badge: "#1f282b",
+  checking: "#526462",
+  hint: "#e9efef",
+  onHint: "#14191b",
+  diffDel: "#4a2a24",
+  diffIns: "#1f5040",
+  /* gloss-tokens:end suggestion-tokens-dark */
+} as const;
+
 const T = SUGGESTION_TOKENS;
+
+const VARS = [
+  [["surface", "--gs-surface"], ["border", "--gs-border"], ["hair", "--gs-hair"], ["ink", "--gs-ink"]],
+  [["muted", "--gs-muted"], ["faint", "--gs-faint"], ["accent", "--gs-accent"], ["brand", "--gs-brand"]],
+  [["fixBg", "--gs-fix-bg"], ["fixBgHover", "--gs-fix-bg-hover"], ["ins", "--gs-ins"], ["del", "--gs-del"], ["err", "--gs-err"]],
+  [["underlineCheck", "--gs-u-check"], ["underlineAi", "--gs-u-ai"], ["underlineLearn", "--gs-u-learn"], ["underlineWait", "--gs-u-wait"]],
+  [["kindCheck", "--gs-k-check"], ["kindAi", "--gs-k-ai"], ["kindLearn", "--gs-k-learn"]],
+  [["onAccent", "--gs-on-accent"], ["accentHover", "--gs-accent-hover"], ["soft", "--gs-soft"], ["skeleton", "--gs-skeleton"], ["current", "--gs-current"]],
+  [["warnBg", "--gs-warn-bg"], ["warn", "--gs-warn"], ["badge", "--gs-badge"], ["checking", "--gs-checking"], ["hint", "--gs-hint"], ["onHint", "--gs-on-hint"]],
+  [["diffDel", "--gs-diff-del"], ["diffIns", "--gs-diff-ins"]],
+] as const satisfies readonly (readonly (readonly [keyof typeof SUGGESTION_DARK_TOKENS, string])[])[];
+
+function colorVars(tokens: Record<keyof typeof SUGGESTION_DARK_TOKENS, string>, indent: string): string[] {
+  return VARS.map((group) => indent + group.map(([key, name]) => `${name}: ${tokens[key]};`).join(" "));
+}
+
+// What is not a plain token: shadows, washes and the status line.
+function darkVars(indent: string): string[] {
+  return [
+    ...colorVars(SUGGESTION_DARK_TOKENS, indent),
+    `${indent}--gs-shadow: 0 18px 40px -22px rgb(0 0 0 / .7), 0 2px 8px rgb(0 0 0 / .4);`,
+    `${indent}--st-hair: var(--gs-hair); --st-ink: var(--gs-ink); --st-action: var(--gs-accent); --st-q: var(--gs-muted); --st-q-edge: var(--gs-faint);`,
+    `${indent}--st-warn: #d9962e; --st-error: #e2705a; --st-good: #7fd9b0;`,
+  ];
+}
 
 export const SUGGESTION_UI_CSS = [
   ":host, :root {",
-  `  --gs-surface: ${T.surface}; --gs-border: ${T.border}; --gs-hair: ${T.hair}; --gs-ink: ${T.ink};`,
-  `  --gs-muted: ${T.muted}; --gs-faint: ${T.faint}; --gs-accent: ${T.accent}; --gs-brand: ${T.brand};`,
-  `  --gs-fix-bg: ${T.fixBg}; --gs-fix-bg-hover: ${T.fixBgHover}; --gs-ins: ${T.ins}; --gs-del: ${T.del}; --gs-err: ${T.err};`,
-  `  --gs-u-check: ${T.underlineCheck}; --gs-u-ai: ${T.underlineAi}; --gs-u-learn: ${T.underlineLearn}; --gs-u-wait: ${T.underlineWait};`,
+  ...colorVars(T, "  "),
   "  --gs-active-sentence: rgb(184 64 42 / .08);",
   `  --gs-radius: ${T.radius}; --gs-radius-fix: ${T.radiusFix};`,
   "  --gs-shadow: 0 18px 40px -22px rgb(32 49 57 / .45), 0 2px 8px rgb(32 49 57 / .12);",
   '  --gs-font: system-ui, -apple-system, "Segoe UI", sans-serif;',
+  "}",
+  "@media (prefers-color-scheme: dark) {",
+  '  :host(:not([data-theme="light"])), :root:not([data-theme="light"]) {',
+  ...darkVars("    "),
+  "  }",
+  "}",
+  ':host([data-theme="dark"]), :root[data-theme="dark"] {',
+  ...darkVars("  "),
   "}",
   // Card and window share one surface.
   ".gs-card, .gs-window { box-sizing: border-box; display: flex; flex-direction: column; color: var(--gs-ink);",
@@ -62,9 +148,9 @@ export const SUGGESTION_UI_CSS = [
   // Category line: source icon, "Source · What to do", info.
   ".gs-cat { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: 12px; font-weight: 600; color: var(--gs-muted); }",
   ".gs-cat-text { min-width: 0; overflow-wrap: anywhere; }",
-  ".gs-kind-correction { color: var(--gs-u-check); }",
-  ".gs-kind-ai { color: var(--gs-u-ai); }",
-  ".gs-kind-learning { color: var(--gs-u-learn); }",
+  ".gs-kind-correction { color: var(--gs-k-check); }",
+  ".gs-kind-ai { color: var(--gs-k-ai); }",
+  ".gs-kind-learning { color: var(--gs-k-learn); }",
   ".gs-cat .gs-info { width: 12px; height: 12px; color: var(--gs-faint); }",
   ".gs-cat .gs-spin { width: 12px; height: 12px; color: var(--gs-brand); }",
   // The green sentence: clicking it accepts the fix.
@@ -79,10 +165,10 @@ export const SUGGESTION_UI_CSS = [
   "button.gs-fix:disabled { cursor: default; opacity: .65; }",
   ".gs-fix-inline { display: inline-block; width: auto; max-width: 100%; }",
   ".gs-hint { position: absolute; top: calc(100% + 4px); right: 0; z-index: 5; padding: 3px 7px; border-radius: 6px;",
-  "  background: #203139; color: #fff; font: 11px/1.3 var(--gs-font); white-space: nowrap; pointer-events: none;",
+  "  background: var(--gs-hint); color: var(--gs-on-hint); font: 11px/1.3 var(--gs-font); white-space: nowrap; pointer-events: none;",
   "  opacity: 0; visibility: hidden; transition: opacity 120ms; }",
   '.gs-hint::before { content: ""; position: absolute; top: -4px; right: 14px; border-left: 4px solid transparent;',
-  "  border-right: 4px solid transparent; border-bottom: 4px solid #203139; }",
+  "  border-right: 4px solid transparent; border-bottom: 4px solid var(--gs-hint); }",
   ".gs-fixwrap:hover > .gs-hint, .gs-fix:focus-visible + .gs-hint { opacity: 1; visibility: visible; }",
   ".gs-fixwrap:has(> .gs-fix:disabled) > .gs-hint { display: none; }",
   // Quiet links and details under the block.
@@ -93,14 +179,14 @@ export const SUGGESTION_UI_CSS = [
   ".gs-alts, .gs-reason { font-size: 12px; color: var(--gs-muted); overflow-wrap: break-word; }",
   ".gs-alt { padding: 0; border: 0; background: none; color: inherit; font: inherit; text-decoration: underline; text-underline-offset: 2px; }",
   ".gs-alt:hover { color: var(--gs-ink); }",
-  ".gs-warn { padding: 2px 8px; border-radius: 6px; background: #fbefd9; color: #7a4708; font-size: 12px; }",
+  ".gs-warn { padding: 2px 8px; border-radius: 6px; background: var(--gs-warn-bg); color: var(--gs-warn); font-size: 12px; }",
   ".gs-learnline { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12px; color: var(--gs-muted); }",
   ".gs-ipa { font-size: 13px; color: var(--gs-muted); }",
   ".gs-speaker { display: grid; place-items: center; width: 20px; height: 20px; padding: 0; border: 0; border-radius: 6px;",
   "  background: none; color: var(--gs-accent); }",
   ".gs-speaker:disabled { color: var(--gs-faint); cursor: default; }",
   ".gs-meaning { min-width: 0; overflow-wrap: anywhere; }",
-  ".gs-skel { height: 10px; border-radius: 5px; background: #eef0ef; }",
+  ".gs-skel { height: 10px; border-radius: 5px; background: var(--gs-skeleton); }",
   ".gs-skel-long { width: 85%; }",
   ".gs-skel-short { width: 55%; }",
   // The window: header, title row, one item, actions, kind counters.
@@ -114,7 +200,7 @@ export const SUGGESTION_UI_CSS = [
   ".gs-titlerow { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }",
   ".gs-title { font-size: 14px; font-weight: 700; }",
   ".gs-count { display: inline-grid; place-items: center; min-width: 20px; height: 20px; padding: 0 6px; border-radius: 999px;",
-  "  background: #ececea; color: var(--gs-muted); font-size: 12px; font-weight: 700; }",
+  "  background: var(--gs-soft); color: var(--gs-muted); font-size: 12px; font-weight: 700; }",
   ".gs-more { display: flex; align-items: center; gap: 4px; margin-left: auto; padding: 0; border: 0; background: none;",
   "  color: var(--gs-accent); font-size: 12px; font-weight: 600; }",
   ".gs-more .gs-ic { width: 12px; height: 12px; }",
@@ -132,8 +218,8 @@ export const SUGGESTION_UI_CSS = [
   // Small Grammarly-style controls: a compact filled Accept and a quiet
   // Dismiss link, the same size as the card's links.
   ".gs-accept { flex: none; border: 1px solid var(--gs-accent); border-radius: 999px; padding: 3px 12px; background: var(--gs-accent);",
-  "  color: #fff; font-size: 12px; font-weight: 600; line-height: 1.4; white-space: nowrap; }",
-  ".gs-accept:hover:not(:disabled) { background: #08554f; }",
+  "  color: var(--gs-on-accent); font-size: 12px; font-weight: 600; line-height: 1.4; white-space: nowrap; }",
+  ".gs-accept:hover:not(:disabled) { background: var(--gs-accent-hover); }",
   ".gs-accept:disabled { background: var(--gs-faint); border-color: var(--gs-faint); cursor: default; }",
   ".gs-dismiss { flex: none; padding: 0; border: 0; background: none; color: var(--gs-accent); font-size: 12px; font-weight: 600;",
   "  line-height: 1.4; text-decoration: underline; text-underline-offset: 3px; white-space: nowrap; }",
@@ -141,7 +227,7 @@ export const SUGGESTION_UI_CSS = [
   ".gs-kind { display: inline-flex; align-items: center; gap: 5px; padding: 3px 9px; border: 0; border-radius: 999px;",
   "  background: none; color: var(--gs-muted); font-size: 12px; font-weight: 600; }",
   ".gs-kind .gs-ic { width: 13px; height: 13px; }",
-  ".gs-kind.is-current { background: #f0f3f4; color: var(--gs-ink); }",
+  ".gs-kind.is-current { background: var(--gs-current); color: var(--gs-ink); }",
   ".gs-kind:hover { color: var(--gs-ink); }",
   ".gs-empty { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 12px 0 8px; text-align: center; }",
   ".gs-empty .gs-allgood-ic { width: 28px; height: 28px; color: var(--gs-brand); }",
@@ -165,18 +251,23 @@ export const SUGGESTION_UI_CSS = [
   ".gs-section-row { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; min-width: 0; }",
   ".gs-section-text { min-width: 0; color: var(--gs-ink); overflow-wrap: anywhere; }",
   ".gs-pill { align-self: flex-start; border: 1px solid var(--gs-accent); border-radius: 999px; padding: 4px 12px; background: var(--gs-accent);",
-  "  color: #fff; font-size: 12px; font-weight: 600; }",
+  "  color: var(--gs-on-accent); font-size: 12px; font-weight: 600; }",
   ".gs-pill:disabled { opacity: .6; cursor: default; }",
   // The round field badge: count, all good, checking.
   ".gs-badge { position: relative; display: grid; place-items: center; width: 28px; height: 28px; padding: 0; border-radius: 50%;",
-  "  background: #fff; border: 2px solid var(--gs-brand); box-shadow: 0 1px 3px rgb(32 49 57 / .18); cursor: pointer; font: 700 13px/1 var(--gs-font); }",
+  "  background: var(--gs-badge); border: 2px solid var(--gs-brand); box-shadow: 0 1px 3px rgb(32 49 57 / .18); cursor: pointer; font: 700 13px/1 var(--gs-font); }",
   ".gs-badge.is-count { border-color: var(--gs-err); }",
-  ".gs-badge.is-checking { border-color: #dfe3e4; }",
+  ".gs-badge.is-checking { border-color: var(--gs-checking); }",
   ".gs-badge.is-unavailable { border-color: var(--gs-faint); cursor: default; }",
-  ".gs-badge-problem { position: absolute; right: -3px; top: -3px; width: 9px; height: 9px; border-radius: 50%; background: #b7791f; box-shadow: 0 0 0 2px #fffdf9; pointer-events: none; }",
+  ".gs-badge-problem { position: absolute; right: -3px; top: -3px; width: 9px; height: 9px; border-radius: 50%; background: #b7791f; box-shadow: 0 0 0 2px var(--gs-badge); pointer-events: none; }",
   ".gs-badge-num { color: var(--gs-err); font-size: 13px; font-weight: 700; line-height: 1; }",
   ".gs-badge-mark { display: block; width: 14px; height: 20px; }",
   ".gs-badge-arc { position: absolute; left: -2px; top: -2px; width: 28px; height: 28px; pointer-events: none; animation: gs-spin 1.2s linear infinite; }",
+  // The drawings carry the light colours; in the dark look these lift them.
+  ".gs-badge-mark path { fill: var(--gs-brand); }",
+  ".gs-badge.is-checking .gs-badge-mark path, .gs-badge.is-unavailable .gs-badge-mark path { fill: var(--gs-faint); }",
+  ".gs-badge-arc circle { stroke: var(--gs-brand); }",
+  '.gs-ic circle[stroke="#dfe3e4"] { stroke: var(--gs-checking); }',
   // Field overlays: underlines by kind, the open sentence, the short flash after a fix.
   ".gs-line { position: fixed; height: 2px; border-radius: 1px; pointer-events: none; background: var(--gs-u-check); }",
   ".gs-line.is-ai { background: var(--gs-u-ai); }",

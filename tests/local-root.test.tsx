@@ -21,7 +21,7 @@ describe("local engine root", () => {
 
   it("is what the root page serves on the learner's own computer, not the download page", () => {
     const page = readFileSync("src/app/page.tsx", "utf8");
-    expect(page).toContain("if (isEmbeddedLocalModeActive(config)) return <LocalRoot />;");
+    expect(page).toContain("if (isEmbeddedLocalModeActive(config)) return <><FollowMacAppearance known /><LocalRoot /></>;");
   });
 
   it("is embedded local mode only for a loopback public URL", () => {

@@ -15,8 +15,8 @@ import {
 
 export const DIFF_MARK_CSS = [
   "[data-diff-space] { white-space: break-spaces; border-radius: 1px; }",
-  "del[data-diff-space] { background: linear-gradient(currentColor, currentColor) center / 100% 1px no-repeat, #f9ded7; }",
-  "ins[data-diff-space] { background: linear-gradient(currentColor, currentColor) bottom / 100% 2px no-repeat, #cdeae0; }",
+  "del[data-diff-space] { background: linear-gradient(currentColor, currentColor) center / 100% 1px no-repeat, var(--gs-diff-del, #f9ded7); }",
+  "ins[data-diff-space] { background: linear-gradient(currentColor, currentColor) bottom / 100% 2px no-repeat, var(--gs-diff-ins, #cdeae0); }",
   "ins[data-diff-punctuation] { box-shadow: inset 0 -2px currentColor; }",
 ].join("\n");
 

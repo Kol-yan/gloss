@@ -7,7 +7,7 @@ import { EMBEDDED_URL, ROOT, embeddedServerEnv } from "./env";
 // engine, mock provider behind server-synced Groq configuration.
 export default defineConfig({
   testDir: ".",
-  testMatch: "embedded-browser-key.spec.ts",
+  testMatch: ["embedded-browser-key.spec.ts", "mac-follow.spec.ts"],
   outputDir: process.env.GLOSS_E2E_OUTPUT_DIR ?? path.join(os.tmpdir(), "gloss-e2e-embedded-results"),
   retries: 0,
   timeout: 60_000,
