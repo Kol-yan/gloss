@@ -1,69 +1,73 @@
-/* Settings → General: setting rows, the permission rows, Advanced, and the
-   sidebar footer. Colors come from the tokens in styles.css only. */
+/* The setting rows of General, Shortcuts, Dictionary and Block list, with the
+   same card and width; the permission rows, Advanced and the sidebar footer. Colors come from the tokens in styles.css only. */
 
-.settings .content main[data-page="general"] {
+.settings .content main {
   max-width: calc(580px + 64px);
 }
 
-.settings main[data-page="general"] {
+.settings .content main {
   gap: 14px;
 }
 
-.settings main[data-page="general"] > .title {
-  margin: 0 0 16px;
+.settings .content main > .title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 6px;
 }
 
-.settings main[data-page="general"] .setting-row {
+.settings .content main .setting-row {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 12px;
-  min-height: 52px;
-  padding: 13px 16px;
+  min-height: 46px;
+  padding: 8px 16px;
 }
 
-.settings main[data-page="general"] .setting-row:not([hidden]) ~ .setting-row:not([hidden]) {
+.settings .content main .setting-row:not([hidden]) ~ .setting-row:not([hidden]) {
   border-top: 1px solid var(--line-soft);
 }
 
 /* A failed action says so under its own row, on the row's left edge. */
-.settings main[data-page="general"] .row-error {
-  margin: -6px 0 0;
-  padding: 0 16px 13px;
+.settings .content main .row-error {
+  margin: -2px 0 0;
+  padding: 0 16px 10px;
   font-size: 13px;
   color: var(--error);
 }
 
-.settings main[data-page="general"] .row-error:empty {
+.settings .content main .row-error:empty {
   display: none;
 }
 
-.settings main[data-page="general"] .setting-title {
+.settings .content main .setting-title {
   display: flex;
   align-items: center;
   gap: 6px;
   min-width: 0;
 }
 
-.settings main[data-page="general"] .setting-name {
+.settings .content main .setting-name {
   font-size: 15px;
   font-weight: 600;
   color: var(--ink);
 }
 
-.settings main[data-page="general"] .setting-side {
+.settings .content main .setting-side {
   margin-left: auto;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
+  justify-content: flex-end;
   gap: 12px;
 }
 
-.settings main[data-page="general"] .languages {
+.settings .content main .languages {
   gap: 6px;
 }
 
-.settings main[data-page="general"] .language-chip {
+.settings .content main .language-chip {
   display: inline-flex;
   align-items: center;
   min-height: 26px;
@@ -75,7 +79,7 @@
   font-weight: 600;
 }
 
-.settings main[data-page="general"] button.language-remove {
+.settings .content main button.language-remove {
   margin: 0 -8px 0 2px;
   padding: 0;
   width: 24px;
@@ -88,13 +92,13 @@
   line-height: 1;
 }
 
-.settings main[data-page="general"] select.language-add {
+.settings .content main .setting-side select {
   width: auto;
   padding: 4px 8px;
   font-size: 13px;
 }
 
-.settings main[data-page="general"] .icon-tile {
+.settings .content main .icon-tile {
   width: 30px;
   height: 30px;
   flex: none;
@@ -105,8 +109,8 @@
   color: var(--accent-strong);
 }
 
-.settings main[data-page="general"] .icon-tile svg,
-.settings main[data-page="general"] .check-icon {
+.settings .content main .icon-tile svg,
+.settings .content main .check-icon {
   width: 16px;
   height: 16px;
   fill: none;
@@ -116,7 +120,7 @@
   stroke-linejoin: round;
 }
 
-.settings main[data-page="general"] kbd.keycap {
+.settings .content main .keycap {
   font-family: "IBM Plex Mono", ui-monospace, Menlo, monospace;
   font-size: 12.5px;
   font-weight: 600;
@@ -128,31 +132,137 @@
   white-space: nowrap;
 }
 
-.settings main[data-page="general"] .permission-result {
+/* A key that is recorded by clicking it, and any key while it records. */
+.settings .content main button.keycap {
+  border: 0;
+}
+
+.settings .content main button.keycap:not(.recording):hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent-soft) 70%, var(--accent) 30%);
+}
+
+.settings .content main .keycap.recording {
+  background: var(--accent);
+  color: var(--on-accent);
+  font-family: inherit;
+}
+
+/* Deleting looks like deleting. */
+.settings button.link-button.danger,
+.settings button.link-button.danger:hover:not(:disabled) {
+  color: var(--error);
+}
+
+.settings .learning-dialog button.danger-fill,
+.settings .learning-dialog button.danger-fill:hover:not(:disabled) {
+  background: var(--error);
+  border-color: var(--error);
+  color: var(--card);
+}
+
+/* Block list: the apps, then one button with its menu. */
+.settings .app-foot {
+  position: relative;
+}
+
+.settings .app-foot > .link-button {
+  font-size: 13px;
+}
+
+.settings .app-foot input {
+  flex: 1;
+  min-width: 0;
+}
+
+.settings .app-menu {
+  position: absolute;
+  left: 12px;
+  top: calc(100% + 6px);
+  z-index: 4;
+  width: min(280px, calc(100% - 24px));
+  display: grid;
+  padding: 6px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--card);
+  box-shadow: 0 14px 34px -12px rgba(0, 0, 0, 0.34);
+}
+
+/* Many open apps scroll; "Choose another app…" stays in sight below them. */
+.settings .app-menu-list {
+  display: grid;
+  max-height: 255px;
+  overflow-y: auto;
+}
+
+.settings button.app-menu-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  border: 0;
+  border-radius: 8px;
+  padding: 7px 10px;
+  background: none;
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 500;
+  text-align: left;
+}
+
+.settings .app-menu-item > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.settings button.app-menu-item:hover:not(:disabled),
+.settings button.app-menu-item:focus {
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+  outline: none;
+}
+
+.settings .app-menu-item small {
+  flex: none;
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+
+.settings .app-menu hr {
+  width: auto;
+  margin: 6px 4px;
+  border: 0;
+  border-top: 1px solid var(--line-soft);
+}
+
+.settings .content main .permission-result {
   display: inline-flex;
   align-items: center;
   gap: 5px;
 }
 
-.settings main[data-page="general"] .permission-note {
+.settings .content main .permission-note {
   color: var(--ink-muted);
   font-size: 13px;
   white-space: nowrap;
 }
 
-.settings main[data-page="general"] .permission-state {
+.settings .content main .permission-state {
   color: var(--success);
   font-size: 13px;
   font-weight: 600;
   white-space: nowrap;
 }
 
-.settings main[data-page="general"] label.setting-name {
+.settings .content main label.setting-name {
   cursor: default;
 }
 
 /* settings.ts sets the width from the address, so it shows whole, never cut. */
-.settings main[data-page="general"] #server {
+.settings .content main #server {
   box-sizing: content-box;
   width: 22ch;
   max-width: calc(100% - 16px);
@@ -166,13 +276,13 @@
   text-overflow: ellipsis;
 }
 
-.settings main[data-page="general"] .advanced summary {
+.settings .content main .advanced summary {
   font-size: 13px;
 }
 
 /* The Advanced card lines up with the cards above it: same left edge, same width. */
-.settings main[data-page="general"] .advanced,
-.settings main[data-page="general"] .advanced-body {
+.settings .content main .advanced,
+.settings .content main .advanced-body {
   padding-left: 0;
   padding-right: 0;
 }
@@ -194,8 +304,7 @@
   height: 20px;
 }
 
-.settings .side-foot #version,
-.settings .side-foot #engine-version {
+.settings .side-foot #version {
   display: block;
 }
 
@@ -251,7 +360,7 @@
   outline-offset: 1px;
 }
 
-.settings main[data-page="general"] > .card > .row-problem {
-  margin: -6px 0 0;
-  padding: 0 16px 13px;
+.settings .content main > .card > .row-problem {
+  margin: -2px 0 0;
+  padding: 0 16px 10px;
 }
