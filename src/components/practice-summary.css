@@ -66,7 +66,7 @@ summary.practice-summary-row:focus-visible {
   overflow-wrap: anywhere;
 }
 
-.practice-summary-return {
+.practice-summary-note {
   color: var(--color-ink-muted);
   font-size: 16px;
   text-align: right;
@@ -79,7 +79,7 @@ summary.practice-summary-row:focus-visible {
     padding: 12px 0;
   }
 
-  .practice-summary-return {
+  .practice-summary-note {
     grid-column: 2;
     text-align: left;
   }
@@ -98,4 +98,57 @@ summary.practice-summary-row:focus-visible {
 
 .practice-summary-more strong {
   color: var(--color-accent-strong);
+}
+
+/* The one piece of advice: a quiet line whose action is a text button, so the
+   next round stays the main button. */
+.practice-advice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 20px;
+  font-size: 19px;
+  line-height: 1.4;
+}
+
+.practice-advice p {
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.practice-advice button {
+  flex: none;
+  min-height: 44px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--color-accent-strong);
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.practice-advice button:hover:not(:disabled) {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.practice-advice button:disabled {
+  opacity: 0.58;
+  cursor: default;
+}
+
+.practice-advice button:focus-visible {
+  border-radius: 8px;
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+/* On a phone the action goes under the sentence at its full width. */
+@media (max-width: 560px) {
+  .practice-advice {
+    flex-direction: column;
+    align-items: flex-start;
+  }
 }

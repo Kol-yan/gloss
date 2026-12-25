@@ -158,6 +158,11 @@ over a socket in the app's folder that only your user can open; the app also
 checks that a browser started its own helper. It keeps nothing on disk, does
 not start the app or keep it running, and ends with the browser.
 
+While the extension works in a browser, the app stays out of that browser's
+fields. When the extension is not connected, or has shown no sign of work for
+ten minutes, the app checks the browser itself, like any other program. It steps
+back as soon as the extension checks something or marks the focused field.
+
 Port 47931 on this computer answers only that the app runs, and tells an older
 extension that it must be updated. It gives no access.
 

@@ -265,6 +265,13 @@ pub fn complete_auto_check(
     );
 }
 
+/// What the settings webview says about the check on this Mac.
+#[cfg(target_os = "macos")]
+#[tauri::command]
+pub fn report_local_check(report: crate::auto_check::runtime::LocalCheckReport) {
+    crate::auto_check::runtime::local_check_reported(report);
+}
+
 #[cfg(target_os = "macos")]
 #[tauri::command]
 #[expect(clippy::too_many_arguments, reason = "command keeps its Tauri argument shape")]

@@ -69,8 +69,8 @@ export function reasonFor(word: StoredWord): string {
   // A word with own use never reads as unused, whatever its status or answers.
   if (word.status === "active") {
     return word.realUseCount > 0
-      ? "You have used this word on your own, so a quick review is due."
-      : "A quick review of this word is due.";
+      ? "You have used this word on your own, so a quick review keeps it fresh."
+      : "A quick review keeps this word fresh.";
   }
   if (word.realUseCount === 1) return "You have used this word on your own once, so keep using it.";
   if (word.realUseCount > 1) return "You have used this word on your own more than once, so keep using it.";
@@ -81,7 +81,7 @@ export function reasonFor(word: StoredWord): string {
       : "You are ready to use this word on your own.";
   }
   if (word.consecutiveErrors > 0) return "This word was tricky last time, so you can try it again.";
-  if (word.answers > 0) return "You are still learning this word, so a quick review is due.";
+  if (word.answers > 0) return "You are still learning this word, so a quick review helps.";
   if (isUserSaved(word)) {
     if (word.savedFamiliarity === "known_unused") return "You know this word but want to use it more.";
     if (word.savedFamiliarity === "used") return "You said you already use this word.";

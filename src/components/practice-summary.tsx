@@ -1,4 +1,5 @@
-import type { PracticeSessionFinishResponse, PracticeSessionFinishWord } from "@/shared/contracts";
+import { useState } from "react";
+import type { PracticeRoundAdvice, PracticeSessionFinishResponse, PracticeSessionFinishWord } from "@/shared/contracts";
 import { exampleSegments } from "@/lib/example-segments";
 import "./practice-summary.css";
 
@@ -19,25 +20,9 @@ function markFor(entry: PracticeSessionFinishWord): Mark {
   return entry.outcome ? "correct" : "none";
 }
 
-// A word that kept its schedule says so in plain words instead of repeating
-// the system text.
-export const SAME_SCHEDULE_TEXT = "same as before";
-function dueText(text: string): string {
-  if (text === "No schedule change") return SAME_SCHEDULE_TEXT;
-  if (text === "Comes back next round") return "back next round";
-  if (text === "Hidden from practice") return "hidden";
-  return `back ${text}`;
-}
-
-// What the learner did with the word, then when it returns. Older stored
-// summaries carry only a bare verdict, which the mark already shows.
-const BARE_VERDICTS = new Set(["Correct", "Right, with a hint", "Almost right", "Missed", "Marked as not known"]);
-function resultText(entry: PracticeSessionFinishWord): string {
-  const due = dueText(entry.comesBackText);
-  return entry.note && !BARE_VERDICTS.has(entry.note) ? `${entry.note} \u00B7 ${due}` : due;
-}
-
-// The words of the finished round: verdict, word, what happened and when it is due. A row
+// The words of the finished round: verdict, word and, when the mark does not
+// show it, what the learner did. Nothing is said about when a word returns:
+// gloss has no lesson schedule, so a date would read as a debt. A row
 // opens to the meaning and example the learner saw on its answer card.
 export function PracticeSummary({ words }: { words: PracticeSessionFinishResponse["words"] }) {
   if (!words || words.length === 0) return null;
@@ -51,7 +36,7 @@ export function PracticeSummary({ words }: { words: PracticeSessionFinishRespons
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d={MARKS[mark].path} /></svg>
             </span>
             <span className="practice-summary-word">{entry.word}</span>
-            <span className="practice-summary-return">{resultText(entry)}</span>
+            {entry.note ? <span className="practice-summary-note">{entry.note}</span> : null}
           </>
         );
         // The position keeps keys unique when one word is asked twice.
@@ -70,5 +55,42 @@ export function PracticeSummary({ words }: { words: PracticeSessionFinishRespons
         );
       })}
     </ul>
+  );
+}
+
+// One line under the list about one word, with one action. "Show it less
+// often" works in place: the line then says what was done and offers Undo.
+export function RoundAdvice({ advice, disabled, onEasier, onLessOften, onUndo }: {
+  advice: PracticeRoundAdvice;
+  disabled: boolean;
+  onEasier: () => void;
+  onLessOften: () => Promise<boolean>;
+  onUndo: () => Promise<boolean>;
+}) {
+  const [rested, setRested] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const word = <b>{advice.word}</b>;
+  const toggleRest = async () => {
+    setSaving(true);
+    setFailed(false);
+    const saved = await (rested ? onUndo() : onLessOften());
+    setSaving(false);
+    if (saved) setRested(!rested);
+    else setFailed(true);
+  };
+  const easier = advice.kind === "easier_task";
+  return (
+    <div className="practice-advice">
+      <p role="status">
+        {failed ? "That did not work. Please try again."
+          : easier ? <>You missed {word} three times in a row.</>
+            : rested ? <>You will see {word} less often.</>
+              : <>You got {word} right three times in a row.</>}
+      </p>
+      <button type="button" disabled={disabled || saving} onClick={easier ? onEasier : () => void toggleRest()}>
+        {easier ? "Try an easier task" : rested ? "Undo" : "Show it less often"}
+      </button>
+    </div>
   );
 }

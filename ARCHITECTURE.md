@@ -181,6 +181,7 @@ Money is stored in micro-dollars (integers). Dates are UTC ISO strings; "today" 
 | `POST /api/mistakes`, `DELETE /api/mistakes` | Count an accepted correction as a mistake; take it back on Undo |
 | `GET /api/grammar`, `POST /api/grammar/{id}/hide` | Grammar points and "Not for me" |
 | `GET /api/practice/sessions/{id}/grammar`, `POST /api/practice/grammar/{id}/answer`, `.../skip` | The session's one rewrite task |
+| `POST /api/words/{id}/less-often` | Rest one word for 30 days; `POST /api/words/{id}/undo` takes it back |
 | `GET /api/words/edge` | Words to try today, for the line under the writing field |
 
 ### Versions and updates

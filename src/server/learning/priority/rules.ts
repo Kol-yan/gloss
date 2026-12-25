@@ -13,6 +13,7 @@ import {
   REAL_USES_TO_ACTIVE,
   RUNG_MAX,
   RUNG_MIN,
+  REST_DAYS,
   SUCCESS_INTERVAL_DAYS,
   DAY_MS,
   MISS_RETURN_MINUTES,
@@ -150,6 +151,22 @@ export function statusAfterAnswer(
   return "learning";
 }
 
+// The end of a rest that started at `restedAt`.
+export function restEndsAt(restedAt: string): string {
+  return addDays(new Date(restedAt), REST_DAYS);
+}
+
+// The trailing right answers without help that choose the next interval. A word
+// can be practiced at any time, so repeating it within a day counts once: only
+// success on another turn makes the interval longer.
+export interface SuccessStreak { count: number; countedAt: string | null }
+export const NO_SUCCESS: SuccessStreak = { count: 0, countedAt: null };
+export function extendSuccessStreak(streak: SuccessStreak, clean: boolean, at: string): SuccessStreak {
+  if (!clean) return NO_SUCCESS;
+  if (streak.countedAt && Date.parse(at) - Date.parse(streak.countedAt) < SUCCESS_INTERVAL_DAYS[0] * DAY_MS) return streak;
+  return { count: streak.count + 1, countedAt: at };
+}
+
 function successfulUnhintedAnswer(input: AnswerInput): boolean {
   return input.correct && !input.usedHint && input.aiVerdict !== "almost" && input.reaction == null;
 }
@@ -167,6 +184,13 @@ export function comebackAfter(
   // a hinted or almost right answer waits the usual first interval.
   if (!input.correct && input.reaction == null) return addMinutes(now, MISS_RETURN_MINUTES);
   if (!successfulUnhintedAnswer(input)) return addDays(now, ERROR_INTERVAL_DAYS);
+  // Practiced before its turn: the turn stays where it was, so an extra round
+  // neither delays the word nor brings it closer. After a miss the turn is only
+  // minutes away, and the usual first interval applies.
+  if (word.nextAt && Date.parse(word.nextAt) > now.getTime()) {
+    const first = addDays(now, SUCCESS_INTERVAL_DAYS[0]);
+    return Date.parse(word.nextAt) > Date.parse(first) ? word.nextAt : first;
+  }
   if (outcome.status === "active") return addDays(now, ACTIVE_SUCCESS_INTERVAL_DAYS);
 
   const priorSuccesses = Math.max(0, Math.floor(word.successStreak ?? 0));

@@ -9,10 +9,13 @@ import {
   applyReaction,
   applyRealUse,
   comebackAfter,
+  extendSuccessStreak,
   markKnown,
+  NO_SUCCESS,
   productiveAfterAnswer,
   recordAnswer,
   staysKnown,
+  type SuccessStreak,
 } from "./priority/rules";
 import { DAY_MS, RARE_CHECK_DAYS, REAL_USES_TO_ACTIVE } from "./priority/settings";
 import type { Reaction, StoredWord, WordSource, WordStatus } from "./priority/types";
@@ -483,7 +486,7 @@ export function reduceLearningEvents(
   const events = inReplayOrder([...byId.values()]);
   const states = new Map<string, WordProgressState>();
   const identitiesByWord = new Map(identities.map((item) => [item.wordId, item.normalized]));
-  const successStreak = new Map<string, number>();
+  const successStreak = new Map<string, SuccessStreak>();
   const seededByText = new Map<string, { wordId: string; deviceId: string }>();
   const ownUseEvents: LearningEvent[] = [];
   let lastKnown: LearningEvent | null = null;
@@ -510,13 +513,12 @@ export function reduceLearningEvents(
       const word = states.get(event.wordId);
       const pairedReaction = simultaneousReactions.get(payload.sourceEventId);
       if (event.replayable && scored && word) {
-        applyPracticeAnswer(word, payload, event.occurredAt, successStreak.get(streakKey) ?? 0,
+        applyPracticeAnswer(word, payload, event.occurredAt, (successStreak.get(streakKey) ?? NO_SUCCESS).count,
           pairedReaction?.reaction as Reaction | undefined);
       }
       if (scored) {
-        successStreak.set(streakKey, bool(payload.correct) && !bool(payload.usedHint) && payload.aiVerdict !== "almost"
-          ? (successStreak.get(streakKey) ?? 0) + 1
-          : 0);
+        successStreak.set(streakKey, extendSuccessStreak(successStreak.get(streakKey) ?? NO_SUCCESS,
+          bool(payload.correct) && !bool(payload.usedHint) && payload.aiVerdict !== "almost", event.occurredAt));
       }
       continue;
     }

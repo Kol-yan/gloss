@@ -133,6 +133,11 @@ impl Observation {
     }
 }
 
+/// Bound for the first subscription. The reader asks an app that does not
+/// answer again later, so one attempt must not hold it for the system's
+/// default of several seconds.
+const FIRST_ANSWER_TIMEOUT: f32 = 1.0;
+
 /// Starts observing `pid`. `handler` runs on the main run loop and only
 /// hands the notice on.
 pub(crate) fn observe(pid: i32, handler: impl Fn(Notice, NoticeElement) + Send + 'static) -> Option<Observation> {
@@ -157,6 +162,7 @@ pub(crate) fn observe(pid: i32, handler: impl Fn(Notice, NoticeElement) + Send +
     // the refcon box is freed when the observation is dropped below.
     let run_loop_source = unsafe {
         let application = AXUIElement::new_application(pid);
+        let _ = application.set_messaging_timeout(FIRST_ANSWER_TIMEOUT);
         let mut added = Vec::new();
         for notice in Notice::ALL {
             let name = CFString::from_static_str(notice.notification_name());
@@ -164,6 +170,10 @@ pub(crate) fn observe(pid: i32, handler: impl Fn(Notice, NoticeElement) + Send +
             // An app that is already observed for this notice still sends it.
             if status == AXError::Success || status == AXError::NotificationAlreadyRegistered {
                 added.push(name);
+                if notice.required() {
+                    // The app answers: the rest gets the system default again.
+                    let _ = application.set_messaging_timeout(0.0);
+                }
             } else if notice.required() {
                 for name in &added {
                     let _ = observer.remove_notification(&application, name);

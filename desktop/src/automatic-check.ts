@@ -144,13 +144,40 @@ export type CheckWorker = {
   onerror: ((event: unknown) => void) | null;
 };
 
+/** A check whose text is no longer the newest one gets this long to finish.
+ * Then its worker stops: a long text can take minutes, and the field the
+ * person is in must not wait for the one they left. */
+export const REPLACED_CHECK_GRACE_MS = 500;
+/** Finished checks kept in memory, so a return to a text shows at once. */
+const REMEMBERED_CHECKS = 24;
+
+/** A check that did not run is started again in a new worker after each of
+ * these pauses. After the last one the check is reported as unavailable. */
+export const LOCAL_CHECK_RETRY_MS = [300, 1_500];
+/** A check that takes longer than this counts as stuck. */
+export const LOCAL_CHECK_LIMIT_MS = 120_000;
+
+/** Fixed codes only: a report never carries text or an error message. */
+export type LocalCheckFault = "load" | "worker" | "start" | "timeout";
+export type LocalCheckReport =
+  /** A request arrived. `failing`: the last check could not run. */
+  | { state: "received"; token: number; failing: boolean }
+  | { state: "retrying"; attempt: number; reason: LocalCheckFault }
+  | { state: "failed"; reason: LocalCheckFault }
+  | { state: "working" };
+
 export type LocalChecker = {
-  /** Harper findings for `text`. Resolves with [] when the worker cannot
-   * answer, so the caller always has something to publish. One check runs at
-   * a time and only the newest waits: a text replaced while waiting is never
-   * checked and resolves with []. */
-  check(text: string): Promise<Suggestion[]>;
+  /** Harper findings for `text`, or null when the check could not run even
+   * after new attempts: that is not a text without mistakes. One check runs
+   * at a time and only the newest waits: a text replaced while waiting is
+   * never checked and resolves with []. A text checked before answers from
+   * memory. */
+  check(text: string): Promise<Suggestion[] | null>;
   verify(text: string): Promise<Suggestion[] | null>;
+  /** The last check could not run, and none has worked since. */
+  failing(): boolean;
+  /** Drops the remembered texts and their findings. */
+  forget(): void;
   /** Stops the worker and releases every waiting check with []. */
   dispose(): void;
 };
@@ -158,9 +185,15 @@ export type LocalChecker = {
 /** Runs the offline check in one worker that is started on first use. A
  * worker error stops it, releases every waiting check and starts a new one
  * for the next request. */
-export function createLocalChecker(createWorker: () => CheckWorker): LocalChecker {
+export function createLocalChecker(
+  createWorker: () => CheckWorker,
+  timers: Pick<CheckTimers, "setTimer" | "clearTimer"> = browserTimers,
+  report: (report: LocalCheckReport) => void = () => undefined,
+): LocalChecker {
   let worker: CheckWorker | null = null;
   let nextId = 0;
+  let disposed = false;
+  let fault: LocalCheckFault = "worker";
   const waiting = new Map<number, (suggestions: Suggestion[] | null) => void>();
 
   function releaseAll(): void {
@@ -169,19 +202,26 @@ export function createLocalChecker(createWorker: () => CheckWorker): LocalChecke
     for (const release of released) release(null);
   }
 
+  function stopWorker(): void {
+    const stopping = worker;
+    worker = null;
+    stopping?.terminate();
+    releaseAll();
+  }
+
   function start(): CheckWorker {
     if (worker) return worker;
     const started = createWorker();
     started.onmessage = (event) => {
+      if (event.data.ok === false) fault = "load";
       const release = waiting.get(event.data.id);
       waiting.delete(event.data.id);
       release?.(event.data.ok !== false && Array.isArray(event.data.suggestions) ? event.data.suggestions : null);
     };
     started.onerror = () => {
       if (worker !== started) return;
-      worker = null;
-      started.terminate();
-      releaseAll();
+      fault = "worker";
+      stopWorker();
     };
     worker = started;
     return started;
@@ -193,6 +233,7 @@ export function createLocalChecker(createWorker: () => CheckWorker): LocalChecke
       try {
         target = start();
       } catch {
+        fault = "start";
         resolve(null);
         return;
       }
@@ -202,6 +243,7 @@ export function createLocalChecker(createWorker: () => CheckWorker): LocalChecke
       try {
         target.postMessage({ id, text });
       } catch {
+        fault = "start";
         waiting.delete(id);
         resolve(null);
       }
@@ -210,40 +252,140 @@ export function createLocalChecker(createWorker: () => CheckWorker): LocalChecke
 
   // Typing in a long text asks for checks faster than they finish. Without
   // this limit the worker works through every old version of the text first.
-  type Check = { text: string; resolve: (suggestions: Suggestion[]) => void };
-  let checking = false;
+  type Check = { text: string; resolve: (suggestions: Suggestion[] | null) => void };
+  let running: string | null = null;
   let next: Check | null = null;
+  let grace: unknown = null;
+  let limit: unknown = null;
+  let pause: unknown = null;
+  // The running check was stopped for a newer text; that is no failure.
+  let replaced = false;
+  let unavailable = false;
+  // Oldest first.
+  const remembered = new Map<string, Suggestion[]>();
+  // Counts forget(): a check that began before it is not remembered.
+  let memoryVersion = 0;
 
-  function run({ text, resolve }: Check): void {
-    checking = true;
+  function stopGrace(): void {
+    if (grace !== null) timers.clearTimer(grace);
+    grace = null;
+  }
+
+  function remember(text: string, found: Suggestion[]): void {
+    remembered.delete(text);
+    remembered.set(text, found);
+    for (const oldest of remembered.keys()) {
+      if (remembered.size <= REMEMBERED_CHECKS) break;
+      remembered.delete(oldest);
+    }
+  }
+
+  function runNext(attempt: number): boolean {
+    const waitingCheck = next;
+    next = null;
+    if (!waitingCheck) return false;
+    const known = remembered.get(waitingCheck.text);
+    if (known) waitingCheck.resolve(known);
+    else run(waitingCheck, attempt);
+    return true;
+  }
+
+  function run(check: Check, attempt = 1): void {
+    const { text, resolve } = check;
+    running = text;
+    replaced = false;
+    const version = memoryVersion;
+    limit = timers.setTimer(() => {
+      limit = null;
+      fault = "timeout";
+      stopWorker();
+    }, LOCAL_CHECK_LIMIT_MS);
     void verify(text).then((found) => {
-      checking = false;
-      resolve(found ?? []);
-      const waitingCheck = next;
-      next = null;
-      if (waitingCheck) run(waitingCheck);
+      running = null;
+      stopGrace();
+      if (limit !== null) timers.clearTimer(limit);
+      limit = null;
+      if (found) {
+        if (version === memoryVersion) remember(text, found);
+        if (unavailable) report({ state: "working" });
+        unavailable = false;
+        resolve(found);
+        runNext(1);
+      } else if (disposed || replaced) {
+        resolve([]);
+        runNext(1);
+      } else {
+        failed(check, attempt);
+      }
     });
+  }
+
+  function failed(check: Check, attempt: number): void {
+    // A worker that could not load or answer is not used again.
+    stopWorker();
+    const wait = fault === "timeout" ? undefined : LOCAL_CHECK_RETRY_MS[attempt - 1];
+    if (wait === undefined) {
+      unavailable = true;
+      report({ state: "failed", reason: fault });
+      check.resolve(null);
+      runNext(1);
+      return;
+    }
+    report({ state: "retrying", attempt, reason: fault });
+    // Newer texts wait for the new attempt, which takes the newest of them.
+    running = check.text;
+    pause = timers.setTimer(() => {
+      pause = null;
+      running = null;
+      if (!next) run(check, attempt + 1);
+      else {
+        check.resolve([]);
+        runNext(attempt + 1);
+      }
+    }, wait);
   }
 
   return {
     check(text) {
       return new Promise((resolve) => {
-        if (!checking) {
+        const known = remembered.get(text);
+        if (known) {
+          // Whatever waits is older than this text.
+          next?.resolve([]);
+          next = null;
+          remember(text, known);
+          resolve(known);
+          return;
+        }
+        if (running === null) {
           run({ text, resolve });
           return;
         }
         next?.resolve([]);
         next = { text, resolve };
+        // Releases the running check, which starts the waiting one.
+        grace ??= timers.setTimer(() => {
+          grace = null;
+          if (!next || next.text === running || pause !== null) return;
+          replaced = true;
+          stopWorker();
+        }, REPLACED_CHECK_GRACE_MS);
       });
     },
     verify,
+    failing: () => unavailable,
+    forget() {
+      memoryVersion += 1;
+      remembered.clear();
+    },
     dispose() {
+      disposed = true;
+      stopGrace();
+      for (const timer of [limit, pause]) if (timer !== null) timers.clearTimer(timer);
+      limit = pause = null;
       next?.resolve([]);
       next = null;
-      const stopping = worker;
-      worker = null;
-      stopping?.terminate();
-      releaseAll();
+      stopWorker();
     },
   };
 }
@@ -442,6 +584,9 @@ type Scope = {
   generation: number;
   text: string | null;
   locals: Suggestion[] | null;
+  // The offline check did not run for this text: `locals` is empty only so
+  // that the model's fixes can show, and the next request checks again.
+  localFailed: boolean;
   verified: Set<string>;
   ticket: number;
   // False after a soft detach: no new model request, nothing published.
@@ -478,7 +623,10 @@ type Scope = {
 export function startAutomaticCheck(deps: AutomaticCheckDeps): { dispose(): void; settingsChanged(): void } {
   const timers: CheckTimers = { ...browserTimers, ...deps.timers };
   const gate = createGenerationGate();
-  const checker = createLocalChecker(deps.createWorker);
+  const report = (state: LocalCheckReport) => {
+    void call("report_local_check", { report: state }).catch(() => undefined);
+  };
+  const checker = createLocalChecker(deps.createWorker, timers, report);
   const session = new SentenceCheckSession();
   // Focus memory lookups already made for a field token and text version.
   // Cleared on a generation reset or a text-epoch advance.
@@ -642,6 +790,7 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): { dispose(): void
       generation,
       text: null,
       locals: null,
+      localFailed: false,
       verified: new Set(),
       ticket: 0,
       attached: true,
@@ -781,6 +930,7 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): { dispose(): void
     stopTimer(target);
     target.cacheCounted = false;
     session.reset();
+    checker.forget();
     memoryLookups.clear();
     if (scope && scope !== target && epoch > scope.epoch) {
       scope.epoch = epoch;
@@ -946,6 +1096,7 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): { dispose(): void
     }
     scope = null;
     session.reset();
+    checker.forget();
     memoryLookups.clear();
     generation = next;
   }
@@ -974,6 +1125,8 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): { dispose(): void
     if (disposed) return;
     const request = parseLocalCheckRequest(payload);
     if (!request || !gate.admit(request.generation)) return;
+    // Rust sends the request again when nobody confirms it.
+    report({ state: "received", token: request.token, failing: checker.failing() });
     resetSession(request.generation);
     const isNewScope = !scope || scope.token !== request.token || scope.generation !== request.generation;
     const target = open(request.token, request.generation);
@@ -1026,11 +1179,12 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): { dispose(): void
     }
     if (focus) void lookupMemory(target, request.text).catch(() => undefined);
     void readSettings(target).catch(() => undefined);
-    if (target.locals === null) {
+    if (target.locals === null || target.localFailed) {
       const locals = request.text.trim() === "" ? [] : await checker.check(request.text);
       // A newer request (or a reset) took over while the worker was busy.
       if (scope !== target || !target.attached || target.ticket !== ticket) return;
-      target.locals = locals.map((item) => completeThirdPersonNegativePair(request.text, item));
+      target.localFailed = locals === null;
+      target.locals = (locals ?? []).map((item) => completeThirdPersonNegativePair(request.text, item));
       const candidates = fixAllCandidates(request.text, target.locals);
       if (candidates.length >= 2) void verifyBulk(target, request.text, target.locals, candidates);
     }

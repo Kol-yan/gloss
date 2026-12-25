@@ -111,11 +111,16 @@ describe("local checker", () => {
     await expect(waitingB).resolves.toEqual([SUGGESTION]);
   });
 
-  it("answers [] when the worker cannot be created or cannot take a message", async () => {
+  it("answers null, never an empty list, when the worker cannot be created or cannot take a message", async () => {
+    // The pauses between the attempts pass at once.
+    const timers = {
+      setTimer: (run: () => void, ms: number) => (ms < 10_000 ? setTimeout(run, 0) : null),
+      clearTimer: (handle: unknown) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+    };
     const broken = createLocalChecker(() => {
       throw new Error("no worker");
-    });
-    await expect(broken.check("x")).resolves.toEqual([]);
+    }, timers);
+    await expect(broken.check("x")).resolves.toBeNull();
 
     const refusing = createLocalChecker(() => {
       const worker = fakeWorker();
@@ -123,8 +128,8 @@ describe("local checker", () => {
         throw new Error("closed");
       };
       return worker;
-    });
-    await expect(refusing.check("x")).resolves.toEqual([]);
+    }, timers);
+    await expect(refusing.check("x")).resolves.toBeNull();
   });
 
   it("dispose stops the worker and releases the waiting checks", async () => {

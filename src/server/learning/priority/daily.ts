@@ -50,6 +50,7 @@ export interface DailyPick {
 export type DailyExclusion =
   | "not_understood_yet"
   | "used_recently"
+  | "resting"
   | "stayed_long_enough";
 
 export function dayNumber(day: string): number {
@@ -108,6 +109,7 @@ export function exclusionFor(
   today: number,
 ): DailyExclusion | null {
   if (familiarityTier(word) === null) return "not_understood_yet";
+  if (word.resting) return "resting";
   if (lastUsed !== undefined && today - dayNumber(lastUsed) < DAILY_WORD_REST_AFTER_USE_DAYS) return "used_recently";
   if (facts && facts.run >= DAILY_WORD_MAX_DAYS) return "stayed_long_enough";
   return null;

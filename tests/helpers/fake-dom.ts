@@ -59,6 +59,10 @@ export class El {
     this.children.push(...nodes);
   }
 
+  removeChild(node: El): void {
+    this.children = this.children.filter((child) => child !== node);
+  }
+
   replaceChildren(...nodes: Array<El | string>): void {
     this.children = [...nodes];
     this.text = "";

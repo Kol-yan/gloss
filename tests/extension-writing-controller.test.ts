@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   LOCAL_CHECK_EVENT,
+  LOCAL_CHECK_LIMIT_MS,
   startAutomaticCheck,
   type AutomaticCheckDeps,
   type CheckWorker,
@@ -80,7 +81,7 @@ describe("active writing controller", () => {
     ]);
   });
 
-  it("never tracks a field shorter than the 38px minimum", async () => {
+  it("never tracks a single-line input shorter than the 38px minimum", async () => {
     const h = harness();
     const input = h.field("A short single-line field.", 28);
     await h.flush();
@@ -91,6 +92,41 @@ describe("active writing controller", () => {
     expect(h.panel.model).toBeNull();
     expect(h.messages).toEqual([]);
     expect(h.resizeObservers.every((observer) => observer.targets.size === 0)).toBe(true);
+  });
+
+  it("checks a multi-line field that is one line high now, but not a sliver of one", async () => {
+    for (const fieldKind of ["textarea", "editable"] as const) {
+      const h = harness({ fieldKind });
+      const input = h.field("", 32);
+      await h.flush();
+      expect(h.panel.field).toBe(input);
+      h.change(input, "She go to school yesterday.");
+      await h.advance(300);
+      expect(h.messages.some((message) => message.type === "local-check")).toBe(true);
+
+      // Editors keep an invisible one for the keyboard.
+      const hidden = harness({ fieldKind });
+      hidden.field("She go to school yesterday.", 13);
+      await hidden.advance(2000);
+      expect(hidden.panel.field).toBeNull();
+      expect(hidden.messages).toEqual([]);
+    }
+  });
+
+  it("checks a field at once when typing made it tall enough", async () => {
+    for (const fieldKind of ["input", "textarea"] as const) {
+      const h = harness({ fieldKind });
+      const input = h.field("", 12);
+      await h.advance(500);
+      expect(h.panel.field).toBeNull();
+      input.height = 60;
+      h.change(input, "She go to school yesterday.");
+      await h.advance(300);
+      expect(h.panel.field).toBe(input);
+      expect(h.messages.filter((message) => message.type === "local-check").map((message) => message.text))
+        .toEqual(["She go to school yesterday."]);
+      expect(h.messages.some((message) => message.type === "status")).toBe(true);
+    }
   });
 
   it("never shows a floating first-typing reminder, also in long-form fields", async () => {
@@ -308,7 +344,11 @@ describe("active writing controller", () => {
         }
       }) as AutomaticCheckDeps["invoke"],
       createWorker: () => worker,
-      timers: { setTimer: (run) => queueMicrotask(run), clearTimer: () => undefined },
+      // Every pause passes at once, except the limit for a worker that is stuck.
+      timers: {
+        setTimer: (run, ms) => (ms < LOCAL_CHECK_LIMIT_MS ? queueMicrotask(run) : undefined),
+        clearTimer: () => undefined,
+      },
     });
     try {
       expect(onMacField).toBeTypeOf("function");

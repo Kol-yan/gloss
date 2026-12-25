@@ -40,6 +40,20 @@ pub(crate) enum CandidateVerdict {
     Unverified,
 }
 
+impl CandidateVerdict {
+    /// Whether the surface belongs to the extension. Only a marker says so: a
+    /// long list in an app like Finder is `Unverified`, which still stops the
+    /// read of its items but is nobody's field.
+    pub(crate) fn owns_surface(self) -> bool {
+        self == Self::Owned
+    }
+
+    /// Whether the focus must not be read.
+    pub(crate) fn stops_read(self) -> bool {
+        self != Self::Clear
+    }
+}
+
 /// Check a bounded candidate set before any value probe. A set larger than
 /// [`MAX_FALLBACK_CANDIDATES`] is `Unverified` without inspecting a single
 /// candidate, so a marker beyond the budget can never let a value be read.
@@ -302,6 +316,18 @@ mod tests {
         });
         assert_eq!(verdict, CandidateVerdict::Unverified, "an unverified set denies");
         assert_eq!(visited, 0, "no candidate is inspected, so no value probe can follow");
+    }
+
+    /// Finder's file list has more items than the budget and no extension.
+    #[test]
+    fn a_long_native_list_is_not_read_and_not_called_the_extensions() {
+        let list = candidates_verdict(400, |_| Some(false));
+        assert!(list.stops_read());
+        assert!(!list.owns_surface());
+        let marked = candidates_verdict(3, |index| Some(index == 2));
+        assert!(marked.stops_read() && marked.owns_surface());
+        let plain = candidates_verdict(3, |_| Some(false));
+        assert!(!plain.stops_read() && !plain.owns_surface());
     }
 
     #[test]

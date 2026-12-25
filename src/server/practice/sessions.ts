@@ -10,6 +10,7 @@ import {
   PracticeSessionFinishResponse,
   PracticeSessionReadiness,
   type PracticeReaction,
+  type PracticeRoundAdvice,
   type PracticeSessionAnswerRequest,
   type PracticeSessionFinishResponse as FinishResponse,
   type PracticeFeedbackAction,
@@ -29,7 +30,10 @@ import { isEmbeddedLocalLearner } from "../auth/embedded-local-state";
 import { newId } from "../ids";
 import { starterEntry } from "../learning/starter";
 import type { StarterEntry } from "../learning/starter/entries";
-import { MAX_EXTRA_SAVED_WORDS_PER_ROUND, SESSION_MAX_SIZE, SESSION_SIZE } from "../learning/priority/settings";
+import {
+  ACTIVE_SUCCESS_INTERVAL_DAYS, ADVICE_STREAK, DAY_MS, MAX_EXTRA_SAVED_WORDS_PER_ROUND, SESSION_MAX_SIZE, SESSION_SIZE,
+} from "../learning/priority/settings";
+import { normalizeWord } from "../learning/priority/intake";
 import { familiarityAfterMisses } from "../learning/priority/rules";
 import { OPEN_ROUND_EXTRA_REASON, pickSavedWordForOpenRound } from "../learning/priority/engine";
 import { roundSizeNote } from "./round-size";
@@ -241,15 +245,22 @@ export function preparePracticeSession(
       return String(existing.id);
     }
 
-    // A saved word chosen to practise now joins the round that is already
-    // open instead of starting a second one. No room (or a word that cannot
-    // join) simply continues that round; no guest quota is spent, because
+    const chosenId = input.expressionId ? engineWordId(tx, learner.id, input.expressionId) : undefined;
+    // "Try an easier task": a round of this one word. A round open elsewhere
+    // stays as it is and is continued afterwards.
+    const easierWord = input.easier && chosenId && chosenWordHasMeaning(tx, learner.id, chosenId)
+      ? pickSavedWordForOpenRound(tx, learner.id, chosenId, nowDate, true, true)
+      : null;
+
+    // A word chosen to practise now comes next in the round that is already
+    // open instead of starting a second one. A word that cannot be practised
+    // simply continues that round; no guest quota is spent, because
     // no new session is created. Any open round is continued as-is, even
     // one whose every task is already answered: a reload after the last
     // answer (before the summary) must not start a second round and hide
     // the first round's result.
-    if (input.expressionId) {
-      addSavedWordToOpenRound(learner.id, input.expressionId, { db: tx, now: nowDate });
+    if (chosenId && !easierWord) {
+      addWordToOpenRound(learner.id, chosenId, true, { db: tx, now: nowDate });
       const open = tx.prepare(
         `SELECT id FROM practice_sessions
          WHERE learner_id = ? AND status IN ('preparing', 'ready')
@@ -272,27 +283,19 @@ export function preparePracticeSession(
 
     // Selection reserves new-word places, so replay lookup must happen first
     // and both operations must share this write transaction.
-    let picked = pickSessionWords(learner.id, size, { db: tx, now: nowDate }).slice(0, size);
-    // The learner's chosen saved word must be in this new round. It takes
+    let picked = easierWord ? [easierWord] : pickSessionWords(learner.id, size, { db: tx, now: nowDate }).slice(0, size);
+    // The learner's chosen word must be in this new round. It takes
     // the place of the last engine-picked word when the engine did not pick
     // it itself, so the round does not grow. A foreign, unknown or hidden
     // word is not the learner's to practise and yields an ordinary round.
     let requestedWord: SessionWord | null = null;
-    if (input.expressionId) {
-      // A word with no meaning yet (neither saved nor in the curated starter
-      // stock, the same rule as joining an open round) is not substituted
-      // into the new round: an ordinary round starts instead. A word with no
-      // saved expression row (a starter word) keeps the curated fallback.
-      const chosenExpression = tx.prepare(
-        "SELECT text, meaning FROM expressions WHERE id = ? AND learner_id = ?",
-      ).get(input.expressionId, learner.id) as Row | undefined;
-      const hasMeaning = !chosenExpression
-        || Boolean(String(chosenExpression.meaning ?? "").trim())
-        || Boolean(starterEntry(String(chosenExpression.text))?.definition?.trim());
-      if (hasMeaning) {
+    if (chosenId && !easierWord) {
+      // A word with no meaning yet is not substituted into the new round: an
+      // ordinary round starts instead.
+      if (chosenWordHasMeaning(tx, learner.id, chosenId)) {
         // The learner's explicit choice starts the round with this word even
-        // when the show limits (daily shows, last sessions) would skip it.
-        requestedWord = pickSavedWordForOpenRound(tx, learner.id, input.expressionId, nowDate, true, true);
+        // when its turn or the show limits would skip it.
+        requestedWord = pickSavedWordForOpenRound(tx, learner.id, chosenId, nowDate, true, true);
         if (requestedWord && !picked.some((word) => word.expressionId === requestedWord!.expressionId)) {
           picked = picked.length > 0 ? [...picked.slice(0, -1), requestedWord] : [requestedWord];
         }
@@ -302,7 +305,7 @@ export function preparePracticeSession(
     // the engine's choice; the rest of the lesson stays the engine's.
     // The rule shapes the full lesson only; a shorter round requested through
     // the API keeps the engine's composition.
-    const daily = size === SESSION_SIZE
+    const daily = size === SESSION_SIZE && !easierWord
       ? readLessonWordsOfTheDay(tx, learner, nowDate, config, deps.providerAccess)
       : { applies: false, words: [] };
     const plan = daily.applies ? planLesson(picked, daily.words, size) : { words: picked, ownSentence: [] };
@@ -340,7 +343,7 @@ export function preparePracticeSession(
       // New words take turns, so that a round of them mixes kinds of task.
       const variationIndex = choice.repetitions === 0 ? freshOrdinal++ : ordinal + variationOffset;
       const transparent = curated?.transparent ?? false;
-      const task = differentFromLast(choosePracticeTask({ ...choice, transparent, polysemous: Boolean(curated?.senses?.length), variationIndex }), choice.lastTaskType, transparent);
+      const task = differentFromLast(easierWord ? { taskType: "meaning_recognition", stuck: false } : choosePracticeTask({ ...choice, transparent, polysemous: Boolean(curated?.senses?.length), variationIndex }), choice.lastTaskType, transparent);
       return { word, meaning, ipa, ordinal, choice, task, transparent, routed: Boolean(curated?.transparent) || (Boolean(curated?.senses?.length) && task.taskType === "define_in_own_words") };
     };
     // A word that cannot be planned is left out; the others make the round.
@@ -358,9 +361,9 @@ export function preparePracticeSession(
       : engineLessonTasks(tx, learner.id, taskRows, config));
     // The chosen word stands first, unless the soft opening below moves a
     // cold free-answer task behind a gentler first task.
-    const requestedFirst = input.expressionId
-      ? orderedLesson.filter((entry) => entry.row.word.expressionId === input.expressionId)
-        .concat(orderedLesson.filter((entry) => entry.row.word.expressionId !== input.expressionId))
+    const requestedFirst = chosenId
+      ? orderedLesson.filter((entry) => entry.row.word.expressionId === chosenId)
+        .concat(orderedLesson.filter((entry) => entry.row.word.expressionId !== chosenId))
       : orderedLesson;
     const lesson = softOpening(requestedFirst);
     const total = taskRows.length;
@@ -1462,6 +1465,31 @@ function skipIssuedItem(
   return answerView;
 }
 
+// The engine keeps one word per text: a word that was in the starter set before
+// the learner saved it keeps its first id, while My words shows the saved one.
+function engineWordId(tx: DatabaseSync, learnerId: string, expressionId: string): string {
+  const saved = tx.prepare("SELECT text FROM expressions WHERE id = ? AND learner_id = ?")
+    .get(expressionId, learnerId) as { text: string } | undefined;
+  const word = saved && tx.prepare("SELECT expression_id FROM word_progress WHERE learner_id = ? AND normalized = ?")
+    .get(learnerId, normalizeWord(saved.text)) as { expression_id: string } | undefined;
+  return word?.expression_id ?? expressionId;
+}
+
+// A word can be practised with a meaning of its own or from the starter set.
+function chosenWordHasMeaning(tx: DatabaseSync, learnerId: string, expressionId: string): boolean {
+  const saved = tx.prepare("SELECT text, meaning FROM expressions WHERE id = ? AND learner_id = ?")
+    .get(expressionId, learnerId) as { text: string; meaning: string | null } | undefined;
+  if (saved?.meaning?.trim()) return true;
+  const text = saved?.text ?? wordText(tx, learnerId, expressionId);
+  return Boolean(text && starterEntry(text)?.definition?.trim());
+}
+
+function wordText(tx: DatabaseSync, learnerId: string, expressionId: string): string | null {
+  const word = tx.prepare("SELECT text FROM word_progress WHERE expression_id = ? AND learner_id = ?")
+    .get(expressionId, learnerId) as { text: string } | undefined;
+  return word?.text ?? null;
+}
+
 export type OpenRoundJoin = "added" | "no_open_round" | "full" | "not_eligible";
 
 // A word the learner has just saved from their own text joins the round that
@@ -1471,6 +1499,17 @@ export type OpenRoundJoin = "added" | "no_open_round" | "full" | "not_eligible";
 export function addSavedWordToOpenRound(
   learnerId: string,
   expressionId: string,
+  deps: ServerDeps = {},
+): OpenRoundJoin {
+  return addWordToOpenRound(learnerId, expressionId, false, deps);
+}
+
+// `chosen`: the learner asked for this very word, so it comes right after the
+// task on screen, and in a full round the last untouched word gives its place.
+function addWordToOpenRound(
+  learnerId: string,
+  expressionId: string,
+  chosen: boolean,
   deps: ServerDeps = {},
 ): OpenRoundJoin {
   const db = deps.db ?? getDb();
@@ -1484,7 +1523,7 @@ export function addSavedWordToOpenRound(
     ).get(learnerId) as SessionRow | undefined;
     if (!session) return "no_open_round";
     const total = Number(session.total);
-    if (total >= SESSION_MAX_SIZE) return "full";
+    if (!chosen && total >= SESSION_MAX_SIZE) return "full";
     // A round where every task is already answered or closed is over for the
     // learner; a word added now would only start a second round by surprise.
     const unfinished = countItems(tx, learnerId, String(session.id), "status IN ('pending', 'generating', 'ready', 'issued')");
@@ -1492,18 +1531,31 @@ export function addSavedWordToOpenRound(
     const already = tx.prepare(
       "SELECT 1 FROM practice_session_items WHERE learner_id = ? AND session_id = ? AND expression_id = ?",
     ).get(learnerId, String(session.id), expressionId);
-    if (already) return "not_eligible";
+    if (already) {
+      if (chosen) moveNextInRound(tx, learnerId, String(session.id), expressionId);
+      return "not_eligible";
+    }
+    const sessionId = String(session.id);
+    const lastUntouched = !chosen || total < SESSION_MAX_SIZE ? undefined : tx.prepare(
+      `SELECT id, ordinal FROM practice_session_items WHERE learner_id = ? AND session_id = ?
+         AND status IN ('pending', 'ready') ORDER BY ordinal DESC LIMIT 1`,
+    ).get(learnerId, sessionId) as { id: string; ordinal: number } | undefined;
+    if (total >= SESSION_MAX_SIZE && !lastUntouched) return "full";
 
     const expression = tx.prepare(
       "SELECT id, meaning, ipa FROM expressions WHERE id = ? AND learner_id = ?",
     ).get(expressionId, learnerId) as Row | undefined;
     // The round keeps a copy of the meaning; a word still waiting for its
     // meaning would make the round look stale when the meaning arrives.
-    if (!expression || !String(expression.meaning ?? "").trim()) return "not_eligible";
+    // A starter word the learner chose has no saved row and brings its own.
+    const starterText = expression || !chosen ? null : wordText(tx, learnerId, expressionId);
+    const meaning = expression ? String(expression.meaning ?? "").trim()
+      : (starterText && starterEntry(starterText)?.definition) || "";
+    if (!meaning) return "not_eligible";
     const extras = Number((tx.prepare(
       "SELECT COUNT(*) AS n FROM practice_session_items WHERE learner_id = ? AND session_id = ? AND why = ?",
     ).get(learnerId, String(session.id), OPEN_ROUND_EXTRA_REASON) as { n: number }).n);
-    const word = pickSavedWordForOpenRound(tx, learnerId, expressionId, nowDate, extras < MAX_EXTRA_SAVED_WORDS_PER_ROUND);
+    const word = pickSavedWordForOpenRound(tx, learnerId, expressionId, nowDate, chosen || extras < MAX_EXTRA_SAVED_WORDS_PER_ROUND, chosen);
     if (!word) return "not_eligible";
 
     const curated = starterEntry(word.text) ?? null;
@@ -1518,22 +1570,52 @@ export function addSavedWordToOpenRound(
     const plannedExercise = isVariantTaskType(task.taskType)
       ? JSON.stringify({ plannedTaskType: task.taskType })
       : null;
+    if (lastUntouched) {
+      tx.prepare("DELETE FROM practice_session_items WHERE id = ? AND learner_id = ?").run(lastUntouched.id, learnerId);
+    }
     tx.prepare(
       `INSERT INTO practice_session_items
          (id, learner_id, session_id, ordinal, expression_id, word_text, meaning, ipa,
           slot, word_status, start_rung, frequency, why, status, task_type, exercise_json)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`,
     ).run(
-      newId(), learnerId, String(session.id), total, word.expressionId, word.text,
-      String(expression.meaning).trim(), sanitizeIpa(expression.ipa, word.text),
+      newId(), learnerId, sessionId, lastUntouched?.ordinal ?? total, word.expressionId, word.text,
+      meaning, sanitizeIpa(expression?.ipa || curated?.pronunciation, word.text),
       word.slot, word.status, word.startRung, word.frequency, word.reason,
       taskTypeForStorage(task.taskType), plannedExercise,
     );
-    tx.prepare("UPDATE practice_sessions SET total = ? WHERE id = ? AND learner_id = ?")
-      .run(total + 1, String(session.id), learnerId);
-    refreshSessionStatus(tx, learnerId, String(session.id));
+    if (!lastUntouched) {
+      tx.prepare("UPDATE practice_sessions SET total = ? WHERE id = ? AND learner_id = ?").run(total + 1, sessionId, learnerId);
+    }
+    if (chosen) moveNextInRound(tx, learnerId, sessionId, expressionId);
+    refreshSessionStatus(tx, learnerId, sessionId);
     return "added";
   }, db);
+}
+
+// Puts a waiting word of the round before every other waiting word. The words
+// share the places they already hold, so answered tasks keep theirs. A place
+// is unique within a round and only 0 to 7 is allowed, so the rows are written
+// again instead of being renumbered one by one.
+function moveNextInRound(tx: DatabaseSync, learnerId: string, sessionId: string, expressionId: string): void {
+  const waiting = tx.prepare(
+    `SELECT * FROM practice_session_items WHERE learner_id = ? AND session_id = ?
+       AND status IN ('pending', 'generating', 'ready') ORDER BY ordinal`,
+  ).all(learnerId, sessionId) as unknown as ItemRow[];
+  const index = waiting.findIndex((item) => String(item.expression_id) === expressionId);
+  if (index <= 0) return;
+  const places = waiting.slice(0, index + 1).map((item) => Number(item.ordinal));
+  const moved = [waiting[index], ...waiting.slice(0, index)];
+  const remove = tx.prepare("DELETE FROM practice_session_items WHERE id = ? AND learner_id = ?");
+  for (const item of moved) remove.run(String(item.id), learnerId);
+  const columns = Object.keys(moved[0]);
+  const insert = tx.prepare(
+    `INSERT INTO practice_session_items (${columns.join(", ")}) VALUES (${columns.map(() => "?").join(", ")})`,
+  );
+  moved.forEach((item, place) => {
+    const row = { ...item, ordinal: places[place] } as unknown as Record<string, string | number | null>;
+    insert.run(...columns.map((column) => row[column]));
+  });
 }
 
 export function recordPracticeReaction(
@@ -1676,6 +1758,7 @@ export function finishPracticeSession(
     const preview = previewNextRound(learnerId, { db: tx, now });
     const nextRoundAvailable = preview.available && count > 0;
     const words = buildFinishWords(tx, learnerId, sessionId, now);
+    const advice = roundAdvice(tx, learnerId, sessionId, now);
     const summary: FinishResponse = {
       sessionId,
       summary: `${count} ${count === 1 ? "word" : "words"} in ${durationMinutes} ${durationMinutes === 1 ? "minute" : "minutes"}.`,
@@ -1693,6 +1776,7 @@ export function finishPracticeSession(
         : {}),
       showToolsInvitation,
       words,
+      ...(advice ? { advice } : {}),
     };
     tx.prepare(
       "UPDATE practice_sessions SET summary_json = ? WHERE id = ? AND learner_id = ?",
@@ -2515,6 +2599,7 @@ function buildFinishWords(
       checked: true,
       ...finishDetails(item),
       ...finishOutcome(item, isAlmostFinishAnswer(tx, learnerId, String(item.id), item.answer_json, item.output_evaluation_json)),
+      ...(status === "hidden" ? { note: "Hidden from practice" } : {}),
     };
   });
 }
@@ -2542,31 +2627,64 @@ function isAlmostFinishAnswer(
   ).get(itemId, learnerId));
 }
 
-// What the learner did with this word, from the stored answer alone. Plain
-// words: this line is read, not studied.
-const FINISH_NOTES: Record<PracticeTaskType, { right: string; almost: string; wrong: string }> = {
-  meaning_recognition: { right: "You knew the meaning", almost: "Almost right", wrong: "You mixed up the meaning" },
-  definition_match: { right: "You matched it to its meaning", almost: "Almost right", wrong: "You chose another word" },
-  cloze: { right: "You chose it for the sentence", almost: "Almost right", wrong: "You chose another word" },
-  collocation_fill: { right: "You remembered the word", almost: "Right word, wrong spelling", wrong: "You wrote another word" },
-  example_completion: { right: "You remembered the word", almost: "Right word, wrong spelling", wrong: "You wrote another word" },
-  context_recall: { right: "You remembered the word", almost: "Right word, wrong spelling", wrong: "You wrote another word" },
-  meaning_to_word: { right: "You remembered the word", almost: "Right word, wrong spelling", wrong: "You wrote another word" },
-  define_in_own_words: { right: "You explained it yourself", almost: "Your explanation was close", wrong: "Your explanation did not match" },
-  use_in_sentence: { right: "You used it in your own sentence", almost: "Your sentence was almost right", wrong: "Your sentence did not fit it" },
+// What the learner did with this word when the mark beside it does not say it
+// already. A right answer needs no words.
+const CHOSE_ANOTHER = { wrong: "You chose another word" };
+const WROTE_WORD = { almost: "Right word, wrong spelling", wrong: "You wrote another word" };
+const FINISH_NOTES: Partial<Record<PracticeTaskType, { almost?: string; wrong: string }>> = {
+  meaning_recognition: { wrong: "You chose another meaning" },
+  definition_match: CHOSE_ANOTHER,
+  cloze: CHOSE_ANOTHER,
+  collocation_fill: WROTE_WORD,
+  example_completion: WROTE_WORD,
+  context_recall: WROTE_WORD,
+  meaning_to_word: WROTE_WORD,
 };
 
 function finishOutcome(item: {
   id: string; answer_correct: number | null; hint_used: number; dont_know: number; answer_json: string | null;
-}, almost: boolean): { outcome: "correct" | "hinted" | "almost" | "missed"; note: string } {
+}, almost: boolean): { outcome: "correct" | "hinted" | "almost" | "missed"; note?: string } {
   const taskType = finishAnswerVerdict(item.answer_json, "taskType", item.id) ?? "";
-  const notes = isPracticeTaskType(taskType) ? FINISH_NOTES[taskType]
-    : { right: "Correct", almost: "Almost right", wrong: "Missed" };
+  const notes = isPracticeTaskType(taskType) ? FINISH_NOTES[taskType] : undefined;
   if (Number(item.dont_know) === 1) return { outcome: "missed", note: "You did not know it yet" };
-  if (almost) return { outcome: "almost", note: notes.almost };
-  if (Number(item.answer_correct) !== 1) return { outcome: "missed", note: notes.wrong };
-  if (Number(item.hint_used) === 1) return { outcome: "hinted", note: `${notes.right}, with a hint` };
-  return { outcome: "correct", note: notes.right };
+  if (almost) return { outcome: "almost", ...(notes?.almost ? { note: notes.almost } : {}) };
+  if (Number(item.answer_correct) !== 1) return { outcome: "missed", ...(notes ? { note: notes.wrong } : {}) };
+  return Number(item.hint_used) === 1 ? { outcome: "hinted", note: "With a hint" } : { outcome: "correct" };
+}
+
+// The one word of the round worth a line under the list. A word that keeps
+// failing comes before one that goes well; a single miss says nothing. A rest
+// is offered only while the word would return within the usual intervals.
+function roundAdvice(tx: DatabaseSync, learnerId: string, sessionId: string, now: Date): PracticeRoundAdvice | undefined {
+  const words = tx.prepare(
+    `SELECT i.id, i.expression_id, i.word_text, p.status, p.next_at
+     FROM practice_session_items i
+     JOIN word_progress p ON p.expression_id = i.expression_id AND p.learner_id = i.learner_id
+     WHERE i.learner_id = ? AND i.session_id = ? AND i.status = 'answered' AND i.answer_correct IS NOT NULL
+       AND p.status <> 'hidden'
+     ORDER BY i.ordinal`,
+  ).all(learnerId, sessionId) as Array<{ id: string; expression_id: string; word_text: string; status: string; next_at: string | null }>;
+  const lastAnswers = tx.prepare(
+    `SELECT id, correct, used_hint, ai_verdict FROM word_practice_events
+     WHERE learner_id = ? AND expression_id = ? AND (ai_verdict IS NULL OR ai_verdict <> 'unavailable')
+     ORDER BY created_at DESC, rowid DESC LIMIT ${ADVICE_STREAK}`,
+  );
+  const longestTurn = now.getTime() + ACTIVE_SUCCESS_INTERVAL_DAYS * DAY_MS;
+  let easy: PracticeRoundAdvice | undefined;
+  for (const word of words) {
+    const answers = lastAnswers.all(learnerId, word.expression_id) as Array<{
+      id: string; correct: number; used_hint: number; ai_verdict: string | null;
+    }>;
+    // An answer that could not be checked says nothing new about the word.
+    if (answers.length < ADVICE_STREAK || !answers.some((answer) => answer.id === word.id)) continue;
+    const about = { expressionId: word.expression_id, word: word.word_text };
+    if (answers.every((answer) => answer.correct === 0)) return { kind: "easier_task", ...about };
+    if (!easy && word.status !== "active" && word.next_at !== null && Date.parse(word.next_at) <= longestTurn
+      && answers.every((answer) => answer.correct === 1 && answer.used_hint === 0 && answer.ai_verdict !== "almost")) {
+      easy = { kind: "less_often", ...about };
+    }
+  }
+  return easy;
 }
 
 function finishAnswerVerdict(value: string | null, key: string, itemId: string): string | null {

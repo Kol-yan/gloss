@@ -156,6 +156,15 @@ fn next_message(stream: &mut UnixStream, quiet_after: Duration) -> Incoming {
         .map_or(Incoming::Closed, Incoming::Message)
 }
 
+/// Says that a link ended, whichever way `serve` returns.
+struct LogClosed(i32);
+
+impl Drop for LogClosed {
+    fn drop(&mut self) {
+        log::info!("browser extension disconnected, browser pid {}", self.0);
+    }
+}
+
 /// Serves one browser profile until its helper goes away.
 fn serve(
     mut stream: UnixStream,
@@ -178,6 +187,8 @@ fn serve(
         return;
     }
     let mut link = registry.link_opened();
+    log::info!("browser extension connected, browser pid {}", browser.pid);
+    let _closed = LogClosed(browser.pid);
     let mut owned: Option<(SessionGuard<'_>, Instant)> = None;
     loop {
         let message = match next_message(&mut stream, SESSION_TTL) {
@@ -190,6 +201,9 @@ fn serve(
                 send(&mut stream, serde_json::json!({ "type": "update", "side": "app" }))
             }
             Some("engine") => {
+                if let Some((guard, _)) = &owned {
+                    guard.worked();
+                }
                 let answer = match session() {
                     Some((origin, token)) => {
                         serde_json::json!({ "type": "engine", "ready": true, "origin": origin, "sessionToken": token })

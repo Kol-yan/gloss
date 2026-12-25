@@ -17,11 +17,11 @@ function render(value: PracticeSessionFinishResponse["words"]): string {
 }
 
 describe("practice summary", () => {
-  it("shows each word with when it is due and nothing about status moves", () => {
+  it("shows each word and nothing about when it returns or status moves", () => {
     const html = render(words);
     expect(html).toContain("bottleneck");
-    expect(html).toContain("tomorrow");
-    expect(html).toContain("same as before");
+    expect(html).not.toContain("tomorrow");
+    expect(html).not.toContain("same as before");
     expect(html).not.toContain("No schedule change");
     expect(html).not.toContain("→");
     expect(html).not.toContain("My words");
@@ -32,10 +32,10 @@ describe("practice summary", () => {
       { word: "resolve", beforeStatus: "learning", status: "ready", comesBackText: "in 3 days", checked: true, outcome: "correct" },
       { word: "bring up", beforeStatus: "learning", status: "learning", comesBackText: "later today", checked: true, outcome: "missed" },
       { word: "go on", beforeStatus: "learning", status: "learning", comesBackText: "tomorrow", checked: true, outcome: "almost" },
-      { word: "carry out", beforeStatus: "learning", status: "learning", comesBackText: "Comes back next round", checked: false, outcome: "skipped" },
+      { word: "carry out", beforeStatus: "learning", status: "learning", comesBackText: "Comes back next round", checked: false, outcome: "skipped", note: "Skipped" },
     ]);
     for (const label of ["Correct", "Not quite", "Almost", "Not counted"]) expect(html).toContain(`aria-label="${label}"`);
-    expect(html).toContain(">back next round<");
+    expect(html).toContain(">Skipped<");
   });
 
   it("opens a row to the meaning and the example with the word marked", () => {

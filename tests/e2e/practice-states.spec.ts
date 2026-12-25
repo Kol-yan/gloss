@@ -143,7 +143,7 @@ test.describe("practice screen states", () => {
         }
         if (name === "quota-answer") {
           await expect(session.getByText("Not checked", { exact: true }).first()).toBeVisible();
-          await expect(session.getByText("The review schedule stays the same.", { exact: true })).toBeVisible();
+          await expect(session).not.toContainText("schedule");
           await expect(session).not.toContainText("Review");
           await expect(session).not.toContainText("___");
           await expect(session).not.toContainText("frequency");

@@ -67,6 +67,8 @@ enum Event {
         generation: u64,
     },
     RetryCheck,
+    /// The settings webview reported on the check that runs there.
+    LocalCheckReported(LocalCheckReport),
     #[cfg(test)]
     Answer {
         token: u64,
@@ -147,6 +149,7 @@ impl Event {
             Self::CheckProjection { .. } => "check-projection",
             Self::CheckReset { .. } => "check-reset",
             Self::RetryCheck => "check-retry",
+            Self::LocalCheckReported(_) => "local-check-report",
             #[cfg(test)]
             Self::Answer { .. } => "local-check-answer",
             #[cfg(test)]
@@ -953,10 +956,122 @@ const SOURCE_RETRY_DELAYS: [Duration; 6] = [
     Duration::from_millis(2000),
 ];
 
+/// The badge waits this long after a field was read, so it does not flash
+/// while the person passes through apps and fields. A result that is ready
+/// sooner shows at once.
+const BADGE_SETTLE: Duration = Duration::from_millis(120);
+/// The ring stops when the check on this Mac gave no result for this long,
+/// and the badge shows the problem dot instead. The browser extension gives
+/// up after the same time.
+const LOCAL_RESULT_LIMIT: Duration = Duration::from_secs(24);
+/// The same for the model. One request takes up to 90 seconds and a long text
+/// needs several, so only a check that got lost reaches this.
+const MODEL_RESULT_LIMIT: Duration = Duration::from_secs(180);
+/// An empty field shows the calm badge, as in the browser extension.
+const BADGE_IN_EMPTY_FIELD: bool = true;
+/// Smaller empty fields are the invisible ones web editors keep for the
+/// keyboard (width, height in points).
+const EMPTY_FIELD_MIN: (f64, f64) = (60.0, 16.0);
+
+/// When the badge of the field entered last came, for one log line.
+struct BadgeTiming {
+    entered: Instant,
+    read_ms: u128,
+    /// The reader asked for the badge; an order for an older field does not count.
+    asked: bool,
+    ring_ms: Option<u128>,
+}
+
+static BADGE_TIMING: Mutex<Option<BadgeTiming>> = Mutex::new(None);
+
+/// The badge window is on screen now (called where the window is ordered in).
+pub fn badge_on_screen() {
+    if let Some(timing) = lock(&BADGE_TIMING).as_mut().filter(|timing| timing.asked) {
+        timing.ring_ms.get_or_insert(timing.entered.elapsed().as_millis());
+    }
+}
+
 /// Right after a click the app can answer that nothing has focus. No other
 /// notice has to follow, so the focus is read again a few times.
 const FOCUS_RETRY_DELAYS: [Duration; 3] =
     [Duration::from_millis(150), Duration::from_millis(500), Duration::from_millis(1500)];
+
+/// An app that has just opened does not accept an observer yet. It is asked
+/// again after each of these, then at the steady pace below, for as long as it
+/// stays in front.
+const OBSERVE_RETRY_DELAYS: [Duration; 4] =
+    [Duration::from_millis(200), Duration::from_millis(500), Duration::from_secs(1), Duration::from_secs(2)];
+const OBSERVE_RETRY_STEADY: Duration = Duration::from_secs(3);
+
+/// The next attempt to observe the app in front.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ObserveRetry {
+    at: Instant,
+    pid: i32,
+    attempt: usize,
+}
+
+impl ObserveRetry {
+    fn new(pid: i32, attempt: usize, now: Instant) -> Self {
+        let delay = OBSERVE_RETRY_DELAYS.get(attempt).copied().unwrap_or(OBSERVE_RETRY_STEADY);
+        Self { at: now + delay, pid, attempt }
+    }
+
+    fn next(self, now: Instant) -> Self {
+        Self::new(self.pid, self.attempt.saturating_add(1), now)
+    }
+}
+
+/// The settings webview confirms every check request at once. A request that
+/// nobody confirms (the page still loads after a start, or it stopped) is sent
+/// again after each of these, then at the pace of the last one.
+const LOCAL_ACK_DELAYS: [Duration; 3] = [Duration::from_secs(2), Duration::from_secs(5), Duration::from_secs(10)];
+/// This many unconfirmed requests count as a check that does not run.
+const LOCAL_ACK_LIMIT: usize = 2;
+
+/// A check request that waits for its confirmation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct LocalAck {
+    token: u64,
+    at: Instant,
+    /// Unconfirmed requests so far.
+    missed: usize,
+}
+
+impl LocalAck {
+    fn new(token: u64, missed: usize, now: Instant) -> Self {
+        Self { token, at: now + LOCAL_ACK_DELAYS[missed.min(LOCAL_ACK_DELAYS.len() - 1)], missed }
+    }
+}
+
+/// Why the check on this Mac did not run. Fixed codes, never text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LocalCheckFault {
+    Load,
+    Worker,
+    Start,
+    Timeout,
+}
+
+/// What the settings webview reports about the check that runs there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(tag = "state", rename_all = "lowercase")]
+pub enum LocalCheckReport {
+    /// A request arrived. `failing`: the last check could not run.
+    Received {
+        token: u64,
+        failing: bool,
+    },
+    Retrying {
+        attempt: u32,
+        reason: LocalCheckFault,
+    },
+    Failed {
+        reason: LocalCheckFault,
+    },
+    Working,
+}
 
 /// The next look for a focus that an app in front did not report.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1136,6 +1251,10 @@ struct Reader {
     /// native observer, so the policy snapshot reads this scripted pid.
     #[cfg(test)]
     test_observed_pid: Option<i32>,
+    /// Headless-test answers of the next observation attempts, `true` for an
+    /// installed observer. An empty queue accepts, like a running app.
+    #[cfg(test)]
+    test_observe_answers: std::collections::VecDeque<bool>,
     /// Headless-test focus queue: `read_focus` below serves these scripted
     /// values instead of the live accessibility read.
     #[cfg(test)]
@@ -1172,6 +1291,20 @@ struct Reader {
     source_retry: Option<SourceRetry>,
     source_retry_attempts: usize,
     focus_retry: Option<FocusRetry>,
+    observe_retry: Option<ObserveRetry>,
+    local_ack: Option<LocalAck>,
+    /// When the badge of a field just entered shows.
+    badge_due_at: Option<Instant>,
+    /// The check on this Mac runs for the current text until this moment at
+    /// the latest. None once it answered or failed.
+    local_wait: Option<Instant>,
+    /// The same for the model's part of the shown result.
+    model_wait: Option<Instant>,
+    /// The problem shown comes only from one of the two limits above, so a
+    /// late result ends it.
+    result_overdue: bool,
+    /// When the reader began the current event or timer turn.
+    turn_started: Instant,
     hover: Hover,
     /// The exact visible word under the pointer when the card was armed.
     /// The open card keeps this anchor through content refreshes.
@@ -1232,6 +1365,9 @@ struct Reader {
     /// window reachable without inventing a correction.
     #[cfg(test)]
     test_badge_fixes: Option<usize>,
+    /// Whether the badge ring runs, as the badge page was last told.
+    #[cfg(test)]
+    test_badge_checking: bool,
     /// Headless record of overlay draws and takedowns, in call order.
     #[cfg(test)]
     overlay_log: Vec<&'static str>,
@@ -1284,6 +1420,8 @@ impl Reader {
             #[cfg(test)]
             test_observed_pid: None,
             #[cfg(test)]
+            test_observe_answers: std::collections::VecDeque::new(),
+            #[cfg(test)]
             test_focus_queue: std::collections::VecDeque::new(),
             #[cfg(test)]
             test_local_requests: Vec::new(),
@@ -1305,6 +1443,13 @@ impl Reader {
             source_retry: None,
             source_retry_attempts: 0,
             focus_retry: None,
+            observe_retry: None,
+            local_ack: None,
+            badge_due_at: None,
+            local_wait: None,
+            model_wait: None,
+            result_overdue: false,
+            turn_started: Instant::now(),
             hover: Hover::default(),
             hover_word: None,
             hover_exit_point: None,
@@ -1334,6 +1479,8 @@ impl Reader {
             privacy_clear_logged: false,
             #[cfg(test)]
             test_badge_fixes: None,
+            #[cfg(test)]
+            test_badge_checking: false,
             #[cfg(test)]
             overlay_log: Vec::new(),
             #[cfg(test)]
@@ -1416,6 +1563,11 @@ impl Reader {
             self.source_watch_at,
             self.source_retry.map(|retry| retry.at),
             self.focus_retry.map(|retry| retry.at),
+            self.observe_retry.map(|retry| retry.at),
+            self.local_ack.map(|ack| ack.at),
+            self.badge_due_at,
+            self.local_wait,
+            self.model_wait,
             self.badge_return_recheck_at,
         ]
         .into_iter()
@@ -1517,6 +1669,15 @@ impl Reader {
             self.clear_drawn(CompactHideReason::FocusLost);
             if let Some((pid, attempt)) = next {
                 self.arm_focus_retry(pid, attempt, now);
+            }
+            // An attempt that is already due must not wake the loop at once.
+            if let Some(retry) = self.observe_retry.filter(|retry| now >= retry.at) {
+                self.observe_retry = Some(retry.next(now));
+            }
+            // Right after the start (or a cleared lock) macOS may name no app
+            // yet, and its later activation can be missed: look again.
+            if self.front.is_none() {
+                self.privacy_retry.after(now, OBSERVE_RETRY_STEADY);
             }
         } else {
             self.denied_clear();
@@ -1647,6 +1808,7 @@ impl Reader {
             })
             .unwrap_or(false);
         self.focus_retry = None;
+        self.observe_retry = None;
         if soft {
             self.soft_detach();
         } else {
@@ -1655,6 +1817,7 @@ impl Reader {
     }
 
     fn handle(&mut self, event: Event) {
+        self.turn_started = Instant::now();
         self.hide_context = HideContext::at(event.trigger());
         if let (Event::Notice(_, _, Some(element)), Some(field)) = (&event, self.field.as_ref()) {
             self.hide_context.same_element = element.matches_field(field.token);
@@ -1752,6 +1915,7 @@ impl Reader {
                 }
                 self.refresh_pause_notices();
             }
+            Event::LocalCheckReported(report) => self.local_check_reported(report),
             #[cfg(test)]
             Event::Answer { token, text, suggestions } => self.answered(token, &text, suggestions),
             #[cfg(test)]
@@ -1777,6 +1941,7 @@ impl Reader {
     }
 
     fn run_due(&mut self, now: Instant) {
+        self.turn_started = Instant::now();
         self.hide_context = HideContext::at("reader-timer");
         self.run_due_tasks(now);
         self.hide_context = HideContext::default();
@@ -1831,6 +1996,19 @@ impl Reader {
         }
         if self.focus_retry.is_some_and(|retry| now >= retry.at) {
             self.retry_focus(now);
+        }
+        if self.observe_retry.is_some_and(|retry| now >= retry.at) {
+            self.retry_observe(now);
+        }
+        if self.local_ack.is_some_and(|ack| now >= ack.at) {
+            self.local_check_unconfirmed(now);
+        }
+        if self.badge_due_at.is_some_and(|at| now >= at) {
+            self.badge_due_at = None;
+            self.show_badge_state("field-entered");
+        }
+        if [self.local_wait, self.model_wait].into_iter().flatten().any(|at| now >= at) {
+            self.result_is_overdue();
         }
         if self.badge_return_recheck_at.is_some_and(|at| now >= at) {
             self.badge_return_recheck_at = None;
@@ -1958,14 +2136,25 @@ impl Reader {
             self.forget_app(CompactHideReason::Privacy);
             return;
         }
-        if self.observed_pid() != Some(frontmost.pid) {
+        let newly_watched = self.observed_pid() != Some(frontmost.pid);
+        if newly_watched {
             self.watch_app(frontmost.pid);
         }
         let started = Instant::now();
         let focus = self.read_focus();
         let read_time = started.elapsed();
         self.maybe_probe(&focus, read_time, activated);
+        // The focus may have settled between the read and the subscription, and
+        // then no notice follows. An app without an observer is read again with
+        // its next observation attempt instead.
+        let look_again = newly_watched
+            && matches!(focus, Focus::Nothing)
+            && self.field.is_none()
+            && self.observed_pid() == Some(frontmost.pid);
         self.take_focus(focus, &app_name);
+        if look_again && self.focus_retry.is_none() {
+            self.arm_focus_retry(frontmost.pid, 0, Instant::now());
+        }
     }
 
     /// The app for native paths that stay unchanged: empty in headless
@@ -2260,35 +2449,13 @@ impl Reader {
         }
     }
 
-    fn watch_app(&mut self, pid: i32) {
-        // Headless: no observer subscription and no native identity read; the
-        // name comes from the stub platform.
+    /// Installs the observer for `pid`. False while the app does not accept it.
+    fn observe_app(&mut self, pid: i32) -> bool {
         #[cfg(test)]
         if self.app.is_none() {
-            let name = self
-                .with_state(|state| state.platform.app_name(crate::platform::FocusedApp { pid }))
-                .flatten()
-                .unwrap_or_default();
-            let key = AppKey { bundle: format!("test.{pid}"), version: "1".into() };
-            self.test_observed_pid = Some(pid);
-            self.second_probe = None;
-            self.front = Some(FrontApp {
-                pid,
-                identity: AppIdentity {
-                    name,
-                    bundle: key.bundle.clone(),
-                    version: key.version.clone(),
-                    electron: false,
-                },
-                key,
-            });
-            return;
-        }
-        // Security surfaces are never observed, even when asked directly.
-        // Owned or disabled surfaces only detach, keeping session memory.
-        if self.reading_is_blocked() {
-            self.denied_clear();
-            return;
+            let accepted = self.test_observe_answers.pop_front().unwrap_or(true);
+            self.test_observed_pid = accepted.then_some(pid);
+            return accepted;
         }
         if let Some((_, old)) = self.observed.take()
             && let Some(app) = self.app()
@@ -2297,7 +2464,7 @@ impl Reader {
         }
         let sender = self.sender.clone();
         let source_app = self.app();
-        match observer::observe(pid, move |notice, element| {
+        self.observed = observer::observe(pid, move |notice, element| {
             if matches!(notice, Notice::AppDeactivated | Notice::FocusChanged)
                 && let Some(app) = source_app.as_ref()
                 && let Some((x, y, number)) = windows::capture_badge_press_at_activation(app)
@@ -2305,24 +2472,80 @@ impl Reader {
                 events::note_local_press(x, y, number);
             }
             let _ = sender.send(Event::Notice(pid, notice, Some(element)));
-        }) {
-            Some(observation) => {
-                self.observed = Some((pid, observation));
-                log::info!("[gloss] as-you-type: observing pid {pid}");
-            }
-            None => log::warn!("[gloss] as-you-type: could not observe pid {pid}"),
+        })
+        .map(|observation| (pid, observation));
+        self.observed.is_some()
+    }
+
+    fn watch_app(&mut self, pid: i32) {
+        // Security surfaces are never observed, even when asked directly.
+        // Owned or disabled surfaces only detach, keeping session memory.
+        if self.reading_is_blocked() {
+            self.denied_clear();
+            return;
         }
-        let identity = geometry::app_identity(pid);
+        let waiting = self.observe_retry.take().filter(|retry| retry.pid == pid);
+        if self.observe_app(pid) {
+            let name = self.with_state(|state| state.platform.app_name(platform::FocusedApp { pid })).flatten();
+            log::info!("[gloss] as-you-type: observing pid {pid} program={:?}", name.unwrap_or_default());
+        } else {
+            if waiting.is_none() {
+                let name = self.with_state(|state| state.platform.app_name(platform::FocusedApp { pid })).flatten();
+                log::warn!(
+                    "[gloss] as-you-type: waiting for pid {pid} program={:?}, it does not accept an observer yet",
+                    name.unwrap_or_default()
+                );
+            }
+            self.observe_retry = Some(waiting.unwrap_or_else(|| ObserveRetry::new(pid, 0, Instant::now())));
+        }
+        let same_app = self.front.as_ref().is_some_and(|front| front.pid == pid);
+        let identity = self.identify_app(pid);
         // Electron builds its accessibility tree only when an assistive app
-        // asks for it, as its documentation describes.
-        if identity.electron && self.manual.insert(pid) {
+        // asks for it, as its documentation describes. An app that is still
+        // starting may refuse, so it is asked until it agrees.
+        if identity.electron && !self.manual.contains(&pid) {
             let accepted = geometry::enable_manual_accessibility(pid);
-            log::info!("[gloss] as-you-type: asked {} for its accessibility tree ({accepted})", identity.name);
+            if accepted {
+                self.manual.insert(pid);
+            }
+            if accepted || !same_app {
+                log::info!("[gloss] as-you-type: asked {} for its accessibility tree ({accepted})", identity.name);
+            }
         }
         let key = AppKey { bundle: identity.bundle.clone(), version: identity.version.clone() };
         self.note_front_place(&identity);
-        self.second_probe = None;
+        // Another attempt for the same app keeps its running warmup.
+        if !same_app {
+            self.second_probe = None;
+        }
         self.front = Some(FrontApp { pid, identity, key });
+    }
+
+    /// Another attempt to observe an app that was not ready. Only the app in
+    /// front is asked; one that left or quit ends the attempts, and its next
+    /// activation starts them again.
+    fn retry_observe(&mut self, now: Instant) {
+        let Some(retry) = self.observe_retry.take() else { return };
+        let front = self.with_state(|state| state.platform.focused_app().map(|app| app.pid)).flatten();
+        if front != Some(retry.pid) || self.observed_pid() == Some(retry.pid) {
+            return;
+        }
+        // Armed before the refresh, which clears it once the observer is in.
+        self.observe_retry = Some(retry.next(now));
+        self.refresh();
+    }
+
+    /// Headless tests name the app from the stub platform.
+    fn identify_app(&self, pid: i32) -> AppIdentity {
+        #[cfg(test)]
+        if self.app.is_none() {
+            let name = self
+                .with_state(|state| state.platform.app_name(crate::platform::FocusedApp { pid }))
+                .flatten()
+                .unwrap_or_default();
+            return AppIdentity { name, bundle: format!("test.{pid}"), version: "1".into(), electron: false };
+        }
+        geometry::app_identity(pid)
     }
 
     /// Remembers the watched app's badge place key, and refreshes the menu
@@ -2415,6 +2638,10 @@ impl Reader {
             log::info!("[gloss] probe-warmup result=no-focused-target");
         }
         self.take_focus(focus, &name);
+        // An empty field had no badge while the app still built its text.
+        if self.field.as_ref().is_some_and(|field| field.value.trim().is_empty()) {
+            self.show_badge_state("probe-level");
+        }
         if self.level() == Some(Level::A) && !self.marks.is_empty() && !self.lines.has_marks() {
             let actions = self.lines.counted(true);
             self.apply(actions, "probe-level");
@@ -2519,6 +2746,9 @@ impl Reader {
         }
         if check_focus_changed {
             self.projection = None;
+            self.local_wait = None;
+            self.model_wait = None;
+            *lock(&BADGE_TIMING) = None;
         }
         if let Some(previous) = previous.as_ref().filter(|_| text_changed) {
             let can_rebase = self.field.as_ref().is_some_and(|current| current.slice == field.slice)
@@ -2587,15 +2817,33 @@ impl Reader {
             self.lines.refocused()
         };
         self.apply(line_actions, if text_changed { "source-edited" } else { "source-field-changed" });
-        for action in actions {
-            if !check_focus_changed && action == Action::HideBadge {
-                let retained = self.sentence_groups().len();
-                if retained > 0 {
-                    self.set_badge(Some(retained), "source-edited");
-                    continue;
-                }
+        if self.field.as_ref().is_some_and(|field| field.value.trim().is_empty()) {
+            self.local_wait = None;
+            self.model_wait = None;
+        } else if self.projection.is_none() && with_watcher(|watcher| watcher.due_at()).is_some() {
+            // Nothing is known about this text yet: the ring runs from now on.
+            self.local_wait = Some(now + LOCAL_RESULT_LIMIT);
+        }
+        if check_focus_changed {
+            self.badge_due_at = Some(now + BADGE_SETTLE);
+            if self.local_wait.is_some() {
+                *lock(&BADGE_TIMING) = Some(BadgeTiming {
+                    entered: self.turn_started,
+                    read_ms: self.turn_started.elapsed().as_millis(),
+                    asked: false,
+                    ring_ms: None,
+                });
             }
-            self.run_action(action);
+        }
+        for action in actions {
+            if action != Action::HideBadge {
+                self.run_action(action);
+            } else if check_focus_changed {
+                // The badge of the field before; the new one is due soon.
+                self.set_badge(None, "source-field-changed");
+            } else {
+                self.show_badge_state("source-edited");
+            }
         }
     }
 
@@ -2770,6 +3018,12 @@ impl Reader {
         false
     }
 
+    /// Whether any part of the check still runs: the ring of the badge, and
+    /// the window that must not call an unchecked text good.
+    fn still_checking(&self) -> bool {
+        self.local_wait.is_some() || self.check_pending()
+    }
+
     fn card_model(&self, index: usize, token: u64) -> Option<String> {
         if let Some(row) = self.resolved_rows().into_iter().find(|row| row.members.contains(&index)) {
             return Some(
@@ -2833,7 +3087,7 @@ impl Reader {
                 0,
                 token,
                 failed,
-                self.check_pending(),
+                self.still_checking(),
                 self.provider_pause_until_ms,
                 self.provider_pause_fallback_configured,
             );
@@ -2848,7 +3102,7 @@ impl Reader {
             "total": items.len(),
             "fixAll": fix_all,
             "failed": failed,
-            "checking": self.check_pending(),
+            "checking": self.still_checking(),
             "providerPauseUntil": self.provider_pause_until_ms,
             "providerPauseFallbackConfigured": self.provider_pause_fallback_configured,
             "problem": crate::problem::json(),
@@ -3742,9 +3996,13 @@ impl Reader {
         }
     }
 
-    /// Tells the badge whether a model check is still on its way.
-    fn emit_badge_checking(&self) {
-        let checking = self.check_pending();
+    /// Tells the badge whether a check is still on its way.
+    fn emit_badge_checking(&mut self) {
+        let checking = self.still_checking();
+        #[cfg(test)]
+        {
+            self.test_badge_checking = checking;
+        }
         if let Some(app) = self.app() {
             let _ = app.emit_to("badge", "badge-checking", checking);
         }
@@ -3903,6 +4161,15 @@ impl Reader {
             Some((suggestion.start, suggestion.end))
         });
         self.projection_sequence = sequence;
+        self.badge_due_at = None;
+        self.local_wait = None;
+        self.model_wait = projection.pending.then(|| Instant::now() + MODEL_RESULT_LIMIT);
+        if std::mem::take(&mut self.result_overdue) {
+            crate::problem::set_local_failed(false);
+        }
+        if self.source_retry.is_none() {
+            self.source_retry_attempts = 0;
+        }
         self.projection = Some(projection);
         self.suggestions = self.dismissals.keep(text, suggestions);
         self.marks = marks_for(&field.value, &self.suggestions);
@@ -3934,6 +4201,41 @@ impl Reader {
         self.sync_problem_dot();
         self.emit_badge_checking();
         self.check_show = None;
+        self.log_badge_timing("ready", total);
+    }
+
+    /// One line per entered field, numbers only: how long until its text was
+    /// read, until the ring was on screen and until the first result.
+    fn log_badge_timing(&self, result: &'static str, fixes: usize) {
+        let Some(timing) = lock(&BADGE_TIMING).take() else { return };
+        let ring = timing.ring_ms.map_or_else(|| "none".to_owned(), |ms| ms.to_string());
+        let chars = self.field.as_ref().map_or(0, |field| field.value.chars().count());
+        log::info!(
+            "[gloss] badge-timing read_ms={} ring_ms={ring} result_ms={} result={result} fixes={fixes} chars={chars}",
+            timing.read_ms,
+            timing.entered.elapsed().as_millis(),
+        );
+    }
+
+    /// The check ended without a result: the ring stops, and the problem dot
+    /// says that this is not a text without mistakes.
+    fn check_failed(&mut self) {
+        self.local_wait = None;
+        self.model_wait = None;
+        if let Some(projection) = self.projection.as_mut() {
+            projection.pending = false;
+        }
+        self.log_badge_timing("failed", 0);
+        self.refresh_pause_notices();
+        self.emit_badge_checking();
+    }
+
+    fn result_is_overdue(&mut self) {
+        let part = if self.local_wait.is_some() { "device" } else { "model" };
+        log::warn!("[gloss] as-you-type: check gave no result in time part={part}");
+        self.result_overdue = true;
+        crate::problem::set_local_failed(true);
+        self.check_failed();
     }
 
     fn refresh_current_check(&mut self) {
@@ -3942,6 +4244,61 @@ impl Reader {
         }
         if let (Some(app), Some(field)) = (self.app(), self.field.as_ref()) {
             dispatch_local_check(&app, field, self.check_started.elapsed(), self.check_origin);
+            self.local_ack = Some(LocalAck::new(field.token, 0, Instant::now()));
+            self.local_wait = Some(Instant::now() + LOCAL_RESULT_LIMIT);
+            self.emit_badge_checking();
+        }
+    }
+
+    /// Nobody confirmed the last request: send it again. After a few of these
+    /// the person sees that the check does not run, and a hidden settings
+    /// page, where it runs, is loaded anew.
+    fn local_check_unconfirmed(&mut self, now: Instant) {
+        let Some(ack) = self.local_ack.take() else { return };
+        let Some(field) = self.field.clone().filter(|field| field.token == ack.token) else { return };
+        let missed = ack.missed + 1;
+        if missed == LOCAL_ACK_LIMIT {
+            log::warn!("[gloss] as-you-type: check unavailable reason=no-answer");
+            crate::problem::set_local_failed(true);
+            self.check_failed();
+            if let Some(app) = self.app() {
+                windows::reload_hidden_settings(&app);
+            }
+        }
+        if let Some(app) = self.app() {
+            dispatch_local_check(&app, &field, self.check_started.elapsed(), self.check_origin);
+        }
+        #[cfg(test)]
+        if self.app.is_none() {
+            self.test_local_requests.extend(headless_local_check_request(
+                &field,
+                self.check_started.elapsed(),
+                self.check_origin,
+            ));
+        }
+        self.local_ack = Some(LocalAck::new(ack.token, missed, now));
+    }
+
+    fn local_check_reported(&mut self, report: LocalCheckReport) {
+        match report {
+            LocalCheckReport::Received { token, .. } => {
+                if self.local_ack.is_some_and(|ack| ack.token == token) {
+                    self.local_ack = None;
+                    // It runs after all, though the ring had stopped.
+                    if self.projection.is_none() && self.local_wait.is_none() {
+                        self.local_wait = Some(Instant::now() + LOCAL_RESULT_LIMIT);
+                    }
+                }
+                if crate::problem::active() != crate::problem::dot() {
+                    self.refresh_pause_notices();
+                }
+            }
+            LocalCheckReport::Retrying { .. } => {}
+            LocalCheckReport::Failed { .. } => {
+                self.result_overdue = false;
+                self.check_failed();
+            }
+            LocalCheckReport::Working => self.refresh_pause_notices(),
         }
     }
 
@@ -4211,17 +4568,8 @@ impl Reader {
 
     fn run_action(&mut self, action: Action) {
         match action {
-            Action::HideBadge => {
-                if self.pause_notice_badge_should_show() {
-                    self.set_badge(Some(self.sentence_groups().len()), "pause-notice");
-                } else {
-                    self.set_badge(None, "no-fixes");
-                }
-            }
-            Action::ShowBadge { fixes, .. } => {
-                self.set_badge(Some(fixes), "badge-refresh");
-                self.emit_badge_checking();
-            }
+            Action::HideBadge => self.show_badge_state("no-fixes"),
+            Action::ShowBadge { fixes, .. } => self.set_badge(Some(fixes), "badge-refresh"),
             Action::Arm(_) => log::debug!("[gloss] as-you-type: check armed"),
             Action::CheckLocally => self.check_locally(),
             #[cfg(test)]
@@ -4233,7 +4581,44 @@ impl Reader {
     }
 
     fn pause_notice_badge_should_show(&self) -> bool {
-        self.field.is_some() && (self.provider_pause_deadline.is_some() || crate::problem::active())
+        self.field.as_ref().is_some_and(|field| field.editable)
+            && (self.provider_pause_deadline.is_some() || crate::problem::active())
+    }
+
+    /// Whether a badge without a count belongs beside the field: the ring
+    /// while its text is checked, the calm badge once nothing was found, and
+    /// the same calm badge in an empty field. Text that gloss does not check
+    /// (too long, only read) has none.
+    fn quiet_badge_should_show(&self) -> bool {
+        if self.pause_notice_badge_should_show() {
+            return true;
+        }
+        let Some(field) = self.field.as_ref().filter(|field| field.editable) else { return false };
+        if field.value.trim().is_empty() {
+            // An app that never showed gloss its text, or still builds it,
+            // reports a full field as empty as well.
+            return BADGE_IN_EMPTY_FIELD
+                && self.second_probe.is_none()
+                && matches!(self.level(), Some(Level::A | Level::B))
+                && field
+                    .frame
+                    .is_some_and(|(_, _, width, height)| width >= EMPTY_FIELD_MIN.0 && height >= EMPTY_FIELD_MIN.1);
+        }
+        self.local_wait.is_some() || (self.projection.is_some() && field.value.chars().count() <= MAX_CHARS)
+    }
+
+    /// Brings the badge to what is known now. A field just entered waits for
+    /// its moment first.
+    fn show_badge_state(&mut self, reason: &'static str) {
+        if self.badge_due_at.is_some() {
+            return;
+        }
+        let fixes = self.sentence_groups().len();
+        if fixes > 0 || self.quiet_badge_should_show() {
+            self.set_badge(Some(fixes), reason);
+        } else {
+            self.set_badge(None, "no-fixes");
+        }
     }
 
     /// Shows or hides the problem dot on the badge and the menu bar icon.
@@ -4257,7 +4642,11 @@ impl Reader {
         let verified = fixes.is_none() || self.field.is_none() || self.source_check() == Some(true);
         let reason = if fixes.is_some() && !verified { "unverified-source" } else { reason };
         match fixes {
-            Some(fixes) if !verified => self.arm_source_retry(fixes, Instant::now()),
+            Some(fixes) if !verified => match self.source_retry.as_mut() {
+                // The look for the ring brings the count that came meanwhile.
+                Some(retry) => retry.fixes = fixes,
+                None => self.arm_source_retry(fixes, Instant::now()),
+            },
             Some(_) => {
                 self.source_retry = None;
                 self.source_retry_attempts = 0;
@@ -4277,13 +4666,25 @@ impl Reader {
             set_badge_focus_return(None);
             self.badge_return_recheck_at = None;
         }
+        if fixes.is_some()
+            && let Some(timing) = lock(&BADGE_TIMING).as_mut()
+        {
+            timing.asked = true;
+        }
+        // The page draws the new state before the window comes on screen.
+        self.emit_badge_checking();
+        #[cfg(test)]
+        if self.app.is_none() && fixes.is_some() {
+            self.place_badge();
+            badge_on_screen();
+        }
         let Some(app) = self.app() else { return };
         match fixes {
             Some(fixes) => {
+                let _ = app.emit_to("badge", "badge-problem", crate::problem::dot());
+                let _ = app.emit_to("badge", "badge", fixes);
                 self.place_badge();
                 windows::show_badge(&app, fixes, self.window_show(reason));
-                let _ = app.emit_to("badge", "badge", fixes);
-                let _ = app.emit_to("badge", "badge-problem", crate::problem::dot());
             }
             None => windows::hide_badge_with(&app, self.hide_context.reason(reason)),
         }
@@ -4406,10 +4807,8 @@ impl Reader {
 
     fn refresh_pause_notices(&mut self) {
         self.sync_problem_dot();
-        if self.pause_notice_badge_should_show() {
-            self.set_badge(Some(self.sentence_groups().len()), "pause-notice");
-        } else if self.suggestions.is_empty() {
-            self.set_badge(None, "no-suggestions");
+        if self.pause_notice_badge_should_show() || self.suggestions.is_empty() {
+            self.show_badge_state("pause-notice");
         }
         if let Some(token) = self.cards.open_token() {
             self.open_card(token);
@@ -4500,15 +4899,31 @@ impl Reader {
     /// field of the app in front is read: a stale retained field must not
     /// make a password field or a new app look like the previous target.
     fn check_locally(&mut self) {
+        if self.send_local_check() {
+            self.local_wait = Some(Instant::now() + LOCAL_RESULT_LIMIT);
+            if lock(&BADGE_FRAME).is_some() {
+                self.emit_badge_checking();
+            } else {
+                self.show_badge_state("check-started");
+            }
+        } else if self.local_wait.is_some() && with_watcher(|watcher| watcher.due_at()).is_none() {
+            // Nothing was sent and nothing is planned: no answer will come.
+            self.local_wait = None;
+            self.show_badge_state("check-not-sent");
+        }
+    }
+
+    /// True when the request for the current text went out.
+    fn send_local_check(&mut self) -> bool {
         if !self.writing_access_allowed() {
             self.denied_clear();
-            return;
+            return false;
         }
         // The pending check timer must not read the source while gloss's own
         // key window sits on it: same guard as the activation path, before
         // any app handle or focus read.
         if self.own_key_now() || self.field.as_ref().is_some_and(|field| !field.editable) {
-            return;
+            return false;
         }
         let Some((pid, own_front, app_name, settings)) = self
             .with_state(|state| {
@@ -4522,20 +4937,20 @@ impl Reader {
             })
             .flatten()
         else {
-            return;
+            return false;
         };
         if own_front {
-            return;
+            return false;
         }
         if self.front.as_ref().map(|front| front.pid) != Some(pid) {
             self.refresh();
-            return;
+            return false;
         }
         let focus = super::read_if_enabled(&app_name, &settings, || self.read_focus());
         let Some(Focus::Field(field)) = focus else {
             log::info!("[gloss] as-you-type: no field to check");
             self.take_check_missing_focus(focus, &app_name);
-            return;
+            return false;
         };
         // A second edit can land after the notice but before this read. Move
         // the reader and watcher to the new capture instead of emitting a
@@ -4544,7 +4959,7 @@ impl Reader {
             watcher.field.as_ref().is_some_and(|watched| watched.token == field.token && watched.value == field.value)
         }) {
             self.take_field(field, &app_name);
-            return;
+            return false;
         }
         let computed = self
             .app()
@@ -4560,16 +4975,18 @@ impl Reader {
             }
         });
         let Some(request) = computed else {
-            return;
+            return false;
         };
         #[cfg(test)]
         if self.app.is_none() {
             self.test_local_requests.push(request);
-            return;
+            self.local_ack = Some(LocalAck::new(field.token, 0, Instant::now()));
+            return true;
         }
-        if let Some(app) = self.app() {
-            emit_local_check(&app, &field, request);
-        }
+        let Some(app) = self.app() else { return false };
+        emit_local_check(&app, &field, request);
+        self.local_ack = Some(LocalAck::new(field.token, 0, Instant::now()));
+        true
     }
 
     /// A missing or unreadable focus on the check timer goes through the
@@ -4584,6 +5001,10 @@ impl Reader {
     }
 
     fn clear_current_field(&mut self, reason: CompactHideReason) {
+        self.badge_due_at = None;
+        self.local_wait = None;
+        self.model_wait = None;
+        *lock(&BADGE_TIMING) = None;
         self.with_state(crate::text_epoch::clear_authorizations);
         // The clearing below is unconditional: a lock screen, a secure
         // prompt or a switched-off app always drops text, answers and
@@ -4643,6 +5064,7 @@ impl Reader {
         set_badge_focus_return(None);
         self.badge_return_recheck_at = None;
         self.field_pid = None;
+        self.local_ack = None;
         geometry::forget_runs();
         self.focus_retry = None;
         self.source_window = None;
@@ -4687,6 +5109,7 @@ impl Reader {
         }
         self.front = None;
         self.second_probe = None;
+        self.observe_retry = None;
     }
 
     #[cfg(debug_assertions)]
@@ -5379,6 +5802,33 @@ struct LocalCheckApplied {
 enum CheckOrigin {
     Focus,
     Typing,
+}
+
+/// Records what the webview says about its check. The problem and the log line
+/// do not wait for the reader, which may be on a denied surface.
+pub fn local_check_reported(report: LocalCheckReport) {
+    match report {
+        // The page says how its check is, so a problem that came only from
+        // unconfirmed requests ends with the first confirmed one.
+        LocalCheckReport::Received { failing, .. } => {
+            if crate::problem::set_local_failed(failing) && !failing {
+                log::info!("[gloss] as-you-type: check available again");
+            }
+        }
+        LocalCheckReport::Retrying { attempt, reason } => {
+            log::warn!("[gloss] as-you-type: check failed reason={reason:?} attempt={attempt}, trying again");
+        }
+        LocalCheckReport::Failed { reason } => {
+            log::warn!("[gloss] as-you-type: check unavailable reason={reason:?}");
+            crate::problem::set_local_failed(true);
+        }
+        LocalCheckReport::Working => {
+            if crate::problem::set_local_failed(false) {
+                log::info!("[gloss] as-you-type: check available again");
+            }
+        }
+    }
+    send(Event::LocalCheckReported(report));
 }
 
 pub fn complete_check_projection(
@@ -6844,6 +7294,7 @@ mod reader_key_window_tests {
                 last_card_hide: None,
                 test_placement: None,
                 test_observed_pid: None,
+                test_observe_answers: std::collections::VecDeque::new(),
                 test_focus_queue: std::collections::VecDeque::new(),
                 test_local_requests: Vec::new(),
                 sender: _sender,
@@ -6873,6 +7324,13 @@ mod reader_key_window_tests {
                 source_retry: None,
                 source_retry_attempts: 0,
                 focus_retry: None,
+                observe_retry: None,
+                local_ack: None,
+                badge_due_at: None,
+                local_wait: None,
+                model_wait: None,
+                result_overdue: false,
+                turn_started: Instant::now(),
                 hover: Hover::default(),
                 hover_word: None,
                 hover_exit_point: None,
@@ -6901,6 +7359,8 @@ mod reader_key_window_tests {
                 privacy_clear_logged: false,
                 provider_pause_deadline: None,
                 test_badge_fixes: None,
+                #[cfg(test)]
+                test_badge_checking: false,
                 overlay_log: Vec::new(),
                 test_sentence_frame: None,
                 test_source_window_valid: Some(true),
@@ -8004,7 +8464,7 @@ mod reader_key_window_tests {
         fix.reader.test_focus_queue.push_back(Focus::Field(extended));
         fix.reader.handle(Event::Notice(100, Notice::ValueChanged, Some(NoticeElement::TestField(old.token))));
         assert!(fix.reader.marks.is_empty());
-        assert_eq!(fix.reader.test_badge_fixes, None);
+        assert_eq!(fix.reader.test_badge_fixes, Some(0), "the badge stays, without the count");
         assert!(!fix.reader.overlay_shown);
     }
 
@@ -8255,6 +8715,214 @@ mod reader_key_window_tests {
         });
     }
 
+    /// Moves the focus to `field` and runs the reader's own timers for `span`.
+    /// Returns when the badge first showed, counted from the notice.
+    fn enter_field(fix: &mut Fixture, field: &TextField, span: Duration) -> Option<Duration> {
+        let start = Instant::now();
+        fix.reader.test_focus_queue.push_back(Focus::Field(field.clone()));
+        fix.reader.handle(Event::Notice(100, Notice::FocusChanged, None));
+        run_timers(fix, field, start, span)
+    }
+
+    fn run_timers(fix: &mut Fixture, field: &TextField, start: Instant, span: Duration) -> Option<Duration> {
+        let mut shown = fix.reader.test_badge_fixes.map(|_| Duration::ZERO);
+        let mut clock = start;
+        while let Some(at) = fix.reader.next_deadline().filter(|at| *at <= start + span) {
+            // Timers that read the focus find the same field.
+            fix.reader.test_focus_queue.clear();
+            fix.reader.test_focus_queue.extend([Focus::Field(field.clone()), Focus::Field(field.clone())]);
+            clock = clock.max(at) + Duration::from_micros(1);
+            loop_turn(fix, clock);
+            if shown.is_none() && fix.reader.test_badge_fixes.is_some() {
+                shown = Some(clock - start);
+            }
+        }
+        fix.reader.test_focus_queue.clear();
+        shown
+    }
+
+    fn answer_check(fix: &mut Fixture, field: &TextField, sequence: u64, found: bool, pending: bool) {
+        let (suggestions, mut projection) =
+            if found { published_fixture() } else { (Vec::new(), CheckProjection::default()) };
+        projection.pending = pending;
+        fix.reader.handle(Event::CheckProjection {
+            token: field.token,
+            generation: fix.generation,
+            sequence,
+            text: crate::text::normalize(&field.value),
+            local_suggestions: Vec::new(),
+            suggestions,
+            projection,
+        });
+    }
+
+    fn badge(fix: &Fixture) -> (Option<usize>, bool) {
+        (fix.reader.test_badge_fixes, fix.reader.test_badge_fixes.is_some() && fix.reader.test_badge_checking)
+    }
+
+    #[test]
+    fn the_badge_spins_at_once_and_the_count_takes_the_same_place() {
+        let mut fix = Fixture::session(false);
+        let field = clicked_field(&fix);
+        let shown = enter_field(&mut fix, &field, Duration::from_millis(300)).expect("shown before any result");
+        assert!(shown <= Duration::from_millis(300), "{shown:?}");
+        assert_eq!(badge(&fix), (Some(0), true));
+        let place = *lock(&BADGE_FRAME);
+        assert!(place.is_some());
+        answer_check(&mut fix, &field, 1, true, false);
+        assert_eq!(badge(&fix), (Some(4), false));
+        assert_eq!(*lock(&BADGE_FRAME), place, "the count does not move the badge");
+    }
+
+    #[test]
+    fn a_text_without_mistakes_ends_with_the_calm_badge() {
+        let mut fix = Fixture::session(false);
+        let field = clicked_field(&fix);
+        enter_field(&mut fix, &field, Duration::from_millis(300));
+        answer_check(&mut fix, &field, 1, false, false);
+        assert_eq!(badge(&fix), (Some(0), false));
+        // It does not blink while the person goes on typing.
+        let mut longer = field.clone();
+        longer.value.push_str(" Then she came home.");
+        fix.reader.test_focus_queue.push_back(Focus::Field(longer.clone()));
+        fix.reader.handle(Event::Notice(100, Notice::ValueChanged, None));
+        assert_eq!(badge(&fix), (Some(0), false));
+        run_timers(&mut fix, &longer, Instant::now(), Duration::from_millis(300));
+        assert_eq!(badge(&fix), (Some(0), true), "the new text is being checked");
+        answer_check(&mut fix, &longer, 2, false, false);
+        assert_eq!(badge(&fix), (Some(0), false));
+    }
+
+    #[test]
+    fn the_badge_spins_with_its_count_until_the_model_answers() {
+        let mut fix = Fixture::session(false);
+        let field = clicked_field(&fix);
+        enter_field(&mut fix, &field, Duration::from_millis(300));
+        answer_check(&mut fix, &field, 1, true, true);
+        assert_eq!(badge(&fix), (Some(4), true));
+        answer_check(&mut fix, &field, 2, true, false);
+        assert_eq!(badge(&fix), (Some(4), false));
+        // The same without a count: calm only after the model answered.
+        answer_check(&mut fix, &field, 3, false, true);
+        assert_eq!(badge(&fix), (Some(0), true));
+        answer_check(&mut fix, &field, 4, false, false);
+        assert_eq!(badge(&fix), (Some(0), false));
+    }
+
+    #[test]
+    fn an_empty_field_shows_the_calm_badge_and_unread_text_shows_none() {
+        let mut fix = Fixture::session(false);
+        let empty = TextField { value: String::new(), ..clicked_field(&fix) };
+        enter_field(&mut fix, &empty, Duration::from_millis(300));
+        assert_eq!(badge(&fix), (Some(0), false));
+
+        drop(fix);
+
+        // An app that never gave gloss its text: empty may mean unread.
+        let mut fix = Fixture::session(false);
+        lock(&LEVELS).record(fix.key.clone(), Level::C);
+        let level = fix.reader.level();
+        enter_field(&mut fix, &empty, Duration::from_millis(300));
+        assert_eq!(badge(&fix).0, None, "{level:?}");
+    }
+
+    #[test]
+    fn no_badge_where_gloss_does_not_check() {
+        let mut fix = Fixture::session(false);
+        let span = Duration::from_millis(600);
+        let read_only = TextField { editable: false, ..clicked_field(&fix) };
+        assert_eq!(enter_field(&mut fix, &read_only, span), None, "text that is only read");
+        let long = TextField { value: "a ".repeat(MAX_CHARS), token: 43, ..clicked_field(&fix) };
+        assert_eq!(enter_field(&mut fix, &long, span), None, "a text that is not checked");
+
+        // The field is left before its badge is due: nothing flashes.
+        let field = TextField { token: 44, ..clicked_field(&fix) };
+        fix.reader.test_focus_queue.push_back(Focus::Field(field.clone()));
+        fix.reader.handle(Event::Notice(100, Notice::FocusChanged, None));
+        assert!(fix.reader.field.is_some());
+        fix.reader.clear_current_field(CompactHideReason::OtherApp);
+        assert_eq!(run_timers(&mut fix, &field, Instant::now(), Duration::ZERO), None);
+        assert_eq!(badge(&fix).0, None);
+
+        drop(fix);
+
+        for secure in [true, false] {
+            let mut fix = Fixture::session(false);
+            let field = clicked_field(&fix);
+            fix.reader.test_focus_queue.push_back(Focus::Field(field.clone()));
+            fix.reader.handle(Event::Notice(100, Notice::FocusChanged, None));
+            if secure {
+                fix.stub.secure_input.store(true, Ordering::SeqCst);
+            } else {
+                lock(&fix.state.settings).disabled_programs.push("Dia".into());
+            }
+            loop_turn(&mut fix, Instant::now() + span);
+            assert_eq!(badge(&fix).0, None, "secure {secure}");
+            assert!(fix.reader.field.is_none());
+        }
+    }
+
+    #[test]
+    fn a_check_that_never_answers_stops_the_ring_and_says_so() {
+        // Nobody confirms the request.
+        let mut fix = Fixture::session(false);
+        let field = clicked_field(&fix);
+        enter_field(&mut fix, &field, Duration::from_millis(300));
+        for _ in 0..LOCAL_ACK_LIMIT {
+            assert_eq!(badge(&fix), (Some(0), true));
+            let at = fix.reader.local_ack.expect("a confirmation is awaited").at;
+            loop_turn(&mut fix, at);
+        }
+        assert!(crate::problem::active());
+        assert_eq!(badge(&fix), (Some(0), false));
+        // The page is back and checks: the ring runs again, without the dot.
+        let received = LocalCheckReport::Received { token: field.token, failing: false };
+        local_check_reported(received);
+        fix.reader.handle(Event::LocalCheckReported(received));
+        assert_eq!(badge(&fix), (Some(0), true));
+        // Confirmed, but no answer comes.
+        let limit = fix.reader.local_wait.expect("the ring has an end");
+        assert!(fix.reader.next_deadline().is_some_and(|at| at <= limit));
+        loop_turn(&mut fix, limit);
+        assert!(crate::problem::active());
+        assert_eq!(badge(&fix), (Some(0), false));
+        // A late answer counts and ends the problem.
+        answer_check(&mut fix, &field, 1, true, false);
+        assert!(!crate::problem::active());
+        assert_eq!(badge(&fix), (Some(4), false));
+        // The model's answer never comes either.
+        answer_check(&mut fix, &field, 2, true, true);
+        assert_eq!(badge(&fix), (Some(4), true));
+        let limit = fix.reader.model_wait.expect("the ring has an end");
+        loop_turn(&mut fix, limit);
+        assert_eq!(badge(&fix), (Some(4), false));
+        assert!(crate::problem::active());
+        let _ = crate::problem::set_local_failed(false);
+    }
+
+    /// The live check of the installed app reads this line.
+    #[test]
+    fn one_line_tells_when_the_ring_and_the_result_came() {
+        const NAME: &str =
+            "auto_check::runtime::reader_key_window_tests::one_line_tells_when_the_ring_and_the_result_came";
+        if !enter_log_capture(NAME) {
+            return;
+        }
+        let mut fix = Fixture::session(false);
+        let field = clicked_field(&fix);
+        log_capture::clear();
+        enter_field(&mut fix, &field, Duration::from_millis(300));
+        answer_check(&mut fix, &field, 1, true, true);
+        answer_check(&mut fix, &field, 2, true, false);
+        let lines = log_capture::matching("[gloss] badge-timing");
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        let parts: Vec<_> = lines[0].split_whitespace().skip(2).collect();
+        let names: Vec<_> = parts.iter().map(|part| part.split('=').next().unwrap()).collect();
+        assert_eq!(names, ["read_ms", "ring_ms", "result_ms", "result", "fixes", "chars"]);
+        assert!(parts[1].trim_start_matches("ring_ms=").parse::<u64>().is_ok(), "{}", lines[0]);
+        assert_eq!(parts[3..], ["result=ready", "fixes=4", "chars=17"]);
+    }
+
     /// The whole way of a click into another field: focus notice, read, check,
     /// answer, a refused badge, then the badge without any further event.
     #[test]
@@ -8364,13 +9032,238 @@ mod reader_key_window_tests {
         assert!(fix.reader.field.is_none());
     }
 
+    /// Nobody confirms the check request: the settings page is still loading,
+    /// or it stopped. The request goes out again, then the person sees it.
+    #[test]
+    fn a_check_request_that_nobody_confirms_is_sent_again_and_then_shown() {
+        let mut fix = Fixture::session(false);
+        let field = clicked_field(&fix);
+        fix.reader.test_focus_queue.push_back(Focus::Field(field.clone()));
+        fix.reader.handle(Event::Notice(100, Notice::FocusChanged, None));
+        let due = with_watcher(|watcher| watcher.due_at()).expect("the check is armed");
+        fix.reader.test_focus_queue.push_back(Focus::Field(field.clone()));
+        loop_turn(&mut fix, due);
+        assert_eq!(fix.reader.test_local_requests.len(), 1);
+        for missed in 1..=3 {
+            assert_eq!(crate::problem::active(), missed > LOCAL_ACK_LIMIT, "before miss {missed}");
+            let at = fix.reader.local_ack.expect("a confirmation is awaited").at;
+            assert!(fix.reader.next_deadline().is_some_and(|next| next <= at));
+            loop_turn(&mut fix, at);
+            assert_eq!(fix.reader.test_local_requests.len(), 1 + missed, "sent again");
+        }
+        assert_eq!(crate::problem::json()["kind"], "check_failed");
+        assert_eq!(fix.reader.test_badge_fixes, Some(0), "the badge stands for the problem");
+
+        // The page is back: it confirms, and the problem is over.
+        local_check_reported(LocalCheckReport::Received { token: 42, failing: false });
+        fix.reader.handle(Event::LocalCheckReported(LocalCheckReport::Received { token: 42, failing: false }));
+        assert!(fix.reader.local_ack.is_none());
+        assert!(!crate::problem::active());
+        assert_eq!(badge(&fix), (Some(0), true), "it is being checked now");
+    }
+
+    #[test]
+    fn a_check_that_failed_shows_the_problem_instead_of_a_text_without_mistakes() {
+        let mut fix = Fixture::session(false);
+        fix.checked_watcher();
+        fix.reader.suggestions.clear();
+        let failed = LocalCheckReport::Failed { reason: LocalCheckFault::Load };
+        local_check_reported(failed);
+        fix.reader.handle(Event::LocalCheckReported(failed));
+        assert_eq!(fix.reader.test_badge_fixes, Some(0));
+        let field = fix.reader.field.clone().expect("a field");
+        let text = crate::text::normalize(&field.value);
+        let empty = CheckProjection::default();
+        fix.reader.project_check(field.token, fix.generation, 1, &text, Vec::new(), Vec::new(), empty);
+        assert_eq!(fix.reader.test_badge_fixes, Some(0), "an empty list does not hide the problem");
+        local_check_reported(LocalCheckReport::Working);
+        fix.reader.handle(Event::LocalCheckReported(LocalCheckReport::Working));
+        assert!(!crate::problem::active());
+        assert_eq!(badge(&fix), (Some(0), false), "the calm badge, without the problem");
+    }
+
+    /// The exact objects `report_local_check` sends.
+    #[test]
+    fn the_reports_of_the_settings_page_are_read() {
+        let read = |json: &str| serde_json::from_str::<LocalCheckReport>(json).ok();
+        assert_eq!(
+            read(r#"{"state":"received","token":7,"failing":true}"#),
+            Some(LocalCheckReport::Received { token: 7, failing: true })
+        );
+        assert_eq!(
+            read(r#"{"state":"retrying","attempt":1,"reason":"load"}"#),
+            Some(LocalCheckReport::Retrying { attempt: 1, reason: LocalCheckFault::Load })
+        );
+        assert_eq!(
+            read(r#"{"state":"failed","reason":"timeout"}"#),
+            Some(LocalCheckReport::Failed { reason: LocalCheckFault::Timeout })
+        );
+        assert_eq!(read(r#"{"state":"working"}"#), Some(LocalCheckReport::Working));
+        assert_eq!(read(r#"{"state":"failed","reason":"any other text"}"#), None);
+    }
+
+    /// One line says why the reader is silent, and it repeats for no attempt.
+    #[test]
+    fn the_log_names_the_app_that_is_waited_for_once() {
+        const NAME: &str =
+            "auto_check::runtime::reader_key_window_tests::the_log_names_the_app_that_is_waited_for_once";
+        if !enter_log_capture(NAME) {
+            return;
+        }
+        let mut fix = Fixture::session(false);
+        opened_app(&mut fix);
+        log_capture::clear();
+        fix.reader.test_observe_answers.extend([false, false]);
+        fix.reader.test_focus_queue.extend((0..3).map(|_| Focus::Nothing));
+        fix.reader.handle(Event::Activated);
+        for _ in 0..2 {
+            let at = fix.reader.observe_retry.expect("an attempt is armed").at;
+            loop_turn(&mut fix, at);
+        }
+        assert_eq!(
+            log_capture::matching("[gloss] as-you-type: "),
+            [
+                "[gloss] as-you-type: waiting for pid 500 program=\"TextEdit\", it does not accept an observer yet",
+                "[gloss] as-you-type: observing pid 500 program=\"TextEdit\"",
+            ]
+        );
+    }
+
+    /// A freshly opened app in front: nothing retained, nothing observed.
+    fn opened_app(fix: &mut Fixture) -> TextField {
+        let mut field = clicked_field(fix);
+        field.dom_backed = false;
+        fix.reader.cards = CardView::default();
+        fix.reader.forget_app(CompactHideReason::OtherApp);
+        fix.reader.test_observed_pid = None;
+        fix.generation = lock(&MODEL).generation();
+        fix.stub.names.lock().unwrap().insert(500, "TextEdit".into());
+        *fix.stub.front.lock().unwrap() = Some(500);
+        field
+    }
+
+    /// The app opens with mistakes already in its text and refuses the first
+    /// observers. Nobody clicks or switches apps.
+    #[test]
+    fn an_app_that_is_not_ready_yet_gets_its_badge_without_a_click() {
+        let mut fix = Fixture::session(false);
+        let field = opened_app(&mut fix);
+        fix.reader.test_observe_answers.extend([false, false]);
+        fix.reader.test_focus_queue.extend([Focus::Nothing, Focus::Nothing]);
+        fix.reader.handle(Event::Activated);
+        assert_eq!(fix.reader.observed_pid(), None);
+        assert!(fix.reader.field.is_none());
+        let first = fix.reader.observe_retry.expect("another attempt is armed").at;
+        assert_eq!(fix.reader.next_deadline().map(|at| at <= first), Some(true));
+        loop_turn(&mut fix, first);
+        assert_eq!(fix.reader.observed_pid(), None);
+        let second = fix.reader.observe_retry.expect("and one more").at;
+        assert_eq!(second - first, OBSERVE_RETRY_DELAYS[1]);
+        fix.reader.test_focus_queue.extend([Focus::Field(field.clone()), Focus::Field(field.clone())]);
+        loop_turn(&mut fix, second);
+        assert_eq!(fix.reader.observed_pid(), Some(500));
+        assert!(fix.reader.observe_retry.is_none(), "an observed app is not asked again");
+        check_clicked_field(&mut fix, &field);
+        assert_eq!(fix.reader.test_badge_fixes, Some(4));
+    }
+
+    #[test]
+    fn an_app_that_stays_closed_to_observers_is_asked_at_a_steady_pace() {
+        let mut fix = Fixture::session(false);
+        opened_app(&mut fix);
+        fix.reader.test_observe_answers.extend([false; 8]);
+        fix.reader.test_focus_queue.extend((0..8).map(|_| Focus::Nothing));
+        fix.reader.handle(Event::Activated);
+        let mut at = fix.reader.observe_retry.expect("an attempt is armed").at;
+        let mut pauses = Vec::new();
+        for _ in 0..6 {
+            loop_turn(&mut fix, at);
+            let next = fix.reader.observe_retry.expect("the app is still in front").at;
+            pauses.push(next - at);
+            at = next;
+        }
+        assert_eq!(pauses[..3], OBSERVE_RETRY_DELAYS[1..]);
+        assert_eq!(pauses[3..], [OBSERVE_RETRY_STEADY; 3]);
+    }
+
+    #[test]
+    fn observing_attempts_end_when_the_app_leaves_the_front_or_is_denied() {
+        for denied in [false, true] {
+            let mut fix = Fixture::session(false);
+            opened_app(&mut fix);
+            fix.reader.test_observe_answers.push_back(false);
+            fix.reader.test_focus_queue.push_back(Focus::Nothing);
+            fix.reader.handle(Event::Activated);
+            let at = fix.reader.observe_retry.expect("an attempt is armed").at;
+            if denied {
+                fix.stub.allowed.store(false, Ordering::SeqCst);
+            } else {
+                *fix.stub.front.lock().unwrap() = Some(300);
+            }
+            loop_turn(&mut fix, at);
+            assert!(fix.reader.observe_retry.is_none(), "denied {denied}");
+            assert_eq!(fix.reader.observed_pid(), None);
+        }
+    }
+
+    /// No front app at the moment of an attempt: the due attempt moves on
+    /// instead of waking the loop again at once.
+    #[test]
+    fn an_observing_attempt_without_a_front_app_does_not_spin() {
+        let mut fix = Fixture::session(false);
+        opened_app(&mut fix);
+        fix.reader.test_observe_answers.push_back(false);
+        fix.reader.test_focus_queue.push_back(Focus::Nothing);
+        fix.reader.handle(Event::Activated);
+        let at = fix.reader.observe_retry.expect("an attempt is armed").at;
+        *fix.stub.front.lock().unwrap() = None;
+        loop_turn(&mut fix, at);
+        assert!(fix.reader.next_deadline().is_some_and(|next| next > at));
+    }
+
+    /// gloss starts (login items, a restart) before macOS names an app in
+    /// front, and the activation that follows is missed.
+    #[test]
+    fn a_start_without_a_front_app_still_finds_the_app_that_appears() {
+        let mut fix = Fixture::session(false);
+        let field = opened_app(&mut fix);
+        *fix.stub.front.lock().unwrap() = None;
+        fix.reader.handle(Event::Activated);
+        let at = fix.reader.next_deadline().expect("the reader looks again by itself");
+        *fix.stub.front.lock().unwrap() = Some(500);
+        fix.reader.test_focus_queue.extend([Focus::Field(field.clone()), Focus::Field(field.clone())]);
+        loop_turn(&mut fix, at);
+        check_clicked_field(&mut fix, &field);
+        assert_eq!(fix.reader.test_badge_fixes, Some(4));
+    }
+
+    /// The observer is in, but the text field got the focus just before it and
+    /// no notice follows.
+    #[test]
+    fn an_empty_first_read_of_an_observed_app_is_read_again() {
+        let mut fix = Fixture::session(false);
+        let field = opened_app(&mut fix);
+        fix.reader.test_focus_queue.push_back(Focus::Nothing);
+        fix.reader.handle(Event::Activated);
+        assert_eq!(fix.reader.observed_pid(), Some(500));
+        let at = fix.reader.focus_retry.expect("the focus is read again").at;
+        fix.reader.test_focus_queue.extend([Focus::Field(field.clone()), Focus::Field(field.clone())]);
+        loop_turn(&mut fix, at);
+        check_clicked_field(&mut fix, &field);
+        assert_eq!(fix.reader.test_badge_fixes, Some(4));
+    }
+
     #[test]
     fn a_window_that_stays_unverified_is_not_polled_forever() {
         let mut fix = Fixture::session(false);
         fix.reader.test_source_window_valid = Some(false);
         for _ in 0..SOURCE_RETRY_DELAYS.len() {
             fix.reader.set_badge(Some(2), "test");
-            assert!(fix.reader.source_retry.is_some());
+            // A count that comes meanwhile takes the armed look, not a new one.
+            let armed = fix.reader.source_retry.expect("another look is armed").at;
+            fix.reader.set_badge(Some(3), "test");
+            let retry = fix.reader.source_retry.take().expect("the same look");
+            assert_eq!((retry.at, retry.fixes), (armed, 3));
         }
         fix.reader.set_badge(Some(2), "test");
         assert!(fix.reader.source_retry.is_none());

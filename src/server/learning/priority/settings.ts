@@ -11,6 +11,11 @@ export const ERROR_INTERVAL_DAYS = SUCCESS_INTERVAL_DAYS[0];
 // round can try the word again. A product choice, easy to change here.
 export const MISS_RETURN_MINUTES = 10;
 export const ACTIVE_SUCCESS_INTERVAL_DAYS = SUCCESS_INTERVAL_DAYS[3];
+// "Show it less often" after a round: the word rests this long.
+export const REST_DAYS = 30;
+// This many answers in a row, all wrong or all right without help, make one
+// word worth a line of advice after the round.
+export const ADVICE_STREAK = 3;
 
 // A word becomes Active only through independent, spaced real use. The
 // three-day gap and two-use threshold are adjustable product rules, not a
