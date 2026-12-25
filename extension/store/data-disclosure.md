@@ -29,7 +29,9 @@ failure stays local and never falls back to a cloud route.
 
 AI proofreading sends up to eight sentences per request, and only sentences the
 user changed: typed, pasted, dropped in, or cut from. Initial field text, a
-quoted letter and prefilled text stay on the page. When the user types directly
+quoted letter and prefilled text stay on the page. Text the user typed while
+the page was still loading counts as typed: it is noted in page memory and
+dropped when checks are off on that page. When the user types directly
 in front of an existing sentence, both count as one until the typed sentence
 ends. **Check all text** sends the whole field once. A Learning evidence request
 carries one changed sentence, with the offsets of parts the user did not type,

@@ -288,6 +288,7 @@ export function harness(options: {
     setEnabled(value: boolean, send: (message: Message) => unknown): void;
     isEnabled(): boolean;
     unsupportedEditorOnPage(): string | null;
+    refreshLocalChecks(): void;
   };
   const field = (value: string, height = 40) => {
     const element = new FakeInput(value, height);

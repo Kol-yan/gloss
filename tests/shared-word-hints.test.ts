@@ -18,7 +18,6 @@ function on(text: string, original: string, replacement: string, extra: Partial<
 }
 const wordFor = (text: string, original: string, replacement: string, word: string, rank = 0) =>
   on(text, original, replacement, { origin: "learning", category: "expression", word: { text: word, rank } });
-const wording = (text: string, original: string, replacement: string) => on(text, original, replacement, { category: "expression" });
 const clearer = (text: string, original: string, replacement: string) => on(text, original, replacement, { category: "style" });
 const texts = (list: Suggestion[]) => list.map((item) => item.replacement);
 const loud = (list: Suggestion[]) => texts(list.filter((item) => !item.quiet));
@@ -52,13 +51,15 @@ describe("words to learn in a checked text", () => {
     expect(texts(merge(twice, [a, wordFor(twice, "Move", "Shift", "shift", 1)]))).toEqual(["Postpone the call"]);
   });
 
-  it("never hide a mistake and wait while one is in their words", () => {
+  it("never hide a mistake and wait while one is in their sentence", () => {
     const wrong = text.replace("not willing", "not wiling");
     const fix = on(wrong, "wiling", "willing");
     const offer = wordFor(wrong, "not wiling", "reluctant", "reluctant");
     expect(texts(merge(wrong, [offer, fix]))).toEqual(["willing"]);
     expect(texts(mergeCheckSuggestions(wrong, [{ ...fix, source: "local" }], [offer]))).toEqual(["willing"]);
     expect(texts(merge(wrong, [offer, fix], [fix]))).toEqual(["reluctant"]);
+    const beside = text.replace("He is", "He are");
+    expect(texts(merge(beside, [unwilling, on(beside, "are", "is")]))).toEqual(["is"]);
   });
 });
 
@@ -78,24 +79,22 @@ describe("a calm letter of eight sentences", () => {
   const model = [
     mistake,
     clearer(letter, lines[1], "The parts were late, so we did not start."),
-    wording(letter, "did not start", "held off"),
     wordFor(letter, "move the installation to a later date", "postpone the installation", "postpone"),
-    wording(letter, "have to", "need to"),
-    wording(letter, "big problem", "major obstacle"),
+    clearer(letter, lines[2], "The installation needs a later date."),
     wordFor(letter, "not willing", "reluctant", "reluctant", 1),
     clearer(letter, lines[4], "I think the new plan is good."),
-    wording(letter, "went up a lot", "soared"),
+    clearer(letter, lines[5], "Last month brought much higher costs."),
     wordFor(letter, "make the next step easier to understand", "clarify the next step", "clarify", 2),
   ];
   const sentenceOf = (item: Suggestion) => splitSentences(letter).findIndex((s) => s.start <= item.start && item.end <= s.end);
 
   it("shows every mistake and three hints, one per sentence; the rest waits in the list", () => {
     const shown = merge(letter, model);
-    expect(loud(shown)).toEqual(["were late", "postpone the installation", "reluctant", "I think the new plan is good."]);
+    expect(loud(shown)).toEqual(["were late", "The installation needs a later date.", "I think the new plan is good.", "Last month brought much higher costs."]);
     const hints = shown.filter((item) => item.category !== "error" && !item.quiet);
     expect(hints).toHaveLength(MAX_HINTS_PER_SCREEN);
     expect(new Set(hints.map(sentenceOf)).size).toBe(hints.length);
-    expect(texts(shown.filter((item) => item.quiet))).toEqual(["held off", "need to", "major obstacle", "soared"]);
+    expect(texts(shown.filter((item) => item.quiet))).toEqual(["postpone the installation", "reluctant"]);
     expect(buildCheckRows(letter, shown)).toHaveLength(shown.length);
   });
 
@@ -108,18 +107,18 @@ describe("a calm letter of eight sentences", () => {
   });
 
   it("lets the next hint through when one is taken away", () => {
-    const gone = model.filter((item) => ["reluctant", "postpone the installation"].includes(item.replacement));
+    const gone = model.filter((item) => [lines[2], lines[5]].includes(item.original));
     const next = loud(merge(letter, model, gone));
     expect(next).toHaveLength(4);
-    expect(next).toContain("clarify the next step");
+    expect(next).toContain("postpone the installation");
     // Marks from an earlier merge do not stick.
     const again = mergeCheckSuggestions(letter, [], merge(letter, model), (item) => gone.some((other) => other.id === item.id));
-    expect(loud(again)).not.toContain("reluctant");
+    expect(loud(again)).toEqual(next);
   });
 
   it("counts per screen, so the end of a long text has hints too", () => {
     const long = Array.from({ length: 30 }, (_, index) => `Line number ${index} is very good now.`).join(" ");
-    const all = splitSentences(long).map((s) => ({ ...wording(long, "very good", "great"), start: s.start + s.text.indexOf("very good"), end: s.start + s.text.indexOf("very good") + 9 }));
+    const all = splitSentences(long).map((s, index) => ({ ...clearer(long, s.text, `This is good line ${index}.`), start: s.start, end: s.end }));
     const at = merge(long, all).flatMap((item) => (item.quiet ? [] : [splitSentences(long).findIndex((s) => s.start <= item.start && item.end <= s.end)]));
     expect(at).toEqual([0, 1, 2, 12, 13, 14, 24, 25, 26]);
   });

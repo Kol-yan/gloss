@@ -225,10 +225,11 @@ async function startPanelHarness(
 
 async function hoverFirstSpellingUnderline(page: Page): Promise<void> {
   const line = page.locator("gloss-ui .gs-line").first();
-  await expect(line).toBeVisible();
-  const box = await line.boundingBox();
-  if (!box) throw new Error("Spelling underline has no viewport box");
-  await page.mouse.move(box.x + Math.max(1, box.width / 2), box.y + 1);
+  let box: { x: number; y: number; width: number } | null = null;
+  // Focus and a new answer draw the lines anew, so one look can fall in between.
+  await expect.poll(async () => (box = await line.boundingBox({ timeout: 1_000 }).catch(() => null)) !== null).toBe(true);
+  const { x, y, width } = box!;
+  await page.mouse.move(x + Math.max(1, width / 2), y + 1);
 }
 
 
@@ -1287,8 +1288,8 @@ test("E.3 the g button shows a count badge while suggestions are open and clears
     await expandToFullList(page);
     await expect(page.getByRole("button", { name: "Accept: somthing to something" })).toBeVisible();
     await page.getByRole("button", { name: "Close writing suggestions" }).click();
-    await expect(page.getByRole("button", { name: "Open gloss writing suggestions, 1 open" })).toBeVisible();
-    await expect(page.getByRole("button", { name: "Open gloss writing suggestions, 1 open" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Open gloss writing suggestions, 1 correction" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Open gloss writing suggestions, 1 correction" })).toBeVisible();
     await openPanel(page, "#apply");
     await expect(page.getByRole("button", { name: "Accept: somthing to something" })).toBeVisible();
     await page.getByRole("button", { name: "Accept: somthing to something" }).click();
@@ -1507,14 +1508,14 @@ test("Escape and an outside click close the card without dismissing", async () =
   await expect(page.getByRole("dialog", { name: "Writing suggestion" })).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(page.getByRole("dialog", { name: "Writing suggestion" })).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "Open gloss writing suggestions, 2 open" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Open gloss writing suggestions, 2 corrections" })).toBeVisible();
   await openCardAtText(page, "#apply", "somthing");
   await expect(page.getByRole("dialog", { name: "Writing suggestion" })).toBeVisible();
   await page.mouse.click(8, 8);
   await expect(page.getByRole("dialog", { name: "Writing suggestion" })).toHaveCount(0);
   // The click took the focus, and the badge, from the field.
   await page.locator("#apply").focus();
-  await expect(page.getByRole("button", { name: "Open gloss writing suggestions, 2 open" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Open gloss writing suggestions, 2 corrections" })).toBeVisible();
   expectNoExternalRequests(instance);
 });
 
@@ -1641,7 +1642,7 @@ test("hides an engine-dismissed fix in an open field through the packaged worker
       .toBe(true);
     await field.pressSequentially(text);
     const badgeShows = (count: number) => expect.poll(async () => (await accessibilityNodes(cdp)).some((node) =>
-      node.role?.value === "button" && node.name?.value === `Open gloss writing suggestions, ${count} open`),
+      node.role?.value === "button" && node.name?.value === `Open gloss writing suggestions, ${count} ${count === 1 ? "correction" : "corrections"}`),
     { timeout: 12_000 }).toBe(true);
     await badgeShows(2);
     revision = 5;

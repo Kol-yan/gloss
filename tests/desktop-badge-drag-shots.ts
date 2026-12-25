@@ -253,7 +253,7 @@ async function main(): Promise<void> {
             const frame = page.frames().find((entry) => /\/badge\.html$/.test(entry.url()));
             if (!frame) throw new Error("badge frame missing");
             await frame.waitForFunction(() => ((window as unknown as { __listeners?: Record<string, unknown[]> }).__listeners?.badge?.length ?? 0) > 0);
-            await frame.evaluate(() => (window as unknown as { __emit: (event: string, payload: unknown) => void }).__emit("badge", 3));
+            await frame.evaluate(() => (window as unknown as { __emit: (event: string, payload: unknown) => void }).__emit("badge", { fixes: 3, hints: 0 }));
             if (spec.mode !== "static") await drive(page, frame, spec, fx);
             await page.locator("#shot").screenshot({ path: join(OUT, `${spec.file}-${view}.png`) });
           } finally {

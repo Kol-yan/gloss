@@ -4,9 +4,12 @@
 // after the learner switches it on.
 (() => {
   if (globalThis.glossStarted) return;
+  const ext = globalThis.GlossExtensionApi?.api;
+  // A page can finish loading just after the extension was reloaded or updated.
+  // This copy is cut off before it starts, and the new one has the page.
+  if (!ext?.runtime?.id) return;
   globalThis.glossStarted = true;
 
-  const ext = globalThis.GlossExtensionApi?.api;
   const ui = globalThis.glossUi;
   const highlight = globalThis.glossHighlight;
   // A missing writing controller disables checks instead of falling back to
@@ -92,6 +95,10 @@
     if (generation !== checksGeneration) return;
     pageChecks = answer.ok ? answer.checks : { ...pageChecks, on: false };
     if (!answer.ok) highlight.stop();
+    // From here the writing checks see the keys themselves. With checks off on
+    // this page, what was typed before is forgotten.
+    if (pageChecks.on) globalThis.glossEarlyTyping?.stop();
+    else globalThis.glossEarlyTyping?.forget();
     checks.setEnabled(pageChecks.on, send, handlers);
     scheduleResume(answer.ok ? answer.checks?.pausedUntil : null);
   }

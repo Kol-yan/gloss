@@ -5,6 +5,8 @@
 // content scripts, the Mac badge and compact windows) only place the
 // rendered views; they never recompute these values.
 
+import { openCounts, type OpenCounts } from "./kinds";
+
 export type SuggestionCounts = {
   checks?: number;
   ai?: number;
@@ -17,12 +19,10 @@ export type SuggestionListModel = {
   scanning?: boolean;
 };
 
-/** How many open suggestions the field badge shows. Compact items win when
- * the list is built; otherwise the per-tab counters are added up. */
-export function openSuggestionCount(model: SuggestionListModel | null | undefined): number {
-  if (Array.isArray(model?.compactItems)) return model.compactItems.length;
-  const counts = model?.counts ?? {};
-  return Number(counts.checks ?? 0) + Number(counts.ai ?? 0) + Number(counts.learning ?? 0);
+/** What the field badge counts, from the rows of the window: the badge and the
+ * window can not disagree. */
+export function openSuggestionCounts(model: SuggestionListModel | null | undefined): OpenCounts {
+  return openCounts(model?.compactItems as Parameters<typeof openCounts>[0]);
 }
 
 /** A lasting problem in words: the status line's text and its reason. */
@@ -30,8 +30,12 @@ export type BadgeProblem = { text: string; reason: string };
 
 /** Accessible name of the field badge. The wording is shared so the Mac
  * badge announces the same text as the extension widget. */
-export function badgeAccessibleName(total: number, problem: BadgeProblem | null = null): string {
-  const name = total > 0 ? `Open gloss writing suggestions, ${total} open` : "Open gloss writing suggestions";
+export function badgeAccessibleName({ mistakes, hints }: OpenCounts, problem: BadgeProblem | null = null): string {
+  const open = [
+    mistakes > 0 ? `${mistakes} ${mistakes === 1 ? "correction" : "corrections"}` : "",
+    hints > 0 ? `${hints} ${hints === 1 ? "suggestion" : "suggestions"}` : "",
+  ].filter(Boolean).join(" and ");
+  const name = open ? `Open gloss writing suggestions, ${open}` : "Open gloss writing suggestions";
   return problem ? `${name}. ${problem.text}. ${problem.reason}` : name;
 }
 

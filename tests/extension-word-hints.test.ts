@@ -95,11 +95,11 @@ describe("a word to learn in a browser field", () => {
   });
 
   it("leaves a quiet hint in the list without a line", async () => {
-    const wording = { id: "ai-1", category: "expression", original: "have to", replacement: "need to" };
-    const p = page([WORD, wording]);
+    const clearer = { id: "ai-1", category: "style", original: LATER, replacement: "Let us find another day for our meeting." };
+    const p = page([WORD, clearer]);
     await p.type(LATER);
-    expect(p.rows().map((row) => row.suggestion.replacement)).toEqual(["need to", "postpone the meeting"]);
-    expect(p.lines()).toEqual(["learning"]);
+    expect(p.rows().map((row) => row.suggestion.replacement).sort()).toEqual([clearer.replacement, "postpone the meeting"]);
+    expect(p.lines()).toEqual(["ai"]);
   });
 
   it("says on the Learning tab why no word can come", async () => {

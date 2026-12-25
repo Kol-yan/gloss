@@ -123,8 +123,11 @@ describe("extension manifest", () => {
   });
 
   it("runs content scripts in matching frames of web pages, with browser helpers loaded first", () => {
-    expect(manifest.content_scripts).toHaveLength(1);
-    const [script] = manifest.content_scripts;
+    expect(manifest.content_scripts).toHaveLength(2);
+    const [script, early] = manifest.content_scripts;
+    // Typing before the page is ready is noted from its first moment.
+    expect(early).toEqual({ matches: script.matches, all_frames: true, js: ["content/early-typing.js"], run_at: "document_start" });
+    expect(() => readFileSync("extension/content/early-typing.js")).not.toThrow();
     expect(script.matches).toEqual(["http://*/*", "https://*/*"]);
     expect(script.all_frames).toBe(true);
     expect(script.js[0]).toBe("lib/extension-api.js");

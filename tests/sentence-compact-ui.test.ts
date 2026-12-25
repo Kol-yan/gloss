@@ -504,6 +504,16 @@ describe("sentence hover card", () => {
     expect(h.byClass("gs-active")).toHaveLength(2);
   });
 
+  it("tints the words in the colour of their own line", () => {
+    const h = loadScripts();
+    const show = h.ui.showSentenceHighlight as (rect: unknown, kind?: string) => void;
+    const rect = { left: 10, top: 20, right: 200, bottom: 40, width: 190, height: 20 };
+    for (const [kind, name] of [["correction", "gs-active"], ["ai", "gs-active is-ai"], ["learning", "gs-active is-learning"]]) {
+      show(rect, kind);
+      expect(h.byClass("gs-active").map((node) => node.className)).toEqual([name]);
+    }
+  });
+
   it("keeps the card under the word unless it would cover the badge", () => {
     const showAt = (avoid: unknown) => {
       const h = loadScripts();
@@ -543,7 +553,7 @@ describe("sentence hover card", () => {
     expect(card.getAttribute("aria-label")).toBe("Writing suggestion");
     expect(Number(String(card.style.top ?? "0").replace("px", ""))).toBeGreaterThanOrEqual(anchor.bottom);
     expect(card.style.left).toBe(`${anchor.left}px`);
-    expect(h.byClass("gs-cat-text").some((node) => node.textContent.includes("Correctness · Correct the sentence"))).toBe(true);
+    expect(h.byClass("gs-cat-text").some((node) => node.textContent.includes("Correct the sentence"))).toBe(true);
     const dels = h.nodes().filter((node) => node.tagName === "DEL").map((node) => node.textContent);
     const inss = h.nodes().filter((node) => node.tagName === "INS").map((node) => node.textContent);
     expect(dels).toContain("go");
@@ -642,7 +652,7 @@ describe("badge and suggestion window", () => {
     expect(h.byClass("gs-title").map((node) => node.textContent)).toContain("Review suggestions");
     const count = h.byClass("gs-count")[0];
     expect(count?.textContent).toBe("3");
-    expect(count?.getAttribute("aria-label")).toBe("3 suggestions");
+    expect(count?.getAttribute("aria-label")).toBe("3 corrections");
     expect(h.byClass("gs-item")).toHaveLength(1);
     expect(h.byClass("gs-item")[0].getAttribute("data-id")).toBe("ai-0");
     const accept = h.buttonByText("Accept");
@@ -766,7 +776,7 @@ describe("sentence groups in the suggestion window", () => {
     (h.panel.widgetElement as () => El)().click();
     expect(h.byClass("gs-title").map((node) => node.textContent)).toContain("Review suggestions");
     expect(h.byClass("gs-count")[0]?.textContent).toBe("3");
-    expect(h.byClass("gs-cat-text").map((node) => node.textContent)).toContain("Correctness · Correct the sentence");
+    expect(h.byClass("gs-cat-text").map((node) => node.textContent)).toContain("Correct the sentence");
     const dels = h.nodes().filter((node) => node.tagName === "DEL").map((node) => node.textContent);
     const inss = h.nodes().filter((node) => node.tagName === "INS").map((node) => node.textContent);
     expect(dels.some((text) => text.includes("(was wrong)"))).toBe(true);
@@ -855,14 +865,14 @@ describe("kind counters and Undo in the extension window", () => {
     expect(h.byClass("gs-item")[0]?.getAttribute("data-id")).toBe("a3");
   });
 
-  it("keeps the header count, the badge number and the counter sum equal", () => {
+  it("shows the same number of mistakes in the header and on the badge, and counts every row by kind", () => {
     const { h } = openMixed();
     const pill = h.byClass("gs-count")[0]?.textContent;
     const widget = (h.panel.widgetElement as () => El)();
     const badge = widget.querySelectorAll(".gs-badge-num")[0]?.textContent;
     const numbers = h.byClass("gs-kind").map((node) => Number(node.textContent.match(/\d+/u)?.[0] ?? "0"));
-    expect(pill).toBe("5");
-    expect(badge).toBe("5");
+    expect(pill).toBe("3");
+    expect(badge).toBe("3");
     expect(numbers.reduce((sum, value) => sum + value, 0)).toBe(5);
   });
 

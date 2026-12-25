@@ -166,6 +166,7 @@ function qualityOf(role: BenchRole, attempted: ItemRecord[]): { quality: string;
       quality: `heavy rewritten ${share(helped, heavy)}, good rewritten ${share(rewritten, good)}, lost a fact ${lost}`,
       rows: [
         ["Heavy or unnatural sentences with a clearer version (goal 70%)", share(helped, heavy)],
+        ["The same, with those that wait until a correction in the sentence is accepted or dismissed", share(having(heavy, (score) => score.shown === "rewrite" || score.waits === true), heavy)],
         ["Heavy or unnatural sentences with other words for a part only", share(having(heavy, (score) => score.shown === "fragment"), heavy)],
         ["Good sentences rewritten (goal 5% or less)", share(rewritten, good)],
         ["Good sentences with any AI suggestion, single words included", share(having(good, (score) => score.shown !== "none" || score.falseErrors > 0), good)],

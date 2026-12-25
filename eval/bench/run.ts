@@ -41,6 +41,8 @@ export const USAGE = `Usage: npx tsx eval/bench/run.ts --role <proofread|rewrite
   --max-consecutive-failures <n>  Stop after n failed calls in a row (default ${DEFAULT_MAX_CONSECUTIVE_FAILURES}).
   --out <dir>                Output directory (default eval/bench/results).
   --dry-run                  Use the app's mock provider: no network, no key, no cost.
+  --replay <file.jsonl>      Judge the answers of an earlier run again with the current code: no network,
+                             no key, no cost. Speed and cost in the report are those of that run.
   --help                     Show this text.
 
 Keys come from the environment only: OPENROUTER_API_KEY, META_API_KEY, BENCH_API_KEY (openai).`;
@@ -61,6 +63,7 @@ export interface CliOptions {
   maxConsecutiveFailures: number;
   outDir: string;
   dryRun: boolean;
+  replay?: string;
 }
 
 export class UsageError extends Error {}
@@ -102,6 +105,7 @@ export function parseOptions(argv: string[], env: Record<string, string | undefi
         "max-consecutive-failures": { type: "string" },
         out: { type: "string" },
         "dry-run": { type: "boolean" },
+        replay: { type: "string" },
         help: { type: "boolean" },
       },
     }));
@@ -140,6 +144,7 @@ export function parseOptions(argv: string[], env: Record<string, string | undefi
       DEFAULT_MAX_CONSECUTIVE_FAILURES,
     outDir: resolve(values.out ?? "eval/bench/results"),
     dryRun: values["dry-run"] ?? false,
+    replay: values.replay,
   };
 }
 
@@ -181,6 +186,14 @@ function gitCommit(): string | null {
   }
 }
 
+function notRun(role: BenchRole, item: ItemFor<BenchRole>): ItemRecord {
+  return {
+    id: item.id, group: itemGroup(role, item), status: "not_run", errorCode: null, latencyMs: null, wallMs: null,
+    inputTokens: null, outputTokens: null, reasoningTokens: null, reportedMicros: null, tableMicros: null, boundMicros: 0, accountedMicros: 0,
+    servingProvider: null, result: null, content: null, ...expectedOf(role, item),
+  };
+}
+
 const usd = (micros: number) => `$${(micros / 1_000_000).toFixed(6)}`;
 
 // Runs the selected items. The cost guard is checked synchronously before
@@ -198,11 +211,7 @@ export async function runItems<R extends BenchRole>(input: {
   progress?: (line: string) => void;
 }): Promise<{ records: ItemRecord[]; stopReason: string | null }> {
   const { adapter, target, items, tier } = input;
-  const records: ItemRecord[] = items.map((item) => ({
-    id: item.id, group: itemGroup(adapter.role, item), status: "not_run", errorCode: null, latencyMs: null, wallMs: null,
-    inputTokens: null, outputTokens: null, reasoningTokens: null, reportedMicros: null, tableMicros: null, boundMicros: 0, accountedMicros: 0,
-    servingProvider: null, result: null, content: null, ...expectedOf(adapter.role, item),
-  }));
+  const records = items.map((item) => notRun(adapter.role, item));
   let next = 0;
   let spent = 0;
   let inFlight = 0;
@@ -216,7 +225,7 @@ export async function runItems<R extends BenchRole>(input: {
       const item = items[index];
       const call = adapter.request(item, tier);
       if (call === null) {
-        records[index] = { ...records[index], status: "no_call", result: adapter.judge(item, null) };
+        records[index] = { ...records[index], status: "no_call", result: await adapter.judge(item, null) };
         done++;
         input.progress?.(`[${done}/${items.length}] ${item.id} no_call`);
         continue;
@@ -231,7 +240,7 @@ export async function runItems<R extends BenchRole>(input: {
       const outcome = await target.call(call, input.timeoutMs);
       inFlight -= bound;
       spent += outcome.accountedMicros;
-      const result = adapter.judge(item, outcome.status === "ok" ? outcome.content : null);
+      const result = await adapter.judge(item, outcome.status === "ok" ? outcome.content : null);
       records[index] = {
         ...records[index],
         ...outcome,
@@ -255,6 +264,22 @@ export async function runItems<R extends BenchRole>(input: {
   };
   await Promise.all(Array.from({ length: Math.min(input.concurrency, items.length) }, worker));
   return { records, stopReason };
+}
+
+// Judges recorded answers with the current code. Items the file does not have
+// stay "not run".
+export async function replayItems<R extends BenchRole>(
+  adapter: RoleAdapter<R>, items: ItemFor<R>[], recorded: ItemRecord[],
+): Promise<ItemRecord[]> {
+  const byId = new Map(recorded.map((record) => [record.id, record]));
+  return Promise.all(items.map(async (item) => {
+    const old = byId.get(item.id);
+    if (!old) return notRun(adapter.role, item);
+    return {
+      ...old, ...expectedOf(adapter.role, item), group: itemGroup(adapter.role, item),
+      result: old.status === "not_run" ? null : await adapter.judge(item, old.status === "ok" ? old.content : null),
+    };
+  }));
 }
 
 export async function main(argv = process.argv.slice(2), deps: RunDeps = {}): Promise<number> {
@@ -291,15 +316,34 @@ export async function main(argv = process.argv.slice(2), deps: RunDeps = {}): Pr
     return 2;
   }
 
+  let recorded: ItemRecord[] | null = null;
+  if (options.replay) {
+    try {
+      recorded = (await readFile(resolve(options.replay), "utf8")).split("\n").filter(Boolean).map((line) => JSON.parse(line) as ItemRecord);
+    } catch {
+      log(`refused: --replay cannot read ${options.replay}`);
+      return 2;
+    }
+  }
+
   let target: Target;
   try {
-    target = createTarget({ ...options, env });
+    // A replay calls nobody, so it needs no key either.
+    target = createTarget({ ...options, dryRun: options.dryRun || recorded !== null, env });
   } catch (error) {
     if (error instanceof TargetError) {
       log(`refused: ${error.message}`);
       return 2;
     }
     throw error;
+  }
+
+  try {
+    await adapter.prepare?.();
+  } catch (error) {
+    target.close();
+    log(`refused: the device check did not start (${error instanceof Error ? error.message : "unknown error"})`);
+    return 2;
   }
 
   const tier = options.tier ?? adapter.defaultTier;
@@ -309,12 +353,13 @@ export async function main(argv = process.argv.slice(2), deps: RunDeps = {}): Pr
     return call === null ? total : total + target.boundMicros(call);
   }, 0);
   log(`role=${role} provider=${target.provider} model=${target.model} tier=${tier} items=${items.length}${options.dryRun ? " dry-run" : ""}`);
-  log(`worst-case bound for these items ${usd(worstCase)}; hard stop at ${usd(maxMicros)}`);
+  if (recorded) log(`replay of ${options.replay}: no calls`);
+  else log(`worst-case bound for these items ${usd(worstCase)}; hard stop at ${usd(maxMicros)}`);
 
   const startedAt = new Date();
   let run;
   try {
-    run = await runItems({
+    run = recorded ? { records: await replayItems(adapter, items, recorded), stopReason: null } : await runItems({
       adapter, target, items, tier, maxMicros,
       concurrency: options.concurrency, timeoutMs: options.timeoutMs,
       maxConsecutiveFailures: options.maxConsecutiveFailures, progress,
@@ -324,7 +369,7 @@ export async function main(argv = process.argv.slice(2), deps: RunDeps = {}): Pr
   }
 
   const stamp = startedAt.toISOString().replace(/[:]/g, "").replace(/\.\d+Z$/, "Z");
-  const base = resolve(options.outDir, `${stamp}-${role}-${slug(target.model)}${options.dryRun ? "-dry-run" : ""}`);
+  const base = resolve(options.outDir, `${stamp}-${role}-${slug(target.model)}${options.dryRun ? "-dry-run" : ""}${recorded ? "-replay" : ""}`);
   const command = ["npx tsx eval/bench/run.ts", ...argv].join(" ");
   const info: RunInfo = {
     role,

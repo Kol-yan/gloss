@@ -2964,8 +2964,8 @@ impl Reader {
                 );
             });
         }
-        // The hovered sentence gets the soft pink background; the underlines
-        // stay drawn on top of it. Drawn through the shared seam so a later
+        // The hovered words get a soft background in the colour of their line;
+        // the underlines stay drawn on top of it. Drawn through the shared seam so a later
         // takedown always reaches it.
         if let Some((frame, highlights, lines)) = highlight {
             self.show_overlay(frame, highlights, lines);
@@ -3118,23 +3118,24 @@ impl Reader {
         .to_string()
     }
 
-    /// The overlay frame, the pink rectangles of `group`'s sentence (one per
+    /// The overlay frame, the tinted rectangles of `group`'s sentence (one per
     /// visual line, asked the same way as the underlines) and the current
     /// underlines, all in the overlay window's own coordinates.
     fn sentence_overlay(&self, group: &SentenceGroup) -> Option<(Rect, Vec<overlay::Highlight>, Vec<overlay::Line>)> {
         #[cfg(test)]
         if let Some(frame) = self.test_sentence_frame {
-            return Some((frame, vec![overlay::Highlight { rect: frame }], Vec::new()));
+            return Some((frame, vec![overlay::Highlight { rect: frame, tone: self.group_tone(group) }], Vec::new()));
         }
         let field = self.field.as_ref()?;
         let window = geometry::geometry(field)?.visible?;
         let (start, end) = PositionMap::new(&field.value).raw_range(group.start, group.end)?;
         let offset = field.slice.unwrap_or(0);
+        let tone = self.group_tone(group);
         let highlights = geometry::Pass::new(field)
             .lines(start + offset, end + offset)
             .into_iter()
             .filter(|rect| rect.width > 0.0 && rect.height > 0.0)
-            .map(|rect| overlay::Highlight { rect: underlines::in_window(window, rect) })
+            .map(|rect| overlay::Highlight { rect: underlines::in_window(window, rect), tone })
             .collect();
         let lines = self
             .layout
@@ -4033,7 +4034,7 @@ impl Reader {
         log::info!("[gloss] as-you-type: copy fix {}", if copied { "copied" } else { "failed" });
     }
 
-    /// The compact window shows another sentence: the pink highlight follows
+    /// The compact window shows another sentence: the highlight follows
     /// it in the field, as in the Windows reference.
     fn preview_sentence(&mut self, index: usize) {
         if self.source_check() != Some(true) {
@@ -4662,6 +4663,19 @@ impl Reader {
         })
     }
 
+    /// What the badge draws for `total` open rows: `fixes` are mistakes, the
+    /// only red number; `hints` is everything else, a calm badge with a dot.
+    fn badge_counts(&self, total: usize) -> serde_json::Value {
+        let mistakes =
+            self.sentence_groups().iter().filter(|group| self.group_tone(group) == Tone::Error).count().min(total);
+        serde_json::json!({ "fixes": mistakes, "hints": total - mistakes })
+    }
+
+    fn group_tone(&self, group: &SentenceGroup) -> Tone {
+        let member = group.fixes.first().and_then(|&index| self.suggestions.get(index));
+        member.map_or(Tone::Error, tone_of)
+    }
+
     /// Shows or hides the field badge, logging one static reason code on
     /// every hide and no content.
     fn set_badge(&mut self, fixes: Option<usize>, reason: &'static str) {
@@ -4720,7 +4734,7 @@ impl Reader {
         match fixes {
             Some(fixes) => {
                 let _ = app.emit_to("badge", "badge-problem", self.badge_problem(crate::problem::dot()));
-                let _ = app.emit_to("badge", "badge", fixes);
+                let _ = app.emit_to("badge", "badge", self.badge_counts(fixes));
                 self.place_badge();
                 windows::show_badge(&app, fixes, self.window_show(reason));
             }
@@ -5292,6 +5306,16 @@ fn log_parameterized_attribute_names_once(token: u64, names: &[String]) {
     }
 }
 
+/// The kind a suggestion is shown as: a mistake, a clearer sentence or a word
+/// to learn, as `suggestionKind` in the shared `kinds.ts`.
+fn tone_of(suggestion: &Suggestion) -> Tone {
+    match suggestion.origin.as_deref() {
+        Some("learning") => Tone::Word,
+        _ if suggestion.source != "local" && suggestion.category != SuggestionCategory::Error => Tone::Style,
+        _ => Tone::Error,
+    }
+}
+
 /// The marks of a local check, moved from the normalized text the checker
 /// saw to the raw text of the field, with the extension's colours: blue for AI
 /// wording, red for every correction, whoever found it.
@@ -5303,13 +5327,7 @@ fn marks_for(raw_text: &str, suggestions: &[Suggestion]) -> Vec<Fix> {
         .filter(|(_, suggestion)| !suggestion.quiet)
         .filter_map(|(index, suggestion)| {
             let (start, end) = map.raw_range(suggestion.start, suggestion.end)?;
-            let wording = suggestion.source != "local" && suggestion.category != SuggestionCategory::Error;
-            let tone = match suggestion.origin.as_deref() {
-                Some("learning") => Tone::Word,
-                _ if wording => Tone::Style,
-                _ => Tone::Error,
-            };
-            Fix::new(start, end).map(|fix| fix.with_tone(tone).of(index))
+            Fix::new(start, end).map(|fix| fix.with_tone(tone_of(suggestion)).of(index))
         })
         .collect()
 }
@@ -8788,6 +8806,20 @@ mod reader_key_window_tests {
         assert!(fix.reader.field.is_none());
         assert_eq!(fix.reader.last_card_hide, Some("focus-lost"));
         assert!(fix.reader.source_watch_at.is_none());
+    }
+
+    /// The red number is for mistakes only; a clearer sentence and a word to
+    /// learn leave the badge calm, with a dot.
+    #[test]
+    fn the_badge_counts_mistakes_apart_from_advice() {
+        let mut fix = two_sentence_session();
+        assert_eq!(fix.reader.badge_counts(2), serde_json::json!({ "fixes": 2, "hints": 0 }));
+        fix.reader.suggestions[1].source = "ai".into();
+        fix.reader.suggestions[1].category = SuggestionCategory::Style;
+        assert_eq!(fix.reader.badge_counts(2), serde_json::json!({ "fixes": 1, "hints": 1 }));
+        fix.reader.suggestions[0].origin = Some("learning".into());
+        assert_eq!(fix.reader.badge_counts(2), serde_json::json!({ "fixes": 0, "hints": 2 }));
+        assert_eq!([0, 1].map(|index| tone_of(&fix.reader.suggestions[index])), [Tone::Word, Tone::Style]);
     }
 
     /// A field whose source window cannot be verified shows no badge.

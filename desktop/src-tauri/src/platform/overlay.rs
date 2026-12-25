@@ -29,16 +29,11 @@ pub struct Line {
 }
 
 /// One sentence highlight: a soft rectangle drawn UNDER the underlines.
-/// Matches the extension sentence mark `rgb(184 32 24 / .10)` in
-/// `extension/content/ui.js`.
+/// Its colour is that of the line, as `--gs-active` in the shared `styles.ts`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Highlight {
     pub rect: Rect,
-}
-
-/// sRGB of the sentence highlight (extension sentence mark pink).
-pub fn highlight_rgb() -> (u8, u8, u8) {
-    (0xb8, 0x20, 0x18)
+    pub tone: Tone,
 }
 
 /// Alpha of the sentence highlight fill (10 percent, like the extension).
@@ -48,7 +43,7 @@ pub fn highlight_alpha() -> f64 {
 
 /// Puts highlights behind `lines`: highlights first, then lines on top.
 pub fn order_layers(highlights: &[Highlight], lines: &[Line]) -> Vec<Layer> {
-    let mut layers: Vec<Layer> = highlights.iter().map(|item| Layer::Highlight(item.rect)).collect();
+    let mut layers: Vec<Layer> = highlights.iter().map(|item| Layer::Highlight(item.rect, item.tone)).collect();
     for line in lines {
         match line.tone {
             Tone::Word => layers.extend(dots(line.rect).map(|dot| Layer::Line(dot, line.tone))),
@@ -72,7 +67,7 @@ const MAX_DOTS: usize = 500;
 /// Draw order: highlights below, lines above.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Layer {
-    Highlight(Rect),
+    Highlight(Rect, Tone),
     Line(Rect, Tone),
 }
 
@@ -86,7 +81,7 @@ thread_local! {
     static OVERLAY: RefCell<Option<Overlay>> = const { RefCell::new(None) };
 }
 
-/// Draws pink sentence-background rects under the lines.
+/// Draws sentence-background rects under the lines.
 /// A lock screen, a system security prompt or a secure focus in front hides
 /// the overlay instead: a stale queued draw must never appear over one.
 /// Returns whether the window was drawn; `false` means the window is off
@@ -204,9 +199,10 @@ impl Overlay {
         // One pass in layer order: backgrounds under the underlines.
         for layer in order_layers(highlights, lines) {
             match layer {
-                Layer::Highlight(rect) => {
+                Layer::Highlight(rect, tone) => {
                     if let Some(view) = self.backs.get(back) {
                         view.setFrame(ns_rect(rect));
+                        view.setFillColor(&tint(tone));
                         // Backgrounds stay under the underlines however the
                         // views were added over time.
                         content.addSubview_positioned_relativeTo(view, NSWindowOrderingMode::Below, None);
@@ -239,7 +235,18 @@ impl Overlay {
     }
 }
 
-/// A sentence-background box: the extension pink at 10 percent alpha.
+/// The colour of a line, light enough to read the words through it.
+fn tint(tone: Tone) -> Retained<NSColor> {
+    let (red, green, blue) = tone.rgb();
+    NSColor::colorWithSRGBRed_green_blue_alpha(
+        f64::from(red) / 255.0,
+        f64::from(green) / 255.0,
+        f64::from(blue) / 255.0,
+        highlight_alpha(),
+    )
+}
+
+/// A sentence-background box; its colour is set when it is drawn.
 fn new_back(mtm: MainThreadMarker) -> Retained<NSBox> {
     let back = NSBox::initWithFrame(mtm.alloc(), ns_rect(Rect { x: 0.0, y: 0.0, width: 1.0, height: 1.0 }));
     back.setBoxType(NSBoxType::Custom);
@@ -248,13 +255,6 @@ fn new_back(mtm: MainThreadMarker) -> Retained<NSBox> {
     back.setBorderColor(&NSColor::clearColor());
     back.setContentViewMargins(NSSize::new(0.0, 0.0));
     back.setCornerRadius(1.0);
-    let (red, green, blue) = highlight_rgb();
-    back.setFillColor(&NSColor::colorWithSRGBRed_green_blue_alpha(
-        f64::from(red) / 255.0,
-        f64::from(green) / 255.0,
-        f64::from(blue) / 255.0,
-        highlight_alpha(),
-    ));
     back
 }
 
@@ -290,18 +290,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sentence_highlight_matches_the_extension_pink() {
-        assert_eq!(highlight_rgb(), (0xb8, 0x20, 0x18));
+    fn the_background_of_a_word_has_the_colour_of_its_line() {
+        let rect = Rect { x: 0.0, y: 0.0, width: 10.0, height: 4.0 };
+        for tone in [Tone::Error, Tone::Style, Tone::Word] {
+            let layers = order_layers(&[Highlight { rect, tone }], &[]);
+            assert_eq!(layers, vec![Layer::Highlight(rect, tone)]);
+        }
         assert!((highlight_alpha() - 0.10).abs() < 1e-9);
     }
 
     #[test]
     fn highlights_draw_below_the_underlines() {
-        let highlight = Highlight { rect: Rect { x: 0.0, y: 0.0, width: 10.0, height: 4.0 } };
+        let highlight = Highlight { rect: Rect { x: 0.0, y: 0.0, width: 10.0, height: 4.0 }, tone: Tone::Error };
         let line = Line { rect: Rect { x: 1.0, y: 1.0, width: 4.0, height: 2.0 }, tone: Tone::Error };
         let layers = order_layers(&[highlight], &[line]);
         assert_eq!(layers.len(), 2);
-        assert!(matches!(layers[0], Layer::Highlight(_)));
+        assert!(matches!(layers[0], Layer::Highlight(..)));
         assert!(matches!(layers[1], Layer::Line(_, Tone::Error)));
     }
 

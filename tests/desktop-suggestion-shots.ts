@@ -155,7 +155,7 @@ async function main(): Promise<void> {
         if (!badge || !panel) throw new Error("badge/panel iframe missing");
         for (const target of badges) {
           await target.waitForFunction(() => ((window as unknown as { __listeners?: Record<string, unknown[]> }).__listeners?.["badge"]?.length ?? 0) > 0);
-          await target.evaluate(() => (window as unknown as { __emit: (e: string, p: unknown) => void }).__emit("badge", 1));
+          await target.evaluate(() => (window as unknown as { __emit: (e: string, p: unknown) => void }).__emit("badge", { fixes: 1, hints: 0 }));
         }
         await panel.waitForFunction(() => ((window as unknown as { __listeners?: Record<string, unknown[]> }).__listeners?.["compact-view"]?.length ?? 0) > 0);
         const exercisePauseHover = async () => {
@@ -297,7 +297,7 @@ async function main(): Promise<void> {
         await page.locator("#panel").screenshot({ path: join(OUT, `${PREFIX}window-closeup-${suffix}.png`) });
         shots++;
         const two = model([entry("sentence-0", 0), entry("sentence-1", 1)], 0, { counts: { checks: 2, ai: 0, learning: 0 } });
-        for (const target of badges) await target.evaluate(() => (window as unknown as { __emit: (e: string, p: unknown) => void }).__emit("badge", 2));
+        for (const target of badges) await target.evaluate(() => (window as unknown as { __emit: (e: string, p: unknown) => void }).__emit("badge", { fixes: 2, hints: 0 }));
         await panel.evaluate((p) => (window as unknown as { __emit: (e: string, p: unknown) => void }).__emit("compact-view", p), two);
         const nextBtn = panel.locator('[aria-label="Next suggestion"]');
         check(await nextBtn.count() > 0, "two suggestions expose navigation");

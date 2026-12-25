@@ -275,18 +275,18 @@ async function runViewport(label: "desktop" | "phone", width: number, height: nu
       // rendered while the panel was open (it reads 3: one row per AI
       // sentence group); the local checker re-runs in the background, so the
       // underlines cover both local and AI findings.
-      const badge = await waitAx(cdp, "button", (name) => name === "Open gloss writing suggestions, 3 open");
+      const badge = await waitAx(cdp, "button", (name) => name === "Open gloss writing suggestions, 3 corrections");
       expect(badge.backendDOMNodeId).toBeDefined();
       const underline = await firstUnderlineBox(cdp);
       expect(underline, "at least one field underline should be rendered").not.toBeNull();
       await page.screenshot({ path: path.join(SHOT_DIR, `B-badge-3-${label}.png`) });
 
       // b. card on "go": the sentence group wins over any local word guess;
-      // the card is the sentence card ("Correct the sentence"/"Correctness",
+      // the card is the sentence card ("Correct the sentence"/"Fix the mistake",
       // never "goes") anchored under the word rect.
       await openCardOnGo(page, cdp);
       await expect
-        .poll(async () => axNames(await axNodes(cdp)).some((name) => name.includes("Correct the sentence") || name.includes("Correctness")),
+        .poll(async () => axNames(await axNodes(cdp)).some((name) => name.includes("Correct the sentence") || name.includes("Fix the mistake")),
           { timeout: 15_000 })
         .toBe(true);
       expect(axNames(await axNodes(cdp)).some((name) => name === "goes" || name.includes("goes"))).toBe(false);
@@ -327,9 +327,9 @@ async function runViewport(label: "desktop" | "phone", width: number, height: nu
 
       // d. the first row is already the first AI sentence group; accept it.
       // The sentence fix applies and the compact advances to the next
-      // suggestion ("Review suggestions 2", badge "2 open").
+      // suggestion ("Review suggestions 2", badge "2 corrections").
       await expect
-        .poll(async () => axNames(await axNodes(cdp)).some((name) => name.includes("Correctness")),
+        .poll(async () => axNames(await axNodes(cdp)).some((name) => name.includes("Fix the mistake")),
           { timeout: 10_000 })
         .toBe(true);
       const fixed = "She went to work yesterday and bought an apple.";
@@ -359,7 +359,7 @@ async function runViewport(label: "desktop" | "phone", width: number, height: nu
         ), { timeout: 10_000 })
         .toBe(true);
       await expect
-        .poll(async () => axNames(await axNodes(cdp)).some((name) => name === "Open gloss writing suggestions, 2 open"),
+        .poll(async () => axNames(await axNodes(cdp)).some((name) => name === "Open gloss writing suggestions, 2 corrections"),
           { timeout: 20_000 })
         .toBe(true);
       await pressAx(cdp, page, "button", (name) => name.startsWith("Open gloss writing suggestions"));

@@ -6,6 +6,7 @@
 // pipeline. Platform calls are arguments, so tests run the same entry on the
 // exact payloads Rust sends.
 import type { Suggestion } from "../../src/shared/contracts";
+import { AdviceCheck } from "../../src/shared/writing/advice-check";
 import {
   CHECK_PAUSE_MS,
   UNFINISHED_PAUSE_MS,
@@ -692,6 +693,12 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): {
   const checker = createLocalChecker(deps.createWorker, timers, report);
   checker.warm();
   const session = new SentenceCheckSession();
+  const advice = new AdviceCheck(
+    (text) => checker.verify(text),
+    () => {
+      if (scope && !disposed) publish(scope);
+    },
+  );
   // Focus memory lookups already made for a field token and text version.
   // Cleared on a generation reset or a text-epoch advance.
   const memoryLookups = new Map<number, string>();
@@ -916,7 +923,9 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): {
     const pendingRanges = !waitingModel || pausedUntil > timers.now()
       ? []
       : session.pending(text, pendingEligible);
-    const model = session.results(text, eligible ?? (() => true)).map((result) => result.suggestion);
+    const model = advice.review(
+      text, session.results(text, eligible ?? (() => true)).map((result) => result.suggestion), dictionary,
+    );
     const dismissed = dismissedFixes.size === 0 ? undefined
       : (fix: Suggestion) => dismissedFixes.has(dismissedFixKey(text, fix) ?? "");
     const projection = projectCheck(text, target.locals, model, pendingRanges, dismissed, dictionary);

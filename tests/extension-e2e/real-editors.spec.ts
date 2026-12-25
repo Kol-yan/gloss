@@ -110,7 +110,7 @@ async function underlined(word: string): Promise<boolean> {
     && Math.abs(line.right - box.right) < 2 && Math.abs(line.bottom - box.bottom) < 5);
 }
 
-const badgeCount = async () => Number(/, (\d+) open/.exec((await button(/^Open gloss writing suggestions/))?.name?.value ?? "")?.[1] ?? 0);
+const badgeCount = async () => Number(/, (\d+) corrections?/.exec((await button(/^Open gloss writing suggestions/))?.name?.value ?? "")?.[1] ?? 0);
 const model = (editor: string) => page.evaluate((name) => (window as unknown as {
   __editors: Record<string, { text(): string }>;
 }).__editors[name].text().replace(/\u00a0/g, " "), editor);
