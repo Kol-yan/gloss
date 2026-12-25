@@ -1,15 +1,12 @@
-// Marks eligible fields with a metadata-only class. The Mac app reads the
+// Marks editable fields with a metadata-only ownership class. The Mac app reads the
 // class through accessibility (Chromium exposes class names as
 // AXDOMClassList) and stays out of fields the extension owns. The marker
 // carries no text and no identifiers, and this script never reads field text.
 (() => {
   const MARKER_CLASS = "gloss-extension-owned";
   const CANDIDATE_SELECTOR = "input, textarea, [contenteditable]";
-  const ATTRIBUTE_FILTER = [
-    "class", "type", "contenteditable", "readonly", "disabled", "hidden", "spellcheck",
-    "autocomplete", "data-gloss", "data-gramm", "data-enable-grammarly",
-    "name", "id", "aria-label", "aria-labelledby", "for", "placeholder",
-  ];
+  const TEXT_INPUT_TYPES = new Set(["text", "search", "email", "url", "tel", "number"]);
+  const ATTRIBUTE_FILTER = ["class", "type", "contenteditable", "readonly", "disabled"];
   const OBSERVER_OPTIONS = Object.freeze({
     attributes: true, childList: true, subtree: true, attributeFilter: ATTRIBUTE_FILTER,
   });
@@ -39,15 +36,20 @@
     element.classList.remove(MARKER_CLASS);
   }
 
-  // Share the field registry's exact eligibility: the same privacy rules,
-  // opt-outs, read-only/disabled handling, and contenteditable roots.
-  function eligible(element) {
-    if (!element || element.isConnected !== true) return null;
-    try {
-      return globalThis.glossFields?.resolve?.(element)?.element ?? null;
-    } catch {
-      return null;
+  // Ownership also covers fields the extension refuses to read, so the Mac
+  // does not take over a payment field, an opted-out field or a separate editor.
+  function editable(element) {
+    if (!element?.isConnected || globalThis.glossUi?.isOwnNode(element)) return null;
+    if (element.tagName === "INPUT") {
+      const type = element.type ?? (element.getAttribute("type") || "text").toLowerCase();
+      if (!TEXT_INPUT_TYPES.has(type)) return null;
     }
+    if (element.tagName === "INPUT" || element.tagName === "TEXTAREA") {
+      return element.disabled || element.readOnly ? null : element;
+    }
+    if (!element.isContentEditable) return null;
+    while (element.parentElement?.isContentEditable && element !== document.body) element = element.parentElement;
+    return element;
   }
 
   function clearMarkers() {
@@ -75,62 +77,56 @@
     if (root?.nodeType === 11) observeTarget(root);
   }
 
-  function sync() {
-    if (!enabled) return;
-    if (orphaned()) {
-      clearMarkers();
-      stop();
-      return;
-    }
-    let candidates = [];
-    try {
-      candidates = [...document.querySelectorAll(CANDIDATE_SELECTOR)];
-    } catch {
-      candidates = [];
-    }
-    // A page-authored class change can erase the marker or change eligibility
-    // (for example an ancestor becoming .monaco-editor). Reconcile both with
-    // idempotent add/remove; our own write queues one more pass that writes
-    // nothing, so it cannot loop.
-    for (const element of [...marked]) {
-      if (eligible(element) === element) {
-        mark(element);
-        observeFieldRoot(element);
-      } else {
-        unmark(element);
-        marked.delete(element);
-      }
-    }
-    for (const candidate of candidates) {
-      const field = eligible(candidate);
-      if (!field) continue;
-      mark(field);
-      marked.add(field);
-      observeFieldRoot(field);
-    }
+  function reconcile(element) {
+    const field = editable(element);
+    if (field !== element && marked.delete(element)) unmark(element);
+    if (!field) return;
+    mark(field);
+    marked.add(field);
+    observeFieldRoot(field);
   }
 
-  function onMutations() {
-    sync();
+  function reconcileSubtree(root) {
+    if (!(root instanceof Element)) return;
+    reconcile(root);
+    for (const candidate of root.querySelectorAll(CANDIDATE_SELECTOR)) reconcile(candidate);
+  }
+
+  function active() {
+    if (!enabled) return false;
+    if (!orphaned()) return true;
+    stop();
+    return false;
+  }
+
+  function sync() {
+    if (!active()) return;
+    for (const element of [...marked]) reconcile(element);
+    for (const candidate of document.querySelectorAll(CANDIDATE_SELECTOR)) reconcile(candidate);
+  }
+
+  function onMutations(records) {
+    if (!active()) return;
+    for (const record of records) {
+      if (record.type === "childList") {
+        for (const node of record.removedNodes) reconcileSubtree(node);
+        for (const node of record.addedNodes) reconcileSubtree(node);
+      } else if (record.attributeName === "contenteditable") {
+        reconcileSubtree(record.target);
+      } else if (record.attributeName !== "class" || marked.has(record.target)) {
+        // Class churn elsewhere on the page cannot affect ownership. On a
+        // marked field the page may replace the class list, so restore it.
+        reconcile(record.target);
+      }
+    }
   }
 
   function onFocusIn(event) {
-    if (!enabled) return;
-    if (orphaned()) {
-      clearMarkers();
-      stop();
-      return;
-    }
+    if (!active()) return;
     // composedPath lets a field inside an open shadow root reach this listener.
     const path = typeof event?.composedPath === "function" ? event.composedPath() : [];
     const target = path.find((node) => node instanceof Element) ?? event?.target;
-    const field = eligible(target);
-    if (!field) return;
-    // The document observer cannot see inside a shadow root. Once focus finds
-    // one, watch its root so page class/eligibility changes reach sync too.
-    observeFieldRoot(field);
-    mark(field);
-    marked.add(field);
+    reconcile(target);
   }
 
   function attach() {
