@@ -75,8 +75,9 @@ function buildFixtures(fix) {
     inputMonitoring: "on", extensionLink: fix.extensionLink || "connected", shortcutError: fix.shortcutError || null,
     newVersion: fix.newVersion || null, versionChecked: true,
     problem: fix.refusedKey ? { kind: "key_rejected", provider: fix.refusedKey, target: null } : null, currentProgram: "Notes",
+    availablePrograms: fix.typedApps ? [] : ["Calendar", "Figma", "Mail", "Notes", "Slack", "Terminal", "TextEdit"].concat(fix.manyApps ? Array.from({ length: 14 }, (_, i) => "Zebra Studio " + (i + 1)) : []),
     settings: { serverUrl: "http://127.0.0.1:61274", checkShortcut: "Control+Alt+G", dictationShortcut: fix.dictationShortcut || "RightControl",
-      dictationMaxDurationMinutes: 15, checkAsYouType: true, checkForUpdates: !fix.updatesOff, appearance: fix.appearance || "system", disabledPrograms: [] },
+      dictationMaxDurationMinutes: 15, checkAsYouType: true, checkForUpdates: !fix.updatesOff, appearance: fix.appearance || "system", disabledPrograms: fix.blocked || ["1Password", "Terminal"] },
     account: { signedIn: true, displayName: "Example", accessMode: "byok", aiEnabled: true,
       checks: null, dictationSeconds: null, notice: fix.newerData || fix.notice || null, remembered: true, shortcutPressed: false },
   };
@@ -120,7 +121,7 @@ function buildFixtures(fix) {
     selected: s && fix.chosenFailed ? { provider: "vercel", model: "openai/gpt-5.4" } : s, backup: fix.fallbackSet ? { provider: "vercel", model: "google/gemini-3.8-flash" } : null,
   });
   return { overview, providers,
-    tasks: { writing: task(short, all, sel), practice: task(short, all, sel), dictation: task(dict, dict, fix.noKeys ? null : { provider: "soniox", model: "stt-rt-v6" }) } };
+    tasks: { writing: task(short, all, sel), practice: task(short, all, sel), answers: task(short, all, sel), dictation: task(dict, dict, fix.noKeys ? null : { provider: "soniox", model: "stt-rt-v6" }) } };
 }
 `;
 
@@ -272,12 +273,12 @@ async function main(): Promise<void> {
             const r = el.getBoundingClientRect();
             return r.width > 0 && r.height > 0;
           };
-          if (state === "general-microphone-off" || state === "general-both-off") {
+          if (state === "general-microphone-off" || state.startsWith("general-both-off")) {
             out.microphone = vis("#microphone-problem") && !vis("#microphone-allowed") ? "off" : "fail:off";
             out.allowVisible = seen(document.querySelector("#microphone-problem .st-action"), null);
           } else if (state === "general-microphone-not-asked") {
             out.microphone = vis("#microphone-not-asked") && !vis("#microphone-problem") && !vis("#microphone-allowed") ? "notAsked" : "fail:notAsked";
-          } else if (state === "general-dictation-off") {
+          } else if (state.startsWith("general-dictation-")) {
             out.microphone = vis("#microphone-row") ? "fail:shown" : "hidden";
           } else {
             out.microphone = vis("#microphone-allowed") && !vis("#microphone-problem") && !vis("#microphone") ? "allowed" : "fail:allowed";
@@ -298,11 +299,12 @@ async function main(): Promise<void> {
         const wantDots = { "models-chosen-failed": "models", "models-failed-long-name": "models", "models-other-tab-failed": "models",
           "models-fallback-failed": "models", "general-models-failed": "models", "providers-key-refused": "providers",
           "shortcuts-taken": "shortcuts", "shortcuts-taken-both": "shortcuts", "general-microphone-off": "general",
-          "general-accessibility-off": "general", "general-both-off": "general" };
+          "general-accessibility-off": "general", "general-both-off": "general", "general-both-off-new": "general",
+          "shortcuts-access-off": "general" };
         out.sectionDots = dots.join() === (wantDots[state] || "") ? dots.join() || "none" : "fail:" + dots.join();
         const bottom = document.querySelector("#window-status");
         const bottomShown = Boolean(bottom && bottom.getBoundingClientRect().height > 0);
-        out.bottomLine = bottomShown === (state === "general-update" || state === "general-new-version" || state === "general-newer-data") ? (bottomShown ? "shown" : "none") : "fail:" + bottomShown;
+        out.bottomLine = bottomShown === (state === "general-update" || state === "general-new-version" || state === "general-both-off-new" || state === "general-newer-data") ? (bottomShown ? "shown" : "none") : "fail:" + bottomShown;
         if (state.endsWith("-newer-data")) {
           const text = state.startsWith("general") ? "#window-status" : "#ai-root .error";
           out.saysWhy = /newer version of gloss/.test(document.querySelector(text)?.textContent || "") ? true : "fail";
@@ -330,7 +332,7 @@ async function main(): Promise<void> {
             const page = q.closest(".content")?.getBoundingClientRect().left ?? 0;
             return r.top >= 0 && r.left >= page && r.bottom <= window.innerHeight + 1 && r.right <= window.innerWidth + 1;
           });
-          if (state.startsWith("usage-ops-")) {
+          if (state.startsWith("usage-details-")) {
             out.tipTextUncut = open.length === 1 && open.every((q) => {
               const tip = q.querySelector(".tb");
               return tip.scrollWidth <= tip.clientWidth + 1 && tip.scrollHeight <= tip.clientHeight + 1;
@@ -340,8 +342,16 @@ async function main(): Promise<void> {
         if (state === "general" || state.indexOf("general") === 0) {
           const adv = document.querySelector("#advanced");
           if (state === "general") out.advancedClosed = adv && adv.hasAttribute("open") ? "fail" : true;
-          const keys = Array.from(document.querySelectorAll(".keycap")).map((el) => (el.textContent || "").trim());
-          out.keycaps = keys.includes("⌃⌥G") && (keys.includes("Right Control") || state === "general-dictation-off") ? keys.join("|") : "fail:" + keys.join("|");
+          out.noKeysHere = document.querySelectorAll('main[data-page="general"] .keycap').length === 0;
+          const order = Array.from(document.querySelectorAll('main[data-page="general"] > .card')).map((el) => el.id || "rest").join();
+          const missing = ["general-microphone-off", "general-accessibility-off", "general-both-off", "general-both-off-new"].includes(state);
+          out.accessPlace = order === (missing ? "permissions,general-main,rest" : "general-main,permissions,rest") ? order : "fail:" + order;
+          // Nothing on the page needs scrolling at the window's own size.
+          if (window.innerWidth === 920 && /^general(-both-off|-both-off-new|-new-version)?$/.test(state)) {
+            const page = document.querySelector(".content");
+            const last = document.querySelector("#advanced summary").getBoundingClientRect();
+            out.fitsWindow = last.bottom <= page.getBoundingClientRect().bottom ? true : "fail:" + Math.round(last.bottom - page.getBoundingClientRect().bottom);
+          }
           if (state === "general-advanced") {
             const addr = document.querySelector("#server");
             out.addressUncut = addr && addr.scrollWidth <= addr.clientWidth + 1 ? true : "fail:" + (addr ? addr.scrollWidth + "/" + addr.clientWidth : "-1");
@@ -353,13 +363,20 @@ async function main(): Promise<void> {
               ? true : "fail:" + (rf && ra ? Math.round(rf.left) + "/" + Math.round(ra.left) + "/" + Math.round(rf.width) + "/" + Math.round(ra.width) : "-1");
           }
         }
-        if (/^(models-|picker-|fallback-|general|usage)/.test(state) && state !== "models-newer-data") {
+        // The menu lies over the page, inside the window, with its last row in sight.
+        if (/^blocklist-(menu|many)/.test(state)) {
+          const items = Array.from(document.querySelectorAll(".app-menu-item"));
+          out.menuFirst = (items[0].textContent || "") === "NotesLast used" ? true : "fail:" + items[0].textContent;
+          out.menuLastVisible = seen(items[items.length - 1], null);
+        }
+        if (/^(models-|picker-|fallback-|general|usage|shortcuts|dictionary|blocklist)/.test(state) && state !== "models-newer-data") {
           let col = null;
           if (/^(models-|picker-|fallback-)/.test(state)) col = document.querySelector("#ai-model-card");
           else if (/^general/.test(state)) {
             const cards = Array.from(document.querySelectorAll('main[data-page="general"] .card'));
             col = cards.find((el) => !el.closest("#advanced")) || null;
-          } else col = document.querySelector(".usage-card");
+          } else if (/^usage/.test(state)) col = document.querySelector(".usage-card");
+          else col = document.querySelector('main:not([hidden]) > ' + (state.startsWith("dictionary") ? ".add-row" : ".card"));
           out.columnWidth = col ? Math.round(col.getBoundingClientRect().width) : "fail:-1";
         }
         return out;
@@ -396,6 +413,8 @@ async function main(): Promise<void> {
       window.__TAURI__ = { core: { invoke: async (command, a) => {
         if (command === "get_overview" || command === "refresh_account") return data.overview;
         if (command === "take_pending_settings_page") return null;
+        if (command === "set_dictation_enabled") throw "That shortcut is already used by another app. Choose a different one.";
+        if (command === "choose_app") throw "That is not an app. Choose one from Applications.";
         if (command === "login_item_state" || command === "set_open_at_login") return fix.login || "off";
         if (command === "open_app_link") throw "That could not be opened. Try again.";
         if (command === "open_key_page") return true;
@@ -415,11 +434,26 @@ async function main(): Promise<void> {
             return JSON.stringify({ id: "mac", words });
           }
           if (method === "GET" && reqPath === "/api/ai-settings") return JSON.stringify({ providers: data.providers, tasks: data.tasks });
-          if (method === "GET" && reqPath === "/api/ai-settings/usage") return JSON.stringify({ month: "2026-12",
+          if (method === "GET" && reqPath === "/api/ai-settings/usage") return JSON.stringify(fix.usageOps ? { month: "2026-12",
             rows: [{ provider: "groq", providerName: "Groq", costMicros: 40000, requests: 24, priceUnknown: true, unpricedRequests: 2 },
               { provider: "openrouter", providerName: "OpenRouter", costMicros: null, requests: 5, priceUnknown: true, unpricedRequests: null },
               { provider: "vercel", providerName: "Vercel AI Gateway", costMicros: 1234567, requests: 310, priceUnknown: false, unpricedRequests: 0 }],
-            operations: usageOperations(fix.usageOps || "all") });
+            tasks: [{ task: "dictation", costMicros: 0, requests: 4, priceUnknown: true, unpricedRequests: null },
+              { task: "writing", costMicros: 1274567, requests: 335, priceUnknown: true, unpricedRequests: null }],
+            operations: usageOperations(fix.usageOps) } : { month: "2026-12", answeredFromMemory: 238,
+            rows: [{ provider: "groq", providerName: "Groq", costMicros: 310000, requests: 508, priceUnknown: false, unpricedRequests: 0 },
+              { provider: "openrouter", providerName: "OpenRouter", costMicros: 0, requests: 5, priceUnknown: true, unpricedRequests: 5 },
+              { provider: "soniox", providerName: "Soniox", costMicros: 420000, requests: 96, priceUnknown: false, unpricedRequests: 0 },
+              { provider: "vercel", providerName: "Vercel AI Gateway", costMicros: 1230000, requests: 182, priceUnknown: false, unpricedRequests: 0 }],
+            tasks: [{ task: "dictation", costMicros: 420000, requests: 96, priceUnknown: false, unpricedRequests: 0 },
+              { task: "writing", costMicros: 310000, requests: 513, priceUnknown: true, unpricedRequests: 5 },
+              { task: "practice", costMicros: 1230000, requests: 182, priceUnknown: false, unpricedRequests: 0 }],
+            operations: [usageRow("proofread", "Check text", "groq", "Groq", 412, 412, 412, 0, 783000, 432000, 193000, 24000),
+              usageRow("proofread", "Check text", "openrouter", "OpenRouter", 5, 5, 5, 5, 9000, 0, 2250, 0),
+              usageRow("dictation_cleanup", "Dictation cleanup", "groq", "Groq", 96, 96, 96, 0, 57600, 0, 14400, 0),
+              usageRow("dictation_stream_asr", "Live dictation", "soniox", "Soniox", 96, 96, 0, 0, 0, 0, 0, 0),
+              usageRow("practice_output", "Check writing", "vercel", "Vercel AI Gateway", 118, 118, 118, 0, 212000, 0, 61000, 0),
+              usageRow("practice_pool", "Practice exercises", "vercel", "Vercel AI Gateway", 64, 64, 64, 0, 148000, 0, 92000, 0)] });
           if (method === "GET" && reqPath.startsWith("/api/ai-settings/models/")) {
             const parts = reqPath.split("/");
             const provider = decodeURIComponent(parts[4]);
@@ -451,17 +485,18 @@ async function main(): Promise<void> {
 
     const states = [
       "models-writing", "models-practice", "models-dictation", "models-tab-tip", "models-chosen-failed", "models-failed-long-name",
-      "models-other-tab-failed", "models-fallback-failed", "general-models-failed", "general-both-off", "general-update",
-      "providers-key-refused", "shortcuts", "shortcuts-off", "general-dictation-off", "general-appearance-dark", "general-appearance-tip",
+      "models-other-tab-failed", "models-fallback-failed", "general-models-failed", "general-both-off", "general-both-off-new", "general-update", "general-dictation-refused",
+      "providers-key-refused", "shortcuts", "shortcuts-off", "shortcuts-custom", "shortcuts-recording", "shortcuts-access-off", "shortcuts-tip",
+      "blocklist", "blocklist-menu", "blocklist-many-apps", "blocklist-empty", "blocklist-typed", "blocklist-problem", "blocklist-tip", "general-dictation-off", "general-appearance-dark", "general-appearance-tip",
       "dictionary", "dictionary-empty", "dictionary-not-a-word", "dictionary-not-saved", "dictionary-tip", "shortcuts-taken", "shortcuts-taken-both",
       "picker-open", "picker-scrolled", "picker-search", "picker-search-empty", "picker-long-name",
       "picker-loading", "picker-failed", "picker-preset-row", "picker-preset-field", "picker-preset-error",
       "picker-dictation", "fallback-set", "fallback-open", "fallback-tip", "fallback-needs-provider", "models-empty",
-      "general", "general-languages", "general-languages-all", "general-languages-tip", "general-accessibility-off", "general-access-some", "general-access-tip", "general-microphone-off", "general-microphone-not-asked", "general-advanced", "general-extension-reconnecting", "general-extension-none", "general-advanced-tip", "general-tip",
+      "general", "general-languages", "general-languages-all", "general-languages-tip", "general-accessibility-off", "general-access-some", "general-access-tip", "general-microphone-off", "general-microphone-not-asked", "general-advanced", "general-forget", "general-forget-confirm", "general-extension-reconnecting", "general-extension-none", "general-advanced-tip", "general-tip",
       "general-newer-data", "models-newer-data",
       "general-new-version", "general-updates-off", "general-updates-tip", "general-help-failed", "general-login-on", "general-login-blocked", "general-login-refused", "general-login-unavailable", "general-logs-tip",
-      "usage", "usage-tip", "usage-ops-partial", "usage-ops-none", "usage-ops-tip", "usage-ops-none-tip",
-      "usage-ops-measured-tip", "usage-ops-reasoning-tip", "providers",
+      "usage", "usage-tip", "usage-details", "usage-details-end", "usage-details-partial", "usage-details-none", "usage-details-average-tip",
+      "usage-details-reasoning-tip", "providers",
     ].filter((s) => !args.only || args.only.has(s));
 
     const viewports = [{ w: 920, h: 680 }, { w: 390, h: 844 }].filter((vp) => args.width === null || vp.w === args.width);
@@ -479,7 +514,13 @@ async function main(): Promise<void> {
         if (state === "general-extension-none") fix.extensionLink = "none";
         if (state === "general-microphone-off") fix.microphone = "missing";
         if (state === "general-microphone-not-asked") fix.microphone = "notAsked";
-        if (state === "general-both-off") { fix.microphone = "missing"; fix.accessibility = "missing"; }
+        if (state === "shortcuts-access-off") fix.accessibility = "missing";
+        if (state === "shortcuts-custom") fix.dictationShortcut = "Control+Shift+K";
+        if (state === "blocklist-empty") fix.blocked = [];
+        if (state === "blocklist-typed") fix.typedApps = true;
+        if (state === "blocklist-many-apps") fix.manyApps = true;
+        if (state === "general-both-off-new") fix.newVersion = "0.1.0-alpha.2";
+        if (state.startsWith("general-both-off")) { fix.microphone = "missing"; fix.accessibility = "missing"; }
         if (state === "general-new-version") fix.newVersion = "0.1.0-alpha.2";
         if (state === "general-updates-off") fix.updatesOff = true;
         if (state === "general-login-on") fix.login = "on";
@@ -491,7 +532,7 @@ async function main(): Promise<void> {
         if (state === "providers-key-refused") fix.refusedKey = "Groq";
         if (state.startsWith("shortcuts-taken")) fix.shortcutError = "That shortcut is already used by another app. Choose a different one.";
         if (state === "shortcuts-taken-both") fix.dictationShortcut = "Control+Alt+D";
-        if (state === "shortcuts-off" || state === "general-dictation-off") { fix.dictationShortcut = "Off"; fix.microphone = "missing"; }
+        if (state === "shortcuts-off" || state === "general-dictation-off" || state === "general-dictation-refused") { fix.dictationShortcut = "Off"; fix.microphone = "missing"; }
         if (state === "general-appearance-dark") fix.appearance = "dark";
         if (state.startsWith("dictionary") && state !== "dictionary-empty") fix.words = ["Figma", "Kubernetes", "Vercel"];
         if (state === "dictionary-not-saved") fix.dictionaryDown = true;
@@ -503,8 +544,8 @@ async function main(): Promise<void> {
         if (state === "fallback-set" || state === "fallback-open") fix.fallbackSet = true;
         if (state === "picker-loading") fix.holdProvider = "openrouter";
         if (state === "picker-failed") fix.failProvider = "openrouter";
-        if (state === "usage-ops-partial" || state === "usage-ops-tip") fix.usageOps = "partial";
-        if (state === "usage-ops-none" || state === "usage-ops-none-tip") fix.usageOps = "none";
+        if (state === "usage-details-partial" || state === "usage-details-average-tip") fix.usageOps = "partial";
+        if (state === "usage-details-none") fix.usageOps = "none";
         const page = await context!.newPage();
         const errors: string[] = [];
         page.on("pageerror", (e) => errors.push(String(e.message ?? e)));
@@ -571,8 +612,30 @@ async function interact(page: import("playwright").Page, state: string): Promise
     case "shortcuts-off":
     case "shortcuts-taken":
     case "shortcuts-taken-both":
+    case "shortcuts-custom":
+    case "shortcuts-recording":
+    case "shortcuts-access-off":
+    case "shortcuts-tip":
       await page.locator('[data-nav="shortcuts"]').click();
       await page.locator("#check-key").waitFor();
+      if (state === "shortcuts-recording") await page.locator("#change-check-key").click();
+      if (state === "shortcuts-tip") await page.locator('[data-page="shortcuts"] .q').first().focus();
+      break;
+    case "blocklist":
+    case "blocklist-empty":
+    case "blocklist-typed":
+    case "blocklist-tip":
+    case "blocklist-menu":
+    case "blocklist-many-apps":
+    case "blocklist-problem":
+      await page.locator('[data-nav="blocklist"]').click();
+      if (state === "blocklist-tip") await page.locator('[data-page="blocklist"] .q').first().focus();
+      if (/menu|many|problem/.test(state)) await page.locator(".app-add").click();
+      if (state === "blocklist-problem") await page.locator(".app-menu-item", { hasText: "Choose another app" }).click();
+      break;
+    case "general-dictation-refused":
+      await page.locator('.switch:has(#dictation-enabled)').click();
+      await page.locator("#dictation-switch-problem .st-line").waitFor();
       break;
     case "general-dictation-off":
     case "general-appearance-dark": break;
@@ -605,7 +668,7 @@ async function interact(page: import("playwright").Page, state: string): Promise
     case "models-dictation": await models("dictation"); break;
     case "models-tab-tip":
       await models("writing");
-      await page.locator(".models-head .q").first().focus();
+      await page.locator("#ai-root > .title .q").focus();
       break;
     case "models-chosen-failed": {
       await models("writing");
@@ -731,6 +794,7 @@ async function interact(page: import("playwright").Page, state: string): Promise
       break;
     case "general":
     case "general-both-off":
+    case "general-both-off-new":
     case "general-update":
     case "general-models-failed":
     case "general-languages":
@@ -792,6 +856,12 @@ async function interact(page: import("playwright").Page, state: string): Promise
       await page.locator("#advanced summary").click();
       await page.locator("#advanced[open]").waitFor();
       break;
+    case "general-forget":
+    case "general-forget-confirm":
+      await page.locator("#advanced summary").click();
+      await page.locator("#show-logs").scrollIntoViewIfNeeded();
+      if (state === "general-forget-confirm") await page.locator("#forget-texts").click();
+      break;
     case "general-advanced-tip":
       await page.locator('[data-nav="general"]').click();
       await page.locator("#advanced summary").click();
@@ -814,26 +884,23 @@ async function interact(page: import("playwright").Page, state: string): Promise
       break;
     case "usage":
       await page.locator('[data-nav="usage"]').click();
-      await page.locator(".urow").first().waitFor();
+      await page.locator(".usage-task").first().waitFor();
       break;
     case "usage-tip":
       await page.locator('[data-nav="usage"]').click();
       await page.locator(".usage-card .q").first().focus();
       break;
-    case "usage-ops-partial":
-    case "usage-ops-none":
+    case "usage-details":
+    case "usage-details-end":
+    case "usage-details-partial":
+    case "usage-details-none":
+    case "usage-details-average-tip":
+    case "usage-details-reasoning-tip":
       await page.locator('[data-nav="usage"]').click();
-      await page.locator(".ops-item").first().waitFor();
-      break;
-    case "usage-ops-tip":
-    case "usage-ops-none-tip":
-    case "usage-ops-measured-tip":
-      await page.locator('[data-nav="usage"]').click();
-      await page.locator(".ops-fig").nth(3).locator(".q").focus();
-      break;
-    case "usage-ops-reasoning-tip":
-      await page.locator('[data-nav="usage"]').click();
-      await page.locator(".ops-fig").nth(2).locator(".q").focus();
+      await page.locator(".usage-more summary").click();
+      if (state === "usage-details-end") await page.locator(".usage-memory").scrollIntoViewIfNeeded();
+      if (state === "usage-details-average-tip") await page.locator('[data-label="Average"] .q').first().focus();
+      if (state === "usage-details-reasoning-tip") await page.locator('[data-label="Output"] .q').first().focus();
       break;
   }
 }
