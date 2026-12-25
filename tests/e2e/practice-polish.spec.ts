@@ -51,14 +51,14 @@ test("a results row opens to the meaning and the example", async ({ page }) => {
 
 test("the card keeps its top edge from question to review to results", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
-  const tops: number[] = [];
+  const top = 72 + Math.max(24, (900 - 72 - 520) / 2);
   for (const fixture of ["define-context", "correct", "loading", "end-errors"]) {
     await page.goto(`/practice?fixture=${fixture}`);
     const session = page.getByRole("region", { name: "Practice session" });
     await expect(session).toBeVisible();
-    tops.push(Math.round((await session.boundingBox())!.y));
+    // The card can be drawn anew while the page starts, and has no box then.
+    await expect.poll(async () => Math.round((await session.boundingBox())?.y ?? -1), { message: fixture }).toBe(top);
   }
-  expect(new Set(tops)).toEqual(new Set([72 + Math.max(24, (900 - 72 - 520) / 2)]));
 });
 
 test("hint and I don't know are visible buttons with a 44px tap area on a phone", async ({ page }) => {
