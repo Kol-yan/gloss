@@ -5,7 +5,7 @@ import type { MicrophoneAccess, Overview } from "./types";
 // your own keys now), the second repeats the Accessibility alert above it.
 const HIDDEN_NOTICES = new Set([
   "This workspace uses your own OpenRouter key, which the desktop app cannot send yet.",
-  "Allow gloss to control your computer for checks and the dictation key, then try again.",
+  "Allow gloss again for checks and the dictation key.",
 ]);
 
 export function hiddenGeneralNotice(notice: string): boolean {
@@ -73,19 +73,39 @@ export function checkAsYouTypeNote(
   overview: Pick<Overview, "os" | "accessibility" | "settings">,
 ): string {
   if (overview.os !== "macos" || overview.accessibility !== "missing" || !overview.settings.checkAsYouType) return "";
-  return "Waiting for Accessibility";
+  return "Waiting for access";
 }
 
 // Only a missing permission needs the person; a platform that does not ask
 // for it has nothing to fix.
 export function permissionView(
   overview: Pick<Overview, "os" | "accessibility" | "microphone">,
-): { accessibility: "allowed" | "off"; microphone: MicrophoneView; macos: boolean } {
+): { accessibility: "allowed" | "some" | "off"; microphone: MicrophoneView; macos: boolean } {
   return {
-    accessibility: overview.accessibility === "missing" ? "off" : "allowed",
+    accessibility: overview.accessibility === "missing" ? "off" : overview.accessibility === "partial" ? "some" : "allowed",
     microphone: microphoneView(overview.microphone),
     macos: overview.os === "macos",
   };
+}
+
+// The line in the "Access to your apps" row; null when every app is allowed.
+export function accessLine(
+  overview: Pick<Overview, "os" | "accessibility" | "accessSection">, settingsFailed: boolean,
+): StatusLineModel | null {
+  if (overview.os !== "macos") return null;
+  switch (permissionView(overview).accessibility) {
+    case "allowed": return null;
+    case "some": return statusLineFor({ kind: "permission_partial" });
+    case "off": return statusLineFor({
+      kind: "permission_off", permission: "accessibility", settingsFailed, section: overview.accessSection,
+    });
+  }
+}
+
+// macOS renamed the section, and its name says little by itself, so it stays
+// behind the "?".
+export function accessSectionTip(section: string | undefined): string {
+  return `In macOS this is ${section ?? "Accessibility"}.`;
 }
 
 // The state of the browser extension, beside the address it can use.

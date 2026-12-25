@@ -4,7 +4,7 @@ import ts from "typescript";
 import { describe, expect, it } from "vitest";
 
 import { PILL, pillSize, reduceIslandState, type IslandPhase, type IslandState } from "../desktop/src/island-state";
-import { windowNotice, shortcutProblemRows, permissionView, tipShift } from "../desktop/src/general-view";
+import { accessLine, windowNotice, shortcutProblemRows, permissionView } from "../desktop/src/general-view";
 import { statusLineFor, statusRowHtml } from "../src/shared/suggestions/ui/status-line";
 
 function islandState(recordingId: number, phase: IslandPhase, overrides: Partial<IslandState> = {}): IslandState {
@@ -734,7 +734,7 @@ describe("dictation settings", () => {
       "check-key", "dictation-key", "dictation-shortcut", "dictation-max-duration", "dictation-limit",
       "dictation-problem", "duration-problem", "check-problem", "reset-shortcuts", "check-as-you-type",
       "disabled-programs", "disabled-programs-error", "permissions", "accessibility-problem",
-      "accessibility-row", "accessibility-allowed", "microphone", "microphone-problem", "microphone-about",
+      "accessibility-row", "accessibility-about", "accessibility-about-text", "accessibility-allowed", "microphone", "microphone-problem", "microphone-about",
       "microphone-row", "microphone-allowed", "microphone-not-asked", "key-live", "window-status",
       "general-check-key", "general-dictation-key", "change-check-key", "change-dictation-key",
       "advanced", "server", "copy-server", "learning-journal", "export-learning-journal", "import-learning-journal",
@@ -779,6 +779,7 @@ describe("dictation settings", () => {
       .replace(/^import \{\n[\s\S]*?\} from "\.\/learning-journal";\n/m, "")
       .replace(/^import \{[^}]*\} from "\.\/general-view";\n/m, "")
       .replace(/^import .* from "\.\/section-dots";\n/m, "")
+      .replace(/^import .* from "\.\/tips";\n/m, "")
       .replace(/^import .* from "[^"]*\/status-line";\n/m, "")
       .replace(/^import type \{ Overview \} from "\.\/types";\n/m, "")
       .replace(/^import type \{ ForgetTextsResponse \} from "[^"]+";\n/m, "")
@@ -790,8 +791,9 @@ describe("dictation settings", () => {
       markSection: (section: string, problem: boolean) => { dots[section] = problem; },
       checkAsYouTypeNote: () => "",
       extensionLinkLabel: () => "",
+      accessLine, accessSectionTip: () => "",
       permissionView,
-      tipShift,
+      installTips: () => undefined,
       versionLine: () => "", versionDetails: () => "",
       renderDisabledPrograms: () => undefined,
       renderCheckLanguages: () => undefined,
@@ -849,7 +851,14 @@ describe("dictation settings", () => {
     press("microphone-problem");
     expect(calls.filter((call) => call.command === "open_microphone_settings")).toHaveLength(1);
     press("accessibility-problem");
-    expect(calls.filter((call) => call.command === "open_accessibility_settings")).toHaveLength(1);
+    expect(calls.filter((call) => call.command === "allow_access")).toHaveLength(1);
+    // Access to a few apps is said in amber, never as "All apps", and leaves
+    // no red dot: it can be the person's own choice.
+    overviewHandler?.({ ...current, accessibility: "partial" });
+    expect(row("accessibility-problem")).toContain('data-severity="warn"');
+    expect(row("accessibility-problem")).toContain("Some apps");
+    expect(shown("accessibility-allowed")).toBe(false);
+    expect(dots.general).toBe(false);
     overviewHandler?.({ ...current, microphone: "notAsked" });
     expect(dots.general).toBe(false);
     expect(shown("microphone-problem")).toBe(false);

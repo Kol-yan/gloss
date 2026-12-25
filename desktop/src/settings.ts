@@ -9,8 +9,9 @@ import {
   learningJournalImportFailureMessage,
   learningJournalImportMessage,
 } from "./learning-journal";
-import { checkAsYouTypeNote, extensionLinkLabel, permissionView, shortcutProblemRows, tipShift, versionDetails, versionLine, windowNotice } from "./general-view";
+import { accessLine, accessSectionTip, checkAsYouTypeNote, extensionLinkLabel, permissionView, shortcutProblemRows, versionDetails, versionLine, windowNotice } from "./general-view";
 import { markSection } from "./section-dots";
+import { installTips } from "./tips";
 import { statusLineFor, statusRowHtml, type StatusLineModel } from "../../src/shared/suggestions/ui/status-line";
 import type { Overview } from "./types";
 import type { ForgetTextsResponse } from "../../src/shared/contracts";
@@ -29,6 +30,8 @@ const disabledPrograms = byId<HTMLDivElement>("disabled-programs");
 const disabledProgramsError = byId<HTMLParagraphElement>("disabled-programs-error");
 const accessibilityProblem = byId<HTMLElement>("accessibility-problem");
 const accessibilityAllowed = byId<HTMLElement>("accessibility-allowed");
+const accessibilityAbout = byId<HTMLElement>("accessibility-about");
+const accessibilityAboutText = byId<HTMLElement>("accessibility-about-text");
 const microphone = byId<HTMLButtonElement>("microphone");
 const microphoneProblem = byId<HTMLElement>("microphone-problem");
 const microphoneAbout = byId<HTMLElement>("microphone-about");
@@ -219,8 +222,10 @@ function render(overview: Overview) {
   if (allowed) accessibilitySettingsFailed = false;
   accessibilityRow.toggleAttribute("hidden", !mac);
   accessibilityAllowed.toggleAttribute("hidden", !allowed);
-  showProblem(accessibilityProblem, mac && !allowed
-    ? statusLineFor({ kind: "permission_off", permission: "accessibility", settingsFailed: accessibilitySettingsFailed }) : null);
+  showProblem(accessibilityProblem, accessLine(overview, accessibilitySettingsFailed));
+  const sectionTip = accessSectionTip(overview.accessSection);
+  accessibilityAbout.setAttribute("aria-label", sectionTip);
+  accessibilityAboutText.textContent = sectionTip;
   const mic = permission.microphone;
   microphoneRow.toggleAttribute("hidden", !mac || mic === "none");
   microphoneAllowed.toggleAttribute("hidden", mic !== "allowed");
@@ -230,7 +235,9 @@ function render(overview: Overview) {
   microphoneAbout.toggleAttribute("hidden", mic === "off");
   showProblem(microphoneProblem, mac && mic === "off" ? statusLineFor({ kind: "permission_off", permission: "microphone" }) : null);
   permissionsCard.toggleAttribute("hidden", !mac);
-  markSection("general", mac && (!allowed || mic === "off"));
+  // Access to some apps can be the person's own choice: the row says it, and
+  // no red dot stays on the page for it.
+  markSection("general", mac && (permission.accessibility === "off" || mic === "off"));
   keyLive.hidden = !overview.account.shortcutPressed;
   // Checking as you type needs the same Accessibility permission anyway.
   checkAsYouType.checked = overview.settings.checkAsYouType;
@@ -263,7 +270,7 @@ function render(overview: Overview) {
   version.textContent = versionLine(overview);
   engineVersion.textContent = overview.engineVersion ? `Engine ${overview.engineVersion}` : "";
   dictationUnavailableNote.hidden = mac;
-  checkUnavailableNote.hidden = !mac || permission.accessibility === "allowed";
+  checkUnavailableNote.hidden = !mac || permission.accessibility !== "off";
 }
 
 // Languages to check. The server keeps them, so a change made in the browser
@@ -340,7 +347,7 @@ function saveDictationSettings(dictation: string, maxDurationMinutes: number, ro
 }
 
 onProblemAction(accessibilityProblem, () => {
-  void invoke<Overview>("open_accessibility_settings").then((overview) => {
+  void invoke<Overview>("allow_access").then((overview) => {
     accessibilitySettingsFailed = false;
     render(overview);
   }, () => {
@@ -424,31 +431,7 @@ copyVersion.addEventListener("click", () => {
   });
 });
 
-// Escape hides the "?" tooltip that is focused or hovered (WCAG 1.4.13);
-// leaving the mark, or leaving its focus, shows it again.
-document.addEventListener("keydown", (event) => {
-  if (event.key !== "Escape") return;
-  const tips = [...document.querySelectorAll<HTMLElement>(".q:hover .tb, .q:focus .tb")].filter((tip) => !tip.hidden);
-  for (const tip of tips) tip.hidden = true;
-  if (tips.length) event.preventDefault();
-});
-function showTipOf(target: EventTarget | null) {
-  const tip = target instanceof Element ? target.closest(".q")?.querySelector<HTMLElement>(".tb") : null;
-  if (tip) tip.hidden = false;
-}
-document.addEventListener("mouseleave", (event) => showTipOf(event.target), true);
-document.addEventListener("focusout", (event) => showTipOf(event.target));
-
-// A "?" near the window edge moves its text sideways so it stays readable.
-function fitTip(target: EventTarget | null) {
-  const tip = target instanceof Element ? target.closest(".q")?.querySelector<HTMLElement>(".tb") : null;
-  if (!tip) return;
-  tip.style.removeProperty("--tip-shift");
-  const shift = tipShift(tip.getBoundingClientRect(), window.innerWidth);
-  if (shift) tip.style.setProperty("--tip-shift", `${shift}px`);
-}
-document.addEventListener("mouseover", (event) => fitTip(event.target));
-document.addEventListener("focusin", (event) => fitTip(event.target));
+installTips();
 exportLearningJournal.addEventListener("click", () => {
   if (learningJournalBusy) return;
   learningJournalBusy = true;

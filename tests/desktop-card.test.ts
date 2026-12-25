@@ -45,7 +45,7 @@ it("hosts the card in its own small transparent window", () => {
   const vite = readFileSync("desktop/vite.config.js", "utf8");
   for (const window of windows()) {
     const name = window.url?.replace(/\.html$/, "");
-    if (name) expect(vite).toContain(`${name}: page("${name}")`);
+    if (name) expect(vite.replaceAll(/"([^"]+)": page/g, "$1: page")).toContain(`${name}: page("${name}")`);
   }
 });
 

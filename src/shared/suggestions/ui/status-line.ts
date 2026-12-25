@@ -39,7 +39,10 @@ export type StatusProblem =
   | { kind: "text_not_changed"; canCopy: boolean }
   // Shown in the row of the thing that has the problem, so none of these
   // repeats its name.
-  | { kind: "permission_off"; permission: "microphone" | "accessibility"; settingsFailed?: boolean }
+  | { kind: "permission_off"; permission: "microphone" | "accessibility"; settingsFailed?: boolean;
+    /** What macOS calls the settings section for access to other apps. */ section?: string }
+  // Access to a few apps only, which macOS 27.3 and newer offer.
+  | { kind: "permission_partial" }
   | { kind: "shortcut_not_working"; reason: string }
   | { kind: "not_saved"; reason: string }
   | { kind: "model_silent"; reason: string }
@@ -262,12 +265,20 @@ export function statusLineFor(problem: StatusProblem, nowMs: number = Date.now()
         text: problem.settingsFailed ? "Settings did not open" : "Off",
         action: { id: microphone ? "open-microphone" : "open-accessibility", label: "Allow" },
         reason: problem.settingsFailed
-          ? `Open System Settings, Privacy & Security, ${microphone ? "Microphone" : "Accessibility"} yourself and turn gloss on.`
+          ? `Open System Settings, Privacy & Security, ${microphone ? "Microphone" : problem.section ?? "Accessibility"} yourself and allow gloss.`
           : microphone ? "Dictation needs it to hear you."
             : "gloss needs it to check text in other apps and to hear the dictation key.",
         autoHideMs: null,
       };
     }
+    case "permission_partial":
+      return {
+        severity: "warn",
+        text: "Some apps",
+        action: { id: "open-accessibility", label: "Allow all apps" },
+        reason: "gloss stays off in the other apps, and the dictation key and pasting may not work.",
+        autoHideMs: null,
+      };
     case "shortcut_not_working":
       return {
         severity: "error",

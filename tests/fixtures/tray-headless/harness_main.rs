@@ -73,6 +73,19 @@ fn scenario_starting() {
     println!("when_ready={}", tauri::fake::backing_signature());
 }
 
+/// macOS keeps gloss out of the app in front, then the person allows it.
+fn scenario_blocked_app() {
+    seed_full();
+    let app = app();
+    let app_state = app.state::<state::AppState>();
+    *state::lock(&app_state.allow) = Some("Allow gloss in Notes\u{2026}".into());
+    tray::build(&app).expect("tray build");
+    println!("while_blocked={}", tauri::fake::backing_signature());
+    *state::lock(&app_state.allow) = None;
+    tray::refresh(&app);
+    println!("when_allowed={}", tauri::fake::backing_signature());
+}
+
 fn scenario_click_during_refresh() {
     seed_full();
     tray::build(&app()).expect("tray build");
@@ -322,6 +335,7 @@ fn main() {
     match std::env::args().nth(1).unwrap_or_default().as_str() {
         "initial" => scenario_initial(),
         "starting" => scenario_starting(),
+        "blocked_app" => scenario_blocked_app(),
         "click_during_refresh" => scenario_click_during_refresh(),
         "open_menu_refresh" => scenario_open_menu_refresh(),
         "build_failure" => scenario_build_failure(),

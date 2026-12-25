@@ -753,7 +753,16 @@ fn run(app: AppHandle, generation: u64, source_app: Option<FocusedApp>) {
     let state = app.state::<AppState>();
     let key = shortcuts::label(&state.settings().check_shortcut);
     let source_allowed = || !source_app.is_some_and(|app| state.platform.writing_app_owned(app));
-    if !source_allowed() || !state.platform.writing_access_allowed() {
+    if !source_allowed() {
+        return;
+    }
+    // Asked first: in an app macOS keeps gloss out of, every read below only
+    // looks as if nothing was selected.
+    if let Some(title) = crate::accessibility::blocked_title(state.platform.as_ref(), source_app) {
+        notice(&app, generation, &title, "", Some(PanelAction::GrantAccessibility));
+        return;
+    }
+    if !state.platform.writing_access_allowed() {
         return;
     }
 
@@ -926,10 +935,8 @@ pub fn standalone_notice(app: &AppHandle, title: &str, detail: &str, action: Opt
 /// Closes only the stale permission panel when Accessibility becomes available.
 pub fn dismiss_accessibility_notice(app: &AppHandle) {
     let state = app.state::<AppState>();
-    let is_permission_notice = matches!(
-        &lock(&state.panel).view,
-        PanelView::Notice { title, .. } if title == crate::accessibility::ACCESSIBILITY_NOTICE_TITLE
-    );
+    let is_permission_notice =
+        matches!(&lock(&state.panel).view, PanelView::Notice { action: Some(PanelAction::GrantAccessibility), .. });
     if is_permission_notice {
         dismiss(app, false);
     }
@@ -1290,16 +1297,29 @@ pub fn on_blur(app: &AppHandle) {
     }
 }
 
+/// Every "Allow" in the app comes here. Where macOS needs several steps the
+/// steps window explains them; elsewhere its settings open at once. False
+/// when System Settings did not open.
+pub fn allow_access<R: tauri::Runtime>(app: &AppHandle<R>) -> bool {
+    let state = app.state::<AppState>();
+    (state.platform.access_per_app() && windows::show_first_run(app)) || open_access_settings(&state)
+}
+
+/// Asks macOS and opens the settings where the person allows gloss.
+pub fn open_access_settings(state: &AppState) -> bool {
+    crate::accessibility::open_accessibility_settings(
+        crate::accessibility::permission_state(state.platform.accessibility()),
+        || state.platform.request_accessibility(),
+        || state.platform.open_privacy_settings(PrivacyPane::Accessibility),
+    )
+}
+
 pub fn run_action<R: tauri::Runtime>(app: &AppHandle<R>, action: PanelAction) {
     dismiss(app, false);
     match action {
         PanelAction::OpenSettings => windows::show_settings(app),
         PanelAction::GrantAccessibility => {
-            crate::accessibility::open_accessibility_settings(
-                crate::accessibility::permission_state(app.state::<AppState>().platform.accessibility()),
-                || app.state::<AppState>().platform.request_accessibility(),
-                || app.state::<AppState>().platform.open_privacy_settings(PrivacyPane::Accessibility),
-            );
+            let _ = allow_access(app);
         }
         PanelAction::OpenMicrophoneSettings => {
             app.state::<AppState>().platform.open_privacy_settings(PrivacyPane::Microphone);

@@ -564,17 +564,33 @@ fn save(state: &AppState, next: Settings) -> CommandResult<()> {
     Ok(())
 }
 
+/// The "Allow" of the settings page.
 #[tauri::command]
-pub fn open_accessibility_settings(state: State<'_, AppState>) -> Result<Overview, String> {
-    let opened = crate::accessibility::open_accessibility_settings(
-        crate::accessibility::permission_state(state.platform.accessibility()),
-        || state.platform.request_accessibility(),
-        || state.platform.open_privacy_settings(PrivacyPane::Accessibility),
-    );
-    if !opened {
+pub fn allow_access<R: tauri::Runtime>(app: tauri::AppHandle<R>) -> Result<Overview, String> {
+    if !crate::check::allow_access(&app) {
         return Err(crate::accessibility::ACCESSIBILITY_SETTINGS_OPEN_ERROR.to_string());
     }
-    Ok(state.overview())
+    Ok(app.state::<AppState>().overview())
+}
+
+/// The button of the steps window.
+#[tauri::command]
+pub fn open_accessibility_settings<R: tauri::Runtime>(app: tauri::AppHandle<R>) -> Result<(), String> {
+    crate::windows::move_first_run_aside(&app);
+    if !crate::check::open_access_settings(&app.state::<AppState>()) {
+        return Err(crate::accessibility::ACCESSIBILITY_SETTINGS_OPEN_ERROR.to_string());
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn first_run_state(state: State<'_, AppState>) -> crate::windows::FirstRunView {
+    crate::windows::first_run_view(&state)
+}
+
+#[tauri::command]
+pub fn first_run_close(app: AppHandle) {
+    crate::windows::close_regular_window(&app, crate::windows::FIRST_RUN);
 }
 
 #[tauri::command]

@@ -48,10 +48,21 @@ pub enum EditKey {
 pub enum Permission {
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     Granted,
+    /// Only some apps are allowed (macOS 27.3 and newer let the person choose).
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    Partial,
     Missing,
     /// The platform does not ask for this permission.
     #[cfg_attr(target_os = "macos", allow(dead_code))]
     NotRequired,
+}
+
+impl Permission {
+    /// Whether gloss may work in at least one app.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub fn works_somewhere(self) -> bool {
+        matches!(self, Self::Granted | Self::Partial)
+    }
 }
 
 /// What the system says about microphone access. Reading it never shows a
@@ -276,6 +287,20 @@ pub trait Platform: Send + Sync {
     fn clipboard(&self) -> Result<Box<dyn Clipboard>, PlatformError>;
     /// Reading other apps' selections and sending keystrokes.
     fn accessibility(&self) -> Permission;
+    /// Whether the system keeps gloss out of this one app.
+    fn app_blocked(&self, _app: FocusedApp) -> bool {
+        self.accessibility() == Permission::Missing
+    }
+    /// Whether a paste keystroke would not reach this app. The system reports
+    /// no error for such a keystroke, so it has to be asked before.
+    fn paste_blocked(&self, app: FocusedApp) -> bool {
+        self.app_blocked(app)
+    }
+    /// Whether this system lets the person allow single apps, which gives its
+    /// settings other names and more steps.
+    fn access_per_app(&self) -> bool {
+        false
+    }
     /// Shows the system prompt that leads to the accessibility setting.
     fn request_accessibility(&self);
     /// Microphone access for dictation, read without asking.

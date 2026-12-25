@@ -203,12 +203,7 @@ struct AppAccessibilityBackend {
 #[cfg(target_os = "macos")]
 impl accessibility::PermissionBackend for AppAccessibilityBackend {
     fn permission(&self) -> accessibility::PermissionState {
-        match self.app.state::<AppState>().platform.accessibility() {
-            platform::Permission::Granted => accessibility::PermissionState::Granted,
-            platform::Permission::Missing | platform::Permission::NotRequired => {
-                accessibility::PermissionState::Missing
-            }
-        }
+        accessibility::permission_state(self.app.state::<AppState>().platform.accessibility())
     }
 
     fn start_key_monitor(&self) {
@@ -251,17 +246,22 @@ impl accessibility::PermissionBackend for AppAccessibilityBackend {
         self.app.state::<AppState>().update_account(|account| {
             account.notice = Some(accessibility::ACCESSIBILITY_NOTICE_DETAIL.to_owned());
         });
-        check::standalone_notice(
-            &self.app,
-            accessibility::ACCESSIBILITY_NOTICE_TITLE,
-            accessibility::ACCESSIBILITY_NOTICE_DETAIL,
-            Some(check::PanelAction::GrantAccessibility),
-        );
+        // Following the steps removes gloss from the list for a moment; the
+        // steps window already says what to do next.
+        if !windows::first_run_visible(&self.app) {
+            check::standalone_notice(
+                &self.app,
+                accessibility::ACCESSIBILITY_NOTICE_TITLE,
+                accessibility::ACCESSIBILITY_NOTICE_DETAIL,
+                Some(check::PanelAction::GrantAccessibility),
+            );
+        }
         state::publish(&self.app);
     }
 
-    fn request_accessibility_prompt(&self) {
-        self.app.state::<AppState>().platform.request_accessibility();
+    fn access_changed(&self, state: accessibility::PermissionState) {
+        windows::first_run_access_changed(&self.app, state);
+        state::publish(&self.app);
     }
 }
 
@@ -363,7 +363,7 @@ fn start_engine(app: AppHandle, app_data_dir: PathBuf, preferred_port: u16, secr
 }
 
 /// The first start of this launch worked. The app is already on its one local
-/// learner; only a first launch opens Settings and asks for Accessibility.
+/// learner; only a first launch opens a window, the access steps or Settings.
 fn engine_started(app: &AppHandle, origin: &str) {
     let first_launch = set_engine_origin(app, origin);
     engine_is_back(app);
@@ -372,14 +372,13 @@ fn engine_started(app: &AppHandle, origin: &str) {
     }
 }
 
-/// The first start failed: Settings says what to do.
+/// The first start failed: Settings says what to do, before any access step.
 fn engine_not_started(app: &AppHandle, notice: &str, problem: Option<&'static str>) {
     let state = app.state::<AppState>();
     state.update_account(|account| account.notice = Some(notice.into()));
     *lock(&state.engine_problem) = problem;
-    let first_launch = state.session().is_none();
     state::publish(app);
-    open_first_window(app, first_launch);
+    open_first_window(app, false);
 }
 
 /// Everything that waited for the server: the account, the text check and the
@@ -396,14 +395,14 @@ fn engine_is_back(app: &AppHandle) {
 fn open_first_window(app: &AppHandle, first_launch: bool) {
     let handle = app.clone();
     let opened = app.run_on_main_thread(move || {
-        #[cfg(target_os = "macos")]
-        accessibility::prompt_on_first_launch(&AppAccessibilityBackend { app: handle.clone() }, first_launch);
-        #[cfg(not(target_os = "macos"))]
-        let _ = first_launch;
-        windows::show_settings(&handle);
+        let access = handle.state::<AppState>().platform.accessibility();
+        let steps = accessibility::first_window(first_launch, access) == accessibility::FirstWindow::Access;
+        if !steps || !windows::show_first_run(&handle) {
+            windows::show_settings(&handle);
+        }
     });
     if opened.is_err() {
-        log::warn!("[gloss] the settings window could not be opened at launch");
+        log::warn!("[gloss] the first window could not be opened at launch");
     }
 }
 
@@ -598,8 +597,7 @@ pub fn run() {
                     #[cfg(target_os = "macos")]
                     auto_check::runtime::card_escape();
                 } else {
-                    let _ = window.hide();
-                    windows::settings_closed(window.app_handle());
+                    windows::close_regular_window(window.app_handle(), window.label());
                 }
             }
             WindowEvent::Focused(false) if window.label() == "panel" => check::on_blur(window.app_handle()),
@@ -658,6 +656,9 @@ pub fn run() {
             commands::card_fit,
             commands::compact_fit,
             commands::resume_shortcuts,
+            commands::allow_access,
+            commands::first_run_close,
+            commands::first_run_state,
             commands::open_accessibility_settings,
             commands::open_microphone_settings,
             commands::open_settings_page,

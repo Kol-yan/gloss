@@ -1,10 +1,11 @@
 // Payloads from the Rust side (src-tauri/src/state.rs and check.rs). The
 // suggestion shape is the server's own (src/shared/contracts.ts).
 
-export type Permission = "granted" | "missing" | "notRequired";
+/** "partial": only some apps are allowed (macOS 27.3 and newer). */
+export type Permission = "granted" | "partial" | "missing" | "notRequired";
 
 /** Microphone access as the system reports it; "notAsked" until the first dictation. */
-export type MicrophoneAccess = Permission | "notAsked";
+export type MicrophoneAccess = Exclude<Permission, "partial"> | "notAsked";
 
 export interface QuotaState {
   used: number;
@@ -41,6 +42,8 @@ export interface Overview {
   account: Account;
   os: string;
   accessibility: Permission;
+  /** What macOS calls the settings section for it. */
+  accessSection?: string;
   /** Missing from an older app version, which could not read it. */
   microphone?: MicrophoneAccess;
   shortcutError: string | null;

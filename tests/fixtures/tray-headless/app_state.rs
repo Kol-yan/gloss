@@ -27,6 +27,8 @@ pub struct AppState {
     pub store: SettingsStore,
     pub recording: AtomicBool,
     pub words: Mutex<Vec<(String, bool)>>,
+    /// The row for an app macOS keeps gloss out of.
+    pub allow: Mutex<Option<String>>,
 }
 
 impl AppState {
@@ -40,11 +42,16 @@ impl AppState {
             store: SettingsStore,
             recording: AtomicBool::new(false),
             words: Mutex::new(Vec::new()),
+            allow: Mutex::new(None),
         }
     }
 
     pub fn settings(&self) -> Settings {
         lock(&self.settings).clone()
+    }
+
+    pub fn access_row(&self, _front: Option<&str>) -> Option<String> {
+        lock(&self.allow).clone()
     }
 
     pub fn origin(&self) -> String {

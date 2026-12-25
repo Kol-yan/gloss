@@ -24,6 +24,7 @@ const ICON_ACTIVE_PROBLEM: &[u8] = include_bytes!("../icons/tray-active-problem.
 // Menu item ids; every rebuild uses the same ids, so positional removal (not
 // id lookup) decides which rows leave the persistent root.
 const STATUS_ITEM: &str = "status";
+const ALLOW_ITEM: &str = "allow";
 const CHECK_ITEM: &str = "check";
 const DICTATE_ITEM: &str = "dictate";
 const TOGGLE_APP_ITEM: &str = "toggle-app";
@@ -62,6 +63,8 @@ pub(crate) struct MenuContent {
     /// Visible words and their used-today state, in menu order.
     pub words: Vec<(String, bool)>,
     pub status: String,
+    /// "Allow gloss in Notes…" while macOS keeps gloss out of the app in front.
+    pub allow: Option<String>,
     pub dictate: String,
     pub toggle: Option<String>,
     pub snooze: Option<String>,
@@ -186,6 +189,7 @@ fn build_any_root(app: &AppHandle, content: &MenuContent) -> (Option<Menu<tauri:
 
 fn menu_event_handler() -> impl Fn(&AppHandle, tauri::menu::MenuEvent) + Send + Sync + 'static {
     |app, event| match event.id.as_ref() {
+        "allow" => drop(check::allow_access(app)),
         "check" => check::start(app),
         "dictate" => dictation::toggle(app),
         "toggle-app" => toggle_front_program(app),
@@ -324,6 +328,7 @@ fn menu_content(app: &AppHandle) -> MenuContent {
     MenuContent {
         words: crate::daily_words::visible_word_rows(&words),
         status: status_text,
+        allow: state.access_row(front.as_deref()),
         dictate: dictate_text,
         toggle: app_menu.as_ref().map(|(toggle, _)| toggle.clone()),
         snooze: app_menu.as_ref().map(|(_, snooze)| snooze.clone()),
@@ -459,7 +464,7 @@ fn build_items(app: &AppHandle, content: &MenuContent) -> tauri::Result<Vec<Menu
     // unpaired pair is an internal mismatch, so the build fails the same
     // way a missing native row would and the old menu stays attached.
     let app_rows = app_section(content).ok_or(tauri::Error::FailedToReceiveMessage)?;
-    if !app_rows.is_empty() {
+    if content.allow.is_none() && !app_rows.is_empty() {
         for (id, text) in app_rows {
             items.push(MenuItemKind::MenuItem(MenuItem::with_id(app, id, text, true, None::<&str>)?));
         }
@@ -468,7 +473,12 @@ fn build_items(app: &AppHandle, content: &MenuContent) -> tauri::Result<Vec<Menu
     let separator = PredefinedMenuItem::separator(app)?;
     let separator2 = PredefinedMenuItem::separator(app)?;
     let separator3 = PredefinedMenuItem::separator(app)?;
-    items.push(MenuItemKind::MenuItem(status));
+    // The way to the access steps takes the place of "gloss is ready" and of
+    // the switches for the app in front, which would do nothing there.
+    items.push(MenuItemKind::MenuItem(match content.allow.as_deref() {
+        Some(allow) => MenuItem::with_id(app, ALLOW_ITEM, allow, true, None::<&str>)?,
+        None => status,
+    }));
     items.push(MenuItemKind::Predefined(separator));
     items.push(MenuItemKind::MenuItem(check_item));
     items.push(MenuItemKind::MenuItem(dictate));
@@ -670,6 +680,7 @@ mod tests {
         MenuContent {
             words: words.iter().map(|(text, used)| ((*text).to_owned(), *used)).collect(),
             status: "Not signed in".into(),
+            allow: None,
             dictate: "Start dictation".into(),
             toggle: Some("Turn off gloss in TextEdit".into()),
             snooze: Some("Turn off gloss in TextEdit for 1 hour".into()),

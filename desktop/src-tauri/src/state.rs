@@ -79,6 +79,8 @@ pub struct Overview {
     pub account: AccountView,
     pub os: &'static str,
     pub accessibility: Permission,
+    /// What macOS calls the settings section for it.
+    pub access_section: &'static str,
     /// Microphone access for dictation, read without a prompt.
     pub microphone: MicrophoneAccess,
     pub shortcut_error: Option<String>,
@@ -215,6 +217,11 @@ impl AppState {
         change(&mut lock(&self.account));
     }
 
+    /// The menu bar row for missing access, or None while gloss may work.
+    pub fn access_row(&self, front: Option<&str>) -> Option<String> {
+        crate::accessibility::menu_row(self.platform.as_ref(), front)
+    }
+
     pub fn overview(&self) -> Overview {
         Overview {
             settings: self.settings(),
@@ -223,6 +230,7 @@ impl AppState {
             account: lock(&self.account).clone(),
             os: platform::os_name(),
             accessibility: self.platform.accessibility(),
+            access_section: crate::accessibility::section_name(self.platform.access_per_app()),
             microphone: self.platform.microphone(),
             shortcut_error: lock(&self.shortcuts).error.clone(),
             input_monitoring: crate::push_to_talk::state(),

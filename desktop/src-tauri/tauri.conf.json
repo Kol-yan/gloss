@@ -25,6 +25,19 @@
         "backgroundThrottling": "disabled"
       },
       {
+        "label": "first-run",
+        "title": "gloss",
+        "url": "first-run.html",
+        "create": false,
+        "width": 480,
+        "height": 480,
+        "minWidth": 360,
+        "minHeight": 420,
+        "center": true,
+        "visible": false,
+        "maximizable": false
+      },
+      {
         "label": "badge",
         "title": "gloss",
         "url": "badge.html",

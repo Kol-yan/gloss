@@ -69,7 +69,8 @@ function buildFixtures(fix) {
   const overview = {
     os: "macos", version: "0.1.0-alpha.1", build: "12",
     engineVersion: fix.newerData ? null : "0.1.0-alpha.1", engineProblem: fix.newerData || null,
-    accessibility: fix.accessibility === "missing" ? "missing" : "granted",
+    accessibility: fix.accessibility || "granted",
+    accessSection: "System & App Protection Override",
     microphone: fix.microphone || "granted",
     inputMonitoring: "on", extensionLink: fix.extensionLink || "connected", shortcutError: fix.shortcutError || null,
     problem: fix.refusedKey ? { kind: "key_rejected", provider: fix.refusedKey, target: null } : null, currentProgram: "Notes",
@@ -443,7 +444,7 @@ async function main(): Promise<void> {
       "picker-open", "picker-scrolled", "picker-search", "picker-search-empty", "picker-long-name",
       "picker-loading", "picker-failed", "picker-preset-row", "picker-preset-field", "picker-preset-error",
       "picker-dictation", "fallback-set", "fallback-open", "fallback-tip", "fallback-needs-provider", "models-empty",
-      "general", "general-languages", "general-languages-all", "general-languages-tip", "general-accessibility-off", "general-microphone-off", "general-microphone-not-asked", "general-advanced", "general-extension-reconnecting", "general-extension-none", "general-advanced-tip", "general-tip",
+      "general", "general-languages", "general-languages-all", "general-languages-tip", "general-accessibility-off", "general-access-some", "general-access-tip", "general-microphone-off", "general-microphone-not-asked", "general-advanced", "general-extension-reconnecting", "general-extension-none", "general-advanced-tip", "general-tip",
       "general-newer-data", "models-newer-data",
       "usage", "usage-tip", "usage-ops-partial", "usage-ops-none", "usage-ops-tip", "usage-ops-none-tip",
       "usage-ops-measured-tip", "usage-ops-reasoning-tip", "providers",
@@ -459,6 +460,7 @@ async function main(): Promise<void> {
         if (state === "general-languages") fix.languages = ["en", "de", "es"];
         if (state === "general-languages-all") fix.languages = ["en", "fr", "de", "it", "pt", "ru", "es"];
         if (state === "general-accessibility-off") fix.accessibility = "missing";
+        if (state === "general-access-some") fix.accessibility = "partial";
         if (state === "general-extension-reconnecting") fix.extensionLink = "reconnecting";
         if (state === "general-extension-none") fix.extensionLink = "none";
         if (state === "general-microphone-off") fix.microphone = "missing";
@@ -692,6 +694,11 @@ async function interact(page: import("playwright").Page, state: string): Promise
       await page.locator('[data-nav="general"]').click();
       await page.locator("main[data-page=\"general\"]").waitFor();
       break;
+    case "general-access-tip":
+      await page.locator('[data-nav="general"]').click();
+      await page.locator("#accessibility-about").hover();
+      break;
+    case "general-access-some":
     case "general-accessibility-off":
       await page.locator('[data-nav="general"]').click();
       await page.locator("#accessibility-problem .st-line").waitFor();

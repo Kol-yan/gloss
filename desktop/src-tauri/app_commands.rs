@@ -6,6 +6,7 @@
 // Included by `build.rs` and by the permission tests in `src/windows.rs`.
 pub const APP_COMMANDS: &[&str] = &[
     "ai_settings_request",
+    "allow_access",
     "badge_click",
     "badge_drag_begin",
     "badge_drag_finish",
@@ -32,6 +33,8 @@ pub const APP_COMMANDS: &[&str] = &[
     "dictation_island_state",
     "dismiss_dictation_island",
     "export_learning_journal",
+    "first_run_close",
+    "first_run_state",
     "forget_texts",
     "get_overview",
     "import_learning_journal",

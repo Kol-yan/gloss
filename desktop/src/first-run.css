@@ -1,0 +1,185 @@
+/* The access steps and the first try (first-run.html). The colours come from
+   the tokens in styles.css; the marks and the card look like in other apps.
+   Both body classes are named, because the build may put styles.css last. */
+
+.settings.first-run main {
+  max-width: 478px;
+  align-content: start;
+  gap: 0;
+  padding: 28px 32px;
+}
+
+.settings.first-run .first-logo {
+  display: block;
+  margin-bottom: 16px;
+}
+
+.settings.first-run h1 {
+  font-size: 24px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.settings.first-run h1:focus {
+  outline: none;
+}
+
+.settings.first-run .first-steps {
+  list-style: none;
+  counter-reset: step;
+  display: grid;
+  gap: 12px;
+  margin: 20px 0;
+  padding: 0;
+  font-size: 15px;
+}
+
+.settings.first-run .first-steps li {
+  counter-increment: step;
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr);
+  gap: 12px;
+  align-items: center;
+}
+
+.settings.first-run .first-steps li::before {
+  content: counter(step);
+  width: 28px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+/* One step needs no number. */
+.settings.first-run .first-steps li:only-child {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.settings.first-run .first-steps li:only-child::before {
+  display: none;
+}
+
+.settings.first-run .first-steps b {
+  font-weight: 600;
+}
+
+.settings.first-run .first-steps .q {
+  vertical-align: 2px;
+}
+
+.settings.first-run .first-note,
+.settings.first-run .first-hint,
+.settings.first-run .first-waiting {
+  color: var(--ink-muted);
+  font-size: 13px;
+}
+
+.settings.first-run .first-note {
+  margin-bottom: 22px;
+}
+
+.settings.first-run .first-hint {
+  min-height: 1.45em;
+  margin: 6px 0 16px;
+  font-size: 15px;
+}
+
+.settings.first-run .first-actions {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+}
+
+.settings.first-run .first-go {
+  padding: 9px 20px;
+  font-weight: 600;
+}
+
+.settings.first-run .first-waiting {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+.settings.first-run .first-waiting .spinner {
+  width: 14px;
+  height: 14px;
+  border-width: 2px;
+}
+
+.settings.first-run .row-problem {
+  margin-top: 14px;
+}
+
+.settings.first-run .try {
+  position: relative;
+  display: grid;
+  margin-bottom: 22px;
+}
+
+/* The layer with the lines lies exactly under the field: same box, same text. */
+.settings.first-run .try-text {
+  grid-area: 1 / 1;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 112px;
+  margin: 0;
+  padding: 14px 16px 40px;
+  border: 1px solid transparent;
+  border-radius: 12px;
+  font: 400 16px/1.5 var(--font-sans);
+  letter-spacing: normal;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+}
+
+.settings.first-run .try-marks {
+  overflow: hidden;
+  border-color: var(--line);
+  background: var(--card);
+  color: transparent;
+}
+
+.settings.first-run .try-marks mark {
+  background: none;
+  color: inherit;
+  border-bottom: 2px solid var(--gs-u-check, var(--error-mark));
+}
+
+.settings.first-run textarea.try-text {
+  position: relative;
+  display: block;
+  background: transparent;
+  color: var(--ink);
+  resize: none;
+  overflow-y: auto;
+}
+
+.settings.first-run textarea.try-text:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.settings.first-run .try .gs-badge {
+  position: absolute;
+  right: 10px;
+  bottom: 10px;
+}
+
+.settings.first-run .try-card {
+  position: absolute;
+  z-index: 4;
+  width: min(320px, 100%);
+}
+
+@media (max-width: 420px) {
+  .settings.first-run main {
+    padding: 24px 20px;
+  }
+}

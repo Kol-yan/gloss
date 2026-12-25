@@ -95,6 +95,16 @@ describe("tray menu stays attached through dictation refreshes", () => {
     expect(start["when_ready"]).not.toContain("Starting");
   });
 
+  it("leads to the access steps while macOS keeps gloss out of the app in front", { timeout: 180_000 }, () => {
+    const blocked = facts(binary, "blocked_app");
+    expect(blocked["while_blocked"]).toContain("Allow gloss in Notes\u2026");
+    expect(blocked["while_blocked"]).not.toContain("Turn off gloss");
+    expect(blocked["while_blocked"]).not.toContain("Signed in");
+    expect(blocked["while_blocked"]).toContain("Settings");
+    expect(blocked["when_allowed"]).not.toContain("Allow gloss");
+    expect(blocked["when_allowed"]).toContain("Turn off gloss");
+  });
+
   it("keeps the first click open across a queued dictation paste refresh", { timeout: 180_000 }, () => {
     const clicked = facts(binary, "click_during_refresh");
     expect(clicked["tracking"]).toBe("1");

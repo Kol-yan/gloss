@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>gloss</title>
+    <link rel="stylesheet" href="/src/suggestion-ui.css" />
+    <link rel="stylesheet" href="/src/styles.css" />
+    <link rel="stylesheet" href="/src/first-run.css" />
+  </head>
+  <body class="settings first-run">
+    <main id="access" hidden>
+      <img class="first-logo" src="/brand/logo.svg" alt="" width="44" height="44" />
+      <h1 id="access-title"></h1>
+      <ol id="access-steps" class="first-steps"></ol>
+      <p id="access-note" class="first-note"></p>
+      <div class="first-actions">
+        <button id="open-access" type="button" class="first-go">Open System Settings</button>
+        <button id="access-later" type="button" class="link-button">Not now</button>
+      </div>
+      <p id="access-waiting" class="first-waiting" role="status" hidden><span class="spinner" aria-hidden="true"></span>Waiting for macOS…</p>
+      <p id="access-problem" class="row-problem" hidden></p>
+    </main>
+    <main id="ready" hidden>
+      <img class="first-logo" src="/brand/logo.svg" alt="" width="44" height="44" />
+      <h1 id="ready-title" tabindex="-1">gloss is ready</h1>
+      <p id="try-hint" class="first-hint" role="status"></p>
+      <div id="try" class="try">
+        <div id="try-marks" class="try-text try-marks" aria-hidden="true"></div>
+        <textarea id="try-field" class="try-text" rows="3" spellcheck="false" autocomplete="off" aria-label="Try gloss here"></textarea>
+        <button id="try-badge" type="button" hidden></button>
+        <div id="try-card" class="try-card" hidden></div>
+      </div>
+      <p id="try-problem" class="row-problem" hidden></p>
+      <div class="first-actions">
+        <button id="ready-done" type="button" class="first-go">Done</button>
+      </div>
+    </main>
+    <script type="module" src="/src/first-run.ts"></script>
+  </body>
+</html>
