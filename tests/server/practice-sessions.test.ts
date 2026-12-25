@@ -2722,12 +2722,21 @@ describe("a saved word chosen from My words", () => {
         .run(newId(), learner.learner.id, open.sessionId, lantern);
       db().prepare("UPDATE practice_sessions SET total = 2 WHERE id = ?").run(open.sessionId);
       const third = seedDueWord(learner.learner.id, "steady");
-      // The open round holds only listed words, so it goes on as it is.
-      expect(prepare(learner, [firstId, lantern, third]).sessionId).toBe(open.sessionId);
+      // The open round holds exactly the listed words, so it goes on as it is.
+      expect(prepare(learner, [firstId, lantern]).sessionId).toBe(open.sessionId);
       const other = prepare(learner, [firstId, third]);
       const last = prepare(learner, [lantern, third]);
       expect(last.sessionId).not.toBe(other.sessionId);
       expect(db().prepare("SELECT status, total FROM practice_sessions WHERE id = ?").get(open.sessionId)).toEqual({ status: "empty", total: 0 });
+    });
+
+    it("returns both listed words when an open round holds only one of them", async () => {
+      const { learner, firstId } = await openRoundWith("resolve");
+      const lantern = seedDueWord(learner.learner.id, "lantern");
+
+      const session = prepare(learner, [firstId, lantern]);
+
+      expect(words(learner.learner.id, session.sessionId)).toEqual(["lantern", "resolve"]);
     });
   });
 

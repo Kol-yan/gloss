@@ -258,7 +258,7 @@ export function preparePracticeSession(
     // is for an ordinary round.
     const listed = input.expressionIds
       ? [...new Set(input.expressionIds.map((id) => engineWordId(tx, learner.id, id)))]
-        .filter((id) => chosenWordHasMeaning(tx, learner.id, id))
+        .filter((id) => listedWordCanBePractised(tx, learner.id, id))
       : [];
     if (listed.length > 0) {
       const open = openRoundOfWords(tx, learner.id, listed);
@@ -1490,8 +1490,7 @@ function skipIssuedItem(
   return answerView;
 }
 
-// The latest open round when it holds none but the listed words: a reload of the
-// page goes on with it instead of starting the same words again.
+// A reload goes on with the latest open round when it holds exactly the listed words.
 function openRoundOfWords(tx: DatabaseSync, learnerId: string, expressionIds: readonly string[]): string | null {
   const open = tx.prepare(
     `SELECT id FROM practice_sessions
@@ -1501,16 +1500,20 @@ function openRoundOfWords(tx: DatabaseSync, learnerId: string, expressionIds: re
   if (!open) return null;
   const items = tx.prepare("SELECT expression_id FROM practice_session_items WHERE learner_id = ? AND session_id = ?")
     .all(learnerId, open.id) as Array<{ expression_id: string }>;
-  return items.length > 0 && items.every((item) => expressionIds.includes(item.expression_id)) ? open.id : null;
+  return items.length === expressionIds.length && expressionIds.every((id) => items.some((item) => item.expression_id === id))
+    ? open.id : null;
+}
+
+function listedWordCanBePractised(tx: DatabaseSync, learnerId: string, expressionId: string): boolean {
+  const hidden = tx.prepare("SELECT 1 FROM word_progress WHERE learner_id = ? AND expression_id = ? AND status = 'hidden'")
+    .get(learnerId, expressionId);
+  return !hidden && chosenWordHasMeaning(tx, learnerId, expressionId);
 }
 
 // The listed words as a round's words. A word waiting in an open round leaves
 // that round first, so that it is never open in two places.
 function takeWordsForRound(tx: DatabaseSync, learnerId: string, expressionIds: readonly string[], now: Date): SessionWord[] {
   return expressionIds.flatMap((expressionId) => {
-    const status = tx.prepare("SELECT status FROM word_progress WHERE learner_id = ? AND expression_id = ?")
-      .get(learnerId, expressionId) as { status: string } | undefined;
-    if (status?.status === "hidden") return [];
     leaveOpenRounds(tx, learnerId, expressionId);
     const word = pickSavedWordForOpenRound(tx, learnerId, expressionId, now, true, true);
     return word ? [word] : [];
