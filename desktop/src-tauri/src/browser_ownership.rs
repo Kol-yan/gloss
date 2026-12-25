@@ -7,6 +7,11 @@
 //! pause do NOT clear ownership: only the link going away, the switch or a
 //! missing heartbeat removes that session.
 //!
+//! A heartbeat alone shows that the extension's background runs, not that it
+//! looks after pages. The session holds the browser only with recent proof of
+//! that: the extension asked for the engine, or its marker was seen on a
+//! focused field. Without proof the app checks the browser like any program.
+//!
 //! Deciding ownership uses only the live report and kernel process metadata.
 //! No URL, tab, credential or field content is stored or logged here.
 
@@ -21,14 +26,27 @@ use crate::browser_peer::BrowserProcess;
 /// `extension/lib/native-link.mjs` is far below it).
 pub(crate) const SESSION_TTL: Duration = Duration::from_secs(25);
 
+/// How long one sign of work keeps the browser with the extension. The next
+/// marked field or check renews it at once, so only an extension that does
+/// nothing for this long gives the browser back.
+pub(crate) const WORK_PROOF_LASTS: Duration = Duration::from_secs(10 * 60);
+
 struct Session {
     process: BrowserProcess,
     last_seen: Instant,
+    /// When the extension last showed that it looks after pages. A new link
+    /// starts with it: the browser may have just started.
+    worked_at: Option<Instant>,
 }
 
 impl Session {
     fn live(&self) -> bool {
         self.last_seen.elapsed() < SESSION_TTL
+    }
+
+    /// Live, and with recent proof that the extension works.
+    fn holds(&self) -> bool {
+        self.live() && self.worked_at.is_some_and(|at| at.elapsed() < WORK_PROOF_LASTS)
     }
 }
 
@@ -117,19 +135,29 @@ impl Registry {
     /// A lookup never runs callbacks. The link and its cleanup own those
     /// transitions.
     pub(crate) fn owns_process(&self, pid: i32) -> bool {
-        if !lock(&self.sessions).values().any(|entry| entry.process.pid == pid && entry.live()) {
+        if !lock(&self.sessions).values().any(|entry| entry.process.pid == pid && entry.holds()) {
             return false;
         }
         let Some(process) = (self.process_identity)(pid) else { return false };
-        lock(&self.sessions).values().any(|entry| entry.process == process && entry.live())
+        lock(&self.sessions).values().any(|entry| entry.process == process && entry.holds())
+    }
+
+    /// The extension's marker is on a focused field of this browser: a live
+    /// session has its proof. Without a session the marker proves nothing here.
+    pub(crate) fn marker_seen(&self, pid: i32) {
+        for entry in lock(&self.sessions).values_mut() {
+            if entry.process.pid == pid && entry.live() {
+                entry.worked_at = Some(Instant::now());
+            }
+        }
     }
 
     pub(crate) fn insert(&self, process: BrowserProcess) -> SessionGuard<'_> {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let first = {
             let mut sessions = lock(&self.sessions);
-            let first = !sessions.values().any(|entry| entry.process == process && entry.live());
-            sessions.insert(id, Session { process, last_seen: Instant::now() });
+            let first = !sessions.values().any(|entry| entry.process == process && entry.holds());
+            sessions.insert(id, Session { process, last_seen: Instant::now(), worked_at: Some(Instant::now()) });
             first
         };
         if first {
@@ -159,11 +187,29 @@ impl Registry {
         }
     }
 
+    /// The extension asked for the engine, so it is about to check something.
+    /// Signals the observer when this takes the browser back from the app.
+    fn worked(&self, id: u64) {
+        let taken_back = {
+            let mut sessions = lock(&self.sessions);
+            let Some(process) = sessions.get(&id).map(|session| session.process) else { return };
+            let held = sessions.values().any(|entry| entry.process == process && entry.holds());
+            if let Some(session) = sessions.get_mut(&id) {
+                session.worked_at = Some(Instant::now());
+                session.last_seen = Instant::now();
+            }
+            (!held).then_some(process.pid)
+        };
+        if let Some(pid) = taken_back {
+            self.notify_changed(pid);
+        }
+    }
+
     fn remove(&self, id: u64, process: BrowserProcess) {
         let (removed, last) = {
             let mut sessions = lock(&self.sessions);
             let removed = sessions.remove(&id).is_some();
-            let last = !sessions.values().any(|entry| entry.process == process && entry.live());
+            let last = !sessions.values().any(|entry| entry.process == process && entry.holds());
             (removed, last)
         };
         if removed && last {
@@ -206,6 +252,11 @@ pub(crate) fn global_registry() -> &'static Registry {
 /// Fast in-memory read, revalidated against startup identity.
 pub(crate) fn owns_process(pid: i32) -> bool {
     global_registry().owns_process(pid)
+}
+
+/// A marked field has the focus in the browser with this pid.
+pub(crate) fn marker_seen(pid: i32) {
+    global_registry().marker_seen(pid);
 }
 
 /// Installs (or clears) the global transition observer.
@@ -256,6 +307,10 @@ pub(crate) struct SessionGuard<'a> {
 impl SessionGuard<'_> {
     pub(crate) fn heartbeat(&self) {
         self.registry.heartbeat(self.id);
+    }
+
+    pub(crate) fn worked(&self) {
+        self.registry.worked(self.id);
     }
 }
 
@@ -356,8 +411,56 @@ mod tests {
         let registry = test_registry();
         lock(&registry.sessions).insert(
             999_001,
-            Session { process: test_process(), last_seen: Instant::now() - SESSION_TTL - Duration::from_secs(1) },
+            Session {
+                process: test_process(),
+                last_seen: Instant::now() - SESSION_TTL - Duration::from_secs(1),
+                worked_at: Some(Instant::now()),
+            },
         );
+        assert!(!registry.owns_process(TEST_PID));
+    }
+
+    fn idle(registry: &Registry, guard: &SessionGuard<'_>) {
+        lock(&registry.sessions).get_mut(&guard.id).unwrap().worked_at = None;
+    }
+
+    /// The link and its heartbeat go on, but the extension does nothing.
+    #[test]
+    fn an_extension_that_only_keeps_its_link_does_not_hold_the_browser() {
+        let registry = test_registry();
+        let guard = registry.insert(test_process());
+        assert!(registry.owns_process(TEST_PID));
+        idle(&registry, &guard);
+        guard.heartbeat();
+        assert!(!registry.owns_process(TEST_PID), "the app checks this browser");
+    }
+
+    #[test]
+    fn an_extension_that_works_again_takes_the_browser_back_at_once() {
+        let registry = test_registry();
+        let seen = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let observed = seen.clone();
+        let guard = registry.insert(test_process());
+        registry.set_change_callback(Some(std::sync::Arc::new(move |pid| lock(&observed).push(pid))));
+        guard.worked();
+        assert!(lock(&seen).is_empty(), "it never let go");
+        idle(&registry, &guard);
+        guard.worked();
+        assert!(registry.owns_process(TEST_PID));
+        assert_eq!(*lock(&seen), [TEST_PID], "the app is told to step back");
+        idle(&registry, &guard);
+        registry.marker_seen(TEST_PID);
+        assert!(registry.owns_process(TEST_PID), "a marked field in focus is proof too");
+    }
+
+    #[test]
+    fn a_marker_without_a_live_link_gives_no_session() {
+        let registry = test_registry();
+        registry.marker_seen(TEST_PID);
+        assert!(!registry.owns_process(TEST_PID));
+        let guard = registry.insert(test_process());
+        lock(&registry.sessions).get_mut(&guard.id).unwrap().last_seen -= SESSION_TTL;
+        registry.marker_seen(TEST_PID);
         assert!(!registry.owns_process(TEST_PID));
     }
 

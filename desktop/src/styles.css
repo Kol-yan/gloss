@@ -1,8 +1,8 @@
 /* Colours follow the web app's tokens (src/app/globals.css). */
 :root {
   /* gloss-tokens:begin desktop-light (generated from brand/tokens.json by brand/generate.mjs; edit the JSON) */
-  --paper: #f4efe7;
-  --paper-deep: #efe7db;
+  --paper: #f8f5f0;
+  --paper-deep: #f4f0e9;
   --card: #fffdf8;
   --surface: #fffaf3;
   --white: #fffdf8;

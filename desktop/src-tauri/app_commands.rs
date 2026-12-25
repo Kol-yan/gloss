@@ -27,6 +27,7 @@ pub const APP_COMMANDS: &[&str] = &[
     "compact_fit",
     "compact_preview",
     "complete_auto_check",
+    "report_local_check",
     "copy_practice_signin_link",
     "dictation_island_state",
     "dismiss_dictation_island",

@@ -2,7 +2,7 @@
 :root {
   /* gloss-tokens:begin popup-light (generated from brand/tokens.json by brand/generate.mjs; edit the JSON) */
   --font-sans: "Avenir Next", "Segoe UI", "Helvetica Neue", ui-sans-serif, system-ui, sans-serif;
-  --paper: #f4efe7;
+  --paper: #f8f5f0;
   --card: #fffdf8;
   --ink: #203139;
   --ink-muted: #51656e;

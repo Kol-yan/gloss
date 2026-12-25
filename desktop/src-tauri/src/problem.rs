@@ -54,6 +54,16 @@ pub struct Problem {
 }
 
 static CURRENT: Mutex<Option<Problem>> = Mutex::new(None);
+/// The check on this Mac did not run. Kept apart from the record above: an
+/// answer from the model does not repair it, and it clears by itself once the
+/// check works again.
+#[cfg(not(test))]
+static LOCAL_FAILED: AtomicBool = AtomicBool::new(false);
+// Tests run in parallel; each thread has its own.
+#[cfg(test)]
+thread_local! {
+    static LOCAL_FAILED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
 static DOT: AtomicBool = AtomicBool::new(false);
 
 /// The server names the provider in the error message only for a rejected
@@ -127,7 +137,23 @@ pub fn clear() -> bool {
 }
 
 pub fn active() -> bool {
-    lock().is_some()
+    lock().is_some() || local_failed()
+}
+
+fn local_failed() -> bool {
+    #[cfg(not(test))]
+    return LOCAL_FAILED.load(Ordering::SeqCst);
+    #[cfg(test)]
+    LOCAL_FAILED.get()
+}
+
+/// The check on this Mac failed after new attempts, or works again. Returns
+/// true when that changed.
+pub fn set_local_failed(failed: bool) -> bool {
+    #[cfg(not(test))]
+    return LOCAL_FAILED.swap(failed, Ordering::SeqCst) != failed;
+    #[cfg(test)]
+    (LOCAL_FAILED.replace(failed) != failed)
 }
 
 /// The view-model field the card and window read: null or {kind, provider,
@@ -136,6 +162,9 @@ pub fn json() -> serde_json::Value {
     match lock().as_ref() {
         Some(problem) => serde_json::json!({
             "kind": problem.kind.as_str(), "provider": problem.provider, "target": problem.kind.target(),
+        }),
+        None if local_failed() => serde_json::json!({
+            "kind": Kind::CheckFailed.as_str(), "provider": null, "target": null,
         }),
         None => serde_json::Value::Null,
     }
@@ -208,6 +237,15 @@ mod tests {
         assert!(active(), "fitting versions say nothing about the connection");
         clear_offline();
         assert!(!active());
+    }
+
+    #[test]
+    fn a_failed_local_check_shows_until_it_works_again() {
+        assert!(set_local_failed(true));
+        assert!(!set_local_failed(true), "the same state is no change");
+        assert!(active());
+        assert!(set_local_failed(false));
+        assert!(!local_failed());
     }
 
     #[test]

@@ -67,6 +67,8 @@ enum Event {
         generation: u64,
     },
     RetryCheck,
+    /// The settings webview reported on the check that runs there.
+    LocalCheckReported(LocalCheckReport),
     #[cfg(test)]
     Answer {
         token: u64,
@@ -147,6 +149,7 @@ impl Event {
             Self::CheckProjection { .. } => "check-projection",
             Self::CheckReset { .. } => "check-reset",
             Self::RetryCheck => "check-retry",
+            Self::LocalCheckReported(_) => "local-check-report",
             #[cfg(test)]
             Self::Answer { .. } => "local-check-answer",
             #[cfg(test)]
@@ -958,6 +961,83 @@ const SOURCE_RETRY_DELAYS: [Duration; 6] = [
 const FOCUS_RETRY_DELAYS: [Duration; 3] =
     [Duration::from_millis(150), Duration::from_millis(500), Duration::from_millis(1500)];
 
+/// An app that has just opened does not accept an observer yet. It is asked
+/// again after each of these, then at the steady pace below, for as long as it
+/// stays in front.
+const OBSERVE_RETRY_DELAYS: [Duration; 4] =
+    [Duration::from_millis(200), Duration::from_millis(500), Duration::from_secs(1), Duration::from_secs(2)];
+const OBSERVE_RETRY_STEADY: Duration = Duration::from_secs(3);
+
+/// The next attempt to observe the app in front.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ObserveRetry {
+    at: Instant,
+    pid: i32,
+    attempt: usize,
+}
+
+impl ObserveRetry {
+    fn new(pid: i32, attempt: usize, now: Instant) -> Self {
+        let delay = OBSERVE_RETRY_DELAYS.get(attempt).copied().unwrap_or(OBSERVE_RETRY_STEADY);
+        Self { at: now + delay, pid, attempt }
+    }
+
+    fn next(self, now: Instant) -> Self {
+        Self::new(self.pid, self.attempt.saturating_add(1), now)
+    }
+}
+
+/// The settings webview confirms every check request at once. A request that
+/// nobody confirms (the page still loads after a start, or it stopped) is sent
+/// again after each of these, then at the pace of the last one.
+const LOCAL_ACK_DELAYS: [Duration; 3] = [Duration::from_secs(2), Duration::from_secs(5), Duration::from_secs(10)];
+/// This many unconfirmed requests count as a check that does not run.
+const LOCAL_ACK_LIMIT: usize = 2;
+
+/// A check request that waits for its confirmation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct LocalAck {
+    token: u64,
+    at: Instant,
+    /// Unconfirmed requests so far.
+    missed: usize,
+}
+
+impl LocalAck {
+    fn new(token: u64, missed: usize, now: Instant) -> Self {
+        Self { token, at: now + LOCAL_ACK_DELAYS[missed.min(LOCAL_ACK_DELAYS.len() - 1)], missed }
+    }
+}
+
+/// Why the check on this Mac did not run. Fixed codes, never text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LocalCheckFault {
+    Load,
+    Worker,
+    Start,
+    Timeout,
+}
+
+/// What the settings webview reports about the check that runs there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(tag = "state", rename_all = "lowercase")]
+pub enum LocalCheckReport {
+    /// A request arrived. `failing`: the last check could not run.
+    Received {
+        token: u64,
+        failing: bool,
+    },
+    Retrying {
+        attempt: u32,
+        reason: LocalCheckFault,
+    },
+    Failed {
+        reason: LocalCheckFault,
+    },
+    Working,
+}
+
 /// The next look for a focus that an app in front did not report.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct FocusRetry {
@@ -1136,6 +1216,10 @@ struct Reader {
     /// native observer, so the policy snapshot reads this scripted pid.
     #[cfg(test)]
     test_observed_pid: Option<i32>,
+    /// Headless-test answers of the next observation attempts, `true` for an
+    /// installed observer. An empty queue accepts, like a running app.
+    #[cfg(test)]
+    test_observe_answers: std::collections::VecDeque<bool>,
     /// Headless-test focus queue: `read_focus` below serves these scripted
     /// values instead of the live accessibility read.
     #[cfg(test)]
@@ -1172,6 +1256,8 @@ struct Reader {
     source_retry: Option<SourceRetry>,
     source_retry_attempts: usize,
     focus_retry: Option<FocusRetry>,
+    observe_retry: Option<ObserveRetry>,
+    local_ack: Option<LocalAck>,
     hover: Hover,
     /// The exact visible word under the pointer when the card was armed.
     /// The open card keeps this anchor through content refreshes.
@@ -1284,6 +1370,8 @@ impl Reader {
             #[cfg(test)]
             test_observed_pid: None,
             #[cfg(test)]
+            test_observe_answers: std::collections::VecDeque::new(),
+            #[cfg(test)]
             test_focus_queue: std::collections::VecDeque::new(),
             #[cfg(test)]
             test_local_requests: Vec::new(),
@@ -1305,6 +1393,8 @@ impl Reader {
             source_retry: None,
             source_retry_attempts: 0,
             focus_retry: None,
+            observe_retry: None,
+            local_ack: None,
             hover: Hover::default(),
             hover_word: None,
             hover_exit_point: None,
@@ -1416,6 +1506,8 @@ impl Reader {
             self.source_watch_at,
             self.source_retry.map(|retry| retry.at),
             self.focus_retry.map(|retry| retry.at),
+            self.observe_retry.map(|retry| retry.at),
+            self.local_ack.map(|ack| ack.at),
             self.badge_return_recheck_at,
         ]
         .into_iter()
@@ -1517,6 +1609,15 @@ impl Reader {
             self.clear_drawn(CompactHideReason::FocusLost);
             if let Some((pid, attempt)) = next {
                 self.arm_focus_retry(pid, attempt, now);
+            }
+            // An attempt that is already due must not wake the loop at once.
+            if let Some(retry) = self.observe_retry.filter(|retry| now >= retry.at) {
+                self.observe_retry = Some(retry.next(now));
+            }
+            // Right after the start (or a cleared lock) macOS may name no app
+            // yet, and its later activation can be missed: look again.
+            if self.front.is_none() {
+                self.privacy_retry.after(now, OBSERVE_RETRY_STEADY);
             }
         } else {
             self.denied_clear();
@@ -1647,6 +1748,7 @@ impl Reader {
             })
             .unwrap_or(false);
         self.focus_retry = None;
+        self.observe_retry = None;
         if soft {
             self.soft_detach();
         } else {
@@ -1752,6 +1854,7 @@ impl Reader {
                 }
                 self.refresh_pause_notices();
             }
+            Event::LocalCheckReported(report) => self.local_check_reported(report),
             #[cfg(test)]
             Event::Answer { token, text, suggestions } => self.answered(token, &text, suggestions),
             #[cfg(test)]
@@ -1831,6 +1934,12 @@ impl Reader {
         }
         if self.focus_retry.is_some_and(|retry| now >= retry.at) {
             self.retry_focus(now);
+        }
+        if self.observe_retry.is_some_and(|retry| now >= retry.at) {
+            self.retry_observe(now);
+        }
+        if self.local_ack.is_some_and(|ack| now >= ack.at) {
+            self.local_check_unconfirmed(now);
         }
         if self.badge_return_recheck_at.is_some_and(|at| now >= at) {
             self.badge_return_recheck_at = None;
@@ -1958,14 +2067,25 @@ impl Reader {
             self.forget_app(CompactHideReason::Privacy);
             return;
         }
-        if self.observed_pid() != Some(frontmost.pid) {
+        let newly_watched = self.observed_pid() != Some(frontmost.pid);
+        if newly_watched {
             self.watch_app(frontmost.pid);
         }
         let started = Instant::now();
         let focus = self.read_focus();
         let read_time = started.elapsed();
         self.maybe_probe(&focus, read_time, activated);
+        // The focus may have settled between the read and the subscription, and
+        // then no notice follows. An app without an observer is read again with
+        // its next observation attempt instead.
+        let look_again = newly_watched
+            && matches!(focus, Focus::Nothing)
+            && self.field.is_none()
+            && self.observed_pid() == Some(frontmost.pid);
         self.take_focus(focus, &app_name);
+        if look_again && self.focus_retry.is_none() {
+            self.arm_focus_retry(frontmost.pid, 0, Instant::now());
+        }
     }
 
     /// The app for native paths that stay unchanged: empty in headless
@@ -2260,35 +2380,13 @@ impl Reader {
         }
     }
 
-    fn watch_app(&mut self, pid: i32) {
-        // Headless: no observer subscription and no native identity read; the
-        // name comes from the stub platform.
+    /// Installs the observer for `pid`. False while the app does not accept it.
+    fn observe_app(&mut self, pid: i32) -> bool {
         #[cfg(test)]
         if self.app.is_none() {
-            let name = self
-                .with_state(|state| state.platform.app_name(crate::platform::FocusedApp { pid }))
-                .flatten()
-                .unwrap_or_default();
-            let key = AppKey { bundle: format!("test.{pid}"), version: "1".into() };
-            self.test_observed_pid = Some(pid);
-            self.second_probe = None;
-            self.front = Some(FrontApp {
-                pid,
-                identity: AppIdentity {
-                    name,
-                    bundle: key.bundle.clone(),
-                    version: key.version.clone(),
-                    electron: false,
-                },
-                key,
-            });
-            return;
-        }
-        // Security surfaces are never observed, even when asked directly.
-        // Owned or disabled surfaces only detach, keeping session memory.
-        if self.reading_is_blocked() {
-            self.denied_clear();
-            return;
+            let accepted = self.test_observe_answers.pop_front().unwrap_or(true);
+            self.test_observed_pid = accepted.then_some(pid);
+            return accepted;
         }
         if let Some((_, old)) = self.observed.take()
             && let Some(app) = self.app()
@@ -2297,7 +2395,7 @@ impl Reader {
         }
         let sender = self.sender.clone();
         let source_app = self.app();
-        match observer::observe(pid, move |notice, element| {
+        self.observed = observer::observe(pid, move |notice, element| {
             if matches!(notice, Notice::AppDeactivated | Notice::FocusChanged)
                 && let Some(app) = source_app.as_ref()
                 && let Some((x, y, number)) = windows::capture_badge_press_at_activation(app)
@@ -2305,24 +2403,80 @@ impl Reader {
                 events::note_local_press(x, y, number);
             }
             let _ = sender.send(Event::Notice(pid, notice, Some(element)));
-        }) {
-            Some(observation) => {
-                self.observed = Some((pid, observation));
-                log::info!("[gloss] as-you-type: observing pid {pid}");
-            }
-            None => log::warn!("[gloss] as-you-type: could not observe pid {pid}"),
+        })
+        .map(|observation| (pid, observation));
+        self.observed.is_some()
+    }
+
+    fn watch_app(&mut self, pid: i32) {
+        // Security surfaces are never observed, even when asked directly.
+        // Owned or disabled surfaces only detach, keeping session memory.
+        if self.reading_is_blocked() {
+            self.denied_clear();
+            return;
         }
-        let identity = geometry::app_identity(pid);
+        let waiting = self.observe_retry.take().filter(|retry| retry.pid == pid);
+        if self.observe_app(pid) {
+            let name = self.with_state(|state| state.platform.app_name(platform::FocusedApp { pid })).flatten();
+            log::info!("[gloss] as-you-type: observing pid {pid} program={:?}", name.unwrap_or_default());
+        } else {
+            if waiting.is_none() {
+                let name = self.with_state(|state| state.platform.app_name(platform::FocusedApp { pid })).flatten();
+                log::warn!(
+                    "[gloss] as-you-type: waiting for pid {pid} program={:?}, it does not accept an observer yet",
+                    name.unwrap_or_default()
+                );
+            }
+            self.observe_retry = Some(waiting.unwrap_or_else(|| ObserveRetry::new(pid, 0, Instant::now())));
+        }
+        let same_app = self.front.as_ref().is_some_and(|front| front.pid == pid);
+        let identity = self.identify_app(pid);
         // Electron builds its accessibility tree only when an assistive app
-        // asks for it, as its documentation describes.
-        if identity.electron && self.manual.insert(pid) {
+        // asks for it, as its documentation describes. An app that is still
+        // starting may refuse, so it is asked until it agrees.
+        if identity.electron && !self.manual.contains(&pid) {
             let accepted = geometry::enable_manual_accessibility(pid);
-            log::info!("[gloss] as-you-type: asked {} for its accessibility tree ({accepted})", identity.name);
+            if accepted {
+                self.manual.insert(pid);
+            }
+            if accepted || !same_app {
+                log::info!("[gloss] as-you-type: asked {} for its accessibility tree ({accepted})", identity.name);
+            }
         }
         let key = AppKey { bundle: identity.bundle.clone(), version: identity.version.clone() };
         self.note_front_place(&identity);
-        self.second_probe = None;
+        // Another attempt for the same app keeps its running warmup.
+        if !same_app {
+            self.second_probe = None;
+        }
         self.front = Some(FrontApp { pid, identity, key });
+    }
+
+    /// Another attempt to observe an app that was not ready. Only the app in
+    /// front is asked; one that left or quit ends the attempts, and its next
+    /// activation starts them again.
+    fn retry_observe(&mut self, now: Instant) {
+        let Some(retry) = self.observe_retry.take() else { return };
+        let front = self.with_state(|state| state.platform.focused_app().map(|app| app.pid)).flatten();
+        if front != Some(retry.pid) || self.observed_pid() == Some(retry.pid) {
+            return;
+        }
+        // Armed before the refresh, which clears it once the observer is in.
+        self.observe_retry = Some(retry.next(now));
+        self.refresh();
+    }
+
+    /// Headless tests name the app from the stub platform.
+    fn identify_app(&self, pid: i32) -> AppIdentity {
+        #[cfg(test)]
+        if self.app.is_none() {
+            let name = self
+                .with_state(|state| state.platform.app_name(crate::platform::FocusedApp { pid }))
+                .flatten()
+                .unwrap_or_default();
+            return AppIdentity { name, bundle: format!("test.{pid}"), version: "1".into(), electron: false };
+        }
+        geometry::app_identity(pid)
     }
 
     /// Remembers the watched app's badge place key, and refreshes the menu
@@ -3129,7 +3283,14 @@ impl Reader {
             return;
         }
         match self.source_check() {
-            Some(true) => self.source_watch_at = Some(now + SOURCE_RECHECK),
+            Some(true) => {
+                self.source_watch_at = Some(now + SOURCE_RECHECK);
+                if self.app.is_some()
+                    && let Some(pid) = self.field_pid
+                {
+                    crate::platform::window_list::log_covered_surfaces(pid);
+                }
+            }
             Some(false) => {
                 self.clear_drawn(CompactHideReason::SourceChanged);
                 if matches!(front, Some((_, false))) && !self.own_key_now() {
@@ -3935,6 +4096,51 @@ impl Reader {
         }
         if let (Some(app), Some(field)) = (self.app(), self.field.as_ref()) {
             dispatch_local_check(&app, field, self.check_started.elapsed(), self.check_origin);
+            self.local_ack = Some(LocalAck::new(field.token, 0, Instant::now()));
+        }
+    }
+
+    /// Nobody confirmed the last request: send it again. After a few of these
+    /// the person sees that the check does not run, and a hidden settings
+    /// page, where it runs, is loaded anew.
+    fn local_check_unconfirmed(&mut self, now: Instant) {
+        let Some(ack) = self.local_ack.take() else { return };
+        let Some(field) = self.field.clone().filter(|field| field.token == ack.token) else { return };
+        let missed = ack.missed + 1;
+        if missed == LOCAL_ACK_LIMIT {
+            log::warn!("[gloss] as-you-type: check unavailable reason=no-answer");
+            crate::problem::set_local_failed(true);
+            self.refresh_pause_notices();
+            if let Some(app) = self.app() {
+                windows::reload_hidden_settings(&app);
+            }
+        }
+        if let Some(app) = self.app() {
+            dispatch_local_check(&app, &field, self.check_started.elapsed(), self.check_origin);
+        }
+        #[cfg(test)]
+        if self.app.is_none() {
+            self.test_local_requests.extend(headless_local_check_request(
+                &field,
+                self.check_started.elapsed(),
+                self.check_origin,
+            ));
+        }
+        self.local_ack = Some(LocalAck::new(ack.token, missed, now));
+    }
+
+    fn local_check_reported(&mut self, report: LocalCheckReport) {
+        match report {
+            LocalCheckReport::Received { token, .. } => {
+                if self.local_ack.is_some_and(|ack| ack.token == token) {
+                    self.local_ack = None;
+                }
+                if crate::problem::active() != crate::problem::dot() {
+                    self.refresh_pause_notices();
+                }
+            }
+            LocalCheckReport::Retrying { .. } => {}
+            LocalCheckReport::Failed { .. } | LocalCheckReport::Working => self.refresh_pause_notices(),
         }
     }
 
@@ -4558,10 +4764,12 @@ impl Reader {
         #[cfg(test)]
         if self.app.is_none() {
             self.test_local_requests.push(request);
+            self.local_ack = Some(LocalAck::new(field.token, 0, Instant::now()));
             return;
         }
         if let Some(app) = self.app() {
             emit_local_check(&app, &field, request);
+            self.local_ack = Some(LocalAck::new(field.token, 0, Instant::now()));
         }
     }
 
@@ -4636,6 +4844,7 @@ impl Reader {
         set_badge_focus_return(None);
         self.badge_return_recheck_at = None;
         self.field_pid = None;
+        self.local_ack = None;
         geometry::forget_runs();
         self.focus_retry = None;
         self.source_window = None;
@@ -4680,6 +4889,7 @@ impl Reader {
         }
         self.front = None;
         self.second_probe = None;
+        self.observe_retry = None;
     }
 
     #[cfg(debug_assertions)]
@@ -5372,6 +5582,33 @@ struct LocalCheckApplied {
 enum CheckOrigin {
     Focus,
     Typing,
+}
+
+/// Records what the webview says about its check. The problem and the log line
+/// do not wait for the reader, which may be on a denied surface.
+pub fn local_check_reported(report: LocalCheckReport) {
+    match report {
+        // The page says how its check is, so a problem that came only from
+        // unconfirmed requests ends with the first confirmed one.
+        LocalCheckReport::Received { failing, .. } => {
+            if crate::problem::set_local_failed(failing) && !failing {
+                log::info!("[gloss] as-you-type: check available again");
+            }
+        }
+        LocalCheckReport::Retrying { attempt, reason } => {
+            log::warn!("[gloss] as-you-type: check failed reason={reason:?} attempt={attempt}, trying again");
+        }
+        LocalCheckReport::Failed { reason } => {
+            log::warn!("[gloss] as-you-type: check unavailable reason={reason:?}");
+            crate::problem::set_local_failed(true);
+        }
+        LocalCheckReport::Working => {
+            if crate::problem::set_local_failed(false) {
+                log::info!("[gloss] as-you-type: check available again");
+            }
+        }
+    }
+    send(Event::LocalCheckReported(report));
 }
 
 pub fn complete_check_projection(
@@ -6837,6 +7074,7 @@ mod reader_key_window_tests {
                 last_card_hide: None,
                 test_placement: None,
                 test_observed_pid: None,
+                test_observe_answers: std::collections::VecDeque::new(),
                 test_focus_queue: std::collections::VecDeque::new(),
                 test_local_requests: Vec::new(),
                 sender: _sender,
@@ -6866,6 +7104,8 @@ mod reader_key_window_tests {
                 source_retry: None,
                 source_retry_attempts: 0,
                 focus_retry: None,
+                observe_retry: None,
+                local_ack: None,
                 hover: Hover::default(),
                 hover_word: None,
                 hover_exit_point: None,
@@ -8357,6 +8597,226 @@ mod reader_key_window_tests {
         assert!(fix.reader.field.is_none());
     }
 
+    /// Nobody confirms the check request: the settings page is still loading,
+    /// or it stopped. The request goes out again, then the person sees it.
+    #[test]
+    fn a_check_request_that_nobody_confirms_is_sent_again_and_then_shown() {
+        let mut fix = Fixture::session(false);
+        let field = clicked_field(&fix);
+        fix.reader.test_focus_queue.push_back(Focus::Field(field.clone()));
+        fix.reader.handle(Event::Notice(100, Notice::FocusChanged, None));
+        let due = with_watcher(|watcher| watcher.due_at()).expect("the check is armed");
+        fix.reader.test_focus_queue.push_back(Focus::Field(field.clone()));
+        loop_turn(&mut fix, due);
+        assert_eq!(fix.reader.test_local_requests.len(), 1);
+        for missed in 1..=3 {
+            assert_eq!(crate::problem::active(), missed > LOCAL_ACK_LIMIT, "before miss {missed}");
+            let at = fix.reader.local_ack.expect("a confirmation is awaited").at;
+            assert!(fix.reader.next_deadline().is_some_and(|next| next <= at));
+            loop_turn(&mut fix, at);
+            assert_eq!(fix.reader.test_local_requests.len(), 1 + missed, "sent again");
+        }
+        assert_eq!(crate::problem::json()["kind"], "check_failed");
+        assert_eq!(fix.reader.test_badge_fixes, Some(0), "the badge stands for the problem");
+
+        // The page is back: it confirms, and the problem is over.
+        local_check_reported(LocalCheckReport::Received { token: 42, failing: false });
+        fix.reader.handle(Event::LocalCheckReported(LocalCheckReport::Received { token: 42, failing: false }));
+        assert!(fix.reader.local_ack.is_none());
+        assert!(!crate::problem::active());
+        assert_eq!(fix.reader.test_badge_fixes, None);
+    }
+
+    #[test]
+    fn a_check_that_failed_shows_the_problem_instead_of_a_text_without_mistakes() {
+        let mut fix = Fixture::session(false);
+        fix.checked_watcher();
+        fix.reader.suggestions.clear();
+        let failed = LocalCheckReport::Failed { reason: LocalCheckFault::Load };
+        local_check_reported(failed);
+        fix.reader.handle(Event::LocalCheckReported(failed));
+        assert_eq!(fix.reader.test_badge_fixes, Some(0));
+        let field = fix.reader.field.clone().expect("a field");
+        let text = crate::text::normalize(&field.value);
+        let empty = CheckProjection::default();
+        fix.reader.project_check(field.token, fix.generation, 1, &text, Vec::new(), Vec::new(), empty);
+        assert_eq!(fix.reader.test_badge_fixes, Some(0), "an empty list does not hide the problem");
+        local_check_reported(LocalCheckReport::Working);
+        fix.reader.handle(Event::LocalCheckReported(LocalCheckReport::Working));
+        assert_eq!(fix.reader.test_badge_fixes, None);
+    }
+
+    /// The exact objects `report_local_check` sends.
+    #[test]
+    fn the_reports_of_the_settings_page_are_read() {
+        let read = |json: &str| serde_json::from_str::<LocalCheckReport>(json).ok();
+        assert_eq!(
+            read(r#"{"state":"received","token":7,"failing":true}"#),
+            Some(LocalCheckReport::Received { token: 7, failing: true })
+        );
+        assert_eq!(
+            read(r#"{"state":"retrying","attempt":1,"reason":"load"}"#),
+            Some(LocalCheckReport::Retrying { attempt: 1, reason: LocalCheckFault::Load })
+        );
+        assert_eq!(
+            read(r#"{"state":"failed","reason":"timeout"}"#),
+            Some(LocalCheckReport::Failed { reason: LocalCheckFault::Timeout })
+        );
+        assert_eq!(read(r#"{"state":"working"}"#), Some(LocalCheckReport::Working));
+        assert_eq!(read(r#"{"state":"failed","reason":"any other text"}"#), None);
+    }
+
+    /// One line says why the reader is silent, and it repeats for no attempt.
+    #[test]
+    fn the_log_names_the_app_that_is_waited_for_once() {
+        const NAME: &str =
+            "auto_check::runtime::reader_key_window_tests::the_log_names_the_app_that_is_waited_for_once";
+        if !enter_log_capture(NAME) {
+            return;
+        }
+        let mut fix = Fixture::session(false);
+        opened_app(&mut fix);
+        log_capture::clear();
+        fix.reader.test_observe_answers.extend([false, false]);
+        fix.reader.test_focus_queue.extend((0..3).map(|_| Focus::Nothing));
+        fix.reader.handle(Event::Activated);
+        for _ in 0..2 {
+            let at = fix.reader.observe_retry.expect("an attempt is armed").at;
+            loop_turn(&mut fix, at);
+        }
+        assert_eq!(
+            log_capture::matching("[gloss] as-you-type: "),
+            [
+                "[gloss] as-you-type: waiting for pid 500 program=\"TextEdit\", it does not accept an observer yet",
+                "[gloss] as-you-type: observing pid 500 program=\"TextEdit\"",
+            ]
+        );
+    }
+
+    /// A freshly opened app in front: nothing retained, nothing observed.
+    fn opened_app(fix: &mut Fixture) -> TextField {
+        let mut field = clicked_field(fix);
+        field.dom_backed = false;
+        fix.reader.cards = CardView::default();
+        fix.reader.forget_app(CompactHideReason::OtherApp);
+        fix.reader.test_observed_pid = None;
+        fix.generation = lock(&MODEL).generation();
+        fix.stub.names.lock().unwrap().insert(500, "TextEdit".into());
+        *fix.stub.front.lock().unwrap() = Some(500);
+        field
+    }
+
+    /// The app opens with mistakes already in its text and refuses the first
+    /// observers. Nobody clicks or switches apps.
+    #[test]
+    fn an_app_that_is_not_ready_yet_gets_its_badge_without_a_click() {
+        let mut fix = Fixture::session(false);
+        let field = opened_app(&mut fix);
+        fix.reader.test_observe_answers.extend([false, false]);
+        fix.reader.test_focus_queue.extend([Focus::Nothing, Focus::Nothing]);
+        fix.reader.handle(Event::Activated);
+        assert_eq!(fix.reader.observed_pid(), None);
+        assert!(fix.reader.field.is_none());
+        let first = fix.reader.observe_retry.expect("another attempt is armed").at;
+        assert_eq!(fix.reader.next_deadline().map(|at| at <= first), Some(true));
+        loop_turn(&mut fix, first);
+        assert_eq!(fix.reader.observed_pid(), None);
+        let second = fix.reader.observe_retry.expect("and one more").at;
+        assert_eq!(second - first, OBSERVE_RETRY_DELAYS[1]);
+        fix.reader.test_focus_queue.extend([Focus::Field(field.clone()), Focus::Field(field.clone())]);
+        loop_turn(&mut fix, second);
+        assert_eq!(fix.reader.observed_pid(), Some(500));
+        assert!(fix.reader.observe_retry.is_none(), "an observed app is not asked again");
+        check_clicked_field(&mut fix, &field);
+        assert_eq!(fix.reader.test_badge_fixes, Some(4));
+    }
+
+    #[test]
+    fn an_app_that_stays_closed_to_observers_is_asked_at_a_steady_pace() {
+        let mut fix = Fixture::session(false);
+        opened_app(&mut fix);
+        fix.reader.test_observe_answers.extend([false; 8]);
+        fix.reader.test_focus_queue.extend((0..8).map(|_| Focus::Nothing));
+        fix.reader.handle(Event::Activated);
+        let mut at = fix.reader.observe_retry.expect("an attempt is armed").at;
+        let mut pauses = Vec::new();
+        for _ in 0..6 {
+            loop_turn(&mut fix, at);
+            let next = fix.reader.observe_retry.expect("the app is still in front").at;
+            pauses.push(next - at);
+            at = next;
+        }
+        assert_eq!(pauses[..3], OBSERVE_RETRY_DELAYS[1..]);
+        assert_eq!(pauses[3..], [OBSERVE_RETRY_STEADY; 3]);
+    }
+
+    #[test]
+    fn observing_attempts_end_when_the_app_leaves_the_front_or_is_denied() {
+        for denied in [false, true] {
+            let mut fix = Fixture::session(false);
+            opened_app(&mut fix);
+            fix.reader.test_observe_answers.push_back(false);
+            fix.reader.test_focus_queue.push_back(Focus::Nothing);
+            fix.reader.handle(Event::Activated);
+            let at = fix.reader.observe_retry.expect("an attempt is armed").at;
+            if denied {
+                fix.stub.allowed.store(false, Ordering::SeqCst);
+            } else {
+                *fix.stub.front.lock().unwrap() = Some(300);
+            }
+            loop_turn(&mut fix, at);
+            assert!(fix.reader.observe_retry.is_none(), "denied {denied}");
+            assert_eq!(fix.reader.observed_pid(), None);
+        }
+    }
+
+    /// No front app at the moment of an attempt: the due attempt moves on
+    /// instead of waking the loop again at once.
+    #[test]
+    fn an_observing_attempt_without_a_front_app_does_not_spin() {
+        let mut fix = Fixture::session(false);
+        opened_app(&mut fix);
+        fix.reader.test_observe_answers.push_back(false);
+        fix.reader.test_focus_queue.push_back(Focus::Nothing);
+        fix.reader.handle(Event::Activated);
+        let at = fix.reader.observe_retry.expect("an attempt is armed").at;
+        *fix.stub.front.lock().unwrap() = None;
+        loop_turn(&mut fix, at);
+        assert!(fix.reader.next_deadline().is_some_and(|next| next > at));
+    }
+
+    /// gloss starts (login items, a restart) before macOS names an app in
+    /// front, and the activation that follows is missed.
+    #[test]
+    fn a_start_without_a_front_app_still_finds_the_app_that_appears() {
+        let mut fix = Fixture::session(false);
+        let field = opened_app(&mut fix);
+        *fix.stub.front.lock().unwrap() = None;
+        fix.reader.handle(Event::Activated);
+        let at = fix.reader.next_deadline().expect("the reader looks again by itself");
+        *fix.stub.front.lock().unwrap() = Some(500);
+        fix.reader.test_focus_queue.extend([Focus::Field(field.clone()), Focus::Field(field.clone())]);
+        loop_turn(&mut fix, at);
+        check_clicked_field(&mut fix, &field);
+        assert_eq!(fix.reader.test_badge_fixes, Some(4));
+    }
+
+    /// The observer is in, but the text field got the focus just before it and
+    /// no notice follows.
+    #[test]
+    fn an_empty_first_read_of_an_observed_app_is_read_again() {
+        let mut fix = Fixture::session(false);
+        let field = opened_app(&mut fix);
+        fix.reader.test_focus_queue.push_back(Focus::Nothing);
+        fix.reader.handle(Event::Activated);
+        assert_eq!(fix.reader.observed_pid(), Some(500));
+        let at = fix.reader.focus_retry.expect("the focus is read again").at;
+        fix.reader.test_focus_queue.extend([Focus::Field(field.clone()), Focus::Field(field.clone())]);
+        loop_turn(&mut fix, at);
+        check_clicked_field(&mut fix, &field);
+        assert_eq!(fix.reader.test_badge_fixes, Some(4));
+    }
+
     #[test]
     fn a_window_that_stays_unverified_is_not_polled_forever() {
         let mut fix = Fixture::session(false);
@@ -9142,6 +9602,25 @@ mod reader_key_window_tests {
         fix.reader.badge_press_at = Some(Instant::now() - BADGE_PRESS_WINDOW - Duration::from_millis(1));
         fix.reader.check_source_window(Instant::now());
         assert!(fix.reader.field.is_none(), "an aborted press is bounded");
+    }
+
+    /// The badge and the underlines stand above ordinary windows, so they must
+    /// go when another app or a gloss window such as Settings comes forward.
+    #[test]
+    fn the_field_surfaces_go_when_another_app_or_settings_comes_to_the_front() {
+        for front in [300, 999] {
+            let mut fix = Fixture::session(false);
+            fix.reader.cards = CardView::default();
+            fix.reader.overlay_shown = true;
+            fix.reader.test_badge_fixes = Some(1);
+            fix.reader.test_non_suggestion_focused = front == 999;
+            fix.reader.test_focus_queue.push_back(Focus::Nothing);
+            *fix.stub.front.lock().unwrap() = Some(front);
+            fix.reader.handle(Event::Activated);
+            assert!(!fix.reader.overlay_shown, "front {front}");
+            assert_eq!(fix.reader.test_badge_fixes, None, "front {front}");
+            assert!(lock(&BADGE_FRAME).is_none(), "front {front}");
+        }
     }
 
     #[test]

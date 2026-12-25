@@ -398,27 +398,38 @@ unsafe fn extension_owns_focus() -> bool {
         let _ = application.set_messaging_timeout(0.4);
         // The same root selection as `read_focus` and the writing fallback.
         let Some(focused) = ax_focus_root(&application) else { return false };
-        extension_owns_focus_element(&focused)
+        let owned = focus_ownership(&focused).owns_surface();
+        if owned {
+            crate::browser_ownership::marker_seen(frontmost.processIdentifier());
+        }
+        owned
     }
 }
 
-/// Whether one already-selected focus root carries the extension marker.
+/// Whether one already-selected focus root must not be read: it carries the
+/// extension marker, or its children could not all be checked for one.
 /// The reader reuses this for the element it selected, so the marker check
 /// and the value read can never examine different roots.
 unsafe fn extension_owns_focus_element(focused: &CFRetained<AXUIElement>) -> bool {
+    // SAFETY: as in `focus_ownership`.
+    unsafe { focus_ownership(focused) }.stops_read()
+}
+
+/// The marker verdict for one focus root and, for a wrapper, its candidates.
+unsafe fn focus_ownership(focused: &CFRetained<AXUIElement>) -> writing_guard::CandidateVerdict {
     // SAFETY: metadata only on retained elements; statuses are checked.
     unsafe {
         if ownership_ancestry_owned(focused) {
-            return true;
+            return writing_guard::CandidateVerdict::Owned;
         }
         let meta = live_meta(focused);
         if root_is_self(&meta) {
             // A terminal/native text field is never searched for children on
             // every guard. Only the wrapper path that `read_focus_from` would
             // fall back from checks candidates.
-            return false;
+            return writing_guard::CandidateVerdict::Clear;
         }
-        !matches!(ownership_children_block(focused), writing_guard::CandidateVerdict::Clear)
+        ownership_children_block(focused)
     }
 }
 
@@ -523,7 +534,10 @@ static DENIAL_LOG: std::sync::Mutex<ReasonLog> = std::sync::Mutex::new(ReasonLog
 fn note_denial(reason: Option<&'static str>) {
     let fresh = DENIAL_LOG.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).changed(reason);
     if let Some(reason) = fresh {
-        log::info!("[gloss] privacy-deny reason={reason}");
+        // The program's name tells a browser from a wrong verdict.
+        let program = foreign_frontmost_application().and_then(|app| app.localizedName());
+        let program = program.map(|name| name.to_string()).unwrap_or_default();
+        log::info!("[gloss] privacy-deny reason={reason} program={program:?}");
     }
 }
 
@@ -2607,7 +2621,11 @@ mod tests {
         assert!(element < window, "the shared selector tries the focused element first");
         let selector_fn = fn_source(source, "fn select_focus<T>(");
         assert!(selector_fn.contains("or_else"), "the shared selector is one fallback order");
-        let guard = fn_source(source, "unsafe fn extension_owns_focus_element");
+        let surface = fn_source(source, "unsafe fn extension_owns_focus()");
+        assert!(surface.contains("owns_surface()"), "only a marker makes a surface the extension's");
+        let read = fn_source(source, "unsafe fn extension_owns_focus_element");
+        assert!(read.contains("stops_read()"), "an unchecked child still stops the read");
+        let guard = fn_source(source, "unsafe fn focus_ownership");
         assert!(guard.contains("root_is_self"), "root metadata decides whether candidates are scanned");
         let root_decision = guard.find("root_is_self").expect("root decision");
         let candidate_scan = guard.find("ownership_children_block").expect("wrapper candidates are checked");

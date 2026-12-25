@@ -73,7 +73,10 @@ describe.each(Object.entries(themes))("%s theme", (_name, t) => {
     expect(contrast(t["on-accent"], t["accent"])).toBeGreaterThanOrEqual(4.5);
     expect(contrast(t["on-accent"], t["accent-strong"])).toBeGreaterThanOrEqual(4.5);
     expect(contrast(t["accent-strong"], t["accent-soft"])).toBeGreaterThanOrEqual(4.5);
-    expect(contrast(t["accent"], t["paper"])).toBeGreaterThanOrEqual(4.5);
+    // Green text also sits on the lower, deeper end of the page gradient.
+    for (const bg of ["paper", "paper-deep"]) {
+      expect(contrast(t["accent"], t[bg]), `accent on ${bg}`).toBeGreaterThanOrEqual(4.5);
+    }
   });
 
   it("practice states: placeholder, selected option and focus ring are readable", () => {
@@ -93,6 +96,16 @@ describe.each(Object.entries(themes))("%s theme", (_name, t) => {
     for (const mark of ["caution-mark", "error-mark", "info-mark"]) {
       expect(contrast(t[mark], t["card"]), mark).toBeGreaterThanOrEqual(3);
     }
+  });
+});
+
+describe("landing panels", () => {
+  // The panels hold light pictures in both themes, so their fill is a literal
+  // copy of the light paper colour instead of the page variable.
+  it("end their gradient on the light paper colour in the light theme", () => {
+    const landing = readFileSync(new URL("../src/features/landing/landing.css", import.meta.url), "utf8");
+    expect(landing.match(/--landing-panel-end: (#[0-9a-f]{6});/)?.[1]).toBe(brandTokens.color.paper);
+    expect(landing.match(/linear-gradient\(180deg, #fffdf9, var\(--landing-panel-end\)\)/g)).toHaveLength(2);
   });
 });
 
