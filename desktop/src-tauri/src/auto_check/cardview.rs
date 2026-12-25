@@ -442,6 +442,9 @@ mod tests {
             meaning: None,
             decision_key: None,
             ipa: None,
+            origin: None,
+            word: None,
+            quiet: false,
         }
     }
 
@@ -511,6 +514,9 @@ Their is many reasons why we should of left earlier.";
             meaning: None,
             decision_key: None,
             ipa: None,
+            origin: None,
+            word: None,
+            quiet: false,
         });
         let groups = sentence_groups(COUNT_TEXT, &suggestions, |_| false);
         assert_eq!(groups.len(), 3, "five fixes are three actionable sentences");
@@ -616,6 +622,9 @@ Their is many reasons why we should of left earlier.";
             meaning: None,
             decision_key: None,
             ipa: None,
+            origin: None,
+            word: None,
+            quiet: false,
         }
     }
 

@@ -227,6 +227,9 @@ mod tests {
             meaning: None,
             decision_key: None,
             ipa: None,
+            origin: None,
+            word: None,
+            quiet: false,
         }
     }
 
@@ -296,6 +299,9 @@ mod tests {
             meaning: None,
             decision_key: None,
             ipa: None,
+            origin: None,
+            word: None,
+            quiet: false,
         };
         let text = "All is well here.";
         let pending = request_for(text, &[clean], 0, |_| false).expect("a group still forms");

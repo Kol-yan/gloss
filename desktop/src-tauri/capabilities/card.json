@@ -14,6 +14,7 @@
     "allow-card-fit",
     "allow-card-hover-enter",
     "allow-card-hover-leave",
+    "allow-card-open-words",
     "allow-card-see-more",
     "allow-open-settings-page",
     "allow-status-retry"

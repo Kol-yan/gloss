@@ -1275,6 +1275,8 @@ struct Reader {
     /// text change in the same field. The webview labels model requests
     /// from this instead of guessing from detach state.
     check_origin: CheckOrigin,
+    /// The field the badge was last shown for: another one starts its first check.
+    badge_field: Option<u64>,
     check_show: Option<windows::WindowShow>,
     overlay_check_show: Option<windows::WindowShow>,
     /// Dismissed suggestions, remembered by content so they do not come
@@ -1405,6 +1407,7 @@ impl Reader {
             projection_sequence: 0,
             check_started: Instant::now(),
             check_trigger: "check-start",
+            badge_field: None,
             check_origin: CheckOrigin::Focus,
             check_show: None,
             overlay_check_show: None,
@@ -4500,6 +4503,11 @@ impl Reader {
         let Some(app) = self.app() else { return };
         match fixes {
             Some(fixes) => {
+                let field = self.field.as_ref().map(|field| field.token);
+                if field.is_some() && self.badge_field != field {
+                    self.badge_field = field;
+                    let _ = app.emit_to("badge", "badge-field", ());
+                }
                 self.place_badge();
                 windows::show_badge(&app, fixes, self.window_show(reason));
                 let _ = app.emit_to("badge", "badge", fixes);
@@ -5062,11 +5070,17 @@ fn marks_for(raw_text: &str, suggestions: &[Suggestion]) -> Vec<Fix> {
     let map = PositionMap::new(raw_text);
     suggestions
         .iter()
-        .filter_map(|suggestion| {
+        .enumerate()
+        .filter(|(_, suggestion)| !suggestion.quiet)
+        .filter_map(|(index, suggestion)| {
             let (start, end) = map.raw_range(suggestion.start, suggestion.end)?;
             let wording = suggestion.source != "local" && suggestion.category != SuggestionCategory::Error;
-            let tone = if wording { Tone::Style } else { Tone::Error };
-            Fix::new(start, end).map(|fix| fix.with_tone(tone))
+            let tone = match suggestion.origin.as_deref() {
+                Some("learning") => Tone::Word,
+                _ if wording => Tone::Style,
+                _ => Tone::Error,
+            };
+            Fix::new(start, end).map(|fix| fix.with_tone(tone).of(index))
         })
         .collect()
 }
@@ -5076,7 +5090,7 @@ fn visible_fixes(marks: &[Fix], offset: usize, visible_range: Option<(usize, usi
     let (from, to) = visible_range.map(|(start, length)| (start, start + length)).unwrap_or((0, units));
     marks
         .iter()
-        .map(|fix| Fix { start: fix.start + offset, end: fix.end + offset, tone: fix.tone })
+        .map(|fix| Fix { start: fix.start + offset, end: fix.end + offset, ..*fix })
         .filter(|fix| fix.end > from && fix.start < to)
         .collect()
 }
@@ -5989,6 +6003,9 @@ mod tests {
                     meaning: None,
                     decision_key: None,
                     ipa: None,
+                    origin: None,
+                    word: None,
+                    quiet: false,
                 });
             }
         }
@@ -6298,6 +6315,9 @@ mod tests {
             meaning: None,
             decision_key: None,
             ipa: None,
+            origin: None,
+            word: None,
+            quiet: false,
         }
     }
 
@@ -6316,8 +6336,8 @@ mod tests {
         assert_eq!(
             marks,
             vec![
-                Fix { start: raw_go, end: raw_go + 2, tone: Tone::Error },
-                Fix { start: raw_their, end: raw_their + 8, tone: Tone::Style },
+                Fix { start: raw_go, end: raw_go + 2, tone: Tone::Error, suggestion: Some(0) },
+                Fix { start: raw_their, end: raw_their + 8, tone: Tone::Style, suggestion: Some(1) },
             ]
         );
         // AI wording is never red, and a correction always is.
@@ -6328,11 +6348,39 @@ mod tests {
     }
 
     #[test]
+    fn a_word_is_dotted_a_quiet_hint_has_no_line_and_each_line_knows_its_suggestion() {
+        let text = "She go home. We move it to later. It is big.";
+        let at = |part: &str| (text.find(part).unwrap(), text.find(part).unwrap() + part.len());
+        let ai = |part: &str, category| {
+            let (start, end) = at(part);
+            Suggestion { source: "ai".into(), ..suggestion(start, end, category) }
+        };
+        let word =
+            Suggestion { origin: Some("learning".into()), ..ai("move it to later", SuggestionCategory::Expression) };
+        let list = [
+            Suggestion { quiet: true, ..ai("home", SuggestionCategory::Expression) },
+            ai("go", SuggestionCategory::Error),
+            word,
+        ];
+        let marks = marks_for(text, &list);
+        assert_eq!(marks.iter().map(|fix| fix.tone).collect::<Vec<_>>(), vec![Tone::Error, Tone::Word]);
+        // Only the second sentence is on screen: its line still opens the
+        // word, not the first suggestion of the list.
+        let shown = visible_fixes(&marks, 0, Some((at("We").0, 21)), text.len());
+        let frame = Rect { x: 0.0, y: 0.0, width: 200.0, height: 40.0 };
+        let layout = underlines::layout(&shown, text.len(), Some(frame), |_| {
+            vec![Rect { x: 10.0, y: 4.0, width: 60.0, height: 16.0 }]
+        });
+        assert_eq!(card_target(&layout, &list, 2).map(|(index, _)| index), Some(2));
+        assert_eq!(layout.lines.len(), 1);
+    }
+
+    #[test]
     fn marks_off_screen_are_not_measured() {
         let marks = [Fix::new(3, 5).unwrap(), Fix::new(400, 410).unwrap(), Fix::new(900, 905).unwrap()];
         // A slice starting at 10 000; the screen shows 10 350..10 700.
         let visible = visible_fixes(&marks, 10_000, Some((10_350, 350)), 11_000);
-        assert_eq!(visible, vec![Fix { start: 10_400, end: 10_410, tone: Tone::Error }]);
+        assert_eq!(visible, vec![Fix { start: 10_400, end: 10_410, tone: Tone::Error, suggestion: None }]);
         // Without a visible range every mark is a candidate.
         assert_eq!(visible_fixes(&marks, 0, None, 1_000).len(), 3);
     }
@@ -6545,6 +6593,9 @@ mod tests {
             meaning: None,
             decision_key: None,
             ipa: None,
+            origin: None,
+            word: None,
+            quiet: false,
         }
     }
 
@@ -7161,6 +7212,7 @@ mod reader_key_window_tests {
                 projection_sequence: 0,
                 check_started: Instant::now(),
                 check_trigger: "check-start",
+                badge_field: None,
                 check_origin: CheckOrigin::Focus,
                 check_show: None,
                 overlay_check_show: None,
@@ -7210,6 +7262,9 @@ mod reader_key_window_tests {
                 meaning: None,
                 decision_key: None,
                 ipa: None,
+                origin: None,
+                word: None,
+                quiet: false,
             };
             reader.field = Some(field.clone());
             reader.suggestions = vec![suggestion];
@@ -7360,6 +7415,9 @@ mod reader_key_window_tests {
                 meaning: None,
                 decision_key: None,
                 ipa: None,
+                origin: None,
+                word: None,
+                quiet: false,
             },
             Suggestion {
                 id: "seen-local".into(),
@@ -7374,6 +7432,9 @@ mod reader_key_window_tests {
                 meaning: None,
                 decision_key: None,
                 ipa: None,
+                origin: None,
+                word: None,
+                quiet: false,
             },
         ];
         fix.stub.seed_fake_text(TEXT);
@@ -7474,6 +7535,9 @@ mod reader_key_window_tests {
             meaning: None,
             decision_key: None,
             ipa: None,
+            origin: None,
+            word: None,
+            quiet: false,
         };
         fix.reader.dismissals.dismiss(&text, &dismissible);
 
@@ -9936,6 +10000,9 @@ mod reader_key_window_tests {
                 meaning: None,
                 decision_key: None,
                 ipa: None,
+                origin: None,
+                word: None,
+                quiet: false,
             };
         let suggestions = vec![
             finding("go-local", "local", 4, 6, "go", "went"),

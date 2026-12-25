@@ -23,21 +23,23 @@ pub const MAX_LINES_PER_FIX: usize = 12;
 pub const HIT_SLOP: f64 = 3.0;
 
 /// The colour of an underline, matching the extension: red for errors and
-/// everything else, blue for style.
+/// everything else, blue for style, dotted teal for a word to learn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Tone {
     #[default]
     Error,
     Style,
+    Word,
 }
 
 impl Tone {
-    /// sRGB of `.line` (#b8402a) and `.line.style` (#3b78b5) in the
+    /// sRGB of `.line` (#b8402a), `.is-ai` (#3b78b5) and `.is-learning` (#0d7a72) in the
     /// extension's stylesheet.
     pub fn rgb(self) -> (u8, u8, u8) {
         match self {
             Tone::Error => (0xb8, 0x40, 0x2a),
             Tone::Style => (0x3b, 0x78, 0xb5),
+            Tone::Word => (0x0d, 0x7a, 0x72),
         }
     }
 }
@@ -49,15 +51,23 @@ pub struct Fix {
     pub start: usize,
     pub end: usize,
     pub tone: Tone,
+    /// Which suggestion the range belongs to. Not every suggestion has a
+    /// line and not every line is on screen, so the place in a list of
+    /// ranges says nothing about it.
+    pub suggestion: Option<usize>,
 }
 
 impl Fix {
     pub fn new(start: usize, end: usize) -> Option<Self> {
-        (end > start).then_some(Self { start, end, tone: Tone::Error })
+        (end > start).then_some(Self { start, end, tone: Tone::Error, suggestion: None })
     }
 
     pub fn with_tone(self, tone: Tone) -> Self {
         Self { tone, ..self }
+    }
+
+    pub fn of(self, suggestion: usize) -> Self {
+        Self { suggestion: Some(suggestion), ..self }
     }
 }
 
@@ -167,6 +177,7 @@ pub fn layout(
         if fix.end > units || fix.start >= fix.end {
             continue;
         }
+        let index = fix.suggestion.unwrap_or(index);
         for rect in line_box(*fix) {
             if !rect.x.is_finite() || !rect.y.is_finite() || rect.width < 0.0 || rect.height <= 0.0 {
                 rejected += 1;

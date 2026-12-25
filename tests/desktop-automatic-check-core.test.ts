@@ -654,6 +654,33 @@ describe("projectCheck on the owner sample", () => {
   });
 });
 
+describe("a word to learn on the Mac", () => {
+  const text = "We have to move the meeting to a later date. She go home.";
+  const original = "move the meeting to a later date";
+  const word: Suggestion = {
+    id: "remote-word", source: "ai", origin: "learning", category: "expression", start: text.indexOf(original), end: text.indexOf(original) + original.length,
+    original, replacement: "postpone the meeting", reason: "One word says it.", meaningChange: false, meaning: "move something to a later date",
+    word: { text: "postpone", rank: 0 },
+  };
+  const fix: Suggestion = {
+    id: "remote-fix", source: "ai", category: "error", start: text.indexOf("go"), end: text.indexOf("go") + 2,
+    original: "go", replacement: "goes", reason: "Verb form.", meaningChange: false, meaning: null,
+  };
+
+  it("comes with the answer of the check, on the Learning tab, beside the mistake, from one request", async () => {
+    const h = harness(() => ({ status: "ready", suggestions: [word, fix], textHash: "h" }));
+    h.emit(LOCAL_CHECK_EVENT, localRequest(text, { elapsedMs: 0 }));
+    await h.flush(); h.advance(1500); await h.flush();
+    const rows = h.publishes().at(-1)?.rows ?? [];
+    expect(rows.map((row) => [row.tab, row.suggestion.replacement])).toEqual([["learning", "postpone the meeting"], ["checks", "goes"]]);
+    // Fix all is for mistakes.
+    expect(h.publishes().at(-1)?.fixableIds).not.toContain("remote-word");
+    h.advance(60_000); await h.flush();
+    expect(h.modelProofreads()).toHaveLength(1);
+    h.stop.dispose();
+  });
+});
+
 describe("a clearer version of a sentence on the Mac", () => {
   const HEAVY = "Due to the fact that the parts were late, we did not start yet.";
   const CLEAR = "The parts were late, so we did not start yet.";

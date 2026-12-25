@@ -544,7 +544,7 @@ export function projectCheck(
   const rows = buildCheckRows(text, merged);
   const checkingIds = new Set<string>();
   for (const row of rows) {
-    const waiting = row.suggestion.source === "ai" && row.suggestion.origin !== "learning"
+    const waiting = row.suggestion.source === "ai"
       && pendingRanges.some((range) => range.start < row.sentenceEnd && range.end > row.sentenceStart);
     if (!waiting) continue;
     checkingIds.add(row.id);

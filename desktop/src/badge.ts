@@ -6,6 +6,7 @@
 import { byId, invoke, listen } from "./bridge";
 import type { StatusLineModel } from "../../src/shared/suggestions/ui/status-line";
 import { NO_TEXT_LABEL } from "../../src/shared/suggestions/ui/badge";
+import { BadgeWait } from "../../src/shared/suggestions/badge-wait";
 import { renderMacBadge } from "./badge-view";
 import { windowStatus, type ProblemView } from "./status-view";
 import { BadgeDrag, type DragLayout, type DragView, type Frame, type Point } from "./badge-drag";
@@ -13,7 +14,13 @@ import { BadgeDrag, type DragLayout, type DragView, type Frame, type Point } fro
 const badge = byId<HTMLButtonElement>("badge");
 let unavailable = false;
 let fixes = 0;
-let checking = false;
+// Typing starts and ends many short waits; the shared rule keeps the ring calm.
+const wait = new BadgeWait(
+  { set: (run, ms) => setTimeout(run, ms), clear: (timer) => clearTimeout(timer as number), now: () => Date.now() },
+  () => {
+    if (!unavailable) render();
+  },
+);
 let problem: boolean | StatusLineModel = false;
 
 // The system tooltip does not show while another app is frontmost, so the
@@ -153,7 +160,7 @@ function render(count?: number) {
   if (count !== undefined) fixes = count;
   if (typeof problem === "object") tip.textContent = problem.text;
   else if (!tip.hidden) hideTip();
-  renderMacBadge(badge, { fixes, checking, problem }, tip);
+  renderMacBadge(badge, { fixes, checking: wait.spinning, problem }, tip);
 }
 
 // The app gives no text to read: a gray badge whose only text is the label
@@ -176,8 +183,15 @@ badge.addEventListener("click", (event) => {
 void listen<number>("badge", (count) => render(count));
 // Rust says whether a model check is still on its way: the ring shows it.
 void listen<boolean>("badge-checking", (value) => {
-  checking = value === true;
-  if (!unavailable) render();
+  const before = wait.spinning;
+  wait.update(value === true);
+  if (!unavailable && wait.spinning !== before) render();
+});
+// Another field: its first check shows at once.
+void listen<null>("badge-field", () => {
+  const before = wait.spinning;
+  wait.reset();
+  if (before && !unavailable) render();
 });
 // A pause or a lasting problem: the dot stays on the ring until it is gone,
 // and the badge says in words what it is.

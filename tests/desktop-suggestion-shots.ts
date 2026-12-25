@@ -246,6 +246,19 @@ async function main(): Promise<void> {
           await send(card, "card-view", JSON.stringify({ token: 0, suggestion: wording }));
           check(((await card.locator("#card").textContent()) ?? "").includes("Improve the wording"), "the card names AI wording");
           await shoot("card", "rewrite-card");
+          const word = entry("word", 0, {
+            source: "ai", origin: "learning", category: "expression", tab: "learning", original: "move the meeting to a later date",
+            replacement: "postpone the meeting", reason: "It says this in one word.", meaning: "move something to a later date",
+            ipa: "/po\u028astˈpo\u028an/", word: { text: "postpone", rank: 0 },
+            sentenceGroup: undefined, sentenceParts: undefined, sentenceCorrected: undefined, sentenceOriginal: undefined,
+          });
+          await send(card, "card-view", JSON.stringify({ token: 0, suggestion: word }));
+          check(((await card.locator("#card").textContent()) ?? "").includes("postpone the meeting"), "the card offers the word in place");
+          await shoot("card", "word-card");
+          await show("panel");
+          await send(panel, "compact-view", JSON.parse(model([word], 0, { counts: { checks: 0, ai: 0, learning: 1 } })));
+          await shoot("panel", "word-window");
+          await show("card");
           await send(card, "card-view", JSON.stringify({ token: 0, suggestion: entry("sentence-0", 0), ...paused }));
           check(((await card.locator(".st-line").textContent()) ?? "").includes("AI paused"), "the card of a device fix says that AI is paused");
           await shoot("card", "ai-paused-card");

@@ -1,4 +1,5 @@
-import { beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { WAIT_STAYS_MS } from "@/shared/suggestions/badge-wait";
 import { badgeAccessibleName } from "@/shared/suggestions/view-model";
 import { El, installDocument } from "./helpers/fake-dom";
 
@@ -33,6 +34,8 @@ async function loadBadge() {
   return { badge, handlers, calls, fire };
 }
 
+afterEach(() => vi.useRealTimers());
+
 beforeEach(() => {
   delete (globalThis as Record<string, unknown>).document;
 });
@@ -44,6 +47,7 @@ it("draws the shared round badge with the count from the shared view model", asy
     "badge-checking",
     "badge-drag-cancel",
     "badge-drag-reset",
+    "badge-field",
     "badge-problem",
     "badge-unavailable",
   ]);
@@ -60,6 +64,7 @@ it("draws the shared round badge with the count from the shared view model", asy
 });
 
 it("shows the checking ring while Rust says a model check is on its way, with the count when there is one", async () => {
+  vi.useFakeTimers();
   const { badge, handlers } = await loadBadge();
   handlers.get("badge")!(2);
   handlers.get("badge-checking")!(true);
@@ -67,7 +72,20 @@ it("shows the checking ring while Rust says a model check is on its way, with th
   expect(badge.queryAll(".gs-badge-arc").length + badge.queryAll(".gs-badge-ring").length).toBeGreaterThan(0);
   expect(badge.queryAll(".gs-badge-num")[0].textContent).toBe("2");
   handlers.get("badge-checking")!(false);
+  await vi.advanceTimersByTimeAsync(WAIT_STAYS_MS);
   expect(badge.getAttribute("data-state")).toBe("count");
+});
+
+it("stops turning at once when the badge moves to another field, whose first check shows at once", async () => {
+  vi.useFakeTimers();
+  const { badge, handlers } = await loadBadge();
+  handlers.get("badge")!(2);
+  handlers.get("badge-checking")!(true);
+  expect(badge.getAttribute("data-state")).toBe("checking");
+  handlers.get("badge-field")!(null);
+  expect(badge.getAttribute("data-state")).toBe("count");
+  handlers.get("badge-checking")!(true);
+  expect(badge.getAttribute("data-state")).toBe("checking");
 });
 
 it("keeps a small dot on the badge while a problem lasts and drops it when the problem is gone", async () => {

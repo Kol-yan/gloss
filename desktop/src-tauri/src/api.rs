@@ -68,6 +68,17 @@ pub struct Suggestion {
     /// it across clients and restarts. Absent on older servers and local fixes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decision_key: Option<String>,
+    /// "learning" for a word the learner is learning; absent for fixes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
+    /// That word and its place in the order words are offered. Only the
+    /// shared check core in the webview reads it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub word: Option<serde_json::Value>,
+    /// Set by the shared check core: the suggestion waits in the window and
+    /// gets no line in the text.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub quiet: bool,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]

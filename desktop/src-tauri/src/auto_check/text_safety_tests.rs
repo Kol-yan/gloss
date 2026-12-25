@@ -23,6 +23,9 @@ fn suggestion(start: usize, end: usize, original: &str) -> Suggestion {
         meaning: None,
         decision_key: None,
         ipa: None,
+        origin: None,
+        word: None,
+        quiet: false,
     }
 }
 

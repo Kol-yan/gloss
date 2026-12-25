@@ -26,6 +26,9 @@ export function renderMacCard(host: Element, view: CardViewModel, send: Send): v
     dismiss: () => {
       void send("card_dismiss", { token: view.token });
     },
+    openWords: () => {
+      void send("card_open_words");
+    },
     seeMore: () => {
       void send("card_see_more", { token: view.token });
     },
