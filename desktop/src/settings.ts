@@ -11,6 +11,7 @@ import {
 } from "./learning-journal";
 import { accessLine, accessSectionTip, checkAsYouTypeNote, extensionLinkLabel, permissionView, shortcutProblemRows, updateNote, versionDetails, versionLine, windowNotice } from "./general-view";
 import { createLoginSwitch } from "./login-switch";
+import { createDictionaryPage } from "./dictionary-page";
 import { markSection } from "./section-dots";
 import { installTips } from "./tips";
 import { statusLineFor, statusRowHtml, type StatusLineModel } from "../../src/shared/suggestions/ui/status-line";
@@ -81,6 +82,11 @@ const login = createLoginSwitch({
   toggle: byId<HTMLElement>("login-toggle"),
   problem: byId<HTMLElement>("login-problem"),
 });
+
+const appearance = byId<HTMLElement>("appearance");
+const appearanceProblem = byId<HTMLElement>("appearance-problem");
+// Dictation without a key: "Start dictation" in the menu still works.
+const DICTATION_OFF = "Off";
 
 let os = "";
 let latestOverview: Overview | null = null;
@@ -192,6 +198,13 @@ function renderShortcutProblems() {
   markSection("shortcuts", broken.length > 0);
 }
 
+// Without a key there is nothing to explain, record or limit here.
+function showDictationDetails(shown: boolean) {
+  for (const id of ["dictation-how", "dictation-key-hint", "dictation-length", "dictation-limit"]) {
+    byId<HTMLElement>(id).toggleAttribute("hidden", !shown);
+  }
+}
+
 function render(overview: Overview) {
   latestOverview = overview;
   // The engine can answer later than this window opens.
@@ -202,15 +215,17 @@ function render(overview: Overview) {
   const permission = permissionView(overview);
   const mac = permission.macos;
   learningJournal.toggleAttribute("hidden", !mac);
+  const dictationOff = overview.settings.dictationShortcut === DICTATION_OFF;
   for (const option of dictationShortcut.options) {
-    if (option.value !== "custom") {
+    if (option.value !== "custom" && option.value !== DICTATION_OFF) {
       option.disabled = !mac;
       option.hidden = !mac;
     }
   }
-  dictationShortcut.value = isPhysicalKey && mac ? overview.settings.dictationShortcut : "custom";
-  dictationKey.dataset.value = isPhysicalKey ? "" : overview.settings.dictationShortcut;
+  dictationShortcut.value = dictationOff || (isPhysicalKey && mac) ? overview.settings.dictationShortcut : "custom";
+  dictationKey.dataset.value = isPhysicalKey || dictationOff ? "" : overview.settings.dictationShortcut;
   dictationKey.hidden = dictationShortcut.value !== "custom";
+  showDictationDetails(!dictationOff);
   if (!recording) {
     checkKey.textContent = keys(overview.settings.checkShortcut);
     dictationKey.textContent = dictationKey.dataset.value
@@ -218,7 +233,14 @@ function render(overview: Overview) {
       : "Record a combination";
   }
   generalCheckKey.textContent = keys(overview.settings.checkShortcut);
-  generalDictationKey.textContent = keys(overview.settings.dictationShortcut);
+  generalDictationKey.textContent = dictationOff ? "" : keys(overview.settings.dictationShortcut);
+  generalDictationKey.toggleAttribute("hidden", dictationOff);
+  byId<HTMLElement>("general-dictation-off").toggleAttribute("hidden", !dictationOff);
+  const dictationTip = dictationOff ? "Choose Start dictation in the menu bar." : "Tap to start or stop, or hold while speaking.";
+  byId<HTMLElement>("dictation-about").setAttribute("aria-label", dictationTip);
+  byId<HTMLElement>("dictation-about-text").textContent = dictationTip;
+  const look = overview.settings.appearance ?? "system";
+  for (const choice of appearance.querySelectorAll<HTMLInputElement>("input")) choice.checked = choice.value === look;
   dictationMaxDuration.value = String(overview.settings.dictationMaxDurationMinutes);
   dictationLimit.textContent = `Up to ${overview.settings.dictationMaxDurationMinutes} minutes per recording. The server may set a shorter limit.`;
   renderShortcutProblems();
@@ -239,17 +261,19 @@ function render(overview: Overview) {
   accessibilityAbout.setAttribute("aria-label", sectionTip);
   accessibilityAboutText.textContent = sectionTip;
   const mic = permission.microphone;
-  microphoneRow.toggleAttribute("hidden", !mac || mic === "none");
+  // Without a dictation key nobody is asked for the microphone here. "Start
+  // dictation" in the menu asks by itself when it is used.
+  microphoneRow.toggleAttribute("hidden", !mac || mic === "none" || dictationOff);
   microphoneAllowed.toggleAttribute("hidden", mic !== "allowed");
   microphoneNotAsked.toggleAttribute("hidden", mic !== "notAsked");
   microphone.toggleAttribute("hidden", mic !== "unknown");
   // The problem brings its own "?"; the row keeps one.
   microphoneAbout.toggleAttribute("hidden", mic === "off");
-  showProblem(microphoneProblem, mac && mic === "off" ? statusLineFor({ kind: "permission_off", permission: "microphone" }) : null);
+  showProblem(microphoneProblem, mac && mic === "off" && !dictationOff ? statusLineFor({ kind: "permission_off", permission: "microphone" }) : null);
   permissionsCard.toggleAttribute("hidden", !mac);
   // Access to some apps can be the person's own choice: the row says it, and
   // no red dot stays on the page for it.
-  markSection("general", mac && (permission.accessibility === "off" || mic === "off"));
+  markSection("general", mac && (permission.accessibility === "off" || (mic === "off" && !dictationOff)));
   updatesRow.toggleAttribute("hidden", !mac);
   checkForUpdates.checked = overview.settings.checkForUpdates !== false;
   updatesNote.textContent = updateNote(overview);
@@ -284,7 +308,7 @@ function render(overview: Overview) {
   checkAsYouType.closest(".setting-row")?.toggleAttribute("hidden", !mac);
   version.textContent = versionLine(overview);
   engineVersion.textContent = overview.engineVersion ? `Engine ${overview.engineVersion}` : "";
-  dictationUnavailableNote.hidden = mac;
+  dictationUnavailableNote.hidden = mac || dictationOff;
   checkUnavailableNote.hidden = !mac || permission.accessibility !== "off";
 }
 
@@ -323,6 +347,22 @@ async function syncCheckLanguages(next?: string[]) {
 
 showCheckLanguages();
 window.addEventListener("focus", () => void syncCheckLanguages());
+
+// A word added in the browser or on a card shows up here too.
+const dictionaryPage = createDictionaryPage({
+  form: byId<HTMLFormElement>("dictionary-form"),
+  input: byId<HTMLInputElement>("dictionary-word"),
+  list: byId<HTMLElement>("dictionary-words"),
+  empty: byId<HTMLElement>("dictionary-empty"),
+  problem: byId<HTMLElement>("dictionary-problem"),
+  load: () => aiApi.dictionary(),
+  change: (change) => aiApi.changeDictionary(change),
+  onWords: (words) => automaticCheck.setDictionary(words),
+});
+void dictionaryPage.refresh();
+window.addEventListener("focus", () => void dictionaryPage.refresh());
+void listen<null>("engine-ready", () => void dictionaryPage.refresh());
+void listen<string[]>("dictionary-changed", (words) => dictionaryPage.show(words));
 
 function selectedDictationShortcut(): string | null {
   if (dictationShortcut.value === "custom") {
@@ -533,6 +573,18 @@ checkAsYouType.addEventListener("change", () => {
   void invoke<Overview>("set_check_as_you_type", { enabled: checkAsYouType.checked }).then(render, () => undefined);
 });
 
+let appearanceWanted: string | null = null;
+function saveAppearance(value: string) {
+  appearanceWanted = value;
+  showProblem(appearanceProblem, null);
+  void invoke<Overview>("set_appearance", { appearance: value }).then(render, (failure) => {
+    if (latestOverview) render(latestOverview);
+    showProblem(appearanceProblem, statusLineFor({ kind: "not_saved", reason: errorMessage(failure) }));
+  });
+}
+appearance.addEventListener("change", (event) => saveAppearance((event.target as HTMLInputElement).value));
+onProblemAction(appearanceProblem, () => { if (appearanceWanted) saveAppearance(appearanceWanted); });
+
 checkForUpdates.addEventListener("change", () => {
   updatesError.textContent = "";
   void invoke<Overview>("set_check_for_updates", { enabled: checkForUpdates.checked }).then(render, (failure) => {
@@ -683,6 +735,7 @@ dictationShortcut.addEventListener("change", () => {
   renderShortcutProblems();
   dictationKey.hidden = dictationShortcut.value !== "custom";
   if (dictationShortcut.value === "custom") {
+    showDictationDetails(true);
     if (!dictationKey.dataset.value) dictationKey.textContent = "Record a combination";
     return;
   }

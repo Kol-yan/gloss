@@ -76,7 +76,7 @@ function buildFixtures(fix) {
     newVersion: fix.newVersion || null, versionChecked: true,
     problem: fix.refusedKey ? { kind: "key_rejected", provider: fix.refusedKey, target: null } : null, currentProgram: "Notes",
     settings: { serverUrl: "http://127.0.0.1:61274", checkShortcut: "Control+Alt+G", dictationShortcut: fix.dictationShortcut || "RightControl",
-      dictationMaxDurationMinutes: 15, checkAsYouType: true, checkForUpdates: !fix.updatesOff, disabledPrograms: [] },
+      dictationMaxDurationMinutes: 15, checkAsYouType: true, checkForUpdates: !fix.updatesOff, appearance: fix.appearance || "system", disabledPrograms: [] },
     account: { signedIn: true, displayName: "Example", accessMode: "byok", aiEnabled: true,
       checks: null, dictationSeconds: null, notice: fix.newerData || fix.notice || null, remembered: true, shortcutPressed: false },
   };
@@ -277,6 +277,8 @@ async function main(): Promise<void> {
             out.allowVisible = seen(document.querySelector("#microphone-problem .st-action"), null);
           } else if (state === "general-microphone-not-asked") {
             out.microphone = vis("#microphone-not-asked") && !vis("#microphone-problem") && !vis("#microphone-allowed") ? "notAsked" : "fail:notAsked";
+          } else if (state === "general-dictation-off") {
+            out.microphone = vis("#microphone-row") ? "fail:shown" : "hidden";
           } else {
             out.microphone = vis("#microphone-allowed") && !vis("#microphone-problem") && !vis("#microphone") ? "allowed" : "fail:allowed";
           }
@@ -339,7 +341,7 @@ async function main(): Promise<void> {
           const adv = document.querySelector("#advanced");
           if (state === "general") out.advancedClosed = adv && adv.hasAttribute("open") ? "fail" : true;
           const keys = Array.from(document.querySelectorAll(".keycap")).map((el) => (el.textContent || "").trim());
-          out.keycaps = keys.includes("⌃⌥G") && keys.includes("Right Control") ? keys.join("|") : "fail:" + keys.join("|");
+          out.keycaps = keys.includes("⌃⌥G") && (keys.includes("Right Control") || state === "general-dictation-off") ? keys.join("|") : "fail:" + keys.join("|");
           if (state === "general-advanced") {
             const addr = document.querySelector("#server");
             out.addressUncut = addr && addr.scrollWidth <= addr.clientWidth + 1 ? true : "fail:" + (addr ? addr.scrollWidth + "/" + addr.clientWidth : "-1");
@@ -406,6 +408,12 @@ async function main(): Promise<void> {
             if (method === "PUT") fix.languages = body.languages;
             return JSON.stringify({ languages: fix.languages || ["en"] });
           }
+          if (reqPath === "/api/ai-settings/dictionary") {
+            if (method === "POST" && fix.dictionaryDown) throw "gloss did not answer.";
+            const words = (fix.words || []).filter((word) => !(body && body.remove || []).includes(word)).concat(body && body.add || []);
+            fix.words = words;
+            return JSON.stringify({ id: "mac", words });
+          }
           if (method === "GET" && reqPath === "/api/ai-settings") return JSON.stringify({ providers: data.providers, tasks: data.tasks });
           if (method === "GET" && reqPath === "/api/ai-settings/usage") return JSON.stringify({ month: "2026-12",
             rows: [{ provider: "groq", providerName: "Groq", costMicros: 40000, requests: 24, priceUnknown: true, unpricedRequests: 2 },
@@ -444,7 +452,8 @@ async function main(): Promise<void> {
     const states = [
       "models-writing", "models-practice", "models-dictation", "models-tab-tip", "models-chosen-failed", "models-failed-long-name",
       "models-other-tab-failed", "models-fallback-failed", "general-models-failed", "general-both-off", "general-update",
-      "providers-key-refused", "shortcuts", "shortcuts-taken", "shortcuts-taken-both",
+      "providers-key-refused", "shortcuts", "shortcuts-off", "general-dictation-off", "general-appearance-dark", "general-appearance-tip",
+      "dictionary", "dictionary-empty", "dictionary-not-a-word", "dictionary-not-saved", "dictionary-tip", "shortcuts-taken", "shortcuts-taken-both",
       "picker-open", "picker-scrolled", "picker-search", "picker-search-empty", "picker-long-name",
       "picker-loading", "picker-failed", "picker-preset-row", "picker-preset-field", "picker-preset-error",
       "picker-dictation", "fallback-set", "fallback-open", "fallback-tip", "fallback-needs-provider", "models-empty",
@@ -482,6 +491,10 @@ async function main(): Promise<void> {
         if (state === "providers-key-refused") fix.refusedKey = "Groq";
         if (state.startsWith("shortcuts-taken")) fix.shortcutError = "That shortcut is already used by another app. Choose a different one.";
         if (state === "shortcuts-taken-both") fix.dictationShortcut = "Control+Alt+D";
+        if (state === "shortcuts-off" || state === "general-dictation-off") { fix.dictationShortcut = "Off"; fix.microphone = "missing"; }
+        if (state === "general-appearance-dark") fix.appearance = "dark";
+        if (state.startsWith("dictionary") && state !== "dictionary-empty") fix.words = ["Figma", "Kubernetes", "Vercel"];
+        if (state === "dictionary-not-saved") fix.dictionaryDown = true;
         if (state === "models-empty") fix.noKeys = true;
         if (state.endsWith("-newer-data")) {
           fix.newerData = "A newer version of gloss created your saved data. Install the latest gloss to open it. Nothing was changed.";
@@ -555,10 +568,31 @@ async function interact(page: import("playwright").Page, state: string): Promise
       await page.locator(".prow .st-line").first().waitFor();
       break;
     case "shortcuts":
+    case "shortcuts-off":
     case "shortcuts-taken":
     case "shortcuts-taken-both":
       await page.locator('[data-nav="shortcuts"]').click();
       await page.locator("#check-key").waitFor();
+      break;
+    case "general-dictation-off":
+    case "general-appearance-dark": break;
+    case "general-appearance-tip":
+      await page.locator("#appearance").scrollIntoViewIfNeeded();
+      await page.locator('.setting-row:has(#appearance) .q').focus();
+      break;
+    case "dictionary":
+    case "dictionary-empty":
+    case "dictionary-not-a-word":
+    case "dictionary-not-saved":
+    case "dictionary-tip":
+      await page.locator('[data-nav="dictionary"]').click();
+      await page.locator(state === "dictionary-empty" ? "#dictionary-empty" : "#dictionary-words li").first().waitFor();
+      if (state === "dictionary-tip") await page.locator('[data-page="dictionary"] .q').first().focus();
+      if (state === "dictionary-not-a-word" || state === "dictionary-not-saved") {
+        await page.locator("#dictionary-word").fill(state === "dictionary-not-saved" ? "Notion" : "two words");
+        await page.locator("#dictionary-word").press("Enter");
+        await page.locator("#dictionary-problem .st-line").waitFor();
+      }
       break;
     case "models-other-tab-failed": await models("dictation"); break;
     case "models-fallback-failed": await models("writing"); break;

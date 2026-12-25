@@ -16,11 +16,14 @@ export interface QuotaState {
 export interface Settings {
   serverUrl: string;
   checkShortcut: string;
+  /** "Off" when dictation starts only from the menu. */
   dictationShortcut: string;
   dictationMaxDurationMinutes: 5 | 15 | 30;
   checkAsYouType: boolean;
   /** Ask GitHub once a day whether a newer version is out. */
   checkForUpdates?: boolean;
+  /** Light or dark for every window; "system" follows macOS. */
+  appearance?: "system" | "light" | "dark";
   disabledPrograms: string[];
 }
 

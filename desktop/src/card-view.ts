@@ -4,6 +4,7 @@
 // exact JSON Rust sends.
 import { renderSuggestionCard, type SuggestionView } from "../../src/shared/suggestions/ui/suggestion-card";
 import type { ProblemView } from "./status-view";
+import { addWord } from "./add-word";
 import { appendWindowStatus } from "./window-status";
 import { macKind, mayAccept, type MacEntry } from "./window-model";
 
@@ -14,7 +15,7 @@ export type CardViewModel = ProblemView & {
 
 export type Send = (command: string, args?: Record<string, unknown>) => unknown;
 
-export function renderMacCard(host: Element, view: CardViewModel, send: Send): void {
+export function renderMacCard(host: Element, view: CardViewModel, send: Send, fit?: () => void): void {
   const suggestion = { ...view.suggestion, kind: macKind(view.suggestion) };
   renderSuggestionCard(host, suggestion, {
     // The sentence is the accept button (click to accept). While the model
@@ -28,6 +29,9 @@ export function renderMacCard(host: Element, view: CardViewModel, send: Send): v
     },
     openWords: () => {
       void send("card_open_words");
+    },
+    addToDictionary: () => {
+      void addWord(host, suggestion.original ?? "", send, fit);
     },
     seeMore: () => {
       void send("card_see_more", { token: view.token });

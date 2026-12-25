@@ -322,6 +322,7 @@ fn connect_local_session(app: &AppHandle) {
                 log::warn!("[gloss] provider keys could not be restored from the Mac Keychain");
             }
         }
+        commands::send_appearance(&app);
         state::refresh_account(&app).await;
         auto_check::runtime::start(&app);
     });
@@ -584,6 +585,8 @@ pub fn run() {
             windows::start_presence_listener();
 
             let handle = app.handle().clone();
+            // Before the first window opens, so none of them changes colour.
+            handle.set_theme(handle.state::<AppState>().settings().appearance.theme());
             tray::build(&handle)?;
             log::info!("[gloss] menu bar icon ready after {} ms", launched.elapsed().as_millis());
             shortcuts::register_saved(&handle);
@@ -653,6 +656,8 @@ pub fn run() {
             commands::badge_click,
             commands::card_accept,
             commands::card_dismiss,
+            commands::add_dictionary_word,
+            commands::set_appearance,
             commands::card_undo,
             commands::card_see_more,
             commands::card_open_words,

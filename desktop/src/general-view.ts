@@ -66,7 +66,7 @@ export function shortcutProblemRows(
   overview: Pick<Overview, "shortcutError" | "settings">,
 ): Array<"check" | "dictation"> {
   if (!overview.shortcutError) return [];
-  return ["RightCommand", "RightOption", "RightControl"].includes(overview.settings.dictationShortcut)
+  return ["RightCommand", "RightOption", "RightControl", "Off"].includes(overview.settings.dictationShortcut)
     ? ["check"] : ["check", "dictation"];
 }
 
@@ -109,14 +109,15 @@ export function permissionView(
 
 // The line in the "Access to your apps" row; null when every app is allowed.
 export function accessLine(
-  overview: Pick<Overview, "os" | "accessibility" | "accessSection">, settingsFailed: boolean,
+  overview: Pick<Overview, "os" | "accessibility" | "accessSection"> & { settings?: Pick<Overview["settings"], "dictationShortcut"> }, settingsFailed: boolean,
 ): StatusLineModel | null {
   if (overview.os !== "macos") return null;
+  const dictationKey = overview.settings?.dictationShortcut !== "Off";
   switch (permissionView(overview).accessibility) {
     case "allowed": return null;
-    case "some": return statusLineFor({ kind: "permission_partial" });
+    case "some": return statusLineFor({ kind: "permission_partial", dictationKey });
     case "off": return statusLineFor({
-      kind: "permission_off", permission: "accessibility", settingsFailed, section: overview.accessSection,
+      kind: "permission_off", permission: "accessibility", settingsFailed, section: overview.accessSection, dictationKey,
     });
   }
 }

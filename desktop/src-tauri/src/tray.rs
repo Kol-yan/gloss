@@ -327,11 +327,7 @@ fn menu_content(app: &AppHandle) -> MenuContent {
         (false, _) if starting => "Starting\u{2026}".to_string(),
         (false, _) => "Not signed in".to_string(),
     };
-    let dictate_text = if recording {
-        format!("Stop dictation (tap or hold {})", shortcuts::label(&stored.dictation_shortcut))
-    } else {
-        format!("Start dictation (tap or hold {})", shortcuts::label(&stored.dictation_shortcut))
-    };
+    let dictate_text = dictate_text(recording, &stored.dictation_shortcut);
     let app_menu = front_app_menu(front.as_deref(), &stored);
     MenuContent {
         words: crate::daily_words::visible_word_rows(&words),
@@ -710,6 +706,16 @@ pub(crate) fn open_local_page(app: &AppHandle, path: &str) {
     windows::open_local_page(app, path);
 }
 
+/// The dictation row. Without a key it promises none.
+fn dictate_text(recording: bool, shortcut: &str) -> String {
+    let action = if recording { "Stop dictation" } else { "Start dictation" };
+    if settings::dictation_key_is_off(shortcut) {
+        action.into()
+    } else {
+        format!("{action} (tap or hold {})", shortcuts::label(shortcut))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -735,6 +741,13 @@ mod tests {
             check_shortcut: "Cmd+Shift+K".into(),
             new_version: None,
         }
+    }
+
+    #[test]
+    fn the_dictation_row_stays_without_a_key() {
+        assert_eq!(dictate_text(false, "RightCommand"), "Start dictation (tap or hold Right Command)");
+        assert_eq!(dictate_text(false, "Off"), "Start dictation");
+        assert_eq!(dictate_text(true, "Off"), "Stop dictation");
     }
 
     #[test]

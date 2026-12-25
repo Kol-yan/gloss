@@ -19,6 +19,8 @@ pub const DEFAULT_CHECK_SHORTCUT: &str = "Control+Alt+G";
 pub const RIGHT_COMMAND_DICTATION: &str = "RightCommand";
 pub const RIGHT_OPTION_DICTATION: &str = "RightOption";
 pub const RIGHT_CONTROL_DICTATION: &str = "RightControl";
+/// No dictation key at all. Dictation still starts from the menu.
+pub const DICTATION_OFF: &str = "Off";
 pub const DEFAULT_DICTATION_SHORTCUT: &str =
     if cfg!(target_os = "macos") { RIGHT_COMMAND_DICTATION } else { "Control+Alt+D" };
 pub const DEFAULT_DICTATION_MAX_DURATION_MINUTES: u16 = 15;
@@ -44,6 +46,46 @@ pub const DEFAULT_DISABLED_PROGRAMS: &[&str] = &[];
 /// How long "Turn off in <app> for 1 hour" lasts, in seconds.
 pub const SNOOZE_SECONDS: u64 = 3600;
 
+/// Light or dark, for every window of the app and for Practice in the browser.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Appearance {
+    /// Whatever macOS uses at the moment.
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+impl Appearance {
+    /// What the windows are asked to show; `None` follows the system.
+    pub fn theme(self) -> Option<tauri::Theme> {
+        match self {
+            Self::System => None,
+            Self::Light => Some(tauri::Theme::Light),
+            Self::Dark => Some(tauri::Theme::Dark),
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::System => "system",
+            Self::Light => "light",
+            Self::Dark => "dark",
+        }
+    }
+}
+
+/// A value this version does not know follows the system and never costs the
+/// person the rest of the settings file.
+fn deserialize_appearance<'de, D>(deserializer: D) -> Result<Appearance, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).unwrap_or_default())
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
@@ -63,6 +105,8 @@ pub struct Settings {
     /// Ask GitHub once a day whether a newer version is out.
     #[serde(default = "default_true")]
     pub check_for_updates: bool,
+    #[serde(default, deserialize_with = "deserialize_appearance")]
+    pub appearance: Appearance,
     /// Display names of programs where automatic checks stay off.
     #[serde(default = "default_disabled_programs")]
     pub disabled_programs: Vec<String>,
@@ -111,6 +155,7 @@ impl Default for Settings {
             dictation_max_duration_minutes: DEFAULT_DICTATION_MAX_DURATION_MINUTES,
             check_as_you_type: true,
             check_for_updates: true,
+            appearance: Appearance::default(),
             disabled_programs: default_disabled_programs(),
             disabled_until: Default::default(),
             badge_places: Default::default(),
@@ -170,6 +215,11 @@ fn normalize_badge_places(places: &mut BTreeMap<String, String>) {
 
 pub fn default_dictation_shortcut() -> String {
     DEFAULT_DICTATION_SHORTCUT.to_owned()
+}
+
+/// Whether dictation has no key and starts only from the menu.
+pub fn dictation_key_is_off(shortcut: &str) -> bool {
+    shortcut.trim().eq_ignore_ascii_case(DICTATION_OFF)
 }
 
 pub fn valid_dictation_max_duration(minutes: u16) -> bool {
@@ -485,6 +535,7 @@ mod tests {
 
         let custom = Settings {
             check_for_updates: false,
+            appearance: Appearance::Dark,
             server_url: "https://gloss.example".into(),
             check_shortcut: "Alt+Shift+K".into(),
             dictation_shortcut: default_dictation_shortcut(),
@@ -724,6 +775,32 @@ mod tests {
         assert_eq!(settings.badge_places.len(), MAX_SAVED_PLACES);
         assert_eq!(settings.badge_place(&format!("com.example.app{:04}", MAX_SAVED_PLACES + 4)), Some(Spot::FieldLeft));
         assert!(!settings.set_badge_place(&"x".repeat(600), Some(Spot::FieldLeft)));
+    }
+
+    #[test]
+    fn appearance_is_saved_and_an_unknown_one_follows_the_system() {
+        let dir = TempStoreDir::new("appearance");
+        let store = SettingsStore::new(dir.path());
+        assert_eq!(store.load().appearance, Appearance::System);
+        store.save(&Settings { appearance: Appearance::Dark, ..Settings::default() }).unwrap();
+        assert_eq!(SettingsStore::new(dir.path()).load().appearance, Appearance::Dark);
+
+        let odd: Settings = serde_json::from_str(r#"{"appearance":"sepia","checkShortcut":"Control+Alt+K"}"#).unwrap();
+        assert_eq!(odd.appearance, Appearance::System);
+        assert_eq!(odd.check_shortcut, "Control+Alt+K", "the other settings stay");
+        assert_eq!(serde_json::to_value(Appearance::Light).unwrap(), Appearance::Light.name());
+        assert_eq!(Appearance::System.theme(), None);
+        assert_eq!(Appearance::Dark.theme(), Some(tauri::Theme::Dark));
+    }
+
+    #[test]
+    fn a_dictation_key_that_is_off_stays_off_after_a_restart() {
+        let dir = TempStoreDir::new("dictation-off");
+        let saved = Settings { dictation_shortcut: DICTATION_OFF.into(), ..Settings::default() };
+        SettingsStore::new(dir.path()).save(&saved).unwrap();
+        let loaded = SettingsStore::new(dir.path()).load();
+        assert!(dictation_key_is_off(&loaded.dictation_shortcut));
+        assert!(!dictation_key_is_off(&Settings::default().dictation_shortcut));
     }
 
     /// The file as the previous build writes it, every choice changed from its

@@ -17,8 +17,8 @@ import { fallbackTaskFromSettingsPage } from "../../src/shared/suggestions/ui/fa
 import { STATUS_GOOD_NEWS_MS } from "../../src/shared/suggestions/ui/status-line";
 import { LOCAL_NO_KEY, LOCAL_PROVIDER, sameModelId, type AiSettingsView, type AiTask, type AiUsageView } from "../../src/shared/ai-settings";
 
-type Page = "general" | "shortcuts" | "blocklist" | "models" | "providers" | "usage";
-const PAGES: readonly Page[] = ["general", "shortcuts", "blocklist", "models", "providers", "usage"];
+type Page = "general" | "shortcuts" | "dictionary" | "blocklist" | "models" | "providers" | "usage";
+const PAGES: readonly Page[] = ["general", "shortcuts", "dictionary", "blocklist", "models", "providers", "usage"];
 const TEST_NOT_RUN = "The test could not run right now";
 const LOAD_FAILED = "Could not load your settings. Check that the server is running.";
 
@@ -223,7 +223,7 @@ function show(next: Page) {
     if (on) button.setAttribute("aria-current", "page"); else button.removeAttribute("aria-current");
   }
   for (const section of plainPages) section.hidden = section.dataset.page !== next;
-  if (root) root.hidden = next === "general" || next === "shortcuts" || next === "blocklist";
+  if (root) root.hidden = plainPages.some((section) => section.dataset.page === next);
   if (next === "usage") void refreshUsage();
   if (next === "models" || next === "providers") void refresh();
   render();

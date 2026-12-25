@@ -5,7 +5,9 @@
 // `src/lib.rs` and into the capability of each window that calls it.
 // Included by `build.rs` and by the permission tests in `src/windows.rs`.
 pub const APP_COMMANDS: &[&str] = &[
+    "add_dictionary_word",
     "ai_settings_request",
+    "set_appearance",
     "allow_access",
     "badge_click",
     "badge_drag_begin",

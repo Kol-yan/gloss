@@ -33,6 +33,7 @@
     "allow-save-dictation-settings",
     "allow-save-disabled-programs",
     "allow-save-shortcuts",
+    "allow-set-appearance",
     "allow-set-check-as-you-type",
     "allow-set-check-for-updates",
     "allow-set-open-at-login",

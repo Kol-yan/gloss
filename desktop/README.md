@@ -9,6 +9,10 @@ on your computer:
   (Control+Option+G; Ctrl+Alt+G on Windows and Linux). A small panel shows the
   suggestions from your gloss server; **Apply** pastes the corrected text over
   your selection.
+- **Dictionary.** Words gloss must not mark, on this Mac and in your browser:
+  **Settings → Dictionary**, or **Add to dictionary** on a spelling fix.
+- **Appearance.** System, Light or Dark for every window, and for Practice in
+  the browser (**Settings → General**).
 - **Push-to-talk dictation.** Hold the **right Command** key (`⌘` on the right
   of the keyboard), speak, and let go. The cleaned-up text (punctuation added,
   fillers removed, your words unchanged) is pasted where you are typing. A
@@ -276,6 +280,9 @@ desktop/
   ones, and never chooses an edit flagged as changing the meaning. Before
   pasting, the app returns focus to the app you came from and, where the
   Accessibility API can tell, checks that the same text is still selected.
+- **Dictation without a key.** With **Off** in **Settings → Shortcuts** no key
+  is watched, and the microphone is not asked for until you choose **Start
+  dictation** in the menu.
 - **Dictation.** The default microphone is recorded at its own rate, mixed
   to mono, resampled to 16 kHz and sent to `POST /api/speech/dictate`, the
   route that adds the word-preserving clean-up. (`/api/speech/transcribe` is

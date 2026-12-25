@@ -554,6 +554,53 @@ label {
 
 /* Settings: the programs where gloss is off. */
 
+.settings main[data-page="dictionary"] .title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.settings .add-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.settings .add-row input::placeholder {
+  color: var(--ink-muted);
+  opacity: 1;
+}
+
+.settings .add-row input {
+  flex: 1;
+  min-width: 0;
+}
+
+.settings ul.dictionary-words {
+  display: block;
+  margin: 0;
+  padding: 4px 16px;
+  list-style: none;
+}
+
+.settings .dictionary-words li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 42px;
+  font-weight: 600;
+}
+
+.settings .dictionary-words li + li {
+  border-top: 1px solid var(--line-soft);
+}
+
+.settings .dictionary-words span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .settings .disabled-programs {
   display: grid;
   gap: 0.55rem;

@@ -18,6 +18,7 @@ import {
   type CheckRow,
   type CheckSuggestion,
 } from "../../src/shared/writing/check-pipeline";
+import { respectDictionary } from "../../src/shared/writing/dictionary";
 import type { SentenceRange } from "../../src/shared/writing/types";
 import { checkLanguagesFromRevision } from "../../src/shared/writing/check-languages";
 import { splitSentences, type Sentence } from "../../src/shared/writing/text";
@@ -469,6 +470,9 @@ export function parseProofreadOutcome(value: unknown): ProofreadOutcome {
 /** How often the attached field re-reads the check-memory state while it
  * shows model fixes, so a dismissal made elsewhere hides within this long. */
 export const DECISIONS_POLL_MS = 10_000;
+/** The dictionary is read again at most this often while the person writes, so
+ * a word added in the browser counts here too. */
+export const DICTIONARY_READ_MS = 5_000;
 
 export type CheckMemoryStateAnswer = { textEpoch: number; decisionsRevision: number; settingsRevision?: string };
 export type CheckMemoryDismissedAnswer = CheckMemoryStateAnswer & { keys: string[] };
@@ -539,8 +543,9 @@ export function projectCheck(
   model: readonly Suggestion[],
   pendingRanges: readonly SentenceRange[],
   dismissed?: (suggestion: Suggestion) => boolean,
+  dictionary: readonly string[] = [],
 ): CheckProjection {
-  const merged = mergeCheckSuggestions(text, locals, model, dismissed);
+  const merged = mergeCheckSuggestions(text, locals, model, dismissed, dictionary);
   const rows = buildCheckRows(text, merged);
   const checkingIds = new Set<string>();
   for (const row of rows) {
@@ -595,6 +600,8 @@ export type AutomaticCheckDeps = {
   listen: <T>(event: string, handler: (payload: T) => void) => Promise<() => void>;
   createWorker: () => CheckWorker;
   timers?: Partial<CheckTimers>;
+  /** The learner's dictionary as gloss on this Mac has it; null when it did not answer. */
+  readDictionary?: () => Promise<readonly string[] | null>;
 };
 
 const browserTimers: CheckTimers = {
@@ -646,7 +653,11 @@ type Scope = {
 
 /** Starts the Mac check in the settings webview. Returns a handle whose
  * dispose stops the worker and the listeners. */
-export function startAutomaticCheck(deps: AutomaticCheckDeps): { dispose(): void; settingsChanged(): void } {
+export function startAutomaticCheck(deps: AutomaticCheckDeps): {
+  dispose(): void;
+  settingsChanged(): void;
+  setDictionary(words: readonly string[]): void;
+} {
   const timers: CheckTimers = { ...browserTimers, ...deps.timers };
   const gate = createGenerationGate();
   const report = (state: LocalCheckReport) => {
@@ -666,6 +677,8 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): { dispose(): void
   let disposed = false;
   let settingsReadAt: number | null = null;
   let settingsReading = false;
+  let dictionary: readonly string[] = [];
+  let dictionaryReadAt: number | null = null;
 
   const call = <T>(command: string, args: Record<string, unknown>): Promise<T> => {
     try {
@@ -741,6 +754,22 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): { dispose(): void
     } finally {
       settingsReading = false;
     }
+  }
+
+  function setDictionary(words: readonly string[]): void {
+    if (disposed || JSON.stringify(words) === JSON.stringify(dictionary)) return;
+    dictionary = [...words];
+    if (scope) publish(scope);
+  }
+
+  async function readDictionary(): Promise<void> {
+    if (!deps.readDictionary) return;
+    if (dictionaryReadAt !== null && timers.now() - dictionaryReadAt < DICTIONARY_READ_MS) return;
+    dictionaryReadAt = timers.now();
+    const words = await deps.readDictionary();
+    if (words) setDictionary(words);
+    // Not ready yet: the next check asks again.
+    else dictionaryReadAt = null;
   }
 
   function showsModelFixes(target: Scope): boolean {
@@ -863,12 +892,12 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): { dispose(): void
     const model = session.results(text, eligible ?? (() => true)).map((result) => result.suggestion);
     const dismissed = dismissedFixes.size === 0 ? undefined
       : (fix: Suggestion) => dismissedFixes.has(dismissedFixKey(text, fix) ?? "");
-    const projection = projectCheck(text, target.locals, model, pendingRanges, dismissed);
+    const projection = projectCheck(text, target.locals, model, pendingRanges, dismissed, dictionary);
     const args = completeAutoCheckArgs({
       token: target.token,
       generation: target.generation,
       text,
-      localSuggestions: target.locals,
+      localSuggestions: respectDictionary(target.locals, dictionary),
       suggestions: projection.suggestions,
       rows: projection.rows,
       fixableIds: projection.fixableIds.filter((id) => target.verified.has(id)),
@@ -1207,6 +1236,7 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): { dispose(): void
     }
     if (focus) void lookupMemory(target, request.text).catch(() => undefined);
     void readSettings(target).catch(() => undefined);
+    void readDictionary().catch(() => undefined);
     if (target.locals === null || target.localFailed) {
       const locals = request.text.trim() === "" ? [] : await checker.check(request.text);
       // A newer request (or a reset) took over while the worker was busy.
@@ -1292,6 +1322,8 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): { dispose(): void
   }
 
   return {
+    /** The learner's words, just changed on this Mac. */
+    setDictionary,
     /** The languages were just changed in this window. */
     settingsChanged() {
       settingsReadAt = null;

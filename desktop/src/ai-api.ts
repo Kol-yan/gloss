@@ -1,4 +1,5 @@
 import type { AiKeyResult, AiModelView, AiSettingsView, AiTask, AiTestKeyRequest, AiUsageView } from "../../src/shared/ai-settings";
+import type { DictionaryRequest, DictionaryResponse } from "../../src/shared/contracts";
 import { invoke } from "./bridge";
 // The page has no network access of its own; the app forwards these calls to
 // the settings routes of the server and hands back the JSON text.
@@ -54,5 +55,9 @@ export const aiApi = {
   checkLanguages: () => call<{ languages: string[] }>("GET", "/api/ai-settings/check-languages"),
   saveCheckLanguages: (languages: string[]) =>
     call<{ languages: string[] }>("PUT", "/api/ai-settings/check-languages", { languages }),
+  // The dictionary, one list for this Mac and the browser.
+  dictionary: () => call<DictionaryResponse>("GET", "/api/ai-settings/dictionary"),
+  changeDictionary: (change: DictionaryRequest) =>
+    call<DictionaryResponse>("POST", "/api/ai-settings/dictionary", change),
   openKeyPage: (page: string) => invoke<boolean>("open_key_page", { page }),
 };
