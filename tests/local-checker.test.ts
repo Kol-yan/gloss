@@ -61,7 +61,7 @@ describe("mapLints", () => {
     const removed = mapLints(t, [raw({ rule: "RepeatedWords", kind: "Repetition", start: 5, end: 8, problem: "is ", message: "Repeated word", fix: { type: "remove" } })]);
     expect(removed[0].replacement).toBe("");
     const inserted = mapLints(t, [raw({ kind: "Punctuation", rule: "Punct", start: 11, end: 15, problem: "fine", message: "Add a comma", fix: { type: "insert_after", text: "," } })]);
-    expect(inserted[0]).toMatchObject({ original: "fine", replacement: "fine,", category: "style" });
+    expect(inserted[0]).toMatchObject({ original: "fine", replacement: "fine,", category: "error" });
   });
 
   it("flags edits that change numbers or negation", () => {
@@ -77,7 +77,7 @@ describe("mapLints", () => {
     expect(categoryFor({ kind: "Spelling", rule: "SpellCheck" })).toBe("error");
     expect(categoryFor({ kind: "Grammar", rule: "x" })).toBe("error");
     expect(categoryFor({ kind: "Readability", rule: "x" })).toBe("style");
-    expect(categoryFor({ kind: "Miscellaneous", rule: "x" })).toBe("style");
+    expect(categoryFor({ kind: "Miscellaneous", rule: "x" })).toBe("error");
   });
 });
 
@@ -106,7 +106,7 @@ describe("precision of spelling suggestions", () => {
       end: 8,
       original: "Enor,ous",
       replacement: "Enor, ous",
-      category: "style",
+      category: "error",
       reason: "Use a space after a comma.",
     });
     expect(canApply(text, suggestions[0])).toBe(true);
