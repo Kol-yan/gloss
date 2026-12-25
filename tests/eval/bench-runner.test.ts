@@ -99,6 +99,34 @@ describe("the rewrite role", () => {
   });
 });
 
+describe("the words role", () => {
+  const answer = (words: unknown[], rewrites: unknown[] = []) => JSON.stringify({ corrections: [], rewrites, improvements: [], words });
+
+  it("has at least 40 sentences, and its own answers pass the app's checks", async () => {
+    const all = await loadDataset("words");
+    expect(all.length).toBeGreaterThanOrEqual(40);
+    for (const group of ["fits", "none"]) expect(all.filter((item) => item.group === group).length, group).toBeGreaterThanOrEqual(20);
+    const missed = all.filter((item) => item.group === "fits").filter((item) => {
+      const result = ADAPTERS.words.judge(item, answer([{ sentence_index: 0, word: item.word, original: item.original, replacement: item.replacement, reason: "Fits." }]));
+      return !(result.role === "words" && result.score?.used.join() === item.word && result.score?.wrong.length === 0);
+    });
+    expect(missed.map((item) => item.id)).toEqual([]);
+  });
+
+  it("sends the words with the check, and counts a word in a clearer sentence and a wrong word", async () => {
+    const all = await loadDataset("words");
+    const item = all.find((entry) => entry.word === "postpone")!;
+    expect(ADAPTERS.words.request(item, "fast")?.messages[1].content).toContain("postpone: move something to a later date");
+    const rewritten = "We have to postpone the interview because the manager is ill.";
+    expect(ADAPTERS.words.judge(item, answer([], [{ sentence_index: 0, rewritten, reason: "Shorter." }])))
+      .toMatchObject({ score: { used: ["postpone"], wrong: [], text: rewritten } });
+    const other = all.find((entry) => entry.text.startsWith("I changed my password"))!;
+    expect(ADAPTERS.words.judge(other, answer([{ sentence_index: 0, word: "convert", original: "changed", replacement: "converted", reason: "Fits." }])))
+      .toMatchObject({ score: { used: ["convert"], wrong: ["convert"] } });
+    expect(ADAPTERS.words.judge(other, answer([]))).toMatchObject({ valid: true, score: { used: [], text: null } });
+  });
+});
+
 describe("practice roles", () => {
   it("send the app's own request and answer I don't know without a model", async () => {
     const items = await loadDataset("practice-output");

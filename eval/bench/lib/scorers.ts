@@ -249,6 +249,19 @@ export interface RewriteScore {
   refused: string[];
 }
 
+/** What happened to one correct sentence sent with a few of the learner's words. */
+export interface WordsScore {
+  sentence: string;
+  // The learner's words brought in, by a word offer or by a clearer version.
+  used: string[];
+  // Of those, the ones the answer key does not have.
+  wrong: string[];
+  // The sentence with the suggestion that brings a word in, or null.
+  text: string | null;
+  // Word offers of the model that the app refused to show.
+  refused: string[];
+}
+
 /** The keep terms `text` no longer contains. "a|b" is met by either wording,
  * and a wording with "*" at one end by a part of a word ("*n't"). */
 export function missingTerms(text: string, keep: readonly string[]): string[] {

@@ -24,9 +24,13 @@ import { curatedExampleFor } from "@/server/practice/senses";
 import { revealsPhrase } from "@/server/practice/text";
 import { buildPracticeFeedbackLines } from "@/server/practice/sessions";
 import { resolveProofread } from "@/server/proofread/edits";
-import { buildProofreadMessages, PROOFREAD_PROMPT_VERSION } from "@/server/proofread/prompt";
-import { parseProofreadOutput, PROOFREAD_JSON_SCHEMA } from "@/server/proofread/schema";
-import type { BenchRole, DictationItem, ItemFor, PracticeOutputItem, PracticePoolItem, ProofreadItem, RewriteItem } from "./datasets";
+import { normalizeWord } from "@/server/learning/priority/intake";
+import { starterSet } from "@/server/learning/starter";
+import type { MyWord } from "@/server/learning/my-words";
+import { buildProofreadMessages, PROOFREAD_PROMPT_VERSION, WORDS_PROMPT_VERSION } from "@/server/proofread/prompt";
+import { parseProofreadOutput, PROOFREAD_JSON_SCHEMA, PROOFREAD_WORDS_JSON_SCHEMA } from "@/server/proofread/schema";
+import { wordsAddedBy } from "@/server/proofread/word-offers";
+import type { BenchRole, DictationItem, ItemFor, PracticeOutputItem, PracticePoolItem, ProofreadItem, RewriteItem, WordsItem } from "./datasets";
 import {
   missingTerms,
   scoreDictation,
@@ -34,6 +38,7 @@ import {
   type DictationScore,
   type ProofreadScore,
   type RewriteScore,
+  type WordsScore,
 } from "./scorers";
 import type { ModelTier } from "@/server/models/access";
 import type { RoleCall } from "./target";
@@ -41,6 +46,7 @@ import type { RoleCall } from "./target";
 export type RoleResult =
   | { role: "proofread"; valid: boolean; score: ProofreadScore | null; edits: string[]; improvements: number }
   | { role: "rewrite"; valid: boolean; score: RewriteScore | null; reason: string }
+  | { role: "words"; valid: boolean; score: WordsScore | null; reason: string }
   | { role: "dictation"; valid: boolean; score: DictationScore | null; output: string | null; appAccepted: boolean }
   | { role: "practice-output"; valid: boolean; acceptable: boolean; card: LearnerCard | null }
   | { role: "practice-pool"; valid: boolean; accepted: PoolExerciseText[]; rejected: PoolRejectedText[] };
@@ -129,6 +135,56 @@ const rewrite: RoleAdapter<"rewrite"> = {
         refused: whole ? [] : offered.map(({ rewritten }) => rewritten),
       },
       reason: taken[0]?.reason ?? "",
+    };
+  },
+};
+
+// The learner's words as the app has them, today's first.
+function learnerWords(item: WordsItem): MyWord[] {
+  return item.words.map((text, rank) => {
+    const normalized = normalizeWord(text);
+    const entry = starterSet().byText.get(normalized);
+    return { id: normalized, text, normalized, meaning: entry?.definition ?? "", ipa: null, expressionId: null, mastered: false, rank };
+  });
+}
+
+// The check of a text written by a learner who has words to learn.
+const words: RoleAdapter<"words"> = {
+  role: "words",
+  promptVersion: `${PROOFREAD_PROMPT_VERSION}+${WORDS_PROMPT_VERSION}`,
+  defaultTier: PROOFREAD_ROLE.tier,
+  request(item: WordsItem, tier) {
+    return {
+      kind: "proofread",
+      reservationRole: "proofread",
+      tier,
+      messages: buildProofreadMessages(splitSentences(item.text), "check", learnerWords(item)),
+      jsonSchema: PROOFREAD_WORDS_JSON_SCHEMA,
+      maxTokens: PROOFREAD_ROLE.maxTokens,
+      temperature: PROOFREAD_ROLE.temperature,
+    };
+  },
+  judge(item: WordsItem, content) {
+    const output = content === null ? null : parseProofreadOutput(content);
+    if (!output) return { role: "words", valid: false, score: null, reason: "" };
+    const list = learnerWords(item);
+    const bringing = resolveProofread(splitSentences(item.text), output, "check", list)
+      .map((suggestion) => ({ suggestion, added: wordsAddedBy(suggestion.original, suggestion.replacement, list).map(({ text }) => text) }))
+      .filter(({ added }) => added.length > 0);
+    const used = [...new Set(bringing.flatMap(({ added }) => added))];
+    const first = bringing[0]?.suggestion;
+    return {
+      role: "words",
+      valid: true,
+      score: {
+        sentence: item.text,
+        used,
+        wrong: used.filter((word) => word !== item.word),
+        text: first ? item.text.slice(0, first.start) + first.replacement + item.text.slice(first.end) : null,
+        refused: (output.words ?? []).filter(({ word }) => !used.some((shown) => normalizeWord(shown) === normalizeWord(word)))
+          .map(({ original, replacement }) => `${original} \u2192 ${replacement}`),
+      },
+      reason: first?.reason ?? "",
     };
   },
 };
@@ -287,5 +343,5 @@ const practicePool: RoleAdapter<"practice-pool"> = {
 };
 
 export const ADAPTERS: { [R in BenchRole]: RoleAdapter<R> } = {
-  proofread, rewrite, dictation, "practice-output": practiceOutput, "practice-pool": practicePool,
+  proofread, rewrite, words, dictation, "practice-output": practiceOutput, "practice-pool": practicePool,
 };

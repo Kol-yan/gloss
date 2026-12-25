@@ -26,7 +26,8 @@ measures the evaluator that Practice uses.
 The current prompt is [proofread-v10](results/2026-12-24-proofread-v10.md). It has
 no live run yet; that file lists the commands. Clearer versions of heavy
 sentences are measured by the bench role
-[`rewrite`](bench/README.md).
+[`rewrite`](bench/README.md), and the learner's words offered in a text by
+[`words`](bench/README.md); neither has a live run yet.
 
 ## Other recorded runs
 

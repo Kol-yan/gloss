@@ -8,6 +8,7 @@ writes a Markdown summary and a JSONL file with one record per item.
 |---|---|---|
 | `proofread` | `data/proofread.jsonl`: 200 short emails, chats and notes (160 with typical non-native mistakes, 40 clean) | Edits against the expected minimal corrections: precision, recall, F1; clean texts that got an edit |
 | `rewrite` | `data/rewrite.jsonl`: 72 correct sentences from short emails, chats and notes (22 heavy, 14 unnatural, 36 good) | Heavy and unnatural sentences that got a clearer version, good ones that were touched, facts that were lost |
+| `words` | `data/words.jsonl`: 56 correct sentences, each with six or seven of a learner's words of levels A2 to C1 (28 where one of them fits, 28 where none does) | Sentences where the right word was offered; words offered where none fits |
 | `dictation` | `data/dictation.jsonl`: 51 messy spoken transcripts | Normalized edit distance to the expected clean text; word preservation; whether the app accepts the answer |
 | `practice-output` | `data/practice-output.jsonl`: 60 learner answers in a Practice round, 5 of them "I don't know" | Verdict accuracy and false passes, plus the full feedback text a learner reads |
 | `practice-pool` | `data/practice-pool.jsonl`: 20 words, each asked for one kind of task, and 56 recorded tasks for the app's quality check | Words with a usable round, exercises kept and dropped with the reason; for a recorded task, whether the check shows a good one and drops a bad one |
@@ -57,6 +58,13 @@ model id):
 
 ```bash
 OPENROUTER_API_KEY=sk-or-v1-... npx tsx eval/bench/run.ts --role dictation --provider openrouter --model openai/gpt-oss-120b --max-usd 1
+```
+
+**Words to learn inside the check** (both text models, same day):
+
+```bash
+OPENROUTER_API_KEY=sk-or-v1-... npx tsx eval/bench/run.ts --role words --provider openrouter --model @preset/gpt-oss-120b-balanced --max-usd 0.20
+OPENROUTER_API_KEY=sk-or-v1-... npx tsx eval/bench/run.ts --role words --provider openrouter --model meta/muse-ember-1.1 --max-usd 0.50
 ```
 
 **Meta Muse Spark, direct** (the earlier judge of open answers, for comparison):
@@ -139,7 +147,7 @@ raise the price bound (never lower it), mirroring
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `--role` | required | `proofread`, `rewrite`, `dictation`, `practice-output` or `practice-pool` |
+| `--role` | required | `proofread`, `rewrite`, `words`, `dictation`, `practice-output` or `practice-pool` |
 | `--provider` | `openrouter` | `openrouter`, `meta` or `openai` (any OpenAI-compatible endpoint). Env `BENCH_PROVIDER` |
 | `--model` | `@preset/gpt-oss-120b-balanced`; `muse-spark-1.3` for `meta` | Model id or OpenRouter preset. Env `BENCH_MODEL` |
 | `--base-url` | Meta: `https://api.meta.ai/v1` | Endpoint for `meta` and `openai` (required for `openai`). Env `BENCH_BASE_URL` |
@@ -238,6 +246,13 @@ rewritten, at most 5% of good ones, no changed meaning.
 - The role also runs on builds from before rewrites: copy this directory over
   the older one. Such a build can only change words inside a sentence.
 
+**Words.** Every sentence goes through the check with a few of a learner's
+words, as in the app. A word counts as offered when the app shows it, as a word
+of its own or inside a clearer version of the sentence. Goals: the right word in
+at least 70% of the sentences where one fits, a word in at most 5% of the
+others. The table "Sentences to read" shows what the learner would read;
+whether it sounds natural is a person's judgment.
+
 **Dictation.** The model's text is scored even when the app would reject it.
 
 - *Edit distance*: character-level Levenshtein distance to the closest
@@ -286,6 +301,9 @@ whole file on a problem, so a typo cannot silently change the answer key.
   `text` (one correct sentence), `keep` (terms a suggestion must still have;
   `a|b` accepts either, `*` at one end matches a part of a word) and, except for
   good ones, `reference` (one good rewrite).
+- `words.jsonl`: `id`, `group` (`fits` or `none`), `register`, `text` (one
+  correct sentence), `words` (from the starter set, in the learner's order) and,
+  for `fits`, `word`, `original` and `replacement` (one good way to use it).
 - `dictation.jsonl`: `id`, `transcript`, `expected`, optional `accept`
   (other acceptable clean texts), `keep` (terms that must survive) and `note`.
   Every expected word must have been spoken: the app rejects answers that add
