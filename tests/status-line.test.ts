@@ -157,8 +157,8 @@ describe("the Mac windows map their view model to the line", () => {
   it("gives the badge the same words, so a calm badge is not read as no mistakes", () => {
     const line = windowStatus({ providerPauseUntil: NOW + 1000, providerPauseFallbackConfigured: false }, NOW)!;
     expect(badgeTitle(line)).toBe(`AI paused. ${line.reason}`);
-    expect(badgeAccessibleName(2, line)).toBe(`Open gloss writing suggestions, 2 open. AI paused. ${line.reason}`);
-    expect([badgeTitle(), badgeAccessibleName(0)]).toEqual(["Open gloss writing suggestions", "Open gloss writing suggestions"]);
+    expect(badgeAccessibleName({ mistakes: 2, hints: 0 }, line)).toBe(`Open gloss writing suggestions, 2 corrections. AI paused. ${line.reason}`);
+    expect([badgeTitle(), badgeAccessibleName({ mistakes: 0, hints: 0 })]).toEqual(["Open gloss writing suggestions", "Open gloss writing suggestions"]);
   });
 
   it("keeps the badge dot while a pause or a problem lasts and drops it after", () => {

@@ -83,7 +83,7 @@ async function main(): Promise<void> {
           const badge = page.frames().find((frame) => /\/badge\.html$/.test(frame.url()));
           if (!badge) throw new Error("badge frame missing");
           await badge.waitForFunction(() => ((window as unknown as { __listeners?: Record<string, unknown[]> }).__listeners?.badge?.length ?? 0) > 0);
-          await badge.evaluate(() => (window as unknown as { __emit: (event: string, payload: unknown) => void }).__emit("badge", 3));
+          await badge.evaluate(() => (window as unknown as { __emit: (event: string, payload: unknown) => void }).__emit("badge", { fixes: 3, hints: 0 }));
           await page.locator(".field").screenshot({ path: join(OUT, `P-badge-${kind}-${size}.png`) });
         } finally {
           await page.close();

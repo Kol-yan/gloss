@@ -133,13 +133,14 @@ function hasFix(view: SuggestionView): boolean {
   return typeof view.replacement === "string" || typeof view.sentenceCorrected === "string";
 }
 
-/** Category line: source icon, "Source · What to do" and, except for words
- * to learn, a quiet info icon whose tooltip carries the reason. */
+/** Category line: source icon, "Source · What to do" (a correction says only
+ * what to do) and, except for words to learn, a quiet info icon whose tooltip
+ * carries the reason. */
 export function renderCategoryRow(view: SuggestionView): Element {
   const kind = viewKind(view);
   const row = el("p", "gs-cat");
   row.append(uiIcon(KIND_ICONS[kind], `gs-ic gs-kind-${kind}`));
-  row.append(el("span", "gs-cat-text", `${KIND_SOURCE_LABELS[kind]} · ${suggestionActionLabel(view)}`));
+  row.append(el("span", "gs-cat-text", [KIND_SOURCE_LABELS[kind], suggestionActionLabel(view)].filter(Boolean).join(" · ")));
   if (kind !== "learning" || offersChange(view)) {
     const why = view.sentenceGroup ? "One suggestion per sentence" : String(view.reason ?? "").trim();
     const info = el("span", "gs-infowrap");

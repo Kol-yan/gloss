@@ -14,7 +14,7 @@ import {
   badgeAccessibleName,
   compactPosition,
   compactStep,
-  openSuggestionCount,
+  openSuggestionCounts,
   suggestionById,
   suggestionsForTab,
   tabCounts,
@@ -289,10 +289,9 @@ describe("shared suggestions ui", () => {
   });
 
   it("keeps badge-count parity with the extension widget wording", () => {
-    expect(openSuggestionCount({ compactItems: [{}, {}], counts: { checks: 9 } })).toBe(2);
-    expect(openSuggestionCount({ counts: { checks: 1, ai: 2, learning: 0 } })).toBe(3);
-    expect(badgeAccessibleName(3)).toBe("Open gloss writing suggestions, 3 open");
-    expect(badgeAccessibleName(0)).toBe("Open gloss writing suggestions");
+    expect(openSuggestionCounts({ compactItems: [{}, {}], counts: { checks: 9 } })).toEqual({ mistakes: 2, hints: 0 });
+    expect(badgeAccessibleName({ mistakes: 1, hints: 0 })).toBe("Open gloss writing suggestions, 1 correction");
+    expect(badgeAccessibleName({ mistakes: 0, hints: 0 })).toBe("Open gloss writing suggestions");
   });
 
   it("exports CSP-safe CSS strings for card, compact and list", () => {

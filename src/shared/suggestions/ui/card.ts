@@ -378,7 +378,7 @@ export function renderSentenceLine(suggestion: CardSuggestion, handlers: CardHan
   const originalText = sentenceOriginalText(suggestion);
   const fixedText = String(suggestion.sentenceCorrected ?? suggestion.replacement ?? "");
   const spacing = whitespaceActionLabel(originalText, fixedText);
-  cat.append(`Correctness · ${spacing ?? "Correct the sentence"} `);
+  cat.append(`${spacing ?? "Correct the sentence"} `);
   const info = el("span", { className: "sl-cat-info", title: "One suggestion per sentence", text: "ⓘ" });
   info.setAttribute("aria-hidden", "true");
   cat.append(info);

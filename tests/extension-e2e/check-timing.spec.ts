@@ -172,7 +172,7 @@ test.describe("extension check timing on the virtual clock", () => {
         await expect.poll(async () => {
           const { nodes } = await cdp.send("Accessibility.getFullAXTree");
           return nodes.some((node) => node.role?.value === "button"
-            && node.name?.value === "Open gloss writing suggestions, 1 open");
+            && node.name?.value === "Open gloss writing suggestions, 1 correction");
         }).toBe(true);
       } finally {
         await cdp.detach();

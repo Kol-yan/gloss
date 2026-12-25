@@ -1,8 +1,8 @@
 // The Mac field badge window. It draws the same round badge the browser
-// extension shows (shared badge face): the round logo when nothing is open,
-// a red ring with the count while suggestions are open, and a gray badge
-// that only says "No text available" where an app does not let gloss read
-// its text. The window itself never takes focus (see tauri.conf.json).
+// extension shows (shared badge face): the round logo when there is no mistake,
+// with a blue dot while a suggestion waits, a red ring with the number of
+// mistakes, and a gray badge that only says "No text available" where an app
+// does not let gloss read its text. The window itself never takes focus (see tauri.conf.json).
 import { byId, invoke, listen } from "./bridge";
 import type { StatusLineModel } from "../../src/shared/suggestions/ui/status-line";
 import { NO_TEXT_LABEL } from "../../src/shared/suggestions/ui/badge";
@@ -12,8 +12,12 @@ import { windowStatus, type ProblemView } from "./status-view";
 import { BadgeDrag, type DragLayout, type DragView, type Frame, type Point } from "./badge-drag";
 
 const badge = byId<HTMLButtonElement>("badge");
+/** The open rows as Rust counts them: mistakes, and everything else. */
+type OpenRows = { fixes: number; hints: number };
+
 let unavailable = false;
 let fixes = 0;
+let hints = 0;
 // Typing starts and ends many short waits; the shared rule keeps the ring calm.
 const wait = new BadgeWait(
   { set: (run, ms) => setTimeout(run, ms), clear: (timer) => clearTimeout(timer as number), now: () => Date.now() },
@@ -155,12 +159,12 @@ badge.addEventListener("pointermove", (event) => drag.move(screenPoint(event)));
 badge.addEventListener("pointerup", (event) => drag.release(screenPoint(event)));
 badge.addEventListener("pointercancel", () => drag.cancel());
 
-function render(count?: number) {
+function render(open?: OpenRows) {
   unavailable = false;
-  if (count !== undefined) fixes = count;
+  if (open) ({ fixes, hints } = open);
   if (typeof problem === "object") tip.textContent = problem.text;
   else if (!tip.hidden) hideTip();
-  renderMacBadge(badge, { fixes, checking: wait.spinning, problem }, tip);
+  renderMacBadge(badge, { fixes, hints, checking: wait.spinning, problem }, tip);
 }
 
 // The app gives no text to read: a gray badge whose only text is the label
@@ -180,7 +184,7 @@ badge.addEventListener("click", (event) => {
   openSuggestions();
 });
 
-void listen<number>("badge", (count) => render(count));
+void listen<OpenRows>("badge", (open) => render(open));
 // Rust says whether a model check is still on its way: the ring shows it.
 void listen<boolean>("badge-checking", (value) => {
   const before = wait.spinning;

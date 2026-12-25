@@ -1,6 +1,7 @@
 // What the round field badge shows, the same in the browser extension and
-// the Mac app: a red ring with the count when there is something to review,
-// a teal ring with the round brand glyph when there is nothing to fix, and a
+// the Mac app: a red ring with the number of mistakes, a teal ring with the
+// round brand glyph when there is no mistake, with a small blue dot when a
+// suggestion waits (a clearer sentence, a word to learn), and a
 // grey ring with a running teal arc while text is being checked (with the
 // count inside once there is one). The host owns the button, its position
 // and its accessible name.
@@ -10,7 +11,10 @@ import { brandGlyph } from "./icons";
 const SVG = "http://www.w3.org/2000/svg";
 
 export type BadgeFace = {
-  total: number;
+  /** Open mistakes: the only red number. */
+  mistakes: number;
+  /** Other open suggestions. They never make the badge red. */
+  hints?: number;
   checking: boolean;
   unavailable?: boolean;
   /** A problem lasts (a pause, a key, no connection): a small dot on the ring. */
@@ -21,7 +25,7 @@ export type BadgeFace = {
 export function badgeFaceClass(face: BadgeFace): "is-unavailable" | "is-checking" | "is-count" | "is-calm" {
   if (face.unavailable) return "is-unavailable";
   if (face.checking) return "is-checking";
-  return face.total > 0 ? "is-count" : "is-calm";
+  return face.mistakes > 0 ? "is-count" : "is-calm";
 }
 
 function arc(): Element {
@@ -39,14 +43,14 @@ function arc(): Element {
   return svg;
 }
 
-/** Draws the badge face into `widget`, keeping the host's own classes. */
-function problemDot(): Element {
+function cornerDot(name: string): Element {
   const dot = globalThis.document.createElement("i");
-  dot.setAttribute("class", "gs-badge-problem");
+  dot.setAttribute("class", name);
   dot.setAttribute("aria-hidden", "true");
   return dot;
 }
 
+/** Draws the badge face into `widget`, keeping the host's own classes. */
 export function renderBadgeFace(widget: Element, face: BadgeFace): void {
   const state = badgeFaceClass(face);
   const kept = (widget.getAttribute("class") ?? "").split(/\s+/u)
@@ -64,12 +68,16 @@ export function renderBadgeFace(widget: Element, face: BadgeFace): void {
     widget.replaceChildren();
     if (checking) widget.append(arc());
   }
-  if (face.problem === true) widget.append(problemDot());
-  if (face.total > 0 && !face.unavailable) {
+  if (face.problem === true) widget.append(cornerDot("gs-badge-problem"));
+  // The number already says that there is something to open.
+  const waiting = !face.unavailable && face.mistakes === 0 && (face.hints ?? 0) > 0;
+  widget.setAttribute("data-hints", String(waiting));
+  if (waiting) widget.append(cornerDot("gs-badge-hint"));
+  if (face.mistakes > 0 && !face.unavailable) {
     const count = globalThis.document.createElement("span");
     count.setAttribute("class", "gs-badge-num");
     count.setAttribute("aria-hidden", "true");
-    count.textContent = String(face.total);
+    count.textContent = String(face.mistakes);
     widget.append(count);
     return;
   }

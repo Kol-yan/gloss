@@ -438,6 +438,55 @@ describe("active writing controller", () => {
     expect(h.panel.model?.statusLine?.text).toBe("Device checks off");
   });
 
+  const slowFinding = (message: Message) => ({
+    ok: true, fieldId: message.fieldId, text: message.text,
+    suggestions: [{ id: "slow", source: "local", category: "error", start: 16, end: 24, original: "somthing", replacement: "something", candidates: ["something"] }],
+  });
+
+  it.each([["while it asks again", 8_500, 1], ["after the last question", 40_000, 3]])(
+    "keeps the answer of a device checker that starts slowly: %s", async (_when, startsAfter, questions) => {
+      const waiting: Array<{ reply: Deferred<Message>; message: Message }> = [];
+      const h = harness({ handler: (message) => {
+        if (message.type !== "local-check") return undefined;
+        const reply = new Deferred<Message>();
+        waiting.push({ reply, message });
+        return reply.promise;
+      } });
+      h.field("A sentence with somthing in it.");
+      await h.advance(280);
+      await h.advance(startsAfter);
+      expect(waiting.length).toBeGreaterThanOrEqual(questions);
+      waiting[0].reply.resolve(slowFinding(waiting[0].message));
+      await h.flush();
+      await h.advance(16);
+      h.panel.openRail();
+      await h.flush();
+      expect(h.panel.model?.suggestions?.map((item: { original: string }) => item.original)).toEqual(["somthing"]);
+    });
+
+  it("lets the newest device check win when an older answer for the same text comes later", async () => {
+    const waiting: Array<{ reply: Deferred<Message>; message: Message }> = [];
+    const h = harness({ handler: (message) => {
+      if (message.type !== "local-check") return undefined;
+      const reply = new Deferred<Message>();
+      waiting.push({ reply, message });
+      return reply.promise;
+    } });
+    h.field("A sentence with somthing in it.");
+    await h.advance(280);
+    h.controller.refreshLocalChecks();
+    await h.advance(280);
+    expect(waiting).toHaveLength(2);
+    waiting[1].reply.resolve(slowFinding(waiting[1].message));
+    await h.flush();
+    waiting[0].reply.resolve({ ...slowFinding(waiting[0].message), suggestions: [] });
+    await h.flush();
+    await h.advance(16);
+    h.panel.openRail();
+    await h.flush();
+    expect(h.panel.model?.suggestions).toHaveLength(1);
+  });
+
   it("honors a site opt-out before its local debounce fires", async () => {
     const h = harness();
     const input = h.field("A normal sentence on an opted out site.");
@@ -1227,7 +1276,7 @@ describe("active writing controller", () => {
         textHash: "text-hash", contextToken: "context-token",
         suggestions: [{ id: "ai-first", category: "error", start: 0, end: 1,
           original: String(message.text).slice(0, 1), replacement: "W", meaningChange: false },
-          { id: "ai-word", category: "expression", origin: "learning", start: 2, end: 7, original: "typed", replacement: "alpha", meaning: privateMeaning, word: { text: "alpha", rank: 0 } }],
+          { id: "ai-word", category: "expression", origin: "learning", start: String(message.text).indexOf("second"), end: String(message.text).indexOf("second") + 6, original: "second", replacement: "alpha", meaning: privateMeaning, word: { text: "alpha", rank: 0 } }],
       } : undefined,
     });
     const statusReply = new Deferred<Message>();
@@ -1248,7 +1297,7 @@ describe("active writing controller", () => {
           textHash: "text-hash", contextToken: "context-token",
           suggestions: [{ id: "ai-first", category: "error", start: 0, end: 1,
             original: String(message.text).slice(0, 1), replacement: "W", meaningChange: false },
-          { id: "ai-word", category: "expression", origin: "learning", start: 2, end: 7, original: "typed", replacement: "alpha", meaning: privateMeaning, word: { text: "alpha", rank: 0 } }],
+          { id: "ai-word", category: "expression", origin: "learning", start: String(message.text).indexOf("second"), end: String(message.text).indexOf("second") + 6, original: "second", replacement: "alpha", meaning: privateMeaning, word: { text: "alpha", rank: 0 } }],
         };
       }
       return undefined;
@@ -1768,13 +1817,14 @@ describe("active writing controller", () => {
     });
   });
 
-  it("keeps an AI wording suggestion as its own AI item inside its sentence next to a sentence fix", async () => {
+  it("keeps a clearer sentence as its own AI item next to a sentence fix", async () => {
     const S1 = "I want to explain you the situation.";
     const C1 = "I want to explain the situation to you.";
-    const S2 = "It was delayed.";
+    const S2 = "It is a fact that it was delayed.";
+    const C2 = "We are late.";
     const text = `${S1} ${S2}`;
     // One batch carries whole sentences: answers use batch offsets. Only the
-    // reordered rewrite groups; the short wording swap stays its own AI row.
+    // reordered rewrite groups; the clearer version stays its own AI row.
     const at = (batch: string, sentence: string, original: string, replacement: string, category: string) => {
       const sentenceStart = batch.indexOf(sentence);
       const start = sentenceStart + sentence.indexOf(original);
@@ -1793,7 +1843,7 @@ describe("active writing controller", () => {
           textHash: "hash", contextToken: "token",
           suggestions: [
             ...(batch.includes(S1) ? [at(batch, S1, S1, C1, "error")] : []),
-            ...(batch.includes(S2) ? [at(batch, S2, "delayed", "postponed", "style")] : []),
+            ...(batch.includes(S2) ? [at(batch, S2, S2, C2, "style")] : []),
           ],
         };
       },
@@ -1810,11 +1860,9 @@ describe("active writing controller", () => {
     // The sentence rewrite of the first sentence is one correction...
     expect(items[0].group).toBe(true);
     expect(h.context.GlossWriting.itemKind(items[0])).toBe("correction");
-    // ...and the wording suggestion stays an AI item with its sentence around it.
+    // ...and the clearer version of the other sentence is an AI item.
     expect(items[1].group).toBe(false);
     expect(h.context.GlossWriting.itemKind(items[1])).toBe("ai");
-    expect(items[1].suggestion.contextBefore).toBe("It was ");
-    expect(items[1].suggestion.contextAfter).toBe(".");
     expect(h.context.GlossWriting.kindCounters(items)).toEqual([
       { kind: "correction", count: 1 }, { kind: "ai", count: 1 },
     ]);

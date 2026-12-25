@@ -11,6 +11,7 @@ import {
   itemKind,
   kindCounterLabel,
   kindCounters,
+  openCounts,
   showKindCounters,
   type SuggestionKind,
 } from "../kinds";
@@ -298,8 +299,11 @@ export function renderSuggestionWindow(root: Element, model: WindowModel, handle
   const title = el("div", "gs-titlerow");
   title.append(el("span", "gs-title", "Review suggestions"));
   if (items.length) {
-    const count = el("span", "gs-count", String(items.length));
-    count.setAttribute("aria-label", `${items.length} ${items.length === 1 ? "suggestion" : "suggestions"}`);
+    // The number of mistakes, the same as on the badge; without a mistake the
+    // number of suggestions, as the badge then shows none.
+    const { mistakes, hints } = openCounts(items);
+    const count = el("span", "gs-count", String(mistakes || hints));
+    count.setAttribute("aria-label", mistakes ? kindCounterLabel("correction", mistakes) : `${hints} ${hints === 1 ? "suggestion" : "suggestions"}`);
     title.append(count);
   }
   if (view === "list" || items.length > 1 || model.hasExtras) {

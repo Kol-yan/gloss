@@ -193,7 +193,7 @@ async function main(): Promise<void> {
         const compactFrame = await frameOf(page, "/panel.html");
         await badgeFrame.waitForFunction(() => Boolean((window as unknown as { __handlers: Record<string, unknown> }).__handlers.badge));
         await compactFrame.waitForFunction(() => Boolean((window as unknown as { __handlers: Record<string, unknown> }).__handlers["compact-view"]));
-        await emit(badgeFrame, "badge", 2);
+        await emit(badgeFrame, "badge", { fixes: 2, hints: 0 });
 
         // 1. Initial: the badge shows 2 over the field; the compact window is closed.
         const badgeCount = await badgeFrame.evaluate(() => document.querySelector(".gs-badge-num")?.textContent ?? null);

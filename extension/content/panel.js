@@ -296,9 +296,7 @@
     // The numbers and names come from the shared suggestion view model, so
     // the Mac badge shows the same count with the same announcement.
     const shared = globalThis.GlossWriting;
-    const total = typeof shared?.openSuggestionCount === "function"
-      ? shared.openSuggestionCount(model)
-      : (Array.isArray(model?.compactItems) ? model.compactItems.length : 0);
+    const counts = shared?.openSuggestionCounts?.(model) ?? { mistakes: 0, hints: 0 };
     // Without the shared rule (an older bundle) the badge follows the check.
     badgeWait ??= shared?.BadgeWait && new shared.BadgeWait({
       set: (run, ms) => setTimeout(run, ms), clear: (timer) => clearTimeout(timer), now: () => Date.now(),
@@ -306,10 +304,8 @@
     badgeWait?.update(model?.scanning === true);
     const checking = badgeWait ? badgeWait.spinning : model?.scanning === true;
     const problem = model?.problem === true ? model.problemLine ?? model.statusLine ?? null : null;
-    const accessibleName = typeof shared?.badgeAccessibleName === "function"
-      ? shared.badgeAccessibleName(total, problem)
-      : (total > 0 ? `Open gloss writing suggestions, ${total} open` : "Open gloss writing suggestions");
-    shared?.renderBadgeFace?.(widget, { total, checking, problem: model?.problem === true });
+    const accessibleName = shared?.badgeAccessibleName?.(counts, problem) ?? "Open gloss writing suggestions";
+    shared?.renderBadgeFace?.(widget, { ...counts, checking, problem: model?.problem === true });
     widget.setAttribute("title", shared?.badgeTitle?.(problem) ?? "Open gloss writing suggestions");
     widget.setAttribute("aria-label", checking ? `${accessibleName}, checking` : accessibleName);
   }

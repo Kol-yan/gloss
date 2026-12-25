@@ -238,7 +238,7 @@ describe.runIf(browserAvailable)("Mac badge clicks in headless Chromium", { time
 
   it("a plain click on the count opens once", async () => {
     const page = await open("window");
-    await draw(page, "badge", 2);
+    await draw(page, "badge", { fixes: 2, hints: 0 });
     await press(page, await glyphPoint(page));
     expect(count(await commands(page), "badge_click")).toBe(1);
     await page.close();
@@ -246,23 +246,23 @@ describe.runIf(browserAvailable)("Mac badge clicks in headless Chromium", { time
 
   it("a count change between press and release still opens once", async () => {
     const page = await open("window");
-    await draw(page, "badge", 2);
-    await press(page, await glyphPoint(page), { between: () => draw(page, "badge", 3) });
+    await draw(page, "badge", { fixes: 2, hints: 0 });
+    await press(page, await glyphPoint(page), { between: () => draw(page, "badge", { fixes: 3, hints: 0 }) });
     expect(count(await commands(page), "badge_click")).toBe(1);
     await page.close();
   });
 
   it("a redraw with the same count between press and release still opens once", async () => {
     const page = await open("window");
-    await draw(page, "badge", 2);
-    await press(page, await glyphPoint(page), { between: () => draw(page, "badge", 2) });
+    await draw(page, "badge", { fixes: 2, hints: 0 });
+    await press(page, await glyphPoint(page), { between: () => draw(page, "badge", { fixes: 2, hints: 0 }) });
     expect(count(await commands(page), "badge_click")).toBe(1);
     await page.close();
   });
 
   it("the checking ring appearing between press and release still opens once", async () => {
     const page = await open("window");
-    await draw(page, "badge", 0);
+    await draw(page, "badge", { fixes: 0, hints: 0 });
     await press(page, await glyphPoint(page), { between: () => draw(page, "badge-checking", true) });
     expect(count(await commands(page), "badge_click")).toBe(1);
     await page.close();
@@ -270,7 +270,7 @@ describe.runIf(browserAvailable)("Mac badge clicks in headless Chromium", { time
 
   it("the checking ring ending between press and release still opens once", async () => {
     const page = await open("window");
-    await draw(page, "badge", 2);
+    await draw(page, "badge", { fixes: 2, hints: 0 });
     await draw(page, "badge-checking", true);
     await press(page, await glyphPoint(page), { between: () => draw(page, "badge-checking", false) });
     expect(count(await commands(page), "badge_click")).toBe(1);
@@ -279,9 +279,9 @@ describe.runIf(browserAvailable)("Mac badge clicks in headless Chromium", { time
 
   it("five presses in a row, each with a count change during it, open five times", async () => {
     const page = await open("window");
-    await draw(page, "badge", 0);
+    await draw(page, "badge", { fixes: 0, hints: 0 });
     for (let n = 1; n <= 5; n += 1) {
-      await press(page, await glyphPoint(page), { between: () => draw(page, "badge", n) });
+      await press(page, await glyphPoint(page), { between: () => draw(page, "badge", { fixes: n, hints: 0 }) });
     }
     expect(count(await commands(page), "badge_click")).toBe(5);
     await page.close();
@@ -289,15 +289,15 @@ describe.runIf(browserAvailable)("Mac badge clicks in headless Chromium", { time
 
   it("without pointer capture, a count change between press and release still opens once", async () => {
     const page = await open("window", { noCapture: true });
-    await draw(page, "badge", 2);
-    await press(page, await glyphPoint(page), { between: () => draw(page, "badge", 3) });
+    await draw(page, "badge", { fixes: 2, hints: 0 });
+    await press(page, await glyphPoint(page), { between: () => draw(page, "badge", { fixes: 3, hints: 0 }) });
     expect(count(await commands(page), "badge_click")).toBe(1);
     await page.close();
   });
 
   it("the keyboard (Enter on the focused badge) opens once", async () => {
     const page = await open("window");
-    await draw(page, "badge", 2);
+    await draw(page, "badge", { fixes: 2, hints: 0 });
     await page.focus("#badge");
     await page.keyboard.press("Enter");
     expect(count(await commands(page), "badge_click")).toBe(1);
@@ -306,15 +306,15 @@ describe.runIf(browserAvailable)("Mac badge clicks in headless Chromium", { time
 
   it("a press on the button's own edge opens once, with a count change during it", async () => {
     const page = await open("window");
-    await draw(page, "badge", 2);
-    await press(page, await buttonEdge(page), { between: () => draw(page, "badge", 3) });
+    await draw(page, "badge", { fixes: 2, hints: 0 });
+    await press(page, await buttonEdge(page), { between: () => draw(page, "badge", { fixes: 3, hints: 0 }) });
     expect(count(await commands(page), "badge_click")).toBe(1);
     await page.close();
   });
 
   it("a 3 point wobble during a press is still a click", async () => {
     const page = await open("window");
-    await draw(page, "badge", 2);
+    await draw(page, "badge", { fixes: 2, hints: 0 });
     await press(page, await glyphPoint(page), { wobble: 3 });
     const names = await commands(page);
     expect(count(names, "badge_drag_begin")).toBe(0);
@@ -324,7 +324,7 @@ describe.runIf(browserAvailable)("Mac badge clicks in headless Chromium", { time
 
   it("a 5 point wobble during a press is still a click, not a drag", async () => {
     const page = await open("window");
-    await draw(page, "badge", 2);
+    await draw(page, "badge", { fixes: 2, hints: 0 });
     await press(page, await glyphPoint(page), { wobble: 5 });
     const names = await commands(page);
     expect(count(names, "badge_click")).toBe(1);
@@ -334,7 +334,7 @@ describe.runIf(browserAvailable)("Mac badge clicks in headless Chromium", { time
 
   it("a deliberate 9 point move is still a drag and opens nothing", async () => {
     const page = await open("wide");
-    await draw(page, "badge", 2);
+    await draw(page, "badge", { fixes: 2, hints: 0 });
     await press(page, await glyphPoint(page), { wobble: 9 });
     const names = await commands(page);
     expect(count(names, "badge_drag_begin")).toBe(1);
@@ -344,7 +344,7 @@ describe.runIf(browserAvailable)("Mac badge clicks in headless Chromium", { time
 
   it("a drag to the anchor opens nothing; a plain click after it lands opens once", async () => {
     const page = await open("wide");
-    await draw(page, "badge", 2);
+    await draw(page, "badge", { fixes: 2, hints: 0 });
     await setLanding(page, LAYOUT.anchors[0]);
     await dragToAnchor(page);
     expect(count(await commands(page), "badge_click")).toBe(0);
@@ -357,7 +357,7 @@ describe.runIf(browserAvailable)("Mac badge clicks in headless Chromium", { time
 
   it("a plain click while the badge glides back after a drag opens once it has landed", async () => {
     const page = await open("wide");
-    await draw(page, "badge", 2);
+    await draw(page, "badge", { fixes: 2, hints: 0 });
     await setLanding(page, LAYOUT.anchors[0]);
     await dragToAnchor(page, { glide: "held" });
     await press(page, { x: LAND_ON_ANCHOR.x + 14, y: LAND_ON_ANCHOR.y + 14 });
@@ -371,7 +371,7 @@ describe.runIf(browserAvailable)("Mac badge clicks in headless Chromium", { time
 
   it("a keyboard Enter during the glide opens once after landing", async () => {
     const page = await open("wide");
-    await draw(page, "badge", 2);
+    await draw(page, "badge", { fixes: 2, hints: 0 });
     await setLanding(page, LAYOUT.anchors[0]);
     await dragToAnchor(page, { glide: "held" });
     await page.focus("#badge");
@@ -389,12 +389,12 @@ describe.runIf(browserAvailable)("Mac badge clicks in headless Chromium", { time
       ["unavailable", (page) => draw(page, "badge-unavailable", null)],
       ["unavailable, then readable again", async (page) => {
         await draw(page, "badge-unavailable", null);
-        await draw(page, "badge", 2);
+        await draw(page, "badge", { fixes: 2, hints: 0 });
       }],
     ];
     for (const [label, end] of cases) {
       const page = await open("wide");
-      await draw(page, "badge", 2);
+      await draw(page, "badge", { fixes: 2, hints: 0 });
       await setLanding(page, LAYOUT.anchors[0]);
       await dragToAnchor(page, { glide: "held" });
       await press(page, { x: LAND_ON_ANCHOR.x + 14, y: LAND_ON_ANCHOR.y + 14 });
@@ -407,7 +407,7 @@ describe.runIf(browserAvailable)("Mac badge clicks in headless Chromium", { time
 
   it("after a drag, an Escape cancel or a reset, each next plain click opens once", async () => {
     const page = await open("wide");
-    await draw(page, "badge", 2);
+    await draw(page, "badge", { fixes: 2, hints: 0 });
     await setLanding(page, LAYOUT.anchors[0]);
     await dragToAnchor(page, { end: () => draw(page, "badge-drag-cancel", null) });
     await press(page, await glyphPoint(page));
