@@ -16,8 +16,29 @@ describe("the round mark is the only logo shape", () => {
     const component = read("src/components/brand.tsx");
     expect(component).toContain('src="/brand-round.svg"');
     expect(component).not.toContain("<svg");
-    expect(read("src/app/globals.css")).toMatch(/\.brand-tile \{[^}]*border-radius: 50%/);
-    expect(read("extension/popup.css")).toMatch(/\.brand-tile \{[^}]*border-radius: 50%/);
+  });
+
+  it("adds no plate, frame or second round cut to the mark: the file itself is the disc", () => {
+    for (const [path, name] of [["src/app/globals.css", "brand-tile"],
+      ["desktop/src/styles.css", "brand-tile"], ["desktop/src/general.css", "brand-tile"],
+      ["desktop/src/styles.css", "head-logo"], ["desktop/src/styles.css", "island-mark"]] as const) {
+      const rules = [...read(path).matchAll(new RegExp(`\\.${name} \\{([^}]*)\\}`, "g"))].map((match) => match[1]);
+      expect(rules.length, `${path} ${name}`).toBeGreaterThan(0);
+      for (const rule of rules) expect(rule, path).not.toMatch(/background|border|outline|box-shadow|padding/);
+    }
+  });
+
+  it("keeps the provider tile, with its rounded edge, off images of the mark", () => {
+    const css = read("desktop/src/styles.css");
+    expect(css).toMatch(/\.settings \.logo:where\(span\) \{[^}]*box-shadow: inset/);
+    expect(css).not.toMatch(/\.settings \.logo \{/);
+  });
+
+  it("uses the app icon with its light plate on no page", () => {
+    for (const path of ["desktop/settings.html", "desktop/panel.html", "desktop/dictation.html", "desktop/badge.html",
+      "desktop/card.html", "extension/popup.html", "extension/options.html", "src/components/brand.tsx"]) {
+      expect(read(path), path).not.toMatch(/src="[^"]*(?:src-tauri|128x128|icon-128|\/icon\.png)/);
+    }
   });
 
   it("ships round vector assets for the site and the app icon", () => {
