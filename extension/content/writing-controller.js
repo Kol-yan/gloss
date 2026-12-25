@@ -869,11 +869,18 @@
       const error = answer?.error ?? "unavailable";
       const pause = providerPauseFromAnswer(answer);
       if (pause) {
-        state.checkSession.defer(batch);
+        const mayRetry = state.checkSession.deferForRetry(batch, pause.retryAt, Date.now());
         checkPausedUntil = G.pauseHoldUntilMs(pause.retryAt, pause.fallbackConfigured, Date.now());
         if (active) active.providerPause = pause;
+        if (!mayRetry) {
+          // No more automatic attempts: say so and offer "Try again".
+          state.providerPause = null;
+          state.checkError = error;
+        }
         scheduleAutoCheck(active);
       } else if (error === "busy") {
+        // This browser's own limit per minute: nothing was sent, so waiting for
+        // a free place costs nothing and is not counted.
         state.checkSession.defer(batch);
         if (active === state && state.checkDue === dueAtSend) state.checkDue = Date.now() + CHECK_PAUSE_MS;
         scheduleAutoCheck(active);
