@@ -66,7 +66,7 @@ jobs:
       run:
         working-directory: desktop
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.release_tag }}
 
@@ -79,7 +79,7 @@ jobs:
             test "$(jq -r .version "$file")" = "${TAG#desktop-v}" || { echo "::error::$file does not say ${TAG#desktop-v}"; exit 1; }
           done
 
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
           cache: npm
@@ -167,7 +167,7 @@ jobs:
         working-directory: desktop/src-tauri/target/${{ steps.target.outputs.rust_target }}/release/bundle
         run: ditto -c -k --keepParent macos/gloss.app "gloss-macos-${{ steps.target.outputs.mac_arch }}.app.zip"
 
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@v7
         with:
           name: gloss-macos-${{ steps.target.outputs.mac_arch }}
           path: |
@@ -188,7 +188,7 @@ jobs:
       GH_REPO: ${{ github.repository }}
       TAG: ${{ inputs.release_tag }}
     steps:
-      - uses: actions/download-artifact@v6
+      - uses: actions/download-artifact@v8
         with:
           name: gloss-macos-${{ needs.bundle.outputs.mac_arch }}
           path: bundle

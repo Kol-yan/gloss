@@ -56,7 +56,7 @@ jobs:
       # requests opened with the workflow token start no workflows.
       - id: release
         if: github.event_name == 'push'
-        uses: googleapis/release-please-action@v4
+        uses: googleapis/release-please-action@v5
         with:
           token: ${{ secrets.RELEASE_PLEASE_TOKEN }}
           config-file: release-please-config.json
@@ -66,7 +66,7 @@ jobs:
       # Release-please writes the full version into version_name; the numeric
       # version next to it follows here. Each update of the release pull request
       # replaces the branch, so this runs after each one.
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         if: steps.release.outputs.prs_created == 'true'
         with:
           ref: ${{ fromJSON(steps.release.outputs.pr || '{}').headBranchName }}
@@ -83,7 +83,7 @@ jobs:
             git push
           fi
 
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         if: github.event_name == 'workflow_dispatch'
 
       - id: manual
@@ -160,11 +160,11 @@ jobs:
       TAG: ${{ needs.plan.outputs.extension_tag }}
       GLOSS_BUILD: ${{ github.run_number }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           ref: ${{ needs.plan.outputs.extension_tag }}
 
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
           cache: npm
