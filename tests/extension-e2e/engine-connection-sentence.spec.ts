@@ -148,10 +148,10 @@ async function axNodes(cdp: CDPSession): Promise<AxNode[]> {
   return result.nodes.filter((node) => node.ignored !== true);
 }
 
-// "Open gloss writing suggestions, N open" with at least the three sentence
+// "Open gloss writing suggestions, N corrections" with at least the three sentence
 // fixes the engine answers with; device-local findings may add more.
 function badgeShowsAtLeastThree(name: string): boolean {
-  const match = /^Open gloss writing suggestions, (\d+) open$/u.exec(name);
+  const match = /^Open gloss writing suggestions, (\d+) corrections?$/u.exec(name);
   return match !== null && Number(match[1]) >= 3;
 }
 

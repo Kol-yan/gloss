@@ -79,7 +79,21 @@ describe("local checker runtime policy", () => {
       { ok: false, fieldId: "field-1", error: "unavailable" },
     ]);
     expect(fetch).not.toHaveBeenCalled();
-    expect(checker.getInitializationCount()).toBe(1);
+    // A failed start does not switch the checker off: every question tries again.
+    expect(checker.getInitializationCount()).toBe(2);
     fetch.mockRestore();
+  });
+
+  it("works again after a start that failed", async () => {
+    let starts = 0;
+    const checker = createHarperChecker(
+      async () => { if ((starts += 1) === 1) throw new Error("initialization failed"); return {} as never; },
+      async () => [],
+    );
+    const ask = () => checker.handle({ type: "local-check", fieldId: "field", text: "A sentence." });
+    expect(await ask()).toMatchObject({ ok: false, error: "unavailable" });
+    expect(await ask()).toMatchObject({ ok: true });
+    expect(await ask()).toMatchObject({ ok: true });
+    expect(starts).toBe(2);
   });
 });

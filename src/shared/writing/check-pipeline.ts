@@ -498,11 +498,15 @@ export class SentenceCheckSession {
  * - A local fix that is the same edit as a model fix is kept (it stays a local,
  *   bulk-safe fix) and the model copy is dropped.
  * - A local fix whose span disagrees with a model fix is dropped: the model wins.
- * - A fix of a mistake goes before AI wording about the same words. The wording
- *   waits: it shows once the fix is accepted or dismissed, so it never hides
- *   a mistake and there is one thing to decide at a time.
+ * - A sentence with a mistake shows the mistake only. Its advice (a clearer
+ *   version, a word to learn) waits until the fix is accepted or dismissed, so
+ *   the text we offer never keeps a mistake the person has not decided about.
+ * - A correct sentence gets no other words for a part of it: the only advice is
+ *   a clearer version of the whole sentence and the learner's own words.
+ * - A model fix that only stops the comma of a short remark is dropped.
  * - Unrelated local fixes and spacing pass through unchanged.
  * - Words to learn come after all of that: see `pickWords` and `quietHints`.
+ * What advice may say is decided before this, by `AdviceCheck`.
  * A fix `dismissed` names is gone, and so is the model's copy of it. Words of
  * the learner's own `dictionary` are never respelled, by a rule or by the AI.
  */
@@ -520,11 +524,16 @@ export function mergeCheckSuggestions(
   const locals = gone.length ? allLocals.filter(open) : allLocals;
   const model = gone.length ? allModel.filter(open) : allModel;
   const learning = uniqueById([...locals, ...model].filter((s) => s.origin === "learning" && isValidSuggestion(text, s)));
-  const localFixes = firstByEdit(fixesOnly(text, locals));
-  const allModelFixes = firstByEdit(fixesOnly(text, model));
-  const mistakes = [...localFixes, ...allModelFixes].filter((fix) => fix.category === "error");
-  const modelFixes = allModelFixes.filter((fix) => fix.category === "error"
-    || !mistakes.some((mistake) => touchesWording(mistake, fix)));
+  const isMistake = (fix: Suggestion) => fix.category === "error";
+  const localFixes = firstByEdit(fixesOnly(text, locals)).filter(isMistake);
+  const commas = model.some((s) => s.category === "error" && s.original.includes(",")) ? splitSentences(text) : [];
+  const allModelFixes = firstByEdit(fixesOnly(text, model)).filter((fix) => !stopsShortRemark(commas, fix));
+  const mistakes = [...localFixes, ...allModelFixes.filter(isMistake)];
+  // Most texts hold corrections only; splitting a long one again costs time.
+  const sentences = learning.length > 0 || !allModelFixes.every(isMistake) ? splitSentences(text) : [];
+  const waiting = new Set(sentences.filter((sentence) => mistakes.some((mistake) => touchesWording(mistake, sentence))));
+  const modelFixes = allModelFixes.filter((fix) => isMistake(fix)
+    || sentences.some((sentence) => isSentenceRewrite(fix, sentence) && !waiting.has(sentence)));
   const keptModel = new Set(modelFixes);
   const keptLocal: Suggestion[] = [];
   for (const local of localFixes) {
@@ -535,11 +544,25 @@ export function mergeCheckSuggestions(
     }
   }
   const fixes = [...keptLocal, ...keptModel];
-  // Most texts hold corrections only; splitting a long one again costs time.
-  if (learning.length === 0 && fixes.every((fix) => suggestionKind(fix) === "correction")) return sortSuggestions(fixes);
-  const sentences = splitSentences(text);
-  const words = pickWords(sentences, learning, fixes);
-  return quietHints(sentences, sortSuggestions([...fixes, ...words]), allModelFixes);
+  if (sentences.length === 0) return sortSuggestions(fixes);
+  const words = pickWords(sentences, learning.filter((offer) =>
+    ![...waiting].some((sentence) => sentence.start <= offer.start && offer.end <= sentence.end)));
+  return quietHints(sentences, sortSuggestions([...fixes, ...words]));
+}
+
+const wordCount = (text: string): number => text.match(/[\p{L}\p{N}]+(?:['’-][\p{L}\p{N}]+)*/gu)?.length ?? 0;
+
+/** Whether a fix only turns the comma beside a remark of one or two words into
+ * a stop: "Sounds good. See you at 6." That comma is how people write. Between
+ * two longer clauses the same fix is a real correction. */
+function stopsShortRemark(sentences: readonly Sentence[], fix: Suggestion): boolean {
+  const letters = (value: string) => value.replace(/[^\p{L}\p{N}]/gu, "").toLowerCase();
+  if (!/,/u.test(fix.original) || !/[.;:—]/u.test(fix.replacement) || /,/u.test(fix.replacement)
+    || letters(fix.original) !== letters(fix.replacement)) return false;
+  const sentence = sentences.find((part) => part.start <= fix.start && fix.end <= part.end);
+  if (!sentence) return false;
+  const comma = fix.start - sentence.start + fix.original.indexOf(",");
+  return Math.min(wordCount(sentence.text.slice(0, comma)), wordCount(sentence.text.slice(comma))) <= 2;
 }
 
 /** At most this many words to learn are offered in one text at a time. */
@@ -553,9 +576,8 @@ const sentenceAt = (sentences: readonly Sentence[], s: Pick<Suggestion, "start" 
   sentences.findIndex((sentence) => sentence.start <= s.start && s.end <= sentence.end);
 
 // Words to learn, in the order the server gave them (today's words first): one
-// per sentence, each word once, never over a correction.
-function pickWords(sentences: readonly Sentence[], offers: readonly Suggestion[], fixes: readonly Suggestion[]): Suggestion[] {
-  const mistakes = fixes.filter((fix) => fix.category === "error");
+// per sentence, each word once.
+function pickWords(sentences: readonly Sentence[], offers: readonly Suggestion[]): Suggestion[] {
   const picked: Suggestion[] = [];
   const taken = new Set<number>();
   const order = [...offers].sort((a, b) => (a.word?.rank ?? 0) - (b.word?.rank ?? 0) || byPosition(a, b));
@@ -563,8 +585,7 @@ function pickWords(sentences: readonly Sentence[], offers: readonly Suggestion[]
     if (picked.length >= MAX_WORDS_PER_TEXT) break;
     const sentence = sentenceAt(sentences, offer);
     const word = offer.word?.text ?? offer.replacement.toLowerCase();
-    if (taken.has(sentence) || mistakes.some((mistake) => touchesWording(mistake, offer))
-      || picked.some((other) => (other.word?.text ?? other.replacement.toLowerCase()) === word)) continue;
+    if (taken.has(sentence) || picked.some((other) => (other.word?.text ?? other.replacement.toLowerCase()) === word)) continue;
     taken.add(sentence);
     picked.push(offer);
   }
@@ -573,23 +594,16 @@ function pickWords(sentences: readonly Sentence[], offers: readonly Suggestion[]
 
 // Keeps a text calm. Corrections always get their line. Of everything else a
 // sentence gets one line and a screen of text three; the rest is marked
-// `quiet` and waits in the list. A clearer sentence goes before a word, a word
-// before other wording. While a correction holds back the clearer version of a
-// sentence, its other hints wait too: that version comes next.
-function quietHints(sentences: readonly Sentence[], shown: readonly Suggestion[], modelFixes: readonly Suggestion[]): Suggestion[] {
-  const rewrite = (s: Suggestion) => {
-    const sentence = sentences[sentenceAt(sentences, s)];
-    return sentence !== undefined && isSentenceRewrite(s, sentence);
-  };
-  const promised = new Set(modelFixes.filter(rewrite).map((s) => sentenceAt(sentences, s)));
-  const weight = (s: Suggestion) => (rewrite(s) ? 0 : s.origin === "learning" ? 1 : 2);
+// `quiet` and waits in the list. A clearer sentence goes before a word.
+function quietHints(sentences: readonly Sentence[], shown: readonly Suggestion[]): Suggestion[] {
+  const weight = (s: Suggestion) => (s.origin === "learning" ? 1 : 0);
   const loud = new Set<Suggestion>();
   const used: number[] = [];
   const correction = (s: Suggestion) => suggestionKind(s) === "correction";
   const hints = shown.filter((s) => !correction(s)).sort((a, b) => weight(a) - weight(b) || byPosition(a, b));
   for (const hint of hints) {
     const at = sentenceAt(sentences, hint);
-    if (used.includes(at) || (promised.has(at) && !rewrite(hint))) continue;
+    if (used.includes(at)) continue;
     const next = [...used, at].sort((a, b) => a - b);
     const crowded = next.some((from, index) => (next[index + MAX_HINTS_PER_SCREEN] ?? Infinity) < from + SCREEN_SENTENCES);
     if (crowded) continue;
@@ -715,7 +729,7 @@ function spansConflict(a: Pick<Suggestion, "start" | "end">, b: Pick<Suggestion,
 
 // A missing period sits right after the last word of its sentence, so for
 // wording the end of the range counts as inside.
-function touchesWording(mistake: Suggestion, wording: Suggestion): boolean {
+function touchesWording(mistake: Pick<Suggestion, "start" | "end">, wording: Pick<Suggestion, "start" | "end">): boolean {
   return spansConflict(mistake, wording)
     || (mistake.start === mistake.end && wording.start < mistake.start && mistake.start === wording.end);
 }

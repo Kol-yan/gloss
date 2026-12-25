@@ -95,17 +95,17 @@ describe("kinds on the Mac data", () => {
     expect(macKind(entry("c", 2, { source: "ai", category: "style", includesModelRewrite: true }))).toBe("ai");
   });
 
-  it("gives every row exactly one kind, so the counters add up to the header and the badge", () => {
+  it("gives every row exactly one kind, and the header and the badge count only the mistakes", () => {
     const items = toWindowItems(model().items);
     expect(items.map(itemKind)).toEqual(["correction", "correction", "ai"]);
     const sum = kindCounters(items).reduce((total, counter) => total + counter.count, 0);
     expect(sum).toBe(items.length);
     const { host } = mount();
     expect(numbers(host)).toEqual([2, 1]);
-    expect(host.queryAll(".gs-count")[0].textContent).toBe(String(sum));
+    expect(host.queryAll(".gs-count")[0].textContent).toBe("2");
     const badge = new El("button");
-    renderMacBadge(badge as unknown as HTMLElement, { fixes: items.length });
-    expect(badge.queryAll(".gs-badge-num")[0].textContent).toBe(String(sum));
+    renderMacBadge(badge as unknown as HTMLElement, { fixes: 2, hints: 1 });
+    expect(badge.queryAll(".gs-badge-num")[0].textContent).toBe("2");
   });
 
   it("hides the counter row with one kind and never draws a kind with zero", () => {
@@ -363,7 +363,7 @@ describe("the Mac badge", () => {
     const calm = draw({ fixes: 0 });
     expect(calm.getAttribute("data-state")).toBe("calm");
     expect(calm.queryAll(".gs-badge-mark")).toHaveLength(1);
-    expect(draw({ fixes: 3 }).getAttribute("aria-label")).toBe("Open gloss writing suggestions, 3 open");
+    expect(draw({ fixes: 3 }).getAttribute("aria-label")).toBe("Open gloss writing suggestions, 3 corrections");
   });
 
   it("shows the checking ring with the count (and without one) while a model check runs", () => {

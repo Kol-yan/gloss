@@ -61,14 +61,30 @@ describe("a clearer version of a sentence in a browser field", () => {
     expect(paid(h)).toHaveLength(1);
   });
 
-  it("is applied by Accept, and so is an AI expression", async () => {
-    for (const [item, result] of [[REWRITE, CLEAR], [EXPRESSION, HEAVY.replace("start", "get going")]] as const) {
-      const { h, type } = page({ model: [item] });
-      const input = await type(HEAVY);
-      h.panel.handlers.onApply(h.panel.model!.compactItems[0].suggestion.id);
-      await h.advance(50);
-      expect(input.value).toBe(result);
-    }
+  it("is applied by Accept", async () => {
+    const { h, type } = page({ model: [REWRITE] });
+    const input = await type(HEAVY);
+    h.panel.handlers.onApply(h.panel.model!.compactItems[0].suggestion.id);
+    await h.advance(50);
+    expect(input.value).toBe(CLEAR);
+  });
+
+  it("is all AI offers: no other word for a part of a correct sentence", async () => {
+    const { h, rows, type } = page({ model: [EXPRESSION] });
+    await type(HEAVY);
+    expect(paid(h)).toHaveLength(1);
+    expect(rows()).toEqual([]);
+  });
+
+  it("is shown only after its own text passed the check of this device, and fixed when that found a mistake", async () => {
+    const flawed = CLEAR.replace("were", "was");
+    const { h, rows, type } = page({ misspelled: "parts was", model: [{ ...REWRITE, replacement: flawed }] });
+    const input = await type(HEAVY);
+    // The fixture's fix: "parts was" to "parts", so the wrong word never shows.
+    expect(rows()).toEqual([flawed.replace("parts was", "parts")]);
+    h.panel.handlers.onApply(h.panel.model!.compactItems[0].suggestion.id);
+    await h.advance(50);
+    expect(input.value).toBe(flawed.replace("parts was", "parts"));
   });
 
   it("waits for a correction of the same sentence, and shows once that is dismissed", async () => {

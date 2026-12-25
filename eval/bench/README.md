@@ -33,12 +33,25 @@ what the app would actually do with a model:
 A request the app would refuse, for example an unpriced model, is refused here
 too. `--dry-run` swaps only the network call for the app's mock provider.
 
+The `rewrite` role is judged on what a person sees: the answer goes through the
+same shared check on the device (`src/shared/writing/advice-check.ts`) and the
+same merge (`check-pipeline.ts`) as on the website, in the extension and in the
+Mac app. A clearer version whose sentence has an open correction waits until the
+person accepts or dismisses that correction; the report counts it apart.
+
 ## Run it
 
 Dry run first (no key, no network, no cost):
 
 ```bash
 npx tsx eval/bench/run.ts --role proofread --dry-run --limit 5
+```
+
+Judge the answers of an earlier run again after a change that does not touch the
+prompt (no key, no network, no cost; speed and cost stay those of that run):
+
+```bash
+npx tsx eval/bench/run.ts --role rewrite --model meta/muse-ember-1.1 --replay eval/bench/results/<run>.jsonl
 ```
 
 Live runs read keys from the environment only. Run one role at a time; each

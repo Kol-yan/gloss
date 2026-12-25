@@ -33,24 +33,67 @@ export type RawLint = {
   candidates?: string[];
 };
 
-// Kinds that are plain mistakes. Everything else Harper reports is polish.
-const ERROR_KINDS = new Set([
+// Every rule of the device checker is either a mistake or advice. A mistake is
+// wrong English: grammar, spelling, a missing or extra preposition, a wrong
+// word, punctuation. Advice is about a text that was already correct: a
+// synonym, a shorter wording, a spelled-out abbreviation, a typographic dash.
+// A mistake holds back the clearer version of its sentence, so a rule filed
+// wrongly here puts a mistake into the text we offer.
+//
+// The checker files each rule under a kind. These kinds hold mistakes; a kind
+// that is not listed (Style, Redundancy, Formatting, Enhancement, Readability,
+// Regionalism, or a new one) holds advice.
+const MISTAKE_KINDS = new Set([
+  "Agreement",
+  "BoundaryError",
+  "Capitalization",
+  "Eggcorn",
+  "Grammar",
+  "Malapropism",
+  "Miscellaneous",
+  "Nonstandard",
+  "Punctuation",
+  "Repetition",
   "Spelling",
   "Typo",
-  "Grammar",
-  "Agreement",
-  "Capitalization",
-  "BoundaryError",
-  "Malapropism",
-  "Eggcorn",
-  "Repetition",
+  "Usage",
+  "WordChoice",
+  "WordOrder",
 ]);
 
-// Rules filed under a generic kind that are still plain mistakes.
-const ERROR_RULES = new Set(["AnA"]);
+const names = (list: string): ReadonlySet<string> => new Set(list.trim().split(/\s+/u));
+
+// Mistakes the checker files under a kind of advice.
+const MISTAKE_RULES = names(`
+  ACoupleMore AdjectiveDoubleDegree AnAnother AnotherAn AsIfThough AwaitFor CallThem Cant
+  CurrencyPlacement EllipsisLength EverPronounRelPronoun ForFreeOfCharge InTimeFromNow
+  ItLooksLikeThat KindOf MoreBetter NoFrenchSpaces QuoteSpacing Spaces Towards UnclosedQuotes
+  WillGonna
+`);
+
+// Advice the checker files under a kind of mistakes. The text is correct as it
+// stands: another word is more usual, an abbreviation is spelled out, a hyphen
+// or a comma is a matter of style.
+const ADVICE_RULES = names(`
+  AnotherThingComing AsItHappens AsOfCurrently Audible AvoidCurses BackwardEngineer BarelyUn
+  BlacklistWhitelist BluRayHyphen Brutality CommitmentTo Damages DegreesKelvin DegreesKelvinSymbol
+  DenyOffer DigUnderTheHood DoubleCheckHyphen DoubleClick EasyGoingCompoundAdjective
+  ExpandMemoryShorthands ExpandTimeShorthands FedUpWith FibreOptic FindOut Gonna Gotta
+  IncludingButNotLimitedToPunctuation Insensitive Insurmountable IntroCueCommaBeforeThanks InvestIn
+  LeaveToFor LessWorse LikeThePlague LikeTheresNoTomorrow MultipleFrequencyAdverbs Oxymorons
+  PlayAFactor PostItNoteHyphen PreferPleaded PreferSneaked RightClick RoadMap RollerSkated
+  SoonerOrLater SubjectAndObjectPronoun SufficeItToSay Surreality TakeMedicine Themself
+  ThrowRubbish ToDoHyphen Touristic UpdatePlaceNames VerseAsVerb VeryUnique Wanna WaveFunction
+  WellKept AsFarAsICanTell AsFarAsIKnow AsIUnderstandIt BeRightBack ByTheWay ExplainLikeImFive
+  ForWhatItsWorth ForYourInformation IDontKnow IfIRecallCorrectly IfIUnderstandCorrectly
+  IfYouKnowYouKnow InCaseYouMissedIt InMyHumbleOpinion InMyOpinion InRealLife LetMeKnow NeverMind
+  OhMyGod OnTheOtherHand OutOfTheBox PleaseTakeALook Really TalkToYouLater ToBeFair ToBeHonest
+`);
 
 export function categoryFor(lint: Pick<RawLint, "kind" | "rule">): SuggestionCategory {
-  return ERROR_KINDS.has(lint.kind) || ERROR_RULES.has(lint.rule) ? "error" : "style";
+  if (MISTAKE_RULES.has(lint.rule)) return "error";
+  if (ADVICE_RULES.has(lint.rule)) return "style";
+  return MISTAKE_KINDS.has(lint.kind) ? "error" : "style";
 }
 
 // Maps an index counted in Unicode code points to a UTF-16 index.

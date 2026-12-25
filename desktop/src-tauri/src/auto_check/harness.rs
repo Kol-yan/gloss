@@ -445,7 +445,7 @@ fn render(mtm: MainThreadMarker, scene: &Scene, dir: &Path) -> Result<PathBuf, S
     let highlights: Vec<overlay::Highlight> = scene
         .hover
         .and_then(|index| sentence_rects.get(index).copied().flatten())
-        .map(|rect| overlay::Highlight { rect })
+        .map(|rect| overlay::Highlight { rect, tone: Tone::Error })
         .into_iter()
         .collect();
     overlay::show_with_highlights(underlines::to_appkit(visible, screen_height), &highlights, &lines);

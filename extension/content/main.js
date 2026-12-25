@@ -95,6 +95,10 @@
     if (generation !== checksGeneration) return;
     pageChecks = answer.ok ? answer.checks : { ...pageChecks, on: false };
     if (!answer.ok) highlight.stop();
+    // From here the writing checks see the keys themselves. With checks off on
+    // this page, what was typed before is forgotten.
+    if (pageChecks.on) globalThis.glossEarlyTyping?.stop();
+    else globalThis.glossEarlyTyping?.forget();
     checks.setEnabled(pageChecks.on, send, handlers);
     scheduleResume(answer.ok ? answer.checks?.pausedUntil : null);
   }

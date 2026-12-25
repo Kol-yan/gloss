@@ -33,11 +33,21 @@ export function itemKind(item: ItemLike | null | undefined): SuggestionKind {
   return suggestionKind(item?.suggestion ?? item);
 }
 
+/** What the field badge says: how many mistakes are open, and how many other
+ * suggestions wait. Only mistakes are a red number. */
+export type OpenCounts = { mistakes: number; hints: number };
+
+export function openCounts(items: readonly ItemLike[] | null | undefined): OpenCounts {
+  const list = Array.isArray(items) ? items : [];
+  const mistakes = list.filter((item) => itemKind(item) === "correction").length;
+  return { mistakes, hints: list.length - mistakes };
+}
+
 export type KindCounter = { kind: SuggestionKind; count: number };
 
 /** Counters in a fixed order (corrections, AI, words), only for kinds that
- * have at least one suggestion: a kind with zero is never shown. Their sum
- * is the number of rows, which is also the header count and the badge. */
+ * have at least one suggestion: a kind with zero is never shown. The first
+ * one is the red number of the badge. */
 export function kindCounters(items: readonly ItemLike[] | null | undefined): KindCounter[] {
   const counts = new Map<SuggestionKind, number>();
   for (const item of Array.isArray(items) ? items : []) {
@@ -68,9 +78,10 @@ export function kindCounterLabel(kind: SuggestionKind, count: number): string {
   return `${count} ${one ? "correction" : "corrections"}`;
 }
 
-/** The source word of the category line above a suggestion. */
+/** The source word of the category line above a suggestion. A correction has
+ * none: "Fix the mistake" already says what it is. */
 export const KIND_SOURCE_LABELS: Record<SuggestionKind, string> = {
-  correction: "Correctness",
+  correction: "",
   ai: "AI",
   learning: "Learning",
 };

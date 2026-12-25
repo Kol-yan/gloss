@@ -87,7 +87,8 @@ function localFindings(text: string): Suggestion[] {
       meaning: null,
     } as Suggestion);
   }
-  return findings;
+  // Any text is checked now, also the one advice would leave behind.
+  return findings.filter(({ start, end, original }) => text.slice(start, end) === original);
 }
 
 function modelAnswers(): Suggestion[] {

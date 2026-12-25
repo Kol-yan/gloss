@@ -900,7 +900,7 @@ test("offers a clearer version of a heavy sentence by itself, and says why when 
 
     const page = await open();
     await typeFixtureText(page, "#field", heavy);
-    await badgeSays("1 open");
+    await badgeSays("1 suggestion");
     await captureState(page, "rewrite-underline");
     await hoverFirstWord(page);
     await captureState(page, "rewrite-card");
@@ -1001,7 +1001,7 @@ test("offers a practice word by itself where it fits, and stays calm in a whole 
 
     const page = await open("180px");
     await typeFixtureText(page, "#field", sentence);
-    await badge("1 open");
+    await badge("1 suggestion");
     await captureState(page, "word-underline");
     const box = (await page.locator("#field").boundingBox())!;
     await page.mouse.move(box.x + 160, box.y + 26, { steps: 5 });
@@ -1022,8 +1022,8 @@ test("offers a practice word by itself where it fits, and stays calm in a whole 
 
     const whole = await open("330px");
     await typeFixtureText(whole, "#field", letter);
-    // Two mistakes, the heavy sentence, two words and one other wording.
-    await badge("6 open");
+    // Two mistakes; apart from them the heavy sentence and two words.
+    await badge("2 corrections and 3 suggestions");
     await whole.waitForTimeout(1_500);
     await captureState(whole, "letter-underlines");
     await openPanel(cdp!);

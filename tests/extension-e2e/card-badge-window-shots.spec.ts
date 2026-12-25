@@ -253,10 +253,10 @@ async function runViewport(label: "desktop" | "phone", width: number, height: nu
       await driveToBadge3(page, cdp);
 
       // R-badge-3: badge with count 3 over the test page.
-      const badge = await waitAx(cdp, "button", (name) => name.includes(", 3 open"));
+      const badge = await waitAx(cdp, "button", (name) => name.includes(", 3 corrections"));
       expect(badge.backendDOMNodeId).toBeDefined();
       expect(badge.name?.value ?? "", "badge accessible name carries the open count")
-        .toContain(", 3 open");
+        .toContain(", 3 corrections");
       const underline = await firstUnderlineBox(cdp);
       expect(underline, "at least one field underline should be rendered").not.toBeNull();
       await page.screenshot({ path: path.join(SHOT_DIR, `R-badge-3-${label}.png`) });

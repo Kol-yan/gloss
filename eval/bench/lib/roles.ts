@@ -40,6 +40,7 @@ import {
   type RewriteScore,
   type WordsScore,
 } from "./scorers";
+import { onScreen, prepareScreen } from "./screen";
 import type { ModelTier } from "@/server/models/access";
 import type { RoleCall } from "./target";
 
@@ -72,8 +73,10 @@ export interface RoleAdapter<R extends BenchRole> {
   defaultTier: ModelTier;
   // Null when the app answers this item without a model.
   request(item: ItemFor<R>, tier: ModelTier): RoleCall | null;
+  // What judging needs, started before the first paid call.
+  prepare?(): Promise<void>;
   // `content` is null when the call itself failed.
-  judge(item: ItemFor<R>, content: string | null): RoleResult;
+  judge(item: ItemFor<R>, content: string | null): RoleResult | Promise<RoleResult>;
 }
 
 const proofread: RoleAdapter<"proofread"> = {
@@ -107,20 +110,26 @@ const proofread: RoleAdapter<"proofread"> = {
   },
 };
 
-// The same request as `proofread`, judged on its wording suggestions. It also
-// runs on earlier builds of the app, whose answers have no `rewrites`.
+// The same request as `proofread`, judged on the wording suggestions a person
+// gets to see. Answers of earlier builds, which have no `rewrites`, work too.
 const rewrite: RoleAdapter<"rewrite"> = {
   role: "rewrite",
   promptVersion: PROOFREAD_PROMPT_VERSION,
   defaultTier: PROOFREAD_ROLE.tier,
   request: (item: RewriteItem, tier) => proofread.request({ ...item, group: "clean", errors: [] }, tier),
-  judge(item: RewriteItem, content) {
+  prepare: prepareScreen,
+  async judge(item: RewriteItem, content) {
     const output = content === null ? null : parseProofreadOutput(content);
     if (!output) return { role: "rewrite", valid: false, score: null, reason: "" };
-    const suggestions = resolveProofread(splitSentences(item.text), output, "check");
+    const resolved = resolveProofread(splitSentences(item.text), output, "check");
+    const suggestions = await onScreen(item.text, resolved);
     const wording = suggestions.filter((suggestion) => suggestion.category !== "error");
     const whole = wording.find((suggestion) => suggestion.original === item.text);
     const taken = whole ? [whole] : wording;
+    // A clearer version stays back while its sentence has an open correction.
+    const waits = !whole && suggestions.length > wording.length
+      && (await onScreen(item.text, resolved, (suggestion) => suggestion.category === "error"))
+        .some((suggestion) => suggestion.original === item.text);
     const shownText = taken.length === 0 ? null : [...taken].sort((a, b) => b.start - a.start)
       .reduce((text, { start, end, replacement }) => text.slice(0, start) + replacement + text.slice(end), item.text);
     const offered = (output as { rewrites?: { rewritten: string }[] }).rewrites ?? [];
@@ -130,9 +139,10 @@ const rewrite: RoleAdapter<"rewrite"> = {
       score: {
         shown: whole ? "rewrite" : taken.length > 0 ? "fragment" : "none",
         text: shownText,
+        waits,
         falseErrors: suggestions.length - wording.length,
         lost: shownText === null ? [] : missingTerms(shownText, item.keep),
-        refused: whole ? [] : offered.map(({ rewritten }) => rewritten),
+        refused: whole || waits ? [] : offered.map(({ rewritten }) => rewritten),
       },
       reason: taken[0]?.reason ?? "",
     };

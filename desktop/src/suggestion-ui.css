@@ -9,7 +9,7 @@
   --gs-warn-bg: #fbefd9; --gs-warn: #7a4708; --gs-badge: #ffffff; --gs-checking: #dfe3e4; --gs-hint: #203139; --gs-on-hint: #ffffff;
   --gs-diff-del: #f9ded7; --gs-diff-ins: #cdeae0;
   /* gloss-tokens:end suggestion-vars */
-  --gs-active-sentence: rgb(184 64 42 / .08);
+  --gs-active-check: rgb(184 64 42 / .08); --gs-active-ai: rgb(59 120 181 / .1); --gs-active-learn: rgb(13 122 114 / .1);
   --gs-radius: 14px; --gs-radius-fix: 8px;
   --gs-shadow: 0 18px 40px -22px rgb(32 49 57 / .45), 0 2px 8px rgb(32 49 57 / .12);
   --gs-font: system-ui, -apple-system, "Segoe UI", sans-serif;
@@ -168,6 +168,7 @@ button.gs-fix:disabled { cursor: default; opacity: .65; }
 .gs-badge.is-checking { border-color: var(--gs-checking); }
 .gs-badge.is-unavailable { border-color: var(--gs-faint); cursor: default; }
 .gs-badge-problem { position: absolute; right: -3px; top: -3px; width: 9px; height: 9px; border-radius: 50%; background: #b7791f; box-shadow: 0 0 0 2px var(--gs-badge); pointer-events: none; }
+.gs-badge-hint { position: absolute; right: -2px; bottom: -2px; width: 8px; height: 8px; border-radius: 50%; background: var(--gs-k-ai); box-shadow: 0 0 0 2px var(--gs-badge); pointer-events: none; }
 .gs-badge-num { color: var(--gs-err); font-size: 13px; font-weight: 700; line-height: 1; }
 .gs-badge-mark { display: block; width: 14px; height: 20px; }
 .gs-badge-arc { position: absolute; left: -2px; top: -2px; width: 28px; height: 28px; pointer-events: none; animation: gs-spin 1.2s linear infinite; }
@@ -179,7 +180,9 @@ button.gs-fix:disabled { cursor: default; opacity: .65; }
 .gs-line.is-ai { background: var(--gs-u-ai); }
 .gs-line.is-learning { height: 0; border-radius: 0; background: none; border-bottom: 2px dotted var(--gs-u-learn); }
 .gs-line.is-waiting { height: 0; border-radius: 0; background: none; border-bottom: 2px dashed var(--gs-u-wait); }
-.gs-active { position: fixed; pointer-events: none; border-radius: 3px; background: var(--gs-active-sentence); }
+.gs-active { position: fixed; pointer-events: none; border-radius: 3px; background: var(--gs-active-check); }
+.gs-active.is-ai { background: var(--gs-active-ai); }
+.gs-active.is-learning { background: var(--gs-active-learn); }
 .gs-flash { position: fixed; pointer-events: none; border-radius: 3px; background: rgb(68 188 128 / .15);
   animation: gs-flash 1.6s ease-out forwards; }
 @keyframes gs-flash { 0%, 55% { opacity: 1; } 100% { opacity: 0; } }

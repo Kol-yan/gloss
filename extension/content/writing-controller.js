@@ -12,6 +12,7 @@
   if (!G || !F || !Geometry || !ui || !panel || typeof G.createDoc !== "function"
     || typeof G.editorReducer !== "function"
     || typeof G.SentenceCheckSession !== "function" || typeof G.mergeCheckSuggestions !== "function"
+    || typeof G.AdviceCheck !== "function"
     || typeof G.buildCheckRows !== "function" || typeof G.fixAllCandidates !== "function") {
     globalThis.glossWritingChecks = Object.freeze({
       setEnabled() {},
@@ -358,6 +359,10 @@
     const same = field.kind === "editable" && leftField?.text === snapshot.text && snapshot.text !== ""
       && Date.now() - leftField.at < LEFT_FIELD_MS ? leftField : null;
     if (same) leftField = null;
+    // Typed here before gloss had started on this page.
+    const wrote = same ? null : globalThis.glossEarlyTyping?.take(field.element);
+    const sentences = G.splitSentences(snapshot.text).map((sentence) => sentence.text);
+    const early = wrote ? sentences.filter(wrote) : [];
     if (fields.size >= 24) untrack(fields.values().next().value);
     const state = {
       element: field.element,
@@ -374,7 +379,9 @@
       editedSentences: new Set(same?.edited),
       // Sentences the page brought. Text typed right before one joins it until
       // the typed sentence ends; then it is the page's sentence again.
-      pageSentences: same?.page ?? new Set(G.splitSentences(snapshot.text).map((sentence) => sentence.text)),
+      pageSentences: same?.page ?? new Set(sentences.filter((sentence) => !early.includes(sentence))),
+      // Sentences written before gloss started, until an account is known.
+      earlySentences: early,
       suggestionsContext: new Map(),
       dismissedSuggestions: new Map(),
       // What the person dismissed here, by content. The value tells whether it
@@ -399,6 +406,7 @@
       personalStatus: identity ? "ready" : "unknown",
       localStatus: "idle",
       localTimer: 0,
+      localRun: 0,
       syncTimer: 0,
       localFindings: [],
       localFindingsText: null,
@@ -470,6 +478,7 @@
     state.typedRanges = [];
     state.cloudRanges = [];
     state.editedSentences.clear();
+    state.earlySentences = [];
     state.suggestionsContext.clear();
     state.dismissedSuggestions.clear();
     state.showDismissed = false;
@@ -714,7 +723,7 @@
     return value;
   }
 
-  async function requestMemoryLookup(state, textAtFocus) {
+  async function requestMemoryLookup(state, textAtFocus, checkOnItsWay = false) {
     if (!state || state !== active || !fieldStillValid(state)) return;
     if (!identityFresh || !identity || state.personalKey !== identityKey(identity)) return;
     if (textAtFocus !== state.text || readCurrent(state)?.text !== textAtFocus) return;
@@ -735,7 +744,7 @@
         return;
       }
     }
-    await lookUpAnswers(state, changed, false);
+    if (!checkOnItsWay) await lookUpAnswers(state, changed, false);
   }
 
   // One lookup of known answers. With `cacheOnly` the extension answers from
@@ -905,13 +914,26 @@
     const locals = state.localFindingsText === state.text
       ? state.localFindings : state.doc.suggestions.filter(visibleWithoutIdentity);
     // A dismissed correction no longer holds back the AI wording of its sentence.
-    const merged = G.mergeCheckSuggestions(state.text, locals, model, (item) => state.refused.has(G.suggestionKey(item)), dictionaryWords);
+    const merged = G.mergeCheckSuggestions(state.text, locals, adviceFor(state).review(state.text, model, dictionaryWords), (item) => state.refused.has(G.suggestionKey(item)), dictionaryWords);
     state.doc = G.editorReducer(state.doc, {
       type: "receive", source: "ai", forText: state.text, suggestions: merged.filter((item) => item.source === "ai"),
     });
     state.doc = G.editorReducer(state.doc, {
       type: "receive", source: "local", forText: state.text, suggestions: merged.filter((item) => item.source === "local"),
     });
+  }
+
+  // What advice would leave in the field goes through the device check first.
+  function adviceFor(state) {
+    state.advice ??= new G.AdviceCheck(async (text) => {
+      const answer = await answerInTime(Promise.resolve(sender({ type: "local-check", fieldId: state.fieldId, text })));
+      return answer?.ok && answer.text === G.normalizeText(text) && Array.isArray(answer.suggestions) ? answer.suggestions : null;
+    }, () => {
+      if (!fieldStillValid(state) || !identityFresh || !identity) return;
+      applySessionResults(state);
+      requestRender();
+    });
+    return state.advice;
   }
 
   let reportedDot = false;
@@ -1277,7 +1299,22 @@
     });
   }
 
-  async function runLocal(state, tries = LOCAL_TRIES) {
+  // The first good answer to any of the questions, or a refusal once all of
+  // them were refused.
+  function firstAnswer(questions) {
+    return new Promise((resolve) => {
+      let open = questions.length;
+      const settle = (answer) => {
+        open -= 1;
+        if (answer?.ok || open === 0) resolve(answer);
+      };
+      for (const question of questions) question.then(settle, () => settle(EMPTY()));
+    });
+  }
+
+  // The checker can need longer than that to start on a busy computer. Its
+  // answer counts whenever it comes, so asking again never throws one away.
+  async function runLocal(state, tries = LOCAL_TRIES, asked = []) {
     if (!fieldStillValid(state)) return;
     const snapshot = readCurrent(state);
     if (!snapshot) return;
@@ -1290,15 +1327,24 @@
     const fieldId = state.fieldId;
     const capturedText = state.text;
     const capturedGeneration = generation;
+    // A check started later, as after a dictionary change, replaces this one.
+    const run = asked.length ? state.localRun : (state.localRun += 1);
+    const outdated = () => capturedGeneration !== generation || !fieldStillValid(state)
+      || state.fieldId !== fieldId || state.localRun !== run;
     state.localStatus = "pending";
     requestRender();
-    let answer = await answerInTime(Promise.resolve(sender({ type: "local-check", fieldId, text: G.normalizeText(slice.text) })));
-    if (capturedGeneration !== generation || !fieldStillValid(state) || state.fieldId !== fieldId) return;
+    const questions = [...asked, Promise.resolve(sender({ type: "local-check", fieldId, text: G.normalizeText(slice.text) }))];
+    const first = firstAnswer(questions);
+    let answer = await answerInTime(first);
+    if (outdated()) return;
     if (answer === null) {
       // A newer text has its own question on the way.
       if (state.text !== capturedText) return;
-      if (tries > 1) return void runLocal(state, tries - 1);
-      answer = EMPTY();
+      if (tries > 1) return void runLocal(state, tries - 1, questions);
+      state.localStatus = "unavailable";
+      requestRender();
+      answer = await first;
+      if (outdated() || state.text !== capturedText) return;
     }
     const current = readCurrent(state);
     if (!current) return;
@@ -1337,7 +1383,8 @@
         applySessionResults(state);
       } else {
         state.doc = G.editorReducer(state.doc, {
-          type: "receive", source: "local", forText: capturedText, suggestions,
+          type: "receive", source: "local", forText: capturedText,
+          suggestions: G.mergeCheckSuggestions(capturedText, suggestions, [], undefined, dictionaryWords),
         });
       }
     }
@@ -1403,7 +1450,10 @@
       const locals = state.doc.suggestions.filter((item) => item.source === "local" && item.origin !== "learning");
       state.cloudRanges = [];
       state.typedRanges = [];
-      if (!keepEdit) state.editedSentences.clear();
+      if (!keepEdit) {
+        state.editedSentences.clear();
+        state.earlySentences = [];
+      }
       state.suggestionsContext.clear();
       state.providerPause = null;
       state.aiSetupFailure = null;
@@ -1427,6 +1477,20 @@
     if (!answer?.ok || typeof returned?.learnerId !== "string" || !returned.learnerId.trim()
       || typeof returned?.origin !== "string" || !returned.origin.trim()) return null;
     return { learnerId: returned.learnerId, origin: returned.origin };
+  }
+
+  // What the person wrote before gloss started is theirs like anything typed
+  // later: it waits one normal pause and goes out in one check.
+  function adoptEarlySentences(state) {
+    const early = new Set(state.earlySentences);
+    state.earlySentences = [];
+    const own = G.splitSentences(state.text).filter(({ text }) => early.has(text) && !state.editedSentences.has(text));
+    if (!own.length) return false;
+    rememberOwnSentences(state, own);
+    state.intentRanges = mergeRanges([...state.intentRanges, ...own.map(({ start, end }) => ({ start, end }))]);
+    state.editedAt ??= Date.now();
+    state.checkDue ??= Date.now() + CHECK_PAUSE_MS;
+    return true;
   }
 
   async function refreshIdentity(state) {
@@ -1470,11 +1534,13 @@
       sendDismissal(state, decisionKey, contentKey);
     }
     connected(state);
+    const early = adoptEarlySentences(state);
     scheduleAutoCheck(state);
     if (state.focusText !== null) {
       const textAtFocus = state.focusText;
       state.focusText = null;
-      void requestMemoryLookup(state, textAtFocus);
+      // The check on its way covers the sentences the person wrote.
+      void requestMemoryLookup(state, textAtFocus, early);
     }
     void refreshTodayWords(state, expected);
     requestRender();
@@ -2054,7 +2120,7 @@
     const range = item.group && target.sentenceStart !== undefined
       ? { start: target.sentenceStart, end: target.sentenceEnd }
       : { start: target.start, end: target.end };
-    ui.showSentenceHighlight?.(Geometry.measure(state.field, state.snapshot, range) ?? null);
+    ui.showSentenceHighlight?.(Geometry.measure(state.field, state.snapshot, range) ?? null, G.suggestionKind(target));
   }
 
   function openCard(state, suggestion, rect, { focus = false } = {}) {
@@ -2118,7 +2184,7 @@
     ui.showCard(rect, grouped, handlers, { focus, avoid: () => panel.widgetBounds?.() });
     // After the card: opening a card first closes the previous one together
     // with its sentence highlight.
-    ui.showSentenceHighlight?.(sentenceRects);
+    ui.showSentenceHighlight?.(sentenceRects, G.suggestionKind(grouped));
   }
 
   // Alt+Enter in a field opens the card for the finding at the caret and moves

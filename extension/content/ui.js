@@ -351,12 +351,13 @@
   let sentenceMarks = [];
   const flashes = new Set();
 
-  // The light background of the sentence whose card or window item is open:
-  // one rectangle per line, so a sentence that wraps is tinted on each line.
-  function showSentenceHighlight(rects) {
+  // The light background of the words whose card or window item is open, in the
+  // colour of their line: one rectangle per line, so a sentence that wraps is
+  // tinted on each line.
+  function showSentenceHighlight(rects, kind = "correction") {
     hideSentenceHighlight();
     for (const rect of (Array.isArray(rects) ? rects : [rects]).filter(Boolean)) {
-      const mark = el("div", { className: "gs-active", "aria-hidden": "true" });
+      const mark = el("div", { className: kind === "ai" || kind === "learning" ? `gs-active is-${kind}` : "gs-active", "aria-hidden": "true" });
       mark.style.left = `${rect.left}px`;
       mark.style.top = `${rect.top}px`;
       mark.style.width = `${Math.max(8, rect.width)}px`;

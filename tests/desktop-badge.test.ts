@@ -52,21 +52,34 @@ it("draws the shared round badge with the count from the shared view model", asy
     "badge-unavailable",
   ]);
   const receive = handlers.get("badge")!;
-  receive(3);
+  receive({ fixes: 3, hints: 0 });
   expect(badge.getAttribute("data-state")).toBe("count");
   expect(badge.queryAll(".gs-badge-num")[0].textContent).toBe("3");
   expect(badge.dataset.fixes).toBe("3");
-  expect(badge.getAttribute("aria-label")).toBe(badgeAccessibleName(3));
-  expect(badge.getAttribute("aria-label")).toBe("Open gloss writing suggestions, 3 open");
-  receive(0);
+  expect(badge.getAttribute("aria-label")).toBe(badgeAccessibleName({ mistakes: 3, hints: 0 }));
+  expect(badge.getAttribute("aria-label")).toBe("Open gloss writing suggestions, 3 corrections");
+  receive({ fixes: 0, hints: 0 });
   expect(badge.getAttribute("data-state")).toBe("calm");
   expect(badge.queryAll(".gs-badge-mark")).toHaveLength(1);
+});
+
+it("stays calm with a dot when only suggestions wait, and never adds them to the red number", async () => {
+  const { badge, handlers } = await loadBadge();
+  handlers.get("badge")!({ fixes: 0, hints: 2 });
+  expect(badge.getAttribute("data-state")).toBe("calm");
+  expect(badge.queryAll(".gs-badge-num")).toHaveLength(0);
+  expect(badge.queryAll(".gs-badge-hint")).toHaveLength(1);
+  expect(badge.getAttribute("aria-label")).toBe("Open gloss writing suggestions, 2 suggestions");
+  handlers.get("badge")!({ fixes: 4, hints: 1 });
+  expect(badge.queryAll(".gs-badge-num").map((node) => node.textContent)).toEqual(["4"]);
+  expect(badge.queryAll(".gs-badge-hint")).toHaveLength(0);
+  expect(badge.getAttribute("aria-label")).toBe("Open gloss writing suggestions, 4 corrections and 1 suggestion");
 });
 
 it("shows the checking ring while Rust says a model check is on its way, with the count when there is one", async () => {
   vi.useFakeTimers();
   const { badge, handlers } = await loadBadge();
-  handlers.get("badge")!(2);
+  handlers.get("badge")!({ fixes: 2, hints: 0 });
   handlers.get("badge-checking")!(true);
   expect(badge.getAttribute("data-state")).toBe("checking");
   expect(badge.queryAll(".gs-badge-arc").length + badge.queryAll(".gs-badge-ring").length).toBeGreaterThan(0);
@@ -80,9 +93,9 @@ it("keeps the same running ring when the count comes in, so it does not jump", a
   vi.useFakeTimers();
   const { badge, handlers } = await loadBadge();
   handlers.get("badge-checking")!(true);
-  handlers.get("badge")!(0);
+  handlers.get("badge")!({ fixes: 0, hints: 0 });
   const [ring] = badge.queryAll(".gs-badge-arc");
-  handlers.get("badge")!(3);
+  handlers.get("badge")!({ fixes: 3, hints: 0 });
   handlers.get("badge-problem")!(true);
   expect(badge.queryAll(".gs-badge-arc")).toEqual([ring]);
   expect(badge.queryAll(".gs-badge-arc")[0]).toBe(ring);
@@ -98,7 +111,7 @@ it("keeps the same running ring when the count comes in, so it does not jump", a
 it("stops turning at once when the badge moves to another field, whose first check shows at once", async () => {
   vi.useFakeTimers();
   const { badge, handlers } = await loadBadge();
-  handlers.get("badge")!(2);
+  handlers.get("badge")!({ fixes: 2, hints: 0 });
   handlers.get("badge-checking")!(true);
   expect(badge.getAttribute("data-state")).toBe("checking");
   handlers.get("badge-field")!(null);
@@ -109,7 +122,7 @@ it("stops turning at once when the badge moves to another field, whose first che
 
 it("keeps a small dot on the badge while a problem lasts and drops it when the problem is gone", async () => {
   const { badge, handlers } = await loadBadge();
-  handlers.get("badge")!(1);
+  handlers.get("badge")!({ fixes: 1, hints: 0 });
   expect(badge.queryAll(".gs-badge-problem")).toHaveLength(0);
   handlers.get("badge-problem")!(true);
   expect(badge.queryAll(".gs-badge-problem")).toHaveLength(1);
@@ -131,7 +144,7 @@ it("shows a gray badge that only says No text available where text cannot be rea
   await Promise.resolve();
   expect(calls).toEqual([]);
   // A readable field brings the normal badge back.
-  handlers.get("badge")!(2);
+  handlers.get("badge")!({ fixes: 2, hints: 0 });
   expect(badge.getAttribute("data-state")).toBe("count");
   expect(badge.title).toBe("Open gloss writing suggestions");
   fire("click");
@@ -141,7 +154,7 @@ it("shows a gray badge that only says No text available where text cannot be rea
 
 it("a click without movement still opens the suggestions; a moved press starts a drag instead", async () => {
   const { handlers, calls, fire } = await loadBadge();
-  handlers.get("badge")!(2);
+  handlers.get("badge")!({ fixes: 2, hints: 0 });
   // A press that moves less than the drag threshold is a click.
   fire("pointerdown", { button: 0, screenX: 10, screenY: 10, pointerId: 1 });
   fire("pointermove", { button: 0, screenX: 12, screenY: 11, pointerId: 1 });

@@ -119,7 +119,8 @@ function darkVars(indent: string): string[] {
 export const SUGGESTION_UI_CSS = [
   ":host, :root {",
   ...colorVars(T, "  "),
-  "  --gs-active-sentence: rgb(184 64 42 / .08);",
+  // The words of the open card: the colour of their own line, light enough to read through.
+  "  --gs-active-check: rgb(184 64 42 / .08); --gs-active-ai: rgb(59 120 181 / .1); --gs-active-learn: rgb(13 122 114 / .1);",
   `  --gs-radius: ${T.radius}; --gs-radius-fix: ${T.radiusFix};`,
   "  --gs-shadow: 0 18px 40px -22px rgb(32 49 57 / .45), 0 2px 8px rgb(32 49 57 / .12);",
   '  --gs-font: system-ui, -apple-system, "Segoe UI", sans-serif;',
@@ -260,6 +261,8 @@ export const SUGGESTION_UI_CSS = [
   ".gs-badge.is-checking { border-color: var(--gs-checking); }",
   ".gs-badge.is-unavailable { border-color: var(--gs-faint); cursor: default; }",
   ".gs-badge-problem { position: absolute; right: -3px; top: -3px; width: 9px; height: 9px; border-radius: 50%; background: #b7791f; box-shadow: 0 0 0 2px var(--gs-badge); pointer-events: none; }",
+  // At the lower right, so it never meets the problem dot. The blue of the line under the words.
+  ".gs-badge-hint { position: absolute; right: -2px; bottom: -2px; width: 8px; height: 8px; border-radius: 50%; background: var(--gs-k-ai); box-shadow: 0 0 0 2px var(--gs-badge); pointer-events: none; }",
   ".gs-badge-num { color: var(--gs-err); font-size: 13px; font-weight: 700; line-height: 1; }",
   ".gs-badge-mark { display: block; width: 14px; height: 20px; }",
   ".gs-badge-arc { position: absolute; left: -2px; top: -2px; width: 28px; height: 28px; pointer-events: none; animation: gs-spin 1.2s linear infinite; }",
@@ -273,7 +276,9 @@ export const SUGGESTION_UI_CSS = [
   ".gs-line.is-ai { background: var(--gs-u-ai); }",
   ".gs-line.is-learning { height: 0; border-radius: 0; background: none; border-bottom: 2px dotted var(--gs-u-learn); }",
   ".gs-line.is-waiting { height: 0; border-radius: 0; background: none; border-bottom: 2px dashed var(--gs-u-wait); }",
-  ".gs-active { position: fixed; pointer-events: none; border-radius: 3px; background: var(--gs-active-sentence); }",
+  ".gs-active { position: fixed; pointer-events: none; border-radius: 3px; background: var(--gs-active-check); }",
+  ".gs-active.is-ai { background: var(--gs-active-ai); }",
+  ".gs-active.is-learning { background: var(--gs-active-learn); }",
   // Translucent so the new words stay readable through it: over white it
   // reads as the green of the fix block.
   ".gs-flash { position: fixed; pointer-events: none; border-radius: 3px; background: rgb(68 188 128 / .15);",

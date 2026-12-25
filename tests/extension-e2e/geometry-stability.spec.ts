@@ -687,7 +687,7 @@ test("E1 keeps the badge and the remaining underline after card dismissal", asyn
       await field.fill(`I typed ${WORD} here. I typed wrd there.`);
       await expect.poll(async () => (await cdpLineBoxes(cdp)).filter((entry) => entry.scope === "main").length).toBeGreaterThanOrEqual(2);
       await expect.poll(async () => (await accessibilityNodes(cdp)).some((node) =>
-        node.role?.value === "button" && node.name?.value === "Open gloss writing suggestions, 2 open"),
+        node.role?.value === "button" && node.name?.value === "Open gloss writing suggestions, 2 corrections"),
       ).toBe(true);
 
       // Known gap: the first answer about the connection brings a suggestion
@@ -707,7 +707,7 @@ test("E1 keeps the badge and the remaining underline after card dismissal", asyn
         node.role?.value === "dialog" && node.name?.value === "Writing suggestion"),
       ).toBe(true);
       await expect.poll(async () => (await accessibilityNodes(cdp)).some((node) =>
-        node.role?.value === "button" && node.name?.value === "Open gloss writing suggestions, 1 open"),
+        node.role?.value === "button" && node.name?.value === "Open gloss writing suggestions, 1 correction"),
       ).toBe(true);
       await expect.poll(() => page.evaluate(() => (document.activeElement as HTMLElement | null)?.id))
         .toBe("zoom-field");
@@ -728,7 +728,7 @@ test("E1 keeps the badge and the remaining underline after card dismissal", asyn
         node.role?.value === "dialog" && node.name?.value === "Writing suggestion"),
       ).toBe(true);
       await expect.poll(async () => (await accessibilityNodes(cdp)).some((node) =>
-        node.role?.value === "button" && node.name?.value === "Open gloss writing suggestions, 1 open"),
+        node.role?.value === "button" && node.name?.value === "Open gloss writing suggestions, 1 correction"),
       ).toBe(true);
       await expect.poll(() => page.evaluate(() => (document.activeElement as HTMLElement | null)?.id))
         .toBe("zoom-field");

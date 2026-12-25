@@ -74,7 +74,12 @@ export async function markDismissedFindings(text, suggestions, site, storage = e
     const hash = await hasher(stored.salt, site);
     return await Promise.all(suggestions.map(async (suggestion) => {
       const lead = text.slice(Math.max(0, suggestion.start - LEAD_LENGTH), suggestion.start);
-      return known.has(await hash({ ...suggestion, lead })) ? { ...suggestion, dismissed: true } : suggestion;
+      // Many mistakes were filed under style before; a Dismiss from then counts.
+      const before = suggestion.category === "error" ? [{ ...suggestion, lead, category: "style" }] : [];
+      for (const finding of [{ ...suggestion, lead }, ...before]) {
+        if (known.has(await hash(finding))) return { ...suggestion, dismissed: true };
+      }
+      return suggestion;
     }));
   } catch {
     return suggestions;

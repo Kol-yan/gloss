@@ -317,14 +317,14 @@ describe("suggestion window kind counters", () => {
     expect(box.queryAll(".gs-kinds")).toHaveLength(0);
   });
 
-  it("never renders a zero counter and keeps header count equal to the sum", () => {
+  it("never renders a zero counter, and the header counts only the mistakes", () => {
     const items = streamItems();
     const box = root();
     drawWindow(box, { items, index: 0 });
     const numbers = counterNumbers(box);
     expect(numbers.every((value) => value > 0)).toBe(true);
     const count = box.queryAll(".gs-count")[0];
-    expect(count.textContent).toBe(String(items.length));
+    expect(count.textContent).toBe(String(items.filter((item) => item.kind === "correction").length));
     expect(numbers.reduce((sum, value) => sum + value, 0)).toBe(items.length);
   });
 
@@ -642,7 +642,7 @@ describe("shared suggestion card", () => {
     const block = box.queryAll(".gs-fix")[0];
     expect(block.queryAll("del")).toHaveLength(1);
     expect(block.queryAll("ins")).toHaveLength(1);
-    expect(box.queryAll(".gs-cat-text")[0].textContent).toBe("Correctness · Correct the sentence");
+    expect(box.queryAll(".gs-cat-text")[0].textContent).toBe("Correct the sentence");
   });
 
   it("shows the true change when a sentence item carries no parts", () => {
@@ -815,7 +815,7 @@ describe("shared badge face", () => {
   it("shows a count ring for open suggestions", () => {
     const widget = new El("button");
     widget.setAttribute("class", "widget");
-    renderBadgeFace(widget as unknown as Element, { total: 3, checking: false });
+    renderBadgeFace(widget as unknown as Element, { mistakes: 3, checking: false });
     expect(widget.classNames()).toEqual(expect.arrayContaining(["widget", "gs-badge", "is-count"]));
     const numbers = widget.queryAll(".gs-badge-num");
     expect(numbers).toHaveLength(1);
@@ -824,16 +824,27 @@ describe("shared badge face", () => {
 
   it("shows a calm ring with the brand glyph at zero", () => {
     const widget = new El("button");
-    renderBadgeFace(widget as unknown as Element, { total: 0, checking: false });
+    renderBadgeFace(widget as unknown as Element, { mistakes: 0, checking: false });
     expect(widget.classNames()).toContain("is-calm");
     const marks = widget.queryAll(".gs-badge-mark");
     expect(marks).toHaveLength(1);
     expect(marks[0].tagName).toBe("SVG");
   });
 
+  it("stays teal with a small dot when only suggestions wait; the red number is for mistakes", () => {
+    const widget = new El("button");
+    renderBadgeFace(widget as unknown as Element, { mistakes: 0, hints: 2, checking: false });
+    expect(widget.classNames()).toContain("is-calm");
+    expect(widget.queryAll(".gs-badge-hint")).toHaveLength(1);
+    expect(widget.queryAll(".gs-badge-num")).toHaveLength(0);
+    renderBadgeFace(widget as unknown as Element, { mistakes: 4, hints: 1, checking: false });
+    expect(widget.queryAll(".gs-badge-num").map((node) => node.textContent)).toEqual(["4"]);
+    expect(widget.queryAll(".gs-badge-hint")).toHaveLength(0);
+  });
+
   it("shows an arc and the glyph while checking at zero", () => {
     const widget = new El("button");
-    renderBadgeFace(widget as unknown as Element, { total: 0, checking: true });
+    renderBadgeFace(widget as unknown as Element, { mistakes: 0, checking: true });
     expect(widget.classNames()).toContain("is-checking");
     expect(widget.queryAll(".gs-badge-arc")).toHaveLength(1);
     expect(widget.queryAll(".gs-badge-mark")).toHaveLength(1);
@@ -841,19 +852,19 @@ describe("shared badge face", () => {
 
   it("shows an arc and the number while checking with open suggestions", () => {
     const widget = new El("button");
-    renderBadgeFace(widget as unknown as Element, { total: 2, checking: true });
+    renderBadgeFace(widget as unknown as Element, { mistakes: 2, checking: true });
     expect(widget.classNames()).toContain("is-checking");
     expect(widget.queryAll(".gs-badge-arc")).toHaveLength(1);
     expect(widget.queryAll(".gs-badge-num")[0].textContent).toBe("2");
   });
 
   it("maps face states and keeps host classes", () => {
-    expect(badgeFaceClass({ total: 3, checking: false })).toBe("is-count");
-    expect(badgeFaceClass({ total: 0, checking: false })).toBe("is-calm");
-    expect(badgeFaceClass({ total: 0, checking: true })).toBe("is-checking");
+    expect(badgeFaceClass({ mistakes: 3, checking: false })).toBe("is-count");
+    expect(badgeFaceClass({ mistakes: 0, checking: false })).toBe("is-calm");
+    expect(badgeFaceClass({ mistakes: 0, checking: true })).toBe("is-checking");
     const widget = new El("button");
     widget.setAttribute("class", "widget extra");
-    renderBadgeFace(widget as unknown as Element, { total: 5, checking: false });
+    renderBadgeFace(widget as unknown as Element, { mistakes: 5, checking: false });
     expect(widget.classNames()).toEqual(expect.arrayContaining(["widget", "extra"]));
   });
 });

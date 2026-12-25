@@ -288,6 +288,14 @@ export async function startHarness(options: HarnessOptions = {}): Promise<Harnes
       res.end(codemirror);
       return;
     }
+    // A script that keeps a page loading, for what happens before it is ready.
+    if (pathname === "/slow.js") {
+      setTimeout(() => {
+        res.writeHead(200, { "Content-Type": "text/javascript; charset=utf-8" });
+        res.end("");
+      }, 4_000);
+      return;
+    }
     if (options.checkerReady && pathname === CHECKER_READY_PATH) {
       res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
       res.end(CHECKER_READY_HTML);
