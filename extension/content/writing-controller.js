@@ -15,6 +15,7 @@
     || typeof G.buildCheckRows !== "function" || typeof G.fixAllCandidates !== "function") {
     globalThis.glossWritingChecks = Object.freeze({
       setEnabled() {},
+      setDictionary() {},
       isEnabled: () => false,
       unsupportedEditorOnPage: () => F?.unsupportedEditorIn?.(document.activeElement)?.name ?? null,
     });
@@ -49,6 +50,8 @@
   const fields = new Map();
   const managedTimers = new Map();
   let enabled = false;
+  // The learner's own words: no check on the page may mark them.
+  let dictionaryWords = [];
   let listening = false;
   // Codes of lib/api.mjs: the extension and its server no longer fit together.
   const UPDATE_NEEDED = new Set(["update_extension", "update_app", "update_server"]);
@@ -902,7 +905,7 @@
     const locals = state.localFindingsText === state.text
       ? state.localFindings : state.doc.suggestions.filter(visibleWithoutIdentity);
     // A dismissed correction no longer holds back the AI wording of its sentence.
-    const merged = G.mergeCheckSuggestions(state.text, locals, model, (item) => state.refused.has(G.suggestionKey(item)));
+    const merged = G.mergeCheckSuggestions(state.text, locals, model, (item) => state.refused.has(G.suggestionKey(item)), dictionaryWords);
     state.doc = G.editorReducer(state.doc, {
       type: "receive", source: "ai", forText: state.text, suggestions: merged.filter((item) => item.source === "ai"),
     });
@@ -1230,6 +1233,17 @@
       state.localTimer = 0;
       void runLocal(state);
     }, LOCAL_PAUSE_MS);
+  }
+
+  // The learner's own words. Fixes already on the page follow a change at once.
+  function setDictionary(words) {
+    dictionaryWords = Array.isArray(words) ? words : [];
+    if (!enabled) return;
+    for (const state of fields.values()) {
+      if (!fieldStillValid(state)) continue;
+      applySessionResults(state);
+      if (active === state) requestRender();
+    }
   }
 
   function refreshLocalChecks() {
@@ -3097,6 +3111,7 @@
   globalThis.glossWritingChecks = Object.freeze({
     setEnabled,
     refreshLocalChecks,
+    setDictionary,
     resumeAutoCheck,
     isEnabled: () => enabled,
     unsupportedEditorOnPage,

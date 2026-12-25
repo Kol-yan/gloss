@@ -194,9 +194,9 @@ describe("extension background guarded operations", () => {
   it("limits dictionary add to a website top frame and list or remove to options", async () => {
     const page = { id: "gloss-extension", frameId: 0, url: "https://mail.example/editor", tab: { id: 7, url: "https://mail.example/editor" } };
     const options = { id: "gloss-extension", url: "chrome-extension://gloss-extension/options.html" };
-    expect(await send({ type: "dictionary.add", word: "Somthing" }, page)).toMatchObject({ ok: true, words: ["somthing"] });
+    expect(await send({ type: "dictionary.add", word: "Somthing" }, page)).toMatchObject({ ok: true, words: ["Somthing"] });
     expect(await send({ type: "dictionary.list" }, page)).toEqual({ ok: false, error: "invalid" });
-    expect(await send({ type: "dictionary.list" }, options)).toEqual({ ok: true, words: ["somthing"] });
+    expect(await send({ type: "dictionary.list" }, options)).toEqual({ ok: true, words: ["Somthing"] });
     expect(await send({ type: "dictionary.remove", word: "somthing" }, options)).toMatchObject({ ok: true, words: [] });
     expect(await send({ type: "dictionary.add", word: "another", }, { ...page, frameId: 2, url: "https://frame.example/editor" }))
       .toMatchObject({ ok: true, words: ["another"] });

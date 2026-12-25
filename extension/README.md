@@ -139,7 +139,7 @@ typing on, pasting, the editor's own undo, **Fix all** and its **Undo**.
 |---|---|
 | `contextMenus` | The **Add to My words** and **Check with gloss** items. |
 | `nativeMessaging` | Lets the extension connect to gloss for Mac on this computer, and to no other program. |
-| `storage` | Your settings, personal dictionary and coded marks of dismissed suggestions, on this device only. |
+| `storage` | Your settings, your dictionary and coded marks of dismissed suggestions, on this device only. With gloss for Mac the dictionary is one list with the app. |
 | `scripting` | Starts the packaged scripts in tabs that were open before an install or update. |
 | `alarms` | Asks again when a pause of the AI checks ends. |
 | `http://*/*`, `https://*/*` host permissions | Run content scripts on web pages and send requested cloud features to the configured gloss server, including gloss.li and optional localhost. |
@@ -153,7 +153,11 @@ exposed to web pages.
 
 - **Stored on this device**: the gloss server address, whether writing checks
   are enabled, and the host names where you turned them off. Field text and
-  word lists are not stored in extension settings.
+  My words are not stored in extension settings.
+- **Your dictionary**: words gloss must not mark, kept in this browser. With
+  gloss for Mac it is one list with the app: the words go to gloss on the same Mac,
+  and never to a website, another server or an AI provider. Before the two lists
+  were joined, a copy of both was kept in the extension's storage.
 - **Checked on this device**: on focus and after edits, the extension
   sends a text window to Harper in the extension's service worker after a short
   pause. It makes no network request. A local checker error stays local and

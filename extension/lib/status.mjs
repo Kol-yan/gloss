@@ -44,6 +44,33 @@ export function accountLines(status) {
   return { text, note, openApp: false };
 }
 
+// The same answer as a problem of the shared status line, for the settings page.
+/** @param {any} status @param {boolean} usesMac Whether the saved address leads to gloss for Mac first. */
+export function connectionProblem(status, usesMac) {
+  if (status?.ok) {
+    if (accountLines(status).text === "Connected to gloss for Mac") return { kind: "connected", to: "mac" };
+    let host = "your gloss server";
+    try {
+      host = new URL(status.origin).host;
+    } catch {
+      // An older background script names no address.
+    }
+    return { kind: "connected", to: host };
+  }
+  if (status?.starting === true) return { kind: "connecting" };
+  const error = status?.error;
+  if (error === "mac_unlinked") return { kind: "not_connected", reason: UPDATE_MESSAGES.mac_unlinked, canOpen: false };
+  if (Object.hasOwn(UPDATE_MESSAGES, error ?? "")) return { kind: "update", target: error };
+  if (error === "signed_out") return { kind: "signed_out" };
+  if (error === "settings") return { kind: "not_connected", reason: "The server address in Advanced is not valid.", canOpen: false };
+  if (error === "not_allowed") {
+    return { kind: "not_connected", reason: "Allow gloss to reach websites in your browser's extension settings.", canOpen: false };
+  }
+  return usesMac
+    ? { kind: "not_connected", reason: "Open gloss on this Mac. Until then only spelling and grammar checks inside the browser work.", canOpen: true }
+    : { kind: "offline" };
+}
+
 const HIGHLIGHT_ERRORS = {
   ...UPDATE_MESSAGES,
   unsupported: "This browser cannot highlight words yet.",

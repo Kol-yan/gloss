@@ -12,7 +12,7 @@
   // A missing writing controller disables checks instead of falling back to
   // a broader cloud request.
   const checks = globalThis.glossWritingChecks ?? {
-    setEnabled() {}, refreshLocalChecks() {}, resumeAutoCheck() {}, isEnabled: () => false, unsupportedEditorOnPage: () => null,
+    setEnabled() {}, setDictionary() {}, refreshLocalChecks() {}, resumeAutoCheck() {}, isEnabled: () => false, unsupportedEditorOnPage: () => null,
   };
   let pageChecks = { on: false, offHere: false, globalOff: false, isApp: false };
   let checksGeneration = 0;
@@ -136,13 +136,24 @@
 
   ext.storage.onChanged.addListener((changes, area) => {
     if (area !== "local") return;
+    if (Object.prototype.hasOwnProperty.call(changes ?? {}, "appearance")) globalThis.glossUi?.setTheme?.(changes.appearance?.newValue);
     if (Object.prototype.hasOwnProperty.call(changes ?? {}, "dictionaryWords")) {
+      dictionaryChanged = true;
+      checks.setDictionary?.(changes.dictionaryWords?.newValue);
       checks.refreshLocalChecks();
     }
     if (!["appOrigin", "checksEnabled", "checksOffSites", "checksPausedSites"].some((key) => Object.hasOwn(changes ?? {}, key))) return;
     if (Object.prototype.hasOwnProperty.call(changes ?? {}, "appOrigin")) highlight.stop();
     void refreshChecks();
   });
+
+  // AI answers do not know the learner's dictionary, so the page takes its words
+  // out of them itself.
+  let dictionaryChanged = false;
+  Promise.resolve(ext.storage.local?.get?.({ dictionaryWords: [], appearance: "system" })).then((stored) => {
+    globalThis.glossUi?.setTheme?.(stored?.appearance);
+    if (!dictionaryChanged) checks.setDictionary?.(stored?.dictionaryWords);
+  }).catch(() => undefined);
 
   // The ownership marker follows the browser-wide switch only. It stays set
   // while this site is off or paused, so the Mac app does not enter fields the

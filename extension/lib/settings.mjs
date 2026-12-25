@@ -1,12 +1,15 @@
 import { DEFAULT_ORIGIN, parseAppOrigin } from "../capture.mjs";
 import { extensionApi } from "./extension-api.mjs";
+import { queueStorageWrite } from "./storage-queue.mjs";
 
 // Everything the extension stores, all in storage.local on this device:
 // - appOrigin: the learner's gloss server.
 // - checksEnabled: writing checks in text fields, on unless switched off.
 // - checksOffSites: host names where the learner turned writing checks off.
 // - checksPausedSites: host names paused for a while, { host: resumeAtMs }.
-// - dictionaryWords: the learner's device-local personal spelling dictionary.
+// - appearance: "light" or "dark" when gloss for Mac is set to one of them.
+// - dictionaryWords, dictionarySync, dictionaryBackup: the learner's dictionary,
+//   see dictionary.mjs.
 // - dismissedFindings: keyed hashes of dismissed on-device findings, see
 //   dismissals.mjs.
 // No page text, page address or credential is ever stored.
@@ -18,65 +21,10 @@ export const DEFAULT_SETTINGS = Object.freeze({
 });
 
 export const MAX_OFF_SITES = 500;
-export const MAX_DICTIONARY_WORDS = 5000;
 const WRITABLE_SETTINGS = new Set(["appOrigin", "checksEnabled", "checksOffSite", "checksOffSites", "checksPauseSite"]);
-let settingsWriteQueue = Promise.resolve();
 // Host names as `location.hostname` reports them: lower-case ASCII (IDN in
 // punycode), or a bracketed IPv6 address.
 const HOST = /^(?:[a-z0-9-]+(?:\.[a-z0-9-]+)*|\[[0-9a-f:.]+\])$/;
-const DICTIONARY_WORD = /^\p{L}+(?:['’\-]\p{L}+)*$/u;
-
-export function normalizeDictionaryWord(value) {
-  if (typeof value !== "string") return null;
-  const word = value.trim().normalize("NFC");
-  if (!word || word.length > 64 || !DICTIONARY_WORD.test(word)) return null;
-  return word.toLocaleLowerCase("en");
-}
-
-export function normalizeDictionaryWords(value) {
-  if (!Array.isArray(value)) return [];
-  return [...new Set(value.map(normalizeDictionaryWord).filter(Boolean))]
-    .sort((a, b) => a.localeCompare(b, "en"))
-    .slice(0, MAX_DICTIONARY_WORDS);
-}
-
-export async function readDictionaryWords(storage = extensionApi.api?.storage?.local) {
-  if (!storage || typeof storage.get !== "function") throw new Error("Storage is unavailable");
-  const stored = await storage.get({ dictionaryWords: [] });
-  return normalizeDictionaryWords(stored?.dictionaryWords);
-}
-
-export function writeDictionaryWordOperation(
-  value,
-  operation,
-  storage = extensionApi.api?.storage?.local,
-) {
-  const word = normalizeDictionaryWord(value);
-  if (!word || (operation !== "add" && operation !== "remove")) {
-    return Promise.resolve({ ok: false, error: "invalid" });
-  }
-  if (!storage || typeof storage.get !== "function" || typeof storage.set !== "function") {
-    return Promise.resolve({ ok: false, error: "unavailable" });
-  }
-
-  const task = settingsWriteQueue.then(async () => {
-    try {
-      const words = await readDictionaryWords(storage);
-      if (operation === "add" && !words.includes(word) && words.length >= MAX_DICTIONARY_WORDS) {
-        return { ok: false, error: "limit" };
-      }
-      const next = operation === "add"
-        ? normalizeDictionaryWords([...words, word])
-        : words.filter((entry) => entry !== word);
-      await storage.set({ dictionaryWords: next });
-      return { ok: true, words: next };
-    } catch {
-      return { ok: false, error: "unavailable" };
-    }
-  });
-  settingsWriteQueue = task.then(() => undefined, () => undefined);
-  return task;
-}
 
 export function normalizeSite(value) {
   if (typeof value !== "string") return null;
@@ -118,8 +66,9 @@ export function withSiteChecks(settings, site, off) {
   const storedSites = Array.isArray(settings?.checksOffSites) ? settings.checksOffSites : [];
   const current = [...new Set(storedSites.map(normalizeSite).filter(Boolean))]
     .slice(0, MAX_OFF_SITES);
-  const rest = current.filter((entry) => entry !== host);
-  if (off && !current.includes(host) && rest.length >= MAX_OFF_SITES) {
+  // example.com and www.example.com are one site to the person.
+  const rest = current.filter((entry) => displaySite(entry) !== displaySite(host));
+  if (off && rest.length >= MAX_OFF_SITES) {
     return { ok: false, error: "limit" };
   }
   return { ok: true, checksOffSites: off ? [...rest, host].sort() : rest };
@@ -148,6 +97,19 @@ export function displaySite(site) {
   const host = normalizeSite(site);
   if (!host) return "";
   return host.startsWith("www.") ? host.slice(4) : host;
+}
+
+/** The site in what the person typed or pasted: a host name or a page address. */
+export function siteFromInput(value) {
+  const text = typeof value === "string" ? value.trim() : "";
+  if (!text || /\s/u.test(text)) return null;
+  try {
+    const url = new URL(/^https?:\/\//iu.test(text) ? text : `https://${text}`);
+    const host = normalizeSite(url.hostname);
+    return host && (host.includes(".") || host === "localhost" || host.startsWith("[")) ? host : null;
+  } catch {
+    return null;
+  }
 }
 
 function validateSettingsPatch(patch) {
@@ -205,9 +167,9 @@ export function writeSettingsOperation(
     return Promise.resolve({ ok: false, error: "unavailable" });
   }
 
-    const operation = settingsWriteQueue.then(async () => {
+  return queueStorageWrite(async () => {
     try {
-      const stored = await storage.get({ ...DEFAULT_SETTINGS, checksOffSites: [], dictionaryWords: null });
+      const stored = await storage.get({ ...DEFAULT_SETTINGS, checksOffSites: [] });
       const current = readSettings(stored);
       let settings;
       if (Object.hasOwn(checked.patch, "checksOffSite")) {
@@ -221,24 +183,19 @@ export function writeSettingsOperation(
       } else {
         settings = readSettings({ ...current, ...checked.patch });
       }
-      const preserved = Array.isArray(stored.dictionaryWords)
-        ? { ...settings, dictionaryWords: normalizeDictionaryWords(stored.dictionaryWords) }
-        : settings;
-      await storage.set(preserved);
+      await storage.set(settings);
       return { ok: true, settings };
     } catch {
       return { ok: false, error: "unavailable" };
     }
   });
-  settingsWriteQueue = operation.then(() => undefined, () => undefined);
-  return operation;
 }
 
 // Whether writing checks run on a page. The gloss editor has its own checks,
 // so the extension stays out of the configured server's own pages.
 export function pageChecks(settings, page, now = Date.now()) {
   const host = normalizeSite(page?.host);
-  const offHere = host !== null && settings.checksOffSites.includes(host);
+  const offHere = host !== null && settings.checksOffSites.some((site) => displaySite(site) === displaySite(host));
   const pausedUntil = host !== null ? readPausedSites({ checksPausedSites: settings.checksPausedSites }, now)[host] ?? null : null;
   const isApp = settings.appOrigin !== null && page?.origin === settings.appOrigin;
   return {

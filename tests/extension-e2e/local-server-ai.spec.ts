@@ -526,9 +526,8 @@ test("persists the local server address and applies a server AI suggestion with 
     }, appOrigin);
     expect(extensionGuestRefusal).toEqual({ status: 403, code: "invalid_request" });
 
-    // Keep only the local checker from producing an identical duplicate of the
-    // server correction. The shared reducer deliberately prefers the local copy,
-    // which would leave the AI tab with nothing to apply.
+    // The fields below hold a mistake that only the server corrects: the shared
+    // reducer prefers a local copy, which would leave nothing of the AI to apply.
     await worker.evaluate(async ({ origin }) => {
       const chromeApi = (globalThis as typeof globalThis & {
         chrome: { storage: { local: { set(value: Record<string, unknown>): Promise<void> } } };
@@ -537,7 +536,6 @@ test("persists the local server address and applies a server AI suggestion with 
         appOrigin: origin,
         checksEnabled: true,
         checksOffSites: [],
-        dictionaryWords: ["recieve"],
       });
     }, { origin: appOrigin });
 
@@ -623,9 +621,9 @@ test("persists the local server address and applies a server AI suggestion with 
       text: string;
       corrected: string;
     }> = [
-      { page: "textarea", selector: "#field", kind: "textarea", text: "I will recieve the package.", corrected: "I will receive the package." },
-      { page: "input", selector: "#field", kind: "input", text: "Please recieve it today.", corrected: "Please receive it today." },
-      { page: "contenteditable", selector: "#field", kind: "contenteditable", text: "We recieve the news tomorrow.", corrected: "We receive the news tomorrow." },
+      { page: "textarea", selector: "#field", kind: "textarea", text: "I will explain you the situation today.", corrected: "I will explain the situation to you today." },
+      { page: "input", selector: "#field", kind: "input", text: "Please explain you the situation now.", corrected: "Please explain the situation to you now." },
+      { page: "contenteditable", selector: "#field", kind: "contenteditable", text: "We can explain you the situation later.", corrected: "We can explain the situation to you later." },
     ];
 
     for (const field of fields) {

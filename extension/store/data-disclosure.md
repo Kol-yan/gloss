@@ -11,7 +11,7 @@ self-hosted server the user sets up.
 | Text from an eligible writing field | On focus and after an edit pause for local checks; for AI and Learning only the sentences the user changed, after a pause; the whole field only when the user chooses **Check all text** | Local checks go to Harper in the extension service worker. AI and Learning use `POST /api/proofread` or `/api/expressions/writing` on the configured gloss server | Field text and results remain in page and worker memory. The worker's bounded caches are lost when it stops |
 | Selected word or phrase and an optional meaning | Only after the user chooses **Add to My words** or adds a meaning | `POST /api/expressions/capture` on the configured gloss server | Not stored in extension settings |
 | AI suggestion decision | When the user applies or dismisses an AI suggestion | `POST /api/suggestions/{id}` with the decision and suggestion context, not the full field text | Not stored in extension settings |
-| My words list | When highlighting or Learning needs the list | `GET /api/expressions` on the configured gloss server | Background memory for up to two minutes; locally saved dictionary words use the browser's local extension storage |
+| My words list | When highlighting or Learning needs the list | `GET /api/expressions` on the configured gloss server | Background memory for up to two minutes; saved dictionary words use the browser's local extension storage |
 | Account and connection status | When a content frame, popup, or settings page requests status | `GET /api/me` on the configured gloss server | Identity is held in service worker memory for the current work |
 | Extension version and browser family | With every request to the server, in `X-Gloss-Client`, for example `extension/0.1.0-alpha.1 (chrome)` | The configured gloss server. It stores only the word `extension` with a check | Not stored |
 | Server version | When connecting, at most once a minute | `GET /api/meta` on the configured gloss server | Service worker memory |
@@ -19,7 +19,8 @@ self-hosted server the user sets up.
 | Address and session of the engine in gloss for Mac | When connecting | From the app to the extension, over native messaging | Service worker memory |
 | Selected text for **Check with gloss** | Only after the user chooses it | Opens a new tab at `<server>/#text=…`; the fragment is read by the gloss page and is not part of an HTTP request | The browser may retain that URL in history |
 | Dismissed on-device suggestions | When the user dismisses a spelling or grammar suggestion found on this device | Local extension storage on this device, as a keyed hash of the site, the fix and up to three words before it. The words themselves and the address are not stored, and nothing is stored from a private window | The newest 2,000, until restored or the extension is removed |
-| Settings and local dictionary | When the user changes settings or adds/removes a local word | Local extension storage on this device | Until changed or the extension is removed |
+| Settings | When the user changes them | Local extension storage on this device | Until changed or the extension is removed |
+| The user's dictionary. With gloss for Mac it is one list with the app | When the user adds or removes a word, and while the user writes, to pick up words added in the app | Local extension storage, and the gloss for Mac app on the same computer (`/api/ai-settings/dictionary` on a loopback address). Never a website, another server or an AI provider | Until changed or the extension is removed, with a copy of both lists from before they were joined |
 | Frame URL and top-level site host | When the extension checks site settings or routes a field operation | Content script to service worker only; these values are not sent to the gloss server | In-memory request context only |
 
 Device-local checks run after a short pause and use at most 6,000 characters
@@ -83,7 +84,8 @@ Privacy policy URL: `https://gloss.li/privacy`
 | Version check | `lib/compat.mjs`, `lib/api.mjs` |
 | Frame and top-level site policy, identity fence, and bounded worker caches | `lib/router.mjs`, `lib/settings.mjs`, `background.js` |
 | Word capture and selection URL fragment | `background.js`, `capture.mjs` |
-| On-device settings and dictionary | `lib/settings.mjs`, `background.js` |
+| On-device settings | `lib/settings.mjs`, `background.js` |
+| Dictionary, on this computer only | `lib/dictionary.mjs`, `lib/api.mjs`, `background.js` |
 | Dismissed on-device suggestions | `lib/dismissals.mjs`, `background.js` |
 
 The Firefox package also declares data-collection metadata for website content
