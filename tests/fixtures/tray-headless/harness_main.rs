@@ -9,6 +9,7 @@ mod tray;
 mod engine;
 mod settings;
 mod state;
+mod app_links;
 mod check;
 mod dictation;
 mod shortcuts;
@@ -84,6 +85,24 @@ fn scenario_blocked_app() {
     *state::lock(&app_state.allow) = None;
     tray::refresh(&app);
     println!("when_allowed={}", tauri::fake::backing_signature());
+}
+
+/// A newer version is found while the menu is attached, then each row is used.
+fn scenario_new_version() {
+    seed_full();
+    let app = app();
+    let app_state = app.state::<state::AppState>();
+    tray::build(&app).expect("tray build");
+    let root_before = tauri::fake::backing_id();
+    println!("without={}", tauri::fake::backing_signature());
+    *state::lock(&app_state.new_version) = Some("0.1.0-alpha.2".into());
+    tray::refresh(&app);
+    println!("with={}", tauri::fake::backing_signature());
+    println!("root_same={}", (tauri::fake::backing_id() == root_before) as u8);
+    for id in ["update", "help", "report-problem"] {
+        tauri::fake::fire_menu_event(id);
+    }
+    println!("opened={}", app_links::opened());
 }
 
 fn scenario_click_during_refresh() {
@@ -262,7 +281,7 @@ fn scenario_root_failure() {
     tauri::fake::set_fail_root(false);
     tray::refresh(&app());
     println!("rows_after_recovery={}", tauri::fake::backing_rows());
-    println!("recovered={}", (tauri::fake::backing_rows() == 19) as u8);
+    println!("recovered={}", (tauri::fake::backing_rows() == 21) as u8);
     println!("warns={}", log::__counter::warns());
 }
 
@@ -336,6 +355,7 @@ fn main() {
         "initial" => scenario_initial(),
         "starting" => scenario_starting(),
         "blocked_app" => scenario_blocked_app(),
+        "new_version" => scenario_new_version(),
         "click_during_refresh" => scenario_click_during_refresh(),
         "open_menu_refresh" => scenario_open_menu_refresh(),
         "build_failure" => scenario_build_failure(),

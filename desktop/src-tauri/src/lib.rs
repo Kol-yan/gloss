@@ -3,6 +3,7 @@
 
 mod accessibility;
 mod api;
+mod app_links;
 mod audio;
 mod auto_check;
 #[cfg(target_os = "macos")]
@@ -38,6 +39,7 @@ mod test_hook;
 mod text;
 mod text_epoch;
 mod tray;
+mod updates;
 mod wav;
 mod windows;
 mod writing;
@@ -528,7 +530,10 @@ pub fn run() {
     // Before anything starts a thread: a panic must reach the log.
     logging::install_panic_hook();
     let launched = Instant::now();
-    let app = tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(target_os = "macos")]
+    let builder = builder.menu(tray::app_menu);
+    let app = builder
         // Must come first: a second launch only opens the settings window.
         // A second launch (also how Windows and Linux pass a `gloss://` link)
         // opens the settings window, on the linked page if there is one.
@@ -584,6 +589,7 @@ pub fn run() {
             start_engine(handle.clone(), app_data_dir, preferred_port, secret);
             start_accessibility_monitor(&handle);
             crate::daily_words::start_day_timer(&handle);
+            updates::start_timer(&handle);
             Ok(())
         })
         .on_window_event(|window, event| match event {
@@ -616,6 +622,8 @@ pub fn run() {
             commands::retry_dictation,
             commands::suspend_shortcuts,
             commands::set_check_as_you_type,
+            commands::set_check_for_updates,
+            commands::open_app_link,
             commands::save_disabled_programs,
             #[cfg(target_os = "macos")]
             commands::complete_auto_check,

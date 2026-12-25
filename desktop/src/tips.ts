@@ -22,7 +22,9 @@ export function installTips(): void {
     const tip = target instanceof Element ? target.closest(".q")?.querySelector<HTMLElement>(".tb") : null;
     if (!tip) return;
     tip.style.removeProperty("--tip-shift");
-    const shift = tipShift(tip.getBoundingClientRect(), window.innerWidth);
+    // The scrolling page cuts whatever reaches under the sidebar.
+    const page = tip.closest(".content")?.getBoundingClientRect().left ?? 0;
+    const shift = tipShift(tip.getBoundingClientRect(), window.innerWidth, 8, page);
     if (shift) tip.style.setProperty("--tip-shift", `${shift}px`);
   }
   document.addEventListener("mouseover", (event) => fitTip(event.target));

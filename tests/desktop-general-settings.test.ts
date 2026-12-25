@@ -133,7 +133,7 @@ describe("Check as I type versus macOS consent", () => {
     expect(html).not.toContain("Open Practice in Chrome");
     expect(html).not.toContain("open-practice-chrome");
     const settings = readFileSync("desktop/src/settings.ts", "utf8");
-    expect(settings).toContain('runPracticeAction(openPractice, practiceStatus, "open_practice")');
+    expect(settings).toContain('runRowAction(openPractice, practiceStatus, "open_practice")');
     expect(settings).not.toContain("Practice opened");
     const commands = readFileSync("desktop/src-tauri/src/commands.rs", "utf8");
     expect(commands).toContain("crate::windows::open_practice(&app).await");
@@ -184,6 +184,8 @@ describe("General page markup", () => {
     "Paste it into the browser extension to connect it by hand.",
     "Your words, progress and practice. They stay on this Mac.",
     "Paste the link into that browser. It works once.",
+    "Once a day gloss asks GitHub for the newest version. Nothing you write is sent.",
+    "They name the apps you use, never your text. Look before you share them.",
   ];
 
   it("has the title, both shortcut rows with Change, and the permission rows", () => {
@@ -281,6 +283,12 @@ describe("Tip shift", () => {
 
   it("shifts right when the box starts left of the margin", () => {
     expect(tipShift({ left: 2, right: 100, width: 98 }, 800)).toBe(6);
+  });
+
+  it("keeps clear of the sidebar, which would cut the text", () => {
+    expect(tipShift({ left: 170, right: 390, width: 220 }, 920, 8, 188)).toBe(26);
+    expect(tipShift({ left: 200, right: 420, width: 220 }, 920, 8, 188)).toBe(0);
+    expect(readFileSync("desktop/src/tips.ts", "utf8")).toContain('closest(".content")');
   });
 
   it("shifts left by a rounded negative when the box ends past the window", () => {

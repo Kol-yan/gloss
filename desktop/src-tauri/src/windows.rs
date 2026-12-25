@@ -2347,7 +2347,8 @@ mod window_permission_tests {
     ];
 
     /// Keys, learning data and preferences: the settings window's alone.
-    const SETTINGS_ONLY: [&str; 18] = [
+    const SETTINGS_ONLY: [&str; 19] = [
+        "set_check_for_updates",
         "ai_settings_request",
         "open_key_page",
         "forget_texts",

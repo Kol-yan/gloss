@@ -18,26 +18,37 @@ const UPDATE_TARGETS: Record<string, string> = {
 };
 
 // The one line at the bottom of the window. It is only for what has no row of
-// its own: a new version first, then the engine and the account. Everything
-// else is said in the row that has the problem.
+// its own: a version that no longer fits first, then the engine and the
+// account, and last, while nothing is wrong, a newer version. Everything else
+// is said in the row that has the problem.
 export function windowNotice(
-  overview: Pick<Overview, "account" | "engineProblem">,
+  overview: Pick<Overview, "account" | "engineProblem" | "newVersion">,
 ): StatusLineModel | null {
   const line = (severity: StatusLineModel["severity"], text: string, reason: string, retry = true): StatusLineModel =>
     ({ severity, text, action: retry ? { id: "retry", label: "Try again" } : null, reason, autoHideMs: null });
+  const newer = overview.newVersion ? statusLineFor({ kind: "new_version", version: overview.newVersion }) : null;
   const notice = overview.account.notice;
   if (notice && UPDATE_TARGETS[notice]) {
     const update = statusLineFor({ kind: "update", target: UPDATE_TARGETS[notice] });
     // "Try again" would sound as if the update itself had failed.
-    return update && { ...update, action: { id: "retry", label: "Check again" } };
+    const wayOut = UPDATE_TARGETS[notice] === "update_app" ? newer?.action : null;
+    return update && { ...update, action: wayOut ?? { id: "retry", label: "Check again" } };
   }
   const engine = overview.engineProblem;
-  if (engine && /newer version of gloss/i.test(engine)) return line("error", "Update gloss for Mac", engine, false);
-  if (!notice || hiddenGeneralNotice(notice)) return null;
+  if (engine && /newer version of gloss/i.test(engine)) {
+    return { ...line("error", "Update gloss for Mac", engine, false), action: newer?.action ?? null };
+  }
+  if (!notice || hiddenGeneralNotice(notice)) return newer;
   if (/^Can't reach gloss/.test(notice)) return statusLineFor({ kind: "offline" });
   if (/^Cloud checking is switched off/.test(notice)) return line("warn", "AI checks are off", notice, false);
   if (/workspace has ended/.test(notice)) return line("warn", "Signed out", notice);
   return line("warn", "gloss needs attention", notice);
+}
+
+// The quiet answer beside "Check for updates". A newer version is said by the
+// line at the bottom instead.
+export function updateNote(overview: Pick<Overview, "newVersion" | "versionChecked" | "settings">): string {
+  return overview.settings.checkForUpdates !== false && overview.versionChecked && !overview.newVersion ? "Up to date" : "";
 }
 
 // Which shortcut rows a failed registration belongs to. The app reports one
@@ -116,10 +127,11 @@ export function extensionLinkLabel(link: Overview["extensionLink"]): string {
 }
 
 // How far a "?" text must move sideways to stay inside the window, for every
-// "?" of the settings window. Zero when it already fits or is not shown.
-export function tipShift(box: { left: number; right: number; width: number }, windowWidth: number, margin = 8): number {
+// "?" of the settings window. `start` is where the page begins, right of the
+// sidebar. Zero when it already fits or is not shown.
+export function tipShift(box: { left: number; right: number; width: number }, windowWidth: number, margin = 8, start = 0): number {
   if (box.width === 0) return 0;
-  if (box.left < margin) return Math.round(margin - box.left);
+  if (box.left < start + margin) return Math.round(start + margin - box.left);
   if (box.right > windowWidth - margin) return Math.round(windowWidth - margin - box.right);
   return 0;
 }

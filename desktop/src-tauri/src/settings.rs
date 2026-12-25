@@ -60,6 +60,9 @@ pub struct Settings {
     /// Check text while the learner types in another app.
     #[serde(default = "default_true")]
     pub check_as_you_type: bool,
+    /// Ask GitHub once a day whether a newer version is out.
+    #[serde(default = "default_true")]
+    pub check_for_updates: bool,
     /// Display names of programs where automatic checks stay off.
     #[serde(default = "default_disabled_programs")]
     pub disabled_programs: Vec<String>,
@@ -107,6 +110,7 @@ impl Default for Settings {
             dictation_shortcut: default_dictation_shortcut(),
             dictation_max_duration_minutes: DEFAULT_DICTATION_MAX_DURATION_MINUTES,
             check_as_you_type: true,
+            check_for_updates: true,
             disabled_programs: default_disabled_programs(),
             disabled_until: Default::default(),
             badge_places: Default::default(),
@@ -395,6 +399,8 @@ mod tests {
         assert!(serde_json::from_str::<Settings>("{}").unwrap().check_as_you_type);
         assert_eq!(serde_json::from_str::<Settings>("{}").unwrap().disabled_programs, default_disabled_programs());
         assert!(!serde_json::from_str::<Settings>(r#"{"checkAsYouType":false}"#).unwrap().check_as_you_type);
+        assert!(serde_json::from_str::<Settings>("{}").unwrap().check_for_updates);
+        assert!(!serde_json::from_str::<Settings>(r#"{"checkForUpdates":false}"#).unwrap().check_for_updates);
         assert_eq!(Settings::default().dictation_max_duration_minutes, 15);
         assert_eq!(
             serde_json::from_str::<Settings>(r#"{"dictationShortcut":"RightOption"}"#)
@@ -478,6 +484,7 @@ mod tests {
         assert!(!migrated.check_as_you_type);
 
         let custom = Settings {
+            check_for_updates: false,
             server_url: "https://gloss.example".into(),
             check_shortcut: "Alt+Shift+K".into(),
             dictation_shortcut: default_dictation_shortcut(),

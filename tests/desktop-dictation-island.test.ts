@@ -744,6 +744,8 @@ describe("dictation settings", () => {
       "copy-signin-link", "practice-status", "signin-link-error",
       "engine-version", "copy-version", "dictation-unavailable-note", "check-unavailable-note",
       "check-languages", "check-languages-error",
+      "login-row", "open-at-login", "login-toggle", "login-problem", "updates-row", "updates-note", "updates-error",
+      "check-for-updates", "open-help", "report-problem", "help-error", "show-logs", "logs-error",
     ];
     const elements = new Map(ids.map((id) => [id, mockElement()]));
     elements.get("dictation-shortcut")!.options = ["rightCommand", "rightOption", "rightControl", "custom"].map((value) => ({
@@ -778,6 +780,7 @@ describe("dictation settings", () => {
       .replace(/^import \{ renderCheckLanguages \} from "\.\/check-languages";\n/m, "")
       .replace(/^import \{\n[\s\S]*?\} from "\.\/learning-journal";\n/m, "")
       .replace(/^import \{[^}]*\} from "\.\/general-view";\n/m, "")
+      .replace(/^import .* from "\.\/login-switch";\n/m, "")
       .replace(/^import .* from "\.\/section-dots";\n/m, "")
       .replace(/^import .* from "\.\/tips";\n/m, "")
       .replace(/^import .* from "[^"]*\/status-line";\n/m, "")
@@ -790,6 +793,8 @@ describe("dictation settings", () => {
       windowNotice, shortcutProblemRows, statusLineFor, statusRowHtml,
       markSection: (section: string, problem: boolean) => { dots[section] = problem; },
       checkAsYouTypeNote: () => "",
+      updateNote: () => "",
+      createLoginSwitch: () => ({ refresh: async () => undefined }),
       extensionLinkLabel: () => "",
       accessLine, accessSectionTip: () => "",
       permissionView,
@@ -848,6 +853,13 @@ describe("dictation settings", () => {
     expect(shown("accessibility-allowed")).toBe(false);
     expect(shown("window-status")).toBe(false);
     expect(dots.general).toBe(true);
+    // A new version: the line at the bottom opens the page and asks nothing else.
+    overviewHandler?.({ ...current, newVersion: "9.0.0" } as typeof current);
+    expect(shown("window-status")).toBe(true);
+    const before = calls.length;
+    elements.get("window-status")!.dispatch("click", { target: { closest: () => ({ dataset: { statusAction: "open-update" } }) } });
+    expect(calls.slice(before)).toEqual([{ command: "open_app_link", args: { link: "update" } }]);
+    overviewHandler?.({ ...current, accessibility: "missing", microphone: "missing" });
     press("microphone-problem");
     expect(calls.filter((call) => call.command === "open_microphone_settings")).toHaveLength(1);
     press("accessibility-problem");

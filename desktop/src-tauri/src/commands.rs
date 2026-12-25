@@ -223,6 +223,22 @@ pub fn set_check_as_you_type(app: AppHandle, enabled: bool) -> Overview {
     state.overview()
 }
 
+/// Switches the daily look for a newer version on or off.
+#[tauri::command]
+pub fn set_check_for_updates(app: AppHandle, enabled: bool) -> CommandResult<Overview> {
+    let state = app.state::<AppState>();
+    save(&state, Settings { check_for_updates: enabled, ..state.settings() })?;
+    crate::updates::look(&app);
+    state::publish(&app);
+    Ok(state.overview())
+}
+
+/// Opens one of the fixed places outside gloss, such as help or the logs.
+#[tauri::command]
+pub fn open_app_link(app: AppHandle, link: crate::app_links::AppLink) -> CommandResult<()> {
+    crate::app_links::open(&app, link)
+}
+
 /// Saves the programs in which automatic checking is switched off.
 #[tauri::command]
 pub fn save_disabled_programs(app: AppHandle, programs: Vec<String>) -> CommandResult<Overview> {

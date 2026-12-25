@@ -84,6 +84,33 @@
         </div>
       </section>
 
+      <section class="card">
+        <div id="updates-row" class="setting-row">
+          <div class="setting-title">
+            <span class="setting-name">Check for updates</span>
+            <span class="q" tabindex="0" role="note" aria-label="Once a day gloss asks GitHub for the newest version. Nothing you write is sent.">?<span class="tb" role="tooltip">Once a day gloss asks GitHub for the newest version. Nothing you write is sent.</span></span>
+          </div>
+          <div class="setting-side">
+            <span id="updates-note" class="permission-note"></span>
+            <label class="switch">
+              <input id="check-for-updates" type="checkbox" role="switch" aria-label="Check for updates" checked />
+              <span class="track" aria-hidden="true"></span>
+            </label>
+          </div>
+        </div>
+        <p id="updates-error" class="row-error" role="alert"></p>
+        <div class="setting-row">
+          <div class="setting-title">
+            <span class="setting-name">Help</span>
+          </div>
+          <div class="setting-side">
+            <button id="report-problem" type="button" class="link-button">Report a problem</button>
+            <button id="open-help" type="button" class="link-button">Open Help</button>
+          </div>
+        </div>
+        <p id="help-error" class="row-error" role="alert"></p>
+      </section>
+
       <section id="permissions" class="card">
         <div id="microphone-row" class="setting-row">
           <span class="icon-tile" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></span>
@@ -131,17 +158,6 @@
               </div>
             </div>
             <p id="signin-link-error" class="row-error" role="alert"></p>
-            <div class="setting-row">
-              <div class="setting-title">
-                <label class="setting-name" for="server">Engine address</label>
-                <span class="q" tabindex="0" role="note" aria-label="Paste it into the browser extension to connect it by hand.">?<span class="tb" role="tooltip">Paste it into the browser extension to connect it by hand.</span></span>
-                <span id="extension-link" class="permission-note" role="status"></span>
-              </div>
-              <div class="setting-side">
-                <input id="server" type="text" inputmode="url" autocomplete="off" spellcheck="false" readonly />
-                <button id="copy-server" type="button" class="link-button">Copy</button>
-              </div>
-            </div>
             <div id="learning-journal" class="setting-row">
               <div class="setting-title">
                 <span class="setting-name">Learning history</span>
@@ -168,6 +184,29 @@
             </div>
           </section>
           <p id="learning-journal-status" class="learning-journal-status" role="status" aria-live="polite"></p>
+          <section class="card">
+            <div class="setting-row">
+              <div class="setting-title">
+                <label class="setting-name" for="server">Engine address</label>
+                <span class="q" tabindex="0" role="note" aria-label="Paste it into the browser extension to connect it by hand.">?<span class="tb" role="tooltip">Paste it into the browser extension to connect it by hand.</span></span>
+                <span id="extension-link" class="permission-note" role="status"></span>
+              </div>
+              <div class="setting-side">
+                <input id="server" type="text" inputmode="url" autocomplete="off" spellcheck="false" readonly />
+                <button id="copy-server" type="button" class="link-button">Copy</button>
+              </div>
+            </div>
+            <div class="setting-row">
+              <div class="setting-title">
+                <span class="setting-name">Logs</span>
+                <span class="q" tabindex="0" role="note" aria-label="They name the apps you use, never your text. Look before you share them.">?<span class="tb" role="tooltip">They name the apps you use, never your text. Look before you share them.</span></span>
+              </div>
+              <div class="setting-side">
+                <button id="show-logs" type="button" class="link-button">Show in Finder</button>
+              </div>
+            </div>
+            <p id="logs-error" class="row-error" role="alert"></p>
+          </section>
         </div>
       </details>
 

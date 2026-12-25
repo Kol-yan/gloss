@@ -73,9 +73,10 @@ function buildFixtures(fix) {
     accessSection: "System & App Protection Override",
     microphone: fix.microphone || "granted",
     inputMonitoring: "on", extensionLink: fix.extensionLink || "connected", shortcutError: fix.shortcutError || null,
+    newVersion: fix.newVersion || null, versionChecked: true,
     problem: fix.refusedKey ? { kind: "key_rejected", provider: fix.refusedKey, target: null } : null, currentProgram: "Notes",
     settings: { serverUrl: "http://127.0.0.1:61274", checkShortcut: "Control+Alt+G", dictationShortcut: fix.dictationShortcut || "RightControl",
-      dictationMaxDurationMinutes: 15, checkAsYouType: true, disabledPrograms: [] },
+      dictationMaxDurationMinutes: 15, checkAsYouType: true, checkForUpdates: !fix.updatesOff, disabledPrograms: [] },
     account: { signedIn: true, displayName: "Example", accessMode: "byok", aiEnabled: true,
       checks: null, dictationSeconds: null, notice: fix.newerData || fix.notice || null, remembered: true, shortcutPressed: false },
   };
@@ -299,7 +300,7 @@ async function main(): Promise<void> {
         out.sectionDots = dots.join() === (wantDots[state] || "") ? dots.join() || "none" : "fail:" + dots.join();
         const bottom = document.querySelector("#window-status");
         const bottomShown = Boolean(bottom && bottom.getBoundingClientRect().height > 0);
-        out.bottomLine = bottomShown === (state === "general-update" || state === "general-newer-data") ? (bottomShown ? "shown" : "none") : "fail:" + bottomShown;
+        out.bottomLine = bottomShown === (state === "general-update" || state === "general-new-version" || state === "general-newer-data") ? (bottomShown ? "shown" : "none") : "fail:" + bottomShown;
         if (state.endsWith("-newer-data")) {
           const text = state.startsWith("general") ? "#window-status" : "#ai-root .error";
           out.saysWhy = /newer version of gloss/.test(document.querySelector(text)?.textContent || "") ? true : "fail";
@@ -324,7 +325,8 @@ async function main(): Promise<void> {
           out.tipOpen = open.length;
           out.tipInViewport = open.every((q) => {
             const r = q.querySelector(".tb").getBoundingClientRect();
-            return r.top >= 0 && r.left >= 0 && r.bottom <= window.innerHeight + 1 && r.right <= window.innerWidth + 1;
+            const page = q.closest(".content")?.getBoundingClientRect().left ?? 0;
+            return r.top >= 0 && r.left >= page && r.bottom <= window.innerHeight + 1 && r.right <= window.innerWidth + 1;
           });
           if (state.startsWith("usage-ops-")) {
             out.tipTextUncut = open.length === 1 && open.every((q) => {
@@ -392,6 +394,7 @@ async function main(): Promise<void> {
       window.__TAURI__ = { core: { invoke: async (command, a) => {
         if (command === "get_overview" || command === "refresh_account") return data.overview;
         if (command === "take_pending_settings_page") return null;
+        if (command === "open_app_link") throw "That could not be opened. Try again.";
         if (command === "open_key_page") return true;
         if (command === "suspend_shortcuts" || command === "resume_shortcuts") return data.overview;
         if (command === "save_dictation_settings" || command === "save_shortcuts" || command === "save_disabled_programs") return data.overview;
@@ -446,6 +449,7 @@ async function main(): Promise<void> {
       "picker-dictation", "fallback-set", "fallback-open", "fallback-tip", "fallback-needs-provider", "models-empty",
       "general", "general-languages", "general-languages-all", "general-languages-tip", "general-accessibility-off", "general-access-some", "general-access-tip", "general-microphone-off", "general-microphone-not-asked", "general-advanced", "general-extension-reconnecting", "general-extension-none", "general-advanced-tip", "general-tip",
       "general-newer-data", "models-newer-data",
+      "general-new-version", "general-updates-off", "general-updates-tip", "general-help-failed", "general-logs-tip",
       "usage", "usage-tip", "usage-ops-partial", "usage-ops-none", "usage-ops-tip", "usage-ops-none-tip",
       "usage-ops-measured-tip", "usage-ops-reasoning-tip", "providers",
     ].filter((s) => !args.only || args.only.has(s));
@@ -466,6 +470,8 @@ async function main(): Promise<void> {
         if (state === "general-microphone-off") fix.microphone = "missing";
         if (state === "general-microphone-not-asked") fix.microphone = "notAsked";
         if (state === "general-both-off") { fix.microphone = "missing"; fix.accessibility = "missing"; }
+        if (state === "general-new-version") fix.newVersion = "0.1.0-alpha.2";
+        if (state === "general-updates-off") fix.updatesOff = true;
         if (state === "general-update") fix.notice = "Update gloss for Mac.";
         if (state === "general-models-failed" || state === "models-other-tab-failed") fix.chosenFailed = true;
         if (state === "models-fallback-failed") { fix.fallbackSet = true; fix.fallbackFailed = true; }
@@ -693,6 +699,25 @@ async function interact(page: import("playwright").Page, state: string): Promise
     case "general-languages-all":
       await page.locator('[data-nav="general"]').click();
       await page.locator("main[data-page=\"general\"]").waitFor();
+      break;
+    case "general-new-version":
+    case "general-updates-off":
+      await page.locator('[data-nav="general"]').click();
+      break;
+    case "general-updates-tip":
+      await page.locator('[data-nav="general"]').click();
+      await page.locator("#updates-row .q").hover();
+      break;
+    case "general-help-failed":
+      await page.locator('[data-nav="general"]').click();
+      await page.locator("#open-help").click();
+      await page.locator("#help-error", { hasText: "could not be opened" }).waitFor();
+      break;
+    case "general-logs-tip":
+      await page.locator('[data-nav="general"]').click();
+      await page.locator("#advanced summary").click();
+      await page.locator("#show-logs").scrollIntoViewIfNeeded();
+      await page.locator(".setting-row", { has: page.locator("#show-logs") }).locator(".q").hover();
       break;
     case "general-access-tip":
       await page.locator('[data-nav="general"]').click();

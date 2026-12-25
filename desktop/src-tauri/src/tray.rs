@@ -7,10 +7,11 @@ use std::sync::{
 };
 
 use tauri::image::Image;
-use tauri::menu::{CheckMenuItem, IsMenuItem, Menu, MenuItem, MenuItemKind, PredefinedMenuItem};
+use tauri::menu::{CheckMenuItem, IsMenuItem, Menu, MenuItem, MenuItemKind, PredefinedMenuItem, Submenu};
 use tauri::tray::{TrayIcon, TrayIconBuilder};
 use tauri::{AppHandle, Manager};
 
+use crate::app_links::{self, AppLink};
 use crate::settings;
 use crate::state::{AppState, lock};
 use crate::{check, dictation, shortcuts, windows};
@@ -30,6 +31,8 @@ const DICTATE_ITEM: &str = "dictate";
 const TOGGLE_APP_ITEM: &str = "toggle-app";
 const SNOOZE_APP_ITEM: &str = "snooze-app";
 const RESET_BADGE_ITEM: &str = "reset-badge";
+/// macOS's own key for the settings of an app.
+const SETTINGS_KEY: &str = "CmdOrCtrl+,";
 /// The row that forgets where the badge was dragged in the app in front.
 pub(crate) const RESET_BADGE_TEXT: &str = "Reset badge position";
 
@@ -72,6 +75,8 @@ pub(crate) struct MenuContent {
     /// front: the menu offers to put it back.
     pub reset_badge: bool,
     pub check_shortcut: String,
+    /// A newer version of gloss, offered above Settings.
+    pub new_version: Option<String>,
 }
 
 /// Remembers the last content published into the attached root. Only a
@@ -199,6 +204,9 @@ fn menu_event_handler() -> impl Fn(&AppHandle, tauri::menu::MenuEvent) + Send + 
         "practice" => open_local_page(app, "/practice"),
         "my-words" => open_local_page(app, "/expressions"),
         "settings" => windows::show_settings(app),
+        "update" => drop(app_links::open(app, AppLink::Update)),
+        "help" => drop(app_links::open(app, AppLink::Help)),
+        "report-problem" => drop(app_links::open(app, AppLink::ReportProblem)),
         "quit" => app.exit(0),
         _ => {}
     }
@@ -334,6 +342,7 @@ fn menu_content(app: &AppHandle) -> MenuContent {
         snooze: app_menu.as_ref().map(|(_, snooze)| snooze.clone()),
         reset_badge: windows::badge_place_saved(app),
         check_shortcut: stored.check_shortcut,
+        new_version: state.new_version(),
     }
 }
 
@@ -458,7 +467,9 @@ fn build_items(app: &AppHandle, content: &MenuContent) -> tauri::Result<Vec<Menu
     let open = MenuItem::with_id(app, "open", "Open gloss editor", true, None::<&str>)?;
     let practice = MenuItem::with_id(app, "practice", "Practice", true, None::<&str>)?;
     let my_words = MenuItem::with_id(app, "my-words", "My words", true, None::<&str>)?;
-    let settings_item = MenuItem::with_id(app, "settings", "Settings…", true, None::<&str>)?;
+    let settings_item = settings_item(app)?;
+    let [help_page, report] = help_items(app)?;
+    let help = Submenu::with_id_and_items(app, "help-menu", "Help", true, &[&help_page, &report])?;
     let quit = MenuItem::with_id(app, "quit", "Quit gloss", true, None::<&str>)?;
     // `menu_content` always fills or clears both app rows together; an
     // unpaired pair is an internal mismatch, so the build fails the same
@@ -473,6 +484,7 @@ fn build_items(app: &AppHandle, content: &MenuContent) -> tauri::Result<Vec<Menu
     let separator = PredefinedMenuItem::separator(app)?;
     let separator2 = PredefinedMenuItem::separator(app)?;
     let separator3 = PredefinedMenuItem::separator(app)?;
+    let separator4 = PredefinedMenuItem::separator(app)?;
     // The way to the access steps takes the place of "gloss is ready" and of
     // the switches for the app in front, which would do nothing there.
     items.push(MenuItemKind::MenuItem(match content.allow.as_deref() {
@@ -486,10 +498,45 @@ fn build_items(app: &AppHandle, content: &MenuContent) -> tauri::Result<Vec<Menu
     items.push(MenuItemKind::MenuItem(open));
     items.push(MenuItemKind::MenuItem(practice));
     items.push(MenuItemKind::MenuItem(my_words));
-    items.push(MenuItemKind::MenuItem(settings_item));
     items.push(MenuItemKind::Predefined(separator3));
+    if let Some(version) = content.new_version.as_deref() {
+        let text = format!("Update to {version}");
+        items.push(MenuItemKind::MenuItem(MenuItem::with_id(app, "update", text, true, None::<&str>)?));
+    }
+    items.push(MenuItemKind::MenuItem(settings_item));
+    items.push(MenuItemKind::Submenu(help));
+    items.push(MenuItemKind::Predefined(separator4));
     items.push(MenuItemKind::MenuItem(quit));
     Ok(items)
+}
+
+fn settings_item(app: &AppHandle) -> tauri::Result<MenuItem<tauri::Wry>> {
+    MenuItem::with_id(app, "settings", "Settings…", true, Some(SETTINGS_KEY))
+}
+
+fn help_items(app: &AppHandle) -> tauri::Result<[MenuItem<tauri::Wry>; 2]> {
+    Ok([
+        MenuItem::with_id(app, "help", "gloss Help", true, None::<&str>)?,
+        MenuItem::with_id(app, "report-problem", "Report a problem…", true, None::<&str>)?,
+    ])
+}
+
+/// The menu at the top of the screen while a gloss window is in front: the
+/// standard one with Settings and Help where every Mac app has them. A key in
+/// the menu of the icon works only while that menu is open, so Command-comma
+/// needs this one. Its rows share the ids of the icon's menu, whose handler
+/// hears every menu of the app.
+#[cfg(target_os = "macos")]
+pub fn app_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
+    let menu = Menu::default(app)?;
+    if let Some(about) = menu.items()?.first().and_then(MenuItemKind::as_submenu) {
+        about.insert_items(&[&settings_item(app)?, &PredefinedMenuItem::separator(app)?], 2)?;
+    }
+    if let Some(help) = menu.get(tauri::menu::HELP_SUBMENU_ID).as_ref().and_then(MenuItemKind::as_submenu) {
+        let [help_page, report] = help_items(app)?;
+        help.append_items(&[&help_page, &report])?;
+    }
+    Ok(menu)
 }
 
 /// Row ids of the minimal menu, in order. Practice and My words stay here
@@ -686,6 +733,7 @@ mod tests {
             snooze: Some("Turn off gloss in TextEdit for 1 hour".into()),
             reset_badge: false,
             check_shortcut: "Cmd+Shift+K".into(),
+            new_version: None,
         }
     }
 
@@ -923,6 +971,9 @@ mod tests {
         let mut snooze = base.clone();
         snooze.snooze = None;
         assert!(gate.needs_rebuild(&snooze));
+        let mut version = base.clone();
+        version.new_version = Some("0.1.0-alpha.2".into());
+        assert!(gate.needs_rebuild(&version));
         let mut shortcut = base;
         shortcut.check_shortcut = "Cmd+Shift+J".into();
         assert!(gate.needs_rebuild(&shortcut));

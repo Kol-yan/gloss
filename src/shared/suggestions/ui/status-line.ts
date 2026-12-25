@@ -7,7 +7,7 @@
 export type StatusSeverity = "warn" | "error" | "good";
 
 export type StatusActionId = "fallback" | "update-key" | "retry" | "open-microphone" | "open-models" | "open-gloss"
-  | "copy-fix" | "open-accessibility" | "change-shortcut";
+  | "copy-fix" | "open-accessibility" | "change-shortcut" | "open-update";
 
 export type StatusLineModel = {
   severity: StatusSeverity;
@@ -44,6 +44,7 @@ export type StatusProblem =
   // Access to a few apps only, which macOS 27.3 and newer offer.
   | { kind: "permission_partial" }
   | { kind: "shortcut_not_working"; reason: string }
+  | { kind: "new_version"; version: string }
   | { kind: "not_saved"; reason: string }
   | { kind: "model_silent"; reason: string }
   | { kind: "test_unfinished"; reason: string };
@@ -277,6 +278,14 @@ export function statusLineFor(problem: StatusProblem, nowMs: number = Date.now()
         text: "Some apps",
         action: { id: "open-accessibility", label: "Allow all apps" },
         reason: "gloss stays off in the other apps, and the dictation key and pasting may not work.",
+        autoHideMs: null,
+      };
+    case "new_version":
+      return {
+        severity: "good",
+        text: `Version ${problem.version} is out`,
+        action: { id: "open-update", label: "Update" },
+        reason: "Opens the download page. You install it yourself.",
         autoHideMs: null,
       };
     case "shortcut_not_working":

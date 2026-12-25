@@ -274,8 +274,60 @@ pub mod menu {
         }
     }
 
+    /// A row that opens more rows; its label lists them.
+    #[derive(Debug)]
+    pub struct Submenu<R> {
+        text: String,
+        _runtime: PhantomData<R>,
+    }
+
+    impl<R> Clone for Submenu<R> {
+        fn clone(&self) -> Self {
+            Self {
+                text: self.text.clone(),
+                _runtime: PhantomData,
+            }
+        }
+    }
+
+    impl<R> Submenu<R> {
+        pub fn with_id_and_items<M, I: Into<MenuId>, T: AsRef<str>>(
+            _manager: &M,
+            _id: I,
+            text: T,
+            _enabled: bool,
+            items: &[&dyn IsMenuItem<R>],
+        ) -> Result<Self> {
+            if fake::fail_build() || fake::fail_full_items() {
+                return Err(super::Error::MenuError);
+            }
+            let rows: Vec<String> = items.iter().map(|item| item.kind().label().to_owned()).collect();
+            Ok(Self {
+                text: format!("{}>{}", text.as_ref(), rows.join(",")),
+                _runtime: PhantomData,
+            })
+        }
+
+        pub fn append_items(&self, _items: &[&dyn IsMenuItem<R>]) -> Result<()> {
+            Ok(())
+        }
+
+        pub fn insert_items(&self, _items: &[&dyn IsMenuItem<R>], _position: usize) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<R> IsMenuItem<R> for Submenu<R> {
+        fn kind(&self) -> MenuItemKind<R> {
+            MenuItemKind::Submenu(self.clone())
+        }
+    }
+
+    pub const HELP_SUBMENU_ID: &str = "__tauri_help_menu__";
+
     #[derive(Debug)]
     pub enum MenuItemKind<R> {
+        Submenu(Submenu<R>),
         MenuItem(MenuItem<R>),
         Check(CheckMenuItem<R>),
         Predefined(PredefinedMenuItem<R>),
@@ -284,6 +336,7 @@ pub mod menu {
     impl<R> Clone for MenuItemKind<R> {
         fn clone(&self) -> Self {
             match self {
+                MenuItemKind::Submenu(item) => MenuItemKind::Submenu(item.clone()),
                 MenuItemKind::MenuItem(item) => MenuItemKind::MenuItem(item.clone()),
                 MenuItemKind::Check(item) => MenuItemKind::Check(item.clone()),
                 MenuItemKind::Predefined(item) => MenuItemKind::Predefined(item.clone()),
@@ -292,8 +345,16 @@ pub mod menu {
     }
 
     impl<R> MenuItemKind<R> {
+        pub fn as_submenu(&self) -> Option<&Submenu<R>> {
+            match self {
+                MenuItemKind::Submenu(item) => Some(item),
+                _ => None,
+            }
+        }
+
         pub fn label(&self) -> &str {
             match self {
+                MenuItemKind::Submenu(item) => item.text.as_str(),
                 MenuItemKind::MenuItem(item) => item.text.as_str(),
                 MenuItemKind::Check(item) => item.text.as_str(),
                 MenuItemKind::Predefined(_) => "---",
@@ -344,6 +405,15 @@ pub mod menu {
                 menu.append(*item)?;
             }
             Ok(menu)
+        }
+
+        /// The app menu macOS shows while a gloss window is in front.
+        pub fn default(_app: &super::AppHandle) -> Result<Self> {
+            Ok(Self::fresh())
+        }
+
+        pub fn get(&self, _id: &str) -> Option<MenuItemKind<Wry>> {
+            None
         }
 
             pub fn items(&self) -> Result<Vec<MenuItemKind<Wry>>> {

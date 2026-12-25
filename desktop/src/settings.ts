@@ -9,7 +9,7 @@ import {
   learningJournalImportFailureMessage,
   learningJournalImportMessage,
 } from "./learning-journal";
-import { accessLine, accessSectionTip, checkAsYouTypeNote, extensionLinkLabel, permissionView, shortcutProblemRows, versionDetails, versionLine, windowNotice } from "./general-view";
+import { accessLine, accessSectionTip, checkAsYouTypeNote, extensionLinkLabel, permissionView, shortcutProblemRows, updateNote, versionDetails, versionLine, windowNotice } from "./general-view";
 import { markSection } from "./section-dots";
 import { installTips } from "./tips";
 import { statusLineFor, statusRowHtml, type StatusLineModel } from "../../src/shared/suggestions/ui/status-line";
@@ -69,6 +69,11 @@ const forgetTextsConfirm = byId<HTMLButtonElement>("forget-texts-confirm");
 const forgetTextsCancel = byId<HTMLButtonElement>("forget-texts-cancel");
 const openEditor = byId<HTMLButtonElement>("open-editor");
 const openPractice = byId<HTMLButtonElement>("open-practice");
+
+const updatesRow = byId<HTMLElement>("updates-row");
+const updatesNote = byId<HTMLElement>("updates-note");
+const updatesError = byId<HTMLElement>("updates-error");
+const checkForUpdates = byId<HTMLInputElement>("check-for-updates");
 
 let os = "";
 let latestOverview: Overview | null = null;
@@ -238,6 +243,9 @@ function render(overview: Overview) {
   // Access to some apps can be the person's own choice: the row says it, and
   // no red dot stays on the page for it.
   markSection("general", mac && (permission.accessibility === "off" || mic === "off"));
+  updatesRow.toggleAttribute("hidden", !mac);
+  checkForUpdates.checked = overview.settings.checkForUpdates !== false;
+  updatesNote.textContent = updateNote(overview);
   keyLive.hidden = !overview.account.shortcutPressed;
   // Checking as you type needs the same Accessibility permission anyway.
   checkAsYouType.checked = overview.settings.checkAsYouType;
@@ -357,7 +365,11 @@ onProblemAction(accessibilityProblem, () => {
 });
 microphone.addEventListener("click", () => void invoke("open_microphone_settings"));
 onProblemAction(microphoneProblem, () => void invoke("open_microphone_settings"));
-onProblemAction(windowStatus, () => void invoke<Overview>("refresh_account").then(render, () => undefined));
+windowStatus.addEventListener("click", (event) => {
+  const action = (event.target as HTMLElement).closest<HTMLElement>("[data-status-action]")?.dataset.statusAction;
+  if (action === "open-update") void invoke("open_app_link", { link: "update" }).catch(() => undefined);
+  else if (action) void invoke<Overview>("refresh_account").then(render, () => undefined);
+});
 onProblemAction(checkProblem, () => refusedChange?.row === "check" && refusedChange.retry ? refusedChange.retry() : startRecording(checkKey));
 onProblemAction(dictationProblem, () => {
   if (refusedChange?.row === "dictation" && refusedChange.retry) refusedChange.retry();
@@ -372,11 +384,11 @@ const signinLinkError = byId<HTMLElement>("signin-link-error");
 let linkCopiedTimer = 0;
 // Success needs no line: the browser window shows itself, and the copy button
 // says "Copied". Only a failure is written under its row.
-async function runPracticeAction(button: HTMLButtonElement, problem: HTMLElement, command: string): Promise<boolean> {
+async function runRowAction(button: HTMLButtonElement, problem: HTMLElement, command: string, args?: Record<string, unknown>): Promise<boolean> {
   button.disabled = true;
   problem.textContent = "";
   try {
-    await invoke(command);
+    await invoke(command, args);
     return true;
   } catch (failure) {
     problem.textContent = errorMessage(failure);
@@ -385,9 +397,15 @@ async function runPracticeAction(button: HTMLButtonElement, problem: HTMLElement
     button.disabled = false;
   }
 }
-openPractice.addEventListener("click", () => void runPracticeAction(openPractice, practiceStatus, "open_practice"));
+openPractice.addEventListener("click", () => void runRowAction(openPractice, practiceStatus, "open_practice"));
+for (const [id, problem, link] of [
+  ["open-help", "help-error", "help"], ["report-problem", "help-error", "reportProblem"], ["show-logs", "logs-error", "logs"],
+] as const) {
+  const button = byId<HTMLButtonElement>(id);
+  button.addEventListener("click", () => void runRowAction(button, byId<HTMLElement>(problem), "open_app_link", { link }));
+}
 copySigninLink.addEventListener("click", async () => {
-  if (!(await runPracticeAction(copySigninLink, signinLinkError, "copy_practice_signin_link"))) return;
+  if (!(await runRowAction(copySigninLink, signinLinkError, "copy_practice_signin_link"))) return;
   copySigninLink.textContent = "Copied";
   window.clearTimeout(linkCopiedTimer);
   linkCopiedTimer = window.setTimeout(() => {
@@ -506,6 +524,14 @@ learningImportConfirm.addEventListener("click", () => {
 });
 checkAsYouType.addEventListener("change", () => {
   void invoke<Overview>("set_check_as_you_type", { enabled: checkAsYouType.checked }).then(render, () => undefined);
+});
+
+checkForUpdates.addEventListener("change", () => {
+  updatesError.textContent = "";
+  void invoke<Overview>("set_check_for_updates", { enabled: checkForUpdates.checked }).then(render, (failure) => {
+    if (latestOverview) render(latestOverview);
+    updatesError.textContent = errorMessage(failure);
+  });
 });
 
 // A shortcut is recorded by clicking it and pressing the keys together. While

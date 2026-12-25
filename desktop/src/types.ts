@@ -19,6 +19,8 @@ export interface Settings {
   dictationShortcut: string;
   dictationMaxDurationMinutes: 5 | 15 | 30;
   checkAsYouType: boolean;
+  /** Ask GitHub once a day whether a newer version is out. */
+  checkForUpdates?: boolean;
   disabledPrograms: string[];
 }
 
@@ -58,6 +60,10 @@ export interface Overview {
   problem?: { kind: string; provider?: string | null; target?: string | null } | null;
   /** Why the engine cannot open the saved data, in one sentence. */
   engineProblem?: string | null;
+  /** A newer version of the app; null while looking for one is off. */
+  newVersion?: string | null;
+  /** Whether the list of versions was read lately. */
+  versionChecked?: boolean;
   /** The browser extension's link to the app; macOS only. */
   extensionLink?: "connected" | "reconnecting" | "none";
 }
