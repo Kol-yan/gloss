@@ -57,6 +57,17 @@
         "content/main.js"
       ],
       "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "http://*/*",
+        "https://*/*"
+      ],
+      "all_frames": true,
+      "js": [
+        "content/early-typing.js"
+      ],
+      "run_at": "document_start"
     }
   ],
   "browser_specific_settings": {

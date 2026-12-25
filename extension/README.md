@@ -98,7 +98,9 @@ Only sentences you changed are sent for proofreading: typed, pasted, dropped in,
 or cut from. A quoted letter, a form the site filled in and every sentence you
 did not touch stay on the page, and a sentence that has an answer is not sent
 again. The window then says **Only your changes were checked.** and offers
-**Check all text**, which sends the rest of the field once. When you type right
+**Check all text**, which sends the rest of the field once. Text you typed
+before gloss had started on a slow page counts as yours: it goes out once, after
+the same pause. When you type right
 in front of someone else's sentence, the two count as one until yours ends.
 Initial text, paste, drop, **Apply** and **Undo** never count as your own use
 of a word. AI and Learning work only in supported fields in matching HTTP and HTTPS frames; site settings follow the
@@ -234,6 +236,7 @@ Files:
 | `lib/status.mjs` | Popup and settings status lines. |
 | `content/field-registry.js`, `content/adapters/`, `content/geometry.js` | Supported field discovery, safe text snapshots and suggestion positioning. |
 | `content/field-policy.js` | Credential exclusions and site opt-out rules used by the field registry. |
+| `content/early-typing.js` | Notes, in page memory only, what was typed before the other scripts started. |
 | `content/panel.js`, `content/writing-controller.js` | Field button, Checks/AI/Learning panel and per-field writing state. |
 | `content/highlight.js` | My words overlay boxes and hover meanings. |
 | `packaging/` | Builds the shared writing API and local Harper background bundle. |
