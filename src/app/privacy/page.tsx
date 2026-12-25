@@ -68,6 +68,8 @@ export default function PrivacyPage() {
             three copies. They hold your words, progress and settings, and the short phrases of your grammar rules, but not
             the text of your checks, the sentences you corrected or your keys. A word you delete stays in the copies made
             before that.</li>
+          <li>Once a day the app asks GitHub if there is a newer version. The request says nothing about you or your
+            texts, but GitHub sees your network address. You can turn this off in Settings, General.</li>
           <li>To read a selection or paste a fix, the app may use the clipboard for a moment and then puts your previous
             clipboard back.</li>
           <li>It asks for Accessibility (to read the selection, paste the fix and notice the dictation key) and Microphone
