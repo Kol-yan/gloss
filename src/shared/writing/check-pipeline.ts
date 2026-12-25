@@ -132,6 +132,8 @@ const TAB_BY_KIND: Record<SuggestionKind, CheckRowTab> = {
 /** One applied edit in `derive`, in coordinates of the `before` text. */
 export type AppliedEdit = { start: number; end: number; replacement: string };
 
+const MAX_DEFERRED_ATTEMPTS = 3;
+
 export class SentenceCheckSession {
   private readonly answers = new Map<string, SentenceAnswer>();
   private readonly inFlight = new Set<string>();
@@ -140,6 +142,9 @@ export class SentenceCheckSession {
   // Answered from before the last change of the check: shown, and sent once
   // more when a request with room leaves anyway.
   private readonly outdated = new Set<string>();
+  // How often a pause ran out and the provider asked to wait again, and when
+  // the pause that counts now ends.
+  private readonly deferredAttempts = new Map<string, { count: number; until: number }>();
   // Decision keys the user dismissed. Session-wide: a dismissed fix stays
   // hidden in every later result and in answers that arrive late.
   private readonly dismissed = new Set<string>();
@@ -310,6 +315,7 @@ export class SentenceCheckSession {
       // A sentence with no fix is still an answer: it is not sent again.
       this.answers.set(key, { fixes: fixes[index], textHash });
       this.failed.delete(key);
+      this.deferredAttempts.delete(key);
       if (memoryOnly && outdated.includes(index)) this.outdated.add(key);
       else this.outdated.delete(key);
     });
@@ -319,18 +325,39 @@ export class SentenceCheckSession {
 
   /** The request was never sent, or the provider asked to pause: the sentences are unanswered again. */
   defer(batch: CheckBatch): void {
-    this.release(batch, false);
+    this.release(batch, "defer");
+  }
+
+  /** The provider asked to wait until `retryAtMs`. An unchanged sentence goes
+   * out again at most twice after a promised wait has ended; asking earlier,
+   * while the same wait still runs, does not count. False: nothing in the
+   * batch is retried any more, and the person has to be told. */
+  deferForRetry(batch: CheckBatch, retryAtMs: number, nowMs: number): boolean {
+    return this.release(batch, "retry", { retryAtMs, nowMs });
+  }
+
+  /** Whether another pause as the answer to this batch would end its automatic retries. */
+  isLastAttempt(batch: CheckBatch, nowMs: number): boolean {
+    const keys = this.outstanding.get(batch)?.keys ?? [];
+    return keys.length > 0 && keys.every((key) => {
+      const last = this.deferredAttempts.get(key);
+      return last !== undefined && nowMs >= last.until && last.count + 1 >= MAX_DEFERRED_ATTEMPTS;
+    });
   }
 
   /** The request failed: these sentences are not retried until reset() or until their text changes. */
   fail(batch: CheckBatch): void {
-    this.release(batch, true);
+    this.release(batch, "fail");
   }
 
   /** A deliberate retry only releases failed answers. Successful and
    * in-flight sentences are still shared by the whole session. */
   retryFailed(text: string): void {
-    for (const sentence of splitSentences(text)) this.failed.delete(sentenceKey(sentence.text));
+    for (const sentence of splitSentences(text)) {
+      const key = sentenceKey(sentence.text);
+      this.failed.delete(key);
+      this.deferredAttempts.delete(key);
+    }
   }
 
   /** Drops every answer and every outstanding batch, e.g. after an identity, configuration or security change.
@@ -341,6 +368,7 @@ export class SentenceCheckSession {
     this.inFlight.clear();
     this.reading.clear();
     this.failed.clear();
+    this.deferredAttempts.clear();
     this.outdated.clear();
     this.outstanding.clear();
     if (!options.keepDismissals) this.dismissed.clear();
@@ -478,18 +506,34 @@ export class SentenceCheckSession {
     return this.answers.has(key) || this.inFlight.has(key) || this.failed.has(key);
   }
 
-  private release(batch: CheckBatch, failed: boolean): void {
+  private release(batch: CheckBatch, reason: "defer" | "retry" | "fail", wait?: { retryAtMs: number; nowMs: number }): boolean {
     const reservation = this.outstanding.get(batch);
-    if (!reservation) return;
+    if (!reservation) return false;
     const { keys, memoryOnly } = reservation;
     const busy = memoryOnly ? this.reading : this.inFlight;
+    let canRetry = false;
     for (const key of keys) {
       busy.delete(key);
+      let failed = reason === "fail";
+      if (wait && !memoryOnly) {
+        const last = this.deferredAttempts.get(key);
+        const early = last !== undefined && wait.nowMs < last.until;
+        const count = (last?.count ?? 0) + 1;
+        failed = !early && count >= MAX_DEFERRED_ATTEMPTS;
+        if (!failed) {
+          if (!early) this.deferredAttempts.set(key, { count, until: wait.retryAtMs });
+          canRetry = true;
+        }
+      }
       // An answer that is already shown is not asked about again after a failure.
-      if (failed) this.outdated.delete(key);
-      if (failed && !memoryOnly && !this.answers.has(key)) this.failed.add(key);
+      if (failed) {
+        this.deferredAttempts.delete(key);
+        this.outdated.delete(key);
+        if (!memoryOnly && !this.answers.has(key)) this.failed.add(key);
+      }
     }
     this.outstanding.delete(batch);
+    return canRetry;
   }
 }
 

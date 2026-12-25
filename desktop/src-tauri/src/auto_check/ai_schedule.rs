@@ -1673,8 +1673,8 @@ mod tests {
         let picked = schedule.after_local_check(7, value, now).expect("pause fired");
         assert_eq!(picked.len(), 1, "identical normalized text goes out once per batch");
         // Same text while in flight: nothing more, even from another field.
-        schedule.typed(8, value, now);
-        assert!(!schedule.pending_for_at(8, value, now) || schedule.pending_for_at(7, value, now));
+        schedule.typed(8, value, now - MODEL_PAUSE - Duration::from_millis(10));
+        assert_eq!(schedule.after_local_check(8, value, now), None, "another field cannot send an in-flight sentence");
         schedule.typed(7, value, now - MODEL_PAUSE - Duration::from_millis(10));
         assert_eq!(schedule.after_local_check(7, value, now), None, "in flight is not re-sent");
         assert!(schedule.finish_at(generation, &picked[0].text, CachedAnswer::Unavailable, now));

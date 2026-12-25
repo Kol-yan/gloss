@@ -959,6 +959,9 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): {
         reason: target.modelReason,
         cacheHits,
         knownEpoch: target.epoch,
+        // Another pause now ends the automatic retries: the reader then says
+        // that the check did not finish.
+        ...(session.isLastAttempt(batch, timers.now()) ? { lastAttempt: true } : {}),
       });
       return parseProofreadOutcome(answer);
     } catch {
@@ -1136,17 +1139,22 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): {
             session.complete(batch, outcome.suggestions, outcome.textHash);
           }
         } else if (outcome.status === "deferred") {
-          session.defer(batch);
-          if (outcome.retryAtMs !== undefined) pausedUntil = Math.max(pausedUntil, outcome.retryAtMs);
-          // The pause asked us to wait: the next attempt resumes, it does
-          // not repeat the typing that filled the batch.
-          if (scope && (outcome.retryAtMs !== undefined || scope.text !== text)) {
+          let mayRetry = false;
+          if (outcome.retryAtMs !== undefined) {
+            pausedUntil = Math.max(pausedUntil, outcome.retryAtMs);
+            mayRetry = session.deferForRetry(batch, outcome.retryAtMs, timers.now());
+          } else {
+            session.defer(batch);
+          }
+          // A limited resume waits for the provider's pause to end.
+          // A newer edit may still have different sentences to check.
+          if (scope && (mayRetry || scope !== target || scope.text !== text)) {
             if (scope.dueAt !== null) {
               scope.modelReason = "resume";
               scheduleModel(scope);
             }
           } else if (target.dueAt !== null) {
-            // No retry hint: no paid check remains armed.
+            // No retry hint or no attempts left: stop this timer.
             target.dueAt = null;
             stopTimer(target);
           }

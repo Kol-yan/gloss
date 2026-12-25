@@ -5457,6 +5457,7 @@ pub async fn proofread_auto_check(
     known_epoch: u64,
     fresh: bool,
     memory_only: bool,
+    last_attempt: bool,
 ) -> serde_json::Value {
     let deferred = || serde_json::json!({ "status": "deferred" });
     let reason = canonical_auto_reason(reason);
@@ -5573,9 +5574,7 @@ pub async fn proofread_auto_check(
         Err(crate::api::ApiError::TextsForgotten { epoch }) => {
             serde_json::json!({ "status": "failed", "epoch": epoch })
         }
-        Err(crate::api::ApiError::ProviderPaused { retry_at_ms, .. }) => {
-            serde_json::json!({ "status": "deferred", "retryAtMs": retry_at_ms })
-        }
+        Err(crate::api::ApiError::ProviderPaused { retry_at_ms, .. }) => paused_answer(retry_at_ms, last_attempt),
         Err(crate::api::ApiError::Server { code, .. }) if code == "writing_paused" => {
             // Held because the server never told its text epoch: it did not
             // answer, and the window must not call this text good.
@@ -5598,6 +5597,16 @@ pub async fn proofread_auto_check(
             serde_json::json!({ "status": "failed" })
         }
     }
+}
+
+/// The answer to a check the provider asked to repeat later. After the last
+/// automatic attempt the window asks no more by itself, and an unchecked text
+/// must not look like a good one once the pause is over.
+fn paused_answer(retry_at_ms: u64, last_attempt: bool) -> serde_json::Value {
+    if last_attempt {
+        crate::problem::note(&crate::api::ApiError::BadResponse);
+    }
+    serde_json::json!({ "status": "deferred", "retryAtMs": retry_at_ms })
 }
 
 /// A full cache hit serves a new capture without any HTTP attempt. The
@@ -9031,6 +9040,17 @@ mod reader_key_window_tests {
             assert_eq!(badge(&fix).0, None, "secure {secure}");
             assert!(fix.reader.field.is_none());
         }
+    }
+
+    #[test]
+    fn the_last_paused_attempt_says_that_the_check_did_not_finish() {
+        let _fix = Fixture::session(false);
+        crate::problem::clear();
+        assert_eq!(paused_answer(5, false)["retryAtMs"], 5);
+        assert!(crate::problem::json().is_null());
+        assert_eq!(paused_answer(6, true)["status"], "deferred");
+        assert_eq!(crate::problem::json()["kind"], "check_failed");
+        crate::problem::clear();
     }
 
     #[test]
