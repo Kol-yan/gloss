@@ -7,7 +7,7 @@ import { DemoSpentNotice, GuestSessionRecovery, PracticeNeedsKeyNotice } from "@
 import { serverHasNoKey } from "@/features/editor/cloud-access";
 import { VocabularyPronunciation } from "@/components/vocabulary-pronunciation";
 import { WordReason } from "@/components/word-reason";
-import { PracticeSummary } from "@/components/practice-summary";
+import { PracticeSummary, RoundAdvice } from "@/components/practice-summary";
 import { StatusLine } from "@/components/status-line";
 import { Button } from "@/components/ui/button";
 import {
@@ -47,6 +47,7 @@ import {
   fixtureReactionLabels,
   fixtureSessionId,
   practiceFixtureHintSteps,
+  practiceFixtureAdviceId,
   practiceFixtureErrorSummaryWords,
   practiceFixtureExercises,
   practiceFixtureLongSummaryWords,
@@ -524,6 +525,22 @@ function initialState(fixture?: PracticeFixtureName): InitialState {
     };
   }
 
+  if (fixture === "end-empty") {
+    return {
+      screen: { name: "end" },
+      readiness: { sessionId: fixtureSessionId, ready: 0, total: 0, status: "finished", canStart: false },
+      sessionId: fixtureSessionId,
+      exercise: null,
+      answer: null,
+      summary: {
+        sessionId: fixtureSessionId, summary: "0 words in 0 minutes.", correct: 0, answered: 0, total: 0,
+        durationSeconds: 0, durationMinutes: 0, words: [], nextRoundAvailable: false, nextRoundText: "tomorrow",
+      },
+      completed: 0,
+      selected: null,
+    };
+  }
+
   if (fixture === "end-unchecked") {
     return {
       screen: { name: "end" },
@@ -601,7 +618,7 @@ function initialState(fixture?: PracticeFixtureName): InitialState {
   if (fixture === "end-errors" || fixture === "end-clean") {
     const words = fixture === "end-errors"
       ? practiceFixtureErrorSummaryWords
-      : practiceFixtureErrorSummaryWords.map((word) => ({ ...word, outcome: "correct" as const, comesBackText: "in 3 days" }));
+      : practiceFixtureErrorSummaryWords.map((word) => ({ ...word, outcome: "correct" as const, note: undefined, comesBackText: "in 3 days" }));
     const correct = words.filter((word) => word.outcome === "correct").length;
     return {
       screen: { name: "end" },
@@ -619,6 +636,9 @@ function initialState(fixture?: PracticeFixtureName): InitialState {
         durationMinutes: 4,
         nextRoundAvailable: true,
         words,
+        advice: fixture === "end-errors"
+          ? { kind: "easier_task", expressionId: practiceFixtureAdviceId, word: "in the meantime" }
+          : { kind: "less_often", expressionId: practiceFixtureAdviceId, word: "take in" },
       },
       completed: 6,
       selected: null,
@@ -1137,6 +1157,7 @@ function PracticeSessionBody({ client, initialFixture, expressionId }: PracticeS
     ? expressionId
     : undefined;
   const expressionAppliedRef = useRef(false);
+  const easierWordRef = useRef<string | undefined>(undefined);
   const choiceRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const focusedExerciseRef = useRef<string | null>(null);
   const endPrimaryRef = useRef<HTMLButtonElement & HTMLAnchorElement>(null);
@@ -1301,7 +1322,10 @@ function PracticeSessionBody({ client, initialFixture, expressionId }: PracticeS
     });
   };
 
-  const startSession = async (startAnotherRound = false) => {
+  // `easierWordId`: a round of that one word with an easy task. A retry after a
+  // failed start asks for the same round again.
+  const startSession = async (startAnotherRound = false, easierWordId?: string) => {
+    easierWordRef.current = easierWordId;
     setNotice(null);
     await withLock(async () => {
       activeRunRef.current?.controller.abort();
@@ -1368,7 +1392,8 @@ function PracticeSessionBody({ client, initialFixture, expressionId }: PracticeS
         return;
       }
       const result = await sessionClient.prepare(
-        { requestId: newRequestId(), size: 8, ...(wantedExpressionId ? { expressionId: wantedExpressionId } : {}) },
+        { requestId: newRequestId(), size: 8, ...(easierWordId ? { expressionId: easierWordId, easier: true }
+          : wantedExpressionId ? { expressionId: wantedExpressionId } : {}) },
         { signal: run.controller.signal },
       );
       if (!isCurrentRun(run)) return;
@@ -1394,6 +1419,13 @@ function PracticeSessionBody({ client, initialFixture, expressionId }: PracticeS
         setScreen({ name: "preparing" });
       }
     });
+  };
+
+  const changeRest = async (change: "lessOften" | "undoLessOften"): Promise<boolean> => {
+    if (!summary?.advice) return false;
+    const result = await sessionClient[change](summary.advice.expressionId);
+    if (isApiFailure(result) && isUnauthorized(result)) markSessionLost();
+    return result.ok;
   };
 
   const submitAnswer = async (dontKnow = false) => {
@@ -1576,7 +1608,7 @@ function PracticeSessionBody({ client, initialFixture, expressionId }: PracticeS
     && !busy && !sessionLost;
   const retry = () => {
     if (screen.name !== "error") return;
-    if (screen.retry === "prepare") void startSession();
+    if (screen.retry === "prepare") void startSession(Boolean(easierWordRef.current), easierWordRef.current);
     else if (screen.retry === "finish" && sessionId) void withLock(() => finishSession(sessionId));
     else if (screen.retry === "next" && sessionId) void withLock(() => loadNext(sessionId));
     else if (screen.retry === "answer") void submitAnswer();
@@ -1966,7 +1998,7 @@ function PracticeSessionBody({ client, initialFixture, expressionId }: PracticeS
               {verdict === "unknown" ? "Here’s the answer" : verdict === "unchecked" ? "Not checked" : verdict === "correct" ? "Correct" : verdict === "almost" ? "Almost" : "Not quite"}
             </p>
             {answerRevealed ? (
-              <p className={styles.feedbackSummary}>No problem. Read the meaning and the example, and it will come back soon.</p>
+              <p className={styles.feedbackSummary}>No problem. Read the meaning and the example.</p>
             ) : answer.feedback ? (
               <p className={styles.feedbackSummary}>{answer.feedback}</p>
             ) : null}
@@ -2068,7 +2100,7 @@ function PracticeSessionBody({ client, initialFixture, expressionId }: PracticeS
             {notice ? <p className={styles.notice} role="status">{notice}</p> : null}
           </div>
           <footer className={styles.footerAnswer}>
-            <span className={styles.nextLine}><span aria-hidden="true">◷</span> <span>{answer.comesBackText === "hidden from practice" ? "Hidden from practice." : answer.comesBackText === "No schedule change" ? "The review schedule stays the same." : answer.comesBackText === "later today" ? "Comes back later today" : `Next review ${answer.comesBackText}`}</span></span>
+            {answer.comesBackText === "hidden from practice" ? <span className={styles.nextLine}>Hidden from practice.</span> : null}
             <button ref={continueButtonRef} className={styles.primaryButton} type="button" onClick={() => void continueAnswer()} disabled={busy || sessionLost}>
               {busy ? "Continuing…" : <>Continue<span className={styles.keyCap} aria-hidden="true">↵</span></>}
             </button>
@@ -2106,7 +2138,7 @@ function PracticeSessionBody({ client, initialFixture, expressionId }: PracticeS
             problem={{ kind: "not_checked" }}
             onAction={() => void startSession(true)}
           />
-          <p className={styles.endLine}>Your answers were not counted. These words come back next round.</p>
+          <p className={styles.endLine}>Your answers were not counted.</p>
           <footer className={styles.endActions}>
             <Link className={styles.quietLink} href="/editor">Done</Link>
           </footer>
@@ -2119,12 +2151,22 @@ function PracticeSessionBody({ client, initialFixture, expressionId }: PracticeS
             <StatusLine problem={{ kind: "not_checked" }} onAction={() => void startSession(true)} />
           ) : null}
           <h1 className={styles.endTitle}>
-            {emptyRound ? "Nothing to practice right now"
+            {emptyRound ? "That is all for now"
               : summary.answered === 0 && (summary.skipped ?? 0) > 0 ? "You skipped this round"
                 : `${summary.correct} of ${summary.answered} correct`}
           </h1>
-          {emptyRound && summary.nextRoundText ? <p className={styles.endLine}>{`The next round will be ready ${summary.nextRoundText}.`}</p> : null}
+          {emptyRound ? <p className={styles.endLine}>You can still practice any word from your list.</p> : null}
           <PracticeSummary words={endWords} />
+          {summary.advice ? (
+            <RoundAdvice
+              key={summary.sessionId}
+              advice={summary.advice}
+              disabled={busy || sessionLost}
+              onEasier={() => void startSession(true, summary.advice?.expressionId)}
+              onLessOften={() => changeRest("lessOften")}
+              onUndo={() => changeRest("undoLessOften")}
+            />
+          ) : null}
           <footer className={styles.endActions}>
             {canRepeat ? (
               <>
@@ -2132,6 +2174,11 @@ function PracticeSessionBody({ client, initialFixture, expressionId }: PracticeS
                 <button ref={endPrimaryRef} className={styles.primaryButton} type="button" onClick={() => void startSession(true)} disabled={busy || sessionLost}>
                   {busy ? "Preparing…" : <>Start another round<span className={styles.keyCap} aria-hidden="true">↵</span></>}
                 </button>
+              </>
+            ) : emptyRound ? (
+              <>
+                <Link className={styles.quietLink} href="/editor">Done</Link>
+                <Link ref={endPrimaryRef} className={`${styles.primaryButton} practice-session-primary-end`} href="/expressions">Open My words<span className={styles.keyCap} aria-hidden="true">↵</span></Link>
               </>
             ) : (
               <Link ref={endPrimaryRef} className={`${styles.primaryButton} practice-session-primary-end`} href="/editor">Done<span className={styles.keyCap} aria-hidden="true">↵</span></Link>

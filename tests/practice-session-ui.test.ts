@@ -194,7 +194,7 @@ describe("practice session UI", () => {
     expect(html).toContain("Meaning");
     expect(html).toContain(`Translation: ${practiceFixtureTranslation}`);
     expect(html).toContain("Example");
-    expect(html).toContain("Next review in 2 days");
+    expect(html).not.toContain("Next review");
     expect(html).not.toMatch(/20\d\d-\d\d-\d\d/);
     expect(html).not.toContain("This session · correct");
   });
@@ -298,7 +298,7 @@ describe("practice session UI", () => {
     }
   });
 
-  it("lists errors first with a verdict icon, due time and the meaning behind each row", () => {
+  it("lists errors first with a verdict icon, a note and the meaning behind each row", () => {
     const html = renderFixture("end-errors");
     expect(html).toContain("3 of 6 correct");
     expect(html.indexOf(">in the meantime<")).toBeLessThan(html.indexOf(">go on<"));
@@ -306,8 +306,7 @@ describe("practice session UI", () => {
     expect(html.indexOf(">go on<")).toBeLessThan(html.indexOf(">lodging<"));
     expect(html).toContain('aria-label="Almost"');
     expect(html).toContain('aria-label="Not quite"');
-    expect(html).toContain("later today");
-    expect(html).toContain("in 3 days");
+    expect(html).toContain("You chose another word");
     expect(html).toContain("decide that something is not possible");
     expect(html).toContain("<strong>ruled out</strong>");
   });
@@ -452,11 +451,10 @@ describe("practice session UI", () => {
     expect(renderFixture("sparse-answer")).not.toContain("Example");
   });
 
-  it("describes an unchanged review schedule without repeating the internal status", () => {
+  it("says nothing about the review schedule of an unchecked answer", () => {
     const html = renderFixture("quota-answer");
-    expect(html).toContain("The review schedule stays the same.");
-    expect(html).not.toContain("No schedule change");
-    expect(html).not.toContain("We’ll bring it back No schedule change");
+    expect(html).toContain("Not checked");
+    expect(html).not.toContain("schedule");
   });
 
   it("explains each familiarity option in one short line under its label", () => {
@@ -547,7 +545,7 @@ describe("round summary and round size on screen", () => {
     const html = renderFixture("end-mixed");
     expect(html).toContain("1 of 2 correct");
     expect(html).toContain('aria-label="Not counted"');
-    expect(html).toContain("next round");
+    expect(html).toContain("Skipped");
     expect(html).not.toContain("New words come");
   });
 
@@ -557,7 +555,7 @@ describe("round summary and round size on screen", () => {
     expect(html).not.toContain("of 0 correct");
     expect(html).toContain("Not checked");
     expect(html).toContain("Try again");
-    expect(html).toContain("These words come back next round.");
+    expect(html).toContain("Your answers were not counted.");
     // A normal round still reads as complete.
     expect(renderFixture("end")).toContain("Practice complete");
   });
@@ -582,7 +580,7 @@ describe("round summary and round size on screen", () => {
   it("adds no round size line to a short round", () => {
     expect(renderFixture("short-round")).not.toContain("are not due yet");
   });
-  it("puts verdict feedback and already-known action before meaning, next review by Continue", () => {
+  it("puts verdict feedback and already-known action before meaning, and no return date", () => {
     const html = renderFixture("model-feedback");
     const feedbackAt = html.indexOf("Your explanation captures the main idea");
     const meaningAt = html.indexOf("Meaning");
@@ -591,7 +589,7 @@ describe("round summary and round size on screen", () => {
     expect(meaningAt).toBeGreaterThan(feedbackAt);
     expect(alreadyAt).toBeGreaterThan(-1);
     expect(alreadyAt).toBeLessThan(meaningAt);
-    expect(html).toContain("Next review ");
+    expect(html).not.toContain("Next review");
     expect(html).not.toContain("Spelling:");
   });
 

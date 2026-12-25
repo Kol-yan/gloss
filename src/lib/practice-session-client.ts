@@ -24,6 +24,7 @@ import {
   type PracticeSessionPrepareRequest,
   type PracticeSessionReadiness as PracticeReadiness,
   type PracticeSessionReactionRequest,
+  WordStatusResponse,
 } from "@/shared/contracts";
 import { z } from "zod";
 
@@ -40,6 +41,9 @@ export interface PracticeSessionClient {
   reaction(sessionId: string, request: PracticeSessionReactionRequest, options?: PracticeCallOptions): Promise<ApiResult<PracticeAnswerResponse>>;
   feedback(sessionId: string, request: PracticeSessionFeedbackRequest, options?: PracticeCallOptions): Promise<ApiResult<PracticeFeedbackResponse>>;
   finish(sessionId: string, options?: PracticeCallOptions): Promise<ApiResult<PracticeFinishResponse>>;
+  // The advice after a round: rest one word, or take that back.
+  lessOften(expressionId: string): Promise<ApiResult<WordStatusResponse>>;
+  undoLessOften(expressionId: string): Promise<ApiResult<WordStatusResponse>>;
 }
 
 const SAFE_FAILURE = "We couldn't finish that request. Please try again.";
@@ -112,4 +116,6 @@ export const livePracticeSessionClient: PracticeSessionClient = {
   reaction: (sessionId, input, options) => request(`/api/practice/sessions/${encodeURIComponent(sessionId)}/reactions`, postJson(input), PracticeSessionAnswerResponse, options),
   feedback: (sessionId, input, options) => request(`/api/practice/sessions/${encodeURIComponent(sessionId)}/feedback`, postJson(input), PracticeSessionFeedbackResponse, options),
   finish: (sessionId, options) => request(`/api/practice/sessions/${encodeURIComponent(sessionId)}/finish`, { method: "POST" }, PracticeSessionFinishResponse, options),
+  lessOften: (expressionId) => request(`/api/words/${encodeURIComponent(expressionId)}/less-often`, postJson({}), WordStatusResponse),
+  undoLessOften: (expressionId) => request(`/api/words/${encodeURIComponent(expressionId)}/undo`, postJson({}), WordStatusResponse),
 };

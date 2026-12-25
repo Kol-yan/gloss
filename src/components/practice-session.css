@@ -872,6 +872,22 @@
     padding: 28px 22px;
   }
 
+  /* The next round takes the whole width, and Done stays under it. */
+  .practice-session-end-actions {
+    flex-direction: column-reverse;
+    align-items: stretch;
+    gap: 8px;
+  }
+
+  .practice-session-end-actions .practice-session-primary-button {
+    width: 100%;
+    margin-left: 0;
+  }
+
+  .practice-session-end-actions .practice-session-key-cap {
+    display: none;
+  }
+
   .practice-session-exercise-word,
   .practice-session-familiarity-word {
     font-size: 40px;
