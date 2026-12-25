@@ -1,9 +1,11 @@
-import { describe, expect, it, vi } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import { splitSentences } from "@/lib/text";
 import { loadDataset, parseDataset } from "../../eval/bench/lib/datasets";
-import { ADAPTERS } from "../../eval/bench/lib/roles";
+import { ADAPTERS, type RoleResult } from "../../eval/bench/lib/roles";
+import type { ItemRecord } from "../../eval/bench/lib/report";
+import { prepareScreen } from "../../eval/bench/lib/screen";
 import type { CallOutcome } from "../../eval/bench/lib/target";
-import { main, parseOptions, runItems } from "../../eval/bench/run";
+import { main, parseOptions, replayItems, runItems } from "../../eval/bench/run";
 import { benchArguments } from "../../eval/run-evaluation";
 
 describe("bench datasets", () => {
@@ -33,7 +35,7 @@ describe("bench datasets", () => {
         }
         return corrected === sentence.text ? [] : [{ sentence_index: sentence.index, corrected, changes: [] }];
       });
-      const result = ADAPTERS.proofread.judge(item, JSON.stringify({ corrections, improvements: [] }));
+      const result = await ADAPTERS.proofread.judge(item, JSON.stringify({ corrections, improvements: [] }));
       expect(result.role === "proofread" && result.score?.itemCorrect, item.id).toBe(true);
     }
     const conservativeDictationGoldExceptions = new Map([
@@ -44,16 +46,16 @@ describe("bench datasets", () => {
       ["dict-022", "like may carry quotative or comparison meaning"],
     ]);
     for (const item of await loadDataset("dictation")) {
-      const result = ADAPTERS.dictation.judge(item, JSON.stringify({ text: item.expected }));
+      const result = await ADAPTERS.dictation.judge(item, JSON.stringify({ text: item.expected }));
       const ambiguity = conservativeDictationGoldExceptions.get(item.id);
       if (ambiguity) {
         expect(result.role === "dictation" && !result.appAccepted, `${item.id}: conservative guard rejects ambiguous gold (${ambiguity})`).toBe(true);
-        const raw = ADAPTERS.dictation.judge(item, JSON.stringify({ text: item.transcript }));
+        const raw = await ADAPTERS.dictation.judge(item, JSON.stringify({ text: item.transcript }));
         expect(raw.role === "dictation" && raw.appAccepted, `${item.id}: raw transcript remains acceptable`).toBe(true);
         if (item.id === "dict-012") {
           const retainedRestart = item.accept?.find((answer) => answer.includes("I want to"));
           expect(retainedRestart, "dict-012: expected a key variant that retains I want to").toBeDefined();
-          const accepted = ADAPTERS.dictation.judge(item, JSON.stringify({ text: retainedRestart }));
+          const accepted = await ADAPTERS.dictation.judge(item, JSON.stringify({ text: retainedRestart }));
           expect(accepted.role === "dictation" && accepted.appAccepted, "dict-012: retained restart variant is acceptable").toBe(true);
         }
         continue;
@@ -76,6 +78,9 @@ describe("bench datasets", () => {
 });
 
 describe("the rewrite role", () => {
+  // The device check takes seconds to start on a busy computer.
+  beforeAll(prepareScreen, 60_000);
+
   const judge = async (id: string, rewritten: string | null) => {
     const item = (await loadDataset("rewrite")).find((entry) => entry.id === id)!;
     const rewrites = rewritten === null ? [] : [{ sentence_index: 0, rewritten, reason: "Too long." }];
@@ -97,6 +102,34 @@ describe("the rewrite role", () => {
     expect(await judge("heavy-01", changed)).toMatchObject({ valid: true, score: { shown: "none", text: null, refused: [changed] } });
     expect(await judge("good-01", null)).toMatchObject({ valid: true, score: { shown: "none", falseErrors: 0 } });
   });
+
+  // The app checks advice on the device and never shows a word swap on a
+  // sentence that is fine, so the bench does not count what nobody sees.
+  it("judges what the person sees: no word swaps, no advice with a mistake in it", async () => {
+    const heavy = (await loadDataset("rewrite")).find((entry) => entry.id === "heavy-01")!;
+    const good = (await loadDataset("rewrite")).find((entry) => entry.group === "good")!;
+    expect(await judge("heavy-01", heavy.reference!.replace("meeting", "meetting"))).toMatchObject({ score: { shown: "none" } });
+    const word = good.text.match(/[a-z]{5,}/)![0];
+    const swap = { corrections: [], rewrites: [], improvements: [{ sentence_index: 0, original: word, replacement: "notable", category: "natural", reason: "Sounds better." }] };
+    expect(await ADAPTERS.rewrite.judge(good, JSON.stringify(swap))).toMatchObject({ valid: true, score: { shown: "none" } });
+  });
+
+  it("counts a clearer version that waits behind a correction apart from one shown at once", async () => {
+    const item = (await loadDataset("rewrite")).find((entry) => entry.id === "heavy-01")!;
+    const answer = { corrections: [{ sentence_index: 0, corrected: item.text.replace("planned for", "planned on"), changes: [] }],
+      rewrites: [{ sentence_index: 0, rewritten: item.reference, reason: "Too long." }], improvements: [] };
+    expect(await ADAPTERS.rewrite.judge(item, JSON.stringify(answer))).toMatchObject({ score: { shown: "none", waits: true, falseErrors: 1, refused: [] } });
+  });
+
+  it("judges recorded answers again without a call", async () => {
+    const items = (await loadDataset("rewrite")).slice(0, 3);
+    const first = { id: items[0].id, status: "ok", latencyMs: 700, reportedMicros: 12,
+      content: JSON.stringify({ corrections: [], improvements: [], rewrites: [{ sentence_index: 0, rewritten: items[0].reference, reason: "Too long." }] }) } as ItemRecord;
+    const failed = { id: items[1].id, status: "error", content: null } as unknown as ItemRecord;
+    const records = await replayItems(ADAPTERS.rewrite, items, [first, failed]);
+    expect(records.map((record) => [record.status, record.latencyMs ?? null, record.result?.valid ?? null])).toEqual([["ok", 700, true], ["error", null, false], ["not_run", null, null]]);
+    expect(records[0].result).toMatchObject({ score: { shown: "rewrite" } });
+  });
 });
 
 describe("the words role", () => {
@@ -107,7 +140,7 @@ describe("the words role", () => {
     expect(all.length).toBeGreaterThanOrEqual(40);
     for (const group of ["fits", "none"]) expect(all.filter((item) => item.group === group).length, group).toBeGreaterThanOrEqual(20);
     const missed = all.filter((item) => item.group === "fits").filter((item) => {
-      const result = ADAPTERS.words.judge(item, answer([{ sentence_index: 0, word: item.word, original: item.original, replacement: item.replacement, reason: "Fits." }]));
+      const result = ADAPTERS.words.judge(item, answer([{ sentence_index: 0, word: item.word, original: item.original, replacement: item.replacement, reason: "Fits." }])) as RoleResult;
       return !(result.role === "words" && result.score?.used.join() === item.word && result.score?.wrong.length === 0);
     });
     expect(missed.map((item) => item.id)).toEqual([]);

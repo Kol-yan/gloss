@@ -241,6 +241,8 @@ export interface RewriteScore {
   shown: "rewrite" | "fragment" | "none";
   // The sentence with that suggestion taken, or null.
   text: string | null;
+  // A clearer version waits behind an open correction. Absent in old records.
+  waits?: boolean;
   // Error edits, all of them false alarms: every sentence here is correct.
   falseErrors: number;
   // Keep terms the shown text lost: a sign that the meaning changed.
