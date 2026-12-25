@@ -355,7 +355,7 @@ describe("practice resume", () => {
       WHERE learner_id = ? AND session_id = ? ORDER BY ordinal LIMIT 1`).get(learner.learner.id, sessionId) as { expression_id: string };
     db().prepare("UPDATE expressions SET familiarity = 'new' WHERE learner_id = ? AND id = ?")
       .run(learner.learner.id, firstItem.expression_id);
-    db().prepare("UPDATE word_progress SET status = 'ready', word_check_answer = NULL WHERE learner_id = ? AND expression_id = ?")
+    db().prepare("UPDATE word_progress SET status = 'learning', word_check_answer = NULL WHERE learner_id = ? AND expression_id = ?")
       .run(learner.learner.id, firstItem.expression_id);
     const first = nextPracticeExercise(learner.learner.id, sessionId);
     if (first.status !== "ready" || !first.exercise) throw new Error("expected a ready exercise");

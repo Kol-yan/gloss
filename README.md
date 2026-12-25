@@ -29,7 +29,7 @@ rounds you recognize a word, recall it, then use it in your own sentence.
 
 A word becomes Active only after you use it yourself twice, at least 3 days apart.
 
-<img src="docs/screenshots/my-words.png" alt="My words: what to learn next, why, how it sounds and how often you have used it yourself" width="830">
+<img src="docs/screenshots/my-words.png" alt="My words: what to learn next, what it means, why, how it sounds and how often you have used it yourself" width="830">
 
 ## Status
 
@@ -114,8 +114,8 @@ AI suggestions and My words need the Mac app running, or
 ## Mac app
 
 Follow the [build guide](desktop/README.md#run-it-on-macos). The app keeps your words
-on the Mac. macOS asks for Accessibility access for checks in other apps, and for
-the microphone for dictation.
+on the Mac. It needs access to your apps (Accessibility in macOS) for checks in other
+apps, and the microphone for dictation.
 
 ## How it is built
 

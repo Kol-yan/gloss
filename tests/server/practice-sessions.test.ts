@@ -119,7 +119,7 @@ import { POST as transcribeRoute } from "@/app/api/speech/transcribe/route";
 import { GET as wordsRoute } from "@/app/api/words/route";
 import { chatReply, fetchMock, login, installApp, db, makeWav, seedExpression } from "./helpers/app";
 import { normalizeWord } from "@/server/learning/priority/intake";
-import { pickSessionWords, recordUnscoredPracticeAttempt } from "@/server/learning/priority/engine";
+import { pickSessionWords, recordUnscoredPracticeAttempt, setWordStatus } from "@/server/learning/priority/engine";
 import { recordOwnUse, wordsOfTheDay } from "@/server/learning/today";
 import { recordAppLearningEvents } from "@/server/learning/service";
 import { getConfig } from "@/server/config";
@@ -445,7 +445,7 @@ describe("practice session API", () => {
       text: "resolve",
       meaning: "to find a solution to a problem",
     });
-    seedEngineWord(learner.learner.id, expressionId, "resolve", "ready", 1);
+    seedEngineWord(learner.learner.id, expressionId, "resolve", "learning", 1);
     db().prepare("UPDATE learners SET translation_language = 'es' WHERE id = ?").run(learner.learner.id);
 
     const session = preparePracticeSession(learner.learner, { requestId: crypto.randomUUID(), size: 1 });
@@ -1564,6 +1564,9 @@ describe("practice session API", () => {
 
     const first = preparePracticeSession(learner.learner, { requestId: crypto.randomUUID(), size: 1 });
     await (await import("@/server/practice/sessions")).continuePracticePreparation(learner.learner.id, first.sessionId, { provider: "meta" });
+    // Only a word that is still being learned gets the first-sight question.
+    db().prepare("UPDATE word_progress SET status = 'learning' WHERE learner_id = ? AND expression_id = ?")
+      .run(learner.learner.id, expressionId);
     const firstExercise = nextPracticeExercise(learner.learner.id, first.sessionId).exercise!;
     expect(db().prepare("SELECT expression_id FROM practice_session_items WHERE session_id = ?").get(first.sessionId))
       .toEqual({ expression_id: expressionId });
@@ -2645,6 +2648,103 @@ describe("a saved word chosen from My words", () => {
     expect(session.total).toBe(3);
     expect(items[0].expression_id).toBe(firstId);
     expect(items.filter((item) => item.expression_id === firstId)).toHaveLength(1);
+  });
+
+  describe("a list of words from Next up", () => {
+    const words = (learnerId: string, sessionId: string) => chosenItems(learnerId, sessionId).map((item) => item.word_text).sort();
+    const total = (sessionId: string) => Number((db().prepare("SELECT total FROM practice_sessions WHERE id = ?").get(sessionId) as { total: number }).total);
+    const prepare = (learner: ReturnType<typeof login>, expressionIds: string[]) =>
+      preparePracticeSession(learner.learner, { requestId: crypto.randomUUID(), size: 8, expressionIds });
+
+    it("starts a round of exactly these words", () => {
+      const learner = login();
+      for (const text of ["resolve", "harbour", "steady"]) seedDueWord(learner.learner.id, text);
+      const ids = ["lantern", "careful", "swift"].map((text) => seedDueWord(learner.learner.id, text));
+      const session = prepare(learner, [...ids, ids[0]]);
+      expect(session.total).toBe(3);
+      expect(words(learner.learner.id, session.sessionId)).toEqual(["careful", "lantern", "swift"]);
+    });
+
+    it("leaves out foreign, hidden, deleted and unknown words and keeps the rest", () => {
+      const learner = login();
+      seedDueWord(learner.learner.id, "resolve");
+      const own = seedDueWord(learner.learner.id, "lantern");
+      const hidden = seedDueWord(learner.learner.id, "careful");
+      db().prepare("UPDATE word_progress SET status = 'hidden' WHERE expression_id = ?").run(hidden);
+      const deleted = seedDueWord(learner.learner.id, "swift");
+      db().prepare("DELETE FROM word_progress WHERE expression_id = ?").run(deleted);
+      db().prepare("DELETE FROM expressions WHERE id = ?").run(deleted);
+      const foreign = seedDueWord(login().learner.id, "harbour");
+      const session = prepare(learner, [foreign, hidden, deleted, crypto.randomUUID(), own]);
+      expect(words(learner.learner.id, session.sessionId)).toEqual(["lantern"]);
+    });
+
+    it("prepares an ordinary round when none of the words can be practised", () => {
+      const learner = login();
+      const own = seedDueWord(learner.learner.id, "resolve");
+      const foreign = seedDueWord(login().learner.id, "harbour");
+      const session = prepare(learner, [foreign, crypto.randomUUID()]);
+      const items = chosenItems(learner.learner.id, session.sessionId);
+      expect(items.some((item) => item.expression_id === own)).toBe(true);
+      expect(items.some((item) => item.expression_id === foreign)).toBe(false);
+      // The open round simply goes on when the same request comes again.
+      expect(prepare(learner, [foreign]).sessionId).toBe(session.sessionId);
+      expect(sessionCount(learner.learner.id)).toBe(1);
+    });
+
+    it("takes the words out of an open round, which goes on afterwards", async () => {
+      const { learner, session: open, firstId } = await openRoundWith("resolve");
+      const joined = seedDueWord(learner.learner.id, "steady");
+      preparePracticeSession(learner.learner, { requestId: crypto.randomUUID(), size: 8, expressionId: joined });
+      expect(total(open.sessionId)).toBe(2);
+      nextPracticeExercise(learner.learner.id, open.sessionId);
+      const lantern = seedDueWord(learner.learner.id, "lantern");
+
+      const session = prepare(learner, [firstId, lantern]);
+      expect(session.sessionId).not.toBe(open.sessionId);
+      expect(words(learner.learner.id, session.sessionId)).toEqual(["lantern", "resolve"]);
+      expect(words(learner.learner.id, open.sessionId)).toEqual(["steady"]);
+      expect(db().prepare("SELECT ordinal FROM practice_session_items WHERE session_id = ?").all(open.sessionId)).toEqual([{ ordinal: 0 }]);
+      expect(total(open.sessionId)).toBe(1);
+
+      // A reload of the page continues the same round.
+      expect(prepare(learner, [lantern, firstId]).sessionId).toBe(session.sessionId);
+      finishPracticeSession(learner.learner.id, session.sessionId);
+      expect(findActivePracticeSession(learner.learner.id)?.sessionId).toBe(open.sessionId);
+    });
+
+    it("closes an open round that has no other word left", async () => {
+      const { learner, session: open, firstId } = await openRoundWith("resolve");
+      const lantern = seedDueWord(learner.learner.id, "lantern");
+      db().prepare(`INSERT INTO practice_session_items
+        (id, learner_id, session_id, ordinal, expression_id, word_text, meaning, slot, word_status, start_rung, frequency, why, status, task_type)
+        VALUES (?, ?, ?, 1, ?, 'lantern', 'meaning of lantern', 'keep', 'ready', 3, 'core', 'r', 'pending', 'cloze')`)
+        .run(newId(), learner.learner.id, open.sessionId, lantern);
+      db().prepare("UPDATE practice_sessions SET total = 2 WHERE id = ?").run(open.sessionId);
+      const third = seedDueWord(learner.learner.id, "steady");
+      // The open round holds only listed words, so it goes on as it is.
+      expect(prepare(learner, [firstId, lantern, third]).sessionId).toBe(open.sessionId);
+      const other = prepare(learner, [firstId, third]);
+      const last = prepare(learner, [lantern, third]);
+      expect(last.sessionId).not.toBe(other.sessionId);
+      expect(db().prepare("SELECT status, total FROM practice_sessions WHERE id = ?").get(open.sessionId)).toEqual({ status: "empty", total: 0 });
+    });
+  });
+
+  it("does not ask how well a word was known when My words calls it ready", async () => {
+    const learner = login();
+    const { expressionId } = seedExpression(learner.learner.id, { text: "focus", meaning: "concentrate on something" });
+    seedEngineWord(learner.learner.id, expressionId, "focus", "learning", 3);
+    const session = preparePracticeSession(learner.learner, { requestId: crypto.randomUUID(), size: 1 });
+    await continuePracticePreparation(learner.learner.id, session.sessionId, { provider: "meta" });
+    // "Mark as known" on My words, while the round is already open.
+    setWordStatus({ learnerId: learner.learner.id, expressionId, status: "ready" });
+    const served = nextPracticeExercise(learner.learner.id, session.sessionId);
+    expect(served.exercise?.familiarityQuestion).toBe(false);
+    submitPracticeAnswer(learner.learner.id, session.sessionId, {
+      exerciseId: served.exercise!.exerciseId, answer: served.exercise!.options?.[0] ?? "focus", usedHint: false,
+    });
+    expect(nextPracticeExercise(learner.learner.id, session.sessionId).pendingFamiliarity).toBeNull();
   });
 
   it("replays the same prepare request with the chosen word instead of starting another round", () => {

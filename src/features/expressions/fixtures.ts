@@ -80,8 +80,8 @@ export const SAMPLE_HISTORY: LearningWord[] = [
 export const SAMPLE_NEXT_UP: NextUpList = {
   newLeft: 3,
   words: [
-    { id: "n1", text: "reluctant", ipa: "/rɪˈlʌktənt/", label: "not_used_yet", reason: "You understand it. Time to use it.", activeProgress: { acceptedUses: 0, requiredUses: 2 } },
-    { id: "n2", text: "meticulous", ipa: "/məˈtɪkjələs/", label: "your_writing", reason: "Close to what you wrote this week.", activeProgress: { acceptedUses: 1, requiredUses: 2 } },
-    { id: "n3", text: "bottleneck", ipa: "/ˈbɒtlnek/", label: "common", reason: "Very common, so it pays to know it.", activeProgress: { acceptedUses: 0, requiredUses: 2 } },
+    { id: "n1", text: "reluctant", ipa: "/rɪˈlʌktənt/", label: "not_used_yet", meaning: "Not willing to do something.", reason: "You understand it. Time to use it.", activeProgress: { acceptedUses: 0, requiredUses: 2 } },
+    { id: "n2", text: "meticulous", ipa: "/məˈtɪkjələs/", label: "your_writing", meaning: "Very careful about every detail.", reason: "Close to what you wrote this week.", activeProgress: { acceptedUses: 1, requiredUses: 2 } },
+    { id: "n3", text: "bottleneck", ipa: "/ˈbɒtlnek/", label: "common", meaning: "A stage that slows down the rest of a process.", reason: "Very common, so it pays to know it.", activeProgress: { acceptedUses: 0, requiredUses: 2 } },
   ],
 };

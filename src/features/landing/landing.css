@@ -336,14 +336,19 @@
   max-height: 180px;
 }
 
-/* The river spans the viewport. Only the labels and the bed keep the page gutter. */
+/* The river spans the viewport. The labels share its two columns, so each one
+   starts over its own zone; only their outer edges keep the page gutter. */
 .landing-river .word-line {
-  --wl-gutter: max(16px, calc((100% - 920px) / 2));
   margin: 0;
 }
 
-.landing-river .word-line .wl-labels {
-  margin-inline: var(--wl-gutter);
+.landing-river .word-line .wl-labels > div:first-child {
+  /* 100% is this column, 62% of the width: the label lines up with the text column. */
+  padding-left: max(16px, calc((100% / .62 - 920px) / 2));
+}
+
+.landing-river .word-line .wl-labels > div:last-child {
+  padding-right: 16px;
 }
 
 .landing-river .word-line .wl-band {

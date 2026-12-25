@@ -102,6 +102,27 @@ npm run check:docs
   `tests/server/evaluation-prompt-version.test.ts` fail when a prompt changes
   without a version bump and a committed corpus run.
 
+## Pictures in the README and on the site
+
+One command takes them again:
+
+```bash
+npm run screenshots
+```
+
+It builds the app, then writes `docs/screenshots/check.png`, `my-words.png` and
+`practice.png`, and `public/landing/tile-check.png`, `tile-words.png` and
+`tile-dictate.png`. The check is made by the built extension and its on-device
+checker, the dictation bar is the Mac app's own page, and the other pictures are
+real pages with sample words. It needs no keys and sends nothing to the internet.
+It needs Playwright's Chromium (`npx playwright install chromium`) and, for the
+same fonts, a Mac.
+
+The command stops when a screen no longer shows what the README says, for example
+when the number on the badge differs from the number of red lines. Look at the
+pictures before you commit them. `GLOSS_SCREENSHOTS_OUT` writes them to another
+folder, `GLOSS_SCREENSHOTS_PORT` changes the port (3741).
+
 ## Model-quality runs
 
 `eval/` holds the corpora and runners. Results are committed in
