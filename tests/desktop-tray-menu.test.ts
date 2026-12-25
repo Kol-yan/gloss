@@ -115,6 +115,22 @@ describe("tray menu stays attached through dictation refreshes", () => {
     expect(blocked["when_allowed"]).toContain("Turn off gloss");
   });
 
+  it("invalidates the model cache right after a tray toggle-off save, before settings_changed", { timeout: 180_000 }, () => {
+    const toggled = facts(binary, "toggle_off_invalidate");
+    expect(toggled["events"]).toBe("save|invalidate_model_cache|settings_changed");
+  });
+
+  it("invalidates the model cache right after a tray snooze save, before settings_changed", { timeout: 180_000 }, () => {
+    const snoozed = facts(binary, "snooze_invalidate");
+    expect(snoozed["events"]).toBe("save|invalidate_model_cache|settings_changed");
+  });
+
+  it("does not invalidate the model cache when a tray toggle-off save fails", { timeout: 180_000 }, () => {
+    const failed = facts(binary, "toggle_off_save_failure");
+    expect(failed["events"]).toBe("save");
+    expect(failed["events"]).not.toContain("invalidate_model_cache");
+  });
+
   it("keeps the first click open across a queued dictation paste refresh", { timeout: 180_000 }, () => {
     const clicked = facts(binary, "click_during_refresh");
     expect(clicked["tracking"]).toBe("1");

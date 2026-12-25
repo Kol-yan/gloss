@@ -1,5 +1,6 @@
 // Headless stand-in for the settings the tray menu reads.
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const SNOOZE_SECONDS: u64 = 3600;
@@ -44,9 +45,20 @@ impl Default for Settings {
 #[derive(Debug, Clone, Default)]
 pub struct SettingsStore;
 
+static SAVE_FAILS: AtomicBool = AtomicBool::new(false);
+
+pub fn set_save_fails(fails: bool) {
+    SAVE_FAILS.store(fails, Ordering::SeqCst);
+}
+
 impl SettingsStore {
     pub fn save(&self, _settings: &Settings) -> Result<(), ()> {
-        Ok(())
+        crate::auto_check::record_event("save");
+        if SAVE_FAILS.load(Ordering::SeqCst) {
+            Err(())
+        } else {
+            Ok(())
+        }
     }
 }
 
