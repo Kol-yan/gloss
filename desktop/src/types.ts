@@ -18,6 +18,8 @@ export interface Settings {
   checkShortcut: string;
   /** "Off" when dictation starts only from the menu. */
   dictationShortcut: string;
+  /** The key the Dictation switch gives back; empty when none is remembered. */
+  dictationKey?: string;
   dictationMaxDurationMinutes: 5 | 15 | 30;
   checkAsYouType: boolean;
   /** Ask GitHub once a day whether a newer version is out. */

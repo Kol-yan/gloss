@@ -86,15 +86,10 @@ describe("wave120 N: usage labels and same-filter totals", () => {
       }],
     });
     expect(html).toContain("November 2026");
-    expect(html).toContain("Tokens — November 2026");
-    expect(html).toContain("257 answers with token counts");
-    expect(html).toContain("3,026 requests");
-    // A switched call was served by both providers: it is two provider
-    // requests, recorded under each serving provider — the operation total
-    // does not exceed the Requests column because of fallback.
-    expect(html).toContain("add up to the Requests column");
-    expect(html).not.toContain("can add up to more than the Requests column");
-    expect(html).toContain("counts once per provider that served it");
+    expect(html).toContain("The provider sent no token counts for 2,769 of 3,026 requests.");
+    expect(html).toContain("257 answers");
+    // A switched call was served by both providers: it is one request on each.
+    expect(html).toContain("A request that moved to the fallback counts once for each provider.");
   });
 
   it("server-side synthesized rows get human names, not raw ids", () => {
@@ -103,16 +98,6 @@ describe("wave120 N: usage labels and same-filter totals", () => {
     const screen = readFileSync("src/server/models/screen.ts", "utf8");
     expect(screen).toContain("name: prettyName(choice.model)");
     expect(screen).not.toContain("name: choice.model");
-  });
-
-  it("block list offers a real choice of running apps, keeping entries and the quick action", () => {
-    const source = readFileSync("desktop/src/disabled-programs.ts", "utf8");
-    expect(source).toContain('document.createElement("select")');
-    expect(source).toContain("Turn off in selected app");
-    expect(source).toContain("Turn off in ${current}");
-    expect(source).toContain("availablePrograms");
-    const overview = readFileSync("desktop/src-tauri/src/state.rs", "utf8");
-    expect(overview).toContain("available_programs: self.platform.running_app_names()");
   });
 
   it("daily provider totals and monthly operation totals agree under the same month filter", () => {

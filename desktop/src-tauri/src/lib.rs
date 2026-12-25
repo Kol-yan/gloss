@@ -3,6 +3,8 @@
 
 mod accessibility;
 mod api;
+#[cfg(target_os = "macos")]
+mod app_choice;
 mod app_links;
 mod audio;
 mod auto_check;
@@ -620,6 +622,7 @@ pub fn run() {
             commands::refresh_account,
             commands::save_shortcuts,
             commands::save_dictation_settings,
+            commands::set_dictation_enabled,
             commands::stop_dictation,
             commands::dictation_island_state,
             commands::dismiss_dictation_island,
@@ -631,6 +634,8 @@ pub fn run() {
             commands::login_item_state,
             commands::set_open_at_login,
             commands::save_disabled_programs,
+            #[cfg(target_os = "macos")]
+            commands::choose_app,
             #[cfg(target_os = "macos")]
             commands::complete_auto_check,
             #[cfg(target_os = "macos")]

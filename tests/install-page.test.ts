@@ -83,7 +83,7 @@ describe("install page", () => {
     // The words on the buttons of the app and of the extension's popup.
     const settings = readFileSync(join(process.cwd(), "desktop/settings.html"), "utf8");
     expect(settings).toContain(">Open System Settings</button>");
-    expect(settings).toContain(">Control+Option+G</button>");
+    expect(settings).toContain(">Control+Option+G</kbd>");
     expect(readFileSync(join(process.cwd(), "desktop/src-tauri/src/tray.rs"), "utf8")).toContain('"Quit gloss"');
     expect(readFileSync(join(process.cwd(), "extension/lib/status.mjs"), "utf8")).toContain("Connected to gloss for Mac");
     expect(html).toContain("Connected to gloss for Mac");

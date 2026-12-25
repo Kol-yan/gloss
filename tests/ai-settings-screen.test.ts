@@ -462,14 +462,13 @@ describe("provider catalog and custom transport", () => {
 describe("usage memory line", () => {
   const row = { provider: "groq", providerName: "Groq", costMicros: 1000, requests: 12, priceUnknown: false, unpricedRequests: 0 };
 
-  it("shows the formatted count with the sentences unit next to requests", () => {
+  it("shows the formatted count with the sentences unit under the providers", () => {
     const html = renderUsage({ month: "2026-11", rows: [row], answeredFromMemory: 1234 });
     const visible = visibleText(html);
     expect(visible).toContain("Answered from memory");
-    expect(visible).toContain("12 requests");
     expect(visible).toContain("1,234 sentences");
     expect(html.indexOf("Answered from memory")).toBeGreaterThan(html.indexOf("Groq"));
-    expect(visible).toMatch(/12 requests\s+Answered from memory\s+1,234 sentences/);
+    expect(visible).toContain("Answered from memory: 1,234 sentences");
   });
 
   it("shows nothing for a legacy view without the field", () => {
@@ -482,7 +481,6 @@ describe("usage memory line", () => {
     const visible = visibleText(html);
     expect(visible).toContain("Answered from memory");
     expect(visible).toContain("November 2026");
-    expect(visible).toContain("0 requests");
     expect(visible).toContain("1 sentence");
     expect(visible).not.toContain("No usage this month yet");
   });

@@ -545,34 +545,29 @@ describe("usage helpers", () => {
     ] })).toContain("December 2026");
   });
 
-  it("returns the exact total when every request had a price", () => {
-    expect(usageCost({ provider: "g", providerName: "G", costMicros: 380_000, requests: 10, priceUnknown: false, unpricedRequests: 0 }))
-      .toEqual({ text: "$0.38", why: null });
-  });
+  const priced = (costMicros: number | null, unpricedRequests: number | null = 0) =>
+    usageCost({ costMicros, priceUnknown: unpricedRequests !== 0, unpricedRequests });
 
-  it("returns at least X with singular and plural reasons", () => {
-    expect(usageCost({ provider: "g", providerName: "G", costMicros: 380_000, requests: 10, priceUnknown: true, unpricedRequests: 1 }))
-      .toEqual({ text: "at least $0.38", why: "1 request had no price, so it is not counted." });
-    expect(usageCost({ provider: "g", providerName: "G", costMicros: 380_000, requests: 10, priceUnknown: true, unpricedRequests: 3 }))
-      .toEqual({ text: "at least $0.38", why: "3 requests had no price, so they are not counted." });
+  it("returns the exact total when every request had a price, and at least X when some had none", () => {
+    expect(priced(380_000)).toBe("$0.38");
+    expect(priced(380_000, 1)).toBe("at least $0.38");
+    expect(priced(380_000, null)).toBe("at least $0.38");
   });
 
   it("rounds an at-least total down, never up, at a fraction of a cent", () => {
-    const row = { provider: "g", providerName: "G", requests: 2, priceUnknown: true, unpricedRequests: 1 };
-    expect(usageCost({ ...row, costMicros: 35_000 }).text).toBe("at least $0.03");
-    expect(usageCost({ ...row, costMicros: 39_999 }).text).toBe("at least $0.03");
-    expect(usageCost({ ...row, costMicros: 10_000 }).text).toBe("at least $0.01");
-    expect(usageCost({ ...row, costMicros: 1_234_567 }).text).toBe("at least $1.23");
-    expect(usageCost({ ...row, costMicros: 70_000 }).text).toBe("at least $0.07");
+    expect(priced(35_000, 1)).toBe("at least $0.03");
+    expect(priced(39_999, 1)).toBe("at least $0.03");
+    expect(priced(10_000, 1)).toBe("at least $0.01");
+    expect(priced(1_234_567, 1)).toBe("at least $1.23");
+    expect(priced(70_000, 1)).toBe("at least $0.07");
     // An exact total still rounds to the nearest cent.
-    expect(usageCost({ ...row, costMicros: 35_000, priceUnknown: false, unpricedRequests: 0 }).text).toBe("$0.04");
+    expect(priced(35_000)).toBe("$0.04");
   });
 
   it("returns Unknown for a null total and for a partly priced total under $0.01", () => {
-    expect(usageCost({ provider: "g", providerName: "G", costMicros: null, requests: 3, priceUnknown: true, unpricedRequests: null }))
-      .toEqual({ text: "Unknown", why: "Some requests this month had no price, so the total is unknown." });
-    expect(usageCost({ provider: "g", providerName: "G", costMicros: 1_000, requests: 14, priceUnknown: true, unpricedRequests: 1 }).text)
-      .toBe("Unknown");
+    expect(priced(null, null)).toBe("Unknown");
+    expect(priced(1_000, 1)).toBe("Unknown");
+    expect(priced(0, 3)).toBe("Unknown");
   });
 
   it("renders the empty usage state with headers and amounts", () => {

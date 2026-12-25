@@ -12,6 +12,7 @@
     "allow-allow-access",
     "allow-check-memory-dismissed",
     "allow-check-memory-state",
+    "allow-choose-app",
     "allow-choose-learning-journal",
     "allow-complete-auto-check",
     "allow-report-local-check",
@@ -36,6 +37,7 @@
     "allow-set-appearance",
     "allow-set-check-as-you-type",
     "allow-set-check-for-updates",
+    "allow-set-dictation-enabled",
     "allow-set-open-at-login",
     "allow-suspend-shortcuts",
     "allow-take-pending-settings-page"

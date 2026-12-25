@@ -2356,18 +2356,20 @@ mod window_permission_tests {
     ];
 
     /// Keys, learning data and preferences: the settings window's alone.
-    const SETTINGS_ONLY: [&str; 19] = [
+    const SETTINGS_ONLY: [&str; 21] = [
         "set_check_for_updates",
         "ai_settings_request",
         "open_key_page",
         "forget_texts",
         "export_learning_journal",
+        "choose_app",
         "choose_learning_journal",
         "import_learning_journal",
         "get_overview",
         "refresh_account",
         "save_shortcuts",
         "save_dictation_settings",
+        "set_dictation_enabled",
         "save_disabled_programs",
         "set_check_as_you_type",
         "suspend_shortcuts",

@@ -101,10 +101,9 @@ pub async fn ensure_local_session(app: &AppHandle) {
 
 #[tauri::command]
 pub fn save_shortcuts(app: AppHandle, check: String, dictation: String) -> CommandResult<Overview> {
-    let dictation = dictation.trim().to_owned();
     let state = app.state::<AppState>();
     let previous = state.settings();
-    let next = Settings { check_shortcut: check.trim().to_owned(), dictation_shortcut: dictation, ..previous };
+    let next = Settings { check_shortcut: check.trim().to_owned(), ..previous.with_dictation_shortcut(&dictation) };
     save_shortcut_settings(&app, &state, next)?;
     Ok(state.overview())
 }
@@ -120,10 +119,19 @@ pub fn save_dictation_settings(
     }
     let state = app.state::<AppState>();
     let next = Settings {
-        dictation_shortcut: dictation.trim().to_owned(),
         dictation_max_duration_minutes: max_duration_minutes,
-        ..state.settings()
+        ..state.settings().with_dictation_shortcut(&dictation)
     };
+    save_shortcut_settings(&app, &state, next)?;
+    Ok(state.overview())
+}
+
+/// The Dictation switch in General: takes the key away and gives the same key
+/// back. Which key it is, is chosen in Shortcuts.
+#[tauri::command]
+pub fn set_dictation_enabled(app: AppHandle, enabled: bool) -> CommandResult<Overview> {
+    let state = app.state::<AppState>();
+    let next = state.settings().with_dictation_enabled(enabled);
     save_shortcut_settings(&app, &state, next)?;
     Ok(state.overview())
 }
@@ -295,6 +303,15 @@ pub fn save_disabled_programs(app: AppHandle, programs: Vec<String>) -> CommandR
     crate::auto_check::runtime::settings_changed(&app);
     state::publish(&app);
     Ok(state.overview())
+}
+
+/// "Choose another app…" on the Block list. Answers with the name the chosen
+/// program runs under, or nothing when the person cancels.
+#[cfg(target_os = "macos")]
+#[tauri::command]
+pub async fn choose_app(app: AppHandle) -> CommandResult<Option<String>> {
+    let Some(path) = crate::app_choice::choose(&app)? else { return Ok(None) };
+    crate::app_choice::running_name(&path).map(Some).ok_or_else(|| crate::app_choice::NOT_AN_APP.into())
 }
 
 /// Receives the current field's projection from the shared check pipeline.

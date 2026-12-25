@@ -94,6 +94,10 @@ pub struct Settings {
     pub server_url: String,
     pub check_shortcut: String,
     pub dictation_shortcut: String,
+    /// The key the Dictation switch gives back: the last one that was not
+    /// "Off". Empty when none was ever remembered, which means the default.
+    #[serde(default, deserialize_with = "deserialize_dictation_key")]
+    pub dictation_key: String,
     #[serde(
         default = "default_dictation_max_duration_minutes",
         deserialize_with = "deserialize_dictation_max_duration_minutes"
@@ -120,6 +124,16 @@ pub struct Settings {
     /// anchor point chosen there (`auto_check::badge_anchor::Spot`).
     #[serde(default)]
     pub badge_places: BTreeMap<String, String>,
+}
+
+/// A damaged value counts as "nothing remembered" and never costs the person
+/// the rest of the settings file.
+fn deserialize_dictation_key<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(value.as_str().map(str::trim).filter(|key| !dictation_key_is_off(key)).unwrap_or_default().to_owned())
 }
 
 fn default_true() -> bool {
@@ -152,6 +166,7 @@ impl Default for Settings {
             server_url: DEFAULT_SERVER_URL.to_owned(),
             check_shortcut: DEFAULT_CHECK_SHORTCUT.to_owned(),
             dictation_shortcut: default_dictation_shortcut(),
+            dictation_key: String::new(),
             dictation_max_duration_minutes: DEFAULT_DICTATION_MAX_DURATION_MINUTES,
             check_as_you_type: true,
             check_for_updates: true,
@@ -164,6 +179,30 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// Takes a new dictation key, or `Off`, and remembers the last real key.
+    pub fn with_dictation_shortcut(mut self, shortcut: &str) -> Self {
+        let shortcut = shortcut.trim();
+        let kept = if dictation_key_is_off(shortcut) { self.dictation_shortcut.as_str() } else { shortcut };
+        if !dictation_key_is_off(kept) {
+            self.dictation_key = kept.to_owned();
+        }
+        self.dictation_shortcut = shortcut.to_owned();
+        self
+    }
+
+    /// Switches the dictation key off, or back to the key it was.
+    pub fn with_dictation_enabled(self, enabled: bool) -> Self {
+        if enabled != dictation_key_is_off(&self.dictation_shortcut) {
+            return self;
+        }
+        let shortcut = match (enabled, self.dictation_key.is_empty()) {
+            (false, _) => DICTATION_OFF.to_owned(),
+            (true, true) => default_dictation_shortcut(),
+            (true, false) => self.dictation_key.clone(),
+        };
+        self.with_dictation_shortcut(&shortcut)
+    }
+
     /// The badge place the learner chose for one place key, if any.
     pub fn badge_place(&self, key: &str) -> Option<crate::auto_check::badge_anchor::Spot> {
         self.badge_places.get(key).and_then(|name| crate::auto_check::badge_anchor::Spot::from_name(name))
@@ -444,6 +483,45 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_dictation_switch_gives_the_same_key_back_after_a_restart() {
+        let dir = std::env::temp_dir().join(format!("gloss-settings-key-{}", uuid::Uuid::new_v4()));
+        for key in [RIGHT_OPTION_DICTATION, "Control+Shift+K"] {
+            let store = SettingsStore::new(&dir);
+            let off = Settings { dictation_shortcut: key.into(), ..Default::default() }.with_dictation_enabled(false);
+            assert_eq!(off.dictation_shortcut, DICTATION_OFF);
+            store.save(&off).unwrap();
+            let restarted = SettingsStore::new(&dir).load();
+            assert_eq!(restarted.dictation_shortcut, DICTATION_OFF);
+            assert_eq!(restarted.with_dictation_enabled(true).dictation_shortcut, key);
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn off_chosen_in_shortcuts_is_remembered_the_same_way() {
+        let off = Settings::default().with_dictation_shortcut(RIGHT_CONTROL_DICTATION).with_dictation_shortcut(" Off ");
+        assert_eq!(off.dictation_shortcut, DICTATION_OFF);
+        // Off twice must not overwrite the key with "Off".
+        let off = off.with_dictation_shortcut(DICTATION_OFF).with_dictation_enabled(false);
+        assert_eq!(off.with_dictation_enabled(true).dictation_shortcut, RIGHT_CONTROL_DICTATION);
+        let on = Settings::default().with_dictation_shortcut(RIGHT_OPTION_DICTATION);
+        assert_eq!(on.clone().with_dictation_enabled(true), on);
+    }
+
+    #[test]
+    fn a_file_that_was_off_before_the_switch_existed_gets_the_default_key() {
+        for file in [
+            r#"{"dictationShortcut":"Off"}"#,
+            r#"{"dictationShortcut":"Off","dictationKey":"off"}"#,
+            r#"{"dictationShortcut":"Off","dictationKey":7,"checkAsYouType":false}"#,
+        ] {
+            let saved: Settings = serde_json::from_str(file).unwrap();
+            assert_eq!(saved.dictation_shortcut, DICTATION_OFF);
+            assert_eq!(saved.with_dictation_enabled(true).dictation_shortcut, DEFAULT_DICTATION_SHORTCUT);
+        }
+    }
+
+    #[test]
     fn automatic_checks_default_on_and_preserve_an_explicit_opt_out() {
         assert!(Settings::default().check_as_you_type);
         assert!(serde_json::from_str::<Settings>("{}").unwrap().check_as_you_type);
@@ -539,6 +617,7 @@ mod tests {
             server_url: "https://gloss.example".into(),
             check_shortcut: "Alt+Shift+K".into(),
             dictation_shortcut: default_dictation_shortcut(),
+            dictation_key: String::new(),
             dictation_max_duration_minutes: DEFAULT_DICTATION_MAX_DURATION_MINUTES,
             check_as_you_type: true,
             disabled_programs: vec!["Notes".into()],
