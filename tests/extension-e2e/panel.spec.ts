@@ -921,7 +921,10 @@ test("a redraw cannot take a button away in the middle of a quick second press",
     await new Promise((resolve) => setTimeout(resolve, 0));
     const second = rail.querySelector("button")!;
     send(second, "pointerdown");
-    window.dispatchEvent(new Event("resize"));
+    // A page that only moves does not redraw the window; a changed text does.
+    const field = document.querySelector<HTMLTextAreaElement>("#apply")!;
+    field.value += " More.";
+    field.dispatchEvent(new InputEvent("input", { bubbles: true }));
     for (let count = 0; count < 5; count += 1) await frame();
     const during = second.isConnected;
     send(second, "pointerup");

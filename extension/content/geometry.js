@@ -93,45 +93,93 @@
     };
   }
 
-  function measureField(field, snapshot, range, area) {
+  // Where the words stand inside a field, by field. A page that moves, scrolls
+  // or changes around the field does not change it.
+  let layouts = new WeakMap();
+  let fontsWatched = false;
+
+  // A font that arrives late moves the words without any other sign.
+  function watchFonts() {
+    if (fontsWatched) return;
+    fontsWatched = true;
+    document.fonts?.addEventListener?.("loadingdone", () => { layouts = new WeakMap(); });
+  }
+
+  function measureField(field, snapshot, ranges, area) {
     const element = field.element;
-    if (element.value !== snapshot.rawText) return [];
-    const mirror = globalThis.glossUi.mirrorElement();
-    for (const name of COPIED_STYLES) mirror.style[name] = area.style[name];
-    mirror.style.boxSizing = "content-box";
+    if (element.value !== snapshot.rawText) return ranges.map(() => []);
+    const style = {};
+    for (const name of COPIED_STYLES) style[name] = area.style[name];
+    style.boxSizing = "content-box";
     const width = area.inputWidth
       ?? element.clientWidth - parseFloat(area.style.paddingLeft) - parseFloat(area.style.paddingRight);
-    mirror.style.width = `${width}px`;
+    style.width = `${width}px`;
     if (field.kind === "input") {
       const inner = element.clientHeight - parseFloat(area.style.paddingTop) - parseFloat(area.style.paddingBottom);
-      mirror.style.whiteSpace = "pre";
-      mirror.style.lineHeight = `${Math.max(inner, 0)}px`;
+      style.whiteSpace = "pre";
+      style.lineHeight = `${Math.max(inner, 0)}px`;
     } else {
-      mirror.style.whiteSpace = element.wrap === "off" || area.style.whiteSpace === "pre" ? "pre" : "pre-wrap";
-      mirror.style.overflowWrap = area.style.overflowWrap === "normal" ? "break-word" : area.style.overflowWrap;
-      mirror.style.wordBreak = area.style.wordBreak === "normal" ? "break-word" : area.style.wordBreak;
+      style.whiteSpace = element.wrap === "off" || area.style.whiteSpace === "pre" ? "pre" : "pre-wrap";
+      style.overflowWrap = area.style.overflowWrap === "normal" ? "break-word" : area.style.overflowWrap;
+      style.wordBreak = area.style.wordBreak === "normal" ? "break-word" : area.style.wordBreak;
     }
 
-    const span = document.createElement("span");
-    span.textContent = range.end > range.start ? snapshot.text.slice(range.start, range.end) : "⁠";
-    mirror.append(snapshot.text.slice(0, range.start), span, snapshot.text.slice(range.end));
-    const origin = mirror.getBoundingClientRect();
+    watchFonts();
+    const look = `${window.devicePixelRatio}|${Object.values(style).join("|")}`;
+    let layout = layouts.get(element);
+    if (layout?.text !== snapshot.text || layout.look !== look) layouts.set(element, layout = { text: snapshot.text, look, places: new Map() });
+    const placeOf = ({ start, end }) => layout.places.get(`${start}:${end}`);
+    const unknown = ranges.filter((range) => !placeOf(range));
+    if (unknown.length) layOut(style, snapshot.text, unknown, layout.places);
+
     const viewport = { left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight };
-    const result = [];
-    for (const rect of span.getClientRects()) {
-      const fieldRect = clip({
-        left: area.contentLeft + (rect.left - origin.left + mirror.scrollLeft - element.scrollLeft) * area.scaleX,
-        top: area.contentTop + (rect.top - origin.top + mirror.scrollTop - element.scrollTop) * area.scaleY,
-        width: rect.width * area.scaleX,
-        height: rect.height * area.scaleY,
-      }, area);
-      const shown = fieldRect && clip(fieldRect, viewport);
-      // A fully hidden positive range yields no line: no 6px phantom at the
-      // clip edge. Collapsed insertion markers keep their marker path.
-      if (shown && (shown.width > 0 || range.end === range.start)) result.push(shown);
+    const { scrollLeft, scrollTop } = element;
+    return ranges.map((range) => {
+      const result = [];
+      for (const place of placeOf(range)) {
+        const fieldRect = clip({
+          left: area.contentLeft + (place.left - scrollLeft) * area.scaleX,
+          top: area.contentTop + (place.top - scrollTop) * area.scaleY,
+          width: place.width * area.scaleX,
+          height: place.height * area.scaleY,
+        }, area);
+        const shown = fieldRect && clip(fieldRect, viewport);
+        // A fully hidden positive range yields no line: no 6px phantom at the
+        // clip edge. Collapsed insertion markers keep their marker path.
+        if (shown && (shown.width > 0 || range.end === range.start)) result.push(shown);
+      }
+      return result;
+    });
+  }
+
+  // Lays the text out once for all ranges. A marker without width gets a
+  // character of its own, which moves the text, so it has its own layout.
+  function layOut(style, text, ranges, places) {
+    const mirror = globalThis.glossUi.mirrorElement();
+    for (const [name, value] of Object.entries(style)) mirror.style[name] = value;
+    const remember = ({ start, end }, rects) => {
+      const origin = mirror.getBoundingClientRect();
+      places.set(`${start}:${end}`, [...rects].map(({ left, top, width, height }) => ({
+        left: left - origin.left + mirror.scrollLeft, top: top - origin.top + mirror.scrollTop, width, height,
+      })));
+    };
+    const laidOut = document.createTextNode(text);
+    mirror.replaceChildren(laidOut);
+    for (const range of ranges) {
+      if (range.end <= range.start) continue;
+      const words = document.createRange();
+      words.setStart(laidOut, range.start);
+      words.setEnd(laidOut, range.end);
+      remember(range, words.getClientRects());
+    }
+    for (const range of ranges) {
+      if (range.end > range.start) continue;
+      const marker = document.createElement("span");
+      marker.textContent = "⁠";
+      mirror.replaceChildren(text.slice(0, range.start), marker, text.slice(range.end));
+      remember(range, marker.getClientRects());
     }
     mirror.replaceChildren();
-    return result;
   }
 
   function measureEditable(field, snapshot, range, area) {
@@ -151,18 +199,30 @@
     return result;
   }
 
-  function measure(field, snapshot, range) {
-    if (!field?.element?.isConnected || !snapshot || snapshot.element !== field.element
-      || !Number.isInteger(range?.start) || !Number.isInteger(range?.end)
-      || range.start < 0 || range.end < range.start || range.end > snapshot.text.length) return [];
-    const current = globalThis.glossFields.snapshot(field);
-    if (!current || current.rawText !== snapshot.rawText || current.version !== snapshot.version) return [];
-    const area = visibleBox(field);
-    if (!area) return [];
-    return field.kind === "editable"
-      ? measureEditable(field, snapshot, range, area)
-      : measureField(field, snapshot, range, area);
+  function validRange(range, snapshot) {
+    return Number.isInteger(range?.start) && Number.isInteger(range?.end)
+      && range.start >= 0 && range.end >= range.start && range.end <= snapshot.text.length;
   }
 
-  globalThis.glossGeometry = Object.freeze({ measure });
+  // The rectangles of each range. The field is read and its place on the page
+  // found once, however many ranges there are.
+  function measureAll(field, snapshot, ranges) {
+    const none = ranges.map(() => []);
+    if (!ranges.length || !field?.element?.isConnected || !snapshot || snapshot.element !== field.element) return none;
+    const current = globalThis.glossFields.snapshot(field);
+    if (!current || current.rawText !== snapshot.rawText || current.version !== snapshot.version) return none;
+    const area = visibleBox(field);
+    if (!area) return none;
+    if (field.kind === "editable") {
+      // The same text can stand in new nodes: an editor draws itself again.
+      return ranges.map((range) => validRange(range, current) ? measureEditable(field, current, range, area) : []);
+    }
+    const valid = ranges.filter((range) => validRange(range, snapshot));
+    const measured = new Map(measureField(field, snapshot, valid, area).map((rects, index) => [valid[index], rects]));
+    return ranges.map((range) => measured.get(range) ?? []);
+  }
+
+  const measure = (field, snapshot, range) => measureAll(field, snapshot, [range])[0];
+
+  globalThis.glossGeometry = Object.freeze({ measure, measureAll });
 })();

@@ -5,6 +5,7 @@
   const adapters = [];
   const handles = new WeakMap();
   const versions = new WeakMap();
+  const reads = new WeakMap();
   const EDITORS = [
     ["canvas", "Canvas"],
     [".ace_editor", "Ace"],
@@ -63,7 +64,23 @@
     return field;
   }
 
+  // Letters, digits and common signs that are one character each, never join a
+  // neighbor and are already in NFC. In such a text every offset is itself.
+  const SIMPLE_TEXT = /^[\0-\f\x0e-\u02ff\u0400-\u0482\u048a-\u052f\u2010-\u2027\u20ac]*$/;
+  let sameOffsets = [];
+
+  function identityMap(length) {
+    if (sameOffsets.length <= length) sameOffsets = Object.freeze(Array.from({ length: Math.max(1024, length * 2) }, (_, index) => index));
+    return sameOffsets;
+  }
+
+  // Text is mapped line by line: nothing joins across a line break, so one emoji
+  // does not make every other line of a long text slow.
   function normalizedMaps(rawText) {
+    if (SIMPLE_TEXT.test(rawText)) {
+      const same = identityMap(rawText.length);
+      return { text: rawText, map: { normalizedToRaw: same, rawToNormalized: same } };
+    }
     const normalizedToRaw = Array(rawText.length + 1).fill(null);
     const rawToNormalized = Array(rawText.length + 1).fill(null);
     let text = "";
@@ -71,17 +88,23 @@
     rawToNormalized[0] = 0;
 
     if (graphemes) {
-      for (const part of graphemes.segment(rawText)) {
-        const rawStart = part.index;
-        const rawEnd = rawStart + part.segment.length;
-        const normalized = NORMALIZE(part.segment);
-        const textStart = text.length;
-        text += normalized;
-        const textEnd = text.length;
-        normalizedToRaw[textStart] = rawStart;
-        normalizedToRaw[textEnd] = rawEnd;
-        rawToNormalized[rawStart] = textStart;
-        rawToNormalized[rawEnd] = textEnd;
+      let lineStart = 0;
+      for (const [line] of rawText.matchAll(/[^\n]*\n|[^\n]+$/g)) {
+        if (SIMPLE_TEXT.test(line)) {
+          for (let index = 1; index <= line.length; index += 1) {
+            normalizedToRaw[text.length + index] = lineStart + index;
+            rawToNormalized[lineStart + index] = text.length + index;
+          }
+          text += line;
+        } else {
+          for (const part of graphemes.segment(line)) {
+            const rawEnd = lineStart + part.index + part.segment.length;
+            text += NORMALIZE(part.segment);
+            normalizedToRaw[text.length] = rawEnd;
+            rawToNormalized[rawEnd] = text.length;
+          }
+        }
+        lineStart += line.length;
       }
     } else {
       // Older engines lack grapheme segmentation. Preserve only ASCII-safe
@@ -113,15 +136,51 @@
     return { text, map: { normalizedToRaw, rawToNormalized } };
   }
 
-  function snapshot(field) {
+  // Reading a rich editor walks all of it. The last reading is used again while
+  // the browser reports no change inside the editor since then. A style sheet
+  // can hide a part without such a change, so a check and a fix read `fresh`.
+  function richRead(field, fresh) {
+    if (typeof MutationObserver !== "function") return null;
+    let entry = reads.get(field.element);
+    if (!entry) {
+      entry = { snapshot: null, observer: new MutationObserver(() => { entry.snapshot = null; }) };
+      entry.observer.observe(field.element, { subtree: true, childList: true, characterData: true, attributes: true });
+      reads.set(field.element, entry);
+    }
+    if (entry.observer.takeRecords().length || fresh) entry.snapshot = null;
+    return entry;
+  }
+
+  // The page changed something around the field that can hide a part of it.
+  function forgetRead(element) {
+    const entry = reads.get(element);
+    if (entry) entry.snapshot = null;
+  }
+
+  function release(element) {
+    reads.get(element)?.observer.disconnect();
+    reads.delete(element);
+  }
+
+  function snapshot(field, { fresh = false } = {}) {
     if (!field?.element?.isConnected || resolve(field.element)?.adapter !== field.adapter) return null;
+    const rich = field.kind === "editable" ? richRead(field, fresh) : null;
+    if (rich?.snapshot) return rich.snapshot;
     const read = field.adapter.read(field.element);
     const rawText = read?.rawText;
     if (typeof rawText !== "string") return null;
-    const normalized = normalizedMaps(rawText);
     const previous = versions.get(field.element);
+    // A plain field is its value: the same value is the same snapshot.
+    if (field.kind !== "editable" && previous?.rawText === rawText && previous.snapshot) return previous.snapshot;
     const version = previous ? previous.version + Number(previous.rawText !== rawText) : 1;
-    versions.set(field.element, { rawText, version });
+    const made = snapshotOf(field, rawText, read.segments, version);
+    versions.set(field.element, { rawText, version, snapshot: rich ? null : made });
+    if (rich) rich.snapshot = made;
+    return made;
+  }
+
+  function snapshotOf(field, rawText, segments, version) {
+    const normalized = normalizedMaps(rawText);
     return Object.freeze({
       element: field.element,
       kind: field.kind,
@@ -132,12 +191,12 @@
         normalizedToRaw: Object.freeze(normalized.map.normalizedToRaw),
         rawToNormalized: Object.freeze(normalized.map.rawToNormalized),
       }),
-      segments: Object.freeze((read.segments ?? []).map((segment) => Object.freeze({ ...segment }))),
+      segments: Object.freeze((segments ?? []).map((segment) => Object.freeze({ ...segment }))),
     });
   }
 
   function currentSnapshot(field, expected) {
-    const current = snapshot(field);
+    const current = snapshot(field, { fresh: true });
     return current && current.rawText === expected.rawText && current.version === expected.version ? current : null;
   }
 
@@ -212,7 +271,7 @@
   function selectionKeeper(field, before) {
     const saved = before ? rawSelection(field, before) : null;
     return (change) => {
-      const now = snapshot(field);
+      const now = snapshot(field, { fresh: true });
       if (!saved || !now) return;
       try {
         restoreSelection(field, saved, { start: change.start, end: change.oldEnd }, change.newEnd - change.start, now);
@@ -262,7 +321,7 @@
     // once more when it draws the fix, so this is looked at until the text rests.
     const restore = () => {
       if (!saved) return;
-      const now = snapshot(field);
+      const now = snapshot(field, { fresh: true });
       if (now?.text !== expected) return;
       const caret = rawSelection(field, now);
       if (caret && (caret.start !== caret.end || caret.end !== offsets.start + replacement.length)) return;
@@ -294,7 +353,7 @@
     let after = null;
     for (let attempt = 0; attempt < 8; attempt += 1) {
       await settle();
-      after = snapshot(field);
+      after = snapshot(field, { fresh: true });
       if (!after) return { ok: false, reason: "rejected" };
       if (after.text === expected) {
         stableExpected += 1;
@@ -309,5 +368,5 @@
   }
 
   globalThis.glossFieldRegistry = Object.freeze({ register });
-  globalThis.glossFields = Object.freeze({ apply, resolve, selectionKeeper, selectionOffset, snapshot, undo, unsupportedEditorIn });
+  globalThis.glossFields = Object.freeze({ apply, forgetRead, release, resolve, selectionKeeper, selectionOffset, snapshot, undo, unsupportedEditorIn });
 })();

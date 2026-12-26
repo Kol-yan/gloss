@@ -52,13 +52,32 @@ async function hoverWord(page: Page, id: string): Promise<void> {
   await page.mouse.move(box.x + x, y, { steps: 4 });
 }
 
-for (const id of ["#area", "#line", "#rich"]) {
-  test(`typing goes on at the caret after a fix in ${id}`, async () => {
+type Case = { id: string; rest: string };
+// In a long text the window follows only when typing rests, and the text is not
+// read again for every step. The fix, the caret and Undo are the same.
+const REST = `\n${"The rest of a long letter goes on like this. ".repeat(200)}`;
+const CASES: Case[] = [
+  ...["#area", "#line", "#rich"].map((id) => ({ id, rest: "" })),
+  ...["#area", "#rich"].map((id) => ({ id, rest: REST })),
+];
+
+for (const { id, rest } of CASES) {
+  test(`typing goes on at the caret after a fix in ${id}${rest ? " with a long text" : ""}`, async () => {
     const { page } = harness!;
     await page.goto(harness!.fixtureOrigin);
     const cdp = await page.context().newCDPSession(page);
     await cdp.send("Accessibility.enable");
-    await page.click(id);
+    if (rest) {
+      await page.locator(id).evaluate((el, text) => {
+        if (el instanceof HTMLTextAreaElement) el.value = text;
+        else el.replaceChildren(document.createElement("br"), Object.assign(document.createElement("div"), { textContent: text.trim() }));
+      }, rest);
+      await page.locator(id).evaluate((el) => {
+        (el as HTMLElement).focus();
+        if (el instanceof HTMLTextAreaElement) el.setSelectionRange(0, 0);
+        else document.getSelection()!.collapse(el, 0);
+      });
+    } else await page.click(id);
     await page.keyboard.type(TEXT);
     const accept = "Accept: somthing to something";
     await expect.poll(async () => {
@@ -71,9 +90,15 @@ for (const id of ["#area", "#line", "#rich"]) {
     const [left, top, right, , , bottom] = model.border;
     await page.mouse.click((left + right) / 2, (top + bottom) / 2);
     const text = () => page.locator(id).evaluate((el) =>
-      (el instanceof HTMLTextAreaElement || el instanceof HTMLInputElement ? el.value : el.textContent ?? "").replace(/\u00a0/g, " "));
+      (el instanceof HTMLTextAreaElement || el instanceof HTMLInputElement ? el.value : (el as HTMLElement).innerText).replace(/\u00a0/g, " ").split("\n")[0]);
     await expect.poll(text).toBe(FIXED);
     await page.keyboard.type(" Yes");
     await expect.poll(text).toBe(`${FIXED} Yes`);
+    if (!rest) return;
+    // The browser's own Undo takes back the letters and then the fix.
+    await expect.poll(async () => {
+      await page.keyboard.press(process.platform === "darwin" ? "Meta+z" : "Control+z");
+      return text();
+    }).toBe(TEXT);
   });
 }

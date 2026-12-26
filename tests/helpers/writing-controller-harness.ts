@@ -31,6 +31,10 @@ export class FakeElement {
     if (selector.includes("data-gloss") && this.attributes["data-gloss"] === "off") return this;
     return this.parentElement?.closest(selector) ?? null;
   }
+  contains(other: FakeElement | null): boolean {
+    for (let node = other; node; node = node.parentElement) if (node === this) return true;
+    return false;
+  }
   getBoundingClientRect() { return { left: 30, top: 40, right: 300, bottom: 80, width: 270, height: this.height }; }
   focus(): void { /* Focus is controlled by the test document. */ }
 }
@@ -215,12 +219,16 @@ export function harness(options: {
     },
   };
   context.glossFields = fieldApi;
-  context.glossGeometry = { measure: options.geometryRects
+  const measure = options.geometryRects
     ? (_field: unknown, _snapshot: unknown, range: Message) => [{
       left: Number(range.start) * 8, top: 42, right: Number(range.end) * 8,
       bottom: 58, width: (Number(range.end) - Number(range.start)) * 8, height: 16,
     }]
-    : () => [] };
+    : () => [];
+  context.glossGeometry = {
+    measure,
+    measureAll: (field: unknown, snapshot: unknown, ranges: Message[]) => ranges.map((range) => measure(field, snapshot, range)),
+  };
   const shared = (globalThis as typeof globalThis & { GlossWriting: Record<string, any> }).GlossWriting;
   const detectors: FakeDetector[] = [];
   class FakeDetector {

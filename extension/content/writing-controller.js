@@ -35,6 +35,9 @@
   const MIN_MULTILINE_WIDTH = 60;
   const OWN_USE_BATCH_SIZE = 50;
   const LOCAL_PAUSE_MS = 280;
+  // In a longer text the answers and the window wait for that pause too:
+  // finding every sentence again after each letter would slow the letter.
+  const LONG_TEXT = 6000;
   // Always present in the packaged platform: no legacy automatic fallback.
   const { CHECK_PAUSE_MS, UNFINISHED_PAUSE_MS, sentenceReady } = G;
   const MAX_REMOTE_SENTENCES = 8;
@@ -86,6 +89,8 @@
   let pointer = null;
   let pointerFrame = 0;
   let renderFrame = 0;
+  // The next frame only moves the lines: the text and the answers are as before.
+  let onlyMoved = true;
   let applyCard = null;
   let resizeObserver = null;
   let mutationObserver = null;
@@ -198,13 +203,20 @@
 
   // The sentences an edit changed or made by splitting one. A neighbour that
   // reads as before is not one of them, even right at the edge of the edit.
+  // No sentence crosses a line break, so only the changed lines are read.
   function sentencesTouched(before, text, change) {
     if (!change || !text) return [];
     const start = change.start;
     const end = change.newEnd;
     const shift = change.newEnd - change.oldEnd;
-    const previous = new Map(G.splitSentences(before).map((sentence) => [sentence.start, sentence.text]));
-    return G.splitSentences(text)
+    const from = start === 0 ? 0 : text.lastIndexOf("\n", start - 1) + 1;
+    const sentencesOfLines = (whole, at) => {
+      const lineEnd = whole.indexOf("\n", at);
+      return G.splitSentences(whole.slice(from, lineEnd < 0 ? whole.length : lineEnd))
+        .map((sentence) => ({ text: sentence.text, start: sentence.start + from, end: sentence.end + from }));
+    };
+    const previous = new Map(sentencesOfLines(before, change.oldEnd).map((sentence) => [sentence.start, sentence.text]));
+    return sentencesOfLines(text, end)
       .filter((sentence) => sentence.start <= end && start <= sentence.end
         && !(sentence.end <= start && previous.get(sentence.start) === sentence.text)
         && !(sentence.start >= end && previous.get(sentence.start - shift) === sentence.text))
@@ -330,13 +342,13 @@
     }
   }
 
-  function readCurrent(state) {
+  function readCurrent(state, fresh = false) {
     if (!fieldStillValid(state)) {
       if (state && !state.removed) untrack(state);
       return null;
     }
     try {
-      const snapshot = F.snapshot(state.field);
+      const snapshot = F.snapshot(state.field, { fresh });
       if (snapshot?.element === state.element && typeof snapshot.text === "string") return snapshot;
     } catch {
       // A page-owned editor may have changed shape while the request was pending.
@@ -409,6 +421,7 @@
       localRun: 0,
       localRefusals: 0,
       syncTimer: 0,
+      restTimer: 0,
       localFindings: [],
       localFindingsText: null,
       checkError: null,
@@ -459,8 +472,10 @@
     invalidatePanelWork(state);
     clearManagedTimeout(state.localTimer);
     clearManagedTimeout(state.syncTimer);
+    clearManagedTimeout(state.restTimer);
     for (const timer of [...state.settledTimers]) clearManagedTimeout(timer);
     resizeObserver?.unobserve(state.element);
+    F.release?.(state.element);
     ui.setLines(state, []);
     ui.setOwnUseMarks?.(state, []);
     if (applyCard?.state === state) closeCard();
@@ -692,11 +707,28 @@
     }
   }
 
+  const typingInLongText = (state) => Boolean(state.restTimer);
+
+  // The answers and the window catch up when the person rests.
+  function waitForRest(state) {
+    clearManagedTimeout(state.restTimer);
+    state.restTimer = scheduleManaged(() => {
+      state.restTimer = 0;
+      noticeOwnUse(state);
+      scheduleAutoCheck(state);
+      requestRender();
+    }, LOCAL_PAUSE_MS, () => { state.restTimer = 0; });
+  }
+
   function scheduleAutoCheck(state, changed = false) {
     if (!state || state !== active || !fieldStillValid(state)) return;
     if (changed) {
       state.editedAt = Date.now();
       state.checkDue = state.editedAt + CHECK_PAUSE_MS;
+      if (typingInLongText(state)) {
+        clearManagedTimeout(state.checkTimer);
+        return;
+      }
     }
     if (state.checkDue === undefined) return;
     clearManagedTimeout(state.checkTimer);
@@ -805,7 +837,7 @@
 
   async function runAutoCheck(state) {
     if (checkingField || state !== active || !identityFresh || !identity || !fieldStillValid(state)) return;
-    if (readCurrent(state)?.text !== state.text) return;
+    if (readCurrent(state, true)?.text !== state.text) return;
     const textAtSend = state.text;
     const explicit = state.explicitCheck;
     const dueAtSend = state.checkDue;
@@ -1049,12 +1081,73 @@
     return expected && todayWordsKey === identityKey(expected) ? todayWords : null;
   }
 
+  const WORD = /[\p{L}\p{M}\p{N}]+(?:['\u2019][\p{L}\p{M}]+)*/gu;
+  const MAX_KNOWN_TOKENS = 5_000;
+  let ownWordIndex = null;
+
+  // Which of the learner's words can start with this one, in any of its forms.
+  // Each different word of the text is compared with all of them only once.
+  function ownWordsStartingWith(token, ownWords) {
+    if (ownWordIndex?.ownWords !== ownWords) {
+      ownWordIndex = {
+        ownWords, tokens: new Map(),
+        starts: ownWords.flatMap((word) => {
+          const parts = word.text.match(WORD);
+          return parts ? [{ text: parts[0], word, length: parts.length }] : [];
+        }),
+      };
+    }
+    const { tokens, starts } = ownWordIndex;
+    let found = tokens.get(token);
+    if (!found) {
+      if (tokens.size >= MAX_KNOWN_TOKENS) tokens.clear();
+      tokens.set(token, found = G.matchExpressions(token, starts).map((match) => match.expression));
+    }
+    return found;
+  }
+
+  // The learner's own words inside the text they typed themselves.
   function ownUseMatches(state) {
     const current = todayFor(identity);
     if (!current || !state.text || !state.doc) return [];
     const typed = unassistedTypedRanges(state);
-    return G.unassistedMatches(G.forOwnUse(state.text), current.ownWords, state.doc.assisted ?? [])
-      .filter((match) => rangeFullyIncluded(match.start, match.end, typed));
+    const { text } = state;
+    const matches = [];
+    for (const range of typed) {
+      // Half a word at an edge is read whole, and then is not all typed.
+      let from = range.start;
+      let to = range.end;
+      while (from > 0 && /\S/u.test(text[from - 1])) from -= 1;
+      while (to < text.length && /\S/u.test(text[to])) to += 1;
+      const tokens = [...text.slice(from, to).matchAll(WORD)];
+      tokens.forEach((token, index) => {
+        for (const { word, length } of ownWordsStartingWith(token[0], current.ownWords)) {
+          const last = tokens[index + length - 1];
+          if (!last) continue;
+          const start = from + token.index;
+          const end = from + last.index + last[0].length;
+          if (start < range.start || end > range.end) continue;
+          if (length === 1 || G.matchExpressions(text.slice(start, end), [word]).some((match) => match.start === 0)) {
+            matches.push({ expression: word, start, end });
+          }
+        }
+      });
+    }
+    // Everything here is already counted and its mark is gone.
+    if (matches.every(({ expression: { id } }) => state.ownUseDetected.has(id) && state.ownUseReported.has(id) && !state.ownUseMarks.has(id))) return [];
+    // A word counted before stays counted. Whether a new one stands in code or
+    // in a quote takes the whole text, so a long text is asked at the next rest.
+    const known = ({ expression: { id } }) => state.ownUseDetected.has(id);
+    const counted = typingInLongText(state) || matches.every(known) ? null : G.forOwnUse(text);
+    return matches.filter((match) => known(match)
+      || (counted !== null && counted.slice(match.start, match.end) === text.slice(match.start, match.end)))
+      .sort((a, b) => a.start - b.start || a.end - b.end);
+  }
+
+  function noticeOwnUse(state) {
+    const matches = ownUseMatches(state);
+    registerOwnUseMarks(state, matches);
+    void reportOwnUse(state, matches);
   }
 
   function registerOwnUseMarks(state, matches) {
@@ -1127,9 +1220,7 @@
     todayWordsKey = expectedKey;
     for (const field of fields.values()) {
       if (!fieldStillValid(field)) continue;
-      const matches = ownUseMatches(field);
-      registerOwnUseMarks(field, matches);
-      void reportOwnUse(field, matches);
+      noticeOwnUse(field);
     }
     requestRender();
   }
@@ -1239,9 +1330,8 @@
     state.text = after;
     state.snapshot = snapshot;
     state.pendingInput = null;
-    const ownMatches = ownUseMatches(state);
-    registerOwnUseMarks(state, ownMatches);
-    void reportOwnUse(state, ownMatches);
+    if (after.length > LONG_TEXT) waitForRest(state);
+    noticeOwnUse(state);
     requestRender();
     scheduleLocal(state);
     if (modelEdit) scheduleAutoCheck(state, true);
@@ -1330,7 +1420,7 @@
   // answer counts whenever it comes, so asking again never throws one away.
   async function runLocal(state, tries = LOCAL_TRIES, asked = []) {
     if (!fieldStillValid(state)) return;
-    const snapshot = readCurrent(state);
+    const snapshot = readCurrent(state, true);
     if (!snapshot) return;
     const slice = localSlice(state, snapshot);
     if (!slice || !slice.text.trim()) {
@@ -1735,10 +1825,11 @@
         : "No words for this text yet.";
     if (state.fixAllUndo && state.fixAllUndo.texts.at(-1) !== state.text) clearFixAllUndo(state);
     if (state.dismissUndo && state.dismissUndo.text !== state.text) clearDismissUndo(state);
-    state.compactItems = buildCompactItems(state, all);
+    const checking = fixesChecking(state);
+    state.compactItems = buildCompactItems(state, all, checking);
     // The shared core decides which rows the bulk action covers; the panel
     // only renders the ids it is given.
-    const fixAllIds = G.fixAllCandidates(state.text, all.filter((item) => !aiFixChecking(state, item)))
+    const fixAllIds = G.fixAllCandidates(state.text, all.filter((item) => !checking(item)))
       .map((item) => item?.id ?? item).filter((id) => typeof id === "string");
     const dismissedAll = [...state.dismissedSuggestions.values()]
       .map((entry) => entry.suggestion)
@@ -1848,20 +1939,15 @@
   // Underlines by kind: corrections, AI suggestions, words to learn, and the
   // sentences still being checked.
   function measureState(state) {
-    if (!fieldStillValid(state)) return [];
-    const marks = [];
-    const suggestions = identityFresh ? state.doc.suggestions : state.doc.suggestions.filter(visibleWithoutIdentity);
-    for (const suggestion of suggestions) {
-      // A quiet hint waits in the list and has no line.
-      if (suggestion.quiet) continue;
-      const rects = Geometry.measure(state.field, state.snapshot, suggestion);
-      if (rects?.length) marks.push({ suggestion, rects, kind: G.suggestionKind(suggestion) });
-    }
-    for (const sentence of checkingSentences(state)) {
-      const rects = Geometry.measure(state.field, state.snapshot, sentence);
-      if (rects?.length) marks.push({ suggestion: sentence, rects, kind: "waiting" });
-    }
-    return marks;
+    const visible = identityFresh ? state.doc.suggestions : state.doc.suggestions.filter(visibleWithoutIdentity);
+    // A quiet hint waits in the list and has no line.
+    const suggestions = [...visible.filter((suggestion) => !suggestion.quiet), ...checkingSentences(state)];
+    return Geometry.measureAll(state.field, state.snapshot, suggestions)
+      .map((rects, index) => ({
+        suggestion: suggestions[index], rects,
+        kind: suggestions[index].checking ? "waiting" : G.suggestionKind(suggestions[index]),
+      }))
+      .filter((mark) => mark.rects?.length);
   }
 
   // True once the extension was reloaded or removed under this page.
@@ -1870,18 +1956,24 @@
     return Boolean(api) && !api.runtime?.id;
   }
 
-  function requestRender() {
+  // `moved`: the page scrolled or changed around the fields, nothing else.
+  function requestRender(moved = false) {
     if (enabled && orphaned()) {
       setEnabled(false);
       return;
     }
-    updateWatch();
+    if (moved !== true) {
+      onlyMoved = false;
+      updateWatch();
+    }
     if (!enabled || document.hidden || renderFrame) return;
     renderFrame = requestAnimationFrame(render);
   }
 
   function render() {
     renderFrame = 0;
+    const moved = onlyMoved;
+    onlyMoved = true;
     for (const state of [...fields.values()]) {
       if (!fieldStillValid(state)) {
         untrack(state);
@@ -1894,7 +1986,7 @@
     if (applyCard && !applyCard.state.marks.some((mark) => applyCard.suggestion.sentenceGroup
       ? applyCard.suggestion.memberIds.includes(mark.suggestion.id)
       : mark.suggestion.id === applyCard.suggestion.id) && !followRecheck(applyCard) && !showReplacement(applyCard)) closeCard();
-    if (active) updatePanel(active);
+    if (active && !moved && !typingInLongText(active)) updatePanel(active);
     panel.position?.();
   }
 
@@ -2121,13 +2213,14 @@
 
   // The rows come from the shared core: word rows for word fixes, one
   // sentence row only for a model rewrite. The controller only marks rows
-  // whose sentence is being checked again, and adds sentence context.
-  function buildCompactItems(state, suggestions = state.doc.suggestions) {
+  // whose sentence is being checked again.
+  function buildCompactItems(state, suggestions, checking) {
     return G.buildCheckRows(state.text, suggestions).map((row) => ({
       id: row.id,
       tab: row.tab,
       group: row.group,
-      suggestion: markChecking(state, withSentenceContext(state, row.suggestion)),
+      // The shared core already added the words around a word fix.
+      suggestion: markChecking(state, row.suggestion, checking),
     }));
   }
 
@@ -2135,18 +2228,28 @@
   // changed elsewhere) is not confirmed yet: it shows, but neither the card
   // nor the window lets it be accepted until the answer arrives.
   function aiFixChecking(state, view) {
-    if (!view || view.source !== "ai" || !identityFresh || !identity) return false;
-    const start = view.sentenceGroup ? view.sentenceStart : view.start;
-    const end = view.sentenceGroup ? view.sentenceEnd : view.end;
-    if (!Number.isInteger(start) || !Number.isInteger(end)) return false;
-    const waiting = checkPausedUntil > Date.now() ? [] : state.checkSession.pending(state.text, (sentence) => mayLeave(state, sentence));
-    const sentence = G.splitSentences(state.text).find((part) => part.start <= start && end <= part.end);
-    const scope = sentence ?? { start, end };
-    return waiting.some((part) => part.start < scope.end && scope.start < part.end);
+    return fixesChecking(state)(view);
   }
 
-  function markChecking(state, view) {
-    return aiFixChecking(state, view) ? { ...view, checking: true } : view;
+  // The same question for many fixes of one text, which is read once.
+  function fixesChecking(state) {
+    let waiting = null;
+    let sentences = null;
+    return (view) => {
+      if (!view || view.source !== "ai" || !identityFresh || !identity) return false;
+      const start = view.sentenceGroup ? view.sentenceStart : view.start;
+      const end = view.sentenceGroup ? view.sentenceEnd : view.end;
+      if (!Number.isInteger(start) || !Number.isInteger(end)) return false;
+      waiting ??= checkPausedUntil > Date.now() ? [] : state.checkSession.pending(state.text, (sentence) => mayLeave(state, sentence));
+      if (!waiting.length) return false;
+      sentences ??= G.splitSentences(state.text);
+      const scope = sentences.find((part) => part.start <= start && end <= part.end) ?? { start, end };
+      return waiting.some((part) => part.start < scope.end && scope.start < part.end);
+    };
+  }
+
+  function markChecking(state, view, checking = fixesChecking(state)) {
+    return checking(view) ? { ...view, checking: true } : view;
   }
 
   function withSentenceContext(state, suggestion) {
@@ -2765,6 +2868,7 @@
 
   function activate(state, { refresh = true, local = true } = {}) {
     if (!state || !fieldStillValid(state)) return;
+    const looked = refresh || local || active !== state;
     if (active !== state) {
       if (active) {
         active.intentRanges = [];
@@ -2778,7 +2882,8 @@
     const caret = F.selectionOffset(state.field, state.snapshot);
     if (Number.isInteger(caret)) state.lastCaret = caret;
     ui.setNotice(null);
-    updatePanel(state);
+    // While the person types here, the next frame redraws the window once.
+    if (looked) updatePanel(state);
     if (refresh) {
       state.entered = true;
       state.focusText = state.text;
@@ -3028,7 +3133,7 @@
   }
 
   function onScroll() {
-    requestRender();
+    requestRender(true);
   }
 
   function mutationIsOurs(node) {
@@ -3040,8 +3145,6 @@
     for (const record of records) {
       if (mutationIsOurs(record.target)) continue;
       if (record.type === "attributes") {
-        const state = fields.get(record.target);
-        if (state && !fieldStillValid(state)) untrack(state);
         pageChanged = true;
         continue;
       }
@@ -3052,12 +3155,17 @@
       const nodes = [...record.addedNodes, ...record.removedNodes];
       if (nodes.some((node) => !(node instanceof Element) || !mutationIsOurs(node))) pageChanged = true;
     }
+    const restyled = records.filter((record) => record.type === "attributes");
     for (const state of [...fields.values()]) {
-      if (!state.element?.isConnected || !fieldStillValid(state)) untrack(state);
+      // Only a change of the field or of what it stands in can end it here. The
+      // next frame and every request look at the field again in any case.
+      const around = state.element?.isConnected && restyled.some((record) => record.target.contains(state.element));
+      if (around) F.forgetRead?.(state.element);
+      if (!state.element?.isConnected || (around && !fieldStillValid(state))) untrack(state);
       else if (state.field.kind === "editable"
         && records.some((record) => record.type !== "attributes" && state.element.contains(record.target))) scheduleSync(state);
     }
-    if (pageChanged) requestRender();
+    if (pageChanged) requestRender(true);
   }
 
   function startListeners() {
@@ -3077,7 +3185,7 @@
     document.addEventListener("keydown", onEscapeCapture, true);
     window.addEventListener("scroll", onScroll, true);
     window.addEventListener("resize", onScroll);
-    resizeObserver = typeof ResizeObserver === "function" ? new ResizeObserver(() => requestRender()) : null;
+    resizeObserver = typeof ResizeObserver === "function" ? new ResizeObserver(() => requestRender(true)) : null;
     mutationObserver = typeof MutationObserver === "function" ? new MutationObserver(onMutations) : null;
     mutationObserver?.observe(document.documentElement, {
       attributes: true, childList: true, characterData: true, subtree: true,
