@@ -16,6 +16,7 @@ Free grammar checks on your device · Open source · Your own AI key or a local 
 **Checks your writing.** Spelling, grammar and punctuation are checked on your
 device, without a key or an account. AI also finds what the local checker misses
 and suggests more precise wording. It can check six languages besides English.
+Code, logs, tables and quoted emails are left alone.
 
 **Takes dictation.** In the Mac app, hold a key, speak, and clean text lands where
 you were typing.

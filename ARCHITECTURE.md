@@ -337,13 +337,35 @@ choice is one row field, `learners.check_languages`, read and changed through
 app. Clients learn it from `settingsRevision`, which names the added languages
 after a `+`.
 
-The same module decides, sentence by sentence and before any request, whether a
-sentence is in a chosen language: by alphabet for Cyrillic, by common words for
-Latin-script languages, and by the surrounding sentences when a sentence is too
-short to tell. Other sentences get no underline and no request. The server
-repeats the decision for proofreading and detection and answers left-out
-sentences with no fixes. The rule checker on the device and words to learn
-read English sentences only. Dictation and translation do not use this setting.
+`src/shared/writing/checked-text.ts` uses the choice (see
+[What is checked](#what-is-checked)). Dictation and translation do not use this
+setting.
+
+## What is checked
+
+gloss checks sentences the person wrote in English, or in a language they
+added. `checkedText` in `src/shared/writing/checked-text.ts` is the only place
+that decides this. The website, the extension, the Mac webview and the server
+call it, before any request and without a model. Rule findings, model requests,
+counts, underlines, Fix all, advice and uses of the learner's words follow it.
+
+- `text-blocks.ts` finds what is not prose: code in any form, data, logs,
+  commands with their output, formulas and quoted mail. A line is judged first,
+  then its block, so a comment or a string in a script belongs to the script.
+  Prose right before and after a block stays prose.
+- `check-languages.ts` reads the language of a sentence. English needs a sign:
+  about a third of its words must be English ones (`english-words.ts`). A
+  sentence that says too little follows its neighbors in the same paragraph, and
+  without them it is not checked.
+- Links, paths, names, ids and inline code inside a sentence stay as written.
+  The words around them are checked. A fix that changes one is dropped, on the
+  device and on the server.
+
+The server repeats the decision, so an older client spends nothing on code. When
+a request names single sentences without the text around them, the server
+refuses only what is clear by itself. Left-out sentences are answered with no
+fixes and are never stored in memory. The corpus in
+`tests/fixtures/checked-text` measures both kinds of mistake.
 
 ## What counts as the same sentence
 
