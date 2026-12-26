@@ -3,6 +3,7 @@ import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { MACOS_MINIMUM } from "@/features/landing/facts";
 
 const root = path.resolve(import.meta.dirname, "..");
 const read = (file: string) => readFileSync(path.join(root, file), "utf8");
@@ -31,6 +32,17 @@ describe("versions", () => {
       /^version = "(.+)"$/m.exec(read("desktop/src-tauri/Cargo.toml"))?.[1],
       /name = "gloss-desktop"\nversion = "(.+)"/.exec(read("desktop/src-tauri/Cargo.lock"))?.[1],
     ]).toEqual(Array(6).fill(manifest.desktop));
+  });
+
+  // The engine inside the app is a Node program that starts on MACOS_MINIMUM or
+  // later. An app that installs on an older system would open and never work.
+  it("name one oldest macOS everywhere", () => {
+    const oldest = (file: string) => /macOS (\d+(?:\.\d+)*)\s+or\s+later/.exec(read(file))?.[1];
+    expect(json("desktop/src-tauri/tauri.conf.json").bundle.macOS.minimumSystemVersion).toBe(MACOS_MINIMUM);
+    // The newest entry of the changelog comes first; older ones keep what was true then.
+    for (const file of ["README.md", "desktop/README.md", "desktop/CHANGELOG.md"]) {
+      expect(oldest(file), file).toBe(MACOS_MINIMUM);
+    }
   });
 
   it("have a changelog entry", () => {

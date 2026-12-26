@@ -346,7 +346,7 @@ describe("choosing it for each job", () => {
     await expect(call(who, "proofread")).rejects.toBeInstanceOf(LocalModelError);
     expect(getBudgetStatus({ db: who.db, config: getConfig() }).spentMicros).toBe(0);
     const usage = await handleGetUsage(who.learner, who.options).json() as { rows: unknown[] };
-    expect(usage.rows).toEqual([{ provider: "local", providerName: "Local model", costMicros: 0, requests: 41, priceUnknown: false, unpricedRequests: 0 }]);
+    expect(usage.rows).toEqual([{ provider: "local", providerName: "Local model", costMicros: 0, requests: 41, priceUnknown: false, unpricedRequests: 0, tasks: ["writing"] }]);
   });
 });
 

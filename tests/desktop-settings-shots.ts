@@ -6,6 +6,8 @@ import os from "node:os";
 import path from "node:path";
 
 import { createRequire } from "node:module";
+import { PROVIDER_CATALOG } from "../src/server/models/catalog";
+import { ownServerRetention } from "../src/shared/ai-settings";
 const require = createRequire(import.meta.url);
 const REPO = process.cwd();
 
@@ -44,11 +46,17 @@ const OR_VENDORS: Record<string, string[]> = {
 const FILL = ["AI21", "Alibaba", "Allen AI", "Amazon", "Arcee", "Baidu", "ByteDance", "Databricks", "Inflection", "Liquid", "MiniMax", "Nous", "Perplexity", "Reka", "Snowflake", "Upstage", "Xiaomi"];
 const FILLM = ["Mini", "Base", "Chat", "Instruct", "Pro", "Lite", "Turbo", "Reasoner"];
 
+// What the windows of the providers say, from the catalog itself.
+const POLICY = Object.fromEntries(PROVIDER_CATALOG.map(({ id, screen }) =>
+  [id, { data: screen.data, options: screen.options, tooltip: screen.tooltip, keyPage: screen.keyPage }]));
+
 // The fixture script is injected into the page; it builds the same data.
 const FIXTURE_SCRIPT = `
 const OR_VENDORS = ${JSON.stringify(OR_VENDORS)};
 const FILL = ${JSON.stringify(FILL)};
 const FILLM = ${JSON.stringify(FILLM)};
+const POLICY = ${JSON.stringify(POLICY)};
+const OWN_SERVER = ${JSON.stringify(ownServerRetention(""))};
 function buildFixtures(fix) {
   const mk = (provider, providerName, model, name, o) => Object.assign(
     { provider, providerName, model, name, recommended: false, phrase: "", tooltip: "", preview: false, mode: null }, o || {});
@@ -66,6 +74,17 @@ function buildFixtures(fix) {
     { id: "elevenlabs", name: "ElevenLabs", group: "Dictation", recommended: false, serves: "Dictation", phrase: "Live", tooltip: "Example", keyAdded: false, more: false },
     { id: "meta", name: "Meta", group: "Text", recommended: false, serves: "Text \u00b7 Dictation", phrase: "Muse models", tooltip: "Example", keyAdded: false, more: true },
   ];
+  if (fix.policy) {
+    for (const item of providers) {
+      const { options, ...facts } = POLICY[item.id];
+      Object.assign(item, facts, { keyAdded: !(fix.policy === "add" && ["groq", "openrouter"].includes(item.id)) });
+      if (options) item.options = options.map((option) => ({ ...option, on: Boolean(fix.zeroRetention) }));
+    }
+    const own = { group: "Text", recommended: false, serves: "Text", phrase: "", tooltip: "Example", keyAdded: false, more: false, keyPage: "" };
+    providers.push({ ...own, id: "custom", name: "Custom", data: { text: OWN_SERVER, page: "" } });
+    providers.push({ ...own, id: "local", name: "Local model", data: { text: OWN_SERVER, page: "" },
+      addresses: [{ name: "Ollama", address: "http://127.0.0.1:11434/v1" }, { name: "LM Studio", address: "http://127.0.0.1:1234/v1" }] });
+  }
   const overview = {
     os: "macos", version: "0.1.0-alpha.1", build: "12",
     engineVersion: fix.newerData ? null : "0.1.0-alpha.1", engineProblem: fix.newerData || null,
@@ -104,7 +123,9 @@ function buildFixtures(fix) {
     n += 1;
     or.push(mk("openrouter", "OpenRouter", "openrouter:" + v.toLowerCase().replace(/[^a-z0-9]/g, "") + "/" + m.toLowerCase() + "-" + sz + "b-" + n, v + ": " + v.split(" ")[0] + " " + m + " " + sz + "B", { checked: false }));
   }
-  if (fix.chosenFailed) vercel.find((m) => m.model === "openai/gpt-5.4").checkResult = { ok: false, message: "The provider did not answer the check right now" };
+  if (fix.chosenFailed) (fix.noPrivateService ? or[0] : vercel.find((m) => m.model === "openai/gpt-5.4")).checkResult = { ok: false, message: fix.noPrivateService
+    ? "OpenRouter has no service with zero data retention for this model. You can turn that off in Providers."
+    : "The provider did not answer the check right now" };
   if (fix.fallbackFailed) vercel.find((m) => m.model === "google/gemini-3.8-flash").checkResult = { ok: false, message: "This key cannot access the model" };
   // One model in all: the Fallback has nothing else to offer.
   const all = fix.needsProvider ? [...short] : [...short, ...vercel, ...or];
@@ -118,10 +139,11 @@ function buildFixtures(fix) {
   const task = (models, all2, s) => ({
     models, allModels: all2,
     fallbackModels: all2.filter((m) => !s || (m.provider + "|" + m.model) !== (s.provider + "|" + s.model)).map((m) => ({ ...m, sameModel: false })),
-    selected: s && fix.chosenFailed ? { provider: "vercel", model: "openai/gpt-5.4" } : s, backup: fix.fallbackSet ? { provider: "vercel", model: "google/gemini-3.8-flash" } : null,
+    selected: s && fix.chosenFailed && !fix.noPrivateService ? { provider: "vercel", model: "openai/gpt-5.4" } : s, backup: fix.fallbackSet ? { provider: "vercel", model: "google/gemini-3.8-flash" } : null,
   });
+  const chosen = fix.noPrivateService ? { provider: "openrouter", model: or[0].model } : fix.preset ? { provider: "openrouter", model: "@preset/my-writing" } : sel;
   return { overview, providers,
-    tasks: { writing: task(short, all, sel), practice: task(short, all, sel), answers: task(short, all, sel), dictation: task(dict, dict, fix.noKeys ? null : { provider: "soniox", model: "stt-rt-v6" }) } };
+    tasks: { writing: task(short, all, chosen), practice: task(short, all, sel), answers: task(short, all, sel), dictation: task(dict, dict, fix.noKeys ? null : { provider: "soniox", model: "stt-rt-v6" }) } };
 }
 `;
 
@@ -299,7 +321,7 @@ async function main(): Promise<void> {
           });
         });
         const dots = Array.from(document.querySelectorAll(".nav")).filter((el) => el.querySelector(".st-dot")).map((el) => el.dataset.nav);
-        const wantDots = { "models-chosen-failed": "models", "models-failed-long-name": "models", "models-other-tab-failed": "models",
+        const wantDots = { "models-chosen-failed": "models", "models-no-private-service": "models", "models-failed-long-name": "models", "models-other-tab-failed": "models",
           "models-fallback-failed": "models", "general-models-failed": "models", "providers-key-refused": "providers",
           "shortcuts-taken": "shortcuts", "shortcuts-taken-both": "shortcuts", "general-microphone-off": "general",
           "general-accessibility-off": "general", "general-both-off": "general", "general-both-off-new": "general",
@@ -335,12 +357,6 @@ async function main(): Promise<void> {
             const page = q.closest(".content")?.getBoundingClientRect().left ?? 0;
             return r.top >= 0 && r.left >= page && r.bottom <= window.innerHeight + 1 && r.right <= window.innerWidth + 1;
           });
-          if (state.startsWith("usage-details-")) {
-            out.tipTextUncut = open.length === 1 && open.every((q) => {
-              const tip = q.querySelector(".tb");
-              return tip.scrollWidth <= tip.clientWidth + 1 && tip.scrollHeight <= tip.clientHeight + 1;
-            });
-          }
         }
         if (state === "general" || state.indexOf("general") === 0) {
           const adv = document.querySelector("#advanced");
@@ -390,47 +406,30 @@ async function main(): Promise<void> {
       const raw = localStorage.getItem("shot-fix") || "{}";
       const fix = JSON.parse(raw);
       const data = buildFixtures(fix);
-      // Usage operations per provider. "all": every attempt has token counts;
-      // "partial": some attempts have none; "none": the main check has no counts.
-      const usageRow = (role, roleName, provider, providerName, requests, answers, measured, fallback, input, cache, output, reasoning) => ({
-        role, roleName, provider, providerName, requests, answers, measuredResponses: measured, fallbackSwitches: fallback,
-        inputTokens: input, cacheReadTokens: cache, outputTokens: output, reasoningTokens: reasoning,
-        averageTokens: measured > 0 ? (input + output) / measured : null,
-      });
-      // Speech has no tokens: its length and the requests of unknown length instead.
-      const speechRow = (role, roleName, provider, providerName, requests, answers, seconds, unknown) => ({
-        ...usageRow(role, roleName, provider, providerName, requests, answers, 0, 0, 0, 0, 0, 0),
-        audioSeconds: seconds, audioUnknownRequests: unknown,
-      });
       const spentOn = (task, costMicros, requests, unpricedRequests) =>
         ({ task, costMicros, requests, priceUnknown: unpricedRequests > 0, unpricedRequests });
-      const spentAt = (provider, providerName, costMicros, requests, unpricedRequests) =>
-        ({ provider, providerName, costMicros, requests, priceUnknown: unpricedRequests > 0, unpricedRequests });
-      const dictationUsage = {
-        // The first live dictations after the update, past ones without a provider.
-        past: { month: "2026-12", answeredFromMemory: 238,
-          rows: [spentAt("groq", "Groq", 310000, 508, 0), spentAt("unknown", "Unknown provider", 0, 480, 480)],
-          tasks: [spentOn("dictation", 0, 480, 480), spentOn("writing", 310000, 508, 0)],
-          operations: [usageRow("proofread", "Check text", "groq", "Groq", 508, 508, 508, 0, 783000, 432000, 193000, 24000),
-            speechRow("dictation_stream_asr", "Live dictation", "unknown", "Unknown provider", 480, 441, 0, 480)] },
-        live: { month: "2027-01", answeredFromMemory: 238,
-          rows: [spentAt("groq", "Groq", 310000, 508, 0), spentAt("vercel", "Vercel AI Gateway", 645000, 212, 3)],
-          tasks: [spentOn("dictation", 645000, 212, 3), spentOn("writing", 310000, 508, 0)],
-          operations: [usageRow("proofread", "Check text", "groq", "Groq", 508, 508, 508, 0, 783000, 432000, 193000, 24000),
-            speechRow("dictation_stream_asr", "Live dictation", "vercel", "Vercel AI Gateway", 212, 209, 4341, 0)] },
-      };
-      const usageOperations = (mode) => {
-        const groqCheck = mode === "partial" ? usageRow("proofread", "Check text", "groq", "Groq", 20, 20, 17, 0, 31000, 18000, 7900, 1000)
-          : mode === "none" ? usageRow("proofread", "Check text", "groq", "Groq", 20, 0, 0, 0, 0, 0, 0, 0)
-          : usageRow("proofread", "Check text", "groq", "Groq", 20, 20, 20, 0, 38000, 21000, 9400, 1200);
-        const vercel = mode === "partial" ? usageRow("learning", "Learning suggestions", "vercel", "Vercel AI Gateway", 310, 300, 290, 0, 580000, 0, 116000, 0)
-          : usageRow("learning", "Learning suggestions", "vercel", "Vercel AI Gateway", 310, 310, 310, 0, 596000, 0, 124000, 0);
-        return [
-          groqCheck,
-          usageRow("dictation_cleanup", "Dictation cleanup", "groq", "Groq", 4, 4, 4, 0, 2400, 0, 600, 0),
-          usageRow("proofread", "Check text", "openrouter", "OpenRouter", 5, 5, 5, 5, 9000, 0, 2250, 0),
-          vercel,
-        ];
+      const spentAt = (provider, providerName, tasks, costMicros, requests, unpricedRequests) =>
+        ({ provider, providerName, tasks, costMicros, requests, priceUnknown: unpricedRequests > 0, unpricedRequests });
+      const month = (tasks, rows) => ({ month: "2026-12", answeredFromMemory: 238, tasks, rows, operations: [] });
+      const oldEngine = month(undefined, [spentAt("groq", "Groq", undefined, 310000, 508, 0), spentAt("vercel", "Vercel AI Gateway", undefined, 1230000, 182, 3)]);
+      delete oldEngine.answeredFromMemory;
+      const usageMonths = {
+        "usage": month([spentOn("dictation", 4000, 152, 97), spentOn("writing", 1380000, 3371, 560), spentOn("practice", 20000, 53, 0)],
+          [spentAt("groq", "Groq", ["practice", "writing"], 1130000, 2500, 0), spentAt("openrouter", "OpenRouter", ["writing"], 270000, 924, 560),
+            spentAt("unknown", "Unknown provider", ["dictation"], 0, 97, 97), spentAt("vercel", "Vercel AI Gateway", ["dictation"], 4000, 55, 0)]),
+        "usage-all-priced": month([spentOn("dictation", 420000, 96, 0), spentOn("writing", 310000, 513, 0), spentOn("practice", 1230000, 182, 0)],
+          [spentAt("groq", "Groq", ["writing"], 310000, 513, 0), spentAt("soniox", "Soniox", ["dictation"], 420000, 96, 0),
+            spentAt("vercel", "Vercel AI Gateway", ["practice"], 1230000, 182, 0)]),
+        "usage-no-price": month([spentOn("dictation", 0, 41, 41), spentOn("writing", 0, 508, 508)],
+          [spentAt("meta", "Meta", ["writing"], 0, 508, 508), spentAt("unknown", "Unknown provider", ["dictation"], 0, 41, 41)]),
+        "usage-empty": { month: "2026-12", answeredFromMemory: 0, tasks: [], rows: [], operations: [] },
+        "usage-one-provider": month([spentOn("writing", 730000, 1204, 0)], [spentAt("groq", "Groq", ["writing"], 730000, 1204, 0)]),
+        "usage-own-server": month([spentOn("writing", 270000, 611, 87), spentOn("practice", 0, 12, 0)],
+          [spentAt("custom", "Inference server of the translation studio, second floor, behind the printer room", ["writing"], 0, 87, 87),
+            spentAt("openrouter", "OpenRouter", ["writing"], 270000, 524, 0), spentAt("local", "Local model", ["practice"], 0, 12, 0)]),
+        "usage-large-sums": month([spentOn("dictation", 900, 1, 0), spentOn("writing", 1234000000, 1203371, 0), spentOn("practice", 87650000, 40053, 0)],
+          [spentAt("groq", "Groq", ["practice", "writing"], 1321650000, 1243424, 0), spentAt("vercel", "Vercel AI Gateway", ["dictation"], 900, 1, 0)]),
+        "usage-old-engine": oldEngine,
       };
       window.__TAURI__ = { core: { invoke: async (command, a) => {
         if (command === "get_overview" || command === "refresh_account") return data.overview;
@@ -449,6 +448,10 @@ async function main(): Promise<void> {
             if (method === "PUT") fix.languages = body.languages;
             return JSON.stringify({ languages: fix.languages || ["en"] });
           }
+          if (reqPath === "/api/ai-settings/private-text") {
+            if (method === "PUT") fix.secretsAllowed = !body.keepSecrets;
+            return JSON.stringify({ keepSecrets: !fix.secretsAllowed });
+          }
           if (reqPath === "/api/ai-settings/dictionary") {
             if (method === "POST" && fix.dictionaryDown) throw "gloss did not answer.";
             const words = (fix.words || []).filter((word) => !(body && body.remove || []).includes(word)).concat(body && body.add || []);
@@ -456,26 +459,7 @@ async function main(): Promise<void> {
             return JSON.stringify({ id: "mac", words });
           }
           if (method === "GET" && reqPath === "/api/ai-settings") return JSON.stringify({ providers: data.providers, tasks: data.tasks });
-          if (method === "GET" && reqPath === "/api/ai-settings/usage") return JSON.stringify(fix.dictation ? dictationUsage[fix.dictation] : fix.usageOps ? { month: "2026-12",
-            rows: [{ provider: "groq", providerName: "Groq", costMicros: 40000, requests: 24, priceUnknown: true, unpricedRequests: 2 },
-              { provider: "openrouter", providerName: "OpenRouter", costMicros: null, requests: 5, priceUnknown: true, unpricedRequests: null },
-              { provider: "vercel", providerName: "Vercel AI Gateway", costMicros: 1234567, requests: 310, priceUnknown: false, unpricedRequests: 0 }],
-            tasks: [{ task: "dictation", costMicros: 0, requests: 4, priceUnknown: true, unpricedRequests: null },
-              { task: "writing", costMicros: 1274567, requests: 335, priceUnknown: true, unpricedRequests: null }],
-            operations: usageOperations(fix.usageOps) } : { month: "2026-12", answeredFromMemory: 238,
-            rows: [{ provider: "groq", providerName: "Groq", costMicros: 310000, requests: 508, priceUnknown: false, unpricedRequests: 0 },
-              { provider: "openrouter", providerName: "OpenRouter", costMicros: 0, requests: 5, priceUnknown: true, unpricedRequests: 5 },
-              { provider: "soniox", providerName: "Soniox", costMicros: 420000, requests: 96, priceUnknown: false, unpricedRequests: 0 },
-              { provider: "vercel", providerName: "Vercel AI Gateway", costMicros: 1230000, requests: 182, priceUnknown: false, unpricedRequests: 0 }],
-            tasks: [{ task: "dictation", costMicros: 420000, requests: 96, priceUnknown: false, unpricedRequests: 0 },
-              { task: "writing", costMicros: 310000, requests: 513, priceUnknown: true, unpricedRequests: 5 },
-              { task: "practice", costMicros: 1230000, requests: 182, priceUnknown: false, unpricedRequests: 0 }],
-            operations: [usageRow("proofread", "Check text", "groq", "Groq", 412, 412, 412, 0, 783000, 432000, 193000, 24000),
-              usageRow("proofread", "Check text", "openrouter", "OpenRouter", 5, 5, 5, 5, 9000, 0, 2250, 0),
-              usageRow("dictation_cleanup", "Dictation cleanup", "groq", "Groq", 96, 96, 96, 0, 57600, 0, 14400, 0),
-              usageRow("dictation_stream_asr", "Live dictation", "soniox", "Soniox", 96, 96, 0, 0, 0, 0, 0, 0),
-              usageRow("practice_output", "Check writing", "vercel", "Vercel AI Gateway", 118, 118, 118, 0, 212000, 0, 61000, 0),
-              usageRow("practice_pool", "Practice exercises", "vercel", "Vercel AI Gateway", 64, 64, 64, 0, 148000, 0, 92000, 0)] });
+          if (method === "GET" && reqPath === "/api/ai-settings/usage") return JSON.stringify(usageMonths[fix.usage] || usageMonths.usage);
           if (method === "GET" && reqPath.startsWith("/api/ai-settings/models/")) {
             const parts = reqPath.split("/");
             const provider = decodeURIComponent(parts[4]);
@@ -519,8 +503,10 @@ async function main(): Promise<void> {
       "general", "general-languages", "general-languages-all", "general-languages-tip", "general-accessibility-off", "general-access-some", "general-access-tip", "general-microphone-off", "general-microphone-not-asked", "general-advanced", "general-forget", "general-forget-confirm", "general-extension-reconnecting", "general-extension-none", "general-advanced-tip", "general-tip",
       "general-newer-data", "models-newer-data",
       "general-new-version", "general-updates-off", "general-updates-tip", "general-help-failed", "general-login-on", "general-login-blocked", "general-login-refused", "general-login-unavailable", "general-logs-tip",
-      "usage", "usage-tip", "usage-details", "usage-details-end", "usage-details-partial", "usage-details-none", "usage-details-average-tip",
-      "usage-details-reasoning-tip", "usage-details-dictation", "usage-details-past-dictation", "providers",
+      "usage", "usage-all-priced", "usage-no-price", "usage-empty", "usage-one-provider", "usage-own-server", "usage-large-sums",
+      "usage-old-engine", "usage-copied", "providers",
+      "providers-add-groq", "providers-add-openrouter", "providers-edit-openrouter", "providers-edit-openrouter-preset", "providers-zero-retention-tip",
+      "providers-policy-tip", "providers-edit-menu", "providers-local", "providers-local-elsewhere", "providers-custom", "models-no-private-service", "general-secrets-off", "general-secrets-tip",
     ].filter((s) => !args.only || args.only.has(s));
 
     const viewports = [{ w: 920, h: 680 }, { w: 390, h: 844 }].filter((vp) => args.width === null || vp.w === args.width);
@@ -543,6 +529,11 @@ async function main(): Promise<void> {
         if (state === "blocklist-empty") fix.blocked = [];
         if (state === "blocklist-typed") fix.typedApps = true;
         if (state === "blocklist-many-apps") fix.manyApps = true;
+        if (/^providers-(?:add|edit|zero|policy|local|custom)/.test(state)) fix.policy = state.startsWith("providers-add") ? "add" : "added";
+        if (state.startsWith("providers-edit-openrouter")) fix.zeroRetention = true;
+        if (state === "providers-edit-openrouter-preset") fix.preset = true;
+        if (state === "models-no-private-service") { fix.chosenFailed = true; fix.noPrivateService = true; }
+        if (state === "general-secrets-off") fix.secretsAllowed = true;
         if (state === "general-both-off-new") fix.newVersion = "0.1.0-alpha.2";
         if (state.startsWith("general-both-off")) { fix.microphone = "missing"; fix.accessibility = "missing"; }
         if (state === "general-new-version") fix.newVersion = "0.1.0-alpha.2";
@@ -568,10 +559,7 @@ async function main(): Promise<void> {
         if (state === "fallback-set" || state === "fallback-open") fix.fallbackSet = true;
         if (state === "picker-loading") fix.holdProvider = "openrouter";
         if (state === "picker-failed") fix.failProvider = "openrouter";
-        if (state === "usage-details-partial" || state === "usage-details-average-tip") fix.usageOps = "partial";
-        if (state === "usage-details-dictation") fix.dictation = "live";
-        if (state === "usage-details-past-dictation") fix.dictation = "past";
-        if (state === "usage-details-none") fix.usageOps = "none";
+        if (state.startsWith("usage")) fix.usage = state;
         const page = await context!.newPage();
         const errors: string[] = [];
         page.on("pageerror", (e) => errors.push(String(e.message ?? e)));
@@ -629,6 +617,39 @@ async function interact(page: import("playwright").Page, state: string): Promise
     case "providers":
       await page.locator('[data-nav="providers"]').click();
       await page.locator(".prow").first().waitFor();
+      break;
+    case "providers-add-groq":
+    case "providers-add-openrouter":
+    case "providers-custom":
+      await page.locator('[data-nav="providers"]').click();
+      await page.locator(`[data-action="add-key"][data-provider="${state.split("-").at(-1)}"]`).click();
+      await page.locator("#ai-key").waitFor();
+      break;
+    case "providers-local":
+    case "providers-local-elsewhere":
+      await page.locator('[data-nav="providers"]').click();
+      await page.locator('[data-action="add-key"][data-provider="local"]').click();
+      await page.locator("#ai-address").waitFor();
+      if (state.endsWith("elsewhere")) await page.locator("#ai-address").fill("http://192.168.1.20:11434/v1");
+      break;
+    case "providers-edit-menu":
+    case "providers-edit-openrouter":
+    case "providers-edit-openrouter-preset":
+    case "providers-zero-retention-tip":
+      await page.locator('[data-nav="providers"]').click();
+      await page.locator('.prow:has-text("OpenRouter") [aria-haspopup="menu"]').click();
+      if (state === "providers-edit-menu") break;
+      await page.locator('[data-action="replace-key"][data-provider="openrouter"]').click();
+      await page.locator("#ai-key").waitFor();
+      if (state === "providers-zero-retention-tip") await page.locator(".opt-row .q").focus();
+      break;
+    case "providers-policy-tip":
+      await page.locator('[data-nav="providers"]').click();
+      await page.locator('.prow:has-text("Soniox") .q').focus();
+      break;
+    case "models-no-private-service":
+      await models("writing");
+      await page.locator(".mrow .st-line .q").first().focus();
       break;
     case "providers-key-refused":
       await page.locator('[data-nav="providers"]').click();
@@ -876,11 +897,13 @@ async function interact(page: import("playwright").Page, state: string): Promise
       await page.locator("#microphone-not-asked").waitFor();
       break;
     case "general-advanced":
+    case "general-secrets-off":
     case "general-extension-reconnecting":
     case "general-extension-none":
       await page.locator('[data-nav="general"]').click();
       await page.locator("#advanced summary").click();
       await page.locator("#advanced[open]").waitFor();
+      if (state === "general-secrets-off") await page.locator("#show-logs").scrollIntoViewIfNeeded();
       break;
     case "general-forget":
     case "general-forget-confirm":
@@ -889,6 +912,7 @@ async function interact(page: import("playwright").Page, state: string): Promise
       if (state === "general-forget-confirm") await page.locator("#forget-texts").click();
       break;
     case "general-advanced-tip":
+    case "general-secrets-tip":
       await page.locator('[data-nav="general"]').click();
       await page.locator("#advanced summary").click();
       await page.locator("#advanced[open]").waitFor();
@@ -909,26 +933,21 @@ async function interact(page: import("playwright").Page, state: string): Promise
       });
       break;
     case "usage":
+    case "usage-all-priced":
+    case "usage-no-price":
+    case "usage-empty":
+    case "usage-one-provider":
+    case "usage-own-server":
+    case "usage-large-sums":
+    case "usage-old-engine":
+    case "usage-copied":
       await page.locator('[data-nav="usage"]').click();
-      await page.locator(".usage-task").first().waitFor();
-      break;
-    case "usage-tip":
-      await page.locator('[data-nav="usage"]').click();
-      await page.locator(".usage-card .q").first().focus();
-      break;
-    case "usage-details":
-    case "usage-details-end":
-    case "usage-details-partial":
-    case "usage-details-none":
-    case "usage-details-average-tip":
-    case "usage-details-reasoning-tip":
-    case "usage-details-dictation":
-    case "usage-details-past-dictation":
-      await page.locator('[data-nav="usage"]').click();
-      await page.locator(".usage-more summary").click();
-      if (state === "usage-details-end") await page.locator(".usage-memory").scrollIntoViewIfNeeded();
-      if (state === "usage-details-average-tip") await page.locator('[data-label="Average"] .q').first().focus();
-      if (state === "usage-details-reasoning-tip") await page.locator('[data-label="Output"] .q').first().focus();
+      await page.locator(".usage-card").first().waitFor();
+      if (state === "usage-copied") {
+        await page.evaluate('Object.defineProperty(navigator, "clipboard", { value: { writeText: () => Promise.resolve() } })');
+        await page.locator('[data-action="copy-usage"]').focus();
+        await page.keyboard.press("Enter");
+      }
       break;
   }
 }

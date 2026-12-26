@@ -106,9 +106,10 @@ describe("Help and Logs", () => {
       expect(advanced).not.toContain(`id="${id}"`);
     }
     const cards = advanced.split('<section class="card"').slice(1);
-    expect(cards).toHaveLength(2);
-    for (const id of ["copy-signin-link", "learning-journal", "open-editor", "forget-texts"]) expect(cards[0]).toContain(`id="${id}"`);
-    for (const id of ["server", "show-logs"]) expect(cards[1]).toContain(`id="${id}"`);
+    expect(cards).toHaveLength(3);
+    expect(cards[0]).toContain('id="keep-secrets"');
+    for (const id of ["copy-signin-link", "learning-journal", "open-editor", "forget-texts"]) expect(cards[1]).toContain(`id="${id}"`);
+    for (const id of ["server", "show-logs"]) expect(cards[2]).toContain(`id="${id}"`);
   });
 
   it("warns that a log names apps before the person sends it", () => {

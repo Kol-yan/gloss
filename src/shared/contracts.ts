@@ -81,6 +81,12 @@ export const CheckLanguagesResponse = CheckMemoryState.extend({
 });
 export type CheckLanguagesResponse = z.infer<typeof CheckLanguagesResponse>;
 
+// Whether text with a key or a card number stays out of AI. Clients learn it
+// from `settingsRevision` (see src/shared/writing/secrets.ts).
+export const PrivateTextRequest = z.object({ keepSecrets: z.boolean() }).strict();
+export const PrivateTextResponse = PrivateTextRequest;
+export type PrivateTextResponse = z.infer<typeof PrivateTextResponse>;
+
 // The look chosen in gloss for Mac; "system" follows the computer.
 export const Appearance = z.enum(["system", "light", "dark"]);
 export type Appearance = z.infer<typeof Appearance>;
@@ -228,6 +234,8 @@ export const ProofreadResponse = z.object({
     index: z.number().int().nonnegative(),
     source: z.enum(["fact", "derived"]),
   })).optional(),
+  // A sentence stayed out of AI because it has a key or a card number.
+  heldBack: z.boolean().optional(),
   ...CheckMemoryState.partial().shape,
   // Proofread quota after this check, so the editor can show checks left.
   quota: QuotaState,

@@ -13,6 +13,8 @@ import { baseFormForSavedExpression } from "@/server/learning/priority/frequency
 import { hasDisplayedMeaning } from "@/server/learning/words";
 import { providerAccessForRequest } from "@/server/models/access";
 import { replayHashForDb } from "@/server/privacy/replay-crypto";
+import { HeldBackError } from "@/server/errors";
+import { mustHoldBack } from "@/server/privacy/secret-filter";
 import { sweepExpiredText, textEpoch } from "@/server/privacy/text-storage";
 import { toExpression } from "@/server/practice/expressions";
 
@@ -65,11 +67,13 @@ export async function POST(request: Request) {
     const submittedText = oneLine(input.text);
     const text = baseFormForSavedExpression(submittedText);
     const meaning = oneLine(input.meaning ?? "");
-    const sentence = oneLine(input.sentence ?? "");
+    const wholeSentence = oneLine(input.sentence ?? "");
+    const sentence = mustHoldBack(learner.id, [wholeSentence]) ? "" : wholeSentence;
     if (!/\p{L}/u.test(submittedText) || submittedText.length > MAX_CAPTURE_LENGTH ||
-      meaning.length > MAX_MEANING_LENGTH || sentence.length > MAX_SENTENCE_LENGTH) {
+      meaning.length > MAX_MEANING_LENGTH || wholeSentence.length > MAX_SENTENCE_LENGTH) {
       return jsonError("invalid_request");
     }
+    if (mustHoldBack(learner.id, [submittedText, meaning])) throw new HeldBackError();
     const textHash = await hashText(text);
     const key = text.toLowerCase();
     const now = new Date().toISOString();

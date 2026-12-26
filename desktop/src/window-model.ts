@@ -21,6 +21,8 @@ export type MacCompactModel = ProblemView & {
   items: MacEntry[];
   rows?: MacEntry[];
   checking?: boolean;
+  /** A sentence stays out of AI because it has a key or a card number. */
+  heldBack?: boolean;
   index: number;
   total: number;
   counts?: { checks: number; ai: number; learning: number };

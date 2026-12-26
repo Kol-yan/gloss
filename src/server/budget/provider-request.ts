@@ -1,13 +1,15 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
+import { isPresetModel } from "@/shared/ai-settings";
 import type { DatabaseSync, SQLOutputValue } from "node:sqlite";
 import {
   BudgetExhaustedError,
+  HeldBackError,
   AiDisabledError,
   RateLimitedError,
 } from "../errors";
 import {
-  ModelHttpError, ModelProviderPausedError, ModelQuotaError, ModelTimeoutError, ModelUnavailableError,
+  ModelHttpError, ModelNoPrivateServiceError, ModelProviderPausedError, ModelQuotaError, ModelTimeoutError, ModelUnavailableError,
 } from "../models/errors";
 import { getProviderDescriptor, REASONING_EFFORTS } from "../models/catalog";
 import type { BudgetDeps, Reservation } from "./index";
@@ -18,6 +20,8 @@ import type { AppConfig } from "../config";
 import { mockProviderFetch } from "../models/mock-provider";
 import { createPinnedCustomFetcher, validateCustomAddress } from "../models/key-test";
 import { listStoredKeys } from "../models/key-store";
+import { mustHoldBack } from "../privacy/secret-filter";
+import { wantsZeroRetention } from "../models/provider-options";
 import { allowedLocalAddress, createLocalFetcher, LOCAL_PROVIDER, localAuthorization, localRoute } from "../models/local-model";
 import {
   asrCostMicros,
@@ -82,6 +86,8 @@ interface BudgetedCallContext {
   configRef: AppConfig;
   deps: BudgetedCallDeps;
   dispatchKind: "primary" | "fallback";
+  // The person's OpenRouter switch, read once per call. A preset is outside it.
+  zeroRetention: boolean;
   // Length of the audio in this request, read from the audio itself.
   audioSeconds?: number;
   // A request went out, and whether Usage has counted it.
@@ -162,7 +168,19 @@ export function withBudgetedCall<T>(
   const config = freezeConfig(structuredClone(deps.config));
   const callDeps = { ...deps, reservation, now: new Date(deps.now.getTime()), config, providerCall: policy };
   return calls.run({ reservationId, configRef: deps.config, deps: callDeps,
-    dispatchKind: deps.dispatchKind ?? "primary" }, callback);
+    dispatchKind: deps.dispatchKind ?? "primary",
+    zeroRetention: policy.provider === "openrouter" && !isPresetModel(policy.model) &&
+      wantsZeroRetention(reservation.learnerId, policy.provider, deps.db),
+  }, callback);
+}
+
+// What an OpenRouter request adds when the person asked for zero data
+// retention. The transport refuses a request that lacks these fields while the
+// switch is on, and one that carries them while it is off.
+const ZERO_RETENTION_FIELDS = Object.freeze({ zdr: true, data_collection: "deny" });
+
+export function zeroRetentionFields(): { zdr: true; data_collection: "deny" } | undefined {
+  return calls.getStore()?.zeroRetention ? { zdr: true, data_collection: "deny" } : undefined;
 }
 
 export async function sendProviderRequest(
@@ -287,9 +305,19 @@ export async function sendProviderRequest(
       }
       throw new ModelUnavailableError(context.deps.providerCall.provider, unavailable, status, latencyMs);
     }
+    if (status === 404 && context.zeroRetention) {
+      throw new ModelNoPrivateServiceError(context.deps.providerCall.provider, latencyMs, namesDataPolicy(errorText));
+    }
     throw new ModelHttpError(status, latencyMs, context.deps.providerCall.provider);
   }
   return { bodyText, latencyMs };
+}
+
+// OpenRouter answers 404 both when no service fits the data policy and when it
+// does not know the model. Its words are not documented, so an answer without
+// this sign gets wording that is true for both.
+function namesDataPolicy(errorText: string): boolean {
+  return /data policy|zero data retention|\bzdr\b/i.test(errorText);
 }
 
 function providerPauseIdentity(policy: ProviderCallPolicy): string {
@@ -602,8 +630,13 @@ async function inspectRequest(
     }
     const payload = parseJsonRecord(init.body);
     const role = context.deps.reservation.role ?? "";
-    validateChatPayload(payload, policy, role);
+    validateChatPayload(payload, policy, role, context.zeroRetention);
     const messages = payload.messages as { role: string; content: string }[];
+    // The last look before any text leaves. Every service holds such text back
+    // earlier, so this one only catches a path that forgot to. Learner text may
+    // sit inside JSON, where a line break is written as an escape.
+    if (mustHoldBack(context.deps.reservation.learnerId, messages.flatMap(({ content }) =>
+      [content, content.replace(/\\[nrt"\\/]/gu, "  ")]), context.deps.db)) throw new HeldBackError();
     if (role === KEY_CHECK_TEXT_ROLE_NAME) {
       if (payload.response_format !== undefined || policy.jsonSchema?.name !== "key_check") {
         throw new ProviderRequestBlockedError();
@@ -633,7 +666,7 @@ async function inspectRequest(
   }
 
   const audio = openRouterCompatible
-    ? await inspectOpenRouterAudio(init.body, policy)
+    ? await inspectOpenRouterAudio(init.body, policy, context.zeroRetention)
     : policy.provider === "meta" && init.body instanceof FormData ? await inspectMetaAudio(init.body, policy)
       : groqAsr && init.body instanceof FormData ? await inspectGroqAudio(init.body, policy)
         : mistralAsr && init.body instanceof FormData ? await inspectMistralAudio(init.body, policy)
@@ -791,7 +824,9 @@ function updateSonioxContext(context: BudgetedCallContext, step: SonioxStep, bod
   else if (step === "delete-transcription") context.sonioxTranscriptionDeleted = true;
 }
 
-function validateChatPayload(payload: Record<string, unknown>, policy: ProviderCallPolicy, role: string): void {
+function validateChatPayload(
+  payload: Record<string, unknown>, policy: ProviderCallPolicy, role: string, zeroRetention: boolean,
+): void {
   const metaKeys = new Set(["model", "messages", "max_tokens", "reasoning_effort", "temperature", "response_format"]);
   const openRouterKeys = new Set([...metaKeys, "reasoning", "usage", "provider"]);
   const openRouterCompatible = getProviderDescriptor(policy.provider)?.protocol === "openrouter-compatible";
@@ -838,7 +873,7 @@ function validateChatPayload(payload: Record<string, unknown>, policy: ProviderC
   }
   if (openRouterCompatible) {
     const provider = payload.provider;
-    const isPreset = policy.model.startsWith("@preset/");
+    const isPreset = isPresetModel(policy.model);
     if (isPreset) {
       // A preset owns its whole routing: any provider block would
       // shallow-merge over it, so none may be sent.
@@ -847,12 +882,15 @@ function validateChatPayload(payload: Record<string, unknown>, policy: ProviderC
       if (!isRecord(provider) || provider.require_parameters !== true) {
         throw new ProviderRequestBlockedError();
       }
-      // Routing is the person's own presets: no sort, price cap or
-      // data_collection may be injected. Only the unchecked-model probe pins
-      // a single upstream, and only the probe role may carry that flag.
+      // Routing is the person's own presets: no sort or price cap may be
+      // injected, and the two privacy fields only while the person's own
+      // switch is on, when they are required. Only the unchecked-model probe
+      // pins a single upstream, and only the probe role may carry that flag.
       const probe = role === MODEL_CHECK_ROLE_NAME;
-      const allowed = new Set(["require_parameters", ...(probe ? ["allow_fallbacks"] : [])]);
+      const allowed = new Set(["require_parameters", ...(probe ? ["allow_fallbacks"] : []),
+        ...(zeroRetention ? Object.keys(ZERO_RETENTION_FIELDS) : [])]);
       if (Object.keys(provider).some((key) => !allowed.has(key))) throw new ProviderRequestBlockedError();
+      if (zeroRetention && !asksZeroRetention(provider)) throw new ProviderRequestBlockedError();
       if (probe && provider.allow_fallbacks !== false) throw new ProviderRequestBlockedError();
     }
     if (payload.reasoning_effort !== undefined || !isRecord(payload.reasoning) ||
@@ -865,6 +903,10 @@ function validateChatPayload(payload: Record<string, unknown>, policy: ProviderC
       throw new ProviderRequestBlockedError();
     }
   }
+}
+
+function asksZeroRetention(provider: Record<string, unknown>): boolean {
+  return Object.entries(ZERO_RETENTION_FIELDS).every(([name, value]) => provider[name] === value);
 }
 
 interface AudioForm {
@@ -888,7 +930,9 @@ async function inspectMetaAudio(form: FormData, policy: ProviderCallPolicy): Pro
   return readAudio(values.get("audio"));
 }
 
-async function inspectOpenRouterAudio(body: BodyInit | null | undefined, policy: ProviderCallPolicy): Promise<AudioForm> {
+async function inspectOpenRouterAudio(
+  body: BodyInit | null | undefined, policy: ProviderCallPolicy, zeroRetention: boolean,
+): Promise<AudioForm> {
   if (typeof body !== "string") throw new ProviderRequestBlockedError();
   const payload = parseJsonRecord(body);
   if (Object.keys(payload).length !== 4 ||
@@ -896,7 +940,8 @@ async function inspectOpenRouterAudio(body: BodyInit | null | undefined, policy:
     payload.model !== policy.model || payload.language !== "en" || !isRecord(payload.input_audio) ||
     Object.keys(payload.input_audio).length !== 2 ||
     payload.input_audio.format !== "wav" || typeof payload.input_audio.data !== "string" ||
-    !isRecord(payload.provider) || Object.keys(payload.provider).length !== 1 || payload.provider.data_collection !== "deny") {
+    !isRecord(payload.provider) || payload.provider.data_collection !== "deny" ||
+    Object.keys(payload.provider).length !== (zeroRetention ? 2 : 1) || (zeroRetention && payload.provider.zdr !== true)) {
     throw new ProviderRequestBlockedError();
   }
   const encoded = payload.input_audio.data;

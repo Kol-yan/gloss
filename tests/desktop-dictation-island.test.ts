@@ -743,7 +743,7 @@ describe("dictation settings", () => {
       "version", "check-as-you-type-note", "extension-link", "open-practice",
       "copy-signin-link", "practice-status", "signin-link-error",
       "copy-version",
-      "check-languages", "check-languages-error",
+      "check-languages", "check-languages-error", "keep-secrets", "keep-secrets-problem",
       "login-row", "open-at-login", "login-toggle", "login-problem", "updates-row", "updates-note", "updates-error",
       "appearance", "appearance-problem", "dictation-about", "dictation-about-text", "dictation-length",
       "dictionary-form", "dictionary-word", "dictionary-words", "dictionary-empty", "dictionary-problem",

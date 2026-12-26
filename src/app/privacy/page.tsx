@@ -8,7 +8,7 @@ export const metadata: Metadata = {
   description: "What the gloss website, browser extension and desktop app send, keep and never do with your text.",
 };
 
-const UPDATED = "24 December 2026";
+const UPDATED = "25 December 2026";
 const ISSUES = "https://github.com/Kol-yan/gloss/issues";
 
 function Section({ id, title, children }: { id: string; title: string; children: ReactNode }) {
@@ -61,6 +61,12 @@ export default function PrivacyPage() {
             The check shortcut sends the text you selected.</li>
           <li>Checks that use an AI model go from the engine straight to the provider you set up, with your own key.
             They receive only the text or audio needed for that request.</li>
+          <li>A sentence that looks like it has an access key or a card number is not sent to an AI model. gloss knows
+            common formats and may miss some. It does not check the audio of dictation, so a number you say aloud goes to
+            the speech provider. You can turn this off in Settings, General, Advanced.</li>
+          <li>Each provider has its own rules for keeping text. The window where you add its key says what the provider
+            states and links to its policy. For OpenRouter you can ask for services that do not store your text; some
+            may still keep text flagged as unsafe.</li>
           <li>Your provider keys are kept in the macOS Keychain, not in files and not on any gloss server.</li>
           <li>Dictation records only while you hold the key or until you stop it. The audio stays in memory, goes to the
             engine on your computer as a WAV file and from there to the speech provider you chose. It is not written to disk.</li>
@@ -91,7 +97,8 @@ export default function PrivacyPage() {
             A plain text input with spellcheck off is skipped too; a text area or an editable block with spellcheck off is not.</li>
           <li><strong>Add to My words</strong> sends the word or phrase you selected and, when available,
             the surrounding sentence (up to 200 characters). The server can save that sentence with the
-            word and send both to a model provider to suggest a meaning. Apply and Dismiss send your choice.</li>
+            word and send both to a model provider to suggest a meaning. A sentence that looks like it has a key or a
+            card number is left out. Apply and Dismiss send your choice.</li>
           <li>The extension stores only its settings, your dictionary and coded marks of dismissed on-device suggestions
             on your device. With gloss for Mac the dictionary is one list with the app: the words go to gloss on the same Mac,
             and never to a website, another server or a model provider. The settings are the server address, whether checks are on and the sites where you turned

@@ -1,5 +1,6 @@
+import { isPresetModel } from "@/shared/ai-settings";
 import type { AppConfig } from "../config";
-import { sendProviderRequest } from "../budget/provider-request";
+import { sendProviderRequest, zeroRetentionFields } from "../budget/provider-request";
 import { ModelNotConfiguredError, ModelOutputError, type TokenUsage } from "./errors";
 import { DEFAULT_TIMEOUT_MS, MIN_MAX_TOKENS, type MetaChatInput, type MetaChatResult } from "./meta";
 import { normalizeProviderUsage } from "../usage";
@@ -49,7 +50,7 @@ export async function openAiCompatibleChat(
     json_schema: { name: input.jsonSchema.name, strict: true, schema: input.jsonSchema.schema },
   };
   const reasoningEffort = reasoningEffortFor(route.provider, input.model, input.maxTokens, input.reasoningEffort);
-  const isPreset = input.model.startsWith("@preset/");
+  const isPreset = isPresetModel(input.model);
   const body = {
     model: input.model,
     messages,
@@ -66,7 +67,8 @@ export async function openAiCompatibleChat(
     ...(responseFormat ? { response_format: responseFormat } : {}),
     // OpenRouter routing is the person's own presets, never gloss's choice:
     // the request carries only require_parameters so providers honour the
-    // structured output the app contract needs. Only the unchecked-model
+    // structured output the app contract needs, and the privacy fields while
+    // the person has zero data retention on. Only the unchecked-model
     // compatibility probe pins a single upstream (allow_fallbacks false) so
     // one answer proves the chosen model. A preset model gets NO provider
     // block at all: OpenRouter shallow-merges request fields over the
@@ -77,6 +79,7 @@ export async function openAiCompatibleChat(
       provider: {
         require_parameters: true,
         ...(route.singleUpstream ? { allow_fallbacks: false } : {}),
+        ...zeroRetentionFields(),
       },
     } : {}),
   };

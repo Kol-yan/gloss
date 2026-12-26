@@ -4,18 +4,19 @@
 import { providersToLoad } from "./provider-load";
 import { aiApi, type AiProviderModelsView } from "./ai-api";
 import {
-  failedAddKeyState, modelsHaveProblem, moreProviders, providerProblem, renderAddKey, renderModels, renderMore, renderOnboarding, renderOnboardingMore, renderProviders, renderUsage,
-  testResultKey, type AddKeyState, type ModelPlace, type ModelStatus, type ProviderProblem,
+  TASKS, failedAddKeyState, modelsHaveProblem, moreProviders, providerProblem, renderAddKey, renderModels, renderMore, renderOnboarding, renderOnboardingMore, renderProviders, renderUsage,
+  testResultKey, usageDetails, usesPreset, type AddKeyState, type ModelPlace, type ModelStatus, type ProviderProblem,
 } from "./ai-view";
 import { errorMessage, invoke, listen } from "./bridge";
 import { focusFallbackField } from "./fallback-field";
+import { versionDetails } from "./general-view";
 import { markSection } from "./section-dots";
 import type { Overview } from "./types";
 import { dedupeModels, handlePickerKey, isPresetValue, nextBackupForPrimary, orderedChoiceKeys, pickerKey, planProbe, positionPicker,
   type PickerModel, type PickerPlacement, type PickerProviderState } from "./model-picker";
 import { fallbackTaskFromSettingsPage } from "../../src/shared/suggestions/ui/fallback-link";
 import { STATUS_GOOD_NEWS_MS } from "../../src/shared/suggestions/ui/status-line";
-import { LOCAL_NO_KEY, LOCAL_PROVIDER, sameModelId, type AiSettingsView, type AiTask, type AiUsageView } from "../../src/shared/ai-settings";
+import { isPresetModel, LOCAL_NO_KEY, LOCAL_PROVIDER, ownServerRetention, sameModelId, type AiSettingsView, type AiTask, type AiUsageView } from "../../src/shared/ai-settings";
 
 type Page = "general" | "shortcuts" | "dictionary" | "blocklist" | "models" | "providers" | "usage";
 const PAGES: readonly Page[] = ["general", "shortcuts", "dictionary", "blocklist", "models", "providers", "usage"];
@@ -33,7 +34,9 @@ let modelBaseView: AiSettingsView | null = null;
 const providerModelsByTask = new Map<AiTask, Map<string, AiProviderModelsView>>();
 const providerStatesByTask = new Map<AiTask, PickerProviderState[]>();
 let usage: AiUsageView | null = null;
-let usageDetailsOpen = false;
+// The versions for the copied usage details, as the app last reported them.
+let latestOverview: Overview | null = null;
+let usageCopiedTimer: ReturnType<typeof setTimeout> | undefined;
 let menu: string | null = null;
 const notes: Record<string, string> = {};
 // What a running test, a passed test or a failed save says in the row of its
@@ -157,6 +160,7 @@ function forgetProvider(provider: string) {
 }
 
 function hearOverview(overview: Overview) {
+  latestOverview = overview;
   const refused = overview.problem?.kind === "key_rejected" ? overview.problem.provider ?? null : null;
   if (refused === refusedProvider) return;
   refusedProvider = refused;
@@ -357,6 +361,22 @@ async function refreshUsage() {
   render();
 }
 
+// The answer shows in place of the link for a moment. The button itself stays,
+// so the keyboard focus does too; a screen reader hears the line beside it.
+async function copyUsage(button: HTMLElement) {
+  if (!usage) return;
+  const text = usageDetails(usage, latestOverview ? versionDetails(latestOverview) : null);
+  const label = await navigator.clipboard.writeText(text).then(() => "Copied", () => "Could not copy");
+  const heard = button.nextElementSibling;
+  button.textContent = label;
+  if (heard) heard.textContent = label;
+  clearTimeout(usageCopiedTimer);
+  usageCopiedTimer = setTimeout(() => {
+    button.textContent = "Copy details";
+    if (heard) heard.textContent = "";
+  }, 1500);
+}
+
 // Pins the open picker to the viewport: as wide as the model card, below or
 // above its button, or over the page under the task title.
 function placePicker() {
@@ -403,7 +423,7 @@ function render() {
   let html = "";
   if (onboarding && view) html = renderOnboarding(view, { menu, notes });
   else if (loadError) html = `<p class="error" role="alert">${loadError}</p>`;
-  else if (page === "usage") html = usage ? renderUsage(usage, usageDetailsOpen) : "";
+  else if (page === "usage") html = usage ? renderUsage(usage) : "";
   else if (!view) html = "";
   else if (page === "models") {
     html = renderModels(view, task, modelStatus, fallbackOpen, modelsOpen, pickerQuery,
@@ -417,7 +437,7 @@ function render() {
     else if (current.kind === "more-all") html += renderOnboardingMore(view);
     else {
       const provider = view.providers.find((item) => item.id === current.state.provider);
-      if (provider) html += renderAddKey(provider, current.state);
+      if (provider) html += renderAddKey(provider, current.state, usesPreset(view, provider.id));
     }
   }
   root.innerHTML = html;
@@ -551,12 +571,19 @@ async function submitKey(form: HTMLFormElement) {
   const data = new FormData(form);
   const text = (name: string) => String(data.get(name) ?? "");
   const local = state.provider === LOCAL_PROVIDER;
-  const fields: { key: string; name?: string; address?: string; model?: string } = {
+  const known = view.providers.find((provider) => provider.id === state.provider);
+  const options = known?.options?.length
+    ? Object.fromEntries(known.options.map(({ id }) => [id, data.getAll("option").includes(id)])) : undefined;
+  const fields: Parameters<typeof aiApi.addKey>[1] = {
+    ...(options ? { options } : {}),
     key: text("key"),
     ...(state.provider === "custom" ? { name: text("name"), address: text("address") } : {}),
     ...(local ? { address: text("address"), ...(text("model").trim() ? { model: text("model").trim() } : {}) } : {}),
   };
   state.key = fields.key;
+  state.options = options;
+  // An empty key field in Edit keeps the key: only the switches are saved.
+  const keepsKey = Boolean(options && known?.keyAdded && !fields.key.trim());
   if (local) {
     state.address = fields.address;
     state.model = fields.model;
@@ -564,8 +591,12 @@ async function submitKey(form: HTMLFormElement) {
   state.busy = true;
   state.error = null;
   render();
-  let result;
+  let result: { ok: true } | { ok: false; message: string };
   try {
+    if (keepsKey && options) {
+      await aiApi.saveProviderOptions(state.provider, options);
+      result = { ok: true };
+    } else
     // The app keeps something for every connection, also for one without a key.
     result = await aiApi.addKey(state.provider, local && !fields.key.trim() ? { ...fields, key: LOCAL_NO_KEY } : fields);
   } catch (failure) {
@@ -576,9 +607,10 @@ async function submitKey(form: HTMLFormElement) {
     closeDialog();
     forgetProvider(provider);
     await refresh();
-    notes[provider] = works(provider);
+    notes[provider] = keepsKey ? "Saved" : works(provider);
     render();
     setTimeout(() => { delete notes[provider]; render(); }, 4000);
+    if (options?.zero_retention) await testChosenModels(provider);
     return;
   }
   Object.assign(state, failedAddKeyState(state, fields.key, result.message));
@@ -588,6 +620,31 @@ async function submitKey(form: HTMLFormElement) {
   const address = root?.querySelector<HTMLInputElement>("#ai-address");
   if (name) name.value = String(fields.name ?? "");
   if (address) address.value = String(fields.address ?? "");
+}
+
+// Not every model has a service that keeps nothing. The chosen ones are tried
+// at once, so a model that stopped working says so in its own row.
+async function testChosenModels(provider: string) {
+  // Practice and Answers often share one model; it is asked once.
+  const tried = new Map<string, { ok: boolean; reason: string }>();
+  for (const { id } of TASKS) {
+    const data = view?.tasks[id];
+    for (const [place, choice] of [["main", data?.selected], ["fallback", data?.backup]] as const) {
+      // A preset sets its own rules, so the switch does not change it.
+      if (choice?.provider !== provider || isPresetModel(choice.model)) continue;
+      const key = `${id === "dictation"}|${choice.model}`;
+      try {
+        let result = tried.get(key);
+        if (!result) {
+          const answer = await aiApi.checkModel(id, provider, choice.model);
+          result = { ok: answer.ok, reason: answer.ok ? "" : answer.message };
+          tried.set(key, result);
+        }
+        recordTest(id, pickerKey(choice), place, result);
+      } catch { /* Not tested says nothing about the model. */ }
+    }
+  }
+  render();
 }
 
 async function testKey(provider: string) {
@@ -724,6 +781,7 @@ function onClick(event: Event) {
     case "retry-save":
       if (unsavedChoice) void choose(unsavedChoice.primary, unsavedChoice.backup);
       break;
+    case "copy-usage": void copyUsage(target); break;
     case "go": show(pageAttr as Page); break;
     case "choose": {
       const primary = choiceFrom(target.dataset.choice);
@@ -760,6 +818,17 @@ function onClick(event: Event) {
     case "more-all": if (view) { dialog = { kind: "more-all" }; render(); } break;
     case "onb-continue": leaveStep(); break;
     case "close": closeDialog(); render(); break;
+    case "open-page": {
+      const page = pageAttr ?? "";
+      const owner = dialog?.kind === "add" ? dialog.state : null;
+      const failed = () => {
+        const text = `Could not open this page. Copy https://${page} into your browser.`;
+        if (owner) owner.linkError = text; else loadError = text;
+        render();
+      };
+      void aiApi.openKeyPage(page).then((opened) => { if (!opened) failed(); }, failed);
+      break;
+    }
     case "open-key-page": {
       if (dialog?.kind !== "add") break;
       const state = dialog.state;
@@ -794,10 +863,6 @@ function onClick(event: Event) {
 
 if (root) {
   root.addEventListener("click", onClick);
-  // The page is drawn again with fresh numbers; open details stay open.
-  root.addEventListener("toggle", (event) => {
-    if (event.target instanceof HTMLDetailsElement && event.target.classList.contains("usage-more")) usageDetailsOpen = event.target.open;
-  }, true);
   root.addEventListener("submit", (event) => {
     event.preventDefault();
     void submitKey(event.target as HTMLFormElement);
@@ -810,6 +875,11 @@ if (root) {
       if (presetError && isPresetValue(presetBox.value)) presetError = null;
       focusPreset = presetBox.closest("#ai-fallback-picker") ? "fallback" : "main";
       render();
+      return;
+    }
+    if ((event.target as HTMLElement).id === "ai-address") {
+      const keeps = root.querySelector("#ai-keeps");
+      if (keeps) keeps.textContent = ownServerRetention((event.target as HTMLInputElement).value);
       return;
     }
     const box = (event.target as HTMLElement).closest<HTMLInputElement>(".model-search");

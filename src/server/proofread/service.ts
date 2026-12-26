@@ -4,6 +4,8 @@
 import type { DatabaseSync } from "node:sqlite";
 import { hashText, normalizeText, plainSpaces, splitSentences, type Sentence } from "@/lib/text";
 import { sentencesInLanguages } from "@/shared/writing/check-languages";
+import { sentencesWithSecrets } from "@/shared/writing/secrets";
+import { isPresetModel } from "@/shared/ai-settings";
 import { sanitizeIpa } from "@/lib/pronunciation";
 import {
   MAX_TEXT_LENGTH,
@@ -19,6 +21,7 @@ import type { ServerDeps } from "../deps";
 import { ConflictError, InvalidRequestError, RateLimitedError, TextsForgottenError } from "../errors";
 import { sanitizeModelRequestModel, type ModelRequestClient, type ModelRequestTelemetry } from "../usage/request-telemetry";
 import { requireRunEpoch, requireTextEpoch } from "../privacy/text-epoch";
+import { keepsSecrets } from "../privacy/secret-filter";
 import { sweepExpiredText } from "../privacy/text-storage";
 import { replayHashForDb } from "../privacy/replay-crypto";
 import { newId } from "../ids";
@@ -72,15 +75,18 @@ function sentenceMemory(sentences: readonly Sentence[], answers: readonly (Proof
   });
 }
 
-// What this request may ask about: the sentences in the learner's languages,
-// with plain spaces. The clients decide the same on the device; this keeps an
+// What this request may ask about: the sentences in the learner's languages
+// without a key or a card number, with plain spaces. The clients decide the same on the device; this keeps an
 // older client from sending the rest to a model. `merge` puts an empty answer
 // in place of every sentence left out.
-function coveredSentences(db: DatabaseSync, learnerId: string, sentences: readonly Sentence[]) {
+function coveredSentences(db: DatabaseSync, learnerId: string, text: string, sentences: readonly Sentence[]) {
   const plain = sentences.map((sentence) => ({ ...sentence, text: plainSpaces(sentence.text) }));
-  const covered = sentencesInLanguages(plain.map(({ text }) => text), readCheckLanguages(learnerId, db));
+  const held = keepsSecrets(learnerId, db) ? sentencesWithSecrets(text, sentences) : new Set<number>();
+  const covered = sentencesInLanguages(plain.map((sentence) => sentence.text), readCheckLanguages(learnerId, db))
+    .map((chosen, index) => chosen && !held.has(sentences[index]!.start));
   return {
     plain,
+    heldBack: held.size > 0,
     inputs: plain.filter((_, index) => covered[index]).map(({ text }) => text),
     merge(answers: readonly (ProofreadOutput | null)[]): (ProofreadOutput | null)[] {
       let next = 0;
@@ -183,7 +189,7 @@ async function memoryOnlyProofread(
   }
 
   const started = performance.now();
-  const covered = coveredSentences(db, learner.id, sentences);
+  const covered = coveredSentences(db, learner.id, text, sentences);
   const words = wordsToOffer(db, learner.id, mode, now);
   const reuse = contexts && planSentenceResults<ProofreadOutput>({
     db, learnerId: learner.id, epoch, ...contexts, now, readOnly: true, factAnswer: emptyProofreadAnswer,
@@ -231,7 +237,7 @@ async function memoryOnlyProofread(
   }
   console.info(`[gloss] sentence reuse role=proofread client=${client} cached=${cached} sent=0`);
   return {
-    checkRunId: runId, textHash, unknown, ...(outdated.length ? { outdated } : {}), ...reply,
+    checkRunId: runId, textHash, unknown, ...(outdated.length ? { outdated } : {}), ...(covered.heldBack ? { heldBack: true } : {}), ...reply,
     sentenceMemory: sentenceMemory(covered.plain, results, reuse ? reuse.facts : undefined),
     quota: getQuotaUsage(learner, { db, now }).proofread,
   };
@@ -299,6 +305,7 @@ export async function runCheckJob(
         ? filterDismissedFixes(db, learner.id, job.reuse.sentences,
           asWordOffers(stored, readMyWords(db, learner.id, now)), now)
         : stored.map((suggestion) => ({ ...suggestion, origin: "learning" as const })),
+      ...(job.reuse && coveredSentences(db, learner.id, text, job.reuse.sentences).heldBack ? { heldBack: true } : {}),
       ...(job.reuse ? checkMemoryState(learner, { ...deps, db }) : {}),
       quota: getQuotaUsage(learner, { db, now })[job.quotaKind],
     };
@@ -309,14 +316,14 @@ export async function runCheckJob(
   const access = resolveProviderAccess(learner.id, deps.providerAccess, db);
   const route = resolveTextRoute(access, config, job.role.tier, db);
   // An opaque preset cannot guarantee that this operation never uses Spark.
-  if (job.purpose === "learning" && (/spark/i.test(route.model) || route.model.startsWith("@preset/"))) {
+  if (job.purpose === "learning" && (/spark/i.test(route.model) || isPresetModel(route.model))) {
     throw new ModelNotConfiguredError("model_not_selected");
   }
   const selection = job.reuse ? selectTextModelRoute(route, job.purpose,
     access.apiKey === undefined ? "hosted" : "byok", db) : undefined;
   const planned = selection?.primary ?? route;
   const contexts = job.reuse && proofreadContexts(db, learner.id, access.apiKey !== undefined, planned, job.reuse.mode);
-  const covered = job.reuse && coveredSentences(db, learner.id, job.reuse.sentences);
+  const covered = job.reuse && coveredSentences(db, learner.id, text, job.reuse.sentences);
   const words = job.reuse ? wordsToOffer(db, learner.id, job.reuse.mode, now) : [];
   const reuse = covered && contexts && planSentenceResults<ProofreadOutput>({
     db, learnerId: learner.id, epoch, ...contexts, forceFresh: input.fresh, now: deps.now, factAnswer: emptyProofreadAnswer,
@@ -425,7 +432,7 @@ export async function runCheckJob(
       latencyMs, settledCostMicros,
     }));
     console.info(`[gloss] sentence reuse role=${job.purpose} client=${telemetry.client} cached=${cached} sent=${sent}`);
-    return { checkRunId: runId, textHash, ...reply, ...(memory?.length ? { sentenceMemory: memory } : {}),
+    return { checkRunId: runId, textHash, ...(covered && covered.heldBack ? { heldBack: true } : {}), ...reply, ...(memory?.length ? { sentenceMemory: memory } : {}),
       quota: getQuotaUsage(learner, { db, now })[job.quotaKind] };
   } catch (error) {
     const latencyMs = result?.latencyMs ?? Math.round(performance.now() - started);

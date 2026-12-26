@@ -716,6 +716,7 @@
       status: lastAction(),
       checking: model.scanning === true || model.waiting === true,
       notChecked: model.notChecked || "",
+      heldBack: model.heldBack === true,
       emptyText: model.checksNotice || "",
       hasExtras: hasExtras(),
     }, {

@@ -12,6 +12,8 @@ import {
 } from "@/shared/contracts";
 import { hashText, normalizeText, plainSpaces, splitSentences } from "@/lib/text";
 import { sentencesInLanguages } from "@/shared/writing/check-languages";
+import { sentencesWithSecrets } from "@/shared/writing/secrets";
+import { keepsSecrets } from "../privacy/secret-filter";
 import { readCheckLanguages } from "../proofread/check-languages";
 import type { Learner } from "../auth/sessions";
 import { closeFailedCall, getQuotaUsage, markUnknown, releaseUndispatchedReservation, reserve, settle, type Reservation } from "../budget";
@@ -53,6 +55,19 @@ function inputKey({ text, localRanges }: NormalizedSentence): string {
   return JSON.stringify([plainSpaces(text), localRanges]);
 }
 
+// The sentences are searched as one text: a key block can run across several.
+function heldSentences(learnerId: string, sentences: readonly NormalizedSentence[], db: DatabaseSync): Set<number> {
+  if (!keepsSecrets(learnerId, db)) return new Set();
+  let start = 0;
+  const positions = sentences.map(({ text }, index) => {
+    const position = { index, start, end: start + text.length, text };
+    start = position.end + 1;
+    return position;
+  });
+  const held = sentencesWithSecrets(sentences.map(({ text }) => text).join("\n"), positions);
+  return new Set(positions.filter((position) => held.has(position.start)).map(({ index }) => index));
+}
+
 export async function detect(
   learner: Learner,
   input: DetectRequest,
@@ -89,8 +104,11 @@ export async function detect(
   const contexts = sentenceContexts(db, learner.id, "detect", access.apiKey !== undefined, {
     provider: planned.provider, model: planned.model, mode: "detect",
   }, [buildDetectMessages([])[0].content, DETECT_JSON_SCHEMA, planned.baseUrl]);
-  // Sentences outside the learner's languages are answered here with zeros.
-  const covered = sentencesInLanguages(sentences.map(({ text }) => text), readCheckLanguages(learner.id, db));
+  // Sentences outside the learner's languages, and those with a key or a card
+  // number, are answered here with zeros.
+  const held = heldSentences(learner.id, sentences, db);
+  const covered = sentencesInLanguages(sentences.map(({ text }) => text), readCheckLanguages(learner.id, db))
+    .map((chosen, index) => chosen && !held.has(index));
   const inputs = new Map(sentences.flatMap((sentence, index) => covered[index]
     ? [[inputKey(sentence), { ...sentence, text: plainSpaces(sentence.text) }] as const] : []));
   const keys = [...inputs.keys()];

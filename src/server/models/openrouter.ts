@@ -1,6 +1,6 @@
 import type { AppConfig } from "../config";
 import { ModelOutputError } from "./errors";
-import { sendProviderRequest } from "../budget/provider-request";
+import { sendProviderRequest, zeroRetentionFields } from "../budget/provider-request";
 import { type MetaChatInput, type MetaChatResult } from "./meta";
 import { ASR_TIMEOUT_MS, type MetaTranscribeInput, type MetaTranscribeResult } from "./meta-asr";
 import { providerKey, type TextRoute } from "./access";
@@ -46,7 +46,7 @@ export async function openRouterTranscribe(
       model: input.model,
       input_audio: { data: Buffer.from(input.audio).toString("base64"), format: "wav" },
       language: "en",
-      provider: { data_collection: "deny" },
+      provider: { data_collection: "deny", ...zeroRetentionFields() },
     }),
   }, { timeoutMs: ASR_TIMEOUT_MS, signal: input.signal, config });
   const json = parseEnvelope(bodyText, latencyMs);

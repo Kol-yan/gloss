@@ -142,7 +142,7 @@ function ownWords(tx: DatabaseSync, learnerId: string, words: DailyChoiceWords):
 export function wordsOfTheDay(learner: Learner, deps: ServerDeps = {}): TodayWordsResponse {
   const db = deps.db ?? getDb();
   const now = deps.now ?? new Date();
-  // Clients compare this field with their own UTC day to know that the answer is
+  // Older Mac apps compare this field with their own UTC day to know that the answer is
   // fresh. The words themselves follow the learning day.
   const day = utcDay(now);
   return immediate((tx) => {

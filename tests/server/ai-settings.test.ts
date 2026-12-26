@@ -548,8 +548,8 @@ describe("usage page data", () => {
         handleGetUsage(ctx.learner, { ...ctx.options, now } as never));
       expect(body.month).toBe("2026-11");
       expect(body.rows).toEqual([
-        { provider: "gemini-compatible", providerName: "Google Gemini", costMicros: 0, requests: 1, priceUnknown: true, unpricedRequests: 1 },
-        { provider: "groq", providerName: "Groq", costMicros: 1500, requests: 2, priceUnknown: true, unpricedRequests: 1 },
+        { provider: "gemini-compatible", providerName: "Google Gemini", costMicros: 0, requests: 1, priceUnknown: true, unpricedRequests: 1, tasks: ["practice"] },
+        { provider: "groq", providerName: "Groq", costMicros: 1500, requests: 2, priceUnknown: true, unpricedRequests: 1, tasks: ["writing"] },
       ]);
     } finally { ctx.temp.cleanup(); }
   });

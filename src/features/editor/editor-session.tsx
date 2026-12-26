@@ -40,6 +40,7 @@ import type { Familiarity, PracticeOffer } from "./practice-offer";
 import { hashText } from "@/lib/text";
 import type { GrammarNotice, Suggestion } from "@/shared/contracts";
 import { connectPersonalDictionary } from "@/shared/writing/personal-dictionary";
+import { hasSecret, keepsSecretsFromRevision, withoutSecrets } from "@/shared/writing/secrets";
 import type { WritingRange } from "@/lib/expression-matches";
 import { cloudAiAvailable, keyProblem, serverHasNoKey } from "./cloud-access";
 import { EditorScreen } from "./editor-screen";
@@ -314,21 +315,27 @@ export function EditorSession({ recheckSentences = NO_RECHECK }: { recheckSenten
   const sendSentences: DetectSentences = useCallback(async (sentences): Promise<DetectOutcome> => {
     const request = writingRequest();
     if (!request) return { ok: false, reason: "cancelled" };
-    const result = await detectGated(sentences, request);
+    // A sentence with a key or a card number stays here and has nothing to flag.
+    const keep = keepsSecretsFromRevision(getAccessSnapshot().session?.settingsRevision);
+    const held = sentences.filter((sentence) => keep && hasSecret(sentence.text));
+    const open = sentences.filter((sentence) => !held.includes(sentence));
+    const quiet = held.map(({ hash }) => ({ hash, scores: { correction: 0, clarity: 0, word_choice: 0 } }));
+    if (!open.length) return { ok: true, results: quiet };
+    const result = await detectGated(open, request);
     if (!request.current()) return { ok: false, reason: "cancelled" };
     if (result.ok) {
       setProviderPause(null);
       const { sentences: answers, quota } = result.data;
       return {
         ok: true,
-        results: answers.map((answer) => ({
+        results: [...quiet, ...answers.map((answer) => ({
           hash: answer.hash,
           scores: {
             correction: answer.needs_correction,
             clarity: answer.needs_clarity,
             word_choice: answer.needs_word_choice,
           },
-        })),
+        }))],
         checksLeft: checksRemaining(quota) ?? undefined,
       };
     }
@@ -353,7 +360,10 @@ export function EditorSession({ recheckSentences = NO_RECHECK }: { recheckSenten
   const learnWithAi = useCallback(async (text: string) => {
     const request = writingRequest();
     if (!request) return { ok: false as const, reason: "unavailable" as const };
-    const result = await learnExpressionsGated(text, request);
+    // Spaces keep every offset, so the answer still fits the full text.
+    const result = await learnExpressionsGated(
+      keepsSecretsFromRevision(getAccessSnapshot().session?.settingsRevision) ? withoutSecrets(text) : text, request,
+    );
     if (!request.current()) return { ok: false as const, reason: "unavailable" as const };
     if (result.ok) return { ok: true as const, suggestions: result.data.suggestions };
     if (isUnauthorized(result)) void getMe();

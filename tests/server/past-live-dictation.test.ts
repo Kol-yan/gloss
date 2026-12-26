@@ -76,7 +76,7 @@ it("brings past live sessions into Usage as a count, with no made-up seconds or 
     { roleName: "Live dictation", providerName: "Unknown provider", requests: 3, answers: 2, audioSeconds: 0, audioUnknownRequests: 3 },
     { roleName: "Dictation speech", providerName: "Groq", requests: 2, audioSeconds: 0, audioUnknownRequests: 2 },
   ]);
-  expect(usageSummary(view).tasks[0]).toEqual({ name: "Dictation", cost: "Unknown" });
+  expect(usageSummary(view)).toMatchObject({ total: "<$0.01", missing: "3 of 5 requests came without a price.", tasks: [{ name: "Dictation", cost: "<$0.01", requests: 5 }] });
   expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
 });
 

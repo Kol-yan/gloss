@@ -320,7 +320,7 @@ describe.runIf(browserAvailable)("Mac settings in headless Chromium", { timeout:
     const seen: Record<string, number[]> = {};
     for (const [name, card] of Object.entries({
       general: "#general-main", shortcuts: '[data-page="shortcuts"] .card', dictionary: "#dictionary-words",
-      blocklist: '[data-page="blocklist"] .card', models: "#ai-model-card", usage: ".usage-card",
+      blocklist: '[data-page="blocklist"] .card', models: "#ai-model-card", usage: ".usage-card >> nth=0",
     })) {
       await page.locator(`[data-nav="${name}"]`).click();
       const box = (await page.locator(card).boundingBox())!;
@@ -345,15 +345,20 @@ describe.runIf(browserAvailable)("Mac settings in headless Chromium", { timeout:
     await page.close();
   });
 
-  it("keeps the usage details open when the numbers are read again", async () => {
+  it("copies the usage details from the keyboard and says so in place of the link", async () => {
     const page = await open("usage");
-    expect(await page.locator(".usage-details").isVisible()).toBe(false);
-    await page.locator(".usage-more summary").click();
-    const reads = (await calls(page, "ai_settings_request")).filter((args) => args!.path === "/api/ai-settings/usage").length;
-    await page.locator('[data-nav="models"]').click();
-    await page.locator('[data-nav="usage"]').click();
-    await expect.poll(async () => (await calls(page, "ai_settings_request")).filter((args) => args!.path === "/api/ai-settings/usage").length).toBeGreaterThan(reads);
-    expect(await page.locator(".usage-details").isVisible()).toBe(true);
+    await page.evaluate(() => Object.defineProperty(navigator, "clipboard", { value: { writeText: async (text: string) => { (window as unknown as { __copied: string }).__copied = text; } } }));
+    const link = page.locator('[data-action="copy-usage"]');
+    await link.focus();
+    await page.keyboard.press("Enter");
+    await expect.poll(() => link.innerText()).toBe("Copied");
+    expect(await page.locator('.usage-copy [role="status"]').textContent()).toBe("Copied");
+    expect(await link.evaluate((button) => document.activeElement === button)).toBe(true);
+    const text = await page.evaluate(() => (window as unknown as { __copied: string }).__copied);
+    expect(text).toContain("gloss usage, December 2026\ngloss 0.1.0-alpha.1 (build 12), engine 0.1.0-alpha.1, macOS\n");
+    expect(text).toContain("Writing: $0.73, 9 requests");
+    expect(text).toContain("Answered from memory: 3 sentences");
+    await expect.poll(() => link.innerText(), { timeout: 5000 }).toBe("Copy details");
     await page.close();
   });
 

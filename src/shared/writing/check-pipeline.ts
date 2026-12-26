@@ -11,7 +11,8 @@
 // alias. Type-only imports are erased and may use it.
 import type { Suggestion } from "../contracts";
 import { canApply, plainSpaces, splitSentences, type Sentence } from "./text";
-import { checkedSentenceStarts, DEFAULT_CHECK_LANGUAGES, normalizeCheckLanguages } from "./check-languages";
+import { checkedSentenceStarts, checkLanguagesFromRevision, DEFAULT_CHECK_LANGUAGES, normalizeCheckLanguages } from "./check-languages";
+import { keepsSecretsFromRevision, sentencesWithSecrets } from "./secrets";
 import { respectDictionary } from "./dictionary";
 import { effectiveEditKey, sortSuggestions } from "./editor-reducer";
 import { correctedText, diffSentenceWords, sameWordsIgnoringPunctuation, whitespaceActionLabel, type WordPart } from "../suggestions/sentence-groups";
@@ -127,7 +128,8 @@ const TAB_BY_KIND: Record<SuggestionKind, CheckRowTab> = {
  * Tracks which sentences were sent, which answers arrived and which failed.
  * A sentence is identified by its text, whatever kind of space it uses: an
  * unchanged sentence is never sent again, and two copies of one sentence share
- * one answer. Sentences outside the chosen languages are never sent.
+ * one answer. Sentences outside the chosen languages and, unless the person
+ * turned that off, sentences with a key or a card number are never sent.
  */
 /** One applied edit in `derive`, in coordinates of the `before` text. */
 export type AppliedEdit = { start: number; end: number; replacement: string };
@@ -151,21 +153,46 @@ export class SentenceCheckSession {
   // Batches handed out and not settled yet. Matched by identity: a copy is stale.
   private readonly outstanding = new Map<CheckBatch, { keys: string[]; memoryOnly: boolean }>();
   private languages: readonly string[] = DEFAULT_CHECK_LANGUAGES;
+  private keepSecrets = true;
+  // One text is asked about many times while it is on screen.
+  private lastHeld: { text: string; starts: ReadonlySet<number> } | null = null;
 
   /** The languages to check. Answers stay: a language that comes back is not asked again. */
   setLanguages(languages: readonly string[]): void {
     this.languages = normalizeCheckLanguages(languages);
   }
 
-  /** Whether `text` has a sentence that stays unchecked because of its language. */
-  leavesOut(text: string): boolean {
-    const positions = splitSentences(text);
-    return this.covered(positions).size < positions.length;
+  /** What the settings revision of an answer says about both. A revision that
+   * is not known yet keeps keys and card numbers here. */
+  applySettings(revision: string | null | undefined): void {
+    this.setLanguages(checkLanguagesFromRevision(revision));
+    this.keepSecrets = keepsSecretsFromRevision(revision);
   }
 
-  /** Start offsets of the sentences in a chosen language. */
-  private covered(positions: readonly Sentence[]): Set<number> {
-    return checkedSentenceStarts(positions, this.languages);
+  /** Whether a sentence of `text` stays here because it has a key or a card number. */
+  holdsBack(text: string): boolean {
+    return this.held(text, splitSentences(text)).size > 0;
+  }
+
+  /** Whether `text` has a sentence that stays unchecked because of the settings. */
+  leavesOut(text: string): boolean {
+    const positions = splitSentences(text);
+    return this.covered(text, positions).size < positions.length;
+  }
+
+  /** Start offsets of the sentences AI may see: in a chosen language, and
+   * without a key or a card number. The whole text is searched, because a key
+   * block can run across several sentences. */
+  private covered(text: string, positions: readonly Sentence[]): Set<number> {
+    const starts = checkedSentenceStarts(positions, this.languages);
+    for (const start of this.held(text, positions)) starts.delete(start);
+    return starts;
+  }
+
+  private held(text: string, positions: readonly Sentence[]): ReadonlySet<number> {
+    if (!this.keepSecrets) return new Set();
+    if (this.lastHeld?.text !== text) this.lastHeld = { text, starts: sentencesWithSecrets(text, positions) };
+    return this.lastHeld.starts;
   }
 
   /** Reserves the next batch of unchecked sentences, or returns null when none is left.
@@ -202,7 +229,7 @@ export class SentenceCheckSession {
     const maximum = memoryOnly ? CHECK_MEMORY_MAX_SENTENCES : CHECK_BATCH_MAX_SENTENCES;
     const checkable = memoryOnly ? isCheckable : isModelCheckable;
     const positions = splitSentences(text);
-    const covered = this.covered(positions);
+    const covered = this.covered(text, positions);
     let length = 0;
     for (const position of positions) {
       const { text: sentence } = position;
@@ -449,7 +476,7 @@ export class SentenceCheckSession {
     let hits = 0;
     const seen = new Set<string>();
     const positions = splitSentences(text);
-    const covered = this.covered(positions);
+    const covered = this.covered(text, positions);
     for (const { text: sentence, start } of positions) {
       const key = sentenceKey(sentence);
       if (!isCheckable(sentence) || !covered.has(start) || seen.has(key)) continue;
@@ -464,7 +491,7 @@ export class SentenceCheckSession {
     const results: CheckResult[] = [];
     const occurrences = new Map<string, number>();
     const positions = splitSentences(text);
-    const covered = this.covered(positions);
+    const covered = this.covered(text, positions);
     for (const position of positions) {
       const { start } = position;
       const sentence = sentenceKey(position.text);
@@ -494,7 +521,7 @@ export class SentenceCheckSession {
   /** Sentence ranges of `text` that still wait for an answer: not sent yet, or in flight. */
   pending(text: string, eligible: (sentence: Sentence) => boolean = () => true): SentenceRange[] {
     const positions = splitSentences(text);
-    const covered = this.covered(positions);
+    const covered = this.covered(text, positions);
     return positions
       .filter((position) => covered.has(position.start) && eligible(position))
       .filter(({ text: sentence }) => isCheckable(sentence)

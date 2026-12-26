@@ -40,8 +40,14 @@ export const aiApi = {
   usage: () => call<AiUsageView>("GET", "/api/ai-settings/usage"),
   choose: (task: AiTask, primary: { provider: string; model: string }, backup: { provider: string; model: string } | null) =>
     call<AiSettingsView>("PUT", "/api/ai-settings/choice", { task, primary, backup }),
-  addKey: (provider: string, fields: { key: string; name?: string; address?: string; model?: string }) =>
+  addKey: (provider: string, fields: { key: string; name?: string; address?: string; model?: string; options?: Record<string, boolean> }) =>
     call<AiKeyResult>("PUT", `/api/ai-settings/keys/${provider}`, fields),
+  privateText: () => call<{ keepSecrets: boolean }>("GET", "/api/ai-settings/private-text"),
+  savePrivateText: (keepSecrets: boolean) =>
+    call<{ keepSecrets: boolean }>("PUT", "/api/ai-settings/private-text", { keepSecrets }),
+  // A provider's own switches, without touching its key.
+  saveProviderOptions: (provider: string, options: Record<string, boolean>) =>
+    call<AiSettingsView>("PUT", `/api/ai-settings/provider-options/${provider}`, { options }),
   testKey: (provider: string, model?: string) => {
     const body: AiTestKeyRequest | undefined = model ? { model } : undefined;
     return call<AiKeyResult>("POST", `/api/ai-settings/keys/${provider}/test`, body);

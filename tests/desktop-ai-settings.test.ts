@@ -4,8 +4,8 @@ import { describe, expect, it, vi } from "vitest";
 import type { AiSettingsView, AiUsageOperationRow, AiUsageView } from "@/shared/ai-settings";
 import { PROVIDER_ICONS } from "../desktop/src/ai-icons";
 import {
-  failedAddKeyState, formatSpent, logo, providerProblem, providerRow, renderAddKey, renderModels, renderMore, renderProviders,
-  renderUsage, speechLength, TASKS,
+  failedAddKeyState, logo, providerProblem, providerRow, renderAddKey, renderModels, renderMore, renderProviders,
+  renderUsage, speechLength, TASKS, usageDetails,
 } from "../desktop/src/ai-view";
 import { dedupeModels, handlePickerKey, isPresetValue, planProbe, renderModelPicker } from "../desktop/src/model-picker";
 import { SCREEN_PROVIDERS } from "../src/server/models/screen-providers";
@@ -89,49 +89,42 @@ function visibleText(html: string): string {
     .replace(/<[^>]+>/g, " ");
 }
 
-describe("usage operations under the cost rows", () => {
-  const counted: AiUsageOperationRow[] = [{ ...operations[0]!, requests: 3, answers: 3, measuredResponses: 3,
-    inputTokens: 5100, cacheReadTokens: 3600, outputTokens: 900, reasoningTokens: 150, averageTokens: 2000 }];
-  const noneCounted: AiUsageOperationRow[] = [{ ...operations[0]!, answers: 0, measuredResponses: 0,
-    inputTokens: 0, cacheReadTokens: 0, outputTokens: 0, reasoningTokens: 0, averageTokens: null }];
+describe("the copied usage details", () => {
+  const details = (rows: AiUsageOperationRow[]) => usageDetails({ ...usage, operations: rows }, null);
 
-  it("keeps the operations under Details, after the providers", () => {
-    const before = renderUsage(usage);
-    const after = renderUsage(withOperations);
-    expect(before).not.toContain("usage-tokens");
-    expect(after.indexOf("usage-tokens")).toBeGreaterThan(after.indexOf("OpenRouter"));
-    expect(after.indexOf("OpenRouter")).toBeGreaterThan(after.indexOf("<summary>Details</summary>"));
-    expect(renderUsage({ ...usage, operations: [] })).toBe(before);
-    expect(after).toContain('<details class="usage-more">');
-    expect(renderUsage(usage, true)).toContain('<details class="usage-more" open>');
+  it("give every figure behind the page as text", () => {
+    expect(usageDetails({ ...withOperations, answeredFromMemory: 7,
+      tasks: [{ task: "writing", costMicros: 0, requests: 1243, priceUnknown: true, unpricedRequests: null }] },
+    "gloss 1.0.0 (build 12), macOS")).toBe(`gloss usage, November 2026
+gloss 1.0.0 (build 12), macOS
+
+Estimated cost: Unknown
+Some requests came without a price.
+Counted from published prices. Your provider's bill is the real charge.
+
+Tasks
+Writing: Unknown, 1,243 requests, some without a price
+
+Providers (a request that moved to the fallback counts once for each)
+Groq: $0.00, 1,240 requests
+OpenRouter: Unknown, 3 requests, some without a price
+
+Requests (average tokens are input plus output for one answer)
+Check text, Groq: 3 requests; 2 answers; tokens: 1,700 input, 1,200 cached, 300 output (50 of them reasoning), 2,000 on average, not counted for 2 requests
+Dictation cleanup, OpenRouter: 1 request; 1 as fallback; tokens: 600 input, 0 cached, 150 output, 750 on average
+
+Answered from memory: 7 sentences`);
   });
 
-  it("names answers only when some requests got none, and the fallback only when it was used", () => {
-    const text = visibleText(renderUsage(withOperations)).replace(/\s+/g, " ");
-    expect(text).toContain("Check text Groq 3 2 answers 1,700 1,200 300");
-    expect(text).toContain("Dictation cleanup OpenRouter, as fallback 1 600 0 150 750");
-    expect(visibleText(renderUsage({ ...usage, operations: [{ ...operations[0]!, fallbackSwitches: 2 }] }))).toContain("Groq, 2 as fallback");
-    expect(visibleText(renderUsage({ ...usage, operations: counted }))).not.toMatch(/answer|fallback/);
-    // Tooltip-only text stays out of the visible screen.
-    expect(text).not.toContain("reasoning");
+  it("say unknown, not zero, where the provider sent no token counts", () => {
+    const none = details([{ ...operations[0]!, answers: 0, measuredResponses: 0,
+      inputTokens: 0, cacheReadTokens: 0, outputTokens: 0, reasoningTokens: 0, averageTokens: null }]);
+    expect(none).toContain("Check text, Groq: 3 requests; 0 answers; tokens unknown");
   });
 
-  it("gives Unknown, not zero, where the provider sent no token counts", () => {
-    const partial = renderUsage(withOperations);
-    expect(partial).toContain("The provider sent no token counts for 2 of 3 requests.");
-    expect(partial).toContain("Includes 50 reasoning tokens.");
-    expect(partial).not.toContain("Includes 0 reasoning");
-    expect(renderUsage({ ...usage, operations: counted })).not.toContain("sent no token counts");
-    const none = renderUsage({ ...usage, operations: noneCounted });
-    for (const label of ["Input", "Cached", "Output", "Average"]) expect(none).toContain(`<td data-label="${label}">Unknown`);
-    expect(none).toContain("for 3 of 3 requests.");
-  });
-
-  it("escapes operation and provider names", () => {
-    const hostile = renderUsage({ ...usage, operations: [{ ...operations[0]!, roleName: "<b>Check</b>",
-      providerName: "<img src=x onerror=alert(1)>" }] });
-    expect(hostile).not.toContain("<img src=x");
-    expect(hostile).not.toContain("<b>Check</b>");
+  it("work for an engine that sends no operations", () => {
+    expect(usageDetails(usage, null)).not.toContain("Requests (");
+    expect(details([])).toBe(usageDetails(usage, null));
   });
 });
 
@@ -188,15 +181,7 @@ describe("AI pages of the settings window", () => {
 
     const noUsage = renderUsage({ month: "2026-11", rows: [] });
     expect(noUsage).toContain("No usage this month yet");
-    expect(noUsage).not.toContain("Estimated cost");
-  });
-
-  it("shows an at-least total beside the singular unpriced request", () => {
-    const rendered = renderUsage({ month: "2026-11", rows: [{ provider: "meta", providerName: "Meta",
-      costMicros: 380_000, requests: 14, priceUnknown: true, unpricedRequests: 1 }] });
-    expect(rendered).toContain("at least $0.38");
-    expect(rendered).toContain("1 request had no price");
-    expect(rendered).not.toContain("price unknown");
+    expect(noUsage).not.toContain("Who you pay");
   });
 
   it("keeps a saved fallback visible before its provider catalog loads", () => {
@@ -409,23 +394,12 @@ describe("AI pages of the settings window", () => {
     expect(html.split("Text · Dictation")).toHaveLength(2);
   });
 
-  it("labels exact, at-least and Unknown usage totals with a month header", () => {
-    const html = renderUsage(usage);
-    expect(html).toContain("November 2026");
-    expect(html).toContain("Estimated cost");
-    expect(html).toContain("Requests");
-    expect(html).toContain("$0.00");
-    expect(html).toContain("Unknown");
-    expect(html).toContain("1,240");
-    expect(formatSpent(380_000)).toBe("$0.38");
-    expect(formatSpent(1_000)).toBe("<$0.01");
-  });
-
   it("emits no inline styles, which the app's content policy blocks, and escapes text", () => {
     for (const html of everyScreen()) expect(html).not.toMatch(/\sstyle=/);
     const hostile = structuredClone(view);
     hostile.providers[1]!.name = "<img src=x onerror=alert(1)>";
     expect(renderProviders(hostile, { menu: null, notes: {} })).not.toContain("<img src=x");
+    expect(renderUsage({ ...usage, rows: [{ ...usage.rows[0]!, providerName: "<img src=x onerror=alert(1)>" }] })).not.toContain("<img src=x");
   });
 
   it("gives every listed provider a vendored logo or an explicit letter-tile fallback", () => {
@@ -487,7 +461,7 @@ describe("AI pages of the settings window", () => {
   });
 });
 
-describe("the length of dictation under Details", () => {
+describe("the length of dictation in the copied details", () => {
   const row = (audioSeconds?: number, audioUnknownRequests = 0): AiUsageOperationRow =>
     ({ ...operations[0]!, role: "dictation_stream_asr", roleName: "Live dictation", audioSeconds, audioUnknownRequests });
 
@@ -500,8 +474,8 @@ describe("the length of dictation under Details", () => {
     [row(undefined), ""],
   ])("reads %#", (operation, text) => {
     expect(speechLength(operation)).toBe(text);
-    const html = renderUsage({ ...usage, operations: [operation] });
-    if (text) expect(html).toContain(`<small>${text}</small>`);
-    else expect(html).not.toContain("of speech");
+    const details = usageDetails({ ...usage, operations: [operation] }, null);
+    if (text) expect(details).toContain(`; ${text}; `);
+    else expect(details).not.toContain("of speech");
   });
 });

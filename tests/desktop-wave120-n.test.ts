@@ -7,7 +7,7 @@ import { recordModelUsage } from "@/server/usage/counter";
 import { buildUsageView } from "@/server/models/screen";
 import { prettyName } from "@/server/models/provider-model-list";
 import { readFileSync } from "node:fs";
-import { renderModels, renderUsage } from "../desktop/src/ai-view";
+import { renderModels, usageDetails } from "../desktop/src/ai-view";
 import { humanModelName, modelTitle } from "../desktop/src/model-picker";
 import { versionDetails, versionLine } from "../desktop/src/general-view";
 import { createTempDb } from "./server/helpers/db";
@@ -75,8 +75,8 @@ describe("wave120 N: build channel", () => {
 });
 
 describe("wave120 N: usage labels and same-filter totals", () => {
-  it("labels both blocks with the same month and the attempt denominator", () => {
-    const html = renderUsage({
+  it("names the month and the attempt denominator in the copied details", () => {
+    const text = usageDetails({
       month: "2026-11",
       rows: [{ provider: "groq", providerName: "Groq", costMicros: 0, requests: 3026, priceUnknown: false, unpricedRequests: 0 }],
       operations: [{
@@ -84,12 +84,12 @@ describe("wave120 N: usage labels and same-filter totals", () => {
         requests: 3026, answers: 257, measuredResponses: 257, fallbackSwitches: 0,
         inputTokens: 1000, cacheReadTokens: 0, outputTokens: 500, reasoningTokens: 0, averageTokens: 1500 / 257,
       }],
-    });
-    expect(html).toContain("November 2026");
-    expect(html).toContain("The provider sent no token counts for 2,769 of 3,026 requests.");
-    expect(html).toContain("257 answers");
+    }, null);
+    expect(text).toContain("gloss usage, November 2026");
+    expect(text).toContain("Check text, Groq: 3,026 requests; 257 answers; ");
+    expect(text).toContain("not counted for 2,769 requests");
     // A switched call was served by both providers: it is one request on each.
-    expect(html).toContain("A request that moved to the fallback counts once for each provider.");
+    expect(text).toContain("a request that moved to the fallback counts once for each");
   });
 
   it("server-side synthesized rows get human names, not raw ids", () => {

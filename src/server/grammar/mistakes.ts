@@ -14,6 +14,7 @@ import type { Learner } from "../auth/sessions";
 import { getDb, immediate } from "../db";
 import type { ServerDeps } from "../deps";
 import { NotFoundError } from "../errors";
+import { mustHoldBack } from "../privacy/secret-filter";
 import { newId } from "../ids";
 import { mistakePattern, plainRuleLine, ruleLineFrom } from "./pattern";
 
@@ -32,6 +33,8 @@ export function recordMistake(
   // dropped: a wrong example would teach the wrong thing.
   const aligned = input.context.slice(input.spanStart, input.spanStart + input.original.length) === input.original;
   if (!pattern) return { repeated: null };
+  // A sentence with a key or a card number is not kept, not even as an example.
+  if (mustHoldBack(learner.id, [input.context, input.original, input.replacement], deps.db)) return { repeated: null };
 
   return immediate((db) => {
     const iso = now.toISOString();

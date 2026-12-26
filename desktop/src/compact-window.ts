@@ -188,6 +188,7 @@ export function createCompactWindow(env: CompactEnv): CompactWindow {
       checking: model.checking || items.some((item) => item.checking === true),
       failedId: model.failed ?? undefined,
       notChecked: windowStatus(model)?.reason,
+      heldBack: model.heldBack === true,
     }, undoable ? handlers : { ...handlers, onUndo: undefined });
     appendWindowStatus(env.host, model, env.send);
     markDragRegion(env.host);

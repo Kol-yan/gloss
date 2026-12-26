@@ -66,6 +66,23 @@ export class ModelUnavailableError extends ModelHttpError {
   }
 }
 
+// Zero data retention is on and no service that keeps nothing runs this model.
+// The request is not repeated without the switch, and no fallback answers.
+export const NO_PRIVATE_SERVICE_MESSAGE =
+  "OpenRouter has no service with zero data retention for this model. You can turn that off in Providers.";
+
+export const MODEL_NOT_FOUND_PRIVATE_MESSAGE =
+  "OpenRouter did not find this model with zero data retention on. Check its name, or turn that off in Providers.";
+
+export class ModelNoPrivateServiceError extends ModelHttpError {
+  readonly reason: string;
+  constructor(provider: string, latencyMs: number, dataPolicy: boolean) {
+    super(404, latencyMs, provider);
+    this.name = "ModelNoPrivateServiceError";
+    this.reason = dataPolicy ? NO_PRIVATE_SERVICE_MESSAGE : MODEL_NOT_FOUND_PRIVATE_MESSAGE;
+  }
+}
+
 // A provider's known Retry-After window, separate from the app's own
 // concurrency limiter so only provider pauses trigger a model fallback.
 export class ModelProviderPausedError extends RateLimitedError {

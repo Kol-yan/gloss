@@ -344,7 +344,7 @@ describe("data from earlier versions", () => {
       const before = history();
       const untouched = row.bind(null, db);
 
-      expect(migrate(db)).toEqual(["0046_known_words.sql", "0047_dictionary.sql", "0048_usage_audio_seconds.sql", "0049_past_live_dictation.sql", "0050_reservation_outcome.sql", "0051_learner_day.sql"]);
+      expect(migrate(db)).toEqual(["0046_known_words.sql", "0047_dictionary.sql", "0048_usage_audio_seconds.sql", "0049_past_live_dictation.sql", "0050_reservation_outcome.sql", "0051_learner_day.sql", "0052_private_text.sql"]);
 
       expect(history()).toEqual(before);
       expect(untouched(known)).toEqual({ status: "ready", known_since: later(-2).toISOString(), next_at: later(28).toISOString(), answers: 1 });

@@ -4,6 +4,7 @@ import { unstable_rethrow } from "next/navigation";
 import { MODEL_SETUP_ERROR_MESSAGES, modelSetupErrorMessage, type ApiError, type ApiErrorCode } from "@/shared/contracts";
 import { LOCAL_PROBLEM_MESSAGES } from "@/shared/local-model-copy";
 import { DEMO_USED_UP_ADD_KEY } from "@/shared/provider-key-copy";
+import { HELD_BACK_MESSAGE } from "@/shared/writing/secrets";
 import { TODAY_FREE_CHECKS_USED_UP } from "@/shared/quota-messages";
 import { BodyTooLargeError } from "./bounded-body";
 import { getProviderDescriptor } from "./models/catalog";
@@ -11,6 +12,7 @@ import {
   AiDisabledError,
   BudgetExhaustedError,
   ConflictError,
+  HeldBackError,
   InvalidInviteError,
   InvalidRequestError,
   NotFoundError,
@@ -21,6 +23,7 @@ import {
 } from "./errors";
 import {
   ModelHttpError,
+  ModelNoPrivateServiceError,
   ModelNotConfiguredError,
   ModelQuotaError,
   ModelOutputError,
@@ -147,6 +150,7 @@ export function errorResponse(error: unknown): Response {
     } };
     return jsonOk(body, 409);
   }
+  if (error instanceof HeldBackError) return jsonError("invalid_request", 400, HELD_BACK_MESSAGE);
   if (error instanceof InvalidRequestError) return jsonError("invalid_request");
 
   if (error instanceof ModelNotConfiguredError || error instanceof UnknownModelError) {
@@ -176,6 +180,7 @@ export function errorResponse(error: unknown): Response {
       return jsonError(code, DEFAULT_STATUS[code],
         modelSetupErrorMessage(code) ?? MESSAGES[code], undefined, undefined, name);
     }
+    if (error instanceof ModelNoPrivateServiceError) return jsonError("model_unavailable", 503, error.reason);
     return jsonError("model_unavailable", 503);
   }
   if (error instanceof ModelOutputError) {

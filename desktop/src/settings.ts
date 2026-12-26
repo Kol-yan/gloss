@@ -373,6 +373,36 @@ async function syncCheckLanguages(next?: string[]) {
 showCheckLanguages();
 window.addEventListener("focus", () => void syncCheckLanguages());
 
+// "Keep keys and card numbers out of AI". The server keeps it, like the
+// languages; until it answers, the switch shows the default and is not active.
+const keepSecrets = byId<HTMLInputElement>("keep-secrets");
+const keepSecretsProblem = byId<HTMLElement>("keep-secrets-problem");
+let savedKeepSecrets: boolean | null = null;
+let keepSecretsBusy = false;
+
+async function syncKeepSecrets(next?: boolean) {
+  if (keepSecretsBusy) return;
+  keepSecretsBusy = true;
+  keepSecrets.disabled = true;
+  if (next !== undefined) showProblem(keepSecretsProblem, null);
+  try {
+    savedKeepSecrets = (await (next === undefined ? aiApi.privateText() : aiApi.savePrivateText(next))).keepSecrets;
+    if (next !== undefined) automaticCheck.settingsChanged();
+  } catch {
+    // Starting up is not an error: the switch is read again when the app answers.
+    if (next !== undefined) showProblem(keepSecretsProblem, statusLineFor({ kind: "not_saved", reason: "The switch did not change." }));
+  } finally {
+    keepSecretsBusy = false;
+    keepSecrets.checked = savedKeepSecrets ?? true;
+    keepSecrets.disabled = savedKeepSecrets === null;
+  }
+}
+
+keepSecrets.addEventListener("change", () => void syncKeepSecrets(keepSecrets.checked));
+void syncKeepSecrets();
+window.addEventListener("focus", () => void syncKeepSecrets());
+void listen<null>("engine-ready", () => void syncKeepSecrets());
+
 // A word added in the browser or on a card shows up here too.
 const dictionaryPage = createDictionaryPage({
   form: byId<HTMLFormElement>("dictionary-form"),

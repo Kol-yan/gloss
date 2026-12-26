@@ -102,6 +102,9 @@ pub struct ProofreadResponse {
     /// the check. Newer servers only; the webview may send them once more.
     #[serde(default)]
     pub outdated: Option<Vec<usize>>,
+    /// A sentence stayed out of AI because it has a key or a card number.
+    #[serde(default)]
+    pub held_back: Option<bool>,
     /// Check-memory revisions carried on newer proofread replies: the text
     /// epoch, the dismissal revision and the settings revision. Optional so
     /// older servers keep working unchanged.

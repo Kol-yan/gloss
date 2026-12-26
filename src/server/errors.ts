@@ -69,6 +69,15 @@ export class TextsForgottenError extends Error {
   }
 }
 
+// The text has a key or a card number, and the learner keeps those out of AI.
+// Thrown before anything is sent or stored.
+export class HeldBackError extends Error {
+  constructor() {
+    super("Text with a key or card number stays out of AI");
+    this.name = "HeldBackError";
+  }
+}
+
 // The row does not exist, or belongs to another learner. The two cases are
 // deliberately indistinguishable.
 export class NotFoundError extends Error {

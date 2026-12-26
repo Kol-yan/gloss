@@ -14,12 +14,14 @@ import { elevenLabsTranscribe } from "../models/elevenlabs-asr";
 import { vercelTranscribe } from "../models/vercel-asr";
 import { asrPrice } from "../models/prices";
 import {
-  ModelHttpError, ModelNotConfiguredError, ModelOutputError, ModelProviderPausedError, ModelQuotaError, ModelTimeoutError,
+  ModelHttpError, ModelNoPrivateServiceError, ModelNotConfiguredError, ModelOutputError, ModelProviderPausedError, ModelQuotaError, ModelTimeoutError,
   ModelUnavailableError, LocalModelError, TaskModelUnavailableError,
 } from "../models/errors";
 import { getModelDescriptor, getProviderDescriptor, type ProviderId } from "../models/catalog";
 import { listStoredKeys } from "../models/key-store";
+import { forgetPrivacyFailure, rememberCheckResult } from "../models/check-results";
 import { validateCustomAddress } from "../models/key-test";
+import { keyFingerprint } from "../models/provider-model-list";
 import { LOCAL_MODEL_TIMEOUT_MS, LOCAL_PROVIDER, localProblemOf, storedLocalRoute } from "../models/local-model";
 import { defaultTaskForRole, reportedTask } from "../models/roles";
 import { choiceForTask, hasSavedModelPreferences, readModelPreferences, type ModelTask } from "../models/settings";
@@ -80,7 +82,8 @@ export async function chatWithRoute(
       timeoutMs: timeoutFor(candidate, input, budget.reservation.role),
       ...(total ? { signal: input.signal ? AbortSignal.any([input.signal, total]) : total } : {}),
     }, candidate, config))
-      .catch((error: unknown) => {
+      .then((result) => { notePrivacy(budget, candidate); return result; }, (error: unknown) => {
+        notePrivacy(budget, candidate, error);
         logModelFailure(selection.task, dispatchKind, candidate.provider, error);
         throw error;
       });
@@ -108,6 +111,19 @@ export async function chatWithRoute(
       throw pausedTaskError(selection.task, true, fallbackError, error);
     }
   }
+}
+
+// A model that no private service runs is marked in the settings, in its own
+// row, until it answers again.
+function notePrivacy(
+  budget: ModelCallReservationContext, route: { provider: string; model: string; apiKey?: string }, error?: unknown,
+): void {
+  if (route.provider !== "openrouter" || !route.apiKey || budget.reservation.fundingSource !== "byok") return;
+  const { learnerId } = budget.reservation;
+  const fingerprint = keyFingerprint(route.apiKey);
+  if (error instanceof ModelNoPrivateServiceError) {
+    rememberCheckResult(learnerId, fingerprint, route.provider, route.model, { ok: false, message: error.reason });
+  } else if (error === undefined) forgetPrivacyFailure(learnerId, fingerprint, route.provider, route.model);
 }
 
 // A local model needs longer: its first answer loads it into memory. Dictated
@@ -248,7 +264,8 @@ export function transcribeWithAccess(
       priceKnown: access.apiKey === undefined,
       dispatchKind,
       ...(candidate.provider === "meta" && access.apiKey ? { baseUrl: getProviderDescriptor("meta")?.baseUrl } : {}),
-    }).catch((error: unknown) => {
+    }).then((result) => { notePrivacy(budget, candidate); return result; }, (error: unknown) => {
+      notePrivacy(budget, candidate, error);
       logModelFailure(task, dispatchKind, candidate.provider, error);
       throw error;
     });

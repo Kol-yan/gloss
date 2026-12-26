@@ -21,7 +21,7 @@ export default defineConfig({
   build: {
     outDir: "dist",
     emptyOutDir: true,
-    // Safari 14 is the WebKit of macOS 11, the oldest supported system.
+    // Older than the WebKit of any supported macOS (13.5 or later), to be safe.
     target: ["es2020", "safari14"],
     // Readable output: the assets ship inside the app, size hardly matters.
     minify: false,

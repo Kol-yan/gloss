@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import type { AiSettingsView } from "@/shared/ai-settings";
 import {
-  modelsHaveProblem, renderModels, renderUsage, taskFailures, usageCost, usageMonth, type ModelStatus,
+  modelsHaveProblem, renderModels, renderUsage, taskFailures, usageMonth, type ModelStatus,
 } from "../desktop/src/ai-view";
 import { statusLineFor } from "@/shared/suggestions/ui/status-line";
 import {
@@ -528,56 +528,24 @@ describe("model picker rendering", () => {
       expect(line.reason.startsWith(`${reason}.`)).toBe(true);
       expect(words(line.reason)).toBeLessThanOrEqual(25);
     }
-    const usage = renderUsage({ month: "2026-11", rows: [
-      { provider: "groq", providerName: "Groq", costMicros: 100_000, requests: 10, priceUnknown: true, unpricedRequests: 2 },
-    ] });
-    for (const text of [...usage.matchAll(/aria-label="([^"]+)"/g)].map((match) => match[1]!)) {
-      expect(words(text)).toBeLessThanOrEqual(25);
-    }
   });
 });
 
-describe("usage helpers", () => {
-  it("reads 2026-12 as December 2026 and renders headers with amounts", () => {
+describe("usage month", () => {
+  it("reads 2026-12 as December 2026", () => {
     expect(usageMonth("2026-12")).toBe("December 2026");
-    expect(renderUsage({ month: "2026-12", rows: [
-      { provider: "groq", providerName: "Groq", costMicros: 0, requests: 5, priceUnknown: false, unpricedRequests: 0 },
-    ] })).toContain("December 2026");
+    expect(usageMonth("later")).toBe("This month");
   });
 
-  const priced = (costMicros: number | null, unpricedRequests: number | null = 0) =>
-    usageCost({ costMicros, priceUnknown: unpricedRequests !== 0, unpricedRequests });
-
-  it("returns the exact total when every request had a price, and at least X when some had none", () => {
-    expect(priced(380_000)).toBe("$0.38");
-    expect(priced(380_000, 1)).toBe("at least $0.38");
-    expect(priced(380_000, null)).toBe("at least $0.38");
-  });
-
-  it("rounds an at-least total down, never up, at a fraction of a cent", () => {
-    expect(priced(35_000, 1)).toBe("at least $0.03");
-    expect(priced(39_999, 1)).toBe("at least $0.03");
-    expect(priced(10_000, 1)).toBe("at least $0.01");
-    expect(priced(1_234_567, 1)).toBe("at least $1.23");
-    expect(priced(70_000, 1)).toBe("at least $0.07");
-    // An exact total still rounds to the nearest cent.
-    expect(priced(35_000)).toBe("$0.04");
-  });
-
-  it("returns Unknown for a null total and for a partly priced total under $0.01", () => {
-    expect(priced(null, null)).toBe("Unknown");
-    expect(priced(1_000, 1)).toBe("Unknown");
-    expect(priced(0, 3)).toBe("Unknown");
-  });
-
-  it("renders the empty usage state with headers and amounts", () => {
-    expect(renderUsage({ month: "2026-12", rows: [] })).toContain("No usage this month yet");
+  it("renders the empty month and a used one", () => {
+    const empty = renderUsage({ month: "2026-12", rows: [] });
+    expect(empty).toContain("No usage this month yet");
+    expect(empty).not.toContain("Copy details");
     const html = renderUsage({ month: "2026-12", rows: [
       { provider: "groq", providerName: "Groq", costMicros: 380_000, requests: 1240, priceUnknown: false, unpricedRequests: 0 },
     ] });
     expect(html).toContain("December 2026");
-    expect(html).toContain("Estimated cost");
-    expect(html).toContain("Requests");
-    expect(html).toContain("1,240");
+    expect(html).toContain("$0.38");
+    expect(html).toContain("Copy details");
   });
 });

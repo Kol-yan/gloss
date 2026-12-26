@@ -79,15 +79,15 @@ class FakeVercelLiveSocket extends EventTarget {
 afterEach(() => vi.unstubAllEnvs());
 
 describe("desktop provider readiness regressions", () => {
-  it("opens every listed provider key page and reports an opener refusal", () => {
+  it("opens every listed key page and data policy, and reports an opener refusal", () => {
     const commands = source("desktop/src-tauri/src/commands.rs");
     const allowlist = commands.match(/const KEY_PAGE_HOSTS:[^=]*=\s*\[([\s\S]*?)\];/);
     expect(allowlist, "the Rust command has a bounded key-page allowlist").not.toBeNull();
     const allowedHosts = [...allowlist![1]!.matchAll(/"([a-z0-9.-]+)"/g)].map((match) => match[1]!).sort();
-    const listedHosts = PROVIDER_CATALOG
-      .map((provider) => provider.screen.keyPage)
+    const listedHosts = [...new Set(PROVIDER_CATALOG
+      .flatMap((provider) => [provider.screen.keyPage, provider.screen.data.page])
       .filter(Boolean)
-      .map((page) => new URL(`https://${page}`).hostname)
+      .map((page) => new URL(`https://${page}`).hostname))]
       .sort();
     expect(allowedHosts).toEqual(listedHosts);
 

@@ -56,7 +56,34 @@ export interface ProviderScreenInfo {
   readonly tooltip: string;
   readonly keyPage: string;
   readonly testPath: string;
+  readonly data: ProviderDataPolicy;
+  // Switches that concern this provider alone. They appear in its own window,
+  // so nobody else sees them; a new one needs only an entry here and the code
+  // that obeys it.
+  readonly options?: readonly ProviderOption[];
 }
+
+// What the provider's own page says about keeping text or speech.
+export interface ProviderDataPolicy {
+  // One or two short sentences.
+  readonly text: string;
+  // Host and path without a scheme. Its host must be in KEY_PAGE_HOSTS of
+  // desktop/src-tauri/src/commands.rs.
+  readonly page: string;
+  readonly checkedAt: string;
+}
+
+export interface ProviderOption {
+  readonly id: string;
+  readonly label: string;
+  // Shown behind the "?".
+  readonly about: string;
+  // Shown under the switch while a task uses a preset of the provider,
+  // because a preset sets its own rules.
+  readonly presetNote?: string;
+}
+
+export const ZERO_RETENTION = "zero_retention";
 
 export interface ModelDescriptor {
   readonly provider: ProviderId;
@@ -259,17 +286,56 @@ const PROVIDER_FACTS: readonly Omit<ProviderDescriptor, "screen">[] = [
 ];
 
 const PROVIDER_SCREEN: Readonly<Record<ProviderId, ProviderScreenInfo>> = {
-  groq: { visible: true, phrase: "Fast and cheap", tooltip: "Free plan without a card. Daily limits apply.", keyPage: "console.groq.com/keys", testPath: "/models" },
-  soniox: { visible: true, phrase: "Live + after-stop", tooltip: "Choose live dictation or transcribe after you stop speaking.", keyPage: "console.soniox.com", testPath: "/models" },
-  elevenlabs: { visible: true, phrase: "Live + after-stop", tooltip: "ElevenLabs Scribe: live text while you speak, or transcribe after you stop. Usage is billed per second by ElevenLabs.", keyPage: "elevenlabs.io/app/settings/api-keys", testPath: "/models" },
-  vercel: { visible: true, phrase: "Microsoft MAI", tooltip: "Vercel asks for a card, even for its monthly free credit.", keyPage: "vercel.com", testPath: "/models" },
-  openrouter: { visible: true, phrase: "Many models, one key", tooltip: "One key reaches many models. The price depends on which provider serves each request.", keyPage: "openrouter.ai/settings/keys", testPath: "/models" },
-  meta: { visible: false, phrase: "Muse models", tooltip: "Meta's usage policy prohibits use in Russia and Belarus.", keyPage: "dev.meta.ai", testPath: "/models" },
-  "gemini-compatible": { visible: false, phrase: "Gemini models", tooltip: "Google Gemini through its OpenAI-compatible address.", keyPage: "aistudio.google.com/apikey", testPath: "/models" },
-  openai: { visible: false, phrase: "GPT models", tooltip: "OpenAI's own models. Your key is sent only to OpenAI.", keyPage: "platform.openai.com/api-keys", testPath: "/models" },
-  cerebras: { visible: false, phrase: "Very fast open models", tooltip: "Very fast inference of open models. Your key is sent only to Cerebras.", keyPage: "cloud.cerebras.ai", testPath: "/models" },
-  mistral: { visible: false, phrase: "Mistral models", tooltip: "Mistral's own models. Your key is sent only to Mistral.", keyPage: "console.mistral.ai/api-keys", testPath: "/models" },
-  deepseek: { visible: false, phrase: "DeepSeek models", tooltip: "DeepSeek's own models. Your key is sent only to DeepSeek.", keyPage: "platform.deepseek.com/api_keys", testPath: "/models" },
+  groq: {
+    visible: true, phrase: "Fast and cheap", tooltip: "Free plan without a card. Daily limits apply.", keyPage: "console.groq.com/keys", testPath: "/models",
+    data: { text: "Groq normally doesn\u2019t store your text. It may keep some for up to 30 days to look into errors or abuse.", page: "console.groq.com/docs/your-data", checkedAt: "2026-12-25" },
+  },
+  soniox: {
+    visible: true, phrase: "Live + after-stop", tooltip: "Choose live dictation or transcribe after you stop speaking.", keyPage: "console.soniox.com", testPath: "/models",
+    data: { text: "Soniox doesn\u2019t store live speech. It keeps recordings for up to 30 days unless they are deleted; gloss deletes yours right after use.", page: "soniox.com/docs/security-and-privacy", checkedAt: "2026-12-25" },
+  },
+  elevenlabs: {
+    visible: true, phrase: "Live + after-stop", tooltip: "ElevenLabs Scribe: live text while you speak, or transcribe after you stop. Usage is billed per second by ElevenLabs.", keyPage: "elevenlabs.io/app/settings/api-keys", testPath: "/models",
+    data: { text: "ElevenLabs stores your speech by default. Only some enterprise accounts can turn this off.", page: "elevenlabs.io/docs/eleven-api/resources/zero-retention-mode", checkedAt: "2026-12-25" },
+  },
+  vercel: {
+    visible: true, phrase: "Microsoft MAI", tooltip: "Vercel asks for a card, even for its monthly free credit.", keyPage: "vercel.com", testPath: "/models",
+    data: { text: "Vercel doesn\u2019t store your speech. The service behind each model has its own rules.", page: "vercel.com/docs/ai-gateway/capabilities/zdr", checkedAt: "2026-12-25" },
+  },
+  openrouter: {
+    visible: true, phrase: "Many models, one key", tooltip: "One key reaches many models. The price depends on which provider serves each request.", keyPage: "openrouter.ai/settings/keys", testPath: "/models",
+    data: { text: "OpenRouter passes your text to other services. Some of them may store it.", page: "openrouter.ai/docs/guides/features/zdr", checkedAt: "2026-12-25" },
+    options: [{
+      id: ZERO_RETENTION,
+      label: "Zero data retention",
+      about: "gloss uses only services that OpenRouter lists as not storing your text. Some models then stop working. Text flagged as unsafe may still be kept.",
+      presetNote: "Doesn\u2019t apply to your preset. Set it in the preset on OpenRouter.",
+    }],
+  },
+  meta: {
+    visible: false, phrase: "Muse models", tooltip: "Meta's usage policy prohibits use in Russia and Belarus.", keyPage: "dev.meta.ai", testPath: "/models",
+    data: { text: "Meta says it doesn\u2019t train on your text. We could not confirm how long it keeps text.", page: "dev.meta.ai/legal/terms-of-service", checkedAt: "2026-12-25" },
+  },
+  "gemini-compatible": {
+    visible: false, phrase: "Gemini models", tooltip: "Google Gemini through its OpenAI-compatible address.", keyPage: "aistudio.google.com/apikey", testPath: "/models",
+    data: { text: "Google keeps text for a limited time to look for abuse. Without billing it also uses your text to improve its products.", page: "ai.google.dev/gemini-api/terms", checkedAt: "2026-12-25" },
+  },
+  openai: {
+    visible: false, phrase: "GPT models", tooltip: "OpenAI's own models. Your key is sent only to OpenAI.", keyPage: "platform.openai.com/api-keys", testPath: "/models",
+    data: { text: "OpenAI keeps text for up to 30 days to look for abuse. It doesn\u2019t train on it unless you agree.", page: "platform.openai.com/docs/guides/your-data", checkedAt: "2026-12-25" },
+  },
+  cerebras: {
+    visible: false, phrase: "Very fast open models", tooltip: "Very fast inference of open models. Your key is sent only to Cerebras.", keyPage: "cloud.cerebras.ai", testPath: "/models",
+    data: { text: "Cerebras says it doesn\u2019t store your text.", page: "www.cerebras.ai/privacy-policy", checkedAt: "2026-12-25" },
+  },
+  mistral: {
+    visible: false, phrase: "Mistral models", tooltip: "Mistral's own models. Your key is sent only to Mistral.", keyPage: "console.mistral.ai/api-keys", testPath: "/models",
+    data: { text: "Mistral keeps text for 30 days to look for abuse. Your Mistral settings decide if it trains on it.", page: "legal.mistral.ai/terms/privacy-policy", checkedAt: "2026-12-25" },
+  },
+  deepseek: {
+    visible: false, phrase: "DeepSeek models", tooltip: "DeepSeek's own models. Your key is sent only to DeepSeek.", keyPage: "platform.deepseek.com/api_keys", testPath: "/models",
+    data: { text: "DeepSeek may use your text to improve its services unless you opt out. We could not confirm how long it keeps text.", page: "cdn.deepseek.com/policies/en-US/deepseek-privacy-policy.html", checkedAt: "2026-12-25" },
+  },
 };
 
 const PROVIDER_ORDER = [

@@ -2,6 +2,7 @@ import { byId, errorMessage, invoke, listen, payloadOf } from "./bridge";
 import { remaining, type PanelAction, type PanelView, type Suggestion } from "./types";
 import { brandFragment } from "./brand";
 import { createCompactWindow } from "./compact-window";
+import { HELD_BACK_MESSAGE } from "../../src/shared/writing/secrets";
 import type { CardResult, MacCompactModel } from "./window-model";
 
 const title = byId<HTMLSpanElement>("title");
@@ -81,7 +82,7 @@ function render(next: PanelView) {
       renderNotice(next.title, next.detail, next.action);
       break;
     case "ready":
-      renderReady(next.text, next.suggestions, remaining(next.quota));
+      renderReady(next.text, next.suggestions, remaining(next.quota), next.heldBack === true);
       break;
   }
   fitWindow();
@@ -145,12 +146,15 @@ function markedText(text: string, suggestions: Suggestion[]): HTMLElement {
   return block;
 }
 
-function renderReady(text: string, suggestions: Suggestion[], checksLeft: number | null) {
+function renderReady(text: string, suggestions: Suggestion[], checksLeft: number | null, heldBack: boolean) {
+  const held = heldBack ? [element("p", "hint", HELD_BACK_MESSAGE)] : [];
   const left = checksLeft === null ? "" : `${checksLeft} ${checksLeft === 1 ? "check" : "checks"} left today`;
   if (suggestions.length === 0) {
-    title.textContent = "Looks good";
+    // Part of the text was not checked, so the title does not praise all of it.
+    title.textContent = heldBack ? "gloss" : "Looks good";
     content.replaceChildren(
       element("h2", "notice-title", "No changes suggested"),
+      ...held,
       element("blockquote", "quote", text),
       element("p", "hint", left),
     );
@@ -167,7 +171,7 @@ function renderReady(text: string, suggestions: Suggestion[], checksLeft: number
   }
   const result = element("div", "result");
   result.append(element("h3", undefined, "Result"), element("p", "result-text", text));
-  content.replaceChildren(markedText(text, suggestions), list, result, element("p", "hint", left));
+  content.replaceChildren(markedText(text, suggestions), list, result, ...held, element("p", "hint", left));
 
   const error = element("p", "error");
   error.setAttribute("role", "alert");

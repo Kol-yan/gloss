@@ -4,7 +4,7 @@ Changes to the gloss desktop app.
 
 ## 0.1.0-alpha.1
 
-The first alpha, for Macs with Apple silicon (M1 or newer) and macOS 11 or
+The first alpha, for Macs with Apple silicon (M1 or newer) and macOS 13.5 or
 later. There is no Intel build. The app is not signed with an Apple Developer ID
 yet, so macOS blocks the first launch; the
 [install page](https://gloss.li/install) shows how to open it.

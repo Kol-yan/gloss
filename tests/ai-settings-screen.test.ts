@@ -12,7 +12,7 @@ import { SCREEN_PROVIDERS } from "@/server/models/screen-providers";
 import * as mockProvider from "@/server/models/mock-provider";
 import { readProviderKey } from "@/server/models/key-store";
 import type { AiSettingsView } from "@/shared/ai-settings";
-import { renderAddKey, renderModels, renderMore, renderProviders, renderUsage, TASKS } from "../desktop/src/ai-view";
+import { renderAddKey, renderModels, renderMore, renderProviders, renderUsage, TASKS, usageDetails } from "../desktop/src/ai-view";
 import { createTempDb } from "./server/helpers/db";
 
 const KEY = `fake-key-${"z".repeat(14)}`;
@@ -459,34 +459,24 @@ describe("provider catalog and custom transport", () => {
   });
 });
 
-describe("usage memory line", () => {
+describe("sentences answered from memory", () => {
   const row = { provider: "groq", providerName: "Groq", costMicros: 1000, requests: 12, priceUnknown: false, unpricedRequests: 0 };
 
-  it("shows the formatted count with the sentences unit under the providers", () => {
-    const html = renderUsage({ month: "2026-11", rows: [row], answeredFromMemory: 1234 });
-    const visible = visibleText(html);
-    expect(visible).toContain("Answered from memory");
-    expect(visible).toContain("1,234 sentences");
-    expect(html.indexOf("Answered from memory")).toBeGreaterThan(html.indexOf("Groq"));
-    expect(visible).toContain("Answered from memory: 1,234 sentences");
+  it("are counted in the copied details and not on the page", () => {
+    const view = { month: "2026-11", rows: [row], answeredFromMemory: 1234 };
+    expect(renderUsage(view)).not.toContain("memory");
+    expect(usageDetails(view, null)).toContain("Answered from memory: 1,234 sentences");
+    expect(usageDetails({ ...view, answeredFromMemory: 0 }, null)).toContain("Answered from memory: 0 sentences");
   });
 
-  it("shows nothing for a legacy view without the field", () => {
-    const html = renderUsage({ month: "2026-11", rows: [row] });
-    expect(html).not.toContain("Answered from memory");
+  it("are left out for an older engine that does not count them", () => {
+    expect(usageDetails({ month: "2026-11", rows: [row] }, null)).not.toContain("Answered from memory");
   });
 
-  it("still shows the line in a memory-only month with no provider rows", () => {
-    const html = renderUsage({ month: "2026-11", rows: [], answeredFromMemory: 1 });
-    const visible = visibleText(html);
-    expect(visible).toContain("Answered from memory");
-    expect(visible).toContain("November 2026");
-    expect(visible).toContain("1 sentence");
-    expect(visible).not.toContain("No usage this month yet");
-  });
-
-  it("shows zero sentences when the field is present and zero", () => {
-    const html = renderUsage({ month: "2026-11", rows: [row], answeredFromMemory: 0 });
-    expect(visibleText(html)).toContain("0 sentences");
+  it("can still be copied in a month without a request", () => {
+    const view = { month: "2026-11", rows: [], answeredFromMemory: 1 };
+    expect(renderUsage(view)).toContain("Copy details");
+    expect(usageDetails(view, "gloss 1.0.0")).toBe("gloss usage, November 2026\ngloss 1.0.0\n\nAnswered from memory: 1 sentence");
+    expect(renderUsage({ ...view, answeredFromMemory: 0 })).not.toContain("Copy details");
   });
 });
