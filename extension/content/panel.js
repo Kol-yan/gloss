@@ -16,6 +16,9 @@
     * { box-sizing: border-box; }
     .widget { position: fixed; z-index: 2147483647; }
     .widget[hidden] { display: none; }
+    /* A redraw replaces what is inside the badge. A press must begin on the
+       button itself, or the browser drops the click when its target goes. */
+    .widget > * { pointer-events: none; }
     .rail { position: fixed; z-index: 2147483647; max-height: calc(100vh - 24px); overflow: hidden auto; overscroll-behavior: contain; pointer-events: auto; }
     .rail.is-list .gs-list { overflow: visible; }
   ` + (globalThis.GlossWriting?.SUGGESTION_UI_CSS ?? "");
@@ -35,8 +38,10 @@
   const activeLayoutMotions = new Map();
   let speech = null;
   let utterance = null;
-  let panelPointerId = null;
-  let panelPointerClickSeen = false;
+  // The press on the window's controls that is under way. Each press is its
+  // own object: the end of one never ends the next, although a mouse keeps
+  // the same pointer id.
+  let panelPress = null;
   let panelRenderPending = false;
   // One suggestion at a time ("one") or the expanded list ("list").
   let compactView = true;
@@ -74,8 +79,7 @@
     panelTimers.clear();
     panelFrames.clear();
     positionFrame = 0;
-    panelPointerId = null;
-    panelPointerClickSeen = false;
+    panelPress = null;
     panelRenderPending = false;
   }
 
@@ -690,7 +694,7 @@
 
   function render() {
     if (!rail || !model) return;
-    if (panelPointerId !== null) {
+    if (panelPress) {
       panelRenderPending = true;
       return;
     }
@@ -762,10 +766,9 @@
     if (rail) render();
   }
 
-  function finishPanelPointer(pointerId) {
-    if (panelPointerId !== pointerId) return;
-    panelPointerId = null;
-    panelPointerClickSeen = false;
+  function finishPanelPress(press) {
+    if (!press || panelPress !== press) return;
+    panelPress = null;
     if (panelRenderPending) {
       panelRenderPending = false;
       render();
@@ -774,22 +777,21 @@
 
   function beginPanelPointer(event) {
     if (event.button !== 0 || !event.isPrimary) return;
-    panelPointerId = event.pointerId;
-    panelPointerClickSeen = false;
+    panelPress = { pointerId: event.pointerId, clicked: false };
   }
 
   function finishPanelClick() {
-    if (panelPointerId === null) return;
-    const pointerId = panelPointerId;
-    panelPointerClickSeen = true;
-    schedulePanelTimer(() => finishPanelPointer(pointerId), 0);
+    const press = panelPress;
+    if (!press) return;
+    press.clicked = true;
+    schedulePanelTimer(() => finishPanelPress(press), 0);
   }
 
   function onDocumentPointerUp(event) {
-    if (panelPointerId !== event.pointerId) return;
-    const pointerId = event.pointerId;
+    const press = panelPress;
+    if (press?.pointerId !== event.pointerId) return;
     schedulePanelFrame(() => schedulePanelFrame(() => {
-      if (panelPointerId === pointerId && !panelPointerClickSeen) finishPanelPointer(pointerId);
+      if (!press.clicked) finishPanelPress(press);
     }));
   }
 
@@ -804,7 +806,8 @@
   }
 
   function onDocumentPointerCancel(event) {
-    if (panelPointerId === event.pointerId) schedulePanelTimer(() => finishPanelPointer(event.pointerId), 0);
+    const press = panelPress;
+    if (press?.pointerId === event.pointerId) schedulePanelTimer(() => finishPanelPress(press), 0);
   }
 
   function onDocumentKeyDown(event) {
