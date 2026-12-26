@@ -590,10 +590,11 @@
     requestRender();
   }
 
-  // The settings revision names the languages to check.
+  // The settings revision names the languages to check and says whether
+  // sentences with a key or a card number stay here.
   function newCheckSession() {
     const session = new G.SentenceCheckSession();
-    session.setLanguages?.(G.checkLanguagesFromRevision?.(lastSettingsRevision) ?? ["en"]);
+    session.applySettings?.(lastSettingsRevision);
     return session;
   }
 
@@ -615,7 +616,7 @@
   function observeSettingsRevision(answer) {
     const rev = answer?.settingsRevision;
     if (typeof rev !== "string" || !rev) return;
-    for (const state of fields.values()) state.checkSession.setLanguages?.(G.checkLanguagesFromRevision?.(rev) ?? ["en"]);
+    for (const state of fields.values()) state.checkSession.applySettings?.(rev);
     if (lastSettingsRevision !== null && rev !== lastSettingsRevision) {
       for (const state of fields.values()) {
         state.checkSession.reset({ keepDismissals: true });
@@ -1747,6 +1748,7 @@
       waiting: unanswered === "waiting" && !statusLine,
       notChecked: statusLine?.reason ?? (unanswered === "signed_out" ? G.statusLineFor?.({ kind: "signed_out" })?.reason
         : unanswered === "untouched" ? UNTOUCHED_NOTE : unanswered === "changes_only" ? CHANGES_ONLY_NOTE : ""),
+      heldBack: identityFresh && Boolean(identity) && state.checkSession.holdsBack?.(state.text) === true,
       canCheckAll,
       checksNotice,
       todayWords: identityFresh ? todayFor(identity)?.words ?? [] : [],
