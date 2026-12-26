@@ -97,6 +97,22 @@ describe("findSecrets", () => {
     expect(hasSecret(`Pay 25 ${CARDS["Visa in groups"]} 12 27`)).toBe(true);
   });
 
+  it.each([
+    ["a price after", "", " 19.99"], ["a price before", "19.99 ", ""], ["a date after", "", " 12.05.2026"],
+    ["an expiry date before", "12/28 ", ""], ["a time after", "", " 3pm"], ["a code before", "v2 ", ""],
+    ["both sides", "1,5 ", " 2,5"],
+  ])("finds a card with %s and only the card", (_name, before, after) => {
+    const card = CARDS["Visa in groups"]!;
+    const text = `Pay ${before}${card}${after} now`;
+    const start = text.indexOf(card);
+    expect(findSecrets(text)).toEqual([{ start, end: start + card.length }]);
+  });
+
+  it("leaves digits that are part of a longer word, path or decimal number", () => {
+    const digits = CARDS["Visa in one piece"]!;
+    for (const text of [`x${digits}`, `${digits}x`, `/${digits}`, `1.${digits}`, `${digits}.5`]) expect(hasSecret(text), text).toBe(false);
+  });
+
   it("holds every sentence a key block runs through, also without its last line", () => {
     const block = `${pem("", "BEGIN")}\n${fill(64)}\n${fill(64)}`;
     const closed = `She go home.\n${block}\n${pem("", "END")}\nHe like tea.`;

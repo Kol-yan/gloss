@@ -89,18 +89,20 @@ function* cardNumbers(text: string): Iterable<SecretRange> {
     if (run[0].length < SHORTEST_CARD) continue;
     const from = run.index;
     const to = from + run[0].length;
-    // Part of a word, a path, a decimal number or a longer code.
-    if (/(?:[\p{L}\p{N}_/]|\d[.,])$/u.test(text.slice(Math.max(0, from - 2), from))
-      || /^(?:[\p{L}\p{N}_]|[.,]\d)/u.test(text.slice(to, to + 2))) continue;
+    // The run touches a word, a path, a decimal number or a longer code. Only its
+    // outer group belongs to that, so a card next to a price or a date still counts.
+    const joinedBefore = /(?:[\p{L}\p{N}_/]|\d[.,])$/u.test(text.slice(Math.max(0, from - 2), from));
+    const joinedAfter = /^(?:[\p{L}\p{N}_]|[.,]\d)/u.test(text.slice(to, to + 2));
     const groups = Array.from(run[0].matchAll(/\d+/gu), (group) => ({ digits: group[0], start: from + group.index }));
     const total = groups.reduce((sum, group) => sum + group.digits.length, 0);
     // "+" and at most fifteen digits is a phone number.
     if (text[from - 1] === "+" && total <= 15) continue;
-    for (let first = 0; first < groups.length; first += 1) {
+    const lastWhole = groups.length - (joinedAfter ? 1 : 0);
+    for (let first = joinedBefore ? 1 : 0; first < lastWhole; first += 1) {
       // Cards are written whole or as groups that begin with four digits.
       if (groups[first]!.digits.length < 4) continue;
       let digits = "";
-      for (let last = first; last < groups.length; last += 1) {
+      for (let last = first; last < lastWhole; last += 1) {
         const group = groups[last]!;
         if (last > first && group.digits.length < 2) break;
         digits += group.digits;
