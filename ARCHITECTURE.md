@@ -111,7 +111,8 @@ transaction: it checks the kill switch, the learner's quota and
 bounds the call from bounded input, the role's explicit output cap and the
 configured price with a safety margin (`src/server/models/prices.ts`). After
 the call, `settle()` charges a positive provider-reported cost when available;
-a missing, zero or unknown outcome retains the bound. Realtime speech reserves
+a missing, zero or unknown outcome retains the bound, and `closeFailedCall()`
+frees it for a call that was never sent or that the provider refused. Realtime speech reserves
 audio in blocks before opening or extending its stream and settles at its
 bound. Retries are new reservations. When a limit is reached or
 `AI_ENABLED=false`, cloud features report `ai_disabled` or `budget_exhausted`
@@ -157,7 +158,7 @@ usage_reservations  id, learner_id, kind, request_id UNIQUE(learner_id, kind, re
                     units, max_cost_micros, actual_cost_micros, status, created_at, settled_at
 ```
 
-Money is stored in micro-dollars (integers). Dates are UTC ISO strings; "today" for quotas and the ceiling is the UTC day.
+Money is stored in micro-dollars (integers). Dates are UTC ISO strings; "today" for quotas and the ceiling is the UTC day. The learning day starts at the person's own midnight (`src/server/learning/day.ts`).
 
 ## API (stage 1)
 
@@ -446,7 +447,7 @@ starter entries using the current estimate, or the selected starting level
 (default `B1`). It uses the level mix in [docs/learning-loop.md §1](docs/learning-loop.md#1-add-a-word-to-practice). Previously answered words and
 words the learner already keeps are skipped. Within each level, frequency bands
 come first; first-tag and word-or-expression queues rotate, with seeded hashes
-breaking ties. The served round is persisted and reused for the UTC day. If the
+breaking ties. The served round is persisted and reused for the learning day. If the
 remaining pool cannot satisfy the mix, the round may be shorter.
 
 The response is `{ entries, roundSize, answered, completed, level }`. Every

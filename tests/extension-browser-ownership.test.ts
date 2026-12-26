@@ -55,10 +55,68 @@ class FakeElement {
     if (name === "class") this.className = value;
   }
 
+  children: FakeElement[] = [];
+
+  appendChild(child: FakeElement): FakeElement {
+    child.parentElement = this;
+    if (!this.children.includes(child)) this.children.push(child);
+    return child;
+  }
+
+  querySelectorAll(selector: string): FakeElement[] {
+    const found: FakeElement[] = [];
+    const visit = (element: FakeElement): void => {
+      for (const child of element.children) {
+        if (child.matches(selector)) found.push(child);
+        visit(child);
+      }
+    };
+    visit(this);
+    return found;
+  }
+
   matches(selector: string): boolean {
-    if (selector.startsWith(".")) return this.classList.contains(selector.slice(1));
-    if (selector === '[data-gloss="off"]') return this.attributes["data-gloss"] === "off";
-    return this.tagName === selector.toUpperCase();
+    return selector.split(",").some((part) => this.matchesSimple(part.trim()));
+  }
+
+  private matchesSimple(selector: string): boolean {
+    let rest = selector;
+    // Strip :not(<simple>) parts, requiring the inner selector not to match.
+    for (;;) {
+      const open = rest.indexOf(":not(");
+      if (open < 0) break;
+      const close = rest.indexOf(")", open);
+      if (close < 0) return false;
+      if (this.matchesSimple(rest.slice(open + 5, close).trim())) return false;
+      rest = rest.slice(0, open) + rest.slice(close + 1);
+    }
+    const tag = /^[a-zA-Z][\w-]*/.exec(rest)?.[0] ?? null;
+    if (tag && this.tagName !== tag.toUpperCase()) return false;
+    rest = rest.slice(tag?.length ?? 0);
+    if (rest === "*") return true;
+    while (rest.length > 0) {
+      if (rest.startsWith(".")) {
+        const name = /^\.([\w-]+)/.exec(rest)?.[1];
+        if (!name || !this.classList.contains(name)) return false;
+        rest = rest.slice(name.length + 1);
+      } else if (rest.startsWith("[")) {
+        const end = rest.indexOf("]");
+        if (end < 0) return false;
+        const inner = rest.slice(1, end).trim();
+        const eq = inner.indexOf("=");
+        if (eq < 0) {
+          if (!Object.hasOwn(this.attributes, inner.trim().toLowerCase())) return false;
+        } else {
+          const name = inner.slice(0, eq).trim().toLowerCase();
+          const value = inner.slice(eq + 1).trim().replace(/^["']|["']$/g, "");
+          if ((this.attributes[name] ?? null) !== value) return false;
+        }
+        rest = rest.slice(end + 1);
+      } else {
+        return false;
+      }
+    }
+    return true;
   }
 
   closest(selector: string): FakeElement | null {
@@ -110,11 +168,13 @@ function createOwnershipHarness(options: { checksEnabled?: boolean; deferredRead
   const body = new FakeElement("BODY");
   const candidates: FakeElement[] = [];
   const documentListeners = new Map<string, Array<(event: Record<string, unknown>) => void>>();
+  const documentStats = { querySelectorAllCalls: 0 };
   const document = {
     body,
     documentElement: new FakeElement("HTML"),
     getSelection: () => null,
     querySelectorAll(selector: string): FakeElement[] {
+      documentStats.querySelectorAllCalls += 1;
       if (selector !== CANDIDATE_SELECTOR) return [];
       return candidates.filter((element) => element.tagName === "INPUT"
         || element.tagName === "TEXTAREA"
@@ -186,6 +246,7 @@ function createOwnershipHarness(options: { checksEnabled?: boolean; deferredRead
   return {
     ownership,
     document,
+    documentStats,
     candidates,
     readStarted,
     resolveRead(value: boolean) {
@@ -272,45 +333,59 @@ describe("extension ownership marker", () => {
 
     added.readOnly = true;
     added.setAttribute("readonly", "");
-    harness.observer?.trigger([{ type: "attributes", target: added }]);
+    harness.observer?.trigger([{ type: "attributes", target: added, attributeName: "readonly" }]);
     expect(added.classList.contains(MARKER)).toBe(false);
 
     added.readOnly = false;
     added.disabled = true;
     added.setAttribute("disabled", "");
-    harness.observer?.trigger([{ type: "attributes", target: added }]);
+    harness.observer?.trigger([{ type: "attributes", target: added, attributeName: "disabled" }]);
     expect(added.classList.contains(MARKER)).toBe(false);
   });
 
-  it("leaves password, secret and opted-out fields unmarked", async () => {
+  // The marker means "the extension owns this field", not "this field may
+  // be read for checking". Reading admission stays with the field policy;
+  // ownership covers every textual editable field, including ones the
+  // policy excludes from reading (secret names, specific autocomplete,
+  // opt-outs). Non-textual controls are never owned.
+  it("marks textual fields excluded from reading, but not password, hidden, radio or select", async () => {
     const harness = createOwnershipHarness({ checksEnabled: true });
     const password = new FakeInput();
     password.setAttribute("type", "password");
+    const hidden = new FakeInput();
+    hidden.setAttribute("type", "hidden");
+    const radio = new FakeInput();
+    radio.setAttribute("type", "radio");
+    const select = new FakeElement("SELECT");
     const secret = new FakeInput();
     secret.setAttribute("name", "api_token");
     const optedOut = addTextarea(harness.candidates);
     optedOut.setAttribute("data-gloss", "off");
     const card = new FakeInput();
     card.setAttribute("autocomplete", "cc-number");
-    harness.candidates.push(password, secret, card);
+    const plain = new FakeInput();
+    harness.candidates.push(password, hidden, radio, select, secret, card, plain);
 
     await harness.ownership.start();
 
-    for (const field of [password, secret, optedOut, card]) {
+    for (const field of [secret, optedOut, card, plain]) {
+      expect(field.classList.contains(MARKER), field.tagName).toBe(true);
+    }
+    for (const field of [password, hidden, radio, select]) {
       expect(field.classList.contains(MARKER), field.tagName).toBe(false);
     }
   });
 
-  it("clears the marker when a field opts out after being marked", async () => {
+  it("keeps the ownership marker when a field opts out of reading", async () => {
     const harness = createOwnershipHarness({ checksEnabled: true });
     const textarea = addTextarea(harness.candidates);
     await harness.ownership.start();
     expect(textarea.classList.contains(MARKER)).toBe(true);
 
     textarea.setAttribute("data-gloss", "off");
-    harness.observer?.trigger([{ type: "attributes", target: textarea }]);
+    harness.observer?.trigger([{ type: "attributes", target: textarea, attributeName: "data-gloss" }]);
 
-    expect(textarea.classList.contains(MARKER)).toBe(false);
+    expect(textarea.classList.contains(MARKER)).toBe(true);
   });
 
   it("clears markers when the extension context is gone", async () => {
@@ -343,7 +418,7 @@ describe("extension ownership marker", () => {
     expect(textarea.classWrites).toBe(writes);
   });
 
-  it("clears a marker when an ancestor becomes an unsupported editor", async () => {
+  it("keeps the ownership marker inside a separate editor", async () => {
     const harness = createOwnershipHarness({ checksEnabled: true });
     const wrapper = new FakeElement("DIV");
     const textarea = addTextarea(harness.candidates);
@@ -354,7 +429,46 @@ describe("extension ownership marker", () => {
     wrapper.className = "monaco-editor";
     harness.observer?.trigger([{ type: "attributes", target: wrapper, attributeName: "class" }]);
 
-    expect(textarea.classList.contains(MARKER)).toBe(false);
+    expect(textarea.classList.contains(MARKER)).toBe(true);
+  });
+
+  it("does not query the whole document for frequent unrelated class mutations, but restores a lost marker", async () => {
+    const harness = createOwnershipHarness({ checksEnabled: true });
+    const textarea = addTextarea(harness.candidates);
+    await harness.ownership.start();
+    expect(textarea.classList.contains(MARKER)).toBe(true);
+
+    const unrelated = new FakeElement("DIV");
+    harness.documentStats.querySelectorAllCalls = 0;
+    for (let index = 0; index < 25; index += 1) {
+      unrelated.className = `page-churn-${index}`;
+      harness.observer?.trigger([{ type: "attributes", target: unrelated, attributeName: "class" }]);
+    }
+
+    expect(harness.documentStats.querySelectorAllCalls).toBe(0);
+    expect(unrelated.classList.contains(MARKER)).toBe(false);
+
+    // The positive case stays: a class change on a marked field whose
+    // marker the page erased still restores the marker.
+    textarea.className = "page-authored";
+    harness.observer?.trigger([{ type: "attributes", target: textarea, attributeName: "class" }]);
+    expect(textarea.classList.contains(MARKER)).toBe(true);
+  });
+
+  it("marks a field inside an added subtree", async () => {
+    const harness = createOwnershipHarness({ checksEnabled: true });
+    await harness.ownership.start();
+
+    const subtree = new FakeElement("DIV");
+    const nested = new FakeElement("DIV");
+    const field = addTextarea([]);
+    subtree.appendChild(nested);
+    nested.appendChild(field);
+    harness.observer?.trigger([{ type: "childList", target: harness.document.body, addedNodes: [subtree], removedNodes: [] }]);
+
+    expect(field.classList.contains(MARKER)).toBe(true);
+    expect(subtree.querySelectorAll(CANDIDATE_SELECTOR)).toContain(field);
+    expect(field.matches(CANDIDATE_SELECTOR)).toBe(true);
   });
 
   it("clears a detached field marker", async () => {

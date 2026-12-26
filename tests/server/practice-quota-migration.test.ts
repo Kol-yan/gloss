@@ -28,7 +28,7 @@ it("moves practice requests to their own quota without losing, doubling or repri
     const before = rows();
 
     expect(migrate(db)[0]).toBe("0044_practice_quota.sql");
-    expect(rows()).toEqual(before.map((row) => ({ ...row, kind: roles.includes(String(row.role)) ? "practice" : row.kind })));
+    expect(rows()).toEqual(before.map((row) => ({ ...row, kind: roles.includes(String(row.role)) ? "practice" : row.kind, unbilled: null })));
     expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
     expect(db.prepare("SELECT reservation_id FROM budget_dispatches").all()).toEqual([{ reservation_id: "practice_pool" }]);
     expect(() => insert.run("again", "practice", "r-0", null, "reserved", "practice_pool", null)).toThrow(/UNIQUE/);

@@ -228,6 +228,16 @@ measured run
 A missing `OPENROUTER_API_KEY` switches the fast jobs off. No other provider is used
 in its place.
 
+## What Usage counts
+
+Every provider attempt is one request in Usage, a live dictation included,
+however many ten-second blocks it reserved. Live and after-stop dictation also
+record the length of the speech. Prices are in `src/server/usage/prices.ts`,
+each with the provider's page and the day it was checked. A model without a
+published price, and a live session that ended without its text, count as
+"Unknown" or "at least", never as zero. Live dictations from before this was
+counted appear as a number of requests from an unknown provider.
+
 ## Reservations, quotas and settlement
 
 Hosted-funded calls go through `reserve()` and `settle()` in
@@ -242,6 +252,8 @@ For hosted text calls, the ledger settles to a positive integer
 provider-reported cost when available. If the provider reports no cost or
 reports zero, the full bound remains charged. Computed estimates are usage
 metrics, not settled charges.
+A call that was never sent, or that the provider refused with a client error,
+is closed at a known zero and frees its bound (`closeFailedCall()`).
 Realtime speech blocks also settle at their reserved bound because the protocol
 does not report billable cost. A hosted request whose outcome is unknown, such
 as a timeout, stays counted at its worst case.

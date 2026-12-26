@@ -30,6 +30,7 @@ import { readOwnStems } from "./priority/own-text";
 import { BRAND_NEW_PER_DAY, REAL_USES_TO_ACTIVE } from "./priority/settings";
 import { isBrandNew, sessionReasonFor } from "./priority/scheduler";
 import type { StoredWord, WordSource } from "./priority/types";
+import { learningDay } from "./day";
 import { currentStarterMeaning, starterSet } from "./starter";
 import { getCachedPracticeTranslation } from "../practice/translations";
 
@@ -429,7 +430,7 @@ function buildNextUp(
   const picks = rankNextUp(candidates, readOwnStems(db, learnerId, now));
   const meanings = new Map(listed.map((word) => [normalizeWord(word.expression.text), word.expression.meaning]));
   const byId = new Map(candidates.map((candidate) => [candidate.word.normalized, candidate]));
-  const day = now.toISOString().slice(0, 10);
+  const { day } = learningDay(db, learnerId, now);
   // Same rule as the daily limit in the engine: still brand new and introduced today.
   const newToday = [...progressByText.values()].filter((row) => row.introduced_on === day &&
     isBrandNew(storedWordFor({ learnerId, text: row.text, normalized: row.normalized, source: row.source,

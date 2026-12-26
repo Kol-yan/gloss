@@ -12,7 +12,7 @@ import {
   type Suggestion,
 } from "@/shared/contracts";
 import type { Learner } from "../auth/sessions";
-import { getQuotaUsage, markUnknown, releaseUndispatchedReservation, reserve, settle, type Reservation } from "../budget";
+import { closeFailedCall, getQuotaUsage, releaseUndispatchedReservation, reserve, settle, type Reservation } from "../budget";
 import { getConfig, type AppConfig } from "../config";
 import { getDb, immediate, learnerScope, type Row } from "../db";
 import type { ServerDeps } from "../deps";
@@ -472,7 +472,7 @@ interface Bookkeeping {
 
 // Settles the reservation and closes the check run after a failed call:
 // - outcome unknown (timeout, dropped connection): keep counting max cost;
-// - provider refused (HTTP error): nothing was billed, cost 0;
+// - provider refused the request: nothing was billed, cost 0;
 // - unusable output: the work was billed, so use reported usage or max cost.
 function closeFailedRun(b: Bookkeeping, error: unknown, latencyMs: number): void {
   immediate((tx) => {
@@ -480,7 +480,7 @@ function closeFailedRun(b: Bookkeeping, error: unknown, latencyMs: number): void
     if (error instanceof TextsForgottenError && releaseUndispatchedReservation(b.reservation.id, tx)) {
       updateRun(tx, b.runId, b.learnerId, "failed", latencyMs, undefined, 0);
     } else if (error instanceof ModelHttpError || error instanceof RateLimitedError) {
-      settle(b.reservation.id, 0, deps);
+      closeFailedCall(b.reservation.id, error, deps);
       updateRun(tx, b.runId, b.learnerId, "failed", latencyMs, undefined, 0);
     } else if (error instanceof ModelOutputError) {
       const settledCostMicros = settledTextCostMicros(b.price, error.usage, b.maxCostMicros);
@@ -488,9 +488,9 @@ function closeFailedRun(b: Bookkeeping, error: unknown, latencyMs: number): void
       updateRun(tx, b.runId, b.learnerId, "failed", latencyMs, error.servingProvider, settledCostMicros,
         error.usage?.cacheReadTokens ?? null);
     } else {
-      // ModelTimeoutError or anything unexpected: assume the provider may have
-      // done the work.
-      markUnknown(b.reservation.id, deps);
+      // ModelTimeoutError or anything unexpected: the provider may have done
+      // the work, unless the request never left.
+      closeFailedCall(b.reservation.id, error, deps);
       const status = error instanceof ModelTimeoutError ? "unknown" : "failed";
       updateRun(tx, b.runId, b.learnerId, status, latencyMs);
     }

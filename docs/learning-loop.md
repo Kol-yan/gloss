@@ -48,7 +48,7 @@ The word engine selects due words using status, frequency, due time, saved-word
 priority, Word Check evidence, errors, and daily limits. A full session has
 nominal slots for up to three Ready words, three Learning words, and two Active
 refreshers; other due words can fill open seats. The exact session can be
-shorter when fewer words are due. A word is shown at most twice per UTC day and
+shorter when fewer words are due. A word is shown at most twice per day and
 for no more than three sessions in a row. Up to three new words can be introduced
 in a day, reduced to one when six reviews are due or recent accuracy is below
 half after at least four answers.
@@ -141,11 +141,17 @@ use remains visible.
 
 ## 4. Daily words and lesson composition
 
+A learning day starts at the person's midnight, in the time zone of the computer
+gloss runs on (`src/server/learning/day.ts`; a self-hosted server can set `TZ`).
+After a move to another zone a day that has begun is never given again: it lasts
+until the next local midnight, or gives way to the new day at once. Quotas and
+spending keep the UTC day.
+
 The daily list offers up to three words the learner understands but does not use
 yet. Saved words come first, then Word Check words, then starter words; the list
 also considers the learner's level, frequency and recent use. A word used today
 rests for 14 days, and an unused word stays on the list for at most two days.
-Today's choices are kept for that UTC day. In a full eight-task lesson, each
+Today's choices are kept until midnight. In a full eight-task lesson, each
 daily word not used yet can receive one free-sentence task. A lesson answer is
 practice, not independent use. This composition is skipped when there are no
 daily words or the sentence-scoring model is unavailable; shorter sessions keep
@@ -273,4 +279,4 @@ with the stored copy; the 8 MiB / 50,000-event limits are in §5.
 three words from today's stored daily list that the learner is close to using
 unprompted (accepted independent uses below the Active threshold). It makes
 no model call, so the quiet line under the writing field is stable for the
-whole UTC day and never changes mid-writing.
+whole day and never changes mid-writing.

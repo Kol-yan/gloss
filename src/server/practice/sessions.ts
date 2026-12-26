@@ -26,6 +26,7 @@ import { getDb, immediate, type Row } from "../db";
 import type { ServerDeps } from "../deps";
 import { ConflictError, NotFoundError, QuotaExceededError, UnauthorizedError } from "../errors";
 import { utcDayBounds } from "../budget";
+import { dayIn, learnerTimeZone, learningDay } from "../learning/day";
 import { isEmbeddedLocalLearner } from "../auth/embedded-local-state";
 import { newId } from "../ids";
 import { starterEntry } from "../learning/starter";
@@ -258,7 +259,7 @@ export function preparePracticeSession(
     // is for an ordinary round.
     const listed = input.expressionIds
       ? [...new Set(input.expressionIds.map((id) => engineWordId(tx, learner.id, id)))]
-        .filter((id) => chosenWordHasMeaning(tx, learner.id, id))
+        .filter((id) => listedWordCanBePractised(tx, learner.id, id))
       : [];
     if (listed.length > 0) {
       const open = openRoundOfWords(tx, learner.id, listed);
@@ -562,7 +563,7 @@ export function findActivePracticeSession(
     const items = tx.prepare(`SELECT expression_id, word_text, meaning
       FROM practice_session_items WHERE learner_id = ? AND session_id = ? ORDER BY ordinal`)
       .all(learnerId, String(session.id)) as Array<{ expression_id: string; word_text: string; meaning: string }>;
-    const { start, end } = utcDayBounds(deps.now ?? new Date());
+    const { start, end } = learningDay(tx, learnerId, deps.now ?? new Date());
     // Only the learner's own typing or speech uses up a word of the day. Help
     // from a suggestion and a wrong own word are stored in the same table.
     const dailyWordUsedAfterPreparation = tx.prepare(`SELECT 1
@@ -572,7 +573,7 @@ export function findActivePracticeSession(
         AND CASE WHEN json_valid(i.exercise_json) THEN json_extract(i.exercise_json, '$.isWordOfDay') END = 1
         AND u.kind IN ('independent_writing', 'independent_speaking')
         AND u.created_at >= ? AND u.created_at < ?
-      LIMIT 1`).get(learnerId, String(session.id), start, end);
+      LIMIT 1`).get(learnerId, String(session.id), start.toISOString(), end.toISOString());
     const stale = Boolean(dailyWordUsedAfterPreparation) || items.length !== Number(session.total) || items.some((item) => {
       const current = tx.prepare(`SELECT p.text, e.text AS expression_text, e.meaning AS expression_meaning
         FROM word_progress p LEFT JOIN expressions e
@@ -1490,8 +1491,7 @@ function skipIssuedItem(
   return answerView;
 }
 
-// The latest open round when it holds none but the listed words: a reload of the
-// page goes on with it instead of starting the same words again.
+// A reload goes on with the latest open round when it holds exactly the listed words.
 function openRoundOfWords(tx: DatabaseSync, learnerId: string, expressionIds: readonly string[]): string | null {
   const open = tx.prepare(
     `SELECT id FROM practice_sessions
@@ -1501,16 +1501,20 @@ function openRoundOfWords(tx: DatabaseSync, learnerId: string, expressionIds: re
   if (!open) return null;
   const items = tx.prepare("SELECT expression_id FROM practice_session_items WHERE learner_id = ? AND session_id = ?")
     .all(learnerId, open.id) as Array<{ expression_id: string }>;
-  return items.length > 0 && items.every((item) => expressionIds.includes(item.expression_id)) ? open.id : null;
+  return items.length === expressionIds.length && expressionIds.every((id) => items.some((item) => item.expression_id === id))
+    ? open.id : null;
+}
+
+function listedWordCanBePractised(tx: DatabaseSync, learnerId: string, expressionId: string): boolean {
+  const hidden = tx.prepare("SELECT 1 FROM word_progress WHERE learner_id = ? AND expression_id = ? AND status = 'hidden'")
+    .get(learnerId, expressionId);
+  return !hidden && chosenWordHasMeaning(tx, learnerId, expressionId);
 }
 
 // The listed words as a round's words. A word waiting in an open round leaves
 // that round first, so that it is never open in two places.
 function takeWordsForRound(tx: DatabaseSync, learnerId: string, expressionIds: readonly string[], now: Date): SessionWord[] {
   return expressionIds.flatMap((expressionId) => {
-    const status = tx.prepare("SELECT status FROM word_progress WHERE learner_id = ? AND expression_id = ?")
-      .get(learnerId, expressionId) as { status: string } | undefined;
-    if (status?.status === "hidden") return [];
     leaveOpenRounds(tx, learnerId, expressionId);
     const word = pickSavedWordForOpenRound(tx, learnerId, expressionId, now, true, true);
     return word ? [word] : [];
@@ -2574,22 +2578,17 @@ function hasRecentReveal(db: DatabaseSync, learnerId: string, expressionId: stri
   ).get(learnerId, expressionId, cutoff));
 }
 
-function zonedDayKey(at: Date, timeZone: string): string {
-  return new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" }).format(at);
-}
-
 // The promised return is a calendar promise, so it is computed from calendar
-// days in an explicit zone (UTC by default: no learner timezone is stored),
-// never by rounding a sub-day delta up to "tomorrow". A return at most an
+// days in the person's zone, never by rounding a sub-day delta up to "tomorrow". A return at most an
 // hour away is imminent however the calendar date falls, so it can never be
 // promised as "tomorrow" and then be available minutes later.
-export function practiceReturnText(value: string, now: Date, timeZone = "UTC"): string {
+export function practiceReturnText(value: string, now: Date, timeZone = learnerTimeZone()): string {
   const at = new Date(value);
   if (Number.isNaN(at.getTime())) return relativeReturnText(value, now);
   const deltaMs = at.getTime() - now.getTime();
   if (deltaMs <= RETURN_IMMINENT_MS) return "later today";
   const dayDiff = Math.round(
-    (Date.parse(`${zonedDayKey(at, timeZone)}T00:00:00.000Z`) - Date.parse(`${zonedDayKey(now, timeZone)}T00:00:00.000Z`)) / (24 * 60 * 60 * 1000),
+    (Date.parse(`${dayIn(at, timeZone)}T00:00:00.000Z`) - Date.parse(`${dayIn(now, timeZone)}T00:00:00.000Z`)) / (24 * 60 * 60 * 1000),
   );
   if (dayDiff <= 0) return "later today";
   return dayDiff === 1 ? "tomorrow" : `in ${dayDiff} days`;

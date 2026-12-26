@@ -140,11 +140,6 @@ export function isBrandNew(word: StoredWord): boolean {
   );
 }
 
-export function brandNewToday(words: readonly StoredWord[], now: Date): number {
-  const day = now.toISOString().slice(0, 10);
-  return words.filter((word) => isBrandNew(word) && word.introducedOn === day).length;
-}
-
 export function dailyLearnAllowance(
   ctx: Pick<PriorityContext, "brandNewToday" | "reviewBacklog" | "accuracy">,
 ): number {

@@ -6,6 +6,9 @@ import type { AppConfig } from "../config";
 import { AiDisabledError, BudgetExhaustedError, ConflictError, UnauthorizedError } from "../errors";
 import { asrCostMicros } from "../models/prices";
 import type { SpeechStreamFundingSource, SpeechStreamProviderId } from "../models/speech-stream-provider";
+import { normalizeProviderAudioUsage } from "../usage";
+import { recordModelUsage } from "../usage/counter";
+import { usagePriceForProviderModel } from "../usage/prices";
 
 export const SPEECH_STREAM_ROLE = "dictation_stream_asr";
 export const SPEECH_STREAM_MODEL = "muse-voice-transcribe-1.0";
@@ -22,6 +25,53 @@ export interface SpeechStreamDispatchClaim {
 }
 
 const issuedClaims = new WeakSet<object>();
+
+export interface SpeechStreamSessionUsage {
+  learnerId: string;
+  provider: SpeechStreamProviderId;
+  model: string;
+  // Speech sent to the provider.
+  audioSeconds: number;
+  // How long the connection was open. Some providers bill this time instead.
+  connectedSeconds: number;
+  // False when the session broke or was cancelled before its final text.
+  answered: boolean;
+  // The provider got no speech or refused the key, so the known price is zero.
+  unbilled?: boolean;
+  // The operation in Usage; a live dictation unless a key is being tested.
+  role?: string;
+}
+
+export function billsConnectionTime(provider: SpeechStreamProviderId, model: string): boolean {
+  return usagePriceForProviderModel(provider, model)?.audio?.billedTime === "connection";
+}
+
+// One live session is one request in Usage, however many ten-second blocks it
+// reserved. A session without a final text keeps its duration, but nobody
+// knows what the provider charged for it, so its price stays unknown.
+export function recordSpeechStreamUsage(
+  session: SpeechStreamSessionUsage,
+  deps: { db: DatabaseSync; now: Date },
+): void {
+  const price = usagePriceForProviderModel(session.provider, session.model);
+  const billedSeconds = session.unbilled ? 0
+    : billsConnectionTime(session.provider, session.model) ? session.connectedSeconds : session.audioSeconds;
+  const usage = normalizeProviderAudioUsage(
+    "audio", { audioSeconds: billedSeconds }, session.answered || session.unbilled ? price : undefined,
+  );
+  recordModelUsage({
+    learnerId: session.learnerId,
+    provider: session.provider,
+    task: "dictation",
+    model: session.model,
+    role: session.role ?? SPEECH_STREAM_ROLE,
+    usage: usage && { ...usage, audioSeconds: session.audioSeconds },
+    answered: session.answered,
+    measured: false,
+    now: deps.now,
+    db: deps.db,
+  });
+}
 
 // The claim is committed before opening the provider socket or sending audio.
 // Model adapters accept only objects issued by this function, so raw callers

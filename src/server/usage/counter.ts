@@ -90,8 +90,9 @@ export function recordModelUsage(input: ModelUsageInput): void {
     // daily output_tokens plus reasoning_tokens of this table reconcile.
     tx.prepare(`INSERT INTO model_usage_role_daily
       (learner_id, day, provider, model, task, role, requests, answers, measured_responses,
-       fallback_switches, input_tokens, cache_read_tokens, output_tokens, reasoning_tokens)
-      VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?)
+       fallback_switches, input_tokens, cache_read_tokens, output_tokens, reasoning_tokens,
+       audio_seconds, audio_unknown_requests)
+      VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT (learner_id, day, provider, model, task, role) DO UPDATE SET
         requests = requests + 1,
         answers = answers + excluded.answers,
@@ -100,11 +101,14 @@ export function recordModelUsage(input: ModelUsageInput): void {
         input_tokens = input_tokens + excluded.input_tokens,
         cache_read_tokens = cache_read_tokens + excluded.cache_read_tokens,
         output_tokens = output_tokens + excluded.output_tokens,
-        reasoning_tokens = reasoning_tokens + excluded.reasoning_tokens`)
+        reasoning_tokens = reasoning_tokens + excluded.reasoning_tokens,
+        audio_seconds = audio_seconds + excluded.audio_seconds,
+        audio_unknown_requests = audio_unknown_requests + excluded.audio_unknown_requests`)
       .run(input.learnerId, day, input.provider, input.model, input.task, role,
         answered ? 1 : 0, measured ? 1 : 0, fallback ? 1 : 0,
         measuredUsage?.inputTokens ?? 0, measuredUsage?.cacheReadTokens ?? 0,
-        measuredUsage?.totalOutputTokens ?? 0, measuredUsage?.reasoningTokens ?? 0);
+        measuredUsage?.totalOutputTokens ?? 0, measuredUsage?.reasoningTokens ?? 0,
+        usage?.audioSeconds ?? 0, input.task === "dictation" && (usage?.audioSeconds ?? null) === null ? 1 : 0);
   }, input.db ?? getDb());
 }
 
@@ -157,6 +161,9 @@ export interface RoleModelUsageTotal {
   reasoningTokens: number;
   // (input + full output) per measured answer; null when no answer reported counts.
   averageTokens: number | null;
+  // Speech sent, as far as its length is known, and the speech requests of unknown length.
+  audioSeconds: number;
+  audioUnknownRequests: number;
 }
 
 function monthRange(month: string): [string, string] {
@@ -203,7 +210,9 @@ export function readMonthlyRoleModelUsage(
       SUM(input_tokens) AS input_tokens,
       SUM(cache_read_tokens) AS cache_read_tokens,
       SUM(output_tokens) AS output_tokens,
-      SUM(reasoning_tokens) AS reasoning_tokens
+      SUM(reasoning_tokens) AS reasoning_tokens,
+      SUM(audio_seconds) AS audio_seconds,
+      SUM(audio_unknown_requests) AS audio_unknown_requests
     FROM model_usage_role_daily
     WHERE learner_id = ? AND day >= ? AND day < ?
     GROUP BY role, provider
@@ -224,6 +233,8 @@ export function readMonthlyRoleModelUsage(
       outputTokens,
       reasoningTokens: Number(row.reasoning_tokens),
       averageTokens: measuredResponses > 0 ? (inputTokens + outputTokens) / measuredResponses : null,
+      audioSeconds: Number(row.audio_seconds),
+      audioUnknownRequests: Number(row.audio_unknown_requests),
     };
   });
 }

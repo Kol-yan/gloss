@@ -372,6 +372,18 @@ impl SettingsStore {
             file.write_all(&serde_json::to_vec_pretty(&persisted)?)?;
             file.sync_all()?;
         }
+        // Loading a damaged file falls back to defaults. Keep the original
+        // available for recovery before a later save replaces it.
+        match fs::read(&self.path) {
+            Ok(bytes) if serde_json::from_slice::<Settings>(&bytes).is_err() => {
+                let copy = self.path.with_extension("json.corrupt");
+                fs::copy(&self.path, &copy)?;
+                fs::File::open(copy)?.sync_all()?;
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
         fs::rename(&tmp, &self.path)
     }
 }
@@ -633,6 +645,38 @@ mod tests {
         assert_eq!(persisted.check_as_you_type, custom.check_as_you_type);
         assert_eq!(persisted.disabled_programs, custom.disabled_programs);
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_completely_unparsable_file_loads_defaults_and_save_keeps_its_bytes_in_a_corrupt_copy() {
+        let dir = TempStoreDir::new("corrupt-file");
+        fs::create_dir_all(dir.path()).unwrap();
+        // Bytes that are not JSON at all, including invalid UTF-8, so the
+        // preserved copy can only match if it is kept byte for byte.
+        let corrupt = b"{ not json \xff\xfe".to_vec();
+        fs::write(dir.path().join("settings.json"), &corrupt).unwrap();
+
+        let store = SettingsStore::new(dir.path());
+        assert_eq!(store.load(), Settings::default());
+
+        let changed = Settings {
+            check_for_updates: false,
+            appearance: Appearance::Dark,
+            check_shortcut: "Alt+Shift+K".into(),
+            ..Default::default()
+        };
+        store.save(&changed).unwrap();
+
+        assert_eq!(
+            fs::read(dir.path().join("settings.json.corrupt")).unwrap(),
+            corrupt,
+            "the damaged bytes must survive the next save"
+        );
+        let reloaded = store.load();
+        assert_eq!(reloaded.check_shortcut, changed.check_shortcut);
+        assert_eq!(reloaded.appearance, Appearance::Dark);
+        assert!(!reloaded.check_for_updates);
+        assert_eq!(reloaded.server_url, DEFAULT_SERVER_URL);
     }
 
     #[test]

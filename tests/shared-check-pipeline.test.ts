@@ -196,6 +196,26 @@ describe("sentence check session", () => {
     expect(take(session, sample.text).sentences).toHaveLength(3);
   });
 
+  it("counts a pause only when the promised wait is over, and stops after three", () => {
+    const session = new SentenceCheckSession();
+    const text = "She go to school.";
+    // Asked once a minute during a promise of ten minutes: none of it counts.
+    for (let minute = 0; minute < 10; minute += 1) {
+      const batch = take(session, text);
+      expect(session.isLastAttempt(batch, minute * 60_000)).toBe(false);
+      expect(session.deferForRetry(batch, 600_000, minute * 60_000)).toBe(true);
+    }
+    // The promise is over, and the provider asks to wait again, twice.
+    expect(session.deferForRetry(take(session, text), 700_000, 600_000)).toBe(true);
+    const last = take(session, text);
+    expect(session.isLastAttempt(last, 700_000)).toBe(true);
+    expect(session.deferForRetry(last, 800_000, 700_000)).toBe(false);
+    expect(session.take(text)).toBeNull();
+    // A deliberate retry starts over.
+    session.retryFailed(text);
+    expect(session.deferForRetry(take(session, text), 900_000, 800_000)).toBe(true);
+  });
+
   it("ignores the answer of a batch that was reset or copied", () => {
     const session = new SentenceCheckSession();
     const batch = take(session, sample.text);

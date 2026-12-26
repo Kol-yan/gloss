@@ -803,7 +803,8 @@ describe("cacheHitRateByConnection", () => {
 describe("usage price table", () => {
   it("records unit, source, checked date and explicit status for every model rate", () => {
     for (const [key, price] of Object.entries(USAGE_PRICES)) {
-      const checkedOn = key === "openrouter:meta/muse-ember-1.1" ? "2026-12-24" : "2026-11-17";
+      const checkedOn = key === "openrouter:meta/muse-ember-1.1" ? "2026-12-24"
+        : /^(groq|vercel|soniox|elevenlabs):/.test(key) ? "2026-12-25" : "2026-11-17";
       expect(price.unit).toBe("micro-USD per million tokens");
       for (const rate of Object.values(price.rates)) {
         expect(rate).toMatchObject({
@@ -817,9 +818,9 @@ describe("usage price table", () => {
       }
       if (price.audio) {
         expect(price.audio.unit).toBe("micro-USD per second");
-        expect(price.audio.secondRounding).toBe(price.model === "meta/muse-voice-transcribe-1.0" ? "fractional" : "floor");
+        expect(price.audio.secondRounding).toBe(price.model === "muse-voice-transcribe-1.0" ? "floor" : "fractional");
         expect(price.audio.sourceUrl).toMatch(/^https:\/\//);
-        expect(price.audio.checkedOn).toBe("2026-11-17");
+        expect(price.audio.checkedOn).toBe(checkedOn);
         if (price.audio.status === "unknown") expect(price.audio.microsPerSecond).toBeNull();
         else expect(price.audio.microsPerSecond).toBeGreaterThanOrEqual(0);
       }

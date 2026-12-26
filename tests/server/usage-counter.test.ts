@@ -45,6 +45,8 @@ describe("per-operation usage", () => {
         outputTokens: 300,
         reasoningTokens: 50,
         averageTokens: 2000,
+        audioSeconds: 0,
+        audioUnknownRequests: 0,
       }]);
     } finally {
       temp.cleanup();

@@ -347,6 +347,31 @@ fn scenario_minimal_dispatch() {
     println!("warns={}", log::__counter::warns());
 }
 
+fn scenario_toggle_off_invalidate() {
+    seed_full();
+    tray::build(&app()).expect("tray build");
+    auto_check::reset_events();
+    tauri::fake::fire_menu_event("toggle-app");
+    println!("events={}", auto_check::events());
+}
+
+fn scenario_snooze_invalidate() {
+    seed_full();
+    tray::build(&app()).expect("tray build");
+    auto_check::reset_events();
+    tauri::fake::fire_menu_event("snooze-app");
+    println!("events={}", auto_check::events());
+}
+
+fn scenario_toggle_off_save_failure() {
+    seed_full();
+    tray::build(&app()).expect("tray build");
+    auto_check::reset_events();
+    settings::set_save_fails(true);
+    tauri::fake::fire_menu_event("toggle-app");
+    println!("events={}", auto_check::events());
+}
+
 fn main() {
     tauri::fake::set_app_state(state::state());
     tauri::fake::reset();
@@ -369,6 +394,9 @@ fn main() {
         "retry_build" => scenario_retry_build(),
         "retry_reverted_content" => scenario_retry_reverted_content(),
         "repeated" => scenario_repeated(),
+        "toggle_off_invalidate" => scenario_toggle_off_invalidate(),
+        "snooze_invalidate" => scenario_snooze_invalidate(),
+        "toggle_off_save_failure" => scenario_toggle_off_save_failure(),
         other => println!("unknown_scenario={other}"),
     }
 }
