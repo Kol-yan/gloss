@@ -14,7 +14,12 @@ export function installTips(): void {
     const tip = target instanceof Element ? target.closest(".q")?.querySelector<HTMLElement>(".tb") : null;
     if (tip) tip.hidden = false;
   }
-  document.addEventListener("mouseleave", (event) => showTipOf(event.target), true);
+  document.addEventListener("mouseleave", (event) => {
+    // Hiding a tooltip under the pointer also counts as leaving it. While the
+    // mark keeps the keyboard, Escape has the last word.
+    const mark = event.target instanceof Element ? event.target.closest(".q") : null;
+    if (mark && mark !== document.activeElement) showTipOf(mark);
+  }, true);
   document.addEventListener("focusout", (event) => showTipOf(event.target));
 
   // A "?" near the window edge moves its text sideways so it stays readable.

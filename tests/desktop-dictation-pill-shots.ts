@@ -30,6 +30,7 @@ function arg(name: string, fallback?: string): string {
 const OUT = arg("--out");
 const REFS = arg("--refs");
 const PREFIX = arg("--prefix", "");
+const ONLY = arg("--only", "");
 
 const WINDOW_WIDTH = 440;
 const WINDOW_HEIGHT = 152;
@@ -273,6 +274,80 @@ const ONE_LINE: TextExpectation = { visible: 1, natural: 1, scrolled: false };
 
 const WORDS_FEW = "Please send me the notes from today";
 
+async function keyboardFocus(page: Page, id: number): Promise<void> {
+  const payload = state("recording", WORDS_FEW, { elapsedMs: 5000, level: 0.55 }, id);
+  await deliver(page, payload);
+  await page.evaluate(`(() => {
+    const targets = ["island-transcript", "island-today", "island-elapsed", "island-status"]
+      .map((name) => document.getElementById(name));
+    const counts = new Map();
+    const observer = new MutationObserver((entries) => {
+      for (const entry of entries) counts.set(entry.target, (counts.get(entry.target) || 0) + 1);
+    });
+    for (const target of targets) if (target) observer.observe(target, { childList: true, characterData: true, subtree: true });
+    window.__repeatTextWrites = function() {
+      let total = 0;
+      for (const count of counts.values()) total += count;
+      return { total, disconnect: function() { observer.disconnect(); } };
+    };
+  })()`);
+  await deliver(page, payload);
+  await deliver(page, payload);
+  await deliver(page, payload);
+  const writes = await page.evaluate(`(() => {
+    const state = window.__repeatTextWrites();
+    state.disconnect();
+    return state.total;
+  })()`);
+  if (writes !== 0) throw new Error(`identical meter updates wrote ${writes} live text mutations`);
+
+  await page.evaluate(`(() => {
+    window.__focusProbe = [];
+    document.addEventListener("focusin", function(event) {
+      const active = document.activeElement;
+      window.__focusProbe.push({ type: "in", target: event.target.id, id: active.id, visible: active.matches(":focus-visible"),
+        actionsHidden: document.getElementById("island-actions").getAttribute("aria-hidden"),
+        inert: document.getElementById("island-actions").hasAttribute("inert"),
+        stopHidden: document.getElementById("island-stop").hidden, cancelHidden: document.getElementById("island-cancel").hidden });
+    }, true);
+    document.addEventListener("focusout", function(event) {
+      window.__focusProbe.push({ type: "out", target: event.target.id, related: event.relatedTarget && event.relatedTarget.id });
+    }, true);
+  })()`);
+  await page.keyboard.press("Tab");
+  const groupFocus = await page.evaluate(() => {
+    const active = document.activeElement;
+    return { id: active?.id, focusVisible: active?.matches(":focus-visible") ?? false,
+      insideIsland: document.getElementById("island")?.contains(active) ?? false,
+      instance: active instanceof HTMLElement,
+      actionsHidden: document.getElementById("island-actions")?.getAttribute("aria-hidden"),
+      stopHidden: document.getElementById("island-stop")?.hidden, cancelHidden: document.getElementById("island-cancel")?.hidden,
+      focusEvents: (window as unknown as { __focusProbe: unknown[] }).__focusProbe };
+  });
+  if (groupFocus.id !== "island") throw new Error(`first Tab should reach the named island group, reached ${JSON.stringify(groupFocus)}`);
+  await page.keyboard.press("Tab");
+  const finish = await page.evaluate(() => ({
+    id: document.activeElement?.id,
+    focusVisible: document.activeElement?.matches(":focus-visible") ?? false,
+    insideIsland: document.getElementById("island")?.contains(document.activeElement) ?? false,
+    role: document.getElementById("island")?.getAttribute("role"),
+    label: document.getElementById("island")?.getAttribute("aria-label"),
+    hidden: document.getElementById("island-actions")?.getAttribute("aria-hidden"),
+    inert: document.getElementById("island-actions")?.hasAttribute("inert"),
+    focusEvents: (window as unknown as { __focusProbe: unknown[] }).__focusProbe,
+  }));
+  if (finish.id !== "island-stop" || finish.role !== "group" || finish.label !== "Dictation controls" || finish.hidden !== "false" || finish.inert) {
+    throw new Error(`keyboard focus did not expose the Finish action: ${JSON.stringify({ ...finish, initialGroupFocus: groupFocus })}`);
+  }
+  await page.keyboard.press("Tab");
+  const cancel = await page.evaluate(() => document.activeElement?.id);
+  if (cancel !== "island-cancel") throw new Error(`Tab should reach Cancel, reached ${cancel}`);
+  await page.keyboard.press("Escape");
+  const invokes = await page.evaluate(() => (window as unknown as { __invokes: Array<{ command: string }> }).__invokes.map((item) => item.command));
+  if (invokes.includes("dismiss_dictation_island")) throw new Error("the island webview intercepted native Escape cancellation");
+  console.log(`keyboard focus: Finish and Cancel reachable; text writes on repeat=0; native Escape remains external`);
+}
+
 const SPECS: ShotSpec[] = [
   { name: "no-words", phase: "recording", dark: false, text: NO_TEXT, run: (p, id) => deliver(p, state("recording", "", {}, id)) },
   {
@@ -372,6 +447,20 @@ const SPECS: ShotSpec[] = [
       await speak(p, id, WORDS_FEW, 40);
       await pointer(p, true);
     },
+  },
+  {
+    name: "keyboard-focus",
+    phase: "recording",
+    dark: false,
+    text: ONE_LINE,
+    run: keyboardFocus,
+  },
+  {
+    name: "dark-keyboard-focus",
+    phase: "recording",
+    dark: true,
+    text: ONE_LINE,
+    run: keyboardFocus,
   },
 ];
 
@@ -570,7 +659,9 @@ async function main(): Promise<void> {
     }
 
     const rows: Row[] = [];
-    for (const spec of SPECS) {
+  const selectedSpecs = ONLY ? SPECS.filter((spec) => ONLY.split(",").includes(spec.name)) : SPECS;
+  if (selectedSpecs.length === 0) throw new Error(`no pill shot states match --only=${ONLY}`);
+  for (const spec of selectedSpecs) {
       const page = await open(spec.dark);
       try {
         await spec.run(page, freshId());
@@ -592,6 +683,7 @@ async function main(): Promise<void> {
     }
     writeFileSync(join(OUT, `${PREFIX}pill-sizes.md`), sizesTable(rows));
 
+  if (!ONLY) {
     const takePage = await open(false);
     try {
       const take = await recordTake(takePage);
@@ -600,6 +692,7 @@ async function main(): Promise<void> {
       if (take.failed) failed = true;
     } finally {
       await takePage.close();
+    }
     }
 
     compareHtml = comparePage(rows, shots);

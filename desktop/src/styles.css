@@ -803,6 +803,11 @@ html:has(body.dictation-island) {
   transition: none;
 }
 
+.dictation-island .island:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
 .island-transcript {
   /* The words sit above the row and keep the width the pill grows to, so a
      line never rewraps while the pill is still widening. */

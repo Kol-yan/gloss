@@ -322,7 +322,7 @@ describe("AI pages of the settings window", () => {
 
   it("renders saved settings before loading provider lists and rejects stale list responses", () => {
     const settings = readFileSync("desktop/src/ai-settings.ts", "utf8");
-    expect(settings).toMatch(/view = withProviderModels\(nextView\);[\s\S]*?render\(\);[\s\S]*?void loadProviderModelsForTask\(nextView, task, revision\)/);
+    expect(settings).toMatch(/view = withProviderModels\(nextView\);[\s\S]*?render\([^)]*\);[\s\S]*?void loadProviderModelsForTask\(nextView, task, revision\)/);
     expect(settings).toContain('result = await aiApi.loadProviderModels(provider.id, taskId)');
     expect(settings).toContain('revision !== settingsLoadRevision || page !== "models" || task !== taskId');
     expect(settings).toContain('state: "loading"');
@@ -336,7 +336,7 @@ describe("AI pages of the settings window", () => {
     expect(settings).toContain("fallbackTaskFromSettingsPage(name)");
     expect(settings).toContain("fallbackOpen = true");
     expect(settings).toContain("focusFallbackField(root)");
-    expect(settings).toMatch(/async function refresh\(\)[\s\S]*?render\(\);[\s\S]*?focusFallback = false;/);
+    expect(settings).toMatch(/async function refresh\(\)[\s\S]*?render\([^)]*\);[\s\S]*?focusFallback = false;/);
 
     const focus = vi.fn();
     const scrollIntoView = vi.fn();

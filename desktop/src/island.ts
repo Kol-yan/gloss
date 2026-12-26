@@ -44,6 +44,15 @@ const cancel = byId<HTMLButtonElement>("island-cancel");
 const statusAction = byId<HTMLButtonElement>("island-status-action");
 const statusWhy = byId<HTMLButtonElement>("island-status-why");
 
+// The native window stays non-activating. If keyboard focus is already in
+// this webview, give the pill a named entry point and expose its actions.
+island.tabIndex = 0;
+island.setAttribute("role", "group");
+island.setAttribute("aria-label", "Dictation controls");
+status.setAttribute("role", "status");
+status.setAttribute("aria-live", "polite");
+status.setAttribute("aria-atomic", "true");
+
 let current: IslandState | null = null;
 let receivedEvent = false;
 let dismissTimer: ReturnType<typeof setTimeout> | undefined;
@@ -65,6 +74,21 @@ function tauri(): TauriIslandApi {
   return api;
 }
 
+function setText(node: Element, value: string) {
+  if (node.textContent !== value) node.textContent = value;
+}
+
+function setAttribute(node: Element, name: string, value: string) {
+  if (node.getAttribute(name) !== value) node.setAttribute(name, value);
+}
+
+function clearHiddenText() {
+  if (transcript.hidden) setText(transcript, "");
+  if (today.hidden) setText(today, "");
+  // The same message in the next take is then a new one for a screen reader.
+  if (status.hidden) setText(status, "");
+}
+
 function setOwnUses(state: IslandState) {
   const lines = state.phase === "inserted"
     ? (state.countedWords ?? []).slice(0, 2).flatMap(({ word, useCount }) => {
@@ -73,28 +97,30 @@ function setOwnUses(state: IslandState) {
       return [`✓ ${safeWord} · your own use, ${Math.max(1, Math.min(2, Math.floor(useCount)))} of 2`];
     })
     : [];
-  ownUses.textContent = lines.join("\n");
+  setText(ownUses, lines.join("\n"));
   ownUses.hidden = lines.length === 0;
 }
 
 /** Draws one status line in the pill: dot colour, text, one action, "?". */
 function showStatus(line: StatusLineModel, page: "providers" | "models" | null) {
-  status.textContent = line.text;
+  setText(status, line.text);
   status.dataset.severity = line.severity;
   status.hidden = false;
   statusPage = page;
   statusActionKind = pillActionKind(line.action?.id, page);
   statusAction.hidden = line.action === null;
-  statusAction.textContent = line.action?.label ?? "";
+  setText(statusAction, line.action?.label ?? "");
   statusWhy.hidden = line.reason === "";
-  statusWhy.textContent = line.reason === "" ? "" : "?";
-  statusWhy.setAttribute("title", line.reason);
-  statusWhy.setAttribute("aria-label", `Why: ${line.reason}`);
+  setText(statusWhy, line.reason === "" ? "" : "?");
+  setAttribute(statusWhy, "title", line.reason);
+  setAttribute(statusWhy, "aria-label", `Why: ${line.reason}`);
 }
 
 function actionsShown(): boolean {
   const hasAction = !stop.hidden || !cancel.hidden;
-  return pointerInsideIsland && hasAction;
+  const active = document.activeElement;
+  const keyboardFocused = active instanceof HTMLElement && active.matches(":focus-visible") && island.contains(active);
+  return (pointerInsideIsland || keyboardFocused) && hasAction;
 }
 
 function updateActions() {
@@ -112,7 +138,7 @@ function updateActions() {
 function measureWords(text: string): { width: number; lines: number } {
   if (text.trim().length === 0) return { width: 0, lines: 0 };
   if (text === measuredText) return measured;
-  measure.textContent = text;
+  setText(measure, text);
   const box = measure.getBoundingClientRect();
   measuredText = text;
   measured = { width: box.width, lines: Math.max(1, Math.round(box.height / PILL.lineHeight)) };
@@ -235,21 +261,18 @@ function render(state: IslandState) {
   status.hidden = quiet;
   ownUses.hidden = true;
   today.hidden = true;
-  today.textContent = "";
   transcript.hidden = true;
-  transcript.textContent = "";
   transcript.classList.remove("interim");
 
   switch (state.phase) {
     case "starting":
     case "recording": {
-      status.textContent = "";
       // Live words appear while speaking. With a live model everything on
       // screen is still being recognized, hence the lighter interim style;
       // an after-stop model shows no text until it finishes.
       if (state.text.trim().length > 0) {
         liveTextRecordingId = state.recordingId;
-        transcript.textContent = state.text;
+        setText(transcript, state.text);
         transcript.hidden = false;
         if (state.mode === "stream") transcript.classList.add("interim");
       } else {
@@ -258,17 +281,17 @@ function render(state: IslandState) {
         // with the first live text and never returns in this take.
         const hint = state.recordingId === liveTextRecordingId ? null : todayWordsLine(state.todayWords);
         if (hint !== null) {
-          today.textContent = hint;
+          setText(today, hint);
           today.hidden = false;
         }
       }
-      elapsed.textContent = formatDuration(state.elapsedMs);
+      setText(elapsed, formatDuration(state.elapsedMs));
       const remaining = state.maxDurationSeconds - state.elapsedMs / 1000;
       if (state.maxDurationSeconds > 0 && remaining <= 30 && remaining >= 0) {
-        limit.textContent = formatDuration(Math.ceil(remaining) * 1000);
+        setText(limit, formatDuration(Math.ceil(remaining) * 1000));
         limit.hidden = false;
       } else {
-        limit.textContent = "";
+        setText(limit, "");
         limit.hidden = true;
       }
       const level = Number.isFinite(state.level) ? Math.max(0, Math.min(1, state.level)) : 0;
@@ -279,9 +302,8 @@ function render(state: IslandState) {
       break;
     }
     case "processing":
-      status.textContent = "";
       if (state.text.trim().length > 0) {
-        transcript.textContent = state.text;
+        setText(transcript, state.text);
         transcript.hidden = false;
       }
       break;
@@ -298,7 +320,7 @@ function render(state: IslandState) {
       const reason = detail.length > 0 ? detail : state.text;
       const presentation = pillStatus(reason);
       if (state.text.trim().length > 0 && detail.length > 0) {
-        transcript.textContent = state.text;
+        setText(transcript, state.text);
         transcript.hidden = false;
       }
       showStatus(presentation.line, presentation.page);
@@ -307,6 +329,7 @@ function render(state: IslandState) {
     }
     case "cancelled":
       // The person pressed Esc or Cancel: the pill just goes away.
+      clearHiddenText();
       dismissNow(state);
       return;
     case "inserted":
@@ -314,6 +337,7 @@ function render(state: IslandState) {
       // person used one of their learning words.
       setOwnUses(state);
       if (ownUses.hidden) {
+        clearHiddenText();
         dismissNow(state);
         return;
       }
@@ -323,6 +347,9 @@ function render(state: IslandState) {
       break;
   }
 
+  // A blank/new take must not leave the previous transcript in a hidden node.
+  // setText avoids repeated mutations while the live meter keeps updating.
+  clearHiddenText();
   updateActions();
   if (delay === undefined) clearTimeout(dismissTimer);
   else scheduleDismiss(state, delay);
@@ -342,6 +369,23 @@ function receive(next: IslandState) {
 // arrive first.
 island.addEventListener("pointerenter", () => setPointerInside(true));
 island.addEventListener("pointerleave", () => setPointerInside(false));
+island.addEventListener("focusin", () => {
+  // WebKit can update :focus-visible after focusin. Read it once focus settles
+  // so Tab exposes the actions before the next key press.
+  Promise.resolve().then(() => {
+    updateActions();
+    if (current) layout(current);
+  });
+});
+island.addEventListener("focusout", (event) => {
+  // focusout fires before the next element becomes active during Tab. Read the
+  // settled target so tabbing between the pill and its buttons never flickers.
+  if (event.relatedTarget instanceof Node && island.contains(event.relatedTarget)) return;
+  queueMicrotask(() => {
+    updateActions();
+    if (current) layout(current);
+  });
+});
 
 // The app hides the window after a take; the next take must not show the
 // old pill for a frame before its first state arrives.

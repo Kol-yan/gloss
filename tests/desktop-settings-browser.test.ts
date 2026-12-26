@@ -4,7 +4,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { chromium, type BrowserContext, type Page } from "@playwright/test";
+import { chromium, expect as expectBrowser, type BrowserContext, type Page } from "@playwright/test";
 import { buildSync } from "esbuild";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
@@ -21,6 +21,10 @@ const listeners = {};
 window.__calls = [];
 window.__chosen = null;
 window.__refuse = {};
+window.__holdLanguageSave = false;
+window.__resolveLanguageSave = null;
+window.__holdKeySave = false;
+window.__resolveKeySave = null;
 window.__overview = Object.assign({
   os: "macos", version: "0.1.0-alpha.1", build: "12", engineVersion: "0.1.0-alpha.1", engineProblem: null,
   accessibility: "granted", accessSection: "Accessibility", microphone: "granted", inputMonitoring: "on",
@@ -36,14 +40,19 @@ window.__publish = (change) => {
   (listeners.overview || []).forEach((run) => run({ payload: structuredClone(window.__overview) }));
 };
 const model = { provider: "groq", providerName: "Groq", model: "m", name: "Model", recommended: true, phrase: "", tooltip: "", preview: false, mode: null, checked: true };
-const task = { models: [model], allModels: [model], fallbackModels: [], selected: { provider: "groq", model: "m" }, backup: null };
+const second = { ...model, model: "n", name: "Second model" };
+const task = { models: [model, second], allModels: [model, second], fallbackModels: [], selected: { provider: "groq", model: "m" }, backup: null };
 const answers = {
-  "/api/ai-settings": { providers: [{ id: "groq", name: "Groq", group: "Text", recommended: true, serves: "Text", phrase: "", tooltip: "", keyAdded: true, more: false, keyPage: "" }],
+  "/api/ai-settings": { providers: [
+    { id: "groq", name: "Groq", group: "Text", recommended: true, serves: "Text", phrase: "", tooltip: "", keyAdded: true, more: false, keyPage: "" },
+    { id: "meta", name: "Meta", group: "Text", recommended: false, serves: "Text", phrase: "Models", tooltip: "", keyAdded: false, more: true, keyPage: "",
+      options: [{ id: "zero_retention", label: "Keep no records", about: "Only this provider receives this setting.", on: false }] },
+  ],
     tasks: { dictation: task, writing: task, practice: task, answers: task } },
   "/api/ai-settings/usage": { month: "2026-12", answeredFromMemory: 3,
     rows: [{ provider: "groq", providerName: "Groq", costMicros: 730000, requests: 9, priceUnknown: false, unpricedRequests: 0 }],
     tasks: [{ task: "writing", costMicros: 730000, requests: 9, priceUnknown: false, unpricedRequests: 0 }], operations: [] },
-  "/api/ai-settings/check-languages": { languages: ["en"] },
+  "/api/ai-settings/check-languages": { languages: ["en", "fr"] },
   "/api/ai-settings/dictionary": { id: "mac", words: ["Figma"] },
 };
 window.__TAURI__ = {
@@ -59,7 +68,19 @@ window.__TAURI__ = {
     if (command === "login_item_state") return "off";
     if (command === "take_pending_settings_page") return null;
     if (command === "forget_texts") return { status: "done" };
-    if (command === "ai_settings_request") return JSON.stringify(answers[args.path] || { status: "loaded", models: [], nextOffset: null });
+    if (command === "ai_settings_request") {
+      if (args.path === "/api/ai-settings/check-languages" && args.method === "PUT" && window.__holdLanguageSave) {
+        return await new Promise((resolve) => {
+          window.__resolveLanguageSave = () => resolve(JSON.stringify({ languages: JSON.parse(args.body).languages }));
+        });
+      }
+      if (args.path === "/api/ai-settings/keys/meta" && args.method === "PUT" && window.__holdKeySave) {
+        return await new Promise((resolve) => {
+          window.__resolveKeySave = () => resolve(JSON.stringify({ ok: true }));
+        });
+      }
+      return JSON.stringify(answers[args.path] || { status: "loaded", models: [], nextOffset: null });
+    }
     return structuredClone(window.__overview);
   } },
   event: { listen(name, run) { (listeners[name] = listeners[name] || []).push(run); return Promise.resolve(() => {}); } },
@@ -68,6 +89,8 @@ window.__TAURI__ = {
 
 type Stub = {
   __calls: Array<[string, Record<string, unknown> | null]>; __chosen: string | null; __refuse: Record<string, string>;
+  __holdLanguageSave: boolean; __resolveLanguageSave: (() => void) | null;
+  __holdKeySave: boolean; __resolveKeySave: (() => void) | null;
   __overview: { settings: { disabledPrograms: string[] } }; __publish: (change: Record<string, unknown>) => void;
 };
 
@@ -163,8 +186,10 @@ describe.runIf(browserAvailable)("Mac settings in headless Chromium", { timeout:
       await expect.poll(() => blocked(page)).toEqual(["Terminal", "Calendar"]);
       // The keyboard stays where it was, so the next app takes no mouse.
       expect(await page.evaluate(() => document.activeElement?.className)).toContain("app-add");
-      await page.locator('[aria-label="Remove Terminal"]').click();
+      await page.locator('[aria-label="Remove Terminal"]').focus();
+      await page.keyboard.press("Enter");
       expect(await settled(page, "save_disabled_programs", 2)).toEqual({ programs: ["Calendar"] });
+      expect(await page.evaluate(() => (document.activeElement as HTMLElement | null)?.getAttribute("aria-label"))).toBe("Remove Calendar");
       await page.close();
     });
 
@@ -232,6 +257,26 @@ describe.runIf(browserAvailable)("Mac settings in headless Chromium", { timeout:
       expect(await settled(page, "save_disabled_programs", 1)).toEqual({ programs: ["Terminal", "Slack"] });
       await page.close();
     });
+  });
+
+  it("does not restore a removed language's focus after the person moved elsewhere during the save", async () => {
+    const page = await open("general");
+    await page.evaluate(() => { (window as unknown as Stub).__holdLanguageSave = true; });
+    const remove = page.getByRole("button", { name: "Remove French" });
+    await remove.focus();
+    await page.keyboard.press("Enter");
+    const addLanguage = page.getByRole("combobox", { name: "Add a language to check" });
+    await expectBrowser(addLanguage).toBeDisabled();
+    await page.locator("#dictation-enabled").focus();
+    await page.waitForFunction(() => typeof (window as unknown as Stub).__resolveLanguageSave === "function");
+    await page.evaluate(() => {
+      const stub = window as unknown as Stub;
+      stub.__holdLanguageSave = false;
+      stub.__resolveLanguageSave?.();
+    });
+    await expectBrowser(addLanguage).toBeEnabled();
+    expect(await page.evaluate(() => document.activeElement?.id)).toBe("dictation-enabled");
+    await page.close();
   });
 
   describe("General", () => {
@@ -342,6 +387,133 @@ describe.runIf(browserAvailable)("Mac settings in headless Chromium", { timeout:
     expect(facts.text).toBe("Models");
     expect(facts.size).toBeLessThan(facts.title);
     expect(facts.shift).toBe(0);
+    await page.close();
+  });
+
+  it("uses one roving tab stop and arrow navigation for model tasks", async () => {
+    const page = await open("models");
+    const tabs = page.getByRole("tab");
+    await expectBrowser(tabs).toHaveCount(4);
+    await expectBrowser(page.getByRole("tablist")).toBeVisible();
+    await expectBrowser(page.locator('[role="tab"][aria-selected="true"][tabindex="0"]')).toHaveCount(1);
+    await expectBrowser(page.locator('[role="tab"][aria-selected="false"][tabindex="-1"]')).toHaveCount(3);
+    const initial = await page.locator('[role="tab"][aria-selected="true"]').getAttribute("data-task");
+    await page.locator('[role="tab"][aria-selected="true"]').focus();
+    await page.keyboard.press("ArrowRight");
+    expect(await page.evaluate(() => (document.activeElement as HTMLElement | null)?.getAttribute("data-task"))).not.toBe(initial);
+    expect(await page.evaluate(() => (document.activeElement as HTMLElement | null)?.getAttribute("aria-selected"))).toBe("true");
+    await page.keyboard.press("End");
+    expect(await page.evaluate(() => (document.activeElement as HTMLElement | null)?.getAttribute("data-task"))).toBe("answers");
+    await page.keyboard.press("Home");
+    expect(await page.evaluate(() => (document.activeElement as HTMLElement | null)?.getAttribute("data-task"))).toBe("dictation");
+    await page.close();
+  });
+
+  it("makes the model list one tab stop and moves in it with arrows without choosing", async () => {
+    const page = await open("models");
+    const rows = page.locator('#ai-model-card [role="radio"]');
+    await expectBrowser(rows).toHaveCount(2);
+    await expectBrowser(rows.first()).toHaveAttribute("tabindex", "0");
+    await expectBrowser(rows.nth(1)).toHaveAttribute("tabindex", "-1");
+    await rows.first().focus();
+    await page.keyboard.press("ArrowDown");
+    await expectBrowser(rows.nth(1)).toBeFocused();
+    await expectBrowser(rows.nth(1)).toHaveAttribute("aria-checked", "false");
+    await page.keyboard.press("ArrowDown");
+    await expectBrowser(rows.first()).toBeFocused();
+    await page.close();
+  });
+
+  it("walks a provider's menu with arrows and returns to its button on Escape", async () => {
+    const page = await open("providers");
+    const button = page.getByRole("button", { name: "Groq key options" });
+    await button.focus();
+    await page.keyboard.press("Enter");
+    await expectBrowser(button).toBeFocused();
+    await expectBrowser(button).toHaveAttribute("aria-expanded", "true");
+    await page.keyboard.press("ArrowDown");
+    await expectBrowser(page.getByRole("menuitem", { name: "Test" })).toBeFocused();
+    await page.keyboard.press("ArrowUp");
+    await expectBrowser(page.getByRole("menuitem", { name: "Remove" })).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expectBrowser(page.getByRole("menu")).toHaveCount(0);
+    await expectBrowser(button).toBeFocused();
+    await page.close();
+  });
+
+  it("keeps provider dialogs modal and returns focus to the opener on Escape", async () => {
+    const page = await open("providers");
+    const opener = page.getByRole("button", { name: /More text providers/i });
+    await opener.click();
+    const dialog = page.getByRole("dialog", { name: "More text providers" });
+    await expectBrowser(dialog).toBeVisible();
+    const close = dialog.getByRole("button", { name: "Close" });
+    await close.focus();
+    await page.keyboard.press("Shift+Tab");
+    expect(await dialog.evaluate((node) => node.contains(document.activeElement))).toBe(true);
+    await page.keyboard.press("Tab");
+    expect(await page.evaluate(() => (document.activeElement as HTMLElement | null)?.getAttribute("aria-label"))).toBe("Close");
+    await page.keyboard.press("Escape");
+    await expectBrowser(dialog).toBeHidden();
+    expect(await page.evaluate(() => document.activeElement?.textContent?.trim())).toContain("More text providers");
+
+    await opener.click();
+    await page.getByRole("button", { name: "Meta" }).click();
+    const keyDialog = page.getByRole("dialog", { name: "Meta" });
+    const tip = keyDialog.locator(".opt-row .q");
+    await tip.focus();
+    await expectBrowser(tip.locator(".tb")).toBeVisible();
+    // With the pointer resting on the text, hiding it must not show it again.
+    await tip.locator(".tb").hover();
+    await page.keyboard.press("Escape");
+    await expectBrowser(keyDialog).toBeVisible();
+    await expectBrowser(tip.locator(".tb")).toBeHidden();
+    expect(await tip.evaluate((node) => document.activeElement === node)).toBe(true);
+    await page.keyboard.press("Escape");
+    await expectBrowser(keyDialog).toBeHidden();
+    expect(await page.evaluate(() => document.activeElement?.textContent?.trim())).toContain("More text providers");
+    await page.close();
+  });
+
+  it("does not let an old provider save close or steal focus from a newer dialog", async () => {
+    const page = await open("providers");
+    const openMore = page.getByRole("button", { name: /More text providers/i });
+    const openMeta = async () => {
+      await openMore.click();
+      await page.getByRole("button", { name: "Meta" }).click();
+      await expectBrowser(page.getByRole("dialog", { name: "Meta" })).toBeVisible();
+    };
+    await openMeta();
+    await page.locator("#ai-key").fill("fixture-key-old");
+    await page.evaluate(() => { (window as unknown as Stub).__holdKeySave = true; });
+    await page.getByRole("button", { name: "Add" }).click();
+    await page.waitForFunction(() => typeof (window as unknown as Stub).__resolveKeySave === "function");
+    await page.getByRole("button", { name: "Close" }).click();
+    await openMeta();
+    await page.locator("#ai-key").fill("fixture-key-current");
+    await page.locator("#ai-key").evaluate((node) => {
+      const input = node as HTMLInputElement;
+      input.focus();
+      input.setSelectionRange(2, 8);
+    });
+    await page.evaluate(() => {
+      const root = document.getElementById("ai-root")!;
+      const state = window as unknown as { __rootMutations: number; __rootObserver: MutationObserver };
+      state.__rootMutations = 0;
+      state.__rootObserver = new MutationObserver((entries) => { state.__rootMutations += entries.length; });
+      state.__rootObserver.observe(root, { childList: true });
+      const stub = window as unknown as Stub;
+      stub.__holdKeySave = false;
+      stub.__resolveKeySave?.();
+    });
+    await expectBrowser.poll(() => page.evaluate(() => (window as unknown as { __rootMutations: number }).__rootMutations)).toBeGreaterThan(0);
+    await expectBrowser(page.getByRole("dialog", { name: "Meta" })).toBeVisible();
+    expect(await page.locator("#ai-key").inputValue()).toBe("fixture-key-current");
+    expect(await page.locator("#ai-key").evaluate((node) => {
+      const input = node as HTMLInputElement;
+      return { focused: document.activeElement === input, start: input.selectionStart, end: input.selectionEnd };
+    })).toEqual({ focused: true, start: 2, end: 8 });
+    await page.evaluate(() => (window as unknown as { __rootObserver?: MutationObserver }).__rootObserver?.disconnect());
     await page.close();
   });
 
