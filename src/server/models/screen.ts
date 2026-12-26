@@ -2,7 +2,7 @@
 // adds models from the connected providers without exposing credentials.
 import type { DatabaseSync } from "node:sqlite";
 import {
-  sameModelId,
+  ownServerRetention, sameModelId,
   type AiChoice, type AiModelView, type AiProviderView, type AiSettingsView, type AiTask, type AiUsageView,
 } from "@/shared/ai-settings";
 import { getDb } from "../db";
@@ -157,6 +157,7 @@ function providerViews(added: ReadonlySet<string>, stored: readonly StoredKeyInf
     keyAdded: added.has(provider.id),
     more: !provider.visible,
     keyPage: provider.keyPage,
+    data: { text: provider.data.text, page: provider.data.page },
   }));
   views.push({
     id: CUSTOM_PROVIDER,
@@ -169,6 +170,7 @@ function providerViews(added: ReadonlySet<string>, stored: readonly StoredKeyInf
     keyAdded: Boolean(custom),
     more: true,
     keyPage: "",
+    data: { text: ownServerRetention(undefined), page: "" },
   });
   if (localModelsAllowed(getConfig())) {
     views.push({
@@ -178,11 +180,12 @@ function providerViews(added: ReadonlySet<string>, stored: readonly StoredKeyInf
       recommended: false,
       serves: "Text",
       phrase: "Ollama, LM Studio",
-      tooltip: "A model that runs on your own computer. Your text stays there, and nothing is charged.",
+      tooltip: "A model that runs on your own computer. Nothing is charged.",
       keyAdded: Boolean(local),
       more: true,
       keyPage: "",
       addresses: localAddressChoices(getConfig()),
+      data: { text: ownServerRetention(local?.address ?? undefined), page: "" },
       ...(local?.address ? { address: local.address } : {}),
     });
   }

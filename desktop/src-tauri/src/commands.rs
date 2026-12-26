@@ -909,7 +909,8 @@ async fn save_embedded_provider_key(
     Ok(())
 }
 
-const KEY_PAGE_HOSTS: [&str; 11] = [
+/// The hosts of the providers' key pages and data policies in the catalog.
+const KEY_PAGE_HOSTS: [&str; 16] = [
     "console.groq.com",
     "console.soniox.com",
     "elevenlabs.io",
@@ -921,6 +922,11 @@ const KEY_PAGE_HOSTS: [&str; 11] = [
     "cloud.cerebras.ai",
     "console.mistral.ai",
     "platform.deepseek.com",
+    "soniox.com",
+    "ai.google.dev",
+    "www.cerebras.ai",
+    "legal.mistral.ai",
+    "cdn.deepseek.com",
 ];
 
 /// Opens a provider's key page in the browser. `page` is a host and path

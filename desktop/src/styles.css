@@ -2281,6 +2281,31 @@ html:has(body.dictation-island) {
   display: block;
 }
 
+/* This text holds a link: a bridge keeps it open on the way to it. */
+.settings .q.linked:focus-within .tb {
+  display: block;
+}
+
+.settings .q.linked .tb {
+  cursor: default;
+  max-width: 260px;
+}
+
+.settings .q.linked .tb::after {
+  content: "";
+  position: absolute;
+  top: 100%;
+  left: 0;
+  right: 0;
+  height: 14px;
+}
+
+.settings .ai-page .q.linked .tb .link {
+  color: inherit;
+  font-size: inherit;
+  text-decoration: underline;
+}
+
 .settings .q.below .tb {
   top: 150%;
   bottom: auto;
@@ -2654,6 +2679,13 @@ html:has(body.dictation-island) {
   outline: none;
   border-color: var(--accent);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent);
+}
+
+.settings .pop .keeps {
+  margin: 10px 0 0;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--ink-muted);
 }
 
 .settings .popfoot {

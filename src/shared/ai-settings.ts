@@ -34,6 +34,22 @@ export function sameModelId(left: AiChoice, right: AiChoice): boolean {
   return normalizedModelId(left.provider, left.model) === normalizedModelId(right.provider, right.model);
 }
 
+// What a provider keeps, with the page that says so as host and path.
+export interface AiDataPolicy {
+  text: string;
+  page: string;
+}
+
+const OWN_SERVER_KEEPS = "gloss can\u2019t tell what this server keeps.";
+
+/** The line for a server the person named. Only an address of this very
+ * computer earns the promise. */
+export function ownServerRetention(address: string | undefined): string {
+  let host = "";
+  try { host = new URL((address ?? "").trim()).hostname; } catch { /* Not an address yet. */ }
+  return host === "localhost" || host === "[::1]" || /^127(?:\.\d{1,3}){3}$/.test(host) ? "Stays on this Mac." : OWN_SERVER_KEEPS;
+}
+
 export interface AiProviderView {
   id: string;
   name: string;
@@ -54,6 +70,8 @@ export interface AiProviderView {
   // in use now.
   addresses?: AiLocalAddress[];
   address?: string;
+  // Absent on older servers.
+  data?: AiDataPolicy;
 }
 
 export interface AiModelView {

@@ -15,7 +15,7 @@ import { dedupeModels, handlePickerKey, isPresetValue, nextBackupForPrimary, ord
   type PickerModel, type PickerPlacement, type PickerProviderState } from "./model-picker";
 import { fallbackTaskFromSettingsPage } from "../../src/shared/suggestions/ui/fallback-link";
 import { STATUS_GOOD_NEWS_MS } from "../../src/shared/suggestions/ui/status-line";
-import { LOCAL_NO_KEY, LOCAL_PROVIDER, sameModelId, type AiSettingsView, type AiTask, type AiUsageView } from "../../src/shared/ai-settings";
+import { LOCAL_NO_KEY, LOCAL_PROVIDER, ownServerRetention, sameModelId, type AiSettingsView, type AiTask, type AiUsageView } from "../../src/shared/ai-settings";
 
 type Page = "general" | "shortcuts" | "dictionary" | "blocklist" | "models" | "providers" | "usage";
 const PAGES: readonly Page[] = ["general", "shortcuts", "dictionary", "blocklist", "models", "providers", "usage"];
@@ -760,6 +760,17 @@ function onClick(event: Event) {
     case "more-all": if (view) { dialog = { kind: "more-all" }; render(); } break;
     case "onb-continue": leaveStep(); break;
     case "close": closeDialog(); render(); break;
+    case "open-page": {
+      const page = pageAttr ?? "";
+      const owner = dialog?.kind === "add" ? dialog.state : null;
+      const failed = () => {
+        const text = `Could not open this page. Copy https://${page} into your browser.`;
+        if (owner) owner.linkError = text; else loadError = text;
+        render();
+      };
+      void aiApi.openKeyPage(page).then((opened) => { if (!opened) failed(); }, failed);
+      break;
+    }
     case "open-key-page": {
       if (dialog?.kind !== "add") break;
       const state = dialog.state;
@@ -810,6 +821,11 @@ if (root) {
       if (presetError && isPresetValue(presetBox.value)) presetError = null;
       focusPreset = presetBox.closest("#ai-fallback-picker") ? "fallback" : "main";
       render();
+      return;
+    }
+    if ((event.target as HTMLElement).id === "ai-address") {
+      const keeps = root.querySelector("#ai-keeps");
+      if (keeps) keeps.textContent = ownServerRetention((event.target as HTMLInputElement).value);
       return;
     }
     const box = (event.target as HTMLElement).closest<HTMLInputElement>(".model-search");

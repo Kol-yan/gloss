@@ -4,7 +4,7 @@
 import type {
   AiProviderView, AiSettingsView, AiTask, AiUsageOperationRow, AiUsageRow, AiUsageView,
 } from "../../src/shared/ai-settings";
-import { LOCAL_PROVIDER } from "../../src/shared/ai-settings";
+import { LOCAL_PROVIDER, ownServerRetention } from "../../src/shared/ai-settings";
 import { PROBLEM_DOT_HTML, statusLineFor, statusRowHtml, type StatusProblem } from "../../src/shared/suggestions/ui/status-line";
 import { providerIcon } from "./ai-icons";
 import {
@@ -45,6 +45,21 @@ export function logo(provider: string): string {
 // its text downward.
 export function tip(text: string, below = false): string {
   return `<span class="q${below ? " below" : ""}" tabindex="0" role="note" aria-label="${esc(text)}">?<span class="tb" role="tooltip">${esc(text)}</span></span>`;
+}
+
+// What the provider keeps, with the link to its own page. The page opens in
+// the browser through the app, which knows the allowed hosts.
+function dataLine(data: NonNullable<AiProviderView["data"]>): string {
+  return esc(data.text) + (data.page
+    ? ` <button type="button" class="link" data-action="open-page" data-page="${esc(data.page)}">Data policy ↗</button>` : "");
+}
+
+// The "?" of a provider with a key: what it is, then what it keeps. It holds a
+// link, so the text stays open while the pointer or the focus is inside.
+function providerTip(provider: AiProviderView): string {
+  if (!provider.keyAdded || !provider.data) return tip(provider.tooltip);
+  return `<span class="q linked" tabindex="0" role="group" aria-label="About ${esc(provider.name)}">?<span class="tb">` +
+    `${esc(provider.tooltip)} ${dataLine(provider.data)}</span></span>`;
 }
 
 const recommended = (phrase: string) =>
@@ -301,7 +316,7 @@ export function providerRow(provider: AiProviderView, menuOpen: boolean, note: s
           <button type="button" role="menuitem" data-action="remove-key" data-provider="${esc(provider.id)}">Remove</button></div>` : ""}</div>`
     : `<div class="act"><button type="button" class="btn" data-action="add-key" data-provider="${esc(provider.id)}">${local ? "Set up" : "Add key"}</button></div><div></div>`;
   const serves = provider.serves ? `<span class="d">${esc(provider.serves)}</span>` : "";
-  return `<div class="row prow${failing ? " has-problem" : ""}"><div class="mi">${logo(provider.id)}<div class="mname"><span class="pname">${esc(provider.name)}${label}${failing ? "" : tip(provider.tooltip)}</span>${serves}</div></div>${right}</div>`;
+  return `<div class="row prow${failing ? " has-problem" : ""}"><div class="mi">${logo(provider.id)}<div class="mname"><span class="pname">${esc(provider.name)}${label}${failing ? "" : providerTip(provider)}</span>${serves}</div></div>${right}</div>`;
 }
 
 export interface ProvidersState {
@@ -364,6 +379,7 @@ export function renderAddKey(provider: AiProviderView, state: AddKeyState): stri
       <label class="f" for="ai-key">API key</label>
       <input id="ai-key" class="mono" type="password" name="key" autocomplete="off" spellcheck="false" value="${esc(state.key ?? "")}" placeholder="${esc(PLACEHOLDERS[provider.id] ?? "Paste the key")}" />
       <p class="error" role="alert" id="ai-key-error">${state.error ? esc(state.error) : ""}</p>
+      ${provider.data ? `<p class="keeps">${dataLine(provider.data)}</p>` : ""}
       <div class="popfoot">${provider.keyPage
       ? `<button type="button" class="link" data-action="open-key-page" data-page="${esc(provider.keyPage)}">Get a key on ${esc(provider.keyPage.split("/")[0]!)} ↗</button>` : "<span></span>"}
         <span class="popbtns"><button type="button" class="btn ghost" data-action="close">Cancel</button>
@@ -391,6 +407,7 @@ function renderLocalModel(provider: AiProviderView, state: AddKeyState): string 
       ${presets}
       <label class="f" for="ai-address">Address</label>
       <input id="ai-address" type="text" name="address" inputmode="url" value="${esc(address)}" autocomplete="off" spellcheck="false" />
+      <p class="keeps" id="ai-keeps">${esc(ownServerRetention(address))}</p>
       <div class="f-line"><label class="f" for="ai-model">Model name, optional</label>${tip(LOCAL_MODEL_ABOUT)}</div>
       <input id="ai-model" type="text" name="model" value="${esc(state.model ?? "")}" autocomplete="off" spellcheck="false" />
       <div class="f-line"><label class="f" for="ai-key">Key, optional</label>${tip(LOCAL_KEY_ABOUT)}</div>
