@@ -3,6 +3,7 @@
 import { useMemo } from "react";
 import { WordReason } from "@/components/word-reason";
 import { unassistedMatches, type WritingRange } from "@/lib/expression-matches";
+import { onlyChecked } from "@/shared/writing/checked-text";
 import type { EdgeWord, Expression } from "@/shared/contracts";
 
 export const EDGE_LINE_LABEL = "Try today";
@@ -30,7 +31,7 @@ export function EdgeWordsLine({
 }) {
   const usedNow = useMemo(() => {
     const expressions: Expression[] = words.map((word) => ({ id: word.id, text: word.text, meaning: "", familiarity: "new" }));
-    return new Set(unassistedMatches(text, expressions, assisted).map((match) => match.expression.id));
+    return new Set(unassistedMatches(onlyChecked(text), expressions, assisted).map((match) => match.expression.id));
   }, [words, text, assisted]);
   if (words.length === 0) return null;
   return (

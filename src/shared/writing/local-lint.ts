@@ -1,7 +1,7 @@
 // Turns raw Harper lints into Suggestions. Kept free of any Harper import so it
 // runs on the main thread and in tests; the worker does the actual linting and
 // posts plain RawLint objects back.
-import { englishOffsets } from "./check-languages";
+import { checkedText, mayChange } from "./checked-text";
 import { pastTimeReplacement } from "./past-time-agreement";
 import { touchesMeaning } from "./text";
 import { dictionaryKey, dictionaryKeys } from "./dictionary";
@@ -438,45 +438,6 @@ function ignoredByStructure(token: string): boolean {
 
 type TextRange = { start: number; end: number };
 
-function codeRanges(text: string): TextRange[] {
-  if (!/[`~=;{}<>]/u.test(text) && !/^\s*(?:const|let|var|function|class|interface|type|import|export|return|new|async|await|def|from)\b/mu.test(text)) return [];
-  // Harper can spellcheck Markdown code contents, but those tokens are identifiers or examples.
-  const ranges: TextRange[] = [];
-  const lines = text.split("\n");
-  let offset = 0;
-  let fence: { marker: string; length: number } | undefined;
-
-  for (const line of lines) {
-    const lineEnd = offset + line.length;
-    const fenceMatch = line.match(/^ {0,3}(`{3,}|~{3,})(.*)$/u);
-    if (fence) {
-      ranges.push({ start: offset, end: lineEnd + (lineEnd < text.length ? 1 : 0) });
-      const closing = line.match(/^ {0,3}(`{3,}|~{3,})\s*$/u)?.[1];
-      if (closing && closing[0] === fence.marker && closing.length >= fence.length) fence = undefined;
-    } else if (fenceMatch) {
-      const marker = fenceMatch[1];
-      ranges.push({ start: offset, end: lineEnd + (lineEnd < text.length ? 1 : 0) });
-      fence = { marker: marker[0], length: marker.length };
-    } else if (/^\s*(?:const|let|var|function|class|interface|type|import|export|return|new|async|await|def|from)\b/u.test(line)
-      || /(?:=>|===?|!==?|[{}]|\bconsole\s*\.|;\s*(?:$|[}]))/u.test(line)
-      || /\b[\p{L}_$][\p{L}\p{N}_$]*\s*=\s*[\p{L}_$"'\d([{]/u.test(line)) {
-      ranges.push({ start: offset, end: lineEnd + (lineEnd < text.length ? 1 : 0) });
-    } else {
-      for (const match of line.matchAll(/(`+)(?!`)(.*?)\1(?!`)/gu)) {
-        const start = offset + (match.index ?? 0);
-        ranges.push({ start, end: start + match[0].length });
-      }
-    }
-    offset = lineEnd + 1;
-  }
-
-  return ranges;
-}
-
-function isCodeAt(ranges: readonly TextRange[], start: number, end: number): boolean {
-  return ranges.some((range) => start < range.end && end > range.start);
-}
-
 function ignoredByDictionary(original: string, words: readonly string[]): boolean {
   return dictionaryKeys(words).has(dictionaryKey(original));
 }
@@ -547,13 +508,12 @@ function structuralNoise(text: string, span: TextRange, original: string, lint: 
 
 export function mapLints(text: string, lints: RawLint[], dictionaryWords: readonly string[] = []): Suggestion[] {
   const result: Suggestion[] = [];
-  const code = codeRanges(text);
-  // The rules know English only: other languages would light up as mistakes.
-  const isEnglish = englishOffsets(text);
+  // The rules know English only, so an added language does not matter here.
+  const checked = checkedText(text);
   for (const lint of lints) {
     if (lint.kind !== "Spelling" && !lint.fix) continue;
     const span = resolveSpan(text, lint);
-    if (!span || !isEnglish(span.start)) continue;
+    if (!span) continue;
     const original = text.slice(span.start, span.end);
     const spellingLike = lint.kind === "Spelling" || lint.rule === "SplitWords";
     if (spellingLike && !lint.fix && !lint.candidates?.length) continue;
@@ -566,7 +526,7 @@ export function mapLints(text: string, lints: RawLint[], dictionaryWords: readon
     if (spellingLike || unrelatedWordChoice) {
       // Harper guesses wildly at words glued to punctuation or at unknown
       // strings; a wrong-looking card teaches nothing.
-      if (isCodeAt(code, span.start, span.end) || gluedToPunctuation(text, span.start, span.end)) continue;
+      if (gluedToPunctuation(text, span.start, span.end)) continue;
       if (ignoreSpelling(text, span.start, span.end, original, dictionaryWords)) continue;
       candidates = rankSpellingCandidates(lint, original);
       if (candidates.length === 0) continue;
@@ -587,6 +547,7 @@ export function mapLints(text: string, lints: RawLint[], dictionaryWords: readon
     }
     if (replacement === original) continue;
     const c = widenGluedSpacing(text, { ...span, original, replacement });
+    if (!mayChange(text, checked, c)) continue;
     result.push({
       id: `local-${c.start}-${c.end}-${hash36(`${lint.rule}|${c.replacement}`)}`,
       source: "local",

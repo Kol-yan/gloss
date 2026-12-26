@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { normalizeText, splitSentences } from "@/lib/text";
-import { checkedSentenceStarts, DEFAULT_CHECK_LANGUAGES } from "@/shared/writing/check-languages";
+import { checkedText, mayChange, onlyChecked } from "@/shared/writing/checked-text";
 import { withoutSecrets } from "@/shared/writing/secrets";
 import { matchExpressions, unassistedMatches } from "@/lib/expression-matches";
 import { MAX_LEARNING_EXPRESSIONS, type AppLearningEvent, type AppLearningEventsRequest, type AppLearningEventsResponse, type DictationWordUse, type Expression, type LearningRequest, type LearningResponse, type WritingEvidenceRequest } from "@/shared/contracts";
@@ -89,15 +89,6 @@ function isTextBoundary(text: string, index: number): boolean {
   return !(before >= 0xd800 && before <= 0xdbff && after >= 0xdc00 && after <= 0xdfff);
 }
 
-// Saved expressions are English, so only English sentences go to the model.
-// The rest turns into spaces: offsets in the answer still fit the full text.
-function englishOnly(text: string): string {
-  const positions = splitSentences(text);
-  const english = checkedSentenceStarts(positions, DEFAULT_CHECK_LANGUAGES);
-  return positions.filter(({ start }) => !english.has(start))
-    .reduce((masked, { start, end }) => masked.slice(0, start) + " ".repeat(end - start) + masked.slice(end), text);
-}
-
 export async function learning(learner: Learner, input: LearningRequest, deps: ProofreadDeps = {}): Promise<LearningResponse> {
   const text = normalizeText(input.text);
   if (!text.trim()) throw new InvalidRequestError();
@@ -105,13 +96,18 @@ export async function learning(learner: Learner, input: LearningRequest, deps: P
   // One list for every reader: practice words count here like saved ones.
   const expressions = readMyWords(deps.db ?? getDb(), learner.id, deps.now ?? new Date())
     .filter((word) => !word.mastered).slice(0, MAX_LEARNING_EXPRESSIONS).map(asExpression);
-  // The whole text is searched first, before any of it is taken out.
-  const english = englishOnly(keepsSecrets(learner.id, deps.db) ? withoutSecrets(text) : text);
+  // Saved expressions are English, so only English sentences go to the model.
+  // The rest turns into spaces: offsets in the answer still fit the full text.
+  // The whole text is searched for keys first, before any of it is taken out.
+  const english = onlyChecked(keepsSecrets(learner.id, deps.db) ? withoutSecrets(text) : text);
   if (!expressions.length || !english.trim()) return { suggestions: [], quota: getQuotaUsage(learner, deps).detect };
   const result = await runCheckJob(learner, { ...input, text }, {
     purpose: "learning", quotaKind: "detect", role: LEARNING_ROLE,
     messages: buildLearningMessages(english, expressions), jsonSchema: LEARNING_JSON_SCHEMA,
-    parse: (content) => resolveLearningOutput(content, english, expressions),
+    parse: (content) => {
+      const checked = checkedText(english);
+      return resolveLearningOutput(content, english, expressions)?.filter((fix) => mayChange(english, checked, fix)) ?? null;
+    },
   }, deps);
   return { suggestions: result.suggestions, quota: result.quota };
 }
@@ -125,7 +121,7 @@ export function recordWriting(learner: Learner, input: WritingEvidenceRequest, d
   // text scan must not extend the immediate transaction.
   const expressions = activeExpressions(learner, { db }, MAX_WRITING_EXPRESSIONS);
   const expressionIds = [...new Set(
-    unassistedMatches(text, expressions, input.assistedRanges).map((match) => match.expression.id),
+    unassistedMatches(onlyChecked(text), expressions, input.assistedRanges).map((match) => match.expression.id),
   )];
   if (!expressionIds.length) return { expressionIds };
   return immediate((tx) => {

@@ -6,7 +6,8 @@ import { locateFragment, normalizeText, type Sentence } from "@/lib/text";
 import { sanitizeIpa } from "@/lib/pronunciation";
 import { matchExpressions } from "@/shared/suggestions/expression-matches";
 import type { Suggestion } from "@/shared/contracts";
-import { BASE_CHECK_LANGUAGE, sentencesInLanguages } from "@/shared/writing/check-languages";
+import { BASE_CHECK_LANGUAGE } from "@/shared/writing/check-languages";
+import { sentencesToCheck } from "@/shared/writing/checked-text";
 import { newId } from "../ids";
 import { asExpression, type MyWord } from "../learning/my-words";
 import { normalizeWord } from "../learning/priority/intake";
@@ -44,7 +45,7 @@ export function resolveWordOffers(
   rewrites: readonly Suggestion[],
 ): Suggestion[] {
   if (!offers.length || !words.length) return [];
-  const english = sentencesInLanguages(sentences.map(({ text }) => text), [BASE_CHECK_LANGUAGE]);
+  const english = sentencesToCheck(sentences.map(({ text }) => text), [BASE_CHECK_LANGUAGE]);
   const best = new Map<number, Suggestion>();
   for (const offer of offers) {
     const sentence = sentences[offer.sentence_index];

@@ -70,7 +70,7 @@ test.describe("extension check timing on the virtual clock", () => {
   test("T9: cold focus sends nothing from a filled-in field, and an edit sends only the changed sentence, once", async () => {
     test.setTimeout(60_000);
     const words = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"];
-    const sentences = words.map((word) => `Alpha ${word} bravo charlie delta.`);
+    const sentences = words.map((word) => `We saw ${word} birds near the lake.`);
     const text = sentences.join(" ");
     instance = await startHarness({
       extensionPath: extensionPackage,
@@ -95,7 +95,7 @@ test.describe("extension check timing on the virtual clock", () => {
     await page.clock.runFor(10_000);
     expect(proofreadRequests(instance!)).toEqual([]);
 
-    // A trusted edit at the end of sentence 12 ("delta" -> "deltas", the
+    // A trusted edit at the end of sentence 12 ("lake" -> "lakes", the
     // sentence still ends with its period) arms the dispatch pause.
     await field.evaluate((element) => {
       const input = element as HTMLTextAreaElement;
@@ -106,11 +106,11 @@ test.describe("extension check timing on the virtual clock", () => {
     expect(modelRequests(instance!).length).toBe(0);
     await page.clock.runFor(1);
     await expect.poll(() => modelRequests(instance!).length, { timeout: 15_000 }).toBe(1);
-    expect(bodyOf(modelRequests(instance!)[0]).sentences).toEqual(["Alpha twelve bravo charlie deltas."]);
+    expect(bodyOf(modelRequests(instance!)[0]).sentences).toEqual(["We saw twelve birds near the lakes."]);
     await page.clock.runFor(10_000);
     expect(modelRequests(instance!).length).toBe(1);
     // The other eleven sentences left the page in no request at all.
-    expect(JSON.stringify(instance!.apiRequests)).not.toContain("Alpha one");
+    expect(JSON.stringify(instance!.apiRequests)).not.toContain("We saw one");
   });
 
   test("slowed typing sends exactly one model check after the pause, with all three sentences", async () => {

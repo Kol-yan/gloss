@@ -3,7 +3,7 @@
 // transaction; the reservation and the final write are each atomic.
 import type { DatabaseSync } from "node:sqlite";
 import { hashText, normalizeText, plainSpaces, splitSentences, type Sentence } from "@/lib/text";
-import { sentencesInLanguages } from "@/shared/writing/check-languages";
+import { checkedText, inlineIn, keepsInline, sentencesToCheck } from "@/shared/writing/checked-text";
 import { sentencesWithSecrets } from "@/shared/writing/secrets";
 import { isPresetModel } from "@/shared/ai-settings";
 import { sanitizeIpa } from "@/lib/pronunciation";
@@ -75,15 +75,19 @@ function sentenceMemory(sentences: readonly Sentence[], answers: readonly (Proof
   });
 }
 
-// What this request may ask about: the sentences in the learner's languages
-// without a key or a card number, with plain spaces. The clients decide the same on the device; this keeps an
-// older client from sending the rest to a model. `merge` puts an empty answer
-// in place of every sentence left out.
-function coveredSentences(db: DatabaseSync, learnerId: string, text: string, sentences: readonly Sentence[]) {
+// What this request may ask about: prose in the learner's languages without a
+// key or a card number, with plain spaces. The clients decide the same on the
+// device; this keeps an older client from sending the rest to a model. Sentences
+// named by the client come without the text around them (`alone`). `merge` puts
+// an empty answer in place of every sentence left out.
+function coveredSentences(db: DatabaseSync, learnerId: string, text: string, sentences: readonly Sentence[], alone: boolean) {
   const plain = sentences.map((sentence) => ({ ...sentence, text: plainSpaces(sentence.text) }));
   const held = keepsSecrets(learnerId, db) ? sentencesWithSecrets(text, sentences) : new Set<number>();
-  const covered = sentencesInLanguages(plain.map((sentence) => sentence.text), readCheckLanguages(learnerId, db))
-    .map((chosen, index) => chosen && !held.has(sentences[index]!.start));
+  const languages = readCheckLanguages(learnerId, db);
+  const starts = alone ? null : checkedText(plainSpaces(text), languages).starts;
+  const chosen = starts ? plain.map(({ start }) => starts.has(start))
+    : sentencesToCheck(plain.map((sentence) => sentence.text), languages);
+  const covered = chosen.map((yes, index) => yes && !held.has(sentences[index]!.start));
   return {
     plain,
     heldBack: held.size > 0,
@@ -96,9 +100,11 @@ function coveredSentences(db: DatabaseSync, learnerId: string, text: string, sen
 }
 
 // Fixes are found in the text with plain spaces; the client compares them with
-// the text it holds. Both have the same length.
-function fromText(text: string, suggestions: Suggestion[]): Suggestion[] {
-  return suggestions.map((fix) => ({ ...fix, original: text.slice(fix.start, fix.end) }));
+// the text it holds. Both have the same length. A fix that would change a link
+// or a piece of code is dropped.
+function fromText(text: string, sentences: readonly Sentence[], suggestions: Suggestion[]): Suggestion[] {
+  const inline = inlineIn(sentences);
+  return suggestions.filter((fix) => keepsInline(text, inline, fix)).map((fix) => ({ ...fix, original: text.slice(fix.start, fix.end) }));
 }
 
 export async function proofread(
@@ -189,7 +195,7 @@ async function memoryOnlyProofread(
   }
 
   const started = performance.now();
-  const covered = coveredSentences(db, learner.id, text, sentences);
+  const covered = coveredSentences(db, learner.id, text, sentences, true);
   const words = wordsToOffer(db, learner.id, mode, now);
   const reuse = contexts && planSentenceResults<ProofreadOutput>({
     db, learnerId: learner.id, epoch, ...contexts, now, readOnly: true, factAnswer: emptyProofreadAnswer,
@@ -205,7 +211,7 @@ async function memoryOnlyProofread(
   // Answers from before rewrites are shown as they are; the client may add
   // these sentences to a later request it sends anyway.
   const outdated = covered.plain.flatMap(({ text: sentence }, index) => (reuse?.outdated.has(sentence) ? [index] : []));
-  const resolved = fromText(text, resolveSentenceAnswers(
+  const resolved = fromText(text, sentences, resolveSentenceAnswers(
     covered.plain,
     results.map((answer) => answer ?? emptyProofreadAnswer()),
     mode,
@@ -305,7 +311,7 @@ export async function runCheckJob(
         ? filterDismissedFixes(db, learner.id, job.reuse.sentences,
           asWordOffers(stored, readMyWords(db, learner.id, now)), now)
         : stored.map((suggestion) => ({ ...suggestion, origin: "learning" as const })),
-      ...(job.reuse && coveredSentences(db, learner.id, text, job.reuse.sentences).heldBack ? { heldBack: true } : {}),
+      ...(job.reuse && coveredSentences(db, learner.id, text, job.reuse.sentences, input.sentences !== undefined).heldBack ? { heldBack: true } : {}),
       ...(job.reuse ? checkMemoryState(learner, { ...deps, db }) : {}),
       quota: getQuotaUsage(learner, { db, now })[job.quotaKind],
     };
@@ -323,7 +329,7 @@ export async function runCheckJob(
     access.apiKey === undefined ? "hosted" : "byok", db) : undefined;
   const planned = selection?.primary ?? route;
   const contexts = job.reuse && proofreadContexts(db, learner.id, access.apiKey !== undefined, planned, job.reuse.mode);
-  const covered = job.reuse && coveredSentences(db, learner.id, text, job.reuse.sentences);
+  const covered = job.reuse && coveredSentences(db, learner.id, text, job.reuse.sentences, input.sentences !== undefined);
   const words = job.reuse ? wordsToOffer(db, learner.id, job.reuse.mode, now) : [];
   const reuse = covered && contexts && planSentenceResults<ProofreadOutput>({
     db, learnerId: learner.id, epoch, ...contexts, forceFresh: input.fresh, now: deps.now, factAnswer: emptyProofreadAnswer,
@@ -405,7 +411,7 @@ export async function runCheckJob(
       const answers = covered.merge(await reuse.results());
       requireTextEpoch(learner.id, epoch, db);
       if (!contexts?.stillCurrent() || answers.some((answer) => answer === null)) throw new ConflictError();
-      parsed = fromText(text, resolveSentenceAnswers(covered.plain, answers as ProofreadOutput[], job.reuse.mode, words));
+      parsed = fromText(text, covered.plain, resolveSentenceAnswers(covered.plain, answers as ProofreadOutput[], job.reuse.mode, words));
       memory = sentenceMemory(covered.plain, answers, reuse.facts);
     }
 

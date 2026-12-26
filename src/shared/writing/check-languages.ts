@@ -1,13 +1,13 @@
 // Which languages writing checks cover, and which language a sentence is in.
-// The web editor, the extension, the Mac webview and the server all use this
-// one module, so a client and the server never disagree about a sentence.
+// `checked-text.ts` puts this together with the other reasons to leave a part
+// of a text alone; nothing else asks this module about a sentence.
 //
-// The decision is made per sentence, on the device, before any request.
 // Cyrillic text is told apart by its letters. Languages that share the Latin
-// alphabet are told apart by their most common words; a sentence without such
-// words takes the language of the sentences around it.
+// alphabet are told apart by their most common words. A sentence counts as
+// English only when enough of its words are English ones.
 // Runtime imports stay relative: the desktop build has no "@/" alias.
-import { splitSentences, type Sentence } from "./text";
+import { ENGLISH, englishWeight, looksMisspelled } from "./english-words";
+import { remembered } from "./remembered";
 
 /** English is always checked; it is the language gloss teaches. */
 export const BASE_CHECK_LANGUAGE = "en";
@@ -52,24 +52,10 @@ const LATIN_OR_CYRILLIC = /[\p{Script=Latin}\p{Script=Cyrillic}]/gu;
 const CYRILLIC = /\p{Script=Cyrillic}/u;
 const LATIN = /\p{Script=Latin}/u;
 const WORD = /[\p{L}\p{M}]+(?:['\u2019-][\p{L}\p{M}]+)*/gu;
-// Letters Ukrainian has and Russian does not.
-const UKRAINIAN = /[\u0456\u0457\u0454\u0491]/iu;
+// Letters of other Cyrillic alphabets that Russian does not have.
+const NOT_RUSSIAN = /[\u0400\u0402-\u040f\u0450\u0452-\u045f\u0460-\u04ff]/u;
 
 const words = (list: string): ReadonlySet<string> => new Set(list.split(" "));
-
-// Common words that are hard to mistake for another language. Words shared
-// between languages ("a", "in", "no", "me") are left out on purpose.
-const ENGLISH = words(
-  "the is are am was were be been being of and to for from with at by as it its this that these those they them their there then than "
-  + "you your we our us she he him his her my mine not but or if when what which who whom whose how why where would could should can cannot "
-  + "have has had having do does did done doing will shall may might must get gets got getting go goes went gone going make makes made "
-  + "take takes took give gave say says said tell told see saw know knows knew think thinks thought want wants wanted need needs needed "
-  + "like likes liked look looks work works worked use uses used try tried ask asked feel felt keep let put set because about after before "
-  + "again always never often every some any many much more most other another also only just very really still already yet too here now "
-  + "today tomorrow yesterday please thanks thank sorry hello good better best great nice new old first last next time day week people "
-  + "thing things something anything nothing everything someone everyone one two three with without into over under between while during "
-  + "yes okay sure maybe well dont doesnt didnt isnt wasnt arent cant wont ive id youre thats its hes shes theyre lets",
-);
 
 // English words that other lists hold too. Seen alone they say little, so they
 // count for half: "give me a break" must not read as Spanish.
@@ -96,20 +82,37 @@ const STRONG: Readonly<Record<string, ReadonlySet<string>>> = {
   de: words("danke guten bitte vielen"),
 };
 
-// The languages a sentence reads as. More than one when it fits several
-// equally well; none when it says nothing by itself. "other" is any language
-// that cannot be chosen.
-type Reading = { languages: readonly string[]; weight: number };
+/** What a sentence says about its language.
+ * - `languages`: codes it reads as, several when it fits them equally well.
+ * - `foreign`: enough words, and they are not English ones. Which language it
+ *   is stays open, so a neighbor in a known language may name it.
+ * - `loose`: English words, but none that joins a sentence ("Build deploy.").
+ *   People use such words inside other languages, so neighbors may decide.
+ * - Nothing of these: too little to tell. */
+export type Reading = { languages: readonly string[]; foreign?: boolean; loose?: boolean };
 
-const UNCLEAR: Reading = { languages: [], weight: 0 };
+const UNCLEAR: Reading = { languages: [] };
+const FOREIGN: Reading = { languages: [], foreign: true };
+
+// Share of a sentence that has to be English words. Learners misspell many
+// words, so it is low; words that other languages have too count for half.
+const ENGLISH_SHARE = 0.3;
+const FOREIGN_MIN_WORDS = 3;
 
 function readLatin(tokens: readonly string[], sentence: string): Reading {
   let english = 0;
+  let share = 0;
+  let counted = 0;
   const scores = new Map<string, number>(/[\u00a1\u00bf]/u.test(sentence) ? [["es", 2]] : []);
   let accented = 0;
   // A repeated word says nothing new: "ha ha ha".
   const words = new Set(tokens.map((token) => token === "I" ? token : token.toLowerCase().replace(/\u2019/gu, "'")));
+  const names = new Set(tokens.slice(1).filter((token) => /^\p{Lu}/u.test(token)).map((token) => token.toLowerCase()));
   for (const word of words) {
+    const weight = word.includes("-") ? Math.max(...word.split("-").map(englishWeight)) as 0 | 0.5 | 1 : englishWeight(word);
+    share += weight;
+    // An unknown name or acronym inside a sentence is not a foreign word.
+    if (weight > 0 || !names.has(word)) counted += 1;
     if (word === "I" || ENGLISH.has(word) || /^i'(?:m|d|ll|ve)$|n't$|'(?:s|re|ve|ll)$/u.test(word)) english += 1;
     for (const [language, common] of Object.entries(OTHERS)) {
       if (common.has(word)) scores.set(language, (scores.get(language) ?? 0) + (SHARED.has(word) || ENGLISH.has(word) ? 0.5 : 1));
@@ -127,20 +130,26 @@ function readLatin(tokens: readonly string[], sentence: string): Reading {
     }
   }
   const best = Math.max(0, ...scores.values());
-  if (best >= 2 && best > english) {
-    return { languages: [...scores].filter(([, score]) => score === best).map(([language]) => language), weight: tokens.length };
+  if (best >= 2 && best > english && best >= share * 0.75) {
+    return { languages: [...scores].filter(([, score]) => score === best).map(([language]) => language) };
   }
-  if (english > 0 && english >= best) return { languages: ["en"], weight: tokens.length };
-  // Many accented words and nothing familiar: a language that cannot be chosen.
-  if (accented >= 2 && accented * 3 >= tokens.length) return { languages: ["other"], weight: tokens.length };
+  const enough = () => share >= 1 && share >= counted * ENGLISH_SHARE;
+  // Only a sentence with few known words is searched for misspelled ones.
+  if (!enough() && accented === 0) {
+    for (const word of words) if (englishWeight(word) === 0 && looksMisspelled(word)) share += 0.75;
+  }
+  if (enough()) return { languages: ["en"], loose: english === 0 };
+  if (accented >= 2 && accented * 3 >= tokens.length) return FOREIGN;
+  if (counted >= FOREIGN_MIN_WORDS) return FOREIGN;
   return UNCLEAR;
 }
 
-function read(sentence: string): Reading {
+/** Reads one sentence. Links, code and names inside it are taken out before. */
+export const readLanguage = remembered((sentence: string): Reading => {
   const letters = sentence.match(LETTER)?.length ?? 0;
   if (letters === 0) return UNCLEAR;
   const known = sentence.match(LATIN_OR_CYRILLIC)?.length ?? 0;
-  if (known * 2 < letters) return { languages: ["other"], weight: letters / 2 };
+  if (known * 2 < letters) return { languages: ["other"] };
   const tokens = sentence.match(WORD) ?? [];
   const cyrillic = tokens.filter((word) => CYRILLIC.test(word));
   const latin = tokens.filter((word) => !CYRILLIC.test(word) && LATIN.test(word));
@@ -148,75 +157,6 @@ function read(sentence: string): Reading {
   // Mixed alphabets. A foreign word or a name does not change the language of
   // an English sentence, and English terms do not make Russian text English.
   const latinReading = readLatin(latin, sentence);
-  const readsAsLatin = latin.length > cyrillic.length
-    && (latinReading.languages.length > 0 || (!CYRILLIC.test(tokens[0] ?? "") && cyrillic.length * 3 < tokens.length));
-  if (readsAsLatin) return latinReading.languages.length > 0 ? latinReading : { languages: ["en"], weight: latin.length };
-  return { languages: [cyrillic.some((word) => UKRAINIAN.test(word)) ? "other" : "ru"], weight: tokens.length };
-}
-
-// How far an unclear sentence looks for a neighbor with a clear language.
-const NEIGHBOR_DISTANCE = 2;
-
-// The languages each sentence of one text reads as, in order. A sentence that
-// is clear by itself gets the same answer in any surroundings, so the server can
-// repeat the decision for a single batch. An unclear one follows its neighbors,
-// then the rest of the text, then English.
-function sentenceLanguages(sentences: readonly string[]): (readonly string[])[] {
-  const readings = sentences.map(read);
-  const totals = new Map<string, number>();
-  for (const { languages: found, weight } of readings) {
-    for (const language of found) totals.set(language, (totals.get(language) ?? 0) + weight / found.length);
-  }
-  const main = [...totals].sort((a, b) => b[1] - a[1])[0]?.[0] ?? BASE_CHECK_LANGUAGE;
-  const near = (index: number, step: number): readonly string[] | null => {
-    for (let distance = 1; distance <= NEIGHBOR_DISTANCE; distance += 1) {
-      const found = readings[index + step * distance]?.languages;
-      if (found?.length) return found;
-    }
-    return null;
-  };
-  return readings.map(({ languages: own }, index) => {
-    if (own.length > 0) return own;
-    const before = near(index, -1);
-    const after = near(index, 1);
-    const agreed = before && after ? before.filter((language) => after.includes(language)) : before ?? after ?? [];
-    return agreed.length > 0 ? agreed : [main];
-  });
-}
-
-/** For each sentence of one text, in order: is it in one of the chosen languages? */
-export function sentencesInLanguages(sentences: readonly string[], languages: readonly string[]): boolean[] {
-  return sentenceLanguages(sentences).map((found) => found.some((language) => languages.includes(language)));
-}
-
-/**
- * The languages of `text` that stay unchecked because nobody chose them, in
- * order of appearance: codes, "other" for a language that cannot be chosen, and
- * null for a sentence that fits several.
- */
-export function leftOutLanguages(text: string, languages: readonly string[]): Array<string | null> {
-  const out = new Set<string | null>();
-  for (const found of sentenceLanguages(splitSentences(text).map((sentence) => sentence.text))) {
-    if (found.some((language) => languages.includes(language))) continue;
-    const choices = found.filter((language) => CHECK_LANGUAGES.some(({ code }) => code === language));
-    out.add(choices.length === 1 ? choices[0] : choices.length === 0 ? "other" : null);
-  }
-  return Array.from(out);
-}
-
-/** The sentences of `text` in one of the chosen languages, by start offset. */
-export function checkedSentenceStarts(positions: readonly Sentence[], languages: readonly string[]): Set<number> {
-  const inside = sentencesInLanguages(positions.map(({ text }) => text), languages);
-  return new Set(positions.filter((_, index) => inside[index]).map(({ start }) => start));
-}
-
-/** Whether the rule checker, which only knows English, may speak about `start`. */
-export function englishOffsets(text: string): (start: number) => boolean {
-  const positions = splitSentences(text);
-  const starts = checkedSentenceStarts(positions, DEFAULT_CHECK_LANGUAGES);
-  if (starts.size === positions.length) return () => true;
-  return (offset) => {
-    const sentence = positions.filter(({ start }) => start <= offset).pop();
-    return !sentence || starts.has(sentence.start);
-  };
-}
+  if (latin.length > cyrillic.length && latinReading.languages.length > 0 && !latinReading.loose) return latinReading;
+  return { languages: [cyrillic.some((word) => NOT_RUSSIAN.test(word)) ? "other" : "ru"] };
+});

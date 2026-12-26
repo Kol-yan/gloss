@@ -1,0 +1,1164 @@
+[
+ {
+  "id": "learner-long-work-email",
+  "kind": "learner",
+  "text": "hello sir i am writing because the delivery form website is not working for our team.\nyesterday i tryed to send the form three times but it always say error on the last page.\nwe need this documents before friday because the customer is waiting in another city.\nplease tell me if you can fix it today or if i must send paper version by post.\nthank you very much and sorry for my bad english.\nkind regards, omar.",
+  "check": [
+   "hello sir i am writing because the delivery form website is not working for our team.",
+   "yesterday i tryed to send the form three times but it always say error on the last page.",
+   "we need this documents before friday because the customer is waiting in another city.",
+   "please tell me if you can fix it today or if i must send paper version by post.",
+   "thank you very much and sorry for my bad english.",
+   "kind regards, omar."
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-long-travel",
+  "kind": "learner",
+  "text": "We arrived in Lisbon late yesterday and the hotel was very small but clean.\nThe man at the reception was friendly and he gave us a map of the old town.\nToday we walked to the river and we ate grilled fish near the bridge.\nMy wife lost her sunglasses on the tram, so we must buy another pair tomorrow.\nNext morning we will take train to Sintra if the weather is good.\nI hope the rain stops because my shoes are already wet.",
+  "check": [
+   "We arrived in Lisbon late yesterday and the hotel was very small but clean.",
+   "The man at the reception was friendly and he gave us a map of the old town.",
+   "Today we walked to the river and we ate grilled fish near the bridge.",
+   "My wife lost her sunglasses on the tram, so we must buy another pair tomorrow.",
+   "Next morning we will take train to Sintra if the weather is good.",
+   "I hope the rain stops because my shoes are already wet."
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-long-cooking",
+  "kind": "learner",
+  "text": "Today I cook chicken soup for my family because my father is sick and he needs hot food.\nFirst I wash the vegetables very good and cut carrot and onion in small pieces.\nThen I put water in big pot and wait until it boil.\nMy sister say soup need more salt but I think it is enough for children.\nWe will eat at seven o clock with fresh bread from bakery near home.\nIf soup taste bad I will add lemon juice and more herbs.",
+  "check": [
+   "Today I cook chicken soup for my family because my father is sick and he needs hot food.",
+   "First I wash the vegetables very good and cut carrot and onion in small pieces.",
+   "Then I put water in big pot and wait until it boil.",
+   "My sister say soup need more salt but I think it is enough for children.",
+   "We will eat at seven o clock with fresh bread from bakery near home.",
+   "If soup taste bad I will add lemon juice and more herbs."
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-long-job-application",
+  "kind": "learner",
+  "text": "Dear Madam I want apply for job as hotel receptionist in your company.\nI worked two years in small hotel in my city and I speak English and French a little.\nI am friendly with guests and I do not have problem with night shift.\nMy computer skills are good and I learn new programs very fast.\nI send my CV and diploma with this message for your checking.\nPlease let me know if I can come for interview next week.",
+  "check": [
+   "Dear Madam I want apply for job as hotel receptionist in your company.",
+   "I worked two years in small hotel in my city and I speak English and French a little.",
+   "I am friendly with guests and I do not have problem with night shift.",
+   "My computer skills are good and I learn new programs very fast.",
+   "I send my CV and diploma with this message for your checking.",
+   "Please let me know if I can come for interview next week."
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-long-medicine",
+  "kind": "learner",
+  "text": "Doctor I have pain in my stomach since three days and I cannot eat normal food.\nYesterday evening I took one pill but pain came back in night.\nI feel tired and sometimes I have fever after lunch.\nPlease tell me what medicine I must buy and what food is forbidden for me.\nI am allergic to nuts and I take vitamins every morning.\nShould I come to your clinic tomorrow morning or go to hospital now",
+  "check": [
+   "Doctor I have pain in my stomach since three days and I cannot eat normal food.",
+   "Yesterday evening I took one pill but pain came back in night.",
+   "I feel tired and sometimes I have fever after lunch.",
+   "Please tell me what medicine I must buy and what food is forbidden for me.",
+   "I am allergic to nuts and I take vitamins every morning.",
+   "Should I come to your clinic tomorrow morning or go to hospital now"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-long-review",
+  "kind": "learner",
+  "text": "I bought this washing machine last month and first week it worked very good \ud83d\ude0a\nAfter that it make terrible noise every time when water finish.\nThe buttons are difficult and the manual is only in one language.\nService man came two times but problem is still here.\nI am very disappointed because I paid almost 600 euro for it.\nNow I must wash clothes by hand until they repair or change machine.",
+  "check": [
+   "I bought this washing machine last month and first week it worked very good \ud83d\ude0a",
+   "After that it make terrible noise every time when water finish.",
+   "The buttons are difficult and the manual is only in one language.",
+   "Service man came two times but problem is still here.",
+   "I am very disappointed because I paid almost 600 euro for it.",
+   "Now I must wash clothes by hand until they repair or change machine."
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-long-homework",
+  "kind": "learner",
+  "text": "My favourite animal is dog because dog is loyal and plays with children.\nI have small dog named Rex and he is three years old.\nEvery morning I give him food and we walk in park near school.\nYesterday he run away from garden and neighbour find him near shop.\nWhen I grow up I want be vet doctor because I love animals.\nDog need love and care every day not only when it is small.",
+  "check": [
+   "My favourite animal is dog because dog is loyal and plays with children.",
+   "I have small dog named Rex and he is three years old.",
+   "Every morning I give him food and we walk in park near school.",
+   "Yesterday he run away from garden and neighbour find him near shop.",
+   "When I grow up I want be vet doctor because I love animals.",
+   "Dog need love and care every day not only when it is small."
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-long-money",
+  "kind": "learner",
+  "text": "Hello bank support I cannot see my money transfer from yesterday afternoon.\nI send 350 dollars to my brother for rent and system say pending still now.\nHis bank is in another country and maybe this is problem?\nPlease check if money lost or if I must wait more days.\nI need this money tomorrow because landlord will come in morning.\nThank you for help and please answer in simple English if possible.",
+  "check": [
+   "Hello bank support I cannot see my money transfer from yesterday afternoon.",
+   "I send 350 dollars to my brother for rent and system say pending still now.",
+   "His bank is in another country and maybe this is problem?",
+   "Please check if money lost or if I must wait more days.",
+   "I need this money tomorrow because landlord will come in morning.",
+   "Thank you for help and please answer in simple English if possible."
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-chat-software-error",
+  "kind": "learner",
+  "text": "i updated app yesterday and now login button does nothing... so annoying \ud83d\ude24 can u fix pls",
+  "check": [
+   "i updated app yesterday and now login button does nothing... so annoying \ud83d\ude24 can u fix pls"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-short-happy",
+  "kind": "learner",
+  "text": "best day ever!!! we won the match 3-1 \ud83c\udfc6\u26bd",
+  "check": [
+   "best day ever!!! we won the match 3-1 \ud83c\udfc6\u26bd"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-no-caps-punct",
+  "kind": "learner",
+  "text": "hello friend i cant come today because my bus is late and phone battery is dead",
+  "check": [
+   "hello friend i cant come today because my bus is late and phone battery is dead"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-support-short",
+  "kind": "learner",
+  "text": "the printer dont work since morning. page jam again and again. pls help",
+  "check": [
+   "the printer dont work since morning. page jam again and again. pls help"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-recipe-short",
+  "kind": "learner",
+  "text": "add olive oil, tomato, salt. cook 10 min. dont burn garlic!!",
+  "check": [
+   "add olive oil, tomato, salt. cook 10 min. dont burn garlic!!"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-todo-list",
+  "kind": "learner",
+  "text": "buy milk and bread\ncall dentist tomorrow\nwash car\nsend documents to accountant",
+  "check": [
+   "buy milk and bread",
+   "call dentist tomorrow",
+   "wash car",
+   "send documents to accountant"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-work-email-short",
+  "kind": "learner",
+  "text": "Hi boss, sorry I am late today. Train broke near station and I waited one hour. I will work until 8 pm for finishing report.",
+  "check": [
+   "Hi boss, sorry I am late today. Train broke near station and I waited one hour. I will work until 8 pm for finishing report."
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-travel-note",
+  "kind": "learner",
+  "text": "Note for trip: passport, charger, blue jacket. Hotel near river, room 214, breakfast from 7. Dont forget Jose number.",
+  "check": [
+   "Note for trip: passport, charger, blue jacket. Hotel near river, room 214, breakfast from 7. Dont forget Jose number."
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-homework-short",
+  "kind": "learner",
+  "text": "Photosynthesis is when plants make food from sun water and air. Without it trees cannot grow strong.",
+  "check": [
+   "Photosynthesis is when plants make food from sun water and air. Without it trees cannot grow strong."
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-review-short",
+  "kind": "learner",
+  "text": "Food was cold and waiter forgot our drinks \ud83d\ude1e Never again. Place maybe nice inside but service very slow.",
+  "check": [
+   "Food was cold and waiter forgot our drinks \ud83d\ude1e Never again. Place maybe nice inside but service very slow."
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-chat-family",
+  "kind": "learner",
+  "text": "mum i will be home at 9 maybe 9:30. dont wait dinner for me, I ate at work with colleagues",
+  "check": [
+   "mum i will be home at 9 maybe 9:30. dont wait dinner for me, I ate at work with colleagues"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-job-short",
+  "kind": "learner",
+  "text": "I am looking for work as driver. I have license 5 years and I know city very good. I can start Monday.",
+  "check": [
+   "I am looking for work as driver. I have license 5 years and I know city very good. I can start Monday."
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-cooking-question",
+  "kind": "learner",
+  "text": "how many minutes need cook rice for 4 peoples? my rice always hard inside \ud83d\ude05",
+  "check": [
+   "how many minutes need cook rice for 4 peoples? my rice always hard inside \ud83d\ude05"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-sport-post",
+  "kind": "learner",
+  "text": "training done \ud83d\udcaa 12 km run today. legs hurt but happy. tomorrow football with team at 6",
+  "check": [
+   "training done \ud83d\udcaa 12 km run today. legs hurt but happy. tomorrow football with team at 6"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-medicine-short",
+  "kind": "learner",
+  "text": "my head hurts since yesterday evening and light make pain worse. should i take aspirin or wait?",
+  "check": [
+   "my head hurts since yesterday evening and light make pain worse. should i take aspirin or wait?"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-money-short",
+  "kind": "learner",
+  "text": "ticket cost 18 euro yesterday but today price 25. why so big change in one day??",
+  "check": [
+   "ticket cost 18 euro yesterday but today price 25. why so big change in one day??"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-software-bug",
+  "kind": "learner",
+  "text": "when I click save button, file disappears. I lose my text every time. version on my laptop is old maybe",
+  "check": [
+   "when I click save button, file disappears. I lose my text every time. version on my laptop is old maybe"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-school-note",
+  "kind": "learner",
+  "text": "Dear teacher, my son was sick yesterday so he did not come to school. Today he feels better and bring homework.",
+  "check": [
+   "Dear teacher, my son was sick yesterday so he did not come to school. Today he feels better and bring homework."
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-social-post",
+  "kind": "learner",
+  "text": "sunset in mountains today was unreal \ud83c\udf04 no filter needed. with my cousin Leyla and old camera",
+  "check": [
+   "sunset in mountains today was unreal \ud83c\udf04 no filter needed. with my cousin Leyla and old camera"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-rental-message",
+  "kind": "learner",
+  "text": "Hello, is apartment still free? I need pet friendly place from June. I work in hospital and pay on time every month.",
+  "check": [
+   "Hello, is apartment still free? I need pet friendly place from June. I work in hospital and pay on time every month."
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-car-problem",
+  "kind": "learner",
+  "text": "car makes strange sound when I turn left. mechanic says maybe wheel problem but I am not sure. price will be big?",
+  "check": [
+   "car makes strange sound when I turn left. mechanic says maybe wheel problem but I am not sure. price will be big?"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-language-class",
+  "kind": "learner",
+  "text": "teacher please repeat grammar rule again because I did not understand past perfect yesterday. examples help me very much",
+  "check": [
+   "teacher please repeat grammar rule again because I did not understand past perfect yesterday. examples help me very much"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-shopping-list",
+  "kind": "learner",
+  "text": "eggs 12\nrice 2 kg\nchicken\nlemons\ncleaning spray - not pink one",
+  "check": [
+   "eggs 12",
+   "rice 2 kg",
+   "chicken",
+   "lemons",
+   "cleaning spray - not pink one"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-correct-travel",
+  "kind": "learner",
+  "text": "The train arrived on time and the station was quiet. We bought coffee and waited for our friends from Krakow.",
+  "check": [
+   "The train arrived on time and the station was quiet. We bought coffee and waited for our friends from Krakow."
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-heavy-grammar",
+  "kind": "learner",
+  "text": "me no understand why this form no accept my name because name with letter from my country and system say wrong",
+  "check": [
+   "me no understand why this form no accept my name because name with letter from my country and system say wrong"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-apology",
+  "kind": "learner",
+  "text": "Sorry I reply late, my laptop broke and all my files gone. I write from phone now so text short.",
+  "check": [
+   "Sorry I reply late, my laptop broke and all my files gone. I write from phone now so text short."
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-event-invite",
+  "kind": "learner",
+  "text": "Party Saturday at my home! Bring salad or juice please, music and games from 5 pm. Come hungry \ud83d\ude04",
+  "check": [
+   "Party Saturday at my home! Bring salad or juice please, music and games from 5 pm. Come hungry \ud83d\ude04"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-lost-item",
+  "kind": "learner",
+  "text": "I left my blue umbrella in cafe near university yesterday. Did somebody took it? I really need it because rain every day.",
+  "check": [
+   "I left my blue umbrella in cafe near university yesterday. Did somebody took it? I really need it because rain every day."
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-study-note",
+  "kind": "learner",
+  "text": "exam tomorrow morning 9 oclock room B12. bring calculator, dictionary is not allowed. I studied chapter 4 and 7 only",
+  "check": [
+   "exam tomorrow morning 9 oclock room B12. bring calculator, dictionary is not allowed. I studied chapter 4 and 7 only"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-pet-post",
+  "kind": "learner",
+  "text": "our cat Milo hide under sofa all day because guests are loud. now he sleep on my homework lol \ud83d\udc31",
+  "check": [
+   "our cat Milo hide under sofa all day because guests are loud. now he sleep on my homework lol \ud83d\udc31"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-price-question",
+  "kind": "learner",
+  "text": "excuse me, how much is this coat in blue color? last week it was on sale and now no discount?",
+  "check": [
+   "excuse me, how much is this coat in blue color? last week it was on sale and now no discount?"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-thanks-message",
+  "kind": "learner",
+  "text": "Thank you so much for your help yesterday! You are kind person and my computer works perfect again \ud83d\ude4f",
+  "check": [
+   "Thank you so much for your help yesterday! You are kind person and my computer works perfect again \ud83d\ude4f"
+  ],
+  "skip": []
+ },
+ {
+  "id": "code-python-fence",
+  "kind": "code",
+  "text": "```python\ndef total_price(items):\n    # Return the final price for every item in the cart.\n    total = 0\n    for item in items:\n        total += item.price * item.count\n    return total\n````",
+  "check": [],
+  "skip": [
+   "```python",
+   "def total_price(items):",
+   "    # Return the final price for every item in the cart.",
+   "    total = 0",
+   "    for item in items:",
+   "        total += item.price * item.count",
+   "    return total",
+   "````"
+  ]
+ },
+ {
+  "id": "code-python-nofence",
+  "kind": "code",
+  "text": "import json\nwith open(\"names.txt\", encoding=\"utf-8\") as handle:\n    for line in handle:\n        print(\"Loaded one name:\", line.strip())",
+  "check": [],
+  "skip": [
+   "import json",
+   "with open(\"names.txt\", encoding=\"utf-8\") as handle:",
+   "    for line in handle:",
+   "        print(\"Loaded one name:\", line.strip())"
+  ]
+ },
+ {
+  "id": "code-js-react",
+  "kind": "code",
+  "text": "export function Avatar({ user }) {\n  // Show the user photo, or a placeholder when it is missing.\n  if (!user.photoUrl) return <div>No photo yet</div>;\n  return <img src={user.photoUrl} alt={user.displayName} />; }",
+  "check": [],
+  "skip": [
+   "export function Avatar({ user }) {",
+   "  // Show the user photo, or a placeholder when it is missing.",
+   "  if (!user.photoUrl) return <div>No photo yet</div>;",
+   "  return <img src={user.photoUrl} alt={user.displayName} />; }"
+  ]
+ },
+ {
+  "id": "code-typescript",
+  "kind": "code",
+  "text": "type Invoice = { id: string; dueDate: string; paid: boolean };\nfunction isOverdue(invoice: Invoice, today: string): boolean {\n  // An unpaid invoice is overdue after its due date.\n  return !invoice.paid && invoice.dueDate < today; }",
+  "check": [],
+  "skip": [
+   "type Invoice = { id: string; dueDate: string; paid: boolean };",
+   "function isOverdue(invoice: Invoice, today: string): boolean {",
+   "  // An unpaid invoice is overdue after its due date.",
+   "  return !invoice.paid && invoice.dueDate < today; }"
+  ]
+ },
+ {
+  "id": "code-php",
+  "kind": "code",
+  "text": "<?php\nfunction greeting(string $name): string {\n    // Greet the visitor by name in a friendly way.\n    return \"Hello, \" . $name . \", welcome back!\";\n}\necho greeting(\"Ana\");",
+  "check": [],
+  "skip": [
+   "<?php",
+   "function greeting(string $name): string {",
+   "    // Greet the visitor by name in a friendly way.",
+   "    return \"Hello, \" . $name . \", welcome back!\";",
+   "}",
+   "echo greeting(\"Ana\");"
+  ]
+ },
+ {
+  "id": "code-csharp",
+  "kind": "code",
+  "text": "using System;\nclass Greeter {\n    static void Main() {\n        // Print a short message for the person at the terminal.\n        Console.WriteLine(\"Please enter your name below.\");\n    } }",
+  "check": [],
+  "skip": [
+   "using System;",
+   "class Greeter {",
+   "    static void Main() {",
+   "        // Print a short message for the person at the terminal.",
+   "        Console.WriteLine(\"Please enter your name below.\");",
+   "    } }"
+  ]
+ },
+ {
+  "id": "code-cpp",
+  "kind": "code",
+  "text": "#include <iostream>\nint main() {\n    // Read two numbers and print their sum for the user.\n    int a = 0, b = 0;\n    std::cin >> a >> b;\n    std::cout << \"The sum is \" << (a + b) << \"\\n\";\n}",
+  "check": [],
+  "skip": [
+   "#include <iostream>",
+   "int main() {",
+   "    // Read two numbers and print their sum for the user.",
+   "    int a = 0, b = 0;",
+   "    std::cin >> a >> b;",
+   "    std::cout << \"The sum is \" << (a + b) << \"\\n\";",
+   "}"
+  ]
+ },
+ {
+  "id": "code-kotlin",
+  "kind": "code",
+  "text": "fun welcome(name: String): String {\n    // Build a welcome line that the main screen can show.\n    return \"Welcome, $name! Your trip starts tomorrow.\"\n}\nprintln(welcome(\"Peter\"))",
+  "check": [],
+  "skip": [
+   "fun welcome(name: String): String {",
+   "    // Build a welcome line that the main screen can show.",
+   "    return \"Welcome, $name! Your trip starts tomorrow.\"",
+   "}",
+   "println(welcome(\"Peter\"))"
+  ]
+ },
+ {
+  "id": "code-swift",
+  "kind": "code",
+  "text": "func label(for hour: Int) -> String {\n    // Decide whether the day part is morning or evening.\n    return hour < 12 ? \"Good morning\" : \"Good evening\"\n}\nprint(label(for: 9))",
+  "check": [],
+  "skip": [
+   "func label(for hour: Int) -> String {",
+   "    // Decide whether the day part is morning or evening.",
+   "    return hour < 12 ? \"Good morning\" : \"Good evening\"",
+   "}",
+   "print(label(for: 9))"
+  ]
+ },
+ {
+  "id": "code-go",
+  "kind": "code",
+  "text": "package main\nimport \"fmt\"\nfunc main() {\n    // Print the names of the people who are present today.\n    names := []string{\"Ana\", \"Ben\", \"Carlos\"}\n    for _, name := range names { fmt.Println(\"Here:\", name) } }",
+  "check": [],
+  "skip": [
+   "package main",
+   "import \"fmt\"",
+   "func main() {",
+   "    // Print the names of the people who are present today.",
+   "    names := []string{\"Ana\", \"Ben\", \"Carlos\"}",
+   "    for _, name := range names { fmt.Println(\"Here:\", name) } }"
+  ]
+ },
+ {
+  "id": "code-rust",
+  "kind": "code",
+  "text": "fn main() {\n    let message = \"The file was saved successfully\";\n    // Write the message to the log and to the console.\n    println!(\"{}\", message); }",
+  "check": [],
+  "skip": [
+   "fn main() {",
+   "    let message = \"The file was saved successfully\";",
+   "    // Write the message to the log and to the console.",
+   "    println!(\"{}\", message); }"
+  ]
+ },
+ {
+  "id": "code-r",
+  "kind": "code",
+  "text": "# Add the two columns and show the average age.\nresult <- data.frame(name = c(\"Ana\", \"Ben\"), score = c(7, 9))\nprint(result)\ncat(\"Average score is ready\\n\")",
+  "check": [],
+  "skip": [
+   "# Add the two columns and show the average age.",
+   "result <- data.frame(name = c(\"Ana\", \"Ben\"), score = c(7, 9))",
+   "print(result)",
+   "cat(\"Average score is ready\\n\")"
+  ]
+ },
+ {
+  "id": "code-lua",
+  "kind": "code",
+  "text": "local function greet(name)\n  -- Greet the player at the start of the game.\n  print(\"Hello, \" .. name .. \"! Ready to play?\")\nend\ngreet(\"Mia\")",
+  "check": [],
+  "skip": [
+   "local function greet(name)",
+   "  -- Greet the player at the start of the game.",
+   "  print(\"Hello, \" .. name .. \"! Ready to play?\")",
+   "end",
+   "greet(\"Mia\")"
+  ]
+ },
+ {
+  "id": "code-ruby",
+  "kind": "code",
+  "text": "def discount(price)\n  # Return the lower price after the sale.\n  price * 0.9; end\nputs \"The new price is #{discount(50)}\"",
+  "check": [],
+  "skip": [
+   "def discount(price)",
+   "  # Return the lower price after the sale.",
+   "  price * 0.9; end",
+   "puts \"The new price is #{discount(50)}\""
+  ]
+ },
+ {
+  "id": "code-sql",
+  "kind": "code",
+  "text": "SELECT customer_name, order_date\nFROM orders\nWHERE status = 'waiting for payment'\nORDER BY order_date DESC\nLIMIT 20;",
+  "check": [],
+  "skip": [
+   "SELECT customer_name, order_date",
+   "FROM orders",
+   "WHERE status = 'waiting for payment'",
+   "ORDER BY order_date DESC",
+   "LIMIT 20;"
+  ]
+ },
+ {
+  "id": "code-css",
+  "kind": "code",
+  "text": "/* Make the main heading large, dark and easy to read. */\nh1 {\n  font-size: 2rem;\n  color: #21304a;\n  letter-spacing: 0.02em;\n}",
+  "check": [],
+  "skip": [
+   "/* Make the main heading large, dark and easy to read. */",
+   "h1 {",
+   "  font-size: 2rem;",
+   "  color: #21304a;",
+   "  letter-spacing: 0.02em;",
+   "}"
+  ]
+ },
+ {
+  "id": "code-bash-script",
+  "kind": "code",
+  "text": "#!/usr/bin/env bash\nset -euo pipefail\n# Make a dated folder and copy the report into it.\nmkdir -p \"reports/2026-05\"\ncp report.txt \"reports/2026-05/\"\necho \"Report copied to the new folder\"",
+  "check": [],
+  "skip": [
+   "#!/usr/bin/env bash",
+   "set -euo pipefail",
+   "# Make a dated folder and copy the report into it.",
+   "mkdir -p \"reports/2026-05\"",
+   "cp report.txt \"reports/2026-05/\"",
+   "echo \"Report copied to the new folder\""
+  ]
+ },
+ {
+  "id": "code-diff-and-assembly",
+  "kind": "code",
+  "text": "--- a/labels.txt\n+++ b/labels.txt\n-    label = \"Send the form\"\n+    label = \"Send the completed form\"\n     return label\nmov rax, rbx\nadd rax, 1\njmp done",
+  "check": [],
+  "skip": [
+   "--- a/labels.txt",
+   "+++ b/labels.txt",
+   "-    label = \"Send the form\"",
+   "+    label = \"Send the completed form\"",
+   "     return label",
+   "mov rax, rbx",
+   "add rax, 1",
+   "jmp done"
+  ]
+ },
+ {
+  "id": "data-json",
+  "kind": "data",
+  "text": "{\n  \"city\": \"Lisbon\",\n  \"hotel\": \"Riverside Stay\",\n  \"breakfast_from\": \"07:00\",\n  \"note\": \"Quiet rooms near the old town\"\n}",
+  "check": [],
+  "skip": [
+   "{",
+   "  \"city\": \"Lisbon\",",
+   "  \"hotel\": \"Riverside Stay\",",
+   "  \"breakfast_from\": \"07:00\",",
+   "  \"note\": \"Quiet rooms near the old town\"",
+   "}"
+  ]
+ },
+ {
+  "id": "data-yaml",
+  "kind": "data",
+  "text": "name: Ana trip plan\ndestination: Porto\ndays: 4\npacking:\n  - blue jacket\n  - walking shoes",
+  "check": [],
+  "skip": [
+   "name: Ana trip plan",
+   "destination: Porto",
+   "days: 4",
+   "packing:",
+   "  - blue jacket",
+   "  - walking shoes"
+  ]
+ },
+ {
+  "id": "data-toml-ini",
+  "kind": "data",
+  "text": "[room]\nnumber = 214\nfloor = 2\nwake_up_call = \"06:30\"\n[service]\nroom_cleaning = true",
+  "check": [],
+  "skip": [
+   "[room]",
+   "number = 214",
+   "floor = 2",
+   "wake_up_call = \"06:30\"",
+   "[service]",
+   "room_cleaning = true"
+  ]
+ },
+ {
+  "id": "data-dotenv",
+  "kind": "data",
+  "text": "HOTEL_NAME=Riverside Stay\nCHECK_IN=2026-06-14\nBREAKFAST_START=07:00\nREADME_URL=https://example.com/stay/readme",
+  "check": [],
+  "skip": [
+   "HOTEL_NAME=Riverside Stay",
+   "CHECK_IN=2026-06-14",
+   "BREAKFAST_START=07:00",
+   "README_URL=https://example.com/stay/readme"
+  ]
+ },
+ {
+  "id": "data-csv",
+  "kind": "data",
+  "text": "date,city,hotel,nights,price\n2026-06-14,Lisbon,Riverside Stay,3,240\n2026-06-17,Porto,Harbour Rooms,2,180",
+  "check": [],
+  "skip": [
+   "date,city,hotel,nights,price",
+   "2026-06-14,Lisbon,Riverside Stay,3,240",
+   "2026-06-17,Porto,Harbour Rooms,2,180"
+  ]
+ },
+ {
+  "id": "data-tsv",
+  "kind": "data",
+  "text": "name\tlanguage\tlevel\nAna\tEnglish\tB2\nBen\tGerman\tA1\nCarlos\tSpanish\tC1",
+  "check": [],
+  "skip": [
+   "name\tlanguage\tlevel",
+   "Ana\tEnglish\tB2",
+   "Ben\tGerman\tA1",
+   "Carlos\tSpanish\tC1"
+  ]
+ },
+ {
+  "id": "data-markdown-table",
+  "kind": "data",
+  "text": "| Day | Plan | Time |\n| --- | --- | --- |\n| Monday | Museum visit | 10:00 |\n| Tuesday | River walk | 15:30 |",
+  "check": [],
+  "skip": [
+   "| Day | Plan | Time |",
+   "| --- | --- | --- |",
+   "| Monday | Museum visit | 10:00 |",
+   "| Tuesday | River walk | 15:30 |"
+  ]
+ },
+ {
+  "id": "data-xml-formula",
+  "kind": "data",
+  "text": "<trip city=\"Lisbon\">\n  <hotel name=\"Riverside Stay\"/>\n  <note>Breakfast is served near the garden.</note>\n</trip>\n=SUM(B2:B9)",
+  "check": [],
+  "skip": [
+   "<trip city=\"Lisbon\">",
+   "  <hotel name=\"Riverside Stay\"/>",
+   "  <note>Breakfast is served near the garden.</note>",
+   "</trip>",
+   "=SUM(B2:B9)"
+  ]
+ },
+ {
+  "id": "data-latex",
+  "kind": "data",
+  "text": "\\section{Labour market notes}\nThe survey covers twelve regions and three age groups.\n\\begin{equation} y = a + bx \\end{equation}",
+  "check": [],
+  "skip": [
+   "\\section{Labour market notes}",
+   "The survey covers twelve regions and three age groups.",
+   "\\begin{equation} y = a + bx \\end{equation}"
+  ]
+ },
+ {
+  "id": "log-server",
+  "kind": "log",
+  "text": "2026-05-12 08:01:22 INFO  server started on port 8080\n2026-05-12 08:02:03 WARN  slow response from report service\n2026-05-12 08:02:41 ERROR database connection timed out after 30 seconds",
+  "check": [],
+  "skip": [
+   "2026-05-12 08:01:22 INFO  server started on port 8080",
+   "2026-05-12 08:02:03 WARN  slow response from report service",
+   "2026-05-12 08:02:41 ERROR database connection timed out after 30 seconds"
+  ]
+ },
+ {
+  "id": "log-access",
+  "kind": "log",
+  "text": "127.0.0.1 - - [12/May/2026:09:14:02 +0000] \"GET /rooms HTTP/1.1\" 200 4821\n127.0.0.1 - - [12/May/2026:09:14:05 +0000] \"POST /book HTTP/1.1\" 302 0\n10.0.0.8 - - [12/May/2026:09:15:44 +0000] \"GET /missing HTTP/1.1\" 404 153",
+  "check": [],
+  "skip": [
+   "127.0.0.1 - - [12/May/2026:09:14:02 +0000] \"GET /rooms HTTP/1.1\" 200 4821",
+   "127.0.0.1 - - [12/May/2026:09:14:05 +0000] \"POST /book HTTP/1.1\" 302 0",
+   "10.0.0.8 - - [12/May/2026:09:15:44 +0000] \"GET /missing HTTP/1.1\" 404 153"
+  ]
+ },
+ {
+  "id": "log-stack-python",
+  "kind": "log",
+  "text": "Traceback (most recent call last):\n  File \"app.py\", line 42, in main\n    result = read_report(path)\nValueError: report file has wrong header row",
+  "check": [],
+  "skip": [
+   "Traceback (most recent call last):",
+   "  File \"app.py\", line 42, in main",
+   "    result = read_report(path)",
+   "ValueError: report file has wrong header row"
+  ]
+ },
+ {
+  "id": "log-stack-js",
+  "kind": "log",
+  "text": "TypeError: Cannot read properties of undefined (reading 'name')\n    at showGuest (guest.js:18:11)\n    at Object.<anonymous> (main.js:44:3)",
+  "check": [],
+  "skip": [
+   "TypeError: Cannot read properties of undefined (reading 'name')",
+   "    at showGuest (guest.js:18:11)",
+   "    at Object.<anonymous> (main.js:44:3)"
+  ]
+ },
+ {
+  "id": "log-test-compiler",
+  "kind": "log",
+  "text": "FAILED tests/test_invoice.py::test_total - AssertionError: 12 != 15\nwarning: unused variable total in invoice.c:27\n3 passed, 1 failed, 1 warning in 2.41s",
+  "check": [],
+  "skip": [
+   "FAILED tests/test_invoice.py::test_total - AssertionError: 12 != 15",
+   "warning: unused variable total in invoice.c:27",
+   "3 passed, 1 failed, 1 warning in 2.41s"
+  ]
+ },
+ {
+  "id": "shell-prompt-output",
+  "kind": "shell",
+  "text": "$ ls reports\nmay-summary.txt  april-summary.txt\n$ cat report.txt\nTotal sales in May were higher than in April.",
+  "check": [],
+  "skip": [
+   "$ ls reports",
+   "may-summary.txt  april-summary.txt",
+   "$ cat report.txt",
+   "Total sales in May were higher than in April."
+  ]
+ },
+ {
+  "id": "shell-noprompt",
+  "kind": "shell",
+  "text": "git status\nOn branch main\nnothing to commit, working tree clean\npwd\n/home/user/project",
+  "check": [],
+  "skip": [
+   "git status",
+   "On branch main",
+   "nothing to commit, working tree clean",
+   "pwd",
+   "/home/user/project"
+  ]
+ },
+ {
+  "id": "shell-commands-errors",
+  "kind": "shell",
+  "text": "$ make report\nmake: *** No rule to make target 'report'.  Stop.\n$ mkdir -p out && cp notes.txt out/\n$ echo done",
+  "check": [],
+  "skip": [
+   "$ make report",
+   "make: *** No rule to make target 'report'.  Stop.",
+   "$ mkdir -p out && cp notes.txt out/",
+   "$ echo done"
+  ]
+ },
+ {
+  "id": "shell-output-only",
+  "kind": "shell",
+  "text": "total 48\ndrwxr-xr-x  2 user  staff   64 May 12 09:00 drafts\n-rw-r--r--r--  1 user  staff  812 May 12 09:02 notes.txt",
+  "check": [],
+  "skip": [
+   "total 48",
+   "drwxr-xr-x  2 user  staff   64 May 12 09:00 drafts",
+   "-rw-r--r--r--  1 user  staff  812 May 12 09:02 notes.txt"
+  ]
+ },
+ {
+  "id": "identifier-links",
+  "kind": "identifier",
+  "text": "https://example.com/rooms/214\nhttps://example.com/help/check-in\nwww.example.com/map?hotel=riverside",
+  "check": [],
+  "skip": [
+   "https://example.com/rooms/214",
+   "https://example.com/help/check-in",
+   "www.example.com/map?hotel=riverside"
+  ]
+ },
+ {
+  "id": "identifier-emails-names",
+  "kind": "identifier",
+  "text": "ana@example.com\nben.k@example.net\n@rios_travel\n#lisbon_trip",
+  "check": [],
+  "skip": [
+   "ana@example.com",
+   "ben.k@example.net",
+   "@rios_travel",
+   "#lisbon_trip"
+  ]
+ },
+ {
+  "id": "identifier-ids-hashes",
+  "kind": "identifier",
+  "text": "booking-2026-0514-A7\n9f31c04aa72bd880e1f54c6120ab77d1\norder/88410/item-3",
+  "check": [],
+  "skip": [
+   "booking-2026-0514-A7",
+   "9f31c04aa72bd880e1f54c6120ab77d1",
+   "order/88410/item-3"
+  ]
+ },
+ {
+  "id": "identifier-paths-versions",
+  "kind": "identifier",
+  "text": "docs/trip/packing-list.txt\nsrc/reports/may.csv\nversion 2.14.1\nbuild_20260512.3",
+  "check": [],
+  "skip": [
+   "docs/trip/packing-list.txt",
+   "src/reports/may.csv",
+   "version 2.14.1",
+   "build_20260512.3"
+  ]
+ },
+ {
+  "id": "language-german-noaccents",
+  "kind": "language",
+  "text": "Ich moechte morgen mit dem Zug nach Berlin fahren.\nDer Bahnhof ist weit von meinem Hotel entfernt.\nVielen Dank fuer Ihre Hilfe und die schnelle Antwort.",
+  "check": [],
+  "skip": [
+   "Ich moechte morgen mit dem Zug nach Berlin fahren.",
+   "Der Bahnhof ist weit von meinem Hotel entfernt.",
+   "Vielen Dank fuer Ihre Hilfe und die schnelle Antwort."
+  ]
+ },
+ {
+  "id": "language-spanish-noaccents",
+  "kind": "language",
+  "text": "Manana voy a visitar el museo con mi hermana.\nEl tren sale temprano y tenemos que desayunar rapido.\nMuchas gracias por tu ayuda durante el viaje.",
+  "check": [],
+  "skip": [
+   "Manana voy a visitar el museo con mi hermana.",
+   "El tren sale temprano y tenemos que desayunar rapido.",
+   "Muchas gracias por tu ayuda durante el viaje."
+  ]
+ },
+ {
+  "id": "language-russian-latin",
+  "kind": "language",
+  "text": "Ya zavtra pojdu v biblioteku posle raboty.\nMoya sestra zhivet v drugom gorode i redko zvanit.\nSegodnya holodno, poetomu ya nadevall teployu kurtku.",
+  "check": [],
+  "skip": [
+   "Ya zavtra pojdu v biblioteku posle raboty.",
+   "Moya sestra zhivet v drugom gorode i redko zvanit.",
+   "Segodnya holodno, poetomu ya nadevall teployu kurtku."
+  ]
+ },
+ {
+  "id": "language-ukrainian-latin",
+  "kind": "language",
+  "text": "Zavtra vrantsi ya pojdu do universytetu na pary.\nMoya sestra meshkaye v Kyyevi i pryizhzhae raz na misyats.\nDen duzhe holodnyj, tomu ya vzav tepli rukavychky.",
+  "check": [],
+  "skip": [
+   "Zavtra vrantsi ya pojdu do universytetu na pary.",
+   "Moya sestra meshkaye v Kyyevi i pryizhzhae raz na misyats.",
+   "Den duzhe holodnyj, tomu ya vzav tepli rukavychky."
+  ]
+ },
+ {
+  "id": "language-polish",
+  "kind": "language",
+  "text": "Jutro pojad\u0119 poci\u0105giem do Krakowa odwiedzi\u0107 siostr\u0119.\nPogoda b\u0119dzie s\u0142oneczna, wi\u0119c zabieramy rowery na wycieczk\u0119.\nDzi\u0119kuj\u0119 bardzo za pomoc przy rezerwacji hotelu.",
+  "check": [],
+  "skip": [
+   "Jutro pojad\u0119 poci\u0105giem do Krakowa odwiedzi\u0107 siostr\u0119.",
+   "Pogoda b\u0119dzie s\u0142oneczna, wi\u0119c zabieramy rowery na wycieczk\u0119.",
+   "Dzi\u0119kuj\u0119 bardzo za pomoc przy rezerwacji hotelu."
+  ]
+ },
+ {
+  "id": "language-chinese",
+  "kind": "language",
+  "text": "\u6211\u660e\u5929\u8981\u5750\u706b\u8f66\u53bb\u5317\u4eac\u770b\u6211\u7684\u59d0\u59d0\u3002\n\u4eca\u5929\u5929\u6c14\u6674\u6717\uff0c\u6211\u4eec\u51b3\u5b9a\u53bb\u516c\u56ed\u6563\u6b65\u3002\n\u8c22\u8c22\u4f60\u5e2e\u6211\u9884\u8ba2\u9152\u5e97\u623f\u95f4\u3002",
+  "check": [],
+  "skip": [
+   "\u6211\u660e\u5929\u8981\u5750\u706b\u8f66\u53bb\u5317\u4eac\u770b\u6211\u7684\u59d0\u59d0\u3002",
+   "\u4eca\u5929\u5929\u6c14\u6674\u6717\uff0c\u6211\u4eec\u51b3\u5b9a\u53bb\u516c\u56ed\u6563\u6b65\u3002",
+   "\u8c22\u8c22\u4f60\u5e2e\u6211\u9884\u8ba2\u9152\u5e97\u623f\u95f4\u3002"
+  ]
+ },
+ {
+  "id": "language-turkish",
+  "kind": "language",
+  "text": "Yar\u0131n k\u0131z karde\u015fimi ziyaret etmek i\u00e7in trenle \u0130zmir'e gidece\u011fim.\nBug\u00fcn hava g\u00fcne\u015fli, bu y\u00fczden parka y\u00fcr\u00fcy\u00fc\u015fe \u00e7\u0131k\u0131yoruz.\nOtel rezervasyonu i\u00e7in yard\u0131m\u0131na \u00e7ok te\u015fekk\u00fcr ederim.",
+  "check": [],
+  "skip": [
+   "Yar\u0131n k\u0131z karde\u015fimi ziyaret etmek i\u00e7in trenle \u0130zmir'e gidece\u011fim.",
+   "Bug\u00fcn hava g\u00fcne\u015fli, bu y\u00fczden parka y\u00fcr\u00fcy\u00fc\u015fe \u00e7\u0131k\u0131yoruz.",
+   "Otel rezervasyonu i\u00e7in yard\u0131m\u0131na \u00e7ok te\u015fekk\u00fcr ederim."
+  ]
+ },
+ {
+  "id": "language-portuguese",
+  "kind": "language",
+  "text": "Amanh\u00e3 vou de trem para Lisboa visitar minha irm\u00e3.\nHoje o dia est\u00e1 ensolarado, ent\u00e3o vamos caminhar no parque.\nMuito obrigado pela ajuda com a reserva do hotel.",
+  "check": [],
+  "skip": [
+   "Amanh\u00e3 vou de trem para Lisboa visitar minha irm\u00e3.",
+   "Hoje o dia est\u00e1 ensolarado, ent\u00e3o vamos caminhar no parque.",
+   "Muito obrigado pela ajuda com a reserva do hotel."
+  ]
+ },
+ {
+  "id": "quote-gmail-style-below",
+  "kind": "quote",
+  "text": "Thanks, that arrival time works for us.\nWe will bring the printed booking and meet you near the entrance.\nOn Tue, 12 May 2026 at 09:14, Ana <ana@example.com> wrote:\n> The rooms will be ready after two o'clock.\n> Breakfast is served in the garden room.",
+  "check": [
+   "Thanks, that arrival time works for us.",
+   "We will bring the printed booking and meet you near the entrance."
+  ],
+  "skip": [
+   "On Tue, 12 May 2026 at 09:14, Ana <ana@example.com> wrote:",
+   "> The rooms will be ready after two o'clock.",
+   "> Breakfast is served in the garden room."
+  ]
+ },
+ {
+  "id": "quote-outlook-style",
+  "kind": "quote",
+  "text": "-----Original Message-----\nFrom: Ben <ben@example.com>\nSent: Monday, May 11, 2026 6:20 PM\nTo: Alex <alex@example.com>\nSubject: Room for June\n> Can we keep the quiet room near the garden?\n> I will arrive late on Friday evening.\nYes, the quiet garden room is yours.\nI have noted your late arrival on Friday.",
+  "check": [
+   "Yes, the quiet garden room is yours.",
+   "I have noted your late arrival on Friday."
+  ],
+  "skip": [
+   "-----Original Message-----",
+   "From: Ben <ben@example.com>",
+   "Sent: Monday, May 11, 2026 6:20 PM",
+   "To: Alex <alex@example.com>",
+   "Subject: Room for June",
+   "> Can we keep the quiet room near the garden?",
+   "> I will arrive late on Friday evening."
+  ]
+ },
+ {
+  "id": "quote-apple-style",
+  "kind": "quote",
+  "text": "Perfect, thank you for the train details.\nWe will meet you at the small cafe by the station.\nOn 11 May 2026, at 18:20, Ben <ben@example.com> wrote:\n> The fast train leaves the main station at nine.\n> Your sister can wait inside the cafe.",
+  "check": [
+   "Perfect, thank you for the train details.",
+   "We will meet you at the small cafe by the station."
+  ],
+  "skip": [
+   "On 11 May 2026, at 18:20, Ben <ben@example.com> wrote:",
+   "> The fast train leaves the main station at nine.",
+   "> Your sister can wait inside the cafe."
+  ]
+ },
+ {
+  "id": "quote-reply-after-quote",
+  "kind": "quote",
+  "text": "> Could you move our booking to the following week?\n> The children have exams at school then.\nOf course, I moved your booking to the next week.\nPlease check the new dates in your message.",
+  "check": [
+   "Of course, I moved your booking to the next week.",
+   "Please check the new dates in your message."
+  ],
+  "skip": [
+   "> Could you move our booking to the following week?",
+   "> The children have exams at school then."
+  ]
+ },
+ {
+  "id": "noise-keyboard-mash",
+  "kind": "noise",
+  "text": "asdfghjkl;;; qwertyuiop[] zxcvbnm,./ asdf asdf\n;;;; //// qqqq wwww eeee rrrr tttt",
+  "check": [],
+  "skip": [
+   "asdfghjkl;;; qwertyuiop[] zxcvbnm,./ asdf asdf",
+   ";;;; //// qqqq wwww eeee rrrr tttt"
+  ]
+ },
+ {
+  "id": "noise-no-words",
+  "kind": "noise",
+  "text": ".................... !!!!!! ??????\n12345 67890 **** &&&& ---- ==== 0000",
+  "check": [],
+  "skip": [
+   ".................... !!!!!! ??????",
+   "12345 67890 **** &&&& ---- ==== 0000"
+  ]
+ },
+ {
+  "id": "mixed-prose-code-prose-blank",
+  "kind": "mixed",
+  "text": "I checked the report for May and the numbers look good.\nSales were higher than in April, especially on weekends.\n\nfor row in rows:\n    total += row.amount\nprint(total)\n\nI will send the cleaned file to Ana tonight.",
+  "check": [
+   "I checked the report for May and the numbers look good.",
+   "Sales were higher than in April, especially on weekends.",
+   "I will send the cleaned file to Ana tonight."
+  ],
+  "skip": [
+   "for row in rows:",
+   "    total += row.amount",
+   "print(total)"
+  ]
+ },
+ {
+  "id": "mixed-prose-code-prose-noblank",
+  "kind": "mixed",
+  "text": "Please use the new script for the weekly report.\nIt reads the file and prints one line for each city.\n```bash\npython3 report.py may.csv\n````\nTell me if the output still misses Porto.",
+  "check": [
+   "Please use the new script for the weekly report.",
+   "It reads the file and prints one line for each city.",
+   "Tell me if the output still misses Porto."
+  ],
+  "skip": [
+   "```bash",
+   "python3 report.py may.csv",
+   "````"
+  ]
+ },
+ {
+  "id": "mixed-code-between-prose",
+  "kind": "mixed",
+  "text": "Before you run anything, read the notes in the first folder.\n```python\ndata = load_city(\"Porto\")\nprint(data[\"hotel\"])\n````\nAfter that, tell Ana whether the harbour room is free.",
+  "check": [
+   "Before you run anything, read the notes in the first folder.",
+   "After that, tell Ana whether the harbour room is free."
+  ],
+  "skip": [
+   "```python",
+   "data = load_city(\"Porto\")",
+   "print(data[\"hotel\"])",
+   "````"
+  ]
+ },
+ {
+  "id": "mixed-language-around-english",
+  "kind": "mixed",
+  "text": "Ich freue mich auf unseren Ausflug am Samstag.\nPlease bring the blue jacket and the paper map for the walk.\nWir treffen uns um neun Uhr am Bahnhof.",
+  "check": [
+   "Please bring the blue jacket and the paper map for the walk."
+  ],
+  "skip": [
+   "Ich freue mich auf unseren Ausflug am Samstag.",
+   "Wir treffen uns um neun Uhr am Bahnhof."
+  ]
+ },
+ {
+  "id": "mixed-inline-code-calls",
+  "kind": "mixed",
+  "text": "Call `get_user_name()` before you print the welcome line for each guest.\nThe helper `save_report(path)` writes the May file into the archive folder.",
+  "check": [
+   "Call `get_user_name()` before you print the welcome line for each guest.",
+   "The helper `save_report(path)` writes the May file into the archive folder."
+  ],
+  "skip": [
+   "`get_user_name()`",
+   "`save_report(path)`"
+  ]
+ },
+ {
+  "id": "mixed-inline-path-link",
+  "kind": "mixed",
+  "text": "The packing list is in docs/trip/packing-list.txt and the map is at https://example.com/map.\nPlease open reports/may.csv before our call at ten.",
+  "check": [
+   "The packing list is in docs/trip/packing-list.txt and the map is at https://example.com/map.",
+   "Please open reports/may.csv before our call at ten."
+  ],
+  "skip": [
+   "docs/trip/packing-list.txt",
+   "https://example.com/map",
+   "reports/may.csv"
+  ]
+ }
+]

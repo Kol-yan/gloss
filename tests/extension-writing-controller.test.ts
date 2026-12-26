@@ -2613,7 +2613,7 @@ describe("stale sentence replies", () => {
   it.each([
     { name: "suffix punctuation", before: "Very interest here", after: "Very interest here!" },
     { name: "last-word extension", before: "I like appl now", after: "I like apple now" },
-    { name: "repeated suffix", before: "Ha ha ha", after: "Ha ha ha ha" },
+    { name: "repeated suffix", before: "Very very very", after: "Very very very very" },
   ])("drops a stale reply for $name", async ({ before, after }) => {
     const pending = new Deferred<Message>();
     let checkedText: unknown;

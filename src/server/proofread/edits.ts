@@ -1,7 +1,8 @@
 import { locateFragment, normalizeText, touchesMeaning, type Sentence } from "@/lib/text";
 import { sanitizeIpa } from "@/lib/pronunciation";
 import type { Suggestion } from "@/shared/contracts";
-import { BASE_CHECK_LANGUAGE, sentencesInLanguages } from "@/shared/writing/check-languages";
+import { BASE_CHECK_LANGUAGE } from "@/shared/writing/check-languages";
+import { sentencesToCheck } from "@/shared/writing/checked-text";
 import { correctedText } from "@/shared/suggestions/sentence-groups";
 import { newId } from "../ids";
 import { diffHunks, tokenize, type Hunk } from "./diff";
@@ -67,7 +68,7 @@ export function resolveProofread(
 function resolveRewrites(sentences: Sentence[], rewrites: readonly RawRewrite[], errors: readonly Suggestion[],
   words: readonly MyWord[]): Suggestion[] {
   if (rewrites.length === 0) return [];
-  const english = sentencesInLanguages(sentences.map(({ text }) => text), [BASE_CHECK_LANGUAGE]);
+  const english = sentencesToCheck(sentences.map(({ text }) => text), [BASE_CHECK_LANGUAGE]);
   const seen = new Set<number>();
   return rewrites.flatMap((rewrite) => {
     const sentence = sentences[rewrite.sentence_index];

@@ -1,0 +1,864 @@
+[
+ {
+  "id": "learner-chat-typos",
+  "kind": "learner",
+  "text": "I has went to teh stor yestarday.\nI buyed some bred and milk there.",
+  "check": [
+   "I has went to teh stor yestarday.",
+   "I buyed some bred and milk there."
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-short-sounds-good",
+  "kind": "learner",
+  "text": "Sounds good",
+  "check": [
+   "Sounds good"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-short-thanks-see-you",
+  "kind": "learner",
+  "text": "thx, see u tmrw",
+  "check": [
+   "thx, see u tmrw"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-email-meeting",
+  "kind": "learner",
+  "text": "Dear Parker,\nI am writing about our meeting tomorow.\nCan we move it to Friday morning?\nThank you for your time.\nKind regards,\nHelena",
+  "check": [
+   "Dear Parker,",
+   "I am writing about our meeting tomorow.",
+   "Can we move it to Friday morning?",
+   "Thank you for your time.",
+   "Kind regards,",
+   "Helena"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-note-no-caps",
+  "kind": "learner",
+  "text": "bring the blue folder\ncall dad after work\ndont forget the umbrella",
+  "check": [
+   "bring the blue folder",
+   "call dad after work",
+   "dont forget the umbrella"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-tech-import-json",
+  "kind": "learner",
+  "text": "I import json files every day.",
+  "check": [
+   "I import json files every day."
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-tech-return-book",
+  "kind": "learner",
+  "text": "Return the book, then close the window.",
+  "check": [
+   "Return the book, then close the window."
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-tech-select-table",
+  "kind": "learner",
+  "text": "Select a table from the menu.",
+  "check": [
+   "Select a table from the menu."
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-starts-for",
+  "kind": "learner",
+  "text": "For example, I like tea because it is warm and nice.",
+  "check": [
+   "For example, I like tea because it is warm and nice."
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-starts-if",
+  "kind": "learner",
+  "text": "If you come tomorrow, we will go to the park togeter.",
+  "check": [
+   "If you come tomorrow, we will go to the park togeter."
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-starts-while",
+  "kind": "learner",
+  "text": "While I was cooking, my brother was watching TV.",
+  "check": [
+   "While I was cooking, my brother was watching TV."
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-starts-import",
+  "kind": "learner",
+  "text": "Import the file and check the results after that.",
+  "check": [
+   "Import the file and check the results after that."
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-starts-return",
+  "kind": "learner",
+  "text": "Return to the office after lunch please.",
+  "check": [
+   "Return to the office after lunch please."
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-starts-select",
+  "kind": "learner",
+  "text": "Select the blue option from the list.",
+  "check": [
+   "Select the blue option from the list."
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-starts-print",
+  "kind": "learner",
+  "text": "Print the report before the meeting starts.",
+  "check": [
+   "Print the report before the meeting starts."
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-starts-class",
+  "kind": "learner",
+  "text": "Class begins at nine in the morning every Monday.",
+  "check": [
+   "Class begins at nine in the morning every Monday."
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-starts-let",
+  "kind": "learner",
+  "text": "Let me know when you arrive home, okay?",
+  "check": [
+   "Let me know when you arrive home, okay?"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-starts-make",
+  "kind": "learner",
+  "text": "Make a cup of coffee for your friend, please.",
+  "check": [
+   "Make a cup of coffee for your friend, please."
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-starts-find",
+  "kind": "learner",
+  "text": "Find the key on the table near the door.",
+  "check": [
+   "Find the key on the table near the door."
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-starts-git",
+  "kind": "learner",
+  "text": "git is not hard if you practice a little every day.",
+  "check": [
+   "git is not hard if you practice a little every day."
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-shopping-list",
+  "kind": "learner",
+  "text": "- buy bread\n- call mama\n- send the homework",
+  "check": [
+   "- buy bread",
+   "- call mama",
+   "- send the homework"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-greeting-question",
+  "kind": "learner",
+  "text": "Hello, how are you today?",
+  "check": [
+   "Hello, how are you today?"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-signoff-only",
+  "kind": "learner",
+  "text": "Best regards,\nThomas",
+  "check": [
+   "Best regards,",
+   "Thomas"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-article-comment",
+  "kind": "learner",
+  "text": "This article is very intresting, i learned many new things from it.",
+  "check": [
+   "This article is very intresting, i learned many new things from it."
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-no-punctuation",
+  "kind": "learner",
+  "text": "i dont understand this topic can you explain it please",
+  "check": [
+   "i dont understand this topic can you explain it please"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-apology-email",
+  "kind": "learner",
+  "text": "Dear Sara,\nI am sorry I missed your birthday party.\nI was sick last weekend and stayed at home.\nI hope you had a very nice time.\nLove,\nMarta",
+  "check": [
+   "Dear Sara,",
+   "I am sorry I missed your birthday party.",
+   "I was sick last weekend and stayed at home.",
+   "I hope you had a very nice time.",
+   "Love,",
+   "Marta"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-diary-weekend",
+  "kind": "learner",
+  "text": "Yestarday we visited my grandma in the village.\nShe baked a cake and we drank tea togeter.",
+  "check": [
+   "Yestarday we visited my grandma in the village.",
+   "She baked a cake and we drank tea togeter."
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-book-review",
+  "kind": "learner",
+  "text": "I red this book last week and I enjoied it very much.\nThe story is funny but a little bit sad in the end.",
+  "check": [
+   "I red this book last week and I enjoied it very much.",
+   "The story is funny but a little bit sad in the end."
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-bus-question",
+  "kind": "learner",
+  "text": "Where is the nearest bus stop from here?",
+  "check": [
+   "Where is the nearest bus stop from here?"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-thank-helper",
+  "kind": "learner",
+  "text": "Thank you very much for your help with my homework!",
+  "check": [
+   "Thank you very much for your help with my homework!"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-invitation",
+  "kind": "learner",
+  "text": "Would you like to come to my house on Sunday?\nWe will watch a film and eat pizza.",
+  "check": [
+   "Would you like to come to my house on Sunday?",
+   "We will watch a film and eat pizza."
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-reminder-notebook",
+  "kind": "learner",
+  "text": "Please remember to bring your notebook tomorrow morning.",
+  "check": [
+   "Please remember to bring your notebook tomorrow morning."
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-long-school-essay",
+  "kind": "learner",
+  "text": "My favourite season is autumn because the weather is not too hot. The trees become yellow and red, and the air smells fresh after rain. I like walking in the park with my dog in autumn. In September I start school again and meet my friends. Sometimes we drink hot chocolate together after lessons. That is why autumn is the best season for me.",
+  "check": [
+   "My favourite season is autumn because the weather is not too hot. The trees become yellow and red, and the air smells fresh after rain. I like walking in the park with my dog in autumn. In September I start school again and meet my friends. Sometimes we drink hot chocolate together after lessons. That is why autumn is the best season for me."
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-long-job-email",
+  "kind": "learner",
+  "text": "Dear Manager,\nI am writing to tell you about my work this week. I finished the report about new clients on Monday. On Tuesday I had a meeting with the design team and we discussed the colours for the website. Yesterday I answered many emails from customers who had questions about delivery. I will send you the final documents tomorrow morning. Thank you for reading my message and have a nice day.",
+  "check": [
+   "Dear Manager,",
+   "I am writing to tell you about my work this week. I finished the report about new clients on Monday. On Tuesday I had a meeting with the design team and we discussed the colours for the website. Yesterday I answered many emails from customers who had questions about delivery. I will send you the final documents tomorrow morning. Thank you for reading my message and have a nice day."
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-long-holiday-story",
+  "kind": "learner",
+  "text": "Last summer we travelled to the sea with my whole family. We stayed in a small hotel near the beach for ten days. Every morning I woke up early and went swimming before breakfast. My sister collected shells and stones on the sand every afternoon. In the evening we walked along the street and bought ice cream. It was the happiest holiday of my life and I still miss it.",
+  "check": [
+   "Last summer we travelled to the sea with my whole family. We stayed in a small hotel near the beach for ten days. Every morning I woke up early and went swimming before breakfast. My sister collected shells and stones on the sand every afternoon. In the evening we walked along the street and bought ice cream. It was the happiest holiday of my life and I still miss it."
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-long-city-essay",
+  "kind": "learner",
+  "text": "I live in a small city where most people know each other. There is a big market on Saturday where farmers sell vegetables and flowers. The library is next to the school and it opens at nine every day. Many young people leave the city to study in the capital. I want to stay here because my family and friends live nearby. I think our city will become more beautiful in the future.",
+  "check": [
+   "I live in a small city where most people know each other. There is a big market on Saturday where farmers sell vegetables and flowers. The library is next to the school and it opens at nine every day. Many young people leave the city to study in the capital. I want to stay here because my family and friends live nearby. I think our city will become more beautiful in the future."
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-long-study-plan",
+  "kind": "learner",
+  "text": "This year I want to study English much better than before. I will read a short story in English every evening before bed. On weekends I plan to watch films with subtitles and write new words in my notebook. My teacher says that speaking every day is the most important thing. I also want to find a pen friend from another country. If I work hard, I hope to pass my exam in June.",
+  "check": [
+   "This year I want to study English much better than before. I will read a short story in English every evening before bed. On weekends I plan to watch films with subtitles and write new words in my notebook. My teacher says that speaking every day is the most important thing. I also want to find a pen friend from another country. If I work hard, I hope to pass my exam in June."
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-long-family-letter",
+  "kind": "learner",
+  "text": "Dear Uncle Peter,\nThank you for the beautiful sweater you sent me for my birthday. I wore it to school and everybody asked where I bought it. My little brother liked your present too, a wooden car made by hand. We played with it in the garden all afternoon on Sunday. Please write to us soon and tell us about your new house. We miss you very much and hope to visit you next summer.",
+  "check": [
+   "Dear Uncle Peter,",
+   "Thank you for the beautiful sweater you sent me for my birthday. I wore it to school and everybody asked where I bought it. My little brother liked your present too, a wooden car made by hand. We played with it in the garden all afternoon on Sunday. Please write to us soon and tell us about your new house. We miss you very much and hope to visit you next summer."
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-long-weather-diary",
+  "kind": "learner",
+  "text": "Today the weather changed three times in one day. In the morning the sun was shining and the sky was completely blue. At lunch time dark clouds came and a strong wind started blowing. It rained so heavily that my shoes were wet for the rest of the day. In the evening the rain stopped and we saw a rainbow over the river. I took a photo because I have never seen colours so bright.",
+  "check": [
+   "Today the weather changed three times in one day. In the morning the sun was shining and the sky was completely blue. At lunch time dark clouds came and a strong wind started blowing. It rained so heavily that my shoes were wet for the rest of the day. In the evening the rain stopped and we saw a rainbow over the river. I took a photo because I have never seen colours so bright."
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-long-work-story",
+  "kind": "learner",
+  "text": "My first job was in a small cafe near the university. I worked there every evening after my lessons at college. The owner, Mrs. Klein, taught me how to make coffee and talk to visitors. At first I was afraid to make mistakes with the orders. After a few weeks I became faster and more confident at work. I still remember that job because it taught me to be responsible and polite.",
+  "check": [
+   "My first job was in a small cafe near the university. I worked there every evening after my lessons at college. The owner, Mrs. Klein, taught me how to make coffee and talk to visitors. At first I was afraid to make mistakes with the orders. After a few weeks I became faster and more confident at work. I still remember that job because it taught me to be responsible and polite."
+  ],
+  "skip": []
+ },
+ {
+  "id": "code-python-function",
+  "kind": "code",
+  "text": "def add_numbers(a, b):\n    result = a + b\n    return result\n\nprint(add_numbers(2, 3))",
+  "check": [],
+  "skip": [
+   "def add_numbers(a, b):\n    result = a + b\n    return result\n\nprint(add_numbers(2, 3))"
+  ]
+ },
+ {
+  "id": "code-python-class",
+  "kind": "code",
+  "text": "class Person:\n    def __init__(self, name):\n        self.name = name\n\n    def greet(self):\n        return f\"Hello, {self.name}!\"",
+  "check": [],
+  "skip": [
+   "class Person:\n    def __init__(self, name):\n        self.name = name\n\n    def greet(self):\n        return f\"Hello, {self.name}!\""
+  ]
+ },
+ {
+  "id": "code-javascript-function",
+  "kind": "code",
+  "text": "function greetUser(name) {\n  const message = \"Hello \" + name;\n  return message;\n}\nconsole.log(greetUser(\"Anna\"));",
+  "check": [],
+  "skip": [
+   "function greetUser(name) {\n  const message = \"Hello \" + name;\n  return message;\n}\nconsole.log(greetUser(\"Anna\"));"
+  ]
+ },
+ {
+  "id": "code-typescript-type",
+  "kind": "code",
+  "text": "interface User {\n  id: number;\n  name: string;\n  active: boolean;\n}\nconst current: User = { id: 1, name: \"Bo\", active: true };",
+  "check": [],
+  "skip": [
+   "interface User {\n  id: number;\n  name: string;\n  active: boolean;\n}\nconst current: User = { id: 1, name: \"Bo\", active: true };"
+  ]
+ },
+ {
+  "id": "code-java-class",
+  "kind": "code",
+  "text": "public class Garden {\n  private int flowers = 12;\n  public int countFlowers() { return flowers; }\n}",
+  "check": [],
+  "skip": [
+   "public class Garden {\n  private int flowers = 12;\n  public int countFlowers() { return flowers; }\n}"
+  ]
+ },
+ {
+  "id": "code-c-program",
+  "kind": "code",
+  "text": "#include <stdio.h>\nint main(void) {\n  int total = 40 + 2;\n  printf(\"%d\\n\", total);\n  return 0;\n}",
+  "check": [],
+  "skip": [
+   "#include <stdio.h>\nint main(void) {\n  int total = 40 + 2;\n  printf(\"%d\\n\", total);\n  return 0;\n}"
+  ]
+ },
+ {
+  "id": "code-go-function",
+  "kind": "code",
+  "text": "package main\n\nfunc multiply(a int, b int) int {\n  return a * b\n}",
+  "check": [],
+  "skip": [
+   "package main\n\nfunc multiply(a int, b int) int {\n  return a * b\n}"
+  ]
+ },
+ {
+  "id": "code-rust-main",
+  "kind": "code",
+  "text": "fn main() {\n    let greeting = \"good morning\";\n    println!(\"{}\", greeting);\n}",
+  "check": [],
+  "skip": [
+   "fn main() {\n    let greeting = \"good morning\";\n    println!(\"{}\", greeting);\n}"
+  ]
+ },
+ {
+  "id": "code-sql-query",
+  "kind": "code",
+  "text": "SELECT name, city\nFROM customers\nWHERE age > 18\nORDER BY name ASC;",
+  "check": [],
+  "skip": [
+   "SELECT name, city\nFROM customers\nWHERE age > 18\nORDER BY name ASC;"
+  ]
+ },
+ {
+  "id": "code-css-rule",
+  "kind": "code",
+  "text": ".card {\n  margin: 12px;\n  padding: 8px;\n  color: #333333;\n}",
+  "check": [],
+  "skip": [
+   ".card {\n  margin: 12px;\n  padding: 8px;\n  color: #333333;\n}"
+  ]
+ },
+ {
+  "id": "code-html-page",
+  "kind": "code",
+  "text": "<html>\n  <body>\n    <h1>Welcome</h1>\n    <p>This is a test page.</p>\n  </body>\n</html>",
+  "check": [],
+  "skip": [
+   "<html>\n  <body>\n    <h1>Welcome</h1>\n    <p>This is a test page.</p>\n  </body>\n</html>"
+  ]
+ },
+ {
+  "id": "code-regex-line",
+  "kind": "code",
+  "text": "pattern = r\"^user\\d+@example\\.com$\"",
+  "check": [],
+  "skip": [
+   "pattern = r\"^user\\d+@example\\.com$\""
+  ]
+ },
+ {
+  "id": "code-git-diff",
+  "kind": "code",
+  "text": "diff --git a/notes.txt b/notes.txt\n--- a/notes.txt\n+++ b/notes.txt\n@@ -1,2 +1,2 @@\n-old line about rain\n+new line about snow",
+  "check": [],
+  "skip": [
+   "diff --git a/notes.txt b/notes.txt\n--- a/notes.txt\n+++ b/notes.txt\n@@ -1,2 +1,2 @@\n-old line about rain\n+new line about snow"
+  ]
+ },
+ {
+  "id": "code-python-oneliner",
+  "kind": "code",
+  "text": "squares = [x * x for x in range(10) if x % 2 == 0]",
+  "check": [],
+  "skip": [
+   "squares = [x * x for x in range(10) if x % 2 == 0]"
+  ]
+ },
+ {
+  "id": "code-single-line",
+  "kind": "code",
+  "text": "total = 42",
+  "check": [],
+  "skip": [
+   "total = 42"
+  ]
+ },
+ {
+  "id": "code-fenced-python",
+  "kind": "code",
+  "text": "```python\nfor word in [\"one\", \"two\"]:\n    print(word)\n```",
+  "check": [],
+  "skip": [
+   "```python\nfor word in [\"one\", \"two\"]:\n    print(word)\n```"
+  ]
+ },
+ {
+  "id": "data-json-object",
+  "kind": "data",
+  "text": "{\n  \"city\": \"Turku\",\n  \"population\": 200000,\n  \"coastal\": true\n}",
+  "check": [],
+  "skip": [
+   "{\n  \"city\": \"Turku\",\n  \"population\": 200000,\n  \"coastal\": true\n}"
+  ]
+ },
+ {
+  "id": "data-yaml-config",
+  "kind": "data",
+  "text": "server:\n  host: example.com\n  port: 8080\ndebug: false",
+  "check": [],
+  "skip": [
+   "server:\n  host: example.com\n  port: 8080\ndebug: false"
+  ]
+ },
+ {
+  "id": "data-toml-config",
+  "kind": "data",
+  "text": "[tool]\nname = \"demo\"\nversion = \"1.2\"",
+  "check": [],
+  "skip": [
+   "[tool]\nname = \"demo\"\nversion = \"1.2\""
+  ]
+ },
+ {
+  "id": "data-dotenv-lines",
+  "kind": "data",
+  "text": "APP_NAME=demo\nAPP_ENV=testing\nREGION=eu-north",
+  "check": [],
+  "skip": [
+   "APP_NAME=demo\nAPP_ENV=testing\nREGION=eu-north"
+  ]
+ },
+ {
+  "id": "data-csv-table",
+  "kind": "data",
+  "text": "name,city,score\nAnna,Turku,9\nBo,Espoo,7",
+  "check": [],
+  "skip": [
+   "name,city,score\nAnna,Turku,9\nBo,Espoo,7"
+  ]
+ },
+ {
+  "id": "data-markdown-table",
+  "kind": "data",
+  "text": "| Fruit | Count |\n|---|---|\n| apples | 4 |\n| plums | 6 |",
+  "check": [],
+  "skip": [
+   "| Fruit | Count |\n|---|---|\n| apples | 4 |\n| plums | 6 |"
+  ]
+ },
+ {
+  "id": "data-spreadsheet-formula",
+  "kind": "data",
+  "text": "=SUM(B2:B9) + AVERAGE(C2:C9)",
+  "check": [],
+  "skip": [
+   "=SUM(B2:B9) + AVERAGE(C2:C9)"
+  ]
+ },
+ {
+  "id": "data-latex-formula",
+  "kind": "data",
+  "text": "$E = mc^2 + \\sum_{i=1}^{n} x_i$",
+  "check": [],
+  "skip": [
+   "$E = mc^2 + \\sum_{i=1}^{n} x_i$"
+  ]
+ },
+ {
+  "id": "log-server-lines",
+  "kind": "log",
+  "text": "2026-01-05 09:12:03 INFO server started on port 8080\n2026-01-05 09:12:10 WARN slow query took 1200 ms\n2026-01-05 09:13:01 ERROR request failed with status 500",
+  "check": [],
+  "skip": [
+   "2026-01-05 09:12:03 INFO server started on port 8080\n2026-01-05 09:12:10 WARN slow query took 1200 ms\n2026-01-05 09:13:01 ERROR request failed with status 500"
+  ]
+ },
+ {
+  "id": "log-python-stack",
+  "kind": "log",
+  "text": "Traceback (most recent call last):\n  File \"app.py\", line 14, in <module>\n    print(missing_value)\nNameError: name 'missing_value' is not defined",
+  "check": [],
+  "skip": [
+   "Traceback (most recent call last):\n  File \"app.py\", line 14, in <module>\n    print(missing_value)\nNameError: name 'missing_value' is not defined"
+  ]
+ },
+ {
+  "id": "log-java-stack",
+  "kind": "log",
+  "text": "Exception in thread \"main\" java.lang.NullPointerException\n\tat demo.Main.run(Main.java:22)\n\tat demo.Main.main(Main.java:8)",
+  "check": [],
+  "skip": [
+   "Exception in thread \"main\" java.lang.NullPointerException\n\tat demo.Main.run(Main.java:22)\n\tat demo.Main.main(Main.java:8)"
+  ]
+ },
+ {
+  "id": "log-build-output",
+  "kind": "log",
+  "text": "[build] compiling module alpha ...\n[build] linking module beta ...\n[build] finished with 3 warnings, 0 errors",
+  "check": [],
+  "skip": [
+   "[build] compiling module alpha ...\n[build] linking module beta ...\n[build] finished with 3 warnings, 0 errors"
+  ]
+ },
+ {
+  "id": "shell-prompt-output",
+  "kind": "shell",
+  "text": "$ ls reports\nannual.txt  monthly.txt\n$ echo done\ndone",
+  "check": [],
+  "skip": [
+   "$ ls reports\nannual.txt  monthly.txt\n$ echo done\ndone"
+  ]
+ },
+ {
+  "id": "shell-commands-only",
+  "kind": "shell",
+  "text": "mkdir archive\ncp notes.txt archive/\nwc -l notes.txt",
+  "check": [],
+  "skip": [
+   "mkdir archive\ncp notes.txt archive/\nwc -l notes.txt"
+  ]
+ },
+ {
+  "id": "shell-prompt-single",
+  "kind": "shell",
+  "text": "$ pwd\n/home/user/project",
+  "check": [],
+  "skip": [
+   "$ pwd\n/home/user/project"
+  ]
+ },
+ {
+  "id": "identifier-only-link",
+  "kind": "identifier",
+  "text": "https://example.com/articles/reading-list",
+  "check": [],
+  "skip": [
+   "https://example.com/articles/reading-list"
+  ]
+ },
+ {
+  "id": "identifier-only-email",
+  "kind": "identifier",
+  "text": "hello@example.com",
+  "check": [],
+  "skip": [
+   "hello@example.com"
+  ]
+ },
+ {
+  "id": "identifier-hashes-paths-tags",
+  "kind": "identifier",
+  "text": "9f2c41ab7e\nsrc/reports/summary.txt\n#reading\nuser-4821",
+  "check": [],
+  "skip": [
+   "9f2c41ab7e\nsrc/reports/summary.txt\n#reading\nuser-4821"
+  ]
+ },
+ {
+  "id": "language-indonesian",
+  "kind": "language",
+  "text": "Saya pergi ke pasar kemarin pagi untuk membeli sayur dan buah.",
+  "check": [],
+  "skip": [
+   "Saya pergi ke pasar kemarin pagi untuk membeli sayur dan buah."
+  ]
+ },
+ {
+  "id": "language-finnish",
+  "kind": "language",
+  "text": "Minun pitaa ostaa leipaa ja maitoa huomenna aamulla.",
+  "check": [],
+  "skip": [
+   "Minun pitaa ostaa leipaa ja maitoa huomenna aamulla."
+  ]
+ },
+ {
+  "id": "language-czech-no-accents",
+  "kind": "language",
+  "text": "Dnes rano jsem sel do prace pesky, protoze prselo.",
+  "check": [],
+  "skip": [
+   "Dnes rano jsem sel do prace pesky, protoze prselo."
+  ]
+ },
+ {
+  "id": "language-russian-ukrainian-latin",
+  "kind": "language",
+  "text": "Ya segodnya pozavtrakal i poshel na rabotu.\nYa s'ogodni posnivdav i pishov na robotu.",
+  "check": [],
+  "skip": [
+   "Ya segodnya pozavtrakal i poshel na rabotu.\nYa s'ogodni posnivdav i pishov na robotu."
+  ]
+ },
+ {
+  "id": "language-vietnamese-no-accents",
+  "kind": "language",
+  "text": "Hom nay troi mua to nen toi o nha ca ngay doc sach.",
+  "check": [],
+  "skip": [
+   "Hom nay troi mua to nen toi o nha ca ngay doc sach."
+  ]
+ },
+ {
+  "id": "language-spanish",
+  "kind": "language",
+  "text": "Ayer fui al mercado y compre pan, leche y queso fresco.",
+  "check": [],
+  "skip": [
+   "Ayer fui al mercado y compre pan, leche y queso fresco."
+  ]
+ },
+ {
+  "id": "quote-gmail-reply",
+  "kind": "quote",
+  "text": "Thanks, that plan works for me.\nI will bring the printed copies on Friday.\n\nOn Tue, 3 Mar 2026, Lena wrote:\n> Could we meet at ten tomorrow?\n> Please bring the printed copies.",
+  "check": [
+   "Thanks, that plan works for me.",
+   "I will bring the printed copies on Friday."
+  ],
+  "skip": [
+   "On Tue, 3 Mar 2026, Lena wrote:",
+   "> Could we meet at ten tomorrow?",
+   "> Please bring the printed copies."
+  ]
+ },
+ {
+  "id": "quote-outlook-headers",
+  "kind": "quote",
+  "text": "Hi Tom,\nI agree with your suggestion about the schedule.\nLet us start on Monday morning.\n\nFrom: Tom Reed <tom@example.com>\nSent: Monday, March 2, 2026\nTo: Nina Park <nina@example.com>\nSubject: Project schedule\n\nOur team should start the project on Monday.",
+  "check": [
+   "Hi Tom,",
+   "I agree with your suggestion about the schedule.",
+   "Let us start on Monday morning."
+  ],
+  "skip": [
+   "From: Tom Reed <tom@example.com>",
+   "Sent: Monday, March 2, 2026",
+   "To: Nina Park <nina@example.com>",
+   "Subject: Project schedule",
+   "Our team should start the project on Monday."
+  ]
+ },
+ {
+  "id": "quote-gt-lines",
+  "kind": "quote",
+  "text": "Sounds perfect, see you at the station.\n\n> Are we still meeting at the station?\n> Should I buy the tickets today?",
+  "check": [
+   "Sounds perfect, see you at the station."
+  ],
+  "skip": [
+   "> Are we still meeting at the station?",
+   "> Should I buy the tickets today?"
+  ]
+ },
+ {
+  "id": "noise-keyboard-mash",
+  "kind": "noise",
+  "text": "asdfghjkl;qwertyuiopzxcvbnm12345 \ud83d\ude00\ud83d\ude00",
+  "check": [],
+  "skip": [
+   "asdfghjkl;qwertyuiopzxcvbnm12345 \ud83d\ude00\ud83d\ude00"
+  ]
+ },
+ {
+  "id": "noise-lines-without-words",
+  "kind": "noise",
+  "text": "........ ---- #### ?????\n~~~~ ~~~~ 987654",
+  "check": [],
+  "skip": [
+   "........ ---- #### ?????\n~~~~ ~~~~ 987654"
+  ]
+ },
+ {
+  "id": "mixed-paragraphs-around-script",
+  "kind": "mixed",
+  "text": "First I wrote the cleaning function yesterday evening.\nIt worked for the first test without any changes.\ndef clean(text):\n    return text.strip().lower()\nAfter that I sent the result to my teacher.",
+  "check": [
+   "First I wrote the cleaning function yesterday evening.",
+   "It worked for the first test without any changes.",
+   "After that I sent the result to my teacher."
+  ],
+  "skip": [
+   "def clean(text):\n    return text.strip().lower()"
+  ]
+ },
+ {
+  "id": "mixed-paragraphs-around-script-gap",
+  "kind": "mixed",
+  "text": "The loop was the hardest part of the homework.\n\nfor item in items:\n    total += item.price\n\nWhen I fixed the indent, everything worked again.",
+  "check": [
+   "The loop was the hardest part of the homework.",
+   "When I fixed the indent, everything worked again."
+  ],
+  "skip": [
+   "for item in items:\n    total += item.price"
+  ]
+ },
+ {
+  "id": "mixed-inline-call",
+  "kind": "mixed",
+  "text": "Please call `render()` when the page finishes loading.",
+  "check": [
+   "Please call `render()` when the page finishes loading."
+  ],
+  "skip": [
+   "`render()`"
+  ]
+ },
+ {
+  "id": "mixed-inline-link",
+  "kind": "mixed",
+  "text": "Read the short guide at https://example.com/docs before Friday.",
+  "check": [
+   "Read the short guide at https://example.com/docs before Friday."
+  ],
+  "skip": [
+   "https://example.com/docs"
+  ]
+ },
+ {
+  "id": "mixed-inline-email-name-version",
+  "kind": "mixed",
+  "text": "Send the draft to ana@example.com and ping @sam before v2.4.1 ships.",
+  "check": [
+   "Send the draft to ana@example.com and ping @sam before v2.4.1 ships."
+  ],
+  "skip": [
+   "ana@example.com",
+   "@sam",
+   "v2.4.1"
+  ]
+ }
+]
