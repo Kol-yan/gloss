@@ -610,46 +610,6 @@ label {
   }
 }
 
-/* Badge: a small gloss tile with the number of fixes. */
-
-.badge {
-  margin: 0;
-  background: transparent;
-  display: grid;
-  place-items: center;
-  height: 100vh;
-  user-select: none;
-  -webkit-user-select: none;
-}
-
-.badge button {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.25rem;
-  border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent);
-  background: color-mix(in srgb, var(--surface) 92%, transparent);
-  border-radius: 999px;
-  padding: 0.18rem 0.5rem 0.18rem 0.22rem;
-  box-shadow: 0 4px 14px rgba(32, 49, 57, 0.18);
-  cursor: pointer;
-}
-
-.badge button:hover {
-  border-color: var(--accent);
-}
-
-.badge .badge-tile {
-  width: 1.35rem;
-  height: 1.35rem;
-  border-radius: 0.36rem;
-}
-
-.badge .badge-count {
-  font-weight: 700;
-  font-size: 0.85rem;
-  color: var(--accent-strong);
-}
-
 /* Floating panel */
 
 .panel .frame {
@@ -1209,6 +1169,8 @@ html:has(body.dictation-island) {
   align-items: center;
 }
 
+/* The kind of a fix in the result card. The badge beside a text field is
+   .gs-badge, drawn by suggestion-ui.css and mac-surfaces.css. */
 .badge {
   font-size: 0.75rem;
   font-weight: 600;

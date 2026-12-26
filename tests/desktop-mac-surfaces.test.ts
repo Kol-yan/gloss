@@ -397,6 +397,9 @@ describe("one look, no letter g in a square", () => {
     expect(logo).toContain("<circle");
     expect(logo).not.toContain("<rect");
     expect(read("desktop/src/styles.css")).not.toMatch(/^\.mark\b/m);
+    // The kind label of the result card stays as high as its text.
+    expect(read("desktop/src/styles.css").match(/^\.badge \{[^}]*\}/gm)).toHaveLength(1);
+    expect(read("desktop/src/styles.css")).not.toMatch(/^\.badge[^{]*\{[^}]*height:/m);
     expect(read("desktop/src/styles.css")).not.toMatch(/\.brand-tile \{[^}]*border-radius: 50%/);
   });
 
