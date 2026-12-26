@@ -5,6 +5,7 @@ import { getSessionCookieName, type Learner } from "../auth/sessions";
 import { getBudgetStatus, getQuotaUsage, isAiEnabled, markUnknown, reserve, settle } from "../budget";
 import {
   claimSpeechStreamDispatch,
+  recordSpeechStreamUsage,
   SPEECH_STREAM_MODEL,
   SPEECH_STREAM_ROLE,
 } from "../budget/speech-stream";
@@ -135,6 +136,8 @@ interface StreamState {
   events: SpeechStreamEvent[];
   waiters: Set<() => void>;
   finalAcknowledged: boolean;
+  // The session is counted in Usage once, whichever way it ends.
+  usageRecorded: boolean;
 }
 
 interface StreamRegistry {
@@ -301,6 +304,7 @@ export async function startSpeechStream(
     events: [],
     waiters: new Set(),
     finalAcknowledged: false,
+    usageRecorded: false,
   };
   registry.byId.set(sessionId, state);
   registry.byRecording.set(recordingKey, sessionId);
@@ -344,6 +348,7 @@ export async function startSpeechStream(
     return startResponse(state);
   } catch (error) {
     markReservationsUnknown(state);
+    recordStreamUsage(state, false);
     stopTimers(state);
     state.connection?.close();
     removeState(registry, state);
@@ -522,6 +527,7 @@ export async function cancelSpeechStream(
     stopTimers(state);
     state.connection?.close();
     markReservationsUnknown(state);
+    recordStreamUsage(state, false);
     resolveStop(state);
     notifyWaiters(state);
     scheduleRetention(state);
@@ -755,6 +761,7 @@ async function handleProviderEvent(state: StreamState, event: SpeechStreamProvid
     state.idleTimer = null;
     state.stopDrainTimer = null;
     settleReservations(state);
+    recordStreamUsage(state, true);
     await emitFinalTranscript(state);
     if (isCancelledOrErrored(state)) return;
     state.connection = null;
@@ -882,6 +889,7 @@ async function failStream(
   stopActiveTimers(state);
   state.connection?.close();
   markReservationsUnknown(state);
+  recordStreamUsage(state, false);
   if (suppressEvents) state.events = [];
   else appendEvent(state, { type: "Error", code, message: ERROR_MESSAGES[code] });
   resolveStop(state);
@@ -1060,6 +1068,24 @@ function markReservationsUnknown(state: StreamState): void {
     } catch {
       // A ledger failure cannot make an uncertain provider charge disappear.
     }
+  }
+}
+
+function recordStreamUsage(state: StreamState, answered: boolean): void {
+  if (state.usageRecorded) return;
+  state.usageRecorded = true;
+  try {
+    recordSpeechStreamUsage({
+      learnerId: state.learnerId,
+      provider: state.provider,
+      model: state.model,
+      audioSeconds: state.audioBytes / bytesPerSecond(state.audioEncoding),
+      connectedSeconds: Math.max(0, (getRegistry().monotonicNow() - state.startedMono) / 1000),
+      answered,
+    }, { db: state.db, now: new Date() });
+  } catch (error) {
+    // Counting never costs the person their text.
+    console.warn(`[gloss] live dictation was not counted: ${error instanceof Error ? error.name : "unknown"}`);
   }
 }
 

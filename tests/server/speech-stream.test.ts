@@ -9,6 +9,7 @@ import { claimSpeechStreamDispatch, SPEECH_STREAM_ROLE } from "@/server/budget/s
 import { asrCostMicros } from "@/server/models/prices";
 import { defaultModelPreferences, saveModelPreferences } from "@/server/models/settings";
 import { getConfig } from "@/server/config";
+import { readDailyModelUsage, readMonthlyRoleModelUsage } from "@/server/usage/counter";
 import {
   installSpeechStreamTestRuntime,
   resetSpeechStreamRegistry,
@@ -1333,5 +1334,104 @@ describe("realtime speech stream bridge", () => {
     expect((await cancel(sessionId)).status).toBe(202);
     await tasks.shift()!();
     expect(db().prepare("SELECT COUNT(*) AS n FROM evidence_events WHERE learner_id = ?").get(learner.id)).toEqual({ n: 0 });
+  });
+});
+
+describe("live dictation in Usage", () => {
+  const LIVE = [
+    // 2 seconds of speech over a 3 second connection, at the published hourly price.
+    { provider: "vercel", model: "microsoft/mai-transcribe-2-streaming", costMicros: 300, priceStatus: "known" },
+    { provider: "elevenlabs", model: "scribe_v3_live", costMicros: 123, priceStatus: "known" },
+    { provider: "soniox", model: "stt-rt-v6", costMicros: 100, priceStatus: "estimated" },
+  ] as const;
+  let provider: SpeechStreamProviderOpenInput;
+
+  async function liveByok(choice: { provider: string; model: string }, openFails = false) {
+    const byok = createByokSession({ db: db() });
+    session.cookie = byok.sessionToken;
+    const { saveProviderKey } = await import("@/server/models/key-store");
+    saveProviderKey(byok.learner.id, choice.provider, `${choice.provider}-usage-test-credential`, {}, { db: db() });
+    saveDictationChoice(byok.learner.id, choice.provider, choice.model);
+    installSpeechStreamTestRuntime({
+      openProvider: async (_selection, input) => {
+        if (openFails) throw new Error("no connection");
+        provider = input;
+        return { extendCoverage() {}, async sendAudio() {}, async endStream() {}, close() {} };
+      },
+      monotonicNow: () => mono,
+    });
+    return byok.learner.id;
+  }
+
+  async function speak(seconds: number) {
+    const { sessionId } = await (await start()).json();
+    mono += (seconds + 1) * 1000;
+    const frames = seconds * 4;
+    for (let index = 0; index < frames; index += 1) {
+      expect((await sendAudio(sessionId, index, new Uint8Array(8_000))).status).toBe(202);
+    }
+    return { sessionId, last: frames - 1 };
+  }
+
+  const month = () => new Date().toISOString().slice(0, 7);
+  const daily = (learnerId: string) => readDailyModelUsage(learnerId, { db: db() });
+  const roles = (learnerId: string) => readMonthlyRoleModelUsage(learnerId, month(), { db: db() });
+
+  it.each(LIVE)("counts one $provider session with its seconds and price", async (choice) => {
+    const learnerId = await liveByok(choice);
+    const { sessionId, last } = await speak(2);
+    const stopped = stop(sessionId, last);
+    provider.onEvent({ type: "transcript", transcript: "we need to move", final: true });
+    provider.onEvent({ type: "closed", code: 1000 });
+    await stopped;
+    await waitFor(() => daily(learnerId).length === 1);
+    // Reading and closing again must not count it twice.
+    await poll(sessionId);
+    await cancel(sessionId);
+
+    expect(daily(learnerId)).toMatchObject([{
+      provider: choice.provider, task: "dictation", requests: 1, audioSeconds: 2,
+      costMicros: choice.costMicros, unpricedRequests: 0, priceStatus: choice.priceStatus,
+    }]);
+    expect(roles(learnerId)).toMatchObject([{
+      role: SPEECH_STREAM_ROLE, provider: choice.provider, requests: 1, answers: 1, fallbackSwitches: 0,
+      audioSeconds: 2, audioUnknownRequests: 0,
+    }]);
+  });
+
+  it("counts a session longer than one reservation once", async () => {
+    const learnerId = await liveByok(LIVE[0]);
+    const { sessionId } = await speak(12);
+    expect(reservationRows(learnerId)).toHaveLength(2);
+    await cancel(sessionId);
+    expect(daily(learnerId)).toMatchObject([{ requests: 1, audioSeconds: 12 }]);
+  });
+
+  it("keeps the seconds of a cancelled or broken session and leaves its price unknown", async () => {
+    const learnerId = await liveByok(LIVE[0]);
+    const first = await speak(2);
+    await cancel(first.sessionId);
+    await cancel(first.sessionId);
+    const input = startInput();
+    const { sessionId } = await (await start({ ...input, recordingId: "33333333-3333-4333-8333-333333333333" })).json();
+    provider.onEvent({ type: "failure" });
+    await waitFor(() => daily(learnerId)[0]?.requests === 2);
+    await cancel(sessionId);
+    expect(daily(learnerId)).toMatchObject([{ requests: 2, audioSeconds: 2, costMicros: 0, unpricedRequests: 2 }]);
+    expect(roles(learnerId)).toMatchObject([{ requests: 2, answers: 0, audioSeconds: 2 }]);
+  });
+
+  it("counts a session the provider never opened", async () => {
+    const learnerId = await liveByok(LIVE[1], true);
+    expect((await start()).status).toBe(503);
+    expect(daily(learnerId)).toMatchObject([{ provider: "elevenlabs", requests: 1, audioSeconds: 0, unpricedRequests: 1 }]);
+  });
+
+  it("counts a hosted Meta session", async () => {
+    const { learner } = login("owner");
+    const { sessionId, last } = await speak(2);
+    await stop(sessionId, last);
+    await waitFor(() => daily(learner.id).length > 0);
+    expect(daily(learner.id)).toMatchObject([{ provider: "meta", task: "dictation", requests: 1, audioSeconds: 2, costMicros: 100 }]);
   });
 });

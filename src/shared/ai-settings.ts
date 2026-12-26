@@ -128,6 +128,10 @@ export interface AiUsageOperationRow {
   reasoningTokens: number;
   // (input + output) per measured answer; null when no answer reported counts.
   averageTokens: number | null;
+  // Seconds of speech sent, as far as known. Absent on older servers.
+  audioSeconds?: number;
+  // Speech requests of unknown length, so audioSeconds is only a lower bound.
+  audioUnknownRequests?: number;
 }
 
 // The month's estimated cost of one kind of work, over all its providers.

@@ -82,6 +82,11 @@ interface BudgetedCallContext {
   configRef: AppConfig;
   deps: BudgetedCallDeps;
   dispatchKind: "primary" | "fallback";
+  // Length of the audio in this request, read from the audio itself.
+  audioSeconds?: number;
+  // A request went out, and whether Usage has counted it.
+  sent?: boolean;
+  usageRecorded?: boolean;
   sonioxFileId?: string;
   sonioxTranscriptionId?: string;
   sonioxStatus?: string;
@@ -198,6 +203,7 @@ export async function sendProviderRequest(
     throw new ModelProviderPausedError(context.deps.providerCall.provider, pausedUntil);
   }
 
+  context.sent = true;
   const timeout = AbortSignal.timeout(options.timeoutMs);
   const signal = options.signal ? AbortSignal.any([timeout, options.signal]) : timeout;
   const started = performance.now();
@@ -459,6 +465,14 @@ function recordTransportCost(context: BudgetedCallContext, bodyText: string): vo
   });
 }
 
+// Soniox takes several requests for one transcription and only the last one is
+// counted. A transcription that fails earlier still counts as one request.
+export function recordFailedTranscription(): void {
+  const context = calls.getStore();
+  if (!context?.sent || context.usageRecorded || context.deps.providerCall.operation !== "asr") return;
+  recordTransportUsage(context, "", { answered: false });
+}
+
 function recordTransportUsage(
   context: BudgetedCallContext,
   bodyText: string,
@@ -470,12 +484,19 @@ function recordTransportUsage(
   const format = policy.provider === LOCAL_PROVIDER ? "openai" : getProviderDescriptor(policy.provider)?.usageFormat;
   const price = usagePriceForProviderModel(policy.provider, policy.model);
   let usage: UsageRecord | null = null;
-  if (envelope !== undefined && isRecord(envelope) && policy.operation === "asr") {
-    usage = normalizeProviderAudioUsage(format, envelope, price);
+  if (options.answered && policy.operation === "asr") {
+    const answer = isRecord(envelope) ? envelope : {};
+    usage = normalizeProviderAudioUsage(format, answer, price);
+    // Many providers do not repeat the duration. The sent audio is the same audio.
+    if ((usage === null || usage.audioSeconds === null) && context.audioSeconds !== undefined) {
+      usage = normalizeProviderAudioUsage(format,
+        { ...answer, audioDurationMs: undefined, audioSeconds: context.audioSeconds }, price);
+    }
   } else if (envelope !== undefined && format && format !== "unknown") {
     usage = normalizeProviderUsage(format, envelope, price);
   }
   const role = sanitizeModelRequestRole(context.deps.reservation.role);
+  context.usageRecorded = true;
   recordModelUsage({
     learnerId: context.deps.reservation.learnerId,
     provider: policy.provider,
@@ -619,6 +640,7 @@ async function inspectRequest(
           : elevenLabsAsr && init.body instanceof FormData ? await inspectElevenLabsAudio(init.body, policy)
             : vercelAsr ? await inspectVercelAudio(init.body)
               : (() => { throw new ProviderRequestBlockedError(); })();
+  context.audioSeconds = audio.seconds;
   const units = Math.ceil(audio.seconds);
   if (audio.seconds <= 0 || audio.seconds > MAX_AUDIO_SECONDS || units > MAX_AUDIO_SECONDS) {
     throw new ProviderRequestBlockedError();
@@ -703,6 +725,7 @@ async function inspectSonioxRequest(
     const entries = [...init.body.entries()];
     if (entries.length !== 1 || entries[0][0] !== "file") throw new ProviderRequestBlockedError();
     const audio = await readAudio(entries[0][1]);
+    context.audioSeconds = audio.seconds;
     return inspectedSoniox(step, audio.seconds, context);
   }
   if (init.method === "POST" && path === "/v1/transcriptions" && context.sonioxFileId && !context.sonioxTranscriptionId) {

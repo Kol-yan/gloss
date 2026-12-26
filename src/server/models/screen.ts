@@ -32,6 +32,8 @@ function hasStoredCustom(stored: readonly StoredKeyInfo[]): boolean {
 
 export const CUSTOM_PROVIDER = "custom";
 const LOCAL_NAME = "Local model";
+// Past live dictations whose provider was not written down (migration 0049).
+const UNKNOWN_PROVIDER = "unknown";
 
 // The saved address of a provider that has its own, for reading its list.
 function ownAddress(key: StoredKeyInfo): string | undefined {
@@ -50,7 +52,7 @@ const CATALOG_TASK = {
 
 export function providerName(provider: string): string {
   return PROVIDER_CATALOG.find((item) => item.id === provider)?.name ??
-    (provider === CUSTOM_PROVIDER ? "OpenAI-compatible" : provider === LOCAL_PROVIDER ? LOCAL_NAME : provider);
+    (provider === CUSTOM_PROVIDER ? "OpenAI-compatible" : provider === LOCAL_PROVIDER ? LOCAL_NAME : provider === UNKNOWN_PROVIDER ? "Unknown provider" : provider);
 }
 
 export interface ProviderSettingsModels {
@@ -572,6 +574,8 @@ export function buildUsageView(learnerId: string, now: Date = new Date(), db: Da
       outputTokens: row.outputTokens,
       reasoningTokens: row.reasoningTokens,
       averageTokens: row.averageTokens,
+      audioSeconds: row.audioSeconds,
+      audioUnknownRequests: row.audioUnknownRequests,
     })),
   };
 }

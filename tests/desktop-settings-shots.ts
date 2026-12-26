@@ -397,6 +397,28 @@ async function main(): Promise<void> {
         inputTokens: input, cacheReadTokens: cache, outputTokens: output, reasoningTokens: reasoning,
         averageTokens: measured > 0 ? (input + output) / measured : null,
       });
+      // Speech has no tokens: its length and the requests of unknown length instead.
+      const speechRow = (role, roleName, provider, providerName, requests, answers, seconds, unknown) => ({
+        ...usageRow(role, roleName, provider, providerName, requests, answers, 0, 0, 0, 0, 0, 0),
+        audioSeconds: seconds, audioUnknownRequests: unknown,
+      });
+      const spentOn = (task, costMicros, requests, unpricedRequests) =>
+        ({ task, costMicros, requests, priceUnknown: unpricedRequests > 0, unpricedRequests });
+      const spentAt = (provider, providerName, costMicros, requests, unpricedRequests) =>
+        ({ provider, providerName, costMicros, requests, priceUnknown: unpricedRequests > 0, unpricedRequests });
+      const dictationUsage = {
+        // The first live dictations after the update, past ones without a provider.
+        past: { month: "2026-12", answeredFromMemory: 238,
+          rows: [spentAt("groq", "Groq", 310000, 508, 0), spentAt("unknown", "Unknown provider", 0, 480, 480)],
+          tasks: [spentOn("dictation", 0, 480, 480), spentOn("writing", 310000, 508, 0)],
+          operations: [usageRow("proofread", "Check text", "groq", "Groq", 508, 508, 508, 0, 783000, 432000, 193000, 24000),
+            speechRow("dictation_stream_asr", "Live dictation", "unknown", "Unknown provider", 480, 441, 0, 480)] },
+        live: { month: "2027-01", answeredFromMemory: 238,
+          rows: [spentAt("groq", "Groq", 310000, 508, 0), spentAt("vercel", "Vercel AI Gateway", 645000, 212, 3)],
+          tasks: [spentOn("dictation", 645000, 212, 3), spentOn("writing", 310000, 508, 0)],
+          operations: [usageRow("proofread", "Check text", "groq", "Groq", 508, 508, 508, 0, 783000, 432000, 193000, 24000),
+            speechRow("dictation_stream_asr", "Live dictation", "vercel", "Vercel AI Gateway", 212, 209, 4341, 0)] },
+      };
       const usageOperations = (mode) => {
         const groqCheck = mode === "partial" ? usageRow("proofread", "Check text", "groq", "Groq", 20, 20, 17, 0, 31000, 18000, 7900, 1000)
           : mode === "none" ? usageRow("proofread", "Check text", "groq", "Groq", 20, 0, 0, 0, 0, 0, 0, 0)
@@ -434,7 +456,7 @@ async function main(): Promise<void> {
             return JSON.stringify({ id: "mac", words });
           }
           if (method === "GET" && reqPath === "/api/ai-settings") return JSON.stringify({ providers: data.providers, tasks: data.tasks });
-          if (method === "GET" && reqPath === "/api/ai-settings/usage") return JSON.stringify(fix.usageOps ? { month: "2026-12",
+          if (method === "GET" && reqPath === "/api/ai-settings/usage") return JSON.stringify(fix.dictation ? dictationUsage[fix.dictation] : fix.usageOps ? { month: "2026-12",
             rows: [{ provider: "groq", providerName: "Groq", costMicros: 40000, requests: 24, priceUnknown: true, unpricedRequests: 2 },
               { provider: "openrouter", providerName: "OpenRouter", costMicros: null, requests: 5, priceUnknown: true, unpricedRequests: null },
               { provider: "vercel", providerName: "Vercel AI Gateway", costMicros: 1234567, requests: 310, priceUnknown: false, unpricedRequests: 0 }],
@@ -496,7 +518,7 @@ async function main(): Promise<void> {
       "general-newer-data", "models-newer-data",
       "general-new-version", "general-updates-off", "general-updates-tip", "general-help-failed", "general-login-on", "general-login-blocked", "general-login-refused", "general-login-unavailable", "general-logs-tip",
       "usage", "usage-tip", "usage-details", "usage-details-end", "usage-details-partial", "usage-details-none", "usage-details-average-tip",
-      "usage-details-reasoning-tip", "providers",
+      "usage-details-reasoning-tip", "usage-details-dictation", "usage-details-past-dictation", "providers",
     ].filter((s) => !args.only || args.only.has(s));
 
     const viewports = [{ w: 920, h: 680 }, { w: 390, h: 844 }].filter((vp) => args.width === null || vp.w === args.width);
@@ -545,6 +567,8 @@ async function main(): Promise<void> {
         if (state === "picker-loading") fix.holdProvider = "openrouter";
         if (state === "picker-failed") fix.failProvider = "openrouter";
         if (state === "usage-details-partial" || state === "usage-details-average-tip") fix.usageOps = "partial";
+        if (state === "usage-details-dictation") fix.dictation = "live";
+        if (state === "usage-details-past-dictation") fix.dictation = "past";
         if (state === "usage-details-none") fix.usageOps = "none";
         const page = await context!.newPage();
         const errors: string[] = [];
@@ -896,6 +920,8 @@ async function interact(page: import("playwright").Page, state: string): Promise
     case "usage-details-none":
     case "usage-details-average-tip":
     case "usage-details-reasoning-tip":
+    case "usage-details-dictation":
+    case "usage-details-past-dictation":
       await page.locator('[data-nav="usage"]').click();
       await page.locator(".usage-more summary").click();
       if (state === "usage-details-end") await page.locator(".usage-memory").scrollIntoViewIfNeeded();

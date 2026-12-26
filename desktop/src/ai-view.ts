@@ -583,6 +583,17 @@ function providerTable(rows: AiUsageRow[]): string {
     `<tr><td>${esc(row.providerName)}</td>${cell("Cost", esc(usageCost(row)))}${cell("Requests", count(row.requests))}</tr>`).join("")}</tbody></table>`;
 }
 
+// How long the speech was: "3 min 12 s of speech". Nothing when no length is known.
+export function speechLength(row: AiUsageOperationRow): string {
+  const total = Math.round(row.audioSeconds ?? 0);
+  if (total < 1) return "";
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor(total / 60) % 60;
+  const seconds = total % 60;
+  const parts = [hours && `${count(hours)} h`, minutes && `${minutes} min`, !hours && seconds && `${seconds} s`].filter(Boolean);
+  return `${row.audioUnknownRequests ? "at least " : ""}${parts.join(" ")} of speech`;
+}
+
 // The tokens of each kind of call on each provider. A provider that sent no
 // token counts gives "Unknown", never zero; answers are named only when some
 // calls got none.
@@ -593,7 +604,8 @@ function operationTable(operations: AiUsageOperationRow[]): string {
     const fallback = row.fallbackSwitches === 0 ? "" : row.fallbackSwitches >= row.requests ? ", as fallback" : `, ${count(row.fallbackSwitches)} as fallback`;
     const answers = row.answers < row.requests ? `<small>${times(row.answers, "answer", "answers")}</small>` : "";
     const missing = row.requests - row.measuredResponses;
-    return `<tr><td>${esc(row.roleName)}<small>${esc(row.providerName)}${fallback}</small></td>` +
+    const speech = speechLength(row);
+    return `<tr><td>${esc(row.roleName)}<small>${esc(row.providerName)}${fallback}</small>${speech ? `<small>${speech}</small>` : ""}</td>` +
       cell("Requests", count(row.requests) + answers) +
       cell("Input", figure(row.inputTokens)) +
       cell("Cached", figure(row.cacheReadTokens)) +
