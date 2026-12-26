@@ -257,6 +257,46 @@ async function drawInitialLines(instance: Harness, target: Page | Frame, scope: 
   return cdp;
 }
 
+type HeldAnswers = { release(): Promise<void>; delivered(): Promise<unknown> };
+
+// Holds back the answers of the on-device checker in the content script, so a
+// step can happen between an edit and its recheck on a machine of any speed.
+async function holdLocalAnswers(cdp: CDPSession, selector: string): Promise<HeldAnswers> {
+  const worlds: number[] = [];
+  cdp.on("Runtime.executionContextCreated", ({ context }) => {
+    const details = context.auxData as { isDefault?: boolean } | undefined;
+    if (details?.isDefault === false) worlds.push(context.id);
+  });
+  await cdp.send("Runtime.enable");
+  for (const contextId of worlds) {
+    const evaluate = async (expression: string): Promise<unknown> =>
+      (await cdp.send("Runtime.evaluate", { contextId, expression, returnByValue: true })).result.value;
+    const held = await evaluate(`(() => {
+      const checks = globalThis.glossWritingChecks;
+      // The frames of the fixture have a controller of their own.
+      if (!checks?.isEnabled() || !document.querySelector(${JSON.stringify(selector)})) return false;
+      const { runtime } = globalThis.GlossExtensionApi.api;
+      const opened = new Promise((resolve) => { globalThis.glossTestRelease = resolve; });
+      checks.setEnabled(true, async (message) => {
+        const answer = await runtime.sendMessage(message);
+        if (message.type === "local-check") {
+          await opened;
+          globalThis.glossTestDelivered = answer?.ok ? answer.text : null;
+        }
+        return answer;
+      });
+      return true;
+    })()`);
+    if (held === true) {
+      return {
+        release: async () => { await evaluate("globalThis.glossTestRelease()"); },
+        delivered: () => evaluate("globalThis.glossTestDelivered"),
+      };
+    }
+  }
+  throw new Error("No writing controller in the fixture page");
+}
+
 async function oracleWordRects(
   target: Page | Frame,
   selector: string,
@@ -1186,6 +1226,36 @@ test("editing above the word keeps the underline under the word", async () => {
     await hoverWord(page, page, words, "main");
     await waitForCard(cdp);
     expectStable(measurements, "edit above");
+  } finally {
+    await cdp.detach().catch(() => undefined);
+  }
+});
+
+test("the open card stays when the recheck after an edit finds the same mistake", async () => {
+  const instance = activeHarness();
+  const page = instance.page;
+  const field = page.locator("#edit-field");
+  await focusField(page, "#edit-field");
+  const cdp = await drawInitialLines(instance, page);
+  try {
+    const answers = await holdLocalAnswers(cdp, "#edit-field");
+    await field.evaluate((element) => (element as HTMLTextAreaElement).setSelectionRange(0, 0));
+    await page.keyboard.type("Today was long. ");
+    await settle(page);
+    const text = await field.inputValue();
+    const { words } = await measureField(cdp, page, "#edit-field", "main", "recheck under the pointer");
+    await hoverWord(page, page, words, "main");
+    await waitForCard(cdp);
+
+    // The pointer does not move again before the press on Accept.
+    await answers.release();
+    await expect.poll(answers.delivered).toBe(text);
+    await passFrames(page, 10);
+    expect((await accessibilityNodes(cdp)).some((node) =>
+      node.role?.value === "button" && node.name?.value === `Accept: ${WORD} to ${FIXED}`),
+    "the card is still open after the recheck").toBe(true);
+    await clickApplyWithMouse(page, cdp);
+    await expect(field).toHaveValue(text.replace(WORD, FIXED));
   } finally {
     await cdp.detach().catch(() => undefined);
   }

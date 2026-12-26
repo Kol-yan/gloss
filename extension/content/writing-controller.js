@@ -1868,9 +1868,21 @@
     }
     if (applyCard && !applyCard.state.marks.some((mark) => applyCard.suggestion.sentenceGroup
       ? applyCard.suggestion.memberIds.includes(mark.suggestion.id)
-      : mark.suggestion.id === applyCard.suggestion.id)) closeCard();
+      : mark.suggestion.id === applyCard.suggestion.id) && !followRecheck(applyCard)) closeCard();
     if (active) updatePanel(active);
     panel.position?.();
+  }
+
+  // The id of a finding holds its place in the text, so a recheck after an
+  // edit above finds the same mistake under a new id. The open card stays.
+  function followRecheck(open) {
+    const { suggestion } = open;
+    if (suggestion.sentenceGroup || suggestion.checking) return false;
+    const same = open.state.marks.find(({ suggestion: found }) => found.start === suggestion.start && found.end === suggestion.end
+      && found.origin === suggestion.origin && G.suggestionKey(found) === G.suggestionKey(suggestion));
+    if (!same) return false;
+    open.suggestion = { ...suggestion, id: same.suggestion.id };
+    return true;
   }
 
   function hitTest(x, y) {
@@ -2132,7 +2144,8 @@
       if (focus) ui.focusCard?.();
       return;
     }
-    applyCard = { state, suggestion: grouped };
+    const opened = { state, suggestion: grouped };
+    applyCard = opened;
     // Only a sentence with a fix is tinted; a sentence still being checked
     // keeps its dashed line and no tint, as nothing is wrong with it yet.
     const sentenceRects = grouped.sentenceGroup && grouped.sentenceStart !== undefined
@@ -2158,9 +2171,9 @@
       handlers = {
         ...common,
         apply: () => {
-          if (!state.fixingAll) void acceptDecision(state, suggestion.id);
+          if (!state.fixingAll) void acceptDecision(state, opened.suggestion.id);
         },
-        dismiss: () => dismissDecision(state, [suggestion.id]),
+        dismiss: () => dismissDecision(state, [opened.suggestion.id]),
         openWords: () => void sender({ type: "open", target: "words" }),
         listen: (button) => panel.pronounce?.(word, button),
         listenAvailable: panel.canPronounce?.(word) === true,
@@ -2170,14 +2183,14 @@
         ...common,
         apply: (replacement) => {
           if (state.fixingAll) return;
-          void acceptDecision(state, grouped.sentenceGroup ? grouped : suggestion.id, replacement);
+          void acceptDecision(state, grouped.sentenceGroup ? grouped : opened.suggestion.id, replacement);
         },
-        addToDictionary: () => void addToDictionary(state, suggestion.id),
-        dismiss: () => dismissDecision(state, grouped.sentenceGroup ? grouped.memberIds : [suggestion.id]),
+        addToDictionary: () => void addToDictionary(state, opened.suggestion.id),
+        dismiss: () => dismissDecision(state, grouped.sentenceGroup ? grouped.memberIds : [opened.suggestion.id]),
         seeMore: () => {
           closeCard({ restoreFocus: false });
           updatePanel(state);
-          panel.showCompact?.(cardId);
+          panel.showCompact?.(opened.suggestion.id);
         },
       };
     }
