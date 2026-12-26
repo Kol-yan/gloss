@@ -2,9 +2,10 @@ import { cpSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { usageSummary } from "../../desktop/src/ai-view";
 import { defaultMigrationsDir, migrate } from "@/server/db/migrate";
+import { learningDay } from "@/server/learning/day";
 import { buildUsageView } from "@/server/models/screen";
 
 let dir: string;
@@ -82,4 +83,18 @@ it("brings past live sessions into Usage as a count, with no made-up seconds or 
 it("does nothing for a person who never dictated", () => {
   migrate(db);
   expect(buildUsageView("mine", new Date("2026-12-20T00:00:00.000Z"), db).rows).toEqual([]);
+});
+
+it("carries the last UTC day of learning over, so the update does not repeat it", () => {
+  db.exec(`INSERT INTO daily_word_days (learner_id, day, created_at) VALUES
+    ('mine', '2026-12-24', '2026-12-24T10:00:00.000Z'), ('mine', '2026-12-26', '2026-12-26T01:00:00.000Z')`);
+  migrate(db);
+  expect(db.prepare("SELECT * FROM learner_days").all()).toEqual([
+    { learner_id: "mine", day: "2026-12-26", started_at: "2026-12-26T00:00:00.000Z", time_zone: "UTC" },
+  ]);
+  vi.stubEnv("TZ", "America/Los_Angeles");
+  // Five in the afternoon on the 25th, after the UTC day had already changed.
+  expect(learningDay(db, "mine", new Date("2026-12-26T01:30:00.000Z")).day).toBe("2026-12-26");
+  expect(learningDay(db, "mine", new Date("2026-12-27T09:00:00.000Z")).day).toBe("2026-12-27");
+  vi.unstubAllEnvs();
 });

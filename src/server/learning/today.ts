@@ -1,7 +1,7 @@
 // Words of the day and own use of every learned word.
 //
-// The day is the UTC day, the same day the own-use spacing rule, quotas and
-// practice caps use. The first request of a day stores the list the engine
+// The day is the learning day (./day), which starts at the person's midnight.
+// The first request of a day stores the list the engine
 // chose; later requests that day return the same list with fresh "used today"
 // flags. Own use from typing or speech arrives as word ids and a document id;
 // the server never stores the source text.
@@ -19,10 +19,11 @@ import type { ServerDeps } from "../deps";
 import { newId } from "../ids";
 import { readIndependentUseEvents } from "./journal";
 import { learnerLevel } from "./onboarding/word-check";
+import { dayIn, dayStart, learningDay, shiftDay, type LearningDay } from "./day";
 import { chooseDailyWords, utcDay, type DailyHistoryEntry } from "./priority/daily";
 import { readWordsForDailyChoice } from "./priority/engine";
 import { normalizeWord } from "./priority/intake";
-import { DAY_MS, DAILY_WORD_HISTORY_DAYS, DAILY_WORD_REST_AFTER_USE_DAYS, WORDS_OF_THE_DAY } from "./priority/settings";
+import { DAILY_WORD_HISTORY_DAYS, DAILY_WORD_REST_AFTER_USE_DAYS, WORDS_OF_THE_DAY } from "./priority/settings";
 
 interface StoredDailyRow {
   word_id: string;
@@ -33,10 +34,6 @@ interface StoredDailyRow {
 }
 
 type DailyChoiceWords = ReturnType<typeof readWordsForDailyChoice>;
-
-function dayStart(day: string): Date {
-  return new Date(`${day}T00:00:00.000Z`);
-}
 
 function readStoredList(db: DatabaseSync, learnerId: string, day: string): StoredDailyRow[] {
   return db.prepare(
@@ -55,7 +52,7 @@ function hasDailyChoice(db: DatabaseSync, learnerId: string, day: string): boole
 }
 
 function readHistory(db: DatabaseSync, learnerId: string, day: string): DailyHistoryEntry[] {
-  const from = utcDay(new Date(dayStart(day).getTime() - DAILY_WORD_HISTORY_DAYS * DAY_MS));
+  const from = shiftDay(day, -DAILY_WORD_HISTORY_DAYS);
   return (db.prepare(
     "SELECT day, word_id FROM daily_words WHERE learner_id = ? AND day >= ? AND day < ?",
   ).all(learnerId, from, day) as unknown as { day: string; word_id: string }[])
@@ -63,21 +60,21 @@ function readHistory(db: DatabaseSync, learnerId: string, day: string): DailyHis
 }
 
 // The latest own-use day per normalized word, inside the rest window.
-function lastUsedDays(db: DatabaseSync, learnerId: string, day: string, now: Date): Map<string, string> {
-  const since = new Date(dayStart(day).getTime() - DAILY_WORD_REST_AFTER_USE_DAYS * DAY_MS);
+function lastUsedDays(db: DatabaseSync, learnerId: string, { day, zone }: LearningDay, now: Date): Map<string, string> {
+  const since = dayStart(shiftDay(day, -DAILY_WORD_REST_AFTER_USE_DAYS), zone);
   const days = new Map<string, string>();
   for (const event of readIndependentUseEvents(db, learnerId, { since, until: now })) {
     const at = Date.parse(event.createdAt);
     if (!Number.isFinite(at)) continue;
-    const used = utcDay(new Date(at));
+    const used = dayIn(new Date(at), zone);
     const current = days.get(event.normalizedText);
     if (!current || used > current) days.set(event.normalizedText, used);
   }
   return days;
 }
 
-function usedToday(db: DatabaseSync, learnerId: string, day: string, now: Date): Set<string> {
-  return new Set(readIndependentUseEvents(db, learnerId, { since: dayStart(day), until: now })
+function usedToday(db: DatabaseSync, learnerId: string, start: Date, now: Date): Set<string> {
+  return new Set(readIndependentUseEvents(db, learnerId, { since: start, until: now })
     .map((event) => event.normalizedText));
 }
 
@@ -85,16 +82,17 @@ function usedToday(db: DatabaseSync, learnerId: string, day: string, now: Date):
 function todayList(
   tx: DatabaseSync,
   learnerId: string,
-  day: string,
+  today: LearningDay,
   now: Date,
   words: DailyChoiceWords,
   level: ReturnType<typeof learnerLevel>,
 ): StoredDailyRow[] {
+  const { day } = today;
   if (hasDailyChoice(tx, learnerId, day)) return readStoredList(tx, learnerId, day);
   const picks = chooseDailyWords({
     words,
     learnerLevel: level,
-    lastUsedDay: lastUsedDays(tx, learnerId, day, now),
+    lastUsedDay: lastUsedDays(tx, learnerId, today, now),
     history: readHistory(tx, learnerId, day),
     today: day,
     size: WORDS_OF_THE_DAY,
@@ -115,12 +113,12 @@ function todayList(
 function todayWords(
   tx: DatabaseSync,
   learnerId: string,
-  day: string,
+  day: LearningDay,
   now: Date,
   words: DailyChoiceWords,
   level: ReturnType<typeof learnerLevel>,
 ): TodayWord[] {
-  const used = usedToday(tx, learnerId, day, now);
+  const used = usedToday(tx, learnerId, day.start, now);
   // A word hidden during the day leaves the list; the stored row stays.
   return todayList(tx, learnerId, day, now, words, level)
     .filter((row) => row.status !== "hidden")
@@ -144,6 +142,8 @@ function ownWords(tx: DatabaseSync, learnerId: string, words: DailyChoiceWords):
 export function wordsOfTheDay(learner: Learner, deps: ServerDeps = {}): TodayWordsResponse {
   const db = deps.db ?? getDb();
   const now = deps.now ?? new Date();
+  // Clients compare this field with their own UTC day to know that the answer is
+  // fresh. The words themselves follow the learning day.
   const day = utcDay(now);
   return immediate((tx) => {
     // Refresh the learned-word IDs on every request. The displayed daily list
@@ -152,7 +152,7 @@ export function wordsOfTheDay(learner: Learner, deps: ServerDeps = {}): TodayWor
     const level = learnerLevel(learner.id, tx);
     // The daily choice materialises saved words first, so the own-word list
     // below already holds an engine id for every saved expression.
-    const today = todayWords(tx, learner.id, day, now, words, level);
+    const today = todayWords(tx, learner.id, learningDay(tx, learner.id, now), now, words, level);
     return { day, words: today, ownWords: ownWords(tx, learner.id, words) };
   }, db);
 }
@@ -189,13 +189,13 @@ export function recordOwnUse(learner: Learner, input: OwnUseRequest, deps: Serve
       insert.run(newId(), learner.id, id, input.documentId, now.toISOString());
       insertHistory.run(newId(), now.toISOString(), input.documentId, learner.id, id);
     }
-    return { day, recorded, words: todayWords(tx, learner.id, day, now, words, level) };
+    return { day, recorded, words: todayWords(tx, learner.id, learningDay(tx, learner.id, now), now, words, level) };
   }, db);
 }
 
 // Exposed for tests and the simulation: the normalized texts used on a day.
 export function usedOnDay(learnerId: string, day: string, deps: ServerDeps = {}): string[] {
   const db = deps.db ?? getDb();
-  const end = new Date(dayStart(day).getTime() + DAY_MS - 1);
-  return [...usedToday(db, learnerId, day, end)].map(normalizeWord).sort();
+  const end = new Date(dayStart(shiftDay(day, 1)).getTime() - 1);
+  return [...usedToday(db, learnerId, dayStart(day), end)].map(normalizeWord).sort();
 }

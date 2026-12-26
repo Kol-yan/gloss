@@ -26,6 +26,7 @@ import { getDb, immediate, type Row } from "../db";
 import type { ServerDeps } from "../deps";
 import { ConflictError, NotFoundError, QuotaExceededError, UnauthorizedError } from "../errors";
 import { utcDayBounds } from "../budget";
+import { dayIn, learnerTimeZone, learningDay } from "../learning/day";
 import { isEmbeddedLocalLearner } from "../auth/embedded-local-state";
 import { newId } from "../ids";
 import { starterEntry } from "../learning/starter";
@@ -562,7 +563,7 @@ export function findActivePracticeSession(
     const items = tx.prepare(`SELECT expression_id, word_text, meaning
       FROM practice_session_items WHERE learner_id = ? AND session_id = ? ORDER BY ordinal`)
       .all(learnerId, String(session.id)) as Array<{ expression_id: string; word_text: string; meaning: string }>;
-    const { start, end } = utcDayBounds(deps.now ?? new Date());
+    const { start, end } = learningDay(tx, learnerId, deps.now ?? new Date());
     // Only the learner's own typing or speech uses up a word of the day. Help
     // from a suggestion and a wrong own word are stored in the same table.
     const dailyWordUsedAfterPreparation = tx.prepare(`SELECT 1
@@ -572,7 +573,7 @@ export function findActivePracticeSession(
         AND CASE WHEN json_valid(i.exercise_json) THEN json_extract(i.exercise_json, '$.isWordOfDay') END = 1
         AND u.kind IN ('independent_writing', 'independent_speaking')
         AND u.created_at >= ? AND u.created_at < ?
-      LIMIT 1`).get(learnerId, String(session.id), start, end);
+      LIMIT 1`).get(learnerId, String(session.id), start.toISOString(), end.toISOString());
     const stale = Boolean(dailyWordUsedAfterPreparation) || items.length !== Number(session.total) || items.some((item) => {
       const current = tx.prepare(`SELECT p.text, e.text AS expression_text, e.meaning AS expression_meaning
         FROM word_progress p LEFT JOIN expressions e
@@ -2577,22 +2578,17 @@ function hasRecentReveal(db: DatabaseSync, learnerId: string, expressionId: stri
   ).get(learnerId, expressionId, cutoff));
 }
 
-function zonedDayKey(at: Date, timeZone: string): string {
-  return new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" }).format(at);
-}
-
 // The promised return is a calendar promise, so it is computed from calendar
-// days in an explicit zone (UTC by default: no learner timezone is stored),
-// never by rounding a sub-day delta up to "tomorrow". A return at most an
+// days in the person's zone, never by rounding a sub-day delta up to "tomorrow". A return at most an
 // hour away is imminent however the calendar date falls, so it can never be
 // promised as "tomorrow" and then be available minutes later.
-export function practiceReturnText(value: string, now: Date, timeZone = "UTC"): string {
+export function practiceReturnText(value: string, now: Date, timeZone = learnerTimeZone()): string {
   const at = new Date(value);
   if (Number.isNaN(at.getTime())) return relativeReturnText(value, now);
   const deltaMs = at.getTime() - now.getTime();
   if (deltaMs <= RETURN_IMMINENT_MS) return "later today";
   const dayDiff = Math.round(
-    (Date.parse(`${zonedDayKey(at, timeZone)}T00:00:00.000Z`) - Date.parse(`${zonedDayKey(now, timeZone)}T00:00:00.000Z`)) / (24 * 60 * 60 * 1000),
+    (Date.parse(`${dayIn(at, timeZone)}T00:00:00.000Z`) - Date.parse(`${dayIn(now, timeZone)}T00:00:00.000Z`)) / (24 * 60 * 60 * 1000),
   );
   if (dayDiff <= 0) return "later today";
   return dayDiff === 1 ? "tomorrow" : `in ${dayDiff} days`;

@@ -41,7 +41,6 @@ export {
 } from "./rules";
 
 export {
-  brandNewToday,
   dailyLearnAllowance,
   isBrandNew,
   priorityScore,

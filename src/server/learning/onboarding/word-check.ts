@@ -23,6 +23,7 @@ import { starterSet } from "../starter";
 import type { StarterEntry } from "../starter/entries";
 import { entryRung, estimateBand, normalizeWord, seededHash, starterFrequency, wordCheckOutcome } from "../priority/intake";
 import { DEFAULT_LEVEL, WORD_CHECK_ANSWER_WEIGHTS, WORD_CHECK_LEVEL_TOLERANCE, WORD_CHECK_MIX, WORD_CHECK_NEED_WEIGHTS, WORD_CHECK_SIZE } from "../priority/settings";
+import { learningDay } from "../day";
 import { appendLearningEvent } from "../events";
 import type { CefrLevel as StarterLevel, FrequencyBand } from "../starter/entries";
 
@@ -179,7 +180,7 @@ export function getCurrentWordCheckEntries(
 ): WordCheckRound | null {
   const db = deps.db ?? getDb();
   const now = deps.now ?? new Date();
-  const today = now.toISOString().slice(0, 10);
+  const { day: today } = learningDay(db, learnerId, now);
   const served = readRoundForDay(db, learnerId, today);
   if (!served.length) return null;
   return roundView(served, readChosenLevel(db, learnerId));
@@ -200,7 +201,7 @@ export function pickWordCheckEntries(
 ): WordCheckRound {
   const db = deps.db ?? getDb();
   const now = deps.now ?? new Date();
-  const today = now.toISOString().slice(0, 10);
+  const { day: today } = learningDay(db, learnerId, now);
   const chosenLevel = readChosenLevel(db, learnerId);
   const measuredLevel = measuredLevelFromEvidence(db, learnerId);
   const level = measuredLevel ?? chosenLevel;

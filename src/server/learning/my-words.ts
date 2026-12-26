@@ -9,7 +9,7 @@ import { matchExpressions } from "@/shared/suggestions/expression-matches";
 import { contentWords, stemSet } from "./priority/next-up";
 import { readOfferedWords } from "./priority/engine";
 import { normalizeWord } from "./priority/intake";
-import { utcDay } from "./priority/daily";
+import { learningDay } from "./day";
 import { currentStarterMeaning, starterSet } from "./starter";
 
 export interface MyWord {
@@ -44,7 +44,7 @@ export function readMyWords(db: DatabaseSync, learnerId: string, now: Date): MyW
     if (normalized && !saved.has(normalized)) saved.set(normalized, row);
   }
   const today = new Map((db.prepare("SELECT word_id, position FROM daily_words WHERE learner_id = ? AND day = ?")
-    .all(learnerId, utcDay(now)) as unknown as { word_id: string; position: number }[])
+    .all(learnerId, learningDay(db, learnerId, now).day) as unknown as { word_id: string; position: number }[])
     .map((row) => [row.word_id, row.position]));
   // A practice word outside the starter set has its meaning in its tasks only.
   const practiceMeanings = new Map((db.prepare(`SELECT i.expression_id AS id, i.meaning FROM practice_session_items i

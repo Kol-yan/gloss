@@ -112,7 +112,7 @@ docker-compose exec gloss node scripts/ai-switch.mjs off      # or: on, status
 
 The second is `AI_ENABLED` in `.env.production`; change it and run `docker-compose up -d`.
 
-Every hosted-funded cloud call reserves its worst-case cost before it is sent (for the fast tier, from the price variables above), and the total can never pass `DAILY_BUDGET_USD` for the UTC day or `PERIOD_BUDGET_USD` overall. A call whose outcome is unknown (a timeout, for instance) keeps counting at its worst case. When a ceiling is reached, hosted-funded cloud features report it and the editor keeps working with local checks. `ai-switch.mjs status` and `npm run spend:report` show today's and the period's spending. To change a ceiling, edit the variable and run `docker-compose up -d`.
+Every hosted-funded cloud call reserves its worst-case cost before it is sent (for the fast tier, from the price variables above), and the total can never pass `DAILY_BUDGET_USD` for the UTC day or `PERIOD_BUDGET_USD` overall. A call that was never sent, or that the provider refused, costs nothing and frees its reservation. A call whose outcome is unknown (a timeout or a server error, for instance) keeps counting toward the ceiling at its worst case; the reports show that part separately as held. When a ceiling is reached, hosted-funded cloud features report it and the editor keeps working with local checks. `ai-switch.mjs status` and `npm run spend:report` show today's and the period's spending. To change a ceiling, edit the variable and run `docker-compose up -d`.
 
 Visitors who supply an OpenRouter key have no gloss daily quota or hosted
 daily/period spending ceiling. Their requests still use the global AI switch,
