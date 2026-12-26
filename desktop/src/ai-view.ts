@@ -503,14 +503,15 @@ export function renderOnboarding(view: AiSettingsView, state: ProvidersState): s
 
 // ------------------------------------------------------------------- Usage
 
-export function formatSpent(costMicros: number): string {
-  if (costMicros > 0 && costMicros < 10_000) return "<$0.01";
-  return `$${(Math.round(costMicros / 10_000) / 100).toFixed(2)}`;
+const dollars = (cents: number) =>
+  `$${(cents / 100).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
+function count(value: number): string {
+  return value.toLocaleString("en-US");
 }
 
-// A lower bound never rounds up: $0.035 known reads "at least $0.03".
-function formatAtLeast(costMicros: number): string {
-  return `$${(Math.floor(costMicros / 10_000) / 100).toFixed(2)}`;
+function times(value: number, one: string, many: string): string {
+  return `${count(value)} ${value === 1 ? one : many}`;
 }
 
 // "2026-12" reads as "December 2026".
@@ -521,110 +522,120 @@ export function usageMonth(month: string): string {
   return date.toLocaleString("en-US", { month: "long", year: "numeric", timeZone: "UTC" });
 }
 
-const cents = (costMicros: number) => Math.floor(costMicros / 10_000);
-
-function notCounted(unpriced: number | null): string {
-  if (unpriced === null) return "Some requests had no price and are not counted.";
-  return `${times(unpriced, "request", "requests")} had no price and ${unpriced === 1 ? "is" : "are"} not counted.`;
-}
-
-type Priced = Pick<AiUsageRow, "costMicros" | "priceUnknown" | "unpricedRequests">;
+type Priced = Pick<AiUsageRow, "costMicros" | "requests" | "priceUnknown" | "unpricedRequests">;
 
 const hasUnpriced = (row: Priced) => row.costMicros === null || (row.priceUnknown && row.unpricedRequests !== 0);
+// How many requests had no price; null when an old row did not count them.
+const unpricedCount = (row: Priced) => !hasUnpriced(row) ? 0 : row.costMicros === null ? null : row.unpricedRequests;
 
-// The estimated cost of one provider: the sum when every request had a price,
-// "at least" that sum when some had none, and "Unknown" when the known part
-// says nothing. A missing price is never shown as zero.
-export function usageCost(row: Priced): string {
-  if (row.costMicros === null) return "Unknown";
-  if (!hasUnpriced(row)) return formatSpent(row.costMicros);
-  return cents(row.costMicros) === 0 ? "Unknown" : `at least ${formatAtLeast(row.costMicros)}`;
+// A missing price is never shown as zero, and a cost below a cent is not zero either.
+function costText(knownMicros: number, cents: number, unpriced: boolean): string {
+  if (knownMicros === 0) return unpriced ? "Unknown" : dollars(0);
+  return cents === 0 ? "<$0.01" : dollars(cents);
 }
 
-const TASK_ROWS = [["dictation", "Dictation"], ["writing", "Writing"], ["practice", "Practice"]] as const;
+// Splits the known cost of the rows into whole cents that add up to the total
+// to the cent: the cents lost in rounding go to the rows that lost most. A
+// total that misses some prices is a lower bound, so it is never rounded up.
+function splitCents(rows: Priced[]): { known: number; total: number; parts: number[] } {
+  const micros = rows.map((row) => row.costMicros ?? 0);
+  const known = micros.reduce((sum, cost) => sum + cost, 0);
+  const total = rows.some(hasUnpriced) ? Math.floor(known / 10_000) : Math.round(known / 10_000);
+  const parts = micros.map((cost) => Math.floor(cost / 10_000));
+  let left = total - parts.reduce((sum, part) => sum + part, 0);
+  const lost = micros.map((cost, index) => ({ index, part: cost % 10_000 })).sort((a, b) => b.part - a.part);
+  for (const { index } of lost) if (left-- > 0) parts[index]! += 1;
+  return { known, total, parts };
+}
 
-// The month in one figure and one line per task. The lines add up to the
-// figure to the cent. When every price is known, the cents lost in rounding go
-// to the lines that lost most. When some are not, every line is cut to whole
-// cents, so "at least" stays true everywhere.
-export function usageSummary(view: AiUsageView): { total: string; unpriced: string | null; tasks: Array<{ name: string; cost: string }> } {
+// Also the order in which a provider names its tasks.
+const USAGE_TASKS = [["writing", "Writing"], ["practice", "Practice"], ["dictation", "Dictation"]] as const;
+const NO_PROVIDER = "unknown";
+
+export interface UsageLine {
+  id: string;
+  name: string;
+  cost: string;
+  // Of the known cost, 0 to 1; null when this line has no price at all.
+  share: number | null;
+  requests: number;
+  unpriced: number | null;
+}
+
+export interface UsageSummary {
+  total: string;
+  // The one place that says the figure is incomplete; null when every price is known.
+  missing: string | null;
+  tasks: UsageLine[];
+  // "doing" names the tasks of the provider; empty from an older engine.
+  providers: Array<UsageLine & { doing: string }>;
+}
+
+function costLines<Row extends Priced>(rows: Row[], name: (row: Row) => { id: string; name: string }): Array<UsageLine & { row: Row }> {
+  const { known, parts } = splitCents(rows);
+  return rows.map((row, index) => {
+    const micros = row.costMicros ?? 0;
+    const unpriced = hasUnpriced(row);
+    return { ...name(row), row, cost: costText(micros, parts[index]!, unpriced), requests: row.requests, unpriced: unpricedCount(row),
+      share: micros === 0 && unpriced ? null : known > 0 ? micros / known : 0 };
+  }).sort((a, b) => (b.row.costMicros ?? 0) - (a.row.costMicros ?? 0) || Number(a.share === null) - Number(b.share === null));
+}
+
+export function usageSummary(view: AiUsageView): UsageSummary {
   // An older engine sends no tasks: the providers give the figure alone.
   const rows: Priced[] = view.tasks ?? view.rows;
-  const known = rows.reduce((sum, row) => sum + (row.costMicros ?? 0), 0);
-  const missing = rows.filter(hasUnpriced);
-  const shares = rows.map((row) => cents(row.costMicros ?? 0));
-  const sum = () => shares.reduce((all, share) => all + share, 0);
-  if (missing.length === 0) {
-    const lost = rows.map((row, index) => ({ index, part: (row.costMicros ?? 0) % 10_000 })).sort((a, b) => b.part - a.part);
-    const target = Math.round(known / 10_000);
-    for (const { index } of lost) if (sum() < target) shares[index]! += 1;
-  }
-  const dollars = (amount: number) => `$${(amount / 100).toFixed(2)}`;
-  const share = (row: Priced, amount: number): string => {
-    if (hasUnpriced(row)) return amount === 0 ? "Unknown" : `at least ${dollars(amount)}`;
-    return amount === 0 && row.costMicros ? "<$0.01" : dollars(amount);
-  };
-  const counts = missing.map((row) => row.unpricedRequests);
+  const { known, total } = splitCents(rows);
+  const incomplete = rows.some(hasUnpriced);
+  const requests = rows.reduce((sum, row) => sum + row.requests, 0);
+  const counts = rows.map(unpricedCount);
+  const unpriced = counts.includes(null) ? null : counts.reduce<number>((sum, value) => sum + (value ?? 0), 0);
+  const sentence = unpriced === null ? "Some requests came without a price."
+    : `${count(unpriced)} of ${times(requests, "request", "requests")} came without a price.`;
+  const taskRows = USAGE_TASKS.flatMap(([task]) => view.tasks?.filter((row) => row.task === task && row.requests > 0) ?? []);
   return {
-    total: missing.length === 0 ? (sum() === 0 && known > 0 ? "<$0.01" : dollars(sum()))
-      : cents(known) === 0 ? "Unknown" : `At least ${dollars(sum() || cents(known))}`,
-    unpriced: missing.length === 0 ? null
-      : notCounted(counts.includes(null) ? null : counts.reduce<number>((all, count) => all + (count ?? 0), 0)),
-    tasks: view.tasks ? TASK_ROWS.map(([task, name]) => {
-      const index = view.tasks!.findIndex((row) => row.task === task);
-      return { name, cost: index < 0 ? "Not used" : share(view.tasks![index]!, shares[index]!) };
-    }) : [],
+    total: costText(known, total, incomplete),
+    missing: !incomplete ? null : total > 0 ? `At least. ${sentence}` : sentence,
+    tasks: costLines(taskRows, (row) => ({ id: row.task, name: USAGE_TASKS.find(([task]) => task === row.task)![1] })),
+    providers: costLines(view.rows, (row) => ({ id: row.provider, name: row.providerName })).map((line) => ({ ...line,
+      doing: USAGE_TASKS.filter(([task]) => line.row.tasks?.includes(task)).map(([, name]) => name).join(", ") })),
   };
 }
 
-const ESTIMATE_ABOUT = "Counted from published prices. Your provider's bill is the real charge.";
+const requestsOf = (line: UsageLine) => line.id === "dictation"
+  ? times(line.requests, "dictation", "dictations") : times(line.requests, "request", "requests");
 
-function memoryLine(view: AiUsageView): string {
-  if (view.answeredFromMemory === undefined) return "";
-  return `<p class="usage-memory">Answered from memory: ${times(view.answeredFromMemory, "sentence", "sentences")}</p>`;
+// The price stands beside the bar, so the bar is decoration for a screen
+// reader. A round cap keeps the smallest share visible as a dot.
+function shareBar(share: number | null): string {
+  if (share === null) return "";
+  const fill = share > 0 ? `<line class="fill" x1="0" y1="2" x2="${(share * 100).toFixed(2)}%" y2="2" />` : "";
+  return `<svg class="usage-bar" height="4" aria-hidden="true"><line x1="0" y1="2" x2="100%" y2="2" />${fill}</svg>`;
 }
 
-export function renderUsage(view: AiUsageView, detailsOpen = false): string {
-  const memory = memoryLine(view);
+const COPY_DETAILS = '<div class="usage-copy"><button type="button" class="link" data-action="copy-usage">Copy details</button>' +
+  '<span class="usage-copied" role="status"></span></div>';
+
+export function renderUsage(view: AiUsageView): string {
+  const title = '<h2 class="title">Usage</h2>';
   if (view.rows.length === 0) {
-    return `<h2 class="title">Usage</h2><div class="card usage-card">${memory
-      ? `<div class="ghead">${esc(usageMonth(view.month))}</div>${memory}`
-      : '<div class="empty"><b>No usage this month yet</b></div>'}</div>`;
+    return `${title}<div class="card usage-card"><div class="empty"><b>No usage this month yet</b></div></div>${view.answeredFromMemory ? COPY_DETAILS : ""}`;
   }
   const summary = usageSummary(view);
-  const about = summary.unpriced ? `${ESTIMATE_ABOUT} ${summary.unpriced}` : ESTIMATE_ABOUT;
-  const lines = summary.tasks.map((task) =>
-    `<div class="usage-task"><span>${task.name}</span><span>${esc(task.cost)}</span></div>`).join("");
-  return `<h2 class="title">Usage</h2>
-    <div class="card usage-card"><div class="usage-total"><div>Estimated cost, ${esc(usageMonth(view.month))}</div>` +
-    `<div class="usage-sum">${esc(summary.total)}${tip(about, true)}</div></div>${lines}` +
-    `<details class="usage-more"${detailsOpen ? " open" : ""}><summary>Details</summary><div class="usage-details">` +
-    `${providerTable(view.rows)}${view.operations?.length ? operationTable(view.operations) : ""}${memory}</div></details></div>`;
+  const bars = summary.tasks.some((line) => line.share);
+  const tasks = summary.tasks.map((line) =>
+    `<li class="usage-task"><div class="usage-line"><span class="usage-name">${line.name}</span><span class="usage-count">${requestsOf(line)}</span>` +
+    `<span class="usage-cost">${esc(line.cost)}</span></div>${bars ? shareBar(line.share) : ""}</li>`).join("");
+  // Requests without a known provider are already in the line about missing prices.
+  const providers = summary.providers.filter((line) => line.id !== NO_PROVIDER).map((line) =>
+    `<li class="usage-provider">${logo(line.id)}<div class="usage-who"><span class="usage-name">${esc(line.name)}</span>` +
+    `${line.doing ? `<span class="usage-doing">${line.doing}</span>` : ""}</div><span class="usage-cost">${esc(line.cost)}</span></li>`).join("");
+  return `${title}<div class="card usage-card"><div class="usage-total"><div class="usage-month">${esc(usageMonth(view.month))}</div>` +
+    `<div class="usage-sum">${esc(summary.total)}</div>${summary.missing ? `<div class="usage-missing">${summary.missing}</div>` : ""}</div>` +
+    `${tasks ? `<ul class="usage-tasks" aria-label="By task">${tasks}</ul>` : ""}</div>` +
+    `${providers ? `<h3 class="usage-head" id="usage-providers">Who you pay</h3><ul class="card usage-card" aria-labelledby="usage-providers">${providers}</ul>` : ""}${COPY_DETAILS}`;
 }
 
-// ------------------------------------------------- Usage: details
-
-function count(value: number): string {
-  return value.toLocaleString("en-US");
-}
-
-function times(value: number, one: string, many: string): string {
-  return `${count(value)} ${value === 1 ? one : many}`;
-}
-
-// One figure. In a narrow window the row folds and the figure names itself.
-function cell(label: string, html: string): string {
-  return `<td data-label="${label}">${html}</td>`;
-}
-
-const heads = (first: string, rest: string[]) =>
-  `<thead><tr><th scope="col">${first}</th>${rest.map((head) => `<th scope="col">${head}</th>`).join("")}</tr></thead>`;
-
-function providerTable(rows: AiUsageRow[]): string {
-  const about = tip("A request that moved to the fallback counts once for each provider.");
-  return `<table>${heads(`Provider${about}`, ["Cost", "Requests"])}<tbody>${rows.map((row) =>
-    `<tr><td>${esc(row.providerName)}</td>${cell("Cost", esc(usageCost(row)))}${cell("Requests", count(row.requests))}</tr>`).join("")}</tbody></table>`;
-}
+// ------------------------------------------------- Usage: Copy details
 
 // How long the speech was: "3 min 12 s of speech". Nothing when no length is known.
 export function speechLength(row: AiUsageOperationRow): string {
@@ -637,25 +648,46 @@ export function speechLength(row: AiUsageOperationRow): string {
   return `${row.audioUnknownRequests ? "at least " : ""}${parts.join(" ")} of speech`;
 }
 
-// The tokens of each kind of call on each provider. A provider that sent no
-// token counts gives "Unknown", never zero; answers are named only when some
-// calls got none.
-function operationTable(operations: AiUsageOperationRow[]): string {
-  const rows = operations.map((row) => {
-    const measured = row.measuredResponses > 0;
-    const figure = (value: number) => measured ? count(value) : "Unknown";
-    const fallback = row.fallbackSwitches === 0 ? "" : row.fallbackSwitches >= row.requests ? ", as fallback" : `, ${count(row.fallbackSwitches)} as fallback`;
-    const answers = row.answers < row.requests ? `<small>${times(row.answers, "answer", "answers")}</small>` : "";
-    const missing = row.requests - row.measuredResponses;
-    const speech = speechLength(row);
-    return `<tr><td>${esc(row.roleName)}<small>${esc(row.providerName)}${fallback}</small>${speech ? `<small>${speech}</small>` : ""}</td>` +
-      cell("Requests", count(row.requests) + answers) +
-      cell("Input", figure(row.inputTokens)) +
-      cell("Cached", figure(row.cacheReadTokens)) +
-      cell("Output", figure(row.outputTokens) + (row.reasoningTokens > 0 ? tip(`Includes ${count(row.reasoningTokens)} reasoning tokens.`) : "")) +
-      cell("Average", (row.averageTokens === null ? "Unknown" : count(Math.round(row.averageTokens))) +
-        (missing > 0 ? tip(`The provider sent no token counts for ${count(missing)} of ${times(row.requests, "request", "requests")}.`) : "")) + "</tr>";
-  }).join("");
-  return `<table class="usage-tokens">${heads(`Tokens${tip("Average is input plus output for one answer.")}`,
-    ["Requests", "Input", "Cached", "Output", "Average"])}<tbody>${rows}</tbody></table>`;
+// The name a person gave their own server stays on this Mac.
+const copiedName = (provider: string, name: string) => provider === "custom" ? "OpenAI-compatible" : name;
+
+function copiedCost(line: UsageLine): string {
+  const missing = line.unpriced === 0 ? "" : line.unpriced === null ? ", some without a price" : `, ${count(line.unpriced)} without a price`;
+  return `${line.cost}, ${requestsOf(line)}${missing}`;
+}
+
+// The tokens of one kind of call on one provider. A provider that sent no
+// token counts gives "unknown", never zero.
+function copiedOperation(row: AiUsageOperationRow): string {
+  const uncounted = row.requests - row.measuredResponses;
+  const tokens = row.measuredResponses === 0 ? "tokens unknown"
+    : `tokens: ${count(row.inputTokens)} input, ${count(row.cacheReadTokens)} cached, ${count(row.outputTokens)} output` +
+      (row.reasoningTokens > 0 ? ` (${count(row.reasoningTokens)} of them reasoning)` : "") +
+      (row.averageTokens === null ? "" : `, ${count(Math.round(row.averageTokens))} on average`) +
+      (uncounted > 0 ? `, not counted for ${times(uncounted, "request", "requests")}` : "");
+  return `${row.roleName}, ${copiedName(row.provider, row.providerName)}: ` + [
+    times(row.requests, "request", "requests"),
+    ...(row.answers < row.requests ? [times(row.answers, "answer", "answers")] : []),
+    ...(row.fallbackSwitches > 0 ? [`${count(row.fallbackSwitches)} as fallback`] : []),
+    ...(speechLength(row) ? [speechLength(row)] : []),
+    tokens,
+  ].join("; ");
+}
+
+// Every figure behind the page as plain text, for a bug report or a closer
+// look. It holds counts and names of tasks and providers, no keys and no text.
+export function usageDetails(view: AiUsageView, version: string | null): string {
+  const summary = usageSummary(view);
+  const block = (title: string, lines: string[]) => lines.length ? [[title, ...lines].join("\n")] : [];
+  return [
+    [`gloss usage, ${usageMonth(view.month)}`, ...(version ? [version] : [])].join("\n"),
+    ...(view.rows.length ? [[`Estimated cost: ${summary.total}`, ...(summary.missing ? [summary.missing] : []),
+      "Counted from published prices. Your provider's bill is the real charge."].join("\n")] : []),
+    ...block("Tasks", summary.tasks.map((line) => `${line.name}: ${copiedCost(line)}`)),
+    ...block("Providers (a request that moved to the fallback counts once for each)", summary.providers.map((line) =>
+      `${copiedName(line.id, line.name)}: ${copiedCost(line)}${line.doing ? ` (${line.doing})` : ""}`)),
+    ...block("Requests (average tokens are input plus output for one answer)", (view.operations ?? []).map(copiedOperation)),
+    ...(view.answeredFromMemory === undefined ? []
+      : [`Answered from memory: ${times(view.answeredFromMemory, "sentence", "sentences")}`]),
+  ].join("\n\n");
 }

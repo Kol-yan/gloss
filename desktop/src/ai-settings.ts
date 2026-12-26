@@ -5,10 +5,11 @@ import { providersToLoad } from "./provider-load";
 import { aiApi, type AiProviderModelsView } from "./ai-api";
 import {
   TASKS, failedAddKeyState, modelsHaveProblem, moreProviders, providerProblem, renderAddKey, renderModels, renderMore, renderOnboarding, renderOnboardingMore, renderProviders, renderUsage,
-  testResultKey, usesPreset, type AddKeyState, type ModelPlace, type ModelStatus, type ProviderProblem,
+  testResultKey, usageDetails, usesPreset, type AddKeyState, type ModelPlace, type ModelStatus, type ProviderProblem,
 } from "./ai-view";
 import { errorMessage, invoke, listen } from "./bridge";
 import { focusFallbackField } from "./fallback-field";
+import { versionDetails } from "./general-view";
 import { markSection } from "./section-dots";
 import type { Overview } from "./types";
 import { dedupeModels, handlePickerKey, isPresetValue, nextBackupForPrimary, orderedChoiceKeys, pickerKey, planProbe, positionPicker,
@@ -33,7 +34,9 @@ let modelBaseView: AiSettingsView | null = null;
 const providerModelsByTask = new Map<AiTask, Map<string, AiProviderModelsView>>();
 const providerStatesByTask = new Map<AiTask, PickerProviderState[]>();
 let usage: AiUsageView | null = null;
-let usageDetailsOpen = false;
+// The versions for the copied usage details, as the app last reported them.
+let latestOverview: Overview | null = null;
+let usageCopiedTimer: ReturnType<typeof setTimeout> | undefined;
 let menu: string | null = null;
 const notes: Record<string, string> = {};
 // What a running test, a passed test or a failed save says in the row of its
@@ -157,6 +160,7 @@ function forgetProvider(provider: string) {
 }
 
 function hearOverview(overview: Overview) {
+  latestOverview = overview;
   const refused = overview.problem?.kind === "key_rejected" ? overview.problem.provider ?? null : null;
   if (refused === refusedProvider) return;
   refusedProvider = refused;
@@ -357,6 +361,22 @@ async function refreshUsage() {
   render();
 }
 
+// The answer shows in place of the link for a moment. The button itself stays,
+// so the keyboard focus does too; a screen reader hears the line beside it.
+async function copyUsage(button: HTMLElement) {
+  if (!usage) return;
+  const text = usageDetails(usage, latestOverview ? versionDetails(latestOverview) : null);
+  const label = await navigator.clipboard.writeText(text).then(() => "Copied", () => "Could not copy");
+  const heard = button.nextElementSibling;
+  button.textContent = label;
+  if (heard) heard.textContent = label;
+  clearTimeout(usageCopiedTimer);
+  usageCopiedTimer = setTimeout(() => {
+    button.textContent = "Copy details";
+    if (heard) heard.textContent = "";
+  }, 1500);
+}
+
 // Pins the open picker to the viewport: as wide as the model card, below or
 // above its button, or over the page under the task title.
 function placePicker() {
@@ -403,7 +423,7 @@ function render() {
   let html = "";
   if (onboarding && view) html = renderOnboarding(view, { menu, notes });
   else if (loadError) html = `<p class="error" role="alert">${loadError}</p>`;
-  else if (page === "usage") html = usage ? renderUsage(usage, usageDetailsOpen) : "";
+  else if (page === "usage") html = usage ? renderUsage(usage) : "";
   else if (!view) html = "";
   else if (page === "models") {
     html = renderModels(view, task, modelStatus, fallbackOpen, modelsOpen, pickerQuery,
@@ -761,6 +781,7 @@ function onClick(event: Event) {
     case "retry-save":
       if (unsavedChoice) void choose(unsavedChoice.primary, unsavedChoice.backup);
       break;
+    case "copy-usage": void copyUsage(target); break;
     case "go": show(pageAttr as Page); break;
     case "choose": {
       const primary = choiceFrom(target.dataset.choice);
@@ -842,10 +863,6 @@ function onClick(event: Event) {
 
 if (root) {
   root.addEventListener("click", onClick);
-  // The page is drawn again with fresh numbers; open details stay open.
-  root.addEventListener("toggle", (event) => {
-    if (event.target instanceof HTMLDetailsElement && event.target.classList.contains("usage-more")) usageDetailsOpen = event.target.open;
-  }, true);
   root.addEventListener("submit", (event) => {
     event.preventDefault();
     void submitKey(event.target as HTMLFormElement);

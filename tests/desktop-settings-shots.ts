@@ -357,12 +357,6 @@ async function main(): Promise<void> {
             const page = q.closest(".content")?.getBoundingClientRect().left ?? 0;
             return r.top >= 0 && r.left >= page && r.bottom <= window.innerHeight + 1 && r.right <= window.innerWidth + 1;
           });
-          if (state.startsWith("usage-details-")) {
-            out.tipTextUncut = open.length === 1 && open.every((q) => {
-              const tip = q.querySelector(".tb");
-              return tip.scrollWidth <= tip.clientWidth + 1 && tip.scrollHeight <= tip.clientHeight + 1;
-            });
-          }
         }
         if (state === "general" || state.indexOf("general") === 0) {
           const adv = document.querySelector("#advanced");
@@ -412,47 +406,30 @@ async function main(): Promise<void> {
       const raw = localStorage.getItem("shot-fix") || "{}";
       const fix = JSON.parse(raw);
       const data = buildFixtures(fix);
-      // Usage operations per provider. "all": every attempt has token counts;
-      // "partial": some attempts have none; "none": the main check has no counts.
-      const usageRow = (role, roleName, provider, providerName, requests, answers, measured, fallback, input, cache, output, reasoning) => ({
-        role, roleName, provider, providerName, requests, answers, measuredResponses: measured, fallbackSwitches: fallback,
-        inputTokens: input, cacheReadTokens: cache, outputTokens: output, reasoningTokens: reasoning,
-        averageTokens: measured > 0 ? (input + output) / measured : null,
-      });
-      // Speech has no tokens: its length and the requests of unknown length instead.
-      const speechRow = (role, roleName, provider, providerName, requests, answers, seconds, unknown) => ({
-        ...usageRow(role, roleName, provider, providerName, requests, answers, 0, 0, 0, 0, 0, 0),
-        audioSeconds: seconds, audioUnknownRequests: unknown,
-      });
       const spentOn = (task, costMicros, requests, unpricedRequests) =>
         ({ task, costMicros, requests, priceUnknown: unpricedRequests > 0, unpricedRequests });
-      const spentAt = (provider, providerName, costMicros, requests, unpricedRequests) =>
-        ({ provider, providerName, costMicros, requests, priceUnknown: unpricedRequests > 0, unpricedRequests });
-      const dictationUsage = {
-        // The first live dictations after the update, past ones without a provider.
-        past: { month: "2026-12", answeredFromMemory: 238,
-          rows: [spentAt("groq", "Groq", 310000, 508, 0), spentAt("unknown", "Unknown provider", 0, 480, 480)],
-          tasks: [spentOn("dictation", 0, 480, 480), spentOn("writing", 310000, 508, 0)],
-          operations: [usageRow("proofread", "Check text", "groq", "Groq", 508, 508, 508, 0, 783000, 432000, 193000, 24000),
-            speechRow("dictation_stream_asr", "Live dictation", "unknown", "Unknown provider", 480, 441, 0, 480)] },
-        live: { month: "2027-01", answeredFromMemory: 238,
-          rows: [spentAt("groq", "Groq", 310000, 508, 0), spentAt("vercel", "Vercel AI Gateway", 645000, 212, 3)],
-          tasks: [spentOn("dictation", 645000, 212, 3), spentOn("writing", 310000, 508, 0)],
-          operations: [usageRow("proofread", "Check text", "groq", "Groq", 508, 508, 508, 0, 783000, 432000, 193000, 24000),
-            speechRow("dictation_stream_asr", "Live dictation", "vercel", "Vercel AI Gateway", 212, 209, 4341, 0)] },
-      };
-      const usageOperations = (mode) => {
-        const groqCheck = mode === "partial" ? usageRow("proofread", "Check text", "groq", "Groq", 20, 20, 17, 0, 31000, 18000, 7900, 1000)
-          : mode === "none" ? usageRow("proofread", "Check text", "groq", "Groq", 20, 0, 0, 0, 0, 0, 0, 0)
-          : usageRow("proofread", "Check text", "groq", "Groq", 20, 20, 20, 0, 38000, 21000, 9400, 1200);
-        const vercel = mode === "partial" ? usageRow("learning", "Learning suggestions", "vercel", "Vercel AI Gateway", 310, 300, 290, 0, 580000, 0, 116000, 0)
-          : usageRow("learning", "Learning suggestions", "vercel", "Vercel AI Gateway", 310, 310, 310, 0, 596000, 0, 124000, 0);
-        return [
-          groqCheck,
-          usageRow("dictation_cleanup", "Dictation cleanup", "groq", "Groq", 4, 4, 4, 0, 2400, 0, 600, 0),
-          usageRow("proofread", "Check text", "openrouter", "OpenRouter", 5, 5, 5, 5, 9000, 0, 2250, 0),
-          vercel,
-        ];
+      const spentAt = (provider, providerName, tasks, costMicros, requests, unpricedRequests) =>
+        ({ provider, providerName, tasks, costMicros, requests, priceUnknown: unpricedRequests > 0, unpricedRequests });
+      const month = (tasks, rows) => ({ month: "2026-12", answeredFromMemory: 238, tasks, rows, operations: [] });
+      const oldEngine = month(undefined, [spentAt("groq", "Groq", undefined, 310000, 508, 0), spentAt("vercel", "Vercel AI Gateway", undefined, 1230000, 182, 3)]);
+      delete oldEngine.answeredFromMemory;
+      const usageMonths = {
+        "usage": month([spentOn("dictation", 4000, 152, 97), spentOn("writing", 1380000, 3371, 560), spentOn("practice", 20000, 53, 0)],
+          [spentAt("groq", "Groq", ["practice", "writing"], 1130000, 2500, 0), spentAt("openrouter", "OpenRouter", ["writing"], 270000, 924, 560),
+            spentAt("unknown", "Unknown provider", ["dictation"], 0, 97, 97), spentAt("vercel", "Vercel AI Gateway", ["dictation"], 4000, 55, 0)]),
+        "usage-all-priced": month([spentOn("dictation", 420000, 96, 0), spentOn("writing", 310000, 513, 0), spentOn("practice", 1230000, 182, 0)],
+          [spentAt("groq", "Groq", ["writing"], 310000, 513, 0), spentAt("soniox", "Soniox", ["dictation"], 420000, 96, 0),
+            spentAt("vercel", "Vercel AI Gateway", ["practice"], 1230000, 182, 0)]),
+        "usage-no-price": month([spentOn("dictation", 0, 41, 41), spentOn("writing", 0, 508, 508)],
+          [spentAt("meta", "Meta", ["writing"], 0, 508, 508), spentAt("unknown", "Unknown provider", ["dictation"], 0, 41, 41)]),
+        "usage-empty": { month: "2026-12", answeredFromMemory: 0, tasks: [], rows: [], operations: [] },
+        "usage-one-provider": month([spentOn("writing", 730000, 1204, 0)], [spentAt("groq", "Groq", ["writing"], 730000, 1204, 0)]),
+        "usage-own-server": month([spentOn("writing", 270000, 611, 87), spentOn("practice", 0, 12, 0)],
+          [spentAt("custom", "Inference server of the translation studio, second floor, behind the printer room", ["writing"], 0, 87, 87),
+            spentAt("openrouter", "OpenRouter", ["writing"], 270000, 524, 0), spentAt("local", "Local model", ["practice"], 0, 12, 0)]),
+        "usage-large-sums": month([spentOn("dictation", 900, 1, 0), spentOn("writing", 1234000000, 1203371, 0), spentOn("practice", 87650000, 40053, 0)],
+          [spentAt("groq", "Groq", ["practice", "writing"], 1321650000, 1243424, 0), spentAt("vercel", "Vercel AI Gateway", ["dictation"], 900, 1, 0)]),
+        "usage-old-engine": oldEngine,
       };
       window.__TAURI__ = { core: { invoke: async (command, a) => {
         if (command === "get_overview" || command === "refresh_account") return data.overview;
@@ -482,26 +459,7 @@ async function main(): Promise<void> {
             return JSON.stringify({ id: "mac", words });
           }
           if (method === "GET" && reqPath === "/api/ai-settings") return JSON.stringify({ providers: data.providers, tasks: data.tasks });
-          if (method === "GET" && reqPath === "/api/ai-settings/usage") return JSON.stringify(fix.dictation ? dictationUsage[fix.dictation] : fix.usageOps ? { month: "2026-12",
-            rows: [{ provider: "groq", providerName: "Groq", costMicros: 40000, requests: 24, priceUnknown: true, unpricedRequests: 2 },
-              { provider: "openrouter", providerName: "OpenRouter", costMicros: null, requests: 5, priceUnknown: true, unpricedRequests: null },
-              { provider: "vercel", providerName: "Vercel AI Gateway", costMicros: 1234567, requests: 310, priceUnknown: false, unpricedRequests: 0 }],
-            tasks: [{ task: "dictation", costMicros: 0, requests: 4, priceUnknown: true, unpricedRequests: null },
-              { task: "writing", costMicros: 1274567, requests: 335, priceUnknown: true, unpricedRequests: null }],
-            operations: usageOperations(fix.usageOps) } : { month: "2026-12", answeredFromMemory: 238,
-            rows: [{ provider: "groq", providerName: "Groq", costMicros: 310000, requests: 508, priceUnknown: false, unpricedRequests: 0 },
-              { provider: "openrouter", providerName: "OpenRouter", costMicros: 0, requests: 5, priceUnknown: true, unpricedRequests: 5 },
-              { provider: "soniox", providerName: "Soniox", costMicros: 420000, requests: 96, priceUnknown: false, unpricedRequests: 0 },
-              { provider: "vercel", providerName: "Vercel AI Gateway", costMicros: 1230000, requests: 182, priceUnknown: false, unpricedRequests: 0 }],
-            tasks: [{ task: "dictation", costMicros: 420000, requests: 96, priceUnknown: false, unpricedRequests: 0 },
-              { task: "writing", costMicros: 310000, requests: 513, priceUnknown: true, unpricedRequests: 5 },
-              { task: "practice", costMicros: 1230000, requests: 182, priceUnknown: false, unpricedRequests: 0 }],
-            operations: [usageRow("proofread", "Check text", "groq", "Groq", 412, 412, 412, 0, 783000, 432000, 193000, 24000),
-              usageRow("proofread", "Check text", "openrouter", "OpenRouter", 5, 5, 5, 5, 9000, 0, 2250, 0),
-              usageRow("dictation_cleanup", "Dictation cleanup", "groq", "Groq", 96, 96, 96, 0, 57600, 0, 14400, 0),
-              usageRow("dictation_stream_asr", "Live dictation", "soniox", "Soniox", 96, 96, 0, 0, 0, 0, 0, 0),
-              usageRow("practice_output", "Check writing", "vercel", "Vercel AI Gateway", 118, 118, 118, 0, 212000, 0, 61000, 0),
-              usageRow("practice_pool", "Practice exercises", "vercel", "Vercel AI Gateway", 64, 64, 64, 0, 148000, 0, 92000, 0)] });
+          if (method === "GET" && reqPath === "/api/ai-settings/usage") return JSON.stringify(usageMonths[fix.usage] || usageMonths.usage);
           if (method === "GET" && reqPath.startsWith("/api/ai-settings/models/")) {
             const parts = reqPath.split("/");
             const provider = decodeURIComponent(parts[4]);
@@ -545,8 +503,8 @@ async function main(): Promise<void> {
       "general", "general-languages", "general-languages-all", "general-languages-tip", "general-accessibility-off", "general-access-some", "general-access-tip", "general-microphone-off", "general-microphone-not-asked", "general-advanced", "general-forget", "general-forget-confirm", "general-extension-reconnecting", "general-extension-none", "general-advanced-tip", "general-tip",
       "general-newer-data", "models-newer-data",
       "general-new-version", "general-updates-off", "general-updates-tip", "general-help-failed", "general-login-on", "general-login-blocked", "general-login-refused", "general-login-unavailable", "general-logs-tip",
-      "usage", "usage-tip", "usage-details", "usage-details-end", "usage-details-partial", "usage-details-none", "usage-details-average-tip",
-      "usage-details-reasoning-tip", "usage-details-dictation", "usage-details-past-dictation", "providers",
+      "usage", "usage-all-priced", "usage-no-price", "usage-empty", "usage-one-provider", "usage-own-server", "usage-large-sums",
+      "usage-old-engine", "usage-copied", "providers",
       "providers-add-groq", "providers-add-openrouter", "providers-edit-openrouter", "providers-edit-openrouter-preset", "providers-zero-retention-tip",
       "providers-policy-tip", "providers-edit-menu", "providers-local", "providers-local-elsewhere", "providers-custom", "models-no-private-service", "general-secrets-off", "general-secrets-tip",
     ].filter((s) => !args.only || args.only.has(s));
@@ -601,10 +559,7 @@ async function main(): Promise<void> {
         if (state === "fallback-set" || state === "fallback-open") fix.fallbackSet = true;
         if (state === "picker-loading") fix.holdProvider = "openrouter";
         if (state === "picker-failed") fix.failProvider = "openrouter";
-        if (state === "usage-details-partial" || state === "usage-details-average-tip") fix.usageOps = "partial";
-        if (state === "usage-details-dictation") fix.dictation = "live";
-        if (state === "usage-details-past-dictation") fix.dictation = "past";
-        if (state === "usage-details-none") fix.usageOps = "none";
+        if (state.startsWith("usage")) fix.usage = state;
         const page = await context!.newPage();
         const errors: string[] = [];
         page.on("pageerror", (e) => errors.push(String(e.message ?? e)));
@@ -978,26 +933,21 @@ async function interact(page: import("playwright").Page, state: string): Promise
       });
       break;
     case "usage":
+    case "usage-all-priced":
+    case "usage-no-price":
+    case "usage-empty":
+    case "usage-one-provider":
+    case "usage-own-server":
+    case "usage-large-sums":
+    case "usage-old-engine":
+    case "usage-copied":
       await page.locator('[data-nav="usage"]').click();
-      await page.locator(".usage-task").first().waitFor();
-      break;
-    case "usage-tip":
-      await page.locator('[data-nav="usage"]').click();
-      await page.locator(".usage-card .q").first().focus();
-      break;
-    case "usage-details":
-    case "usage-details-end":
-    case "usage-details-partial":
-    case "usage-details-none":
-    case "usage-details-average-tip":
-    case "usage-details-reasoning-tip":
-    case "usage-details-dictation":
-    case "usage-details-past-dictation":
-      await page.locator('[data-nav="usage"]').click();
-      await page.locator(".usage-more summary").click();
-      if (state === "usage-details-end") await page.locator(".usage-memory").scrollIntoViewIfNeeded();
-      if (state === "usage-details-average-tip") await page.locator('[data-label="Average"] .q').first().focus();
-      if (state === "usage-details-reasoning-tip") await page.locator('[data-label="Output"] .q').first().focus();
+      await page.locator(".usage-card").first().waitFor();
+      if (state === "usage-copied") {
+        await page.evaluate('Object.defineProperty(navigator, "clipboard", { value: { writeText: () => Promise.resolve() } })');
+        await page.locator('[data-action="copy-usage"]').focus();
+        await page.keyboard.press("Enter");
+      }
       break;
   }
 }
