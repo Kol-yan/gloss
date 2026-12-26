@@ -69,10 +69,10 @@ export class ModelUnavailableError extends ModelHttpError {
 // Zero data retention is on and no service that keeps nothing runs this model.
 // The request is not repeated without the switch, and no fallback answers.
 export const NO_PRIVATE_SERVICE_MESSAGE =
-  "OpenRouter has no service with zero data retention for this model. Choose another model, or turn that off in Providers.";
+  "OpenRouter has no service with zero data retention for this model. You can turn that off in Providers.";
 
 export const MODEL_NOT_FOUND_PRIVATE_MESSAGE =
-  "OpenRouter did not find this model with zero data retention on. Check its name, choose another model, or turn that off in Providers.";
+  "OpenRouter did not find this model with zero data retention on. Check its name, or turn that off in Providers.";
 
 export class ModelNoPrivateServiceError extends ModelHttpError {
   readonly reason: string;
