@@ -110,6 +110,8 @@ interface StreamState {
   audioBytes: number;
   // Some speech may have reached the provider.
   audioSent: boolean;
+  // The provider has recognized something, so it has worked on the speech.
+  transcribed: boolean;
   nextAudioSequence: number;
   reservedSeconds: number;
   reservations: Array<{ id: string; status: string; maxCostMicros: number }>;
@@ -281,6 +283,7 @@ export async function startSpeechStream(
     lastActivityMono: startedMono,
     audioBytes: 0,
     audioSent: false,
+    transcribed: false,
     nextAudioSequence: 0,
     reservedSeconds: initialUnits,
     reservations: [{ id: reservation.id, status: reservation.status, maxCostMicros: reservation.maxCostMicros }],
@@ -686,6 +689,7 @@ async function openSpeechProvider(
 function queueProviderEvent(state: StreamState, event: SpeechStreamProviderEvent): void {
   if (state.status === "cancelled" || state.status === "error") return;
   if (state.closeQueued && event.type !== "closed") return;
+  if (event.type === "transcript" && event.transcript) state.transcribed = true;
   if (event.type === "closed") {
     if (state.closeQueued) return;
     state.closeQueued = true;
@@ -1078,10 +1082,10 @@ function markReservationsUnknown(state: StreamState): void {
 }
 
 // A session without a final text. It cost nothing when the provider refused the
-// key or got no speech, except where the open connection itself is billed.
+// key at the start or got no speech, except where the open connection itself is billed.
 // Anything else may have been billed.
 function unbilledReason(state: StreamState): "not_sent" | "refused" | null {
-  if (state.failureCode === "provider_key_rejected") return "refused";
+  if (state.failureCode === "provider_key_rejected" && !state.transcribed) return "refused";
   if (state.audioSent) return null;
   return state.connection && billsConnectionTime(state.provider, state.model) ? null : "not_sent";
 }

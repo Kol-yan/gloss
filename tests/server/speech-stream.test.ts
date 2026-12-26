@@ -1421,6 +1421,17 @@ describe("live dictation in Usage", () => {
     expect(roles(learnerId)).toMatchObject([{ requests: 2, answers: 0, audioSeconds: 2 }]);
   });
 
+  it.each([[false, 0, "settled"], [true, 1, "unknown"]] as const)(
+    "with some speech already recognized: %s, a refused key leaves %i requests without a price", async (heard, unpriced, status) => {
+      const learnerId = await liveByok(LIVE[0]);
+      await speak(2);
+      if (heard) provider.onEvent({ type: "transcript", transcript: "we need", final: false });
+      provider.onEvent({ type: "failure", reason: "provider_key_rejected" });
+      await waitFor(() => daily(learnerId).length === 1);
+      expect(daily(learnerId)).toMatchObject([{ requests: 1, audioSeconds: 2, unpricedRequests: unpriced }]);
+      expect(reservationRows(learnerId)).toMatchObject([{ status }]);
+    });
+
   it("counts a session the provider never opened", async () => {
     const learnerId = await liveByok(LIVE[1], true);
     expect((await start()).status).toBe(503);
