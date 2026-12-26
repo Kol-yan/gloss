@@ -21,28 +21,25 @@ Checks your English as you type in text fields on any website, and saves words y
 ## Description
 
 ```text
-gloss helps you write English you can stand behind, in the places where you already write.
-
-Check as you type
-Write in a supported text field on a website: an email, a comment, a form, or a chat message. Spelling, grammar and punctuation are checked inside the extension, without an account or a key. Mistakes get a red underline. Point at one to see the fix, then click the green text to accept it or choose Dismiss.
+Write in any supported text field: an email, a comment, a form, a chat message. gloss underlines spelling, grammar and punctuation mistakes. Point at one to see the fix, then click the green text to accept it or choose Dismiss. These checks run inside the extension, without an account or a key.
 
 More with gloss for Mac
 These parts need the free gloss app for Mac running on the same computer, or a gloss server you run yourself:
 - AI suggestions, with your own AI provider key or a local model. A provider may charge you for use.
-- My words: select a word or a short phrase on a page, right-click and choose Add to My words. You can add a meaning in your own words.
-- Highlight My words: a switch in the toolbar popup marks your saved words on the page you are reading.
-The app needs a Mac with Apple silicon and macOS 13.5 or later. Practice with your words opens from the app. Get it at https://gloss.li
+- My words: select a word on a page, right-click and choose Add to My words.
+- Highlight My words: mark your saved words on the page you are reading.
+The app needs a Mac with Apple silicon and macOS 13.5 or later: https://gloss.li/install
 
 You stay in control
-- Turn checks off for one site in the toolbar popup, for good or for an hour, or for all sites in the settings.
-- Password fields, fields for names, emails, card numbers and one-time codes, search boxes and read-only fields are not checked.
+- Turn checks off for one site or for all sites.
 - Highlighting runs only after you switch it on for a page, and the page text never leaves your browser.
+- Password fields, fields for names, emails, card numbers and one-time codes, search boxes and read-only fields are not checked.
 - No page address or page title is sent anywhere.
 
 What gloss sends
 Checks inside the extension make no network request. When gloss for Mac or your own server is connected, the extension sends it the sentences you changed, the words you add with the sentence around them, and your choice on AI suggestions. For AI suggestions, the app or server passes text to the AI provider set up there. The whole field is sent only when you choose Check all text. Privacy policy: https://gloss.li/privacy
 
-gloss is open source under the AGPL: https://github.com/Kol-yan/gloss
+Open source under the AGPL: https://github.com/Kol-yan/gloss
 ```
 
 ## Category

@@ -42,15 +42,15 @@ The Mac app's optional update check reads the public GitHub release list. It
 waits a day after a reply and at least an hour if GitHub is unreachable.
 The request carries no installed version. When a newer desktop release has a
 `.dmg`, gloss offers a link to its release page. Install the `.dmg` by hand
-using the [Update steps](https://gloss.li/install#update). **Help** in the Mac
-app opens the same install guide.
+using the [Update steps](help.md#update). **Help** in the Mac app opens the
+same page.
 
 Replacing the app in Applications leaves its data and local settings in
 `~/Library/Application Support/gloss.desktop` and its provider keys in the
 macOS Keychain. The database's pre-migration copies and the manual restore
 steps are described in [Restore a backup on a Mac](restore-a-backup.md).
 The same guide explains what remains when you
-[remove the Mac app](restore-a-backup.md#remove-the-mac-app).
+[remove the Mac app](help.md#remove).
 For a self-hosted server, follow [Back up](../SELF_HOSTING.md#5-back-up).
 
 ## Set up GitHub once
@@ -136,7 +136,7 @@ On a Mac with Apple silicon, download the files from the draft release.
 
 1. Install the app from the `.dmg` over the previous version and choose
    **Replace**. The Mac app does not install updates itself; follow the
-   [install guide](https://gloss.li/install#update) for the manual steps.
+   [Update steps](help.md#update).
 2. **Settings** shows the new version. Your saved words are still there.
 3. Select a sentence with a mistake in TextEdit and press **⌃⌥G**.
 4. Dictate a sentence into a text field.

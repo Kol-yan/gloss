@@ -79,18 +79,8 @@ installed version supports.
 
 ## Remove the Mac app
 
-Moving gloss from Applications to the Trash removes the app bundle. It leaves
-the database, local settings and logs on the Mac so they are available if you
-install gloss again. Provider keys are stored separately in Keychain. Browser
-native-messaging manifests live in each browser's Application Support folder,
-outside gloss's own data folder, and Open at Login is managed separately by
-macOS. After removing the app, check **System Settings → General → Login Items**
-and remove gloss there if it is still listed.
-
-The in-app **Help** opens the [install, update and remove guide](https://gloss.li/install).
-Its **Remove** section has the optional removal steps for app data, logs,
-Keychain entries and browser manifests. Those steps are separate from moving
-the app to the Trash.
+Moving gloss to the Trash leaves the database, settings, logs and Keychain keys on the
+Mac. [Remove](help.md#remove) says how to delete them.
 
 ## Self-hosted servers
 

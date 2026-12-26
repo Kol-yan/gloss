@@ -124,14 +124,8 @@ builds for Apple silicon and can be started by hand.
 Download `gloss-macos-arm64` from the run, unzip it
 and move `gloss.app` to **Applications**.
 
-Without signing secrets the app is only ad-hoc signed, so macOS refuses to
-open it at first. Either try to open it once and then choose **Open
-Anyway** in **System Settings → Privacy & Security**, or remove the download
-quarantine:
-
-```bash
-xattr -dr com.apple.quarantine /Applications/gloss.app
-```
+Without signing secrets the app is only ad-hoc signed, so macOS blocks the first
+launch: see [macOS does not open the app](../docs/help.md#macos-does-not-open-the-app).
 
 GitHub's unsigned artifact is ad-hoc signed; after installing a new build,
 give gloss access to your apps again (**General → Access to your apps**). Without
@@ -192,25 +186,9 @@ or inherited, and the desktop app does not yet send browser-held keys.
 
 ## Remove gloss
 
-1. Remove the extension from your browsers.
-2. Choose **Quit gloss** in the menu bar icon and move `gloss.app` to the Trash.
-   Quitting stops the local engine. The helper of a browser that is still open
-   ends within a few seconds after the app is gone.
-3. Delete the file the app keeps for each browser:
-
-   ```bash
-   cd ~/Library/"Application Support" && rm -f {Google/Chrome,Chromium,"Microsoft Edge",BraveSoftware/Brave-Browser,"Arc/User Data","Dia/User Data",Vivaldi,Mozilla}/NativeMessagingHosts/li.gloss.desktop.json
-   ```
-
-   A file that stays behind does nothing: the browser finds no program to start.
-4. To delete your words, settings and practice history as well:
-
-   ```bash
-   rm -rf ~/Library/"Application Support"/gloss.desktop ~/Library/{Logs,Caches,WebKit}/gloss.desktop
-   ```
-
-   This also deletes the [copies made before updates](../docs/restore-a-backup.md).
-   Provider keys are in the macOS Keychain, under `com.gloss.desktop.provider-keys`.
+Follow [Remove](../docs/help.md#remove). Quitting the app stops the local engine; the
+helper of a browser that is still open ends within a few seconds after the app is gone.
+A browser file that stays behind does nothing: there is no program to start.
 
 ## Privacy
 

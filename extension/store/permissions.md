@@ -95,5 +95,5 @@ All JavaScript the extension runs is in the package: the service worker (backgro
 ## Notes for the reviewer (optional "Additional information" or test instructions)
 
 ```text
-No account is needed. On any HTTP or HTTPS page with a plain textarea, type "He go to school every day." and pause; "go" is underlined. Point at it to see the card, then click the green text to accept the fix, or Dismiss. This check runs inside the extension and needs no server. AI suggestions, "Add to My words" and "Highlight My words" need the gloss for Mac app (Apple silicon, macOS 13.5 or later, https://gloss.li/install) running on the same computer, or a self-hosted gloss server. Without one of them, "Add to My words" shows that the word was not saved.
+No account is needed. On any HTTP or HTTPS page with a plain textarea, type "He go to school every day." and pause; "go" is underlined. Point at it to see the card, then click the green text to accept the fix, or Dismiss. This check runs inside the extension and needs no server. AI suggestions, "Add to My words" and "Highlight My words" need the gloss for Mac app (Apple silicon, macOS 13.5 or later, https://gloss.li/install) running on the same computer, or a self-hosted gloss server. Without one of them, "Add to My words" says that saving a word needs gloss for Mac.
 ```
