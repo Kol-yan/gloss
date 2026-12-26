@@ -8,6 +8,8 @@ export interface FirstRunView {
   perApp: boolean;
   /** What macOS calls the settings section. */
   section: string;
+  /** No provider is set up yet, so AI and dictation cannot work. */
+  needsKey?: boolean;
 }
 
 /** Plain text, or a name to look for on the screen. */

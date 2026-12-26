@@ -53,6 +53,13 @@ const STATES: Record<string, State> = {
       if (await page.locator("#try-field").inputValue() !== "He goes to school every day.") throw new Error("the fix was not written");
     },
   },
+  "ready-fixed-no-key": {
+    page: "first-run", data: { ...NEW_MAC, access: "granted", needsKey: true }, act: async (page) => {
+      await pointAtWord(page);
+      await page.locator("#try-card button.gs-fix, #try-card .gs-fix").first().click();
+      await page.locator('#try-badge[data-state="calm"]').waitFor();
+    },
+  },
   "ready-login-refused": {
     page: "first-run", data: { ...NEW_MAC, access: "granted" }, act: async (page) => {
       await underlined(page);

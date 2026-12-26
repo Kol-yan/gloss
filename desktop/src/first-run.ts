@@ -19,6 +19,7 @@ const accessProblem = byId<HTMLElement>("access-problem");
 const ready = byId<HTMLElement>("ready");
 const readyTitle = byId<HTMLElement>("ready-title");
 const readyDone = byId<HTMLButtonElement>("ready-done");
+const readyAddKey = byId<HTMLButtonElement>("ready-add-key");
 
 const firstTry = createFirstTry(
   {
@@ -70,6 +71,7 @@ function stepItem(step: AccessStep): HTMLElement {
 
 function render(view: FirstRunView): void {
   section = view.section;
+  readyAddKey.hidden = !view.needsKey;
   const screen = accessScreen(view);
   access.hidden = screen === null;
   if (screen) {
@@ -107,6 +109,10 @@ openAccess.addEventListener("click", () => {
 });
 accessLater.addEventListener("click", close);
 readyDone.addEventListener("click", close);
+readyAddKey.addEventListener("click", () => {
+  // The window stays when Settings did not open.
+  void invoke("open_settings_page", { page: "providers" }).then(close, () => undefined);
+});
 
 installTips();
 // Back from System Settings, where it can be changed too.

@@ -324,6 +324,7 @@ fn connect_local_session(app: &AppHandle) {
                 log::warn!("[gloss] provider keys could not be restored from the Mac Keychain");
             }
         }
+        windows::first_run_keys_known(&app);
         commands::send_appearance(&app);
         state::refresh_account(&app).await;
         auto_check::runtime::start(&app);

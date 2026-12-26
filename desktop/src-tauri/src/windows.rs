@@ -772,6 +772,8 @@ pub struct FirstRunView {
     per_app: bool,
     /// What macOS calls the settings section.
     section: &'static str,
+    /// No provider is set up yet, so AI and dictation cannot work.
+    needs_key: bool,
 }
 
 pub fn first_run_view(state: &crate::state::AppState) -> FirstRunView {
@@ -780,6 +782,14 @@ pub fn first_run_view(state: &crate::state::AppState) -> FirstRunView {
         access: state.platform.accessibility(),
         per_app,
         section: crate::accessibility::section_name(per_app),
+        needs_key: state.client.needs_provider_key(),
+    }
+}
+
+/// The provider keys were read: an open window can now offer to add one.
+pub fn first_run_keys_known(app: &AppHandle) {
+    if first_run_visible(app) {
+        emit_first_run(app);
     }
 }
 

@@ -169,6 +169,20 @@ describe("The window", () => {
     expect(el("try-hint").textContent).toBe(TRY_DONE);
   });
 
+  it("offers to add a key only while none is set up, and opens Providers", async () => {
+    await open({ ...NEW_MAC, access: "granted" });
+    expect(el("ready-add-key").hidden).toBe(true);
+    // The keys are read after the window opened.
+    events.get("first-run")!({ ...NEW_MAC, access: "granted", needsKey: true });
+    expect(el("ready-add-key").hidden).toBe(false);
+    expect(worker.asked).toHaveLength(1);
+
+    el("ready-add-key").fire("click");
+    await vi.waitFor(() => expect(calls.slice(-2)).toEqual(["open_settings_page", "first_run_close"]));
+    events.get("first-run")!({ ...NEW_MAC, access: "granted", needsKey: false });
+    expect(el("ready-add-key").hidden).toBe(true);
+  });
+
   it("offers to open at login once gloss is ready, off until the person turns it on", async () => {
     await open(NEW_MAC);
     expect(calls).not.toContain("login_item_state");

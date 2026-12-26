@@ -634,6 +634,8 @@ impl Session {
 #[derive(Clone)]
 pub struct Client {
     http: reqwest::Client,
+    /// Whether the engine got any provider key; none before the first sync.
+    provider_keys: std::sync::Arc<std::sync::Mutex<Option<bool>>>,
 }
 
 const USER_AGENT: &str = concat!("gloss-desktop/", env!("CARGO_PKG_VERSION"));
@@ -670,7 +672,7 @@ impl Client {
             .redirect(redirect::Policy::none())
             .build()
             .expect("HTTP client configuration is static");
-        Self { http }
+        Self { http, provider_keys: Default::default() }
     }
 
     /// Redeems an invite exactly like the invite page's Continue button and
@@ -1077,9 +1079,21 @@ impl Client {
     ) -> ApiResult<()> {
         let body = serde_json::to_vec(&serde_json::json!({ "credentials": credentials }))
             .map_err(|_| ApiError::BadResponse)?;
-        self.embedded_provider_key_request(session, launch_secret, Method::PUT, "api/desktop/provider-keys", Some(body))
-            .await
-            .map(|_| ())
+        self.embedded_provider_key_request(
+            session,
+            launch_secret,
+            Method::PUT,
+            "api/desktop/provider-keys",
+            Some(body),
+        )
+        .await?;
+        *crate::state::lock(&self.provider_keys) = Some(!credentials.is_empty());
+        Ok(())
+    }
+
+    /// True once it is certain that no provider is set up on this Mac.
+    pub fn needs_provider_key(&self) -> bool {
+        *crate::state::lock(&self.provider_keys) == Some(false)
     }
 
     async fn embedded_provider_key_request(
@@ -2821,6 +2835,8 @@ mod tests {
             tauri::async_runtime::block_on(client.replace_embedded_provider_keys(&local, "", &[])),
             Err(ApiError::BadResponse),
         ));
+        // Nothing was synced, so nobody may be told that a key is missing.
+        assert!(!client.needs_provider_key());
         let hosted = test_session(Url::parse("https://gloss.example").unwrap());
         assert!(matches!(
             tauri::async_runtime::block_on(client.replace_embedded_provider_keys(

@@ -8,13 +8,15 @@ describe("dictation shortcut guidance", () => {
     const onboarding = readFileSync("desktop/src/ai-view.ts", "utf8").toLowerCase();
     const readme = readFileSync("desktop/README.md", "utf8").toLowerCase();
 
-    for (const copy of [tray, settings, onboarding, readme]) {
+    for (const copy of [tray, settings, readme]) {
       expect(copy).toContain("tap");
       expect(copy).toContain("hold");
     }
     expect(tray).toContain("tap or hold");
     // Without a key the menu row promises none.
     expect(tray).toMatch(/if settings::dictation_key_is_off\(shortcut\) \{\s*action\.into\(\)/);
-    expect(onboarding).toContain("tap your shortcut to start or stop");
+    // The first launch names the key itself: nobody has chosen another one yet.
+    expect(onboarding).toContain("hold the right command key, speak and let go");
+    expect(readFileSync("desktop/src-tauri/src/settings.rs", "utf8")).toContain('RIGHT_COMMAND_DICTATION: &str = "RightCommand"');
   });
 });
