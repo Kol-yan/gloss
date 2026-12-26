@@ -16,6 +16,7 @@ Free grammar checks on your device · Open source · Your own AI key or a local 
 **Checks your writing.** Spelling, grammar and punctuation are checked on your
 device, without a key or an account. AI also finds what the local checker misses
 and suggests more precise wording. It can check six languages besides English.
+Code, logs, tables and quoted emails are left alone.
 
 **Takes dictation.** In the Mac app, hold a key, speak, and clean text lands where
 you were typing.
@@ -85,7 +86,8 @@ Open <http://127.0.0.1:3000/practice>, answer the short word check and start.
 
 ### Use a local model
 
-A model on your own computer needs no key and costs nothing per request.
+A model that runs on your own computer needs no key and costs nothing per request.
+With a cloud model in Ollama, your text leaves your computer.
 
 1. Install [Ollama](https://ollama.com/download) and run `ollama pull gemma4`, or load
    a model in [LM Studio](https://lmstudio.ai) and start its server.
@@ -98,7 +100,8 @@ How well it works depends on the model; we have not [measured](docs/models.md#lo
 
 ## Browser extension
 
-After `npm ci`, build the extension into an empty folder:
+The [install page](https://gloss.li/install#extension) has the download and the steps.
+To build it yourself, run `npm ci`, then build into an empty folder:
 
 ```bash
 GLOSS_EXTENSION_PACKAGE_OUT="$HOME/gloss-extension" npm run extension:package
@@ -113,7 +116,9 @@ AI suggestions and My words need the Mac app running, or
 
 ## Mac app
 
-Follow the [build guide](desktop/README.md#run-it-on-macos). The app keeps your words
+The [install page](https://gloss.li/install#mac) has the download, the first launch,
+updates and removal. To build it yourself, follow the
+[build guide](desktop/README.md#run-it-on-macos). The app keeps your words
 on the Mac. It needs access to your apps (Accessibility in macOS) for checks in other
 apps, and the microphone for dictation.
 

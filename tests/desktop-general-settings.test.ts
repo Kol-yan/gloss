@@ -182,7 +182,7 @@ describe("General page markup", () => {
     "Deletes the checks and suggestions gloss keeps. Your words and progress stay.",
     "Dictation needs it. macOS asks the first time you dictate.",
     "Paste it into the browser extension to connect it by hand.",
-    "Your words, progress and practice. They stay on this Mac.",
+    "Your words, progress and practice, saved on this Mac.",
     "Paste the link into that browser. It works once.",
     "Once a day gloss asks GitHub for the newest version. Nothing you write is sent.",
     "They name the apps you use, never your text. Look before you share them.",

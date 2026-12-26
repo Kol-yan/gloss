@@ -521,9 +521,12 @@ for (const viewport of VIEWPORTS) {
         page.waitForTimeout(2_000).then(() => false),
       ]);
       if (!taskReadyWithinTwoSeconds) {
-        preparingShot = true;
-        await expect(page.getByRole("status")).toContainText(PREPARING_STATUS);
-        await shot(page, "first-task-preparing");
+        // Until the task is there, the page says that it is being prepared. The
+        // task can also arrive right after the two seconds.
+        const preparing = page.getByRole("status").filter({ hasText: PREPARING_STATUS });
+        await expect(preparing.or(checkAnswer).first()).toBeVisible();
+        preparingShot = await preparing.isVisible();
+        if (preparingShot) await shot(page, "first-task-preparing");
         await expect(checkAnswer).toBeVisible();
       }
       const firstTaskWaitMs = Date.now() - practiceStartedAt;

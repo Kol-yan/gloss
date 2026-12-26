@@ -57,20 +57,27 @@ export default function InstallPage() {
         <Steps>
           <li><a href="/download/mac" className={LINK}>Download the Mac app</a> and open the <code>.dmg</code> file. To build it from source instead, follow the <a href="https://github.com/Kol-yan/gloss/blob/main/desktop/README.md" className={LINK}>Mac build guide</a>.</li>
           <li>In the window that opens, drag <BrandName /> into Applications. Then open it from your Applications folder.</li>
-          <li>macOS says it could not check the app. That is expected: choose <strong>Done</strong>, not Move to Trash.</li>
-          <li>Open System Settings → Privacy &amp; Security, scroll down to Security and choose <strong>Open Anyway</strong>. Confirm with your password.</li>
+          <li>macOS says it could not check the app. That is expected: choose <strong>Done</strong> (<strong>Cancel</strong> on macOS 13 and 14), not Move to Trash.</li>
+          <li>Open System Settings → Privacy &amp; Security, scroll down to Security and choose <strong>Open Anyway</strong>. The button stays for about an hour after you tried to open the app. Confirm, and enter your password if macOS asks.</li>
           <li>The <BrandName /> window says <strong>Let gloss work in your apps</strong>. Choose <strong>Open System Settings</strong> there and follow the steps it shows. (macOS calls this section Accessibility, or System &amp; App Protection Override from macOS 27.3.)</li>
           <li>Try it: type <q>He go to school yesterday.</q> in TextEdit and pause. A round badge with the number of fixes appears at the text; click it to see them.</li>
         </Steps>
         <p>
           <BrandName /> has no Dock icon. Its icon in the menu bar at the top of the screen opens Settings and has <strong>Quit gloss</strong>.
-          These checks on your device need no key. For AI suggestions, dictation and practice, add a provider key in Settings → Providers.
+          These checks on your device need no key. For AI suggestions, dictation and practice, add a provider key in Settings → Providers;
+          one OpenRouter key covers all three.
           Then <strong>Control+Option+G</strong> also checks any text you select.
         </p>
         <p>
-          No Open Anyway button? Run this once in Terminal, then open <BrandName /> again:
+          To dictate, click into a text field, hold the <strong>right Command</strong> key, speak and let go. The text appears where you were typing.
+        </p>
+        <p>
+          No Open Anyway button? Try to open <BrandName /> again first. If it still does not show, run this once in Terminal, then open <BrandName /> again:
         </p>
         <Command>xattr -dr com.apple.quarantine /Applications/gloss.app</Command>
+        <p>
+          Something else does not work? Choose <strong>Help</strong> → <strong>Report a problem</strong> in the menu bar icon.
+        </p>
         <p className="font-semibold">Permissions</p>
         <ul className="flex list-disc flex-col gap-1.5 pl-5">
           <li><strong>Access to your apps</strong> (Accessibility in macOS): to check text in other apps, paste the fix back and notice the dictation key. If Settings → General in <BrandName /> says <strong>Off</strong> here, choose <strong>Allow</strong> next to it.</li>

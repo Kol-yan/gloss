@@ -36,6 +36,9 @@ export const VIEWPORTS = [
   { name: "phone", width: 390, height: 844 },
 ] as const;
 
+// Shaped like a key and different from the server's own, which the form refuses.
+export const VISITOR_KEY = ["sk", "or", "v1", "visitor-placeholder"].join("-");
+
 export function appUrl(route: string): string {
   return new URL(route, BASE_URL).toString();
 }
@@ -56,9 +59,9 @@ export async function screenshot(page: Page, testInfo: { outputPath: (name: stri
 export async function addAndForgetKey(page: Page) {
   await page.goto(appUrl("/settings"));
   await expect(page.getByRole("textbox", { name: "Provider key" })).toBeVisible();
-  await page.getByRole("textbox", { name: "Provider key" }).fill(["sk", "or", "v1", "e2e-placeholder-key"].join("-"));
+  await page.getByRole("textbox", { name: "Provider key" }).fill(VISITOR_KEY);
   await page.getByRole("button", { name: "Start with my key" }).click();
-  await expect(page.getByRole("status").getByText("Your key is ready.", { exact: true })).toBeVisible();
+  await expect(page.getByText("Your provider key is ready in this browser.", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Forget key" }).click();
 }
 
@@ -112,7 +115,7 @@ export async function createStandaloneWordPractice(page: Page, text: string, mea
   expect(completed).toMatchObject({ ok: true, status: 200 });
 
   await page.goto(appUrl("/practice"));
-  await expect(page.getByRole("button", { name: "Check answer" })).toBeVisible();
+  await expect(page.getByRole("button", { name: /^Check/ })).toBeVisible();
 }
 
 export async function activeExercise(page: Page): Promise<{

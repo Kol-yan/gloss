@@ -6,6 +6,8 @@ import { intentOccurrenceKey } from "./text-intent";
 // applying a fix re-checks exactly the sentence that changed.
 //
 // No React in here: the scheduler and the cache are driven by fake timers in tests.
+import { CHECK_LANGUAGES } from "./check-languages";
+import { checkedText } from "./checked-text";
 import { hashText, normalizeText, splitSentences, type Sentence } from "./text";
 import {
   MAX_DETECT_LOCAL_RANGES,
@@ -42,12 +44,17 @@ export function flagCategories(scores: DetectScores): FlagCategory[] {
 // A letter or a digit: text without one ("...", "-") is not a sentence.
 const HAS_WORD = /[\p{L}\p{N}]/u;
 
-// Sentences worth sending: every sentence the server accepts, whatever its length
+// The server knows which languages the learner chose; the detector does not.
+const ANY_LANGUAGE = CHECK_LANGUAGES.map(({ code }) => code);
+
+// Sentences worth sending: every sentence of prose the server accepts, whatever its length
 // and whether or not it has its end punctuation yet. The cache sends a changed
 // sentence once per pause, so a finished and an unfinished sentence cost the same.
 export function detectableSentences(text: string): Sentence[] {
-  return splitSentences(text).filter(
+  const { sentences, starts } = checkedText(text, ANY_LANGUAGE);
+  return sentences.filter(
     (sentence) =>
+      starts.has(sentence.start) &&
       HAS_WORD.test(sentence.text) &&
       sentence.text.length <= MAX_DETECT_TOTAL_TEXT_LENGTH &&
       splitSentences(sentence.text).length === 1,

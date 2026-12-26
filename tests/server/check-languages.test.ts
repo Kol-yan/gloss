@@ -8,6 +8,7 @@ import { proofread } from "@/server/proofread/service";
 import { readCheckLanguages, saveCheckLanguages } from "@/server/proofread/check-languages";
 import { checkMemoryState, recordAppliedFix } from "@/server/sentence-cache/proofread-memory";
 import { checkLanguagesFromRevision } from "@/shared/writing/check-languages";
+import { AFTER, BEFORE, PYTHON_SCRIPT } from "../fixtures/checked-text/script";
 import { db, fetchMock, installApp, login, proofreadReply, requestId, sentMessages } from "./helpers/app";
 
 let sessionCookie: string | undefined;
@@ -82,6 +83,41 @@ describe("languages on the server", () => {
     }));
     expect(response.status).toBe(200);
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("code on the server", () => {
+  const LINES = PYTHON_SCRIPT.split("\n").map((line) => line.trim());
+  it("never sends a script to the model, also when an older client asks", async () => {
+    const { learner } = login();
+    expect((await proofread(learner, { requestId: requestId(), text: PYTHON_SCRIPT })).suggestions).toEqual([]);
+    for (let at = 0; at < LINES.length; at += 8) {
+      const sentences = LINES.slice(at, at + 8);
+      await proofread(learner, { requestId: requestId(), text: sentences.join(" "), sentences });
+      await detect(learner, { requestId: requestId(), sentences: await Promise.all(sentences.map(async (text) => ({ text, hash: await hashText(text) }))) });
+    }
+    expect((await learning(learner, { requestId: requestId(), text: PYTHON_SCRIPT })).suggestions).toEqual([]);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("sends only the words around a script, and fixes keep their place", async () => {
+    const { learner } = login();
+    fetchMock.mockResolvedValueOnce(proofreadReply([{ sentence_index: 1, corrected: "It works slow on big files, can you help?", changes: [] }]));
+    const text = `${BEFORE}\n${PYTHON_SCRIPT}\n${AFTER}`;
+    const reply = await proofread(learner, { requestId: requestId(), text });
+    const sent = String(sentMessages(0)[1].content);
+    expect(sent).toContain(BEFORE);
+    expect(sent).toContain(AFTER);
+    expect(sent).not.toContain("glob");
+    expect(reply.suggestions[0]).toMatchObject({ original: "work", replacement: "works", start: text.indexOf(AFTER) + 3 });
+  });
+
+  it("drops an AI fix that changes inline code", async () => {
+    const { learner } = login();
+    const text = "We calls it every day, see `get_user()`.";
+    fetchMock.mockResolvedValueOnce(proofreadReply([{ sentence_index: 0, corrected: "We call it every day, see `getUser()`.", changes: [] }]));
+    const reply = await proofread(learner, { requestId: requestId(), text, sentences: [text] });
+    expect(reply.suggestions.map(({ original }) => original)).toEqual(["calls"]);
   });
 });
 

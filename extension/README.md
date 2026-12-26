@@ -106,7 +106,9 @@ Initial text, paste, drop, **Apply** and **Undo** never count as your own use
 of a word. AI and Learning work only in supported fields in matching HTTP and HTTPS frames; site settings follow the
 top-level tab. Password, read-only, disabled and opted-out fields are
 excluded, and so are fields whose name or label asks for a secret, such as a
-recovery phrase or a private key. The gloss app's own pages use their own checks.
+recovery phrase or a private key. Search boxes and fields for a number, a link
+or an address are left out too. In a field that is checked, code, data, logs and
+quoted mail stay untouched and are never sent. The gloss app's own pages use their own checks.
 
 Suggestions appear in the panel and as inline marks. Accepting a suggestion
 uses the field's editing command if the text still matches the check.

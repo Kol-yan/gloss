@@ -69,6 +69,13 @@ export const CHECKER_READY_PATH = "/checker-ready.html";
 export const CHECKER_READY_HTML = `<!doctype html><html lang="en"><meta charset="utf-8"><title>Checker</title>
 <textarea aria-label="Checker" style="width:400px;height:80px"></textarea></html>`;
 
+const CHECKER_READY_TEXT = "I typed somthing";
+
+/** The field below is typed in like any other, so AI may be asked about it too. */
+export function isCheckerReadyRequest(body: unknown): boolean {
+  return JSON.stringify(body ?? null).includes(CHECKER_READY_TEXT);
+}
+
 /**
  * Returns once the on-device checker has underlined a word. Its first start
  * compiles a large WebAssembly file. The extension stops asking after a while
@@ -78,7 +85,7 @@ export async function waitForChecker(page: Page, cdp: CDPSession): Promise<void>
   const field = page.locator("textarea");
   const deadline = Date.now() + HANG_MS;
   for (let round = 0; Date.now() < deadline; round += 1) {
-    await field.fill(`I typed somthing ${"again ".repeat(round)}here.`);
+    await field.fill(`${CHECKER_READY_TEXT} ${"again ".repeat(round)}here.`);
     await field.focus();
     const giveUp = Date.now() + 10_000;
     while (Date.now() < giveUp) {
@@ -131,7 +138,8 @@ export async function waitForWritingChecks(page: Page): Promise<void> {
         if (result.value === true) return true;
       }
       return false;
-    }, { message: "writing checks enabled in this page" }).toBe(true);
+      // The answer waits in line while the checker starts in the background worker.
+    }, { message: "writing checks enabled in this page", timeout: HANG_MS }).toBe(true);
   } finally {
     await cdp.detach();
   }
@@ -167,4 +175,60 @@ export async function connectionAnswered(page: Page): Promise<void> {
   }
   // The page handles its own answer and redraws.
   await passFrames(page, 3);
+}
+
+/**
+ * Stops the clock of the extension's own world in this page and returns the
+ * function that moves it on. Playwright's `page.clock` replaces the timers of
+ * the page only: the extension would go on in real time, and on a slow computer
+ * its pauses would end in the middle of a step.
+ */
+export async function stopExtensionClock(page: Page): Promise<(ms: number) => Promise<void>> {
+  const session = await page.context().newCDPSession(page);
+  const worlds: number[] = [];
+  session.on("Runtime.executionContextCreated", ({ context }) => {
+    if ((context.auxData as { isDefault?: boolean } | undefined)?.isDefault === false) worlds.push(context.id);
+  });
+  await session.send("Runtime.enable");
+  const evaluate = async (contextId: number, expression: string): Promise<unknown> => {
+    const { result, exceptionDetails } = await session.send("Runtime.evaluate", {
+      contextId, expression, awaitPromise: true, returnByValue: true,
+    });
+    if (exceptionDetails) throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text);
+    return result.value;
+  };
+  const stopped: number[] = [];
+  for (const contextId of worlds) {
+    const found = await evaluate(contextId, `(() => {
+      if (!globalThis.glossWritingChecks) return false;
+      const realSetTimeout = globalThis.setTimeout.bind(globalThis);
+      const realClearTimeout = globalThis.clearTimeout.bind(globalThis);
+      const timers = new Map();
+      let now = Date.now();
+      let last = 1e9;
+      Date.now = () => now;
+      globalThis.setTimeout = (callback, delay = 0, ...args) => {
+        timers.set(last += 1, { at: now + Math.max(0, Number(delay) || 0), run: () => callback(...args) });
+        return last;
+      };
+      globalThis.clearTimeout = (id) => { if (!timers.delete(id)) realClearTimeout(id); };
+      globalThis.__glossRunClock = async (ms) => {
+        const end = now + ms;
+        for (;;) {
+          const due = [...timers].filter(([, timer]) => timer.at <= end).sort(([a, x], [b, y]) => x.at - y.at || a - b)[0];
+          if (!due) break;
+          timers.delete(due[0]);
+          now = Math.max(now, due[1].at);
+          due[1].run();
+          // What the callback started goes on before the next timer.
+          await new Promise((resolve) => { realSetTimeout(resolve, 0); });
+        }
+        now = end;
+      };
+      return true;
+    })()`);
+    if (found === true) stopped.push(contextId);
+  }
+  if (stopped.length !== 1) throw new Error("The extension does not run in this page");
+  return async (ms) => { await evaluate(stopped[0], `globalThis.__glossRunClock(${ms})`); };
 }

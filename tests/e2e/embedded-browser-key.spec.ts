@@ -131,7 +131,7 @@ test("embedded Mac handoff with synced Groq: practice, My words, Learning, Check
   const editor = new Editor(page);
   await editor.write(SAMPLE_TEXT);
   await editor.checkButton.click();
-  await expect(editor.aiCard("fix")).toBeVisible();
+  await expect(editor.aiCard("recieve")).toBeVisible();
 
   // 6. Save the expression, answer the first Practice card correctly, see
   // the breakdown, then advance to the NEXT card (not the round summary).

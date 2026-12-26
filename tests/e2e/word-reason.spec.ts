@@ -138,7 +138,9 @@ test("reason popover stays inside a phone viewport in my words", async ({ editor
   await page.setViewportSize({ width: 390, height: 844 });
 
   await page.goto("/expressions");
-  const control = page.getByRole("button", { name: REASON_BUTTON }).first();
+  // The order of the starter words differs from learner to learner.
+  const control = page.getByRole("list", { name: "Your words" }).getByRole("listitem")
+    .filter({ has: page.getByRole("button", { name: /^resolve\b/ }) }).getByRole("button", { name: REASON_BUTTON });
   await control.tap();
   const bubble = page.getByRole("tooltip");
   await expect(bubble).toBeVisible();

@@ -31,6 +31,17 @@ describe("writing field eligibility", () => {
 
   const textarea = (over: Record<string, unknown>) => policy.fieldKind({ tag: "TEXTAREA", attributes: {}, ...over });
 
+  it("leaves boxes alone that are not for sentences", () => {
+    const input = (attributes: Record<string, unknown>, over = {}) => policy.fieldKind({ tag: "INPUT", type: "text", attributes, ...over });
+    for (const attributes of [{ role: "searchbox" }, { enterkeyhint: "search" }, { inputmode: "numeric" }, { inputmode: "url" }, { name: "q" }]) {
+      expect(input(attributes), JSON.stringify(attributes)).toBeNull();
+    }
+    expect(textarea({ attributes: { name: "q" } })).toBeNull();
+    // A comment field that offers names while typing, and an ordinary name.
+    expect(textarea({ attributes: { role: "combobox", name: "comment" } })).toBe("textarea");
+    expect(input({ name: "question", inputmode: "text" })).toBe("input");
+  });
+
   it("refuses secrets named in the field itself", () => {
     for (const name of ["seed", "seed_phrase", "seedPhrase", "mnemonic", "wallet-mnemonic", "recoveryPhrase", "recovery_code",
       "private_key", "privateKey", "private-key", "pass", "user_pass", "userPass", "wifipass", "pass1", "passwd", "password", "passphrase",

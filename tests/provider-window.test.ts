@@ -27,9 +27,9 @@ describe("what a provider keeps", () => {
     expect(providerRow(provider("groq", true), false, null)).toContain("Data policy");
   });
 
-  it("promises this Mac only for an address of this Mac", () => {
+  it("never promises that text stays here, because a local server can pass it on", () => {
     for (const address of ["http://127.0.0.1:11434/v1", "http://localhost:1234/v1", "http://[::1]:1234/v1"]) {
-      expect(ownServerRetention(address)).toBe("Stays on this Mac.");
+      expect(ownServerRetention(address)).toBe("Goes to this server on your Mac. If its model runs elsewhere, your text goes there too.");
     }
     for (const address of ["http://192.168.1.20:11434/v1", "https://localhost.example.com/v1", "https://127.0.0.1.example.com", "http://mac.local/v1", "", undefined]) {
       expect(ownServerRetention(address)).toBe("gloss can\u2019t tell what this server keeps.");

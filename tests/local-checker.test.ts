@@ -98,7 +98,7 @@ describe("precision of spelling suggestions", () => {
   };
 
   it("shows one suggestion for a word glued to a comma instead of two guesses", () => {
-    const text = "Enor,ous";
+    const text = "Enor,ous help";
     const suggestions = mapLints(text, [comma(4), word(text, "Enor", "Enos"), word(text, "ous", "opus")]);
     expect(suggestions).toHaveLength(1);
     expect(suggestions[0]).toMatchObject({
@@ -232,7 +232,7 @@ describe("Harper integration", () => {
     const { binaryInlined } = await import("harper.js/binaryInlined");
     const linter = await createLinter(binaryInlined);
 
-    const glued = normalizeText("Enor,ous");
+    const glued = normalizeText("Enor,ous help");
     const gluedSuggestions = mapLints(glued, await collectLints(linter, glued));
     expect(gluedSuggestions).toHaveLength(1);
     expect(gluedSuggestions[0]).toMatchObject({ original: "Enor,ous", replacement: "Enor, ous", start: 0, end: 8 });

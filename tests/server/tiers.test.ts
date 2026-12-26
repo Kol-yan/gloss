@@ -231,7 +231,7 @@ describe("settling the cost of a fast call", () => {
     ];
     for (const [index, usage] of usages.entries()) {
       fetchMock.mockResolvedValueOnce(proofreadReply([], [], usage));
-      await check(`Fallback ${index}.`);
+      await check(`This is fallback ${index}.`);
       const reservation = proofreadReservation();
       expect(reservation.actual_cost_micros, JSON.stringify(usage)).toBe(reservation.max_cost_micros);
     }

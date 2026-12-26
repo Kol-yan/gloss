@@ -11,7 +11,7 @@ import {
   type DetectResponse as DetectResponseType,
 } from "@/shared/contracts";
 import { hashText, normalizeText, plainSpaces, splitSentences } from "@/lib/text";
-import { sentencesInLanguages } from "@/shared/writing/check-languages";
+import { sentencesToCheck } from "@/shared/writing/checked-text";
 import { sentencesWithSecrets } from "@/shared/writing/secrets";
 import { keepsSecrets } from "../privacy/secret-filter";
 import { readCheckLanguages } from "../proofread/check-languages";
@@ -104,10 +104,10 @@ export async function detect(
   const contexts = sentenceContexts(db, learner.id, "detect", access.apiKey !== undefined, {
     provider: planned.provider, model: planned.model, mode: "detect",
   }, [buildDetectMessages([])[0].content, DETECT_JSON_SCHEMA, planned.baseUrl]);
-  // Sentences outside the learner's languages, and those with a key or a card
+  // Code, sentences outside the learner's languages, and those with a key or a card
   // number, are answered here with zeros.
   const held = heldSentences(learner.id, sentences, db);
-  const covered = sentencesInLanguages(sentences.map(({ text }) => text), readCheckLanguages(learner.id, db))
+  const covered = sentencesToCheck(sentences.map(({ text }) => text), readCheckLanguages(learner.id, db))
     .map((chosen, index) => chosen && !held.has(index));
   const inputs = new Map(sentences.flatMap((sentence, index) => covered[index]
     ? [[inputKey(sentence), { ...sentence, text: plainSpaces(sentence.text) }] as const] : []));

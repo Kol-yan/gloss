@@ -352,7 +352,7 @@ describe("cache-only lookups", () => {
     expect(session.takeMemory(text)).toBeNull();
     session.complete(first!, [], "h");
 
-    const many = Array.from({ length: 300 }, (_, i) => `S${i} x y.`).join(" ");
+    const many = Array.from({ length: 300 }, (_, i) => `S${i} is here.`).join(" ");
     const chunk = session.takeMemory(many);
     expect(chunk?.sentences).toHaveLength(CHECK_MEMORY_MAX_SENTENCES);
     expect(chunk!.text.length).toBeLessThanOrEqual(CHECK_BATCH_MAX_TEXT_LENGTH);
@@ -366,17 +366,17 @@ describe("cache-only lookups", () => {
 
   it("keeps unknown sentences new and drops them from in-flight", () => {
     const session = new SentenceCheckSession();
-    const text = "Alpha beta gamma. Delta epsilon zeta.";
+    const text = "Alpha was late. Delta came later.";
     const batch = session.takeMemory(text);
-    expect(batch?.sentences).toEqual(["Alpha beta gamma.", "Delta epsilon zeta."]);
+    expect(batch?.sentences).toEqual(["Alpha was late.", "Delta came later."]);
     expect(session.complete(batch!, [], "h", [1])).toBe(true);
     expect(session.cacheSummary(text)).toEqual({ hits: 1, total: 2 });
-    expect(take(session, text).sentences).toEqual(["Delta epsilon zeta."]);
+    expect(take(session, text).sentences).toEqual(["Delta came later."]);
   });
 
   it("allows a model dispatch while a memory lookup is pending and preserves its newer answer", () => {
     const session = new SentenceCheckSession();
-    const text = "Alpha beta gamma.";
+    const text = "Alpha was late.";
     const lookup = session.takeMemory(text)!;
     const model = take(session, text);
     session.complete(model, [fix("model", "ai", 0, "Alpha", "One")]);
@@ -387,7 +387,7 @@ describe("cache-only lookups", () => {
 
   it("ignores suggestions and out-of-range unknown indices for a cache-only batch", () => {
     const session = new SentenceCheckSession();
-    const text = "Alpha beta gamma. Delta epsilon zeta.";
+    const text = "Alpha was late. Delta came later.";
     const batch = session.takeMemory(text)!;
     const answer = fix("ai-alpha", "ai", 0, "Alpha", "One");
     expect(session.complete(batch, [answer], "h", [1, 7, -1])).toBe(true);

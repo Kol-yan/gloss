@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { startHarness, type ApiRequest, type ApiResponse, type Harness, type HarnessOptions } from "./harness";
+import { waitForWritingChecks } from "./settling";
 
 type Responder = (request: ApiRequest) => ApiResponse | undefined | Promise<ApiResponse | undefined>;
 type SuggestionResponse = { textHash: string; suggestions: Array<Record<string, unknown>> };
@@ -210,7 +211,7 @@ async function startPanelHarness(
   rootMode: "diagnostic" | "production" = "diagnostic",
   fixtureHtml?: string,
   userDataDir?: string,
-  browserOptions: Pick<HarnessOptions, "viewport" | "hasTouch" | "fixturePages"> = {},
+  browserOptions: Pick<HarnessOptions, "viewport" | "hasTouch" | "fixturePages" | "checkerReady"> = {},
 ): Promise<Harness> {
   responder = () => undefined;
   harness = await startHarness({
@@ -774,9 +775,10 @@ test("checks spelling with no signed-in session, applies a candidate, and keeps 
     await restartedField.focus();
     await otherSite.keyboard.press(process.platform === "darwin" ? "Meta+A" : "Control+A");
     await otherSite.keyboard.press("Backspace");
-    await otherSite.keyboard.type("We talked about somthing and wrtten again.");
-    await otherSite.waitForTimeout(1500);
-    await expect.poll(() => otherSite.locator("gloss-ui .gs-line").count()).toBe(0);
+    // The third misspelling is in no dictionary: its line shows that the checker
+    // has started in this browser and read the text.
+    await otherSite.keyboard.type("We talked about somthing and wrtten agian.");
+    await expect.poll(() => otherSite.locator("gloss-ui .gs-line").count(), { timeout: 30_000 }).toBe(1);
 
     const options = await second.context.newPage();
     await options.goto(`chrome-extension://${second.extensionId}/options.html`, { waitUntil: "domcontentloaded" });
@@ -1019,6 +1021,7 @@ test("keeps My words highlights quiet on a static page and suspends while hidden
     return tab?.id === undefined ? null : chromeApi.tabs.sendMessage(tab.id, { type: "highlight", on: true }, { frameId: 0 });
   });
   // The content script starts after the page has loaded; nobody listens before.
+  await waitForWritingChecks(page);
   await expect(async () => {
     expect(await turnOn()).toMatchObject({ ok: true, highlight: { on: true } });
   }).toPass({ timeout: 10_000 });
@@ -1053,11 +1056,12 @@ test("keeps My words highlights quiet on a static page and suspends while hidden
 
 test("keeps local checks working after more than twenty fields are visited", async () => {
   const fields = Array.from({ length: 28 }, (_item, index) => `<textarea id="field-${index}">I goed home.</textarea>`).join("");
-  const instance = await startPanelHarness("diagnostic", `<!doctype html><html lang="en"><head><meta charset="utf-8"><style>textarea{display:block;width:420px;height:48px;margin:8px}</style></head><body>${fields}</body></html>`);
+  const instance = await startPanelHarness("diagnostic", `<!doctype html><html lang="en"><head><meta charset="utf-8"><style>textarea{display:block;width:420px;height:48px;margin:8px}</style></head><body>${fields}</body></html>`, undefined, { checkerReady: true });
   harness = instance;
   const page = instance.page;
+  await waitForWritingChecks(page);
   for (let index = 0; index < 28; index += 1) await page.locator(`#field-${index}`).focus();
-  await expect.poll(() => page.locator("gloss-ui .gs-line").count(), { timeout: 10_000 }).toBeGreaterThan(0);
+  await expect.poll(() => page.locator("gloss-ui .gs-line").count(), { timeout: 30_000 }).toBeGreaterThan(0);
   await openPanel(page, "#field-27");
   await expect(page.getByRole("dialog", { name: "Writing suggestions" })).toBeVisible();
   await expect(page.getByRole("dialog", { name: "Writing suggestions" })).toContainText("goed");

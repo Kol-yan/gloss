@@ -16,8 +16,9 @@ in this folder so the content is the same each time.
    Unzip `dist/gloss-extension-<version>.zip` to a folder, then
    `chrome://extensions` → **Developer mode** → **Load unpacked** → that folder.
    Pin gloss to the toolbar (puzzle icon → pin).
-3. Open `https://gloss.li` once in this profile so it starts the guest
-   workspace. Close the tab.
+3. Install and open gloss for Mac ([steps](https://gloss.li/install)). The popup
+   must say **Connected to gloss for Mac**. Shots 2, 4 and 5 need it. For shot 2
+   also add a provider key in the app, under **Settings → Providers**.
 4. Serve the demo page from the repository root:
    ```bash
    python3 -m http.server 8080 --directory extension/store
@@ -37,7 +38,7 @@ in this folder so the content is the same each time.
 
 Model answers vary. If a shot does not show what is listed under "must be
 visible", clear the field and type the text again, or wait a minute and retry.
-Each check uses one of the day's free checks (30), so plan the session.
+AI answers use your own provider key and may cost a little.
 
 ## 1. Mistakes underlined, fix card open
 
@@ -48,10 +49,10 @@ Each check uses one of the day's free checks (30), so plan the session.
   ```
 - Wait about three seconds, then hover the underline on **have went**.
 - **Must be visible:** at least three red underlines in the textarea; the card
-  under **have went** with the replacement, its short reason and the **Apply**
-  and **Dismiss** buttons; the gloss icon in the toolbar. No popup open.
+  under **have went** with the fix in green, **Click to accept** and
+  **Dismiss**; the gloss icon in the toolbar. No popup open.
 
-## 2. Style note in a rich text field
+## 2. AI suggestion in a rich text field
 
 - **Page:** same tab. Clear **Reply to the team** first (select all, delete)
   so its underlines are gone.
@@ -59,11 +60,10 @@ Each check uses one of the day's free checks (30), so plan the session.
   ```text
   In my opinion I think the meeting was very very useful and we got a lot of good ideas.
   ```
-- Wait about three seconds, then hover a **blue** underline.
-- **Must be visible:** a blue underline (style note) in the notes field and its
-  open card with **Apply** and **Dismiss**. If the answer has only red
-  underlines, take the shot with the card of one of them and use it as shot 2
-  only if shot 1 already shows a different sentence.
+- Wait for the AI answer, then hover a **blue** underline.
+- **Must be visible:** a blue underline (advice from AI) in the notes field and
+  its open card with the clearer sentence and **Dismiss**. If the answer has no
+  blue underline, leave this shot out; the store accepts fewer than five.
 
 ## 3. Add to My words from the right-click menu
 
@@ -94,16 +94,15 @@ Each check uses one of the day's free checks (30), so plan the session.
   the page.
 - **Page:** `http://localhost:8080/demo.html`, fields empty.
 - Click the gloss toolbar button and turn on **Highlight My words**.
-- **Must be visible:** the popup with **Connected to gloss · N of 30 checks
-  left today**, the **Check writing on this site** switch on with `localhost`,
-  **Highlight My words** on and the line **3 words from My words are marked on
-  this page.**; behind it, serendipity, meticulous and keep track of marked in
+- **Must be visible:** the popup with **Connected to gloss for Mac**,
+  the button **Turn off on localhost**, **Highlight My words** on and the line
+  **3 words from My words are marked on this page.**; behind it, serendipity, meticulous and keep track of marked in
   the paragraph.
 
 ## Optional sixth shot
 
-The settings page (popup → **Settings**) with **Check my writing in text
-fields on all sites** and the empty **Sites where checks are off** list, to show
+The settings page (popup → **Settings**) with **Check my writing on
+all sites** and the empty **Sites where checks are off** list, to show
 the controls. Not needed for review.
 
 ## Small promo tile

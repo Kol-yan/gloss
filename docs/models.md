@@ -347,6 +347,10 @@ in this file belong to the cloud models named beside them. A small local model c
 miss mistakes, suggest wrong fixes or answer in a format gloss cannot read. gloss
 has been tested against stand-ins for both programs, not with real local models.
 
+- **Where your text goes.** gloss sends it to the address you entered. Ollama can
+  run [cloud models](https://docs.ollama.com/cloud) and LM Studio can use
+  [another device](https://lmstudio.ai/docs/lmlink) behind the same local address;
+  then the text leaves your computer. gloss cannot tell, so the window says so.
 - **Choosing.** Text checking, practice preparation and answer review each have
   their own choice. gloss lists the models your server reports; you can also type
   a name. LM Studio lists every downloaded model only while its just-in-time
@@ -404,8 +408,8 @@ beside the database; see [Self-hosting](../SELF_HOSTING.md).
 What each provider says about keeping text or speech is stored with its page and
 the date it was read in `src/server/models/catalog.ts`. The app shows it in the
 window that adds the key and behind the "?" of the provider. Where the page gives
-no time, the app says that gloss could not confirm it. "Stays on this Mac" appears
-only for an address of the same computer.
+no time, the app says that gloss could not confirm it. For a server on
+the same computer it says that a model running elsewhere gets the text too.
 
 ### Zero data retention at OpenRouter
 

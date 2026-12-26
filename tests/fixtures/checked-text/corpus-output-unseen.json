@@ -1,0 +1,1118 @@
+[
+  {
+    "id": "out3-01-git-log",
+    "kind": "output",
+    "text": "a1b2c3d (HEAD -> feature/login-page, tag: v1.4.2, origin/main) Fix totals for large carts\n9f3ac21 Add discount rule for orders over 100\n77d1e04 Update README with local setup steps\n3c5d9b8 Initial shop application skeleton",
+    "check": [],
+    "skip": [
+      "a1b2c3d (HEAD -> feature/login-page, tag: v1.4.2, origin/main) Fix totals for large carts",
+      "9f3ac21 Add discount rule for orders over 100",
+      "77d1e04 Update README with local setup steps",
+      "3c5d9b8 Initial shop application skeleton"
+    ]
+  },
+  {
+    "id": "out3-02-git-diff",
+    "kind": "output",
+    "text": "diff --git a/app/cart.js b/app/cart.js\nindex 3f2a1b9..8c4d2e7 100644\n--- a/app/cart.js\n+++ b/app/cart.js\n@@ -12,7 +12,7 @@ function total(items) {\n-  return items.reduce((sum, item) => sum + item.price, 0);\n+  const subtotal = items.reduce((sum, item) => sum + item.price, 0);\n+  return subtotal > 100 ? subtotal * 0.9 : subtotal;\n }",
+    "check": [],
+    "skip": [
+      "diff --git a/app/cart.js b/app/cart.js",
+      "index 3f2a1b9..8c4d2e7 100644",
+      "--- a/app/cart.js",
+      "+++ b/app/cart.js",
+      "@@ -12,7 +12,7 @@ function total(items) {",
+      "-  return items.reduce((sum, item) => sum + item.price, 0);",
+      "+  const subtotal = items.reduce((sum, item) => sum + item.price, 0);",
+      "+  return subtotal > 100 ? subtotal * 0.9 : subtotal;",
+      "}"
+    ]
+  },
+  {
+    "id": "out3-03-git-remote",
+    "kind": "output",
+    "text": "origin  https://git.example.com/team/shop.git (fetch)\norigin  https://git.example.com/team/shop.git (push)",
+    "check": [],
+    "skip": [
+      "origin  https://git.example.com/team/shop.git (fetch)",
+      "origin  https://git.example.com/team/shop.git (push)"
+    ]
+  },
+  {
+    "id": "out3-04-npm-audit",
+    "kind": "output",
+    "text": "# npm audit report\naxios  <1.7.4\nSeverity: high\nPrototype Pollution - https://docs.example.com/advisories/GHSA-jr5j-4v7m-39p8\nfix available via npm audit fix\nnode_modules/axios\n1 high severity vulnerability\nTo address all issues, run npm audit fix when ready",
+    "check": [],
+    "skip": [
+      "# npm audit report",
+      "axios  <1.7.4",
+      "Severity: high",
+      "Prototype Pollution - https://docs.example.com/advisories/GHSA-jr5j-4v7m-39p8",
+      "fix available via npm audit fix",
+      "node_modules/axios",
+      "1 high severity vulnerability",
+      "To address all issues, run npm audit fix when ready"
+    ]
+  },
+  {
+    "id": "out3-05-npm-outdated",
+    "kind": "output",
+    "text": "Package  Current  Wanted  Latest  Location\naxios      1.6.0   1.7.4   1.7.4  node_modules/axios\nlodash     4.17.20 4.17.21 4.17.21  node_modules/lodash\nreact      18.2.0  18.3.1  18.3.1  node_modules/react",
+    "check": [],
+    "skip": [
+      "Package  Current  Wanted  Latest  Location",
+      "axios      1.6.0   1.7.4   1.7.4  node_modules/axios",
+      "lodash     4.17.20 4.17.21 4.17.21  node_modules/lodash",
+      "react      18.2.0  18.3.1  18.3.1  node_modules/react"
+    ]
+  },
+  {
+    "id": "out3-06-pip-list",
+    "kind": "output",
+    "text": "Package    Version\n---------- -------\nidna       3.7\npip        24.0\nrequests   2.32.3\nsetuptools 69.5.1",
+    "check": [],
+    "skip": [
+      "Package    Version",
+      "---------- -------",
+      "idna       3.7",
+      "pip        24.0",
+      "requests   2.32.3",
+      "setuptools 69.5.1"
+    ]
+  },
+  {
+    "id": "out3-07-pip-check",
+    "kind": "output",
+    "text": "requests 2.28.0 has requirement urllib3<3,>=1.25, but you have urllib3 2.0.0.\nshop-api 1.4.2 has requirement flask>=3.0, but you have flask 2.3.2.",
+    "check": [],
+    "skip": [
+      "requests 2.28.0 has requirement urllib3<3,>=1.25, but you have urllib3 2.0.0.",
+      "shop-api 1.4.2 has requirement flask>=3.0, but you have flask 2.3.2."
+    ]
+  },
+  {
+    "id": "out3-08-docker-images",
+    "kind": "output",
+    "text": "REPOSITORY   TAG       IMAGE ID       CREATED        SIZE\npostgres     16        9f3ac217b640   2 weeks ago    243MB\nshop-web     1.4.2     a1b2c3d4e5f6   3 hours ago    184MB\nredis        7-alpine  c3d4e5f6a7b8   5 days ago     39.7MB",
+    "check": [],
+    "skip": [
+      "REPOSITORY   TAG       IMAGE ID       CREATED        SIZE",
+      "postgres     16        9f3ac217b640   2 weeks ago    243MB",
+      "shop-web     1.4.2     a1b2c3d4e5f6   3 hours ago    184MB",
+      "redis        7-alpine  c3d4e5f6a7b8   5 days ago     39.7MB"
+    ]
+  },
+  {
+    "id": "out3-09-docker-logs",
+    "kind": "output",
+    "text": "Shop server is starting\nListening on port 8080\nHealth check passed with status 200 in 3 ms\nOrder list request finished with status 200 in 12 ms\nCheckout request finished with status 201 in 48 ms",
+    "check": [],
+    "skip": [
+      "Shop server is starting",
+      "Listening on port 8080",
+      "Health check passed with status 200 in 3 ms",
+      "Order list request finished with status 200 in 12 ms",
+      "Checkout request finished with status 201 in 48 ms"
+    ]
+  },
+  {
+    "id": "out3-10-brew-list",
+    "kind": "output",
+    "text": "boost 1.85.0\ngit 2.45.2\nnode 20.12.0\nopenssl@3 3.3.0\nripgrep 14.1.0\nwget 1.24.5",
+    "check": [],
+    "skip": [
+      "boost 1.85.0",
+      "git 2.45.2",
+      "node 20.12.0",
+      "openssl@3 3.3.0",
+      "ripgrep 14.1.0",
+      "wget 1.24.5"
+    ]
+  },
+  {
+    "id": "out3-11-curl-headers",
+    "kind": "output",
+    "text": "HTTP/2 200\ndate: Sat, 26 Dec 2026 10:15:22 GMT\ncontent-type: text/html; charset=UTF-8\ncontent-length: 482913\nserver: example-server/2.4\nlast-modified: Fri, 20 Dec 2026 09:00:00 GMT",
+    "check": [],
+    "skip": [
+      "HTTP/2 200",
+      "date: Sat, 26 Dec 2026 10:15:22 GMT",
+      "content-type: text/html; charset=UTF-8",
+      "content-length: 482913",
+      "server: example-server/2.4",
+      "last-modified: Fri, 20 Dec 2026 09:00:00 GMT"
+    ]
+  },
+  {
+    "id": "out3-12-ssh-G",
+    "kind": "output",
+    "text": "hostname web1.example.com\nuser deployer\nport 2222\naddressfamily any\nidentityfile /home/user/.ssh/id_ed25519_web\nstricthostkeychecking ask\nserveraliveinterval 60",
+    "check": [],
+    "skip": [
+      "hostname web1.example.com",
+      "user deployer",
+      "port 2222",
+      "addressfamily any",
+      "identityfile /home/user/.ssh/id_ed25519_web",
+      "stricthostkeychecking ask",
+      "serveraliveinterval 60"
+    ]
+  },
+  {
+    "id": "out3-13-ssh-vv",
+    "kind": "output",
+    "text": "debug1: Connecting to web1.example.com [192.168.10.11] port 2222\ndebug1: Connection established.\ndebug1: Authenticating to web1.example.com:2222 as 'deployer'\ndebug1: SSH2_MSG_KEXINIT sent\ndebug1: SSH2_MSG_KEXINIT received\ndebug1: kex: algorithm: curve25519-sha256\ndebug1: kex: host key algorithm: ssh-ed25519\ndebug1: Authentication succeeded (publickey).",
+    "check": [],
+    "skip": [
+      "debug1: Connecting to web1.example.com [192.168.10.11] port 2222",
+      "debug1: Connection established.",
+      "debug1: Authenticating to web1.example.com:2222 as 'deployer'",
+      "debug1: SSH2_MSG_KEXINIT sent",
+      "debug1: SSH2_MSG_KEXINIT received",
+      "debug1: kex: algorithm: curve25519-sha256",
+      "debug1: kex: host key algorithm: ssh-ed25519",
+      "debug1: Authentication succeeded (publickey)."
+    ]
+  },
+  {
+    "id": "out3-14-tar-listing",
+    "kind": "output",
+    "text": "-rw-r--r-- worker/worker   4821 2026-12-20 09:12 app/cart.js\n-rw-r--r-- worker/worker  12950 2026-12-21 14:03 app/pricing.js\ndrwxr-xr-x worker/worker      0 2026-12-22 08:00 app/\n-rw-r--r-- worker/worker   9132 2026-12-22 08:01 app/README.md",
+    "check": [],
+    "skip": [
+      "-rw-r--r-- worker/worker   4821 2026-12-20 09:12 app/cart.js",
+      "-rw-r--r-- worker/worker  12950 2026-12-21 14:03 app/pricing.js",
+      "drwxr-xr-x worker/worker      0 2026-12-22 08:00 app/",
+      "-rw-r--r-- worker/worker   9132 2026-12-22 08:01 app/README.md"
+    ]
+  },
+  {
+    "id": "out3-15-python-program",
+    "kind": "output",
+    "text": "Report for December 2026\nOrders processed: 128\nTotal revenue: 4829.13 EUR\nAverage order: 37.73 EUR\nReport written to app/report.txt",
+    "check": [],
+    "skip": [
+      "Report for December 2026",
+      "Orders processed: 128",
+      "Total revenue: 4829.13 EUR",
+      "Average order: 37.73 EUR",
+      "Report written to app/report.txt"
+    ]
+  },
+  {
+    "id": "out3-16-node-program",
+    "kind": "output",
+    "text": "Starting shop report job\nProcessed 128 orders from the database\nTotal revenue is 4829.13 euros\nFinished in 0.84 seconds",
+    "check": [],
+    "skip": [
+      "Starting shop report job",
+      "Processed 128 orders from the database",
+      "Total revenue is 4829.13 euros",
+      "Finished in 0.84 seconds"
+    ]
+  },
+  {
+    "id": "out3-17-java-program",
+    "kind": "output",
+    "text": "ShopApp starting on port 8080\nDatabase connection opened to shop-local\nLoaded 14 pricing rules from app/pricing.rules\nShopApp ready to accept requests",
+    "check": [],
+    "skip": [
+      "ShopApp starting on port 8080",
+      "Database connection opened to shop-local",
+      "Loaded 14 pricing rules from app/pricing.rules",
+      "ShopApp ready to accept requests"
+    ]
+  },
+  {
+    "id": "out3-18-cargo-test",
+    "kind": "output",
+    "text": "running 12 tests\ntest cart::tests::adds_items ... ok\ntest cart::tests::discount_over_100 ... FAILED\ntest pricing::tests::rounds_totals ... ok\nfailures:\n---- cart::tests::discount_over_100 panicked at app/cart.rs:24:9\ntest result: FAILED. 10 passed; 1 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.02s",
+    "check": [],
+    "skip": [
+      "running 12 tests",
+      "test cart::tests::adds_items ... ok",
+      "test cart::tests::discount_over_100 ... FAILED",
+      "test pricing::tests::rounds_totals ... ok",
+      "failures:",
+      "---- cart::tests::discount_over_100 panicked at app/cart.rs:24:9",
+      "test result: FAILED. 10 passed; 1 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.02s"
+    ]
+  },
+  {
+    "id": "out3-19-go-vet",
+    "kind": "output",
+    "text": "# demo.local/cart\napp/cart.go:18:6: unreachable code\napp/pricing.go:24:2: result of fmt.Sprintf call not used",
+    "check": [],
+    "skip": [
+      "# demo.local/cart",
+      "app/cart.go:18:6: unreachable code",
+      "app/pricing.go:24:2: result of fmt.Sprintf call not used"
+    ]
+  },
+  {
+    "id": "out3-20-go-version",
+    "kind": "output",
+    "text": "go version go1.22.4 linux/amd64\nGOOS=linux\nGOARCH=amd64\nCGO_ENABLED=1",
+    "check": [],
+    "skip": [
+      "go version go1.22.4 linux/amd64",
+      "GOOS=linux",
+      "GOARCH=amd64",
+      "CGO_ENABLED=1"
+    ]
+  },
+  {
+    "id": "out3-21-ruby-program",
+    "kind": "output",
+    "text": "Loading shop catalogue\nFound 42 products in the catalogue\nCheapest product costs 2.50 euros\nReport printed for the shop owner",
+    "check": [],
+    "skip": [
+      "Loading shop catalogue",
+      "Found 42 products in the catalogue",
+      "Cheapest product costs 2.50 euros",
+      "Report printed for the shop owner"
+    ]
+  },
+  {
+    "id": "out3-22-php-program",
+    "kind": "output",
+    "text": "Shop report for December\nProcessed 128 orders\nRevenue total is 4829.13 EUR\nReport file app/report.txt was written",
+    "check": [],
+    "skip": [
+      "Shop report for December",
+      "Processed 128 orders",
+      "Revenue total is 4829.13 EUR",
+      "Report file app/report.txt was written"
+    ]
+  },
+  {
+    "id": "out3-23-puma-start",
+    "kind": "output",
+    "text": "Puma starting in single mode...\n* Puma version: 6.4.2 (ruby 3.3.0-p0)\n* Min threads: 0\n* Max threads: 5\n* Environment: development\n* Listening on http://0.0.0.0:3000",
+    "check": [],
+    "skip": [
+      "Puma starting in single mode...",
+      "* Puma version: 6.4.2 (ruby 3.3.0-p0)",
+      "* Min threads: 0",
+      "* Max threads: 5",
+      "* Environment: development",
+      "* Listening on http://0.0.0.0:3000"
+    ]
+  },
+  {
+    "id": "out3-24-mongosh-one",
+    "kind": "output",
+    "text": "{\n  customer: 'Marta Klein',\n  total: 129.5,\n  items: 4,\n  paid: true\n}",
+    "check": [],
+    "skip": [
+      "{",
+      "customer: 'Marta Klein',",
+      "total: 129.5,",
+      "items: 4,",
+      "paid: true",
+      "}"
+    ]
+  },
+  {
+    "id": "out3-25-clickhouse",
+    "kind": "output",
+    "text": "Marta Klein\t129.50\nJonas Weber\t58.00\nPriya Nair\t310.25",
+    "check": [],
+    "skip": [
+      "Marta Klein\t129.50",
+      "Jonas Weber\t58.00",
+      "Priya Nair\t310.25"
+    ]
+  },
+  {
+    "id": "out3-26-gcloud-vms",
+    "kind": "output",
+    "text": "NAME        ZONE        MACHINE_TYPE   INTERNAL_IP     EXTERNAL_IP     STATUS\nshop-web    europe-west3-a n2-standard-2 10.128.0.11 34.102.18.77 RUNNING\nshop-db     europe-west3-a n2-standard-2 10.128.0.12 34.102.19.20 RUNNING\nworker-1    europe-west3-b n2-standard-4 10.128.1.11 35.198.44.9  TERMINATED",
+    "check": [],
+    "skip": [
+      "NAME        ZONE        MACHINE_TYPE   INTERNAL_IP     EXTERNAL_IP     STATUS",
+      "shop-web    europe-west3-a n2-standard-2 10.128.0.11 34.102.18.77 RUNNING",
+      "shop-db     europe-west3-a n2-standard-2 10.128.0.12 34.102.19.20 RUNNING",
+      "worker-1    europe-west3-b n2-standard-4 10.128.1.11 35.198.44.9  TERMINATED"
+    ]
+  },
+  {
+    "id": "out3-27-az-vms",
+    "kind": "output",
+    "text": "Name          ResourceGroup    Location    Status\nshop-web      shop-prod        westeurope  VM running\nshop-db       shop-prod        westeurope  VM running\nworker-1      shop-dev         westeurope  VM stopped",
+    "check": [],
+    "skip": [
+      "Name          ResourceGroup    Location    Status",
+      "shop-web      shop-prod        westeurope  VM running",
+      "shop-db       shop-prod        westeurope  VM running",
+      "worker-1      shop-dev         westeurope  VM stopped"
+    ]
+  },
+  {
+    "id": "out3-28-openssl-version",
+    "kind": "output",
+    "text": "OpenSSL 3.0.13 30 Jan 2024 (Library: OpenSSL 3.0.13 30 Jan 2024)\nbuilt on: Tue Jan 30 08:59:03 2024 UTC\nplatform: debian-linux\noptions:  bn(64,64)",
+    "check": [],
+    "skip": [
+      "OpenSSL 3.0.13 30 Jan 2024 (Library: OpenSSL 3.0.13 30 Jan 2024)",
+      "built on: Tue Jan 30 08:59:03 2024 UTC",
+      "platform: debian-linux",
+      "options:  bn(64,64)"
+    ]
+  },
+  {
+    "id": "out3-29-hostnamectl",
+    "kind": "output",
+    "text": " Static hostname: web1\n       Icon name: computer-vm\n         Chassis: vm\n      Machine ID: 9f3ac217b6404e58a1b2c3d4e5f6a7b8\n         Operating System: Debian GNU/Linux 12 (bookworm)\n           Kernel: Linux 6.1.0-21-amd64\n     Architecture: x86-64",
+    "check": [],
+    "skip": [
+      "Static hostname: web1",
+      "Icon name: computer-vm",
+      "Chassis: vm",
+      "Machine ID: 9f3ac217b6404e58a1b2c3d4e5f6a7b8",
+      "Operating System: Debian GNU/Linux 12 (bookworm)",
+      "Kernel: Linux 6.1.0-21-amd64",
+      "Architecture: x86-64"
+    ]
+  },
+  {
+    "id": "out3-30-free-h",
+    "kind": "output",
+    "text": "               total        used        free      shared  buff/cache   available\nMem:           7.8Gi        1.2Gi        4.9Gi       120Mi       1.9Gi        6.2Gi\nSwap:          2.0Gi          0.0Gi        2.0Gi",
+    "check": [],
+    "skip": [
+      "total        used        free      shared  buff/cache   available",
+      "Mem:           7.8Gi        1.2Gi        4.9Gi       120Mi       1.9Gi        6.2Gi",
+      "Swap:          2.0Gi          0.0Gi        2.0Gi"
+    ]
+  },
+  {
+    "id": "out3-31-ip-addr",
+    "kind": "output",
+    "text": "1: lo: <LOOPBACK,UP,LOWER_UP> mtu 65536 qdisc noqueue state UNKNOWN group default qlen 1000\n    link/loopback 00:00:00:00:00:00 brd 00:00:00:00:00:00\n    inet 127.0.0.1/8 scope host lo\n2: eth0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc fq_codel state UP group default qlen 1000\n    link/ether 52:54:00:12:34:56 brd ff:ff:ff:ff:ff:ff\n    inet 192.168.10.11/24 brd 192.168.10.255 scope global dynamic eth0\n    inet6 fe80::5054:ff:fe12:3456/64 scope link",
+    "check": [],
+    "skip": [
+      "1: lo: <LOOPBACK,UP,LOWER_UP> mtu 65536 qdisc noqueue state UNKNOWN group default qlen 1000",
+      "link/loopback 00:00:00:00:00:00 brd 00:00:00:00:00:00",
+      "inet 127.0.0.1/8 scope host lo",
+      "2: eth0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc fq_codel state UP group default qlen 1000",
+      "link/ether 52:54:00:12:34:56 brd ff:ff:ff:ff:ff:ff",
+      "inet 192.168.10.11/24 brd 192.168.10.255 scope global dynamic eth0",
+      "inet6 fe80::5054:ff:fe12:3456/64 scope link"
+    ]
+  },
+  {
+    "id": "out3-32-route-n",
+    "kind": "output",
+    "text": "Kernel IP routing table\nDestination     Gateway         Genmask         Flags Metric Ref    Use Iface\n0.0.0.0         192.168.10.1    0.0.0.0         UG    100    0        0 eth0\n192.168.10.0    0.0.0.0         255.255.255.0   U     100    0        0 eth0\n10.44.0.0       192.168.10.1    255.255.0.0     UG    101    0        0 eth0",
+    "check": [],
+    "skip": [
+      "Kernel IP routing table",
+      "Destination     Gateway         Genmask         Flags Metric Ref    Use Iface",
+      "0.0.0.0         192.168.10.1    0.0.0.0         UG    100    0        0 eth0",
+      "192.168.10.0    0.0.0.0         255.255.255.0   U     100    0        0 eth0",
+      "10.44.0.0       192.168.10.1    255.255.0.0     UG    101    0        0 eth0"
+    ]
+  },
+  {
+    "id": "out3-33-w-users",
+    "kind": "output",
+    "text": " 10:15:22 up 3:04,  2 users,  load average: 0.12, 0.08, 0.05\nUSER     TTY      FROM             LOGIN@   IDLE   JCPU   PCPU WHAT\nworker   pts/0    192.168.10.20    09:12    0.00s  0.03s  0.02s python app/main.py\nvisitor  pts/1    192.168.10.21    10:02    5:00   0.05s  0.01s bash",
+    "check": [],
+    "skip": [
+      "10:15:22 up 3:04,  2 users,  load average: 0.12, 0.08, 0.05",
+      "USER     TTY      FROM             LOGIN@   IDLE   JCPU   PCPU WHAT",
+      "worker   pts/0    192.168.10.20    09:12    0.00s  0.03s  0.02s python app/main.py",
+      "visitor  pts/1    192.168.10.21    10:02    5:00   0.05s  0.01s bash"
+    ]
+  },
+  {
+    "id": "out3-34-du-dirs",
+    "kind": "output",
+    "text": "4820K  /app/logs\n12950K /app/releases\n882041K /app/build",
+    "check": [],
+    "skip": [
+      "4820K  /app/logs",
+      "12950K /app/releases",
+      "882041K /app/build"
+    ]
+  },
+  {
+    "id": "out3-35-unzip-listing",
+    "kind": "output",
+    "text": "Archive:  app/shop-release.zip\n  Length      Date    Time    Name\n---------  ---------- -----   ----\n    48291  2026-12-20 09:12   app/cart.js\n    12950  2026-12-21 14:03   app/pricing.js\n---------                     -------\n    61241                     2 files",
+    "check": [],
+    "skip": [
+      "Archive:  app/shop-release.zip",
+      "Length      Date    Time    Name",
+      "---------  ---------- -----   ----",
+      "48291  2026-12-20 09:12   app/cart.js",
+      "12950  2026-12-21 14:03   app/pricing.js",
+      "---------                     -------",
+      "61241                     2 files"
+    ]
+  },
+  {
+    "id": "out3-36-ffprobe",
+    "kind": "output",
+    "text": "Input #0, mov,mp4,m4a,3gp,3g2,mj2, from 'app/tour.mp4':\n  Metadata:\n    major_brand     : isom\n    minor_brand     : isom\n    compatible_brands: isomiso2avc1mp41\n  Duration: 00:02:14.32, start: 0.000000, bitrate: 1042 kb/s\n    Stream #0:0(und): Video: h264 (High) (avc1 / 0x31637661), yuv420p(progressive), 1280x720, 25 fps, 25 tbr, 90k tbn\n    Stream #0:1(und): Audio: aac (LC), 48000 Hz, stereo, fltp, 128 kb/s",
+    "check": [],
+    "skip": [
+      "Input #0, mov,mp4,m4a,3gp,3g2,mj2, from 'app/tour.mp4':",
+      "Metadata:",
+      "major_brand     : isom",
+      "minor_brand     : isom",
+      "compatible_brands: isomiso2avc1mp41",
+      "Duration: 00:02:14.32, start: 0.000000, bitrate: 1042 kb/s",
+      "Stream #0:0(und): Video: h264 (High) (avc1 / 0x31637661), yuv420p(progressive), 1280x720, 25 fps, 25 tbr, 90k tbn",
+      "Stream #0:1(und): Audio: aac (LC), 48000 Hz, stereo, fltp, 128 kb/s"
+    ]
+  },
+  {
+    "id": "out3-37-kubectl-describe",
+    "kind": "output",
+    "text": "Name:         shop-web-6f8d9c7b5-x2k4p\nNamespace:    production\nNode:         node-3/10.128.0.21\nStatus:       Running\nContainers:\n  app:\n    Image:         shop-web:1.4.2\n    Port:          8000/TCP\nEvents:\n  Type     Reason     Age   From               Message\n  ----     ------     ---   ----               -------\n  Normal   Pulled     12m   kubelet            Container image already present on machine\n  Warning  Failed     2m    kubelet            Back-off restarting failed container",
+    "check": [],
+    "skip": [
+      "Name:         shop-web-6f8d9c7b5-x2k4p",
+      "Namespace:    production",
+      "Node:         node-3/10.128.0.21",
+      "Status:       Running",
+      "Containers:",
+      "app:",
+      "Image:         shop-web:1.4.2",
+      "Port:          8000/TCP",
+      "Events:",
+      "Type     Reason     Age   From               Message",
+      "----     ------     ---   ----               -------",
+      "Normal   Pulled     12m   kubelet            Container image already present on machine",
+      "Warning  Failed     2m    kubelet            Back-off restarting failed container"
+    ]
+  },
+  {
+    "id": "out3-38-compose-ps",
+    "kind": "output",
+    "text": "NAME                IMAGE          COMMAND                  SERVICE   CREATED       STATUS       PORTS\nshop-web-1          shop-web:1.4.2   \"python app/main.py\"     web       2 hours ago   Up 2 hours   0.0.0.0:8080->8000/tcp\nshop-db-1           postgres:16    \"postgres\"               db        2 hours ago   Up 2 hours   5432/tcp",
+    "check": [],
+    "skip": [
+      "NAME                IMAGE          COMMAND                  SERVICE   CREATED       STATUS       PORTS",
+      "shop-web-1          shop-web:1.4.2   \"python app/main.py\"     web       2 hours ago   Up 2 hours   0.0.0.0:8080->8000/tcp",
+      "shop-db-1           postgres:16    \"postgres\"               db        2 hours ago   Up 2 hours   5432/tcp"
+    ]
+  },
+  {
+    "id": "out3-39-terraform-fmt",
+    "kind": "output",
+    "text": "app/main.tf\napp/variables.tf",
+    "check": [],
+    "skip": [
+      "app/main.tf",
+      "app/variables.tf"
+    ]
+  },
+  {
+    "id": "out3-40-composer-autoload",
+    "kind": "output",
+    "text": "Generating autoload files\nGenerated autoload files",
+    "check": [],
+    "skip": [
+      "Generating autoload files",
+      "Generated autoload files"
+    ]
+  },
+  {
+    "id": "out3-41-go-env",
+    "kind": "output",
+    "text": "GO111MODULE=\"\"\nGOARCH=\"amd64\"\nGOBIN=\"\"\nGOMOD=\"/app/go.mod\"\nGOPATH=\"/home/user/go\"\nGOROOT=\"/home/user/sdk/go\"\nGOVERSION=\"go1.22.4\"",
+    "check": [],
+    "skip": [
+      "GO111MODULE=\"\"",
+      "GOARCH=\"amd64\"",
+      "GOBIN=\"\"",
+      "GOMOD=\"/app/go.mod\"",
+      "GOPATH=\"/home/user/go\"",
+      "GOROOT=\"/home/user/sdk/go\"",
+      "GOVERSION=\"go1.22.4\""
+    ]
+  },
+  {
+    "id": "out3-42-gh-issues",
+    "kind": "output",
+    "text": "Showing 3 of 18 issues in team/shop\n4821  Fix discount totals for large carts  bug, priority-high  about 2 hours ago\n4819  Add export for December orders       enhancement        about 1 day ago\n4815  Update local setup guide             documentation      about 3 days ago",
+    "check": [],
+    "skip": [
+      "Showing 3 of 18 issues in team/shop",
+      "4821  Fix discount totals for large carts  bug, priority-high  about 2 hours ago",
+      "4819  Add export for December orders       enhancement        about 1 day ago",
+      "4815  Update local setup guide             documentation      about 3 days ago"
+    ]
+  },
+  {
+    "id": "out3-43-gh-actions",
+    "kind": "config",
+    "text": "name: CI\non: # push and pull requests\n  push:\n    branches:\n      - main\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - name: Set up Node\n        uses: actions/setup-node@v4\n      - name: Run tests\n        run: npm test",
+    "check": [],
+    "skip": [
+      "name: CI",
+      "on: # push and pull requests",
+      "push:",
+      "branches:",
+      "- main",
+      "jobs:",
+      "build:",
+      "runs-on: ubuntu-latest",
+      "steps:",
+      "- uses: actions/checkout@v4",
+      "- name: Set up Node",
+      "uses: actions/setup-node@v4",
+      "- name: Run tests",
+      "run: npm test"
+    ]
+  },
+  {
+    "id": "out3-44-compose-file",
+    "kind": "config",
+    "text": "services:\n  web:\n    build:\n      context: .\n    ports:\n      - \"8080:8000\"\n    environment:\n      - APP_ENV=production\n  db:\n    image: postgres:16\n    volumes:\n      - db-data:/home/user/pgdata",
+    "check": [],
+    "skip": [
+      "services:",
+      "web:",
+      "build:",
+      "context: .",
+      "ports:",
+      "- \"8080:8000\"",
+      "environment:",
+      "- APP_ENV=production",
+      "db:",
+      "image: postgres:16",
+      "volumes:",
+      "- db-data:/home/user/pgdata"
+    ]
+  },
+  {
+    "id": "out3-45-package-json",
+    "kind": "config",
+    "text": "{ \"name\": \"shop-api\",\n  \"version\": \"1.4.2\",\n  \"private\": true,\n  \"scripts\": { \"test\": \"node --test\", \"start\": \"node app/main.js\" },\n  \"dependencies\": { \"express\": \"4.19.2\", \"pg\": \"8.11.3\" },\n  \"engines\": { \"node\": \">=20\" }\n} package configuration",
+    "check": [],
+    "skip": [
+      "{ \"name\": \"shop-api\",",
+      "\"version\": \"1.4.2\",",
+      "\"private\": true,",
+      "\"scripts\": { \"test\": \"node --test\", \"start\": \"node app/main.js\" },",
+      "\"dependencies\": { \"express\": \"4.19.2\", \"pg\": \"8.11.3\" },",
+      "\"engines\": { \"node\": \">=20\" }",
+      "} package configuration"
+    ]
+  },
+  {
+    "id": "out3-46-tsconfig",
+    "kind": "config",
+    "text": "{ \"compilerOptions\": { \"target\": \"ES2022\", \"module\": \"ESNext\", \"strict\": true },\n  \"include\": [\"app\"],\n  \"exclude\": [\"node_modules\", \"tests\"]\n} tsconfig for shop app",
+    "check": [],
+    "skip": [
+      "{ \"compilerOptions\": { \"target\": \"ES2022\", \"module\": \"ESNext\", \"strict\": true },",
+      "\"include\": [\"app\"],",
+      "\"exclude\": [\"node_modules\", \"tests\"]",
+      "} tsconfig for shop app"
+    ]
+  },
+  {
+    "id": "out3-47-lighttpd-conf",
+    "kind": "config",
+    "text": "server.port = 8080\nserver.bind = \"0.0.0.0\"\nserver.document-root = \"/app/public\"\nserver.errorlog = \"/home/user/logs/lighttpd-error.log\"\nurl.access-deny = ( \".log\", \".ini\" )\nmimetype.assign = ( \".html\" => \"text/html\", \".css\" => \"text/css\" )",
+    "check": [],
+    "skip": [
+      "server.port = 8080",
+      "server.bind = \"0.0.0.0\"",
+      "server.document-root = \"/app/public\"",
+      "server.errorlog = \"/home/user/logs/lighttpd-error.log\"",
+      "url.access-deny = ( \".log\", \".ini\" )",
+      "mimetype.assign = ( \".html\" => \"text/html\", \".css\" => \"text/css\" )"
+    ]
+  },
+  {
+    "id": "out3-48-pg-hba",
+    "kind": "config",
+    "text": "# TYPE  DATABASE        USER            ADDRESS                 METHOD\nlocal   all             all                                     peer\nhost    all             all             127.0.0.1/32            scram-sha-256\nhost    all             all             192.168.10.0/24         md5\nlocal   replication     all                                     peer",
+    "check": [],
+    "skip": [
+      "# TYPE  DATABASE        USER            ADDRESS                 METHOD",
+      "local   all             all                                     peer",
+      "host    all             all             127.0.0.1/32            scram-sha-256",
+      "host    all             all             192.168.10.0/24         md5",
+      "local   replication     all                                     peer"
+    ]
+  },
+  {
+    "id": "out3-49-logrotate",
+    "kind": "config",
+    "text": " /app/logs/shop.log {\n    daily\n    rotate 14\n    compress\n    missingok\n    notifempty\n    create 0640 worker worker\n} # shop log rotation",
+    "check": [],
+    "skip": [
+      "/app/logs/shop.log {",
+      "daily",
+      "rotate 14",
+      "compress",
+      "missingok",
+      "notifempty",
+      "create 0640 worker worker",
+      "} # shop log rotation"
+    ]
+  },
+  {
+    "id": "out3-50-cloud-config",
+    "kind": "config",
+    "text": "#cloud-config\npackages:\n  - nginx\n  - certbot\nruncmd:\n  - systemctl enable nginx\n  - mkdir -p /home/user/deploy\n  - echo \"shop ready\" > /home/user/deploy/ready.txt",
+    "check": [],
+    "skip": [
+      "#cloud-config",
+      "packages:",
+      "- nginx",
+      "- certbot",
+      "runcmd:",
+      "- systemctl enable nginx",
+      "- mkdir -p /home/user/deploy",
+      "- echo \"shop ready\" > /home/user/deploy/ready.txt"
+    ]
+  },
+  {
+    "id": "out3-51-squid-proxy",
+    "kind": "config",
+    "text": "http_port 3128\nacl office_net src 192.168.10.0/24\nacl blocked_sites dstdomain .example-blocked.com\nhttp_access allow office_net\nhttp_access deny blocked_sites\nhttp_access allow localhost\ncache_mem 256 MB",
+    "check": [],
+    "skip": [
+      "http_port 3128",
+      "acl office_net src 192.168.10.0/24",
+      "acl blocked_sites dstdomain .example-blocked.com",
+      "http_access allow office_net",
+      "http_access deny blocked_sites",
+      "http_access allow localhost",
+      "cache_mem 256 MB"
+    ]
+  },
+  {
+    "id": "out3-52-address-france",
+    "kind": "address",
+    "text": "Camille Roux\n8 Rue des Lilas\n75011 Paris\nFrance\nPhone: +33 9 5550 1847\nEmail: camille.roux@example.fr",
+    "check": [],
+    "skip": [
+      "Camille Roux",
+      "8 Rue des Lilas",
+      "75011 Paris",
+      "France",
+      "Phone: +33 9 5550 1847",
+      "Email: camille.roux@example.fr"
+    ]
+  },
+  {
+    "id": "out3-53-address-india",
+    "kind": "address",
+    "text": "Arjun Mehta\n22 Malviya Nagar\nJaipur 302017\nIndia\nPhone: +91 98290 55514\nEmail: arjun.mehta@example.in",
+    "check": [],
+    "skip": [
+      "Arjun Mehta",
+      "22 Malviya Nagar",
+      "Jaipur 302017",
+      "India",
+      "Phone: +91 98290 55514",
+      "Email: arjun.mehta@example.in"
+    ]
+  },
+  {
+    "id": "out3-54-address-brazil",
+    "kind": "address",
+    "text": "Luiza Santos\n145 Rua Augusta\nSao Paulo 01304-001\nBrazil\nPhone: +55 11 95550-0148\nEmail: luiza.santos@example.com.br",
+    "check": [],
+    "skip": [
+      "Luiza Santos",
+      "145 Rua Augusta",
+      "Sao Paulo 01304-001",
+      "Brazil",
+      "Phone: +55 11 95550-0148",
+      "Email: luiza.santos@example.com.br"
+    ]
+  },
+  {
+    "id": "out3-55-address-netherlands",
+    "kind": "address",
+    "text": "Sanne de Vries\n9 Prinsengracht\n1015 DK Amsterdam\nNetherlands\nPhone: +31 20 555 0148\nEmail: sanne.devries@example.nl",
+    "check": [],
+    "skip": [
+      "Sanne de Vries",
+      "9 Prinsengracht",
+      "1015 DK Amsterdam",
+      "Netherlands",
+      "Phone: +31 20 555 0148",
+      "Email: sanne.devries@example.nl"
+    ]
+  },
+  {
+    "id": "learner3-01-project-changelog",
+    "kind": "learner",
+    "text": "School project changelog, versions in order\nAdded shop pages in version 1.2 yesterday evening\nFixed euro prices and changed photo sizes in version 1.1\nStarted first version 1.0 with text about our town",
+    "check": [
+      "School project changelog, versions in order",
+      "Added shop pages in version 1.2 yesterday evening",
+      "Fixed euro prices and changed photo sizes in version 1.1",
+      "Started first version 1.0 with text about our town"
+    ],
+    "skip": []
+  },
+  {
+    "id": "learner3-02-repair-receipt",
+    "kind": "learner",
+    "text": "Repair shop receipt from this morning for my laptop\nScreen change: 120 euros, work time: 2 hours total\nBattery test: finished, price for checking: 15 euros",
+    "check": [
+      "Repair shop receipt from this morning for my laptop",
+      "Screen change: 120 euros, work time: 2 hours total",
+      "Battery test: finished, price for checking: 15 euros"
+    ],
+    "skip": []
+  },
+  {
+    "id": "learner3-03-garden-log",
+    "kind": "learner",
+    "text": "Garden log: monday watered tomatoes with 10 litres\nTuesday: picked 3 kilos cucumbers before breakfast\nWednesday: planted flowers near fence in sun",
+    "check": [
+      "Garden log: monday watered tomatoes with 10 litres",
+      "Tuesday: picked 3 kilos cucumbers before breakfast",
+      "Wednesday: planted flowers near fence in sun"
+    ],
+    "skip": []
+  },
+  {
+    "id": "learner3-04-course-payment",
+    "kind": "learner",
+    "text": "Course payment reminder: 180 euros for english lessons\nPlease pay before 10 january to school office desk",
+    "check": [
+      "Course payment reminder: 180 euros for english lessons",
+      "Please pay before 10 january to school office desk"
+    ],
+    "skip": []
+  },
+  {
+    "id": "learner3-05-train-delayed",
+    "kind": "learner",
+    "text": "Delayed: train number 214 is 25 minutes late today\nSorry teacher, I arrive to school lessons after nine",
+    "check": [
+      "Delayed: train number 214 is 25 minutes late today",
+      "Sorry teacher, I arrive to school lessons after nine"
+    ],
+    "skip": []
+  },
+  {
+    "id": "learner3-06-lost-homework-file",
+    "kind": "learner",
+    "text": "Lost my homework file essay-final-v3.docx in classroom\nPlease tell me if teacher found it on desk number 12",
+    "check": [
+      "Lost my homework file essay-final-v3.docx in classroom",
+      "Please tell me if teacher found it on desk number 12"
+    ],
+    "skip": []
+  },
+  {
+    "id": "learner3-07-reading-challenge",
+    "kind": "learner",
+    "text": "Reading challenge list for january in english class\nBook one: The Sea Garden, 210 pages finished\nBook two: Tom and the River, 96 pages reading now",
+    "check": [
+      "Reading challenge list for january in english class",
+      "Book one: The Sea Garden, 210 pages finished",
+      "Book two: Tom and the River, 96 pages reading now"
+    ],
+    "skip": []
+  },
+  {
+    "id": "learner3-08-picnic-weather",
+    "kind": "learner",
+    "text": "Picnic plan for saturday with class friends in park\nWeather should be 21 degrees and wind only 8 km per hour\nBringing 2 litres juice and sandwiches for ten persons",
+    "check": [
+      "Picnic plan for saturday with class friends in park",
+      "Weather should be 21 degrees and wind only 8 km per hour",
+      "Bringing 2 litres juice and sandwiches for ten persons"
+    ],
+    "skip": []
+  },
+  {
+    "id": "learner3-09-camping-ing",
+    "kind": "learner",
+    "text": "Going camping with father next month in mountains\nTaking tent, warm sleeping bags and 5 litres water\nCooking simple food on small gas stove every evening",
+    "check": [
+      "Going camping with father next month in mountains",
+      "Taking tent, warm sleeping bags and 5 litres water",
+      "Cooking simple food on small gas stove every evening"
+    ],
+    "skip": []
+  },
+  {
+    "id": "learner3-10-cake-order",
+    "kind": "learner",
+    "text": "Cake order for grandmother: chocolate cake 2 kilos\nPrice is 34 euros, please write name Anna on top",
+    "check": [
+      "Cake order for grandmother: chocolate cake 2 kilos",
+      "Price is 34 euros, please write name Anna on top"
+    ],
+    "skip": []
+  },
+  {
+    "id": "learner3-11-photo-day",
+    "kind": "learner",
+    "text": "Photo day at school: thursday 9:30 in main hall\nWear clean blue shirt and bring 8 euros for photos",
+    "check": [
+      "Photo day at school: thursday 9:30 in main hall",
+      "Wear clean blue shirt and bring 8 euros for photos"
+    ],
+    "skip": []
+  },
+  {
+    "id": "learner3-12-car-documents",
+    "kind": "learner",
+    "text": "Documents for car inspection: driving licence and insurance\nInsurance paper expires on 30 june this year, check date",
+    "check": [
+      "Documents for car inspection: driving licence and insurance",
+      "Insurance paper expires on 30 june this year, check date"
+    ],
+    "skip": []
+  },
+  {
+    "id": "learner3-13-speaking-club",
+    "kind": "learner",
+    "text": "English speaking club meets in room 204 every friday\nStart time: 16:30, finishing time: 18:00 sharp\nTopic this week: travelling by train in other countries",
+    "check": [
+      "English speaking club meets in room 204 every friday",
+      "Start time: 16:30, finishing time: 18:00 sharp",
+      "Topic this week: travelling by train in other countries"
+    ],
+    "skip": []
+  },
+  {
+    "id": "learner3-14-lost-cat",
+    "kind": "learner",
+    "text": "Lost cat: grey cat with white paws and red collar\nLast seen near house number 31 in Willow Street\nPlease call 555 0192 if you see her in garden",
+    "check": [
+      "Lost cat: grey cat with white paws and red collar",
+      "Last seen near house number 31 in Willow Street",
+      "Please call 555 0192 if you see her in garden"
+    ],
+    "skip": []
+  },
+  {
+    "id": "learner3-15-new-library-books",
+    "kind": "learner",
+    "text": "New books in school library this week for english readers\nOcean Stories: 180 pages, Mountain Tales: 240 pages",
+    "check": [
+      "New books in school library this week for english readers",
+      "Ocean Stories: 180 pages, Mountain Tales: 240 pages"
+    ],
+    "skip": []
+  },
+  {
+    "id": "learner3-16-phone-tariff",
+    "kind": "learner",
+    "text": "My phone tariff changed this month from new company\nInternet now: 20 GB for 12 euros every month\nOld tariff was 10 GB for 9 euros, I pay more now",
+    "check": [
+      "My phone tariff changed this month from new company",
+      "Internet now: 20 GB for 12 euros every month",
+      "Old tariff was 10 GB for 9 euros, I pay more now"
+    ],
+    "skip": []
+  },
+  {
+    "id": "learner3-17-job-application",
+    "kind": "learner",
+    "text": "Application for summer job in book shop, my name is Oleh\nI worked in shop last summer for two months in july\nI speak english and german and I like old books",
+    "check": [
+      "Application for summer job in book shop, my name is Oleh",
+      "I worked in shop last summer for two months in july",
+      "I speak english and german and I like old books"
+    ],
+    "skip": []
+  },
+  {
+    "id": "learner3-18-noise-note",
+    "kind": "learner",
+    "text": "Dear neighbours, please stop music after 22:00 at night\nMy baby sleeps in room near your wall from 20:00",
+    "check": [
+      "Dear neighbours, please stop music after 22:00 at night",
+      "My baby sleeps in room near your wall from 20:00"
+    ],
+    "skip": []
+  },
+  {
+    "id": "learner3-19-exam-retake-form",
+    "kind": "learner",
+    "text": "Exam retake form: english, mathematics and history\nDates: 12, 14 and 19 march in school building\nFee paid: 25 euros at school office yesterday",
+    "check": [
+      "Exam retake form: english, mathematics and history",
+      "Dates: 12, 14 and 19 march in school building",
+      "Fee paid: 25 euros at school office yesterday"
+    ],
+    "skip": []
+  },
+  {
+    "id": "learner3-20-concert-tickets",
+    "kind": "learner",
+    "text": "Concert tickets please: 2 seats in row 8 for friday\nPrice total is 38 euros for me and my sister",
+    "check": [
+      "Concert tickets please: 2 seats in row 8 for friday",
+      "Price total is 38 euros for me and my sister"
+    ],
+    "skip": []
+  },
+  {
+    "id": "learner3-21-eye-doctor-card",
+    "kind": "learner",
+    "text": "Eye doctor appointment: monday 14 march at 11:20\nPlease bring old glasses and health card with you",
+    "check": [
+      "Eye doctor appointment: monday 14 march at 11:20",
+      "Please bring old glasses and health card with you"
+    ],
+    "skip": []
+  },
+  {
+    "id": "learner3-22-swimming-progress",
+    "kind": "learner",
+    "text": "Swimming lesson finished today in twenty five minutes\nSwam 200 metres without stopping in big pool\nLearning back swimming next week with coach Marta",
+    "check": [
+      "Swimming lesson finished today in twenty five minutes",
+      "Swam 200 metres without stopping in big pool",
+      "Learning back swimming next week with coach Marta"
+    ],
+    "skip": []
+  },
+  {
+    "id": "learner3-23-family-budget",
+    "kind": "learner",
+    "text": "Family budget for march from my notebook at home\nFood: 320 euros, Rent to landlord: 540 euros\nBus tickets: 45 euros, Books for school: 30 euros",
+    "check": [
+      "Family budget for march from my notebook at home",
+      "Food: 320 euros, Rent to landlord: 540 euros",
+      "Bus tickets: 45 euros, Books for school: 30 euros"
+    ],
+    "skip": []
+  },
+  {
+    "id": "learner3-24-hostel-booking",
+    "kind": "learner",
+    "text": "Hostel booking for school trip in capital city\nCheck in time: 15:00, beds: 4 places in room 12\nPrice for all beds is 96 euros with breakfast",
+    "check": [
+      "Hostel booking for school trip in capital city",
+      "Check in time: 15:00, beds: 4 places in room 12",
+      "Price for all beds is 96 euros with breakfast"
+    ],
+    "skip": []
+  },
+  {
+    "id": "learner3-25-tomato-jars",
+    "kind": "learner",
+    "text": "Tomato jars list from grandmother garden this autumn\nFinished 18 jars: 6 with basil, 12 with garlic inside",
+    "check": [
+      "Tomato jars list from grandmother garden this autumn",
+      "Finished 18 jars: 6 with basil, 12 with garlic inside"
+    ],
+    "skip": []
+  },
+  {
+    "id": "learner3-26-concert-programme",
+    "kind": "learner",
+    "text": "School concert programme for friday evening music hall\nSong one: piano solo by Lena for five minutes\nSong two: school choir singing old folk songs",
+    "check": [
+      "School concert programme for friday evening music hall",
+      "Song one: piano solo by Lena for five minutes",
+      "Song two: school choir singing old folk songs"
+    ],
+    "skip": []
+  },
+  {
+    "id": "learner3-27-router-problem",
+    "kind": "learner",
+    "text": "Losing internet connection every evening after 20:00\nSpeed test shows only 3 Mbps download at home now\nRouter lights are red and restarting helps for one hour",
+    "check": [
+      "Losing internet connection every evening after 20:00",
+      "Speed test shows only 3 Mbps download at home now",
+      "Router lights are red and restarting helps for one hour"
+    ],
+    "skip": []
+  },
+  {
+    "id": "learner3-28-bake-sale",
+    "kind": "learner",
+    "text": "Bake sale list for school fair next saturday morning\nMuffin: 2 euros, Cookie pack: 5 euros, Juice: 1 euro",
+    "check": [
+      "Bake sale list for school fair next saturday morning",
+      "Muffin: 2 euros, Cookie pack: 5 euros, Juice: 1 euro"
+    ],
+    "skip": []
+  },
+  {
+    "id": "learner3-29-first-job-day",
+    "kind": "learner",
+    "text": "Starting new job in cafe tomorrow at nine o clock\nMeeting manager first, then learning coffee machine\nWearing clean black shirt and name badge from office",
+    "check": [
+      "Starting new job in cafe tomorrow at nine o clock",
+      "Meeting manager first, then learning coffee machine",
+      "Wearing clean black shirt and name badge from office"
+    ],
+    "skip": []
+  },
+  {
+    "id": "learner3-30-bus-pass-renewal",
+    "kind": "learner",
+    "text": "Bus pass renewal: bring photo and 28 euros to office\nNew pass is valid from 1 april for three months",
+    "check": [
+      "Bus pass renewal: bring photo and 28 euros to office",
+      "New pass is valid from 1 april for three months"
+    ],
+    "skip": []
+  },
+  {
+    "id": "learner3-31-storm-warning",
+    "kind": "learner",
+    "text": "Storm coming today after lunch with heavy rain\nClosing all windows and taking umbrellas from balcony",
+    "check": [
+      "Storm coming today after lunch with heavy rain",
+      "Closing all windows and taking umbrellas from balcony"
+    ],
+    "skip": []
+  },
+  {
+    "id": "learner3-32-homework-list",
+    "kind": "learner",
+    "text": "Homework copy list from school diary today\nEnglish: page 88, exercise 4 and 7\nMathematics: page 41, tasks 2, 3, 5 for friday",
+    "check": [
+      "Homework copy list from school diary today",
+      "English: page 88, exercise 4 and 7",
+      "Mathematics: page 41, tasks 2, 3, 5 for friday"
+    ],
+    "skip": []
+  },
+  {
+    "id": "learner3-33-chess-club",
+    "kind": "learner",
+    "text": "Chess club meeting on wednesday in room 18 at 15:30\nBringing your own chess board is not necessary today",
+    "check": [
+      "Chess club meeting on wednesday in room 18 at 15:30",
+      "Bringing your own chess board is not necessary today"
+    ],
+    "skip": []
+  },
+  {
+    "id": "learner3-34-water-meter",
+    "kind": "learner",
+    "text": "Water meter reading today: 214 cubic metres total\nLast month reading was 201, difference is 13 cubic metres",
+    "check": [
+      "Water meter reading today: 214 cubic metres total",
+      "Last month reading was 201, difference is 13 cubic metres"
+    ],
+    "skip": []
+  },
+  {
+    "id": "learner3-35-farewell-teacher",
+    "kind": "learner",
+    "text": "Thanking you for english lessons this school year\nFinished class 9B with good friends and many books",
+    "check": [
+      "Thanking you for english lessons this school year",
+      "Finished class 9B with good friends and many books"
+    ],
+    "skip": []
+  }
+]

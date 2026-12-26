@@ -1,14 +1,14 @@
-import { appUrl, expect, joinAsNewLearner, screenshot, test, VIEWPORTS } from "./g3/fixtures";
+import { appUrl, expect, screenshot, test, VIEWPORTS, VISITOR_KEY } from "./g3/fixtures";
 
 test.describe("G3 provider-key status lifecycle", () => {
   for (const viewport of VIEWPORTS) {
     test(`removes the ready confirmation after forgetting the key (${viewport.name})`, async ({ g3Page: page }, testInfo) => {
       await page.setViewportSize({ width: viewport.width, height: viewport.height });
-      await joinAsNewLearner(page);
+      // Without an invite: a workspace on the shared demo does not keep a key.
       await page.goto(appUrl("/settings"));
-      await page.getByRole("textbox", { name: "Provider key" }).fill(["sk", "or", "v1", "e2e-placeholder-key"].join("-"));
+      await page.getByRole("textbox", { name: "Provider key" }).fill(VISITOR_KEY);
       await page.getByRole("button", { name: "Start with my key" }).click();
-      const ready = page.getByRole("status").getByText("Your key is ready.", { exact: true });
+      const ready = page.getByText("Your provider key is ready in this browser.", { exact: true });
       await expect(ready).toBeVisible();
       await screenshot(page, testInfo, `G3-5-key-ready-before-forget-${viewport.name}.png`);
 

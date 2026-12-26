@@ -59,6 +59,11 @@ jobs:
       mac_arch: ${{ steps.target.outputs.mac_arch }}
     runs-on: macos-latest
     timeout-minutes: 60
+    # Waits in the shorter of the two Mac lanes of the CI workflow (see there). A
+    # release does not wait behind them.
+    concurrency:
+      group: ${{ inputs.release_tag && format('macos-release-{0}', inputs.release_tag) || 'macos-runner-2' }}
+      queue: max
     env:
       APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
       GLOSS_BUILD: ${{ inputs.build }}

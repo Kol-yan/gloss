@@ -11,7 +11,8 @@
 // alias. Type-only imports are erased and may use it.
 import type { Suggestion } from "../contracts";
 import { canApply, plainSpaces, splitSentences, type Sentence } from "./text";
-import { checkedSentenceStarts, checkLanguagesFromRevision, DEFAULT_CHECK_LANGUAGES, normalizeCheckLanguages } from "./check-languages";
+import { checkLanguagesFromRevision, DEFAULT_CHECK_LANGUAGES, normalizeCheckLanguages } from "./check-languages";
+import { checkedText, leftOutLanguages, mayChange } from "./checked-text";
 import { keepsSecretsFromRevision, sentencesWithSecrets } from "./secrets";
 import { respectDictionary } from "./dictionary";
 import { effectiveEditKey, sortSuggestions } from "./editor-reducer";
@@ -128,7 +129,7 @@ const TAB_BY_KIND: Record<SuggestionKind, CheckRowTab> = {
  * Tracks which sentences were sent, which answers arrived and which failed.
  * A sentence is identified by its text, whatever kind of space it uses: an
  * unchanged sentence is never sent again, and two copies of one sentence share
- * one answer. Sentences outside the chosen languages and, unless the person
+ * one answer. Everything `checkedText` leaves alone and, unless the person
  * turned that off, sentences with a key or a card number are never sent.
  */
 /** One applied edit in `derive`, in coordinates of the `before` text. */
@@ -176,15 +177,14 @@ export class SentenceCheckSession {
 
   /** Whether `text` has a sentence that stays unchecked because of the settings. */
   leavesOut(text: string): boolean {
-    const positions = splitSentences(text);
-    return this.covered(text, positions).size < positions.length;
+    return leftOutLanguages(text, this.languages).length > 0 || this.holdsBack(text);
   }
 
-  /** Start offsets of the sentences AI may see: in a chosen language, and
+  /** Start offsets of the sentences AI may see: prose in a chosen language
    * without a key or a card number. The whole text is searched, because a key
    * block can run across several sentences. */
   private covered(text: string, positions: readonly Sentence[]): Set<number> {
-    const starts = checkedSentenceStarts(positions, this.languages);
+    const starts = new Set(checkedText(text, this.languages).starts);
     for (const start of this.held(text, positions)) starts.delete(start);
     return starts;
   }
@@ -492,6 +492,7 @@ export class SentenceCheckSession {
     const occurrences = new Map<string, number>();
     const positions = splitSentences(text);
     const covered = this.covered(text, positions);
+    const checked = checkedText(text, this.languages);
     for (const position of positions) {
       const { start } = position;
       const sentence = sentenceKey(position.text);
@@ -511,7 +512,7 @@ export class SentenceCheckSession {
           // The same sentence can hold another kind of space here.
           original: position.text.slice(fix.suggestion.start, fix.suggestion.end),
         };
-        if (!isValidSuggestion(text, suggestion)) continue;
+        if (!isValidSuggestion(text, suggestion) || !mayChange(text, checked, suggestion)) continue;
         results.push({ suggestion, remoteId: fix.remoteId, textHash: answer.textHash });
       }
     }

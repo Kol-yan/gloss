@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
-  checkLanguagesFromRevision, englishOffsets, leftOutLanguages, normalizeCheckLanguages, sentencesInLanguages, withCheckLanguages,
+  checkLanguagesFromRevision, normalizeCheckLanguages, withCheckLanguages,
 } from "@/shared/writing/check-languages";
+import { checkedText, leftOutLanguages, mayChange } from "@/shared/writing/checked-text";
 
 // Russian test sentences, written with escapes so the file stays ASCII.
 const RU_HELLO = "\u041f\u0440\u0438\u0432\u0435\u0442, \u043a\u0430\u043a \u0434\u0435\u043b\u0430?";
@@ -10,8 +11,18 @@ const RU_COMMAND = "\u0417\u0430\u043f\u0443\u0441\u0442\u0438 npm run build wat
 const IVAN = "\u0418\u0432\u0430\u043d";
 const BORSCH = "\u0431\u043e\u0440\u0449";
 
-const english = (...sentences: string[]) => sentencesInLanguages(sentences, ["en"]);
-const alone = (sentence: string, languages = ["en"]) => sentencesInLanguages([sentence], languages)[0];
+function inLanguages(sentences: string[], languages: string[]): boolean[] {
+  const text = sentences.join(" ");
+  const { starts } = checkedText(text, languages);
+  let start = 0;
+  return sentences.map((sentence) => {
+    const checked = starts.has(start);
+    start += sentence.length + 1;
+    return checked;
+  });
+}
+const english = (...sentences: string[]) => inLanguages(sentences, ["en"]);
+const alone = (sentence: string, languages = ["en"]) => inLanguages([sentence], languages)[0];
 
 describe("which sentences writing checks cover", () => {
   it.each([
@@ -67,7 +78,8 @@ describe("which sentences writing checks cover", () => {
 
   it("lets the English rule checker speak only about English sentences", () => {
     const text = `She go home. ${RU_HELLO} He like it.`;
-    const allowed = englishOffsets(text);
+    const checked = checkedText(text);
+    const allowed = (start: number) => mayChange(text, checked, { start, end: start + 1, replacement: "x" });
     expect(allowed(4)).toBe(true);
     expect(allowed(text.indexOf(RU_HELLO) + 3)).toBe(false);
     expect(allowed(text.indexOf("He like"))).toBe(true);

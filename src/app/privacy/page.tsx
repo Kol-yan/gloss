@@ -89,9 +89,9 @@ export default function PrivacyPage() {
           <li>Other checks can send eligible text after you pause typing. With the default or a loopback
             address, the extension looks for the Mac app first. If it cannot find the app, requests can
             go to the saved server address, which defaults to gloss.li. Page addresses and titles are not sent.</li>
-          <li>The extension skips a field when its name, id, aria-label or placeholder attribute marks it as a password,
-            token, secret, API key, one-time or verification code, card number, CVV, IBAN, SSN or PIN. It does not read
-            the visible label text next to a field. It also skips a field with any autocomplete hint other than on or off
+          <li>The extension skips a field when its name, id, aria-label, placeholder or label marks it as a password,
+            token, secret, API key, one-time or verification code, card number, CVV, IBAN, SSN or PIN. Search
+            boxes and fields for a number, a link or an address are left out too. It also skips a field with any autocomplete hint other than on or off
             (names and emails, for example), read-only and disabled fields, fields that carry a data-gloss, data-gramm or
             data-enable-grammarly opt-out, and every input that is not plain text, such as email, number or search.
             A plain text input with spellcheck off is skipped too; a text area or an editable block with spellcheck off is not.</li>

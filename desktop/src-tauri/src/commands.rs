@@ -328,11 +328,13 @@ pub fn complete_auto_check(
     rows: Vec<crate::auto_check::check_projection::CheckRow>,
     fixable_ids: Vec<String>,
     held_back: Option<bool>,
+    skipped: Option<Vec<(usize, usize)>>,
     pending: bool,
 ) {
     let mut projection =
         crate::auto_check::check_projection::CheckProjection::new(rows, fixable_ids, pending, &suggestions);
     projection.held_back = held_back.unwrap_or(false);
+    projection.skipped = skipped.unwrap_or_default();
     crate::auto_check::runtime::complete_check_projection(
         token,
         generation,

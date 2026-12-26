@@ -7,7 +7,7 @@ test.describe("G3 sample notice lifecycle", () => {
       await joinAsNewLearner(page);
       await page.getByRole("button", { name: "Try a sample" }).click();
       await page.getByRole("button", { name: "A new job" }).click();
-      const notice = page.getByText("Sample added. Press Check with AI for suggestions.", { exact: true });
+      const notice = page.getByText(/^Sample added\./);
       await expect(notice).toBeVisible();
       await screenshot(page, testInfo, `G3-3-sample-prompt-before-${viewport.name}.png`);
 

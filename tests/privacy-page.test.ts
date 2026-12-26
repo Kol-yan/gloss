@@ -32,8 +32,9 @@ describe("privacy page", () => {
     expect(html).toContain("autocomplete hint other than on or off");
     expect(html).toContain("one-time or verification code");
     expect(html).toContain("every input that is not plain text");
-    expect(html).toContain("name, id, aria-label or placeholder attribute");
-    expect(html).toContain("does not read the visible label text");
+    expect(html).toContain("name, id, aria-label, placeholder or label");
+    expect(html).not.toContain("does not read the visible label text");
+    expect(html).toContain("Search boxes and fields for a number, a link or an address are left out too");
     expect(html).toContain("A plain text input with spellcheck off is skipped too");
     expect(html).not.toMatch(/id, label or placeholder/);
     expect(html).not.toContain("never read");
