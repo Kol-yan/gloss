@@ -21,6 +21,7 @@ import {
 } from "../../src/shared/writing/check-pipeline";
 import { respectDictionary } from "../../src/shared/writing/dictionary";
 import type { SentenceRange } from "../../src/shared/writing/types";
+import { checkedText } from "../../src/shared/writing/checked-text";
 import { splitSentences, type Sentence } from "../../src/shared/writing/text";
 import { completeThirdPersonNegativePair, verifyLocalFix } from "../../src/shared/writing/local-fixes";
 
@@ -604,6 +605,8 @@ export type CompleteAutoCheckArgs = {
   fixableIds: string[];
   /** A sentence stays out of AI because it has a key or a card number. */
   heldBack: boolean;
+  /** [start, end] of every part left alone: code, quoted words, other languages. */
+  skipped: Array<[number, number]>;
   pending: boolean;
 };
 
@@ -939,6 +942,7 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): {
       rows: projection.rows,
       fixableIds: projection.fixableIds.filter((id) => target.verified.has(id)),
       heldBack: session.holdsBack(text),
+      skipped: checkedText(text).skipped.map(({ start, end }) => [start, end]),
       pendingRanges,
     }, nextPublishSequence());
     void call("complete_auto_check", { ...args }).catch(() => undefined);

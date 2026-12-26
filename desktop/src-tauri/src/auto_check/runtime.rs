@@ -4170,7 +4170,7 @@ impl Reader {
             if let Some(state) = app.try_state::<AppState>() {
                 crate::check::remember_local_field(&field, text, locals.clone(), &state);
             }
-            crate::writing::complete_local_check(&app, token, text, &locals);
+            crate::writing::complete_local_check(&app, token, text, &locals, &projection.skipped);
         }
         let open_anchor = self.cards.open_token().and_then(|open| {
             let suggestion = self.suggestions.get(open as usize)?;
@@ -4341,7 +4341,7 @@ impl Reader {
         let Some(raw_text) = raw_text else { return };
         let Some(field) = last_field().filter(|field| field.token == token) else { return };
         crate::check::remember_local_field(&field, text, suggestions.clone(), &state);
-        crate::writing::complete_local_check(&app, token, text, &suggestions);
+        crate::writing::complete_local_check(&app, token, text, &suggestions, &[]);
         if self.field.as_ref().map(|field| field.token) != Some(token) {
             return;
         }

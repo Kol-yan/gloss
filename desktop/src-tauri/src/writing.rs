@@ -155,10 +155,17 @@ pub fn observe_text_change(
 
 /// Completes an observed typing change after the local checker has returned.
 /// A spelling error targeting one of the learner's words is recorded as an
-/// error event instead of as independent correct use.
-pub fn complete_local_check(app: &AppHandle, token: u64, text: &str, suggestions: &[Suggestion]) {
+/// error event instead of as independent correct use. `skipped` holds the parts
+/// of the text the shared core leaves alone, such as code.
+pub fn complete_local_check(
+    app: &AppHandle,
+    token: u64,
+    text: &str,
+    suggestions: &[Suggestion],
+    skipped: &[(usize, usize)],
+) {
     let Some(observation) = lock(&OBSERVATIONS).remove(&token) else { return };
-    if observation.after != text {
+    if observation.after != text || touches_any(observation.changed_range, skipped) {
         return;
     }
     let Some(words) = cached_words(app) else {
@@ -175,6 +182,10 @@ pub fn complete_local_check(app: &AppHandle, token: u64, text: &str, suggestions
         &observation.event_time,
     );
     send_events(app, events);
+}
+
+fn touches_any(changed: (usize, usize), ranges: &[(usize, usize)]) -> bool {
+    ranges.iter().any(|&(start, end)| changed.0 < end && start < changed.1)
 }
 
 /// Records learned words in a correction only after gloss successfully writes
@@ -919,6 +930,15 @@ mod tests {
         assert!(serialized.contains("\"occurredAt\":\"2026-11-19T08:00:00.123Z\""));
         assert!(!serialized.contains("We delayed the plan"));
         assert!(!serialized.contains("I will reiceive"));
+    }
+
+    #[test]
+    fn a_word_typed_inside_a_part_that_is_left_alone_does_not_count() {
+        let code = [(10, 40), (60, 70)];
+        assert!(touches_any((12, 13), &code));
+        assert!(touches_any((69, 72), &code));
+        assert!(!touches_any((40, 41), &code));
+        assert!(!touches_any((0, 5), &[]));
     }
 
     #[test]

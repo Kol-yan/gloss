@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import fixture from "./fixtures/sentence-proofread-response.json";
+import { PYTHON_SCRIPT, RUSSIAN_ASK } from "./fixtures/checked-text/script";
 import { MAX_TEXT_LENGTH, type Suggestion } from "../src/shared/contracts";
 import {
   CHECK_DETACH_EVENT,
@@ -53,6 +54,7 @@ type Publish = {
     suggestion: Suggestion & { checking: boolean };
   }>;
   fixableIds: string[];
+  skipped: Array<[number, number]>;
   pending: boolean;
 };
 
@@ -190,6 +192,23 @@ function harness(proofread: (args: Record<string, unknown>) => unknown = () => (
 function localRequest(text: string, over: Partial<{ token: number; generation: number; elapsedMs: number; origin: "focus" | "typing"; caret: number }> = {}) {
   return { token: 5, generation: 1, text, elapsedMs: 900, origin: "typing", ...over };
 }
+
+describe("the Mac check on pasted code", () => {
+  it("asks nobody about a text of only code and tells the app what is left alone", async () => {
+    const h = harness();
+    for (const text of [PYTHON_SCRIPT, `${RUSSIAN_ASK}\n${PYTHON_SCRIPT}`]) {
+      h.emit(LOCAL_CHECK_EVENT, localRequest(text));
+      await h.flush();
+      h.runTimers();
+      await h.flush();
+      const last = h.publishes().at(-1)!;
+      expect(last).toMatchObject({ text, pending: false, rows: [], suggestions: [], fixableIds: [] });
+      expect(last.skipped.at(-1)![1]).toBe(text.length);
+    }
+    expect(h.proofreads()).toEqual([]);
+    h.stop.dispose();
+  });
+});
 
 describe("the Mac check on the owner sample with four trailing spaces", () => {
   it("publishes the local answer first, then the model fixes, and sends each sentence once", async () => {
