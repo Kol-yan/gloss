@@ -41,6 +41,7 @@ import {
   type PracticeSessionFinishResponse,
   type PracticeSessionReadiness,
 } from "@/shared/contracts";
+import { HELD_BACK_MESSAGE } from "@/shared/writing/secrets";
 import { TODAY_FREE_CHECKS_USED_UP } from "@/shared/quota-messages";
 import {
   createFixturePracticeClient,
@@ -810,6 +811,7 @@ export function noticeForAnswerFailure(failure: ApiFailure, keySource?: KeySourc
   if (isQuota(failure)) return `${TODAY_FREE_CHECKS_USED_UP} Your answer wasn't checked.`;
   if (isAiOff(failure)) return "Checking isn't available today. Your answer wasn't checked.";
   if (failure.code === "not_found") return "This practice has ended.";
+  if (failure.message === HELD_BACK_MESSAGE) return `${HELD_BACK_MESSAGE} Your answer is still here.`;
   return "Your answer is still here; try again in a moment.";
 }
 
@@ -1467,6 +1469,7 @@ function PracticeSessionBody({ client, initialFixture, expressionId, expressionI
       }, run ? { signal: run.controller.signal } : undefined);
       if (!isCurrentRun(run)) return;
       if (isApiFailure(result)) {
+        if (result.message === HELD_BACK_MESSAGE) clearPendingPracticeAnswer(sessionId);
         if (isUnauthorized(result)) markSessionLost();
         else setNotice(noticeForAnswerFailure(result, access.session?.keySource));
         return;

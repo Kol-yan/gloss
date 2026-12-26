@@ -8,7 +8,6 @@ import {
   sentenceReady,
   type CheckBatch,
 } from "@/shared/writing/check-pipeline";
-import { checkLanguagesFromRevision } from "@/shared/writing/check-languages";
 import { splitSentences, type Sentence } from "@/shared/writing/text";
 
 /** Sentence texts touched by ranges in `text`, for seeding the session after an accepted fix. */
@@ -183,7 +182,7 @@ export function useAutoCheck(options: AutoCheckOptions): AutoCheck {
         session.reset({ keepDismissals: true });
       }
       settingsRevisionRef.current = answer.settingsRevision;
-      session.setLanguages(checkLanguagesFromRevision(answer.settingsRevision));
+      session.applySettings(answer.settingsRevision);
     }
     return settingsChanged;
   }, [session]);

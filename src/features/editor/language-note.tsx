@@ -1,5 +1,11 @@
 import Link from "next/link";
 import { checkLanguageLabel } from "@/shared/writing/check-languages";
+import { HELD_BACK_MESSAGE } from "@/shared/writing/secrets";
+
+/** Says that a sentence stayed out of AI. Nothing went wrong, so it is quiet. */
+export function HeldBackNote() {
+  return <p role="status" className="mb-3 text-sm leading-snug text-ink-muted">{HELD_BACK_MESSAGE}</p>;
+}
 
 /** Says which language of the text is not checked, instead of "no suggestions".
  * `languages` comes from `leftOutLanguages`: codes, or null for a sentence

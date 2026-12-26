@@ -11,7 +11,7 @@ import { offerFromSuggestion, type Familiarity, type PracticeOffer } from "./pra
 import { CheckBar } from "./check-bar";
 import type { KeyProblem } from "@/shared/provider-key-copy";
 import { readDraft, saveDraft } from "./draft";
-import { LanguageNote } from "./language-note";
+import { HeldBackNote, LanguageNote } from "./language-note";
 import { DictateButton } from "./dictate-button";
 import { AdviceCheck } from "@/shared/writing/advice-check";
 import { mergeCheckSuggestions } from "@/shared/writing/check-pipeline";
@@ -38,6 +38,7 @@ import {
   subscribePersonalDictionary,
 } from "@/shared/writing/personal-dictionary";
 import { checkLanguagesFromRevision, leftOutLanguages } from "@/shared/writing/check-languages";
+import { hasSecret, keepsSecretsFromRevision } from "@/shared/writing/secrets";
 import { SamplePicker } from "./sample-picker";
 import type { CheckLocal, CheckStatus, CheckWithAi, Dictate, ProofreadOutcome, ProviderPause, RecheckSentences } from "./types";
 import { sentencesTouchedBy, useAutoCheck, type AutoCheck, type AutoCheckSender, type CheckMemoryHooks } from "./use-auto-check";
@@ -813,7 +814,12 @@ export function EditorScreen({
     () => languageRevision === undefined ? [] : leftOutLanguages(doc.text, checkLanguagesFromRevision(languageRevision)),
     [doc.text, languageRevision],
   );
-  const languageNote = leftOut.length > 0 ? <LanguageNote languages={leftOut} /> : null;
+  const heldBack = useMemo(
+    () => languageRevision !== undefined && keepsSecretsFromRevision(languageRevision) && hasSecret(doc.text),
+    [doc.text, languageRevision],
+  );
+  const languageNote = leftOut.length > 0 || heldBack
+    ? <>{heldBack ? <HeldBackNote /> : null}<LanguageNote languages={leftOut} /></> : null;
 
   const setJob = useCallback((id: string, state: SentenceJobState | null) => {
     const updated = { ...jobsRef.current };
