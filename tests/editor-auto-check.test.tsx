@@ -51,6 +51,7 @@ vi.mock("react", () => {
 import * as ReactMock from "react";
 import { sentencesTouchedBy, useAutoCheck, type AutoCheck } from "@/features/editor/use-auto-check";
 import type { CheckBatch } from "@/shared/writing/check-pipeline";
+import { prose } from "./helpers/large-text";
 
 type Harness = {
   auto: AutoCheck;
@@ -85,6 +86,7 @@ function useHarness(): Harness {
     type: (text, caret) => {
       state.text = text;
       state.caret = caret ?? text.length;
+      auto.observe(text);
       auto.arm();
     },
   };
@@ -121,6 +123,31 @@ describe("useAutoCheck", () => {
     await vi.advanceTimersByTimeAsync(1500);
     expect(h.batches).toHaveLength(2);
     expect(h.batches[1].sentences).toEqual(["She go to schools."]);
+  });
+
+  it("a large paste sends nothing until Check with AI, then goes once", async () => {
+    const h = useHarness();
+    h.type(prose(2600));
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(h.batches).toHaveLength(0);
+    h.type(`${prose(2600)} She go home.`);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(h.batches.flatMap((batch) => batch.sentences)).toEqual(["She go home."]);
+    await h.auto.checkNow();
+    const sent = h.batches.flatMap((batch) => batch.sentences);
+    expect(sent.length).toBeGreaterThan(25);
+    expect(new Set(sent).size).toBe(sent.length);
+    await h.auto.checkNow();
+    expect(h.batches.flatMap((batch) => batch.sentences)).toEqual(sent);
+  });
+
+  it("a check of the selection sends that part of a large paste only", async () => {
+    const h = useHarness();
+    const text = prose(2600);
+    h.type(text);
+    await h.auto.checkSelection(0, text.indexOf(".") + 1);
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(h.batches.flatMap((batch) => batch.sentences)).toEqual([text.slice(0, text.indexOf(".") + 1)]);
   });
 
   it("W3/W4: caret moves and visibility changes without text edits send nothing", async () => {

@@ -382,6 +382,13 @@ followed by a small letter (except after abbreviations); otherwise typing the
 next sentence without a capital would send the finished one again. Sentences that
 differ only in the kind of space are the same sentence (`plainSpaces`).
 
+A large text that nobody typed does not go to AI by itself
+(`src/shared/writing/large-text.ts`, used by `SentenceCheckSession`). Each surface
+reports every version of a field with `observe`. When more than 2000 characters
+that appeared at once are in the field, their sentences wait until the person
+presses **Check with AI** (`letThrough`). Checks on the device, answers already in
+memory, typed sentences and dictated ones do not wait.
+
 ## Two-stage checking in the editor
 
 Stage 0 is the in-browser rule checker with the dictionary spelling rule switched off; it marks grammar and punctuation instantly in Checks. Stage 1 starts when the learner stops typing for about 800 ms. Changed sentence text is sent in batches to `POST /api/detect`, with its SHA-256 hash and the spans Stage 0 already marks. A sentence is identified by the hash of its normalized text, and the answer is cached under that hash, so unchanged sentences are never sent again and sentences that still have pending proofreading suggestions are skipped. Probabilities of at least 0.5 light the AI tab's count indicator. A detected sentence has no proposed edit and adds no underline of its own.

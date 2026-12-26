@@ -14,6 +14,7 @@ import { canApply, plainSpaces, splitSentences, type Sentence } from "./text";
 import { checkLanguagesFromRevision, DEFAULT_CHECK_LANGUAGES, normalizeCheckLanguages } from "./check-languages";
 import { checkedText, leftOutLanguages, mayChange } from "./checked-text";
 import { keepsSecretsFromRevision, sentencesWithSecrets } from "./secrets";
+import { LargeTextHold, type TextChange } from "./large-text";
 import { respectDictionary } from "./dictionary";
 import { effectiveEditKey, sortSuggestions } from "./editor-reducer";
 import { correctedText, diffSentenceWords, sameWordsIgnoringPunctuation, whitespaceActionLabel, type WordPart } from "../suggestions/sentence-groups";
@@ -158,6 +159,31 @@ export class SentenceCheckSession {
   // One text is asked about many times while it is on screen.
   private lastHeld: { text: string; starts: ReadonlySet<number> } | null = null;
 
+  /** Sessions of one surface can share what waits for the person. */
+  constructor(private readonly large = new LargeTextHold()) {}
+
+  /** The text of `field` as it is now. Every surface calls this for every
+   * version it sees, before it asks for a batch: a large text that was not
+   * typed then waits for `letThrough`. */
+  observe(field: string, text: string, change?: TextChange): void {
+    this.large.observe(field, text, change, (sentence) => this.busyOrSettled(sentenceKey(sentence)));
+  }
+
+  /** Whether something in `text` waits until the person asks for AI. */
+  waitsForPerson(text: string, eligible: (sentence: Sentence) => boolean = () => true): boolean {
+    const positions = splitSentences(text);
+    const open = positions.filter((position) => this.large.holds(position.text)
+      && !this.busyOrSettled(sentenceKey(position.text)) && isModelCheckable(position.text) && eligible(position));
+    if (open.length === 0) return false;
+    const covered = this.covered(text, positions);
+    return open.some((position) => covered.has(position.start));
+  }
+
+  /** The person asked for AI on `text`, or on the part `wanted` names. */
+  letThrough(text: string, wanted: (sentence: Sentence) => boolean = () => true): void {
+    this.large.release(splitSentences(text).filter(wanted).map((sentence) => sentence.text));
+  }
+
   /** The languages to check. Answers stay: a language that comes back is not asked again. */
   setLanguages(languages: readonly string[]): void {
     this.languages = normalizeCheckLanguages(languages);
@@ -238,6 +264,7 @@ export class SentenceCheckSession {
       const occurrence = occurrences.get(sentence) ?? 0;
       occurrences.set(sentence, occurrence + 1);
       if (!checkable(sentence) || !covered.has(position.start) || seen.has(key) || this.busyOrSettled(key)) continue;
+      if (!memoryOnly && this.large.holds(sentence)) continue;
       if (memoryOnly && this.reading.has(key)) continue;
       if (isAllowed && !isAllowed(sentence, occurrence, position)) continue;
       if (picked.length >= maximum) break;
@@ -275,7 +302,7 @@ export class SentenceCheckSession {
       const occurrence = occurrences.get(sentence) ?? 0;
       occurrences.set(sentence, occurrence + 1);
       if (!this.outdated.has(key) || this.inFlight.has(key) || seen.has(key)) continue;
-      if (!isModelCheckable(sentence) || !covered.has(position.start)) continue;
+      if (!isModelCheckable(sentence) || !covered.has(position.start) || this.large.holds(sentence)) continue;
       if (isAllowed && !isAllowed(sentence, occurrence, position)) continue;
       if (picked.length >= CHECK_BATCH_MAX_SENTENCES) break;
       if (total + 1 + sentence.length > CHECK_BATCH_MAX_TEXT_LENGTH) continue;
@@ -398,7 +425,9 @@ export class SentenceCheckSession {
     this.deferredAttempts.clear();
     this.outdated.clear();
     this.outstanding.clear();
-    if (!options.keepDismissals) this.dismissed.clear();
+    if (options.keepDismissals) return;
+    this.dismissed.clear();
+    this.large.forget();
   }
 
   /** Hides the fix with this decision key everywhere in the session, including answers already stored. */
@@ -519,13 +548,14 @@ export class SentenceCheckSession {
     return results;
   }
 
-  /** Sentence ranges of `text` that still wait for an answer: not sent yet, or in flight. */
+  /** Sentence ranges of `text` that still wait for an answer: not sent yet, or
+   * in flight. A large text the person has not asked about is not on its way. */
   pending(text: string, eligible: (sentence: Sentence) => boolean = () => true): SentenceRange[] {
     const positions = splitSentences(text);
     const covered = this.covered(text, positions);
     return positions
       .filter((position) => covered.has(position.start) && eligible(position))
-      .filter(({ text: sentence }) => isCheckable(sentence)
+      .filter(({ text: sentence }) => isCheckable(sentence) && !this.large.holds(sentence)
         && !this.answers.has(sentenceKey(sentence)) && !this.failed.has(sentenceKey(sentence)))
       .map(({ start, end }) => ({ start, end }));
   }

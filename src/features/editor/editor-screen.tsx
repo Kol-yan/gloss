@@ -42,6 +42,7 @@ import { leftOutLanguages, forOwnUse } from "@/shared/writing/checked-text";
 import { hasSecret, keepsSecretsFromRevision } from "@/shared/writing/secrets";
 import { SamplePicker } from "./sample-picker";
 import type { CheckLocal, CheckStatus, CheckWithAi, Dictate, ProofreadOutcome, ProviderPause, RecheckSentences } from "./types";
+import { changeFromInput, type TextChange } from "@/shared/writing/large-text";
 import { sentencesTouchedBy, useAutoCheck, type AutoCheck, type AutoCheckSender, type CheckMemoryHooks } from "./use-auto-check";
 import { WritingSurface, type WritingSurfaceHandle } from "./writing-surface";
 import type { LocalCheckStatus } from "./local-checker";
@@ -349,6 +350,8 @@ export function EditorScreen({
   // Both native events must describe the same exact edit of this textarea.
   const beforeInput = useRef<{ text: string; selection: WritingRange; type: string; drop: number } | null>(null);
   const inputChange = useRef<{ before: string; after: string; range: WritingRange | null; drop: number } | null>(null);
+  // How the newest text came about, when that is known.
+  const textChange = useRef<TextChange | undefined>(undefined);
   useEffect(() => {
     const container = containerRef.current;
     if (!container || !textIntent) return;
@@ -372,6 +375,7 @@ export function EditorScreen({
       const prior = beforeInput.current;
       beforeInput.current = null;
       inputChange.current = null;
+      textChange.current = changeFromInput(event.inputType);
       if (!(field instanceof HTMLTextAreaElement) || !prior || !event.isTrusted || event.inputType !== prior.type) return;
       const text = normalizeText(field.value);
       const caret = normalizeText(field.value.slice(0, field.selectionEnd)).length;
@@ -612,6 +616,7 @@ export function EditorScreen({
     const lead = before && !/\s$/.test(before) ? " " : "";
     const trail = after && !/^\s/.test(after) ? " " : "";
     const insert = lead + spoken.trim() + trail;
+    textChange.current = { spoken };
     const next = (before + insert + after).slice(0, MAX_TEXT_LENGTH);
     handleChange(next, false);
     const caret = Math.min(before.length + insert.length - trail.length, next.length);
@@ -810,6 +815,12 @@ export function EditorScreen({
     settingsRevision,
   });
   useEffect(() => { autoCheckRef.current = autoCheck; });
+  // Every version of the text, also a sample, a draft or a page capture.
+  const { observe } = autoCheck;
+  useEffect(() => {
+    observe(doc.text, textChange.current);
+    textChange.current = undefined;
+  }, [doc.text, observe]);
   const languageRevision = autoCheck.settingsRevision;
   const leftOut = useMemo(
     () => languageRevision === undefined ? [] : leftOutLanguages(doc.text, checkLanguagesFromRevision(languageRevision)),

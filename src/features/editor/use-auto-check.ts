@@ -8,6 +8,7 @@ import {
   sentenceReady,
   type CheckBatch,
 } from "@/shared/writing/check-pipeline";
+import type { TextChange } from "@/shared/writing/large-text";
 import { splitSentences, type Sentence } from "@/shared/writing/text";
 
 /** Sentence texts touched by ranges in `text`, for seeding the session after an accepted fix. */
@@ -72,6 +73,9 @@ export type AutoCheckOptions = {
 };
 
 export type AutoCheck = {
+  /** Takes in every version of the text, whoever changed it. A large text that
+   * was not typed then waits for checkNow or checkSelection. */
+  observe: (text: string, change?: TextChange) => void;
   arm: () => void;
   checkNow: () => Promise<boolean>;
   checkSelection: (start: number, end: number) => Promise<boolean>;
@@ -91,6 +95,9 @@ export type AutoCheck = {
   settingsRevision?: string;
   reset: () => void;
 };
+
+// The editor has one text field.
+const EDITOR_FIELD = "editor";
 
 type Dispatch = (idleMs: number, force?: boolean) => Promise<boolean>;
 type Pending = { idleMs: number; force: boolean; range: { start: number; end: number } | null };
@@ -372,6 +379,8 @@ export function useAutoCheck(options: AutoCheckOptions): AutoCheck {
   };
   useEffect(() => { dispatchRef.current = dispatch; });
 
+  const observe = useCallback((text: string, change?: TextChange) => session.observe(EDITOR_FIELD, text, change), [session]);
+
   const arm = useCallback(() => {
     lastInputAtRef.current = Date.now();
     clearTimers();
@@ -386,6 +395,7 @@ export function useAutoCheck(options: AutoCheckOptions): AutoCheck {
   const checkNow = useCallback(async (): Promise<boolean> => {
     clearTimers();
     session.retryFailed(optionsRef.current.getText());
+    session.letThrough(optionsRef.current.getText());
     return dispatchRef.current(0, true);
   }, [clearTimers, session]);
 
@@ -394,6 +404,7 @@ export function useAutoCheck(options: AutoCheckOptions): AutoCheck {
     rangeRef.current = { start, end };
     try {
       session.retryFailed(optionsRef.current.getText());
+      session.letThrough(optionsRef.current.getText(), (sentence) => sentence.start >= start && sentence.end <= end);
       return await dispatchRef.current(0, true);
     } finally {
       if (!pendingRef.current) rangeRef.current = null;
@@ -431,6 +442,7 @@ export function useAutoCheck(options: AutoCheckOptions): AutoCheck {
     edits: Array<{ start: number; end: number; replacement: string }>,
   ): boolean => {
     if (!before || !after || edits.length === 0) return false;
+    session.observe(EDITOR_FIELD, after, "fix");
     const hooks = optionsRef.current.checkMemory;
     const checkedBefore = new Map<string, string>();
     if (hooks) {
@@ -502,5 +514,5 @@ export function useAutoCheck(options: AutoCheckOptions): AutoCheck {
     };
   }, [pollState, stopPolling, updatePolling]);
 
-  return { arm, checkNow, checkSelection, disarm, recordChecked, recordApplied, dismiss, checking, settingsRevision: noted && noted.since === sessionRevision ? noted.revision : sessionRevision, reset };
+  return { observe, arm, checkNow, checkSelection, disarm, recordChecked, recordApplied, dismiss, checking, settingsRevision: noted && noted.since === sessionRevision ? noted.revision : sessionRevision, reset };
 }
