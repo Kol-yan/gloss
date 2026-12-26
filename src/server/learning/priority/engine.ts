@@ -17,6 +17,7 @@ import { learnerLevel, levelRank, usefulnessOrder, wordCheckNeeds, type CefrLeve
 import { entryRung, estimateBand, normalizeWord, starterFrequency, wordCheckOutcome, type WordCheckAnswer } from "./intake";
 import { readIndependentUseEvents, readPracticeAnswerHistory } from "../journal";
 import { appendLearningEvent, appendWordProgressSeed } from "../events";
+import { learningDay } from "../day";
 import {
   recordAnswer, applyRealUse, productiveAfterAnswer, applyReaction, comebackAfter, extendSuccessStreak, markKnown, NO_SUCCESS, restEndsAt,
   staysKnown, type SuccessStreak,
@@ -201,9 +202,7 @@ function enrichWords(db: DatabaseSync, learnerId: string, words: StoredWord[], n
     .prepare("SELECT expression_id, moved_at FROM word_move_undo WHERE learner_id = ? AND moved_to = previous_status")
     .all(learnerId) as unknown as { expression_id: string; moved_at: string }[]).map((row) => [row.expression_id, restEndsAt(row.moved_at)]));
 
-  const day = now.toISOString().slice(0, 10);
-  const dayStart = `${day}T00:00:00.000Z`;
-  const dayEnd = new Date(Date.parse(dayStart) + DAY_MS).toISOString();
+  const today = learningDay(db, learnerId, now);
   const dailyShows = new Map<string, number>();
   const todayItems = db
     .prepare(
@@ -211,7 +210,7 @@ function enrichWords(db: DatabaseSync, learnerId: string, words: StoredWord[], n
        JOIN practice_sessions s ON s.id = i.session_id AND s.learner_id = i.learner_id
        WHERE i.learner_id = ? AND s.created_at >= ? AND s.created_at < ?`,
     )
-    .all(learnerId, dayStart, dayEnd) as unknown as { word_text: string }[];
+    .all(learnerId, today.start.toISOString(), today.end.toISOString()) as unknown as { word_text: string }[];
   for (const item of todayItems) {
     const normalized = normalizeWord(item.word_text);
     if (wanted.has(normalized)) dailyShows.set(normalized, (dailyShows.get(normalized) ?? 0) + 1);
@@ -531,14 +530,12 @@ function latestFinishedSessionAccuracy(db: DatabaseSync, learnerId: string): num
 }
 
 function createdStarterToday(db: DatabaseSync, learnerId: string, now: Date): number {
-  const day = now.toISOString().slice(0, 10);
-  const start = `${day}T00:00:00.000Z`;
-  const end = new Date(Date.parse(start) + DAY_MS).toISOString();
+  const { start, end } = learningDay(db, learnerId, now);
   return Number(
     (db.prepare(
       `SELECT COUNT(*) AS n FROM word_progress
        WHERE learner_id = ? AND source = 'starter' AND created_at >= ? AND created_at < ?`,
-    ).get(learnerId, start, end) as { n: number }).n,
+    ).get(learnerId, start.toISOString(), end.toISOString()) as { n: number }).n,
   );
 }
 
@@ -679,7 +676,7 @@ export function previewNextRound(
       const at = Date.parse(row.next_at);
       if (Number.isFinite(at) && at > nowMs) futureDates.push(at);
     }
-    const today = now.toISOString().slice(0, 10);
+    const { day: today, end: dayEnd } = learningDay(db, learnerId, now);
     const dueNow = (word: StoredWord) => {
       if (word.nextAt === null) return true;
       const at = Date.parse(word.nextAt);
@@ -703,10 +700,9 @@ export function previewNextRound(
     }
 
     // A due word blocked by today's caps or the new-word allowance waits for
-    // the next UTC day, when those limits reset.
-    const dayStart = Date.parse(`${today}T00:00:00.000Z`);
+    // the next day, when those limits reset.
     const candidates = [...futureDates];
-    if (blockedSoon) candidates.push(dayStart + DAY_MS);
+    if (blockedSoon) candidates.push(dayEnd.getTime());
     return finishPreview(db, name, {
       available: false,
       nextAt: candidates.length ? new Date(Math.min(...candidates)).toISOString() : null,
@@ -769,7 +765,7 @@ function selectSessionWords(tx: DatabaseSync, learnerId: string, now: Date, limi
     const existingWords = syncRealUse(tx, learnerId, readWords(tx, learnerId, now), now);
     replenishStarterWords(tx, learnerId, level, now, withoutBelowLevel(existingWords, level));
     const words = withoutBelowLevel(syncRealUse(tx, learnerId, readWords(tx, learnerId, now), now), level);
-    const today = now.toISOString().slice(0, 10);
+    const { day: today } = learningDay(tx, learnerId, now);
     const reserved = reservedExpressions(tx, learnerId);
     const picked = pickWords({
       learnerLevel: level,
@@ -837,7 +833,7 @@ export function pickSavedWordForOpenRound(
   if (!chosen && !due) return null;
   if (!chosen && ((word.dailyShows ?? 0) >= MAX_DAILY_SHOWS || (word.consecutiveSessions ?? 0) >= MAX_CONSECUTIVE_SESSIONS)) return null;
   if (reservedExpressions(tx, learnerId).has(word.normalized)) return null;
-  const today = now.toISOString().slice(0, 10);
+  const { day: today } = learningDay(tx, learnerId, now);
   if (isBrandNew(word)) {
     const allowance = dailyLearnAllowance({
       brandNewToday: words.filter((candidate) => candidate.introducedOn === today).length,

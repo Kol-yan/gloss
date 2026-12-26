@@ -4,7 +4,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { TranscribeResponse } from "@/shared/contracts";
 import type { Learner } from "../auth/sessions";
-import { markUnknown, reserve, settle } from "../budget";
+import { closeFailedCall, reserve, settle } from "../budget";
 import { getConfig, type AppConfig } from "../config";
 import { getDb, immediate, learnerScope } from "../db";
 import type { ServerDeps } from "../deps";
@@ -103,18 +103,7 @@ export async function transcribeAttempt(
     result = await transcribeWithAccess({ model, audio: info.canonical }, access, config, { reservation, db, now });
   } catch (error) {
     logPracticeFailure("transcribe", error, { itemId: attemptId });
-    // Same rules as the text role: provider refusal costs nothing, unusable
-    // output was billed, anything else leaves the outcome unknown.
-    immediate((tx) => {
-      const d = { db: tx, now };
-      if (error instanceof ModelHttpError || error instanceof UnknownModelError) {
-        settle(reservation.id, 0, d);
-      } else if (error instanceof ModelOutputError) {
-        settle(reservation.id, maxCostMicros, d);
-      } else {
-        markUnknown(reservation.id, d);
-      }
-    }, db);
+    closeFailedCall(reservation.id, error, { db, now });
     throw error;
   }
 

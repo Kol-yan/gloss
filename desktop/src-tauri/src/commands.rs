@@ -364,6 +364,7 @@ pub async fn proofread_auto_check(
     known_epoch: Option<u64>,
     fresh: Option<bool>,
     memory_only: Option<bool>,
+    last_attempt: Option<bool>,
 ) -> Result<serde_json::Value, ()> {
     // Numeric-only accounting from the webview: reason names why this batch
     // was requested, cache_hits counts sentences already answered in
@@ -385,6 +386,7 @@ pub async fn proofread_auto_check(
         known_epoch.unwrap_or(0),
         fresh.unwrap_or(false),
         memory_only.unwrap_or(false),
+        last_attempt.unwrap_or(false),
     )
     .await)
 }

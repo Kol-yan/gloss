@@ -6,6 +6,7 @@ import { POST as dictateRoute } from "@/app/api/speech/dictate/route";
 import { createByokSession } from "@/server/auth/byok";
 import { MOCK_TRANSCRIPT, mockProviderFetch } from "@/server/models/mock-provider";
 import { defaultModelPreferences, saveModelPreferences } from "@/server/models/settings";
+import { readDailyModelUsage, readMonthlyRoleModelUsage } from "@/server/usage/counter";
 import { db, fetchMock, installApp, makeWav, session } from "./helpers/app";
 
 installApp();
@@ -237,6 +238,44 @@ describe("dictation after you stop with every listed provider", () => {
     expect(pollIndex).toBeGreaterThanOrEqual(0);
     expect(pollIndex).toBeLessThan(fetchMock.mock.calls.findIndex(([url]) =>
       String(url) === TRANSCRIPTION_URLS.groq));
+  });
+
+  // Two seconds of speech at the published hourly price; Groq bills ten seconds at least.
+  it.each([
+    ["groq", "whisper-large-v3-turbo", `${GROQ_KEY}-usage`, 112, "known"],
+    ["groq", "whisper-large-v3", `${GROQ_KEY}-usage`, 309, "known"],
+    ["soniox", "stt-async-v6", SONIOX_KEY, 56, "estimated"],
+    ["elevenlabs", "scribe_v3", ELEVENLABS_KEY, 112, "known"],
+    ["vercel", "microsoft/mai-transcribe-2", VERCEL_KEY, 56, "known"],
+  ] as const)("counts the seconds and price of %s %s in Usage", async (provider, model, key, costMicros, priceStatus) => {
+    const { saveProviderKey } = await import("@/server/models/key-store");
+    const learner = byokLearner();
+    saveProviderKey(learner.id, provider, key);
+    saveDictationChoice(learner.id, { provider, model });
+    expect((await upload(makeWav({ seconds: 2 }))).status).toBe(200);
+    expect(readDailyModelUsage(learner.id, { db: db() }).filter((row) => row.task === "dictation")).toMatchObject([{
+      provider, requests: 1, audioSeconds: 2, costMicros, unpricedRequests: 0, priceStatus,
+    }]);
+  });
+
+  it("counts a failed Soniox job and the fallback that answered, each on its own provider", async () => {
+    const { saveProviderKey } = await import("@/server/models/key-store");
+    const learner = byokLearner();
+    saveProviderKey(learner.id, "soniox", SONIOX_KEY);
+    saveProviderKey(learner.id, "groq", GROQ_AVAILABILITY_KEY);
+    saveDictationChoice(learner.id, { provider: "soniox", model: "stt-async-v6" },
+      { provider: "groq", model: "whisper-large-v3-turbo" });
+    fetchMock.mockImplementation((url: unknown, init?: RequestInit) =>
+      String(url).startsWith("https://api.soniox.com/v1/")
+        ? Promise.resolve(Response.json({ error_type: "internal_error" }, { status: 500 }))
+        : mockProviderFetch(String(url), init));
+    expect((await upload(makeWav({ seconds: 2 }))).status).toBe(200);
+    const rows = readMonthlyRoleModelUsage(learner.id, new Date().toISOString().slice(0, 7), { db: db() })
+      .filter((row) => row.role === "dictation_asr").sort((a, b) => a.provider.localeCompare(b.provider));
+    expect(rows).toMatchObject([
+      { provider: "groq", requests: 1, answers: 1, fallbackSwitches: 1, audioSeconds: 2, audioUnknownRequests: 0 },
+      { provider: "soniox", requests: 1, answers: 0, fallbackSwitches: 0, audioSeconds: 0, audioUnknownRequests: 1 },
+    ]);
   });
 
   it("reports a safe provider pause when transcription fails without a fallback", async () => {

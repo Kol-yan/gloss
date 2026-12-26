@@ -12,10 +12,14 @@ export interface PriceRate {
 }
 
 export interface AudioPriceRate {
-  // Micro-dollars per second.
+  // Micro-dollars per second; an hourly price gives a fraction.
   microsPerSecond: number | null;
   unit: "micro-USD per second";
   secondRounding: "floor" | "fractional";
+  // The shortest time the provider bills for one request.
+  minimumSeconds?: number;
+  // A live connection is billed for its audio unless the provider bills the time it is open.
+  billedTime?: "audio" | "connection";
   status: PriceStatus;
   sourceUrl: string;
   checkedOn: string;
@@ -483,9 +487,12 @@ function addTokenCost(
 function calculateUsageCost(record: UsageRecord, price: UsagePrice): CostCalculation {
   const billableAudioSeconds = record.audioSeconds === null
     ? null
-    : price.audio?.secondRounding === "floor" ? Math.floor(record.audioSeconds) : record.audioSeconds;
+    : Math.max(price.audio?.minimumSeconds ?? 0,
+      price.audio?.secondRounding === "floor" ? Math.floor(record.audioSeconds) : record.audioSeconds);
+  const audioRate = price.audio?.microsPerSecond ?? null;
+  const rateValue = audioRate === null ? null : decimalValue(audioRate);
   const audioValue = billableAudioSeconds === null ? null : decimalValue(billableAudioSeconds);
-  const audioScale = audioValue?.scale ?? 0;
+  const audioScale = (audioValue?.scale ?? 0) + (rateValue?.scale ?? 0);
   const scale = Math.max(6, audioScale);
   const total = { numerator: BigInt(0), scale, status: "known" as PriceStatus, unknown: false };
   addTokenCost(record.freshInputTokens + record.toolUsePromptTokens, price.rates.freshInput, total);
@@ -508,14 +515,13 @@ function calculateUsageCost(record: UsageRecord, price: UsagePrice): CostCalcula
     total.unknown = true;
     total.status = "unknown";
   } else if (billableAudioSeconds !== null && billableAudioSeconds > 0) {
-    const rate = price.audio?.microsPerSecond ?? null;
-    const status = rateStatus(price.audio?.status ?? "unknown", rate);
+    const status = rateStatus(price.audio?.status ?? "unknown", audioRate);
     total.status = worseStatus(total.status, status);
-    if (rate === null || status === "unknown" || !audioValue) {
+    if (!rateValue || status === "unknown" || !audioValue) {
       total.unknown = true;
     } else {
-      total.numerator += audioValue.coefficient * BigInt(rate) *
-        (BigInt(10) ** BigInt(scale - audioValue.scale)) * BigInt(1_000_000);
+      total.numerator += audioValue.coefficient * rateValue.coefficient *
+        (BigInt(10) ** BigInt(scale - audioScale)) * BigInt(1_000_000);
     }
   }
 

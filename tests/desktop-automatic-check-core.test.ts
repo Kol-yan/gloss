@@ -420,6 +420,29 @@ describe("the Mac check on the owner sample with four trailing spaces", () => {
     h.stop.dispose();
   });
 
+  it("discards an outstanding model answer when the native reader resets the check session", async () => {
+    let reply!: (value: unknown) => void;
+    const delayed = new Promise((resolve) => { reply = resolve; });
+    const h = harness(() => delayed);
+    h.emit(LOCAL_CHECK_EVENT, localRequest(TEXT));
+    h.runTimers();
+    await h.flush();
+    expect(h.modelProofreads()).toHaveLength(1);
+
+    h.emit(CHECK_DETACH_EVENT, 5);
+    h.emit(CHECK_RESET_EVENT, 2);
+    const before = h.publishes().length;
+    reply({ status: "ready", suggestions: modelAnswers(), textHash: "old-answer" });
+    await h.flush();
+    expect(h.publishes()).toHaveLength(before);
+
+    h.emit(LOCAL_CHECK_EVENT, localRequest(TEXT, { generation: 2, origin: "focus" }));
+    await h.flush();
+    expect(h.publishes().at(-1)?.suggestions.some((suggestion) => suggestion.source === "ai")).toBe(false);
+    expect(h.modelProofreads()).toHaveLength(1);
+    h.stop.dispose();
+  });
+
   it("ignores a local request with an unknown origin", async () => {
     const h = harness();
     h.emit(LOCAL_CHECK_EVENT, { ...localRequest(TEXT), origin: "bogus" });
@@ -455,6 +478,42 @@ describe("the Mac check on the owner sample with four trailing spaces", () => {
     h.runTimers();
     await h.flush();
     expect(h.proofreads()).toHaveLength(3);
+    h.stop.dispose();
+  });
+
+  it("stops auto-retrying a sentence deferred three times, but a manual retry still sends it", async () => {
+    let now = () => 1_000_000;
+    const h = harness(() => ({ status: "deferred", retryAtMs: now() + 5_000 }));
+    now = () => h.now();
+    const text = "I has a cat.";
+    h.emit(LOCAL_CHECK_EVENT, localRequest(text, { elapsedMs: 0 }));
+    await h.flush();
+    h.advance(1_499); await h.flush();
+    expect(h.modelProofreads()).toHaveLength(0);
+    h.advance(1); await h.flush();
+    expect(h.modelProofreads()).toHaveLength(1);
+    expect(h.pendingTimers()).toBe(1);
+
+    // The first automatic retry.
+    h.advance(5_000); await h.flush();
+    expect(h.modelProofreads()).toHaveLength(2);
+    expect(h.pendingTimers()).toBe(1);
+
+    // The second automatic retry is the last automatic one for this sentence.
+    h.advance(5_000); await h.flush();
+    expect(h.modelProofreads()).toHaveLength(3);
+    expect(h.pendingTimers()).toBe(0);
+    // The reader learns with the last one that a pause now leaves the text unchecked.
+    expect(h.modelProofreads().map((call) => call.args.lastAttempt)).toEqual([undefined, undefined, true]);
+
+    h.advance(60_000); await h.flush();
+    expect(h.modelProofreads()).toHaveLength(3);
+
+    // A deliberate retry is not capped by the automatic attempts.
+    h.emit(CHECK_RETRY_EVENT, 5);
+    await h.flush(); h.runTimers(); await h.flush();
+    expect(h.modelProofreads()).toHaveLength(4);
+    for (const call of h.modelProofreads()) expect(call.args.sentences).toEqual([text]);
     h.stop.dispose();
   });
 

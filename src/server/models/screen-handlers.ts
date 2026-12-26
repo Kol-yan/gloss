@@ -5,8 +5,8 @@ import { isScreenProvider } from "./screen-providers";
 import { LOCAL_NO_KEY, LOCAL_PROVIDER, type AiKeyResult, type AiTask } from "@/shared/ai-settings";
 import { isConnectionKey } from "@/shared/provider-key";
 import type { Learner } from "../auth/sessions";
-import { markUnknown, reserve, settle } from "../budget";
-import { claimSpeechStreamDispatch, SPEECH_STREAM_ROLE } from "../budget/speech-stream";
+import { closeFailedCall, reserve, settle } from "../budget";
+import { claimSpeechStreamDispatch, recordSpeechStreamUsage, SPEECH_STREAM_ROLE } from "../budget/speech-stream";
 import {
   KEY_CHECK_SPEECH_MAX_COST_MICROS, KEY_CHECK_TEXT_MAX_COST_MICROS, MODEL_CHECK_MAX_COST_MICROS, withBudgetedCall,
   type ProviderCallPolicy,
@@ -178,8 +178,7 @@ async function probeUncheckedSpeech(
     settle(reservation.id, 0, deps);
     return { ok: true, message: "Works" };
   } catch (error) {
-    if (error instanceof ModelTimeoutError) markUnknown(reservation.id, deps);
-    else settle(reservation.id, 0, deps);
+    closeFailedCall(reservation.id, error, deps);
     return { ok: false, message: error instanceof ModelOutputError
       ? "Did not answer in the format gloss needs"
       : error instanceof ModelHttpError && [401, 403].includes(error.status)
@@ -264,8 +263,7 @@ async function probeUncheckedModel(
     if (provider === LOCAL_PROVIDER) return { ok: false, message: LOCAL_PROBLEM_MESSAGES.format };
     return { ok: false, message: "Did not answer in the format gloss needs" };
   } catch (error) {
-    if (error instanceof ModelTimeoutError) markUnknown(reservation.id, reservationDeps);
-    else settle(reservation.id, 0, reservationDeps);
+    closeFailedCall(reservation.id, error, reservationDeps);
     const local = provider === LOCAL_PROVIDER ? localProblemOf(error) : null;
     if (local) return { ok: false, message: LOCAL_PROBLEM_MESSAGES[local] };
     // 400 from the provider means the shape was refused: a format mismatch,
@@ -403,6 +401,18 @@ async function checkLiveSelectedModelWithStream(
   }
   const reservationDeps = { db, now, config, reservation };
   let connection: SpeechStreamProviderConnection | null = null;
+  const openedAt = performance.now();
+  let audioSeconds = 0;
+  const count = (error?: unknown) => {
+    try {
+      recordSpeechStreamUsage({
+        learnerId: learner.id, provider, model, role: KEY_CHECK_SPEECH_ROLE_NAME, audioSeconds,
+        connectedSeconds: (performance.now() - openedAt) / 1000,
+        answered: error === undefined,
+        unbilled: error instanceof ModelHttpError && [401, 403].includes(error.status),
+      }, { db, now });
+    } catch { /* Counting never changes the verdict about the key. */ }
+  };
   try {
     const claim = claimSpeechStreamDispatch(reservation, streamId, {
       db, config, now, provider, model,
@@ -428,20 +438,22 @@ async function checkLiveSelectedModelWithStream(
         ? await openElevenLabsRealtimeSession(openInput, socketOptions)
         : await openVercelRealtimeSession(openInput, socketOptions);
     await connection.sendAudio(silentPcmFrame());
+    audioSeconds = 0.1;
     await connection.endStream();
     await waitForLiveKeyOutcome(events);
     // Only an explicit key rejection blames the key. Any other stream failure
-    // (transport error, provider hiccup) is a definite failure with no billed
-    // work, reported as the provider being unreachable.
+    // (transport error, provider hiccup) is reported as the provider being
+    // unreachable, and its cost stays unknown.
     const keyRejected = events.some((event) => event.type === "failure" &&
       event.reason === "provider_key_rejected");
     if (keyRejected) throw new ModelHttpError(401, 0);
     if (events.some((event) => event.type === "failure")) throw new ModelHttpError(503, 0);
     settle(reservation.id, 0, reservationDeps);
+    count();
     return { ok: true };
   } catch (error) {
-    if (error instanceof ModelTimeoutError) markUnknown(reservation.id, reservationDeps);
-    else settle(reservation.id, 0, reservationDeps);
+    count(error);
+    closeFailedCall(reservation.id, error, reservationDeps);
     return { ok: false, message: keyCheckFailureMessage(error) };
   } finally {
     connection?.close();
@@ -578,8 +590,7 @@ async function checkProviderWithGloss(
     settle(reservation.id, 0, reservationDeps);
     return { ok: true };
   } catch (error) {
-    if (error instanceof ModelTimeoutError) markUnknown(reservation.id, reservationDeps);
-    else settle(reservation.id, 0, reservationDeps);
+    closeFailedCall(reservation.id, error, reservationDeps);
     return { ok: false, message: keyCheckFailureMessage(error) };
   }
 }

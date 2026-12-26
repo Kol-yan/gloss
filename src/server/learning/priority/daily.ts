@@ -29,7 +29,7 @@ export interface DailyHistoryEntry {
 
 export interface DailyChoiceInput {
   words: readonly StoredWord[];
-  // The UTC day of the latest own use, keyed by normalized word text.
+  // The day of the latest own use, keyed by normalized word text.
   lastUsedDay: ReadonlyMap<string, string>;
   // Earlier lists, any order. Entries for today or later are ignored.
   history: readonly DailyHistoryEntry[];
@@ -118,7 +118,7 @@ export function exclusionFor(
 export function chooseDailyWords(input: DailyChoiceInput): DailyPick[] {
   const size = Math.max(0, Math.floor(input.size ?? WORDS_OF_THE_DAY));
   const today = dayNumber(input.today);
-  if (!Number.isFinite(today)) throw new TypeError("chooseDailyWords requires a UTC day");
+  if (!Number.isFinite(today)) throw new TypeError("chooseDailyWords requires a calendar day");
   const facts = listFacts(input.history, today);
   const learnerRank = input.learnerLevel ? LEVEL_ORDER.indexOf(input.learnerLevel) : -1;
   const levelFit = (word: StoredWord): number | null => {

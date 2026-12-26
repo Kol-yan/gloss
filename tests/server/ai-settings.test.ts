@@ -510,13 +510,13 @@ describe("usage page operations", () => {
       expect(body.operations).toEqual([
         { role: "proofread", roleName: "Check text", provider: "groq", providerName: "Groq", requests: 3, answers: 2,
           measuredResponses: 1, fallbackSwitches: 0, inputTokens: 1700, cacheReadTokens: 0, outputTokens: 300,
-          reasoningTokens: 0, averageTokens: 2000 },
+          reasoningTokens: 0, averageTokens: 2000, audioSeconds: 0, audioUnknownRequests: 0 },
         { role: "dictation_cleanup", roleName: "Dictation cleanup", provider: "openrouter", providerName: "OpenRouter",
           requests: 1, answers: 1, measuredResponses: 1, fallbackSwitches: 1, inputTokens: 600, cacheReadTokens: 0,
-          outputTokens: 150, reasoningTokens: 0, averageTokens: 750 },
+          outputTokens: 150, reasoningTokens: 0, averageTokens: 750, audioSeconds: 0, audioUnknownRequests: 0 },
         { role: "unassigned", roleName: "Other", provider: "groq", providerName: "Groq", requests: 1, answers: 0,
           measuredResponses: 0, fallbackSwitches: 0, inputTokens: 0, cacheReadTokens: 0, outputTokens: 0,
-          reasoningTokens: 0, averageTokens: null },
+          reasoningTokens: 0, averageTokens: null, audioSeconds: 0, audioUnknownRequests: 0 },
       ]);
 
       const mine = await json<{ operations: Array<Record<string, unknown>> }>(

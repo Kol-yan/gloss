@@ -65,6 +65,8 @@
       ],
       "all_frames": true,
       "js": [
+        "lib/extension-api.js",
+        "content/field-policy.js",
         "content/early-typing.js"
       ],
       "run_at": "document_start"

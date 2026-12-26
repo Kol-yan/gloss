@@ -25,9 +25,9 @@ it("prints charged daily and period spend by role and guest counts from the pers
     cwd: process.cwd(), encoding: "utf8", env: { ...process.env, GLOSSY_DATABASE_PATH: temp.path },
   });
   expect(result.status, result.stderr).toBe(0);
-  expect(result.stdout).toContain("Today hosted charged: $0.320000");
-  expect(result.stdout).toContain("Period hosted charged: $0.320000");
-  expect(result.stdout).toContain("today role=proofread reservations=2 spend=$0.120000");
-  expect(result.stdout).toContain("period role=detect reservations=1 spend=$0.200000");
+  expect(result.stdout).toContain("Today hosted charged: $0.020000 of");
+  expect(result.stdout).toContain("held for unknown outcomes: $0.300000");
+  expect(result.stdout).toContain("today role=proofread reservations=2 charged_or_held=$0.120000");
+  expect(result.stdout).toContain("period role=detect reservations=1 charged_or_held=$0.200000");
   expect(result.stdout).toContain("Guests today: 1; period: 1");
 });

@@ -600,7 +600,7 @@ pub fn toggle_front_program(app: &AppHandle) {
         stored.disabled_programs = settings::normalize_program_names(stored.disabled_programs);
         log::info!("[gloss] menu: gloss off in {name}");
     }
-    save_program_settings(app, &state, stored);
+    save_program_settings(app, &state, stored, &name);
 }
 
 /// The menu's snooze: switches gloss off in the front app for one hour.
@@ -613,15 +613,19 @@ pub fn snooze_front_program(app: &AppHandle) {
     }
     stored.disabled_until.insert(name.trim().to_owned(), settings::now_epoch() + settings::SNOOZE_SECONDS);
     log::info!("[gloss] menu: gloss off in {name} for 1 hour");
-    save_program_settings(app, &state, stored);
+    save_program_settings(app, &state, stored, &name);
 }
 
-fn save_program_settings(app: &AppHandle, state: &AppState, stored: settings::Settings) {
+fn save_program_settings(app: &AppHandle, state: &AppState, stored: settings::Settings, name: &str) {
     if state.store.save(&stored).is_err() {
         log::warn!("[gloss] menu: program setting could not be saved");
         return;
     }
+    let suppressed = settings::checking_suppressed(name, &stored);
     *lock(&state.settings) = stored;
+    if suppressed {
+        crate::auto_check::runtime::invalidate_model_cache();
+    }
     crate::auto_check::runtime::settings_changed(app);
     crate::state::publish(app);
 }

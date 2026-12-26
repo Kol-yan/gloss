@@ -742,7 +742,7 @@ describe("testing a Live-only selected model", () => {
       expect(result).toEqual({ ok: false, message: "This provider is unreachable right now." });
       expect(providerCall).not.toHaveBeenCalled();
       expect(ctx.temp.db.prepare("SELECT role, status FROM usage_reservations").all()).toEqual([
-        { role: "dictation_stream_asr", status: "settled" },
+        { role: "dictation_stream_asr", status: "unknown" },
       ]);
     } finally {
       providerCall.mockRestore();
@@ -764,7 +764,7 @@ describe("testing a Live-only selected model", () => {
       expect(result).toEqual({ ok: false, message: "This provider is unreachable right now." });
       expect(providerCall).not.toHaveBeenCalled();
       expect(ctx.temp.db.prepare("SELECT role, status FROM usage_reservations").all()).toEqual([
-        { role: "dictation_stream_asr", status: "settled" },
+        { role: "dictation_stream_asr", status: "unknown" },
       ]);
     } finally {
       providerCall.mockRestore();

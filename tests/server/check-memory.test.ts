@@ -278,7 +278,7 @@ it("migrates a 6d4e26b-shaped database without losing a version 2 answer", async
     expect(runSends(LEGACY_LEARNER_ID)).toEqual([0]);
     expect(count("sentence_results", LEGACY_LEARNER_ID)).toBe(3);
     expect(db().prepare("SELECT name FROM schema_migrations ORDER BY name DESC LIMIT 1").get())
-      .toEqual({ name: "0047_dictionary.sql" });
+      .toEqual({ name: "0051_learner_day.sql" });
   } finally {
     closeDb();
     process.env.GLOSSY_DATABASE_PATH = originalFile;

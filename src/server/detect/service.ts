@@ -14,7 +14,7 @@ import { hashText, normalizeText, plainSpaces, splitSentences } from "@/lib/text
 import { sentencesInLanguages } from "@/shared/writing/check-languages";
 import { readCheckLanguages } from "../proofread/check-languages";
 import type { Learner } from "../auth/sessions";
-import { getQuotaUsage, markUnknown, releaseUndispatchedReservation, reserve, settle, type Reservation } from "../budget";
+import { closeFailedCall, getQuotaUsage, markUnknown, releaseUndispatchedReservation, reserve, settle, type Reservation } from "../budget";
 import { getConfig, type AppConfig } from "../config";
 import { getDb, immediate, learnerScope, type Row } from "../db";
 import type { ServerDeps } from "../deps";
@@ -329,14 +329,14 @@ function closeFailedRun(b: Bookkeeping, error: unknown, latencyMs: number): void
     if (error instanceof TextsForgottenError && releaseUndispatchedReservation(b.reservation.id, tx)) {
       updateRun(tx, b.runId, b.learnerId, "failed", latencyMs, undefined, 0);
     } else if (error instanceof ModelHttpError) {
-      settle(b.reservation.id, 0, deps);
+      closeFailedCall(b.reservation.id, error, deps);
       updateRun(tx, b.runId, b.learnerId, "failed", latencyMs, undefined, 0);
     } else if (error instanceof ModelOutputError) {
       const settledCostMicros = settledTextCostMicros(b.route.price, error.usage, b.maxCostMicros);
       settle(b.reservation.id, settledCostMicros, deps);
       updateRun(tx, b.runId, b.learnerId, "failed", latencyMs, error.servingProvider, settledCostMicros);
     } else {
-      markUnknown(b.reservation.id, deps);
+      closeFailedCall(b.reservation.id, error, deps);
       updateRun(
         tx,
         b.runId,

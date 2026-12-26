@@ -10,7 +10,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
 import type { DictationResponse } from "@/shared/contracts";
 import type { Learner } from "../auth/sessions";
-import { markUnknown, reserve, settle } from "../budget";
+import { closeFailedCall, reserve, settle } from "../budget";
 import { getConfig, type AppConfig } from "../config";
 import { getDb, immediate } from "../db";
 import { speechDocumentId } from "./evidence";
@@ -19,7 +19,6 @@ import { InvalidRequestError } from "../errors";
 import { newId } from "../ids";
 import { splitSentences } from "@/lib/text";
 import type { ModelRequestClient } from "../usage/request-telemetry";
-import { ModelHttpError, ModelOutputError, UnknownModelError } from "../models/errors";
 import { resolveProviderAccess, resolveTextRoute, speechModel, type ProviderAccess } from "../models/access";
 import { transcribeWithAccess } from "../models/dispatch";
 import { parseModelJson } from "../models/json";
@@ -254,14 +253,7 @@ export async function dictate(
   try {
     result = await transcribeWithAccess({ model, audio: info.canonical }, access, config, { reservation, db, now });
   } catch (error) {
-    // Same rules as practice speech: a refusal costs nothing, unusable output
-    // was billed, anything else leaves the outcome unknown.
-    immediate((tx) => {
-      const d = { db: tx, now };
-      if (error instanceof ModelHttpError || error instanceof UnknownModelError) settle(reservation.id, 0, d);
-      else if (error instanceof ModelOutputError) settle(reservation.id, maxCostMicros, d);
-      else markUnknown(reservation.id, d);
-    }, db);
+    closeFailedCall(reservation.id, error, { db, now });
     throw error;
   }
   immediate((tx) => settle(reservation.id, maxCostMicros, { db: tx, now }), db);

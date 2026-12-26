@@ -5,7 +5,7 @@ import type { AiSettingsView, AiUsageOperationRow, AiUsageView } from "@/shared/
 import { PROVIDER_ICONS } from "../desktop/src/ai-icons";
 import {
   failedAddKeyState, formatSpent, logo, providerProblem, providerRow, renderAddKey, renderModels, renderMore, renderProviders,
-  renderUsage, TASKS,
+  renderUsage, speechLength, TASKS,
 } from "../desktop/src/ai-view";
 import { dedupeModels, handlePickerKey, isPresetValue, planProbe, renderModelPicker } from "../desktop/src/model-picker";
 import { SCREEN_PROVIDERS } from "../src/server/models/screen-providers";
@@ -484,5 +484,24 @@ describe("AI pages of the settings window", () => {
     expect(labels).toEqual(["General", "Shortcuts", "Models", "Providers", "Usage", "Dictionary", "Block list"]);
     expect(html).toContain('src="/src/settings.ts"');
     expect(html).toContain('src="/src/ai-settings.ts"');
+  });
+});
+
+describe("the length of dictation under Details", () => {
+  const row = (audioSeconds?: number, audioUnknownRequests = 0): AiUsageOperationRow =>
+    ({ ...operations[0]!, role: "dictation_stream_asr", roleName: "Live dictation", audioSeconds, audioUnknownRequests });
+
+  it.each([
+    [row(192.4), "3 min 12 s of speech"],
+    [row(8), "8 s of speech"],
+    [row(7260), "2 h 1 min of speech"],
+    [row(60, 4), "at least 1 min of speech"],
+    [row(0, 4), ""],
+    [row(undefined), ""],
+  ])("reads %#", (operation, text) => {
+    expect(speechLength(operation)).toBe(text);
+    const html = renderUsage({ ...usage, operations: [operation] });
+    if (text) expect(html).toContain(`<small>${text}</small>`);
+    else expect(html).not.toContain("of speech");
   });
 });

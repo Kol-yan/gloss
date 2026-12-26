@@ -646,7 +646,7 @@ describe("POST /api/proofread", () => {
     expect(getBudgetStatus().spentMicros).toBe(before + Number(reservation.max_cost_micros));
   });
 
-  it("costs nothing when the provider answers with an HTTP error", async () => {
+  it("holds the cost as unknown when the provider answers with a server error", async () => {
     login();
     fetchMock.mockResolvedValueOnce(new Response("boom: secret detail", { status: 500 }));
     const id = requestId();
@@ -656,8 +656,18 @@ describe("POST /api/proofread", () => {
     const body = await json(response);
     expect(body.error.code).toBe("model_unavailable");
     expect(JSON.stringify(body)).not.toContain("secret");
-    expect(reservationFor(id)).toMatchObject({ status: "settled", actual_cost_micros: 0 });
+    expect(reservationFor(id)).toMatchObject({ status: "unknown", actual_cost_micros: null });
     expect(runFor(id)).toMatchObject({ status: "failed" });
+  });
+
+  it("costs nothing when the provider refuses the request", async () => {
+    login();
+    const { spentMicros, heldMicros } = getBudgetStatus();
+    fetchMock.mockResolvedValueOnce(new Response("refused", { status: 400 }));
+    const id = requestId();
+    await post({ requestId: id, text: "Some text to check." });
+    expect(reservationFor(id)).toMatchObject({ status: "settled", actual_cost_micros: 0 });
+    expect(getBudgetStatus()).toMatchObject({ spentMicros, heldMicros });
   });
 
   it("settles at the reported usage when the output is not valid JSON", async () => {

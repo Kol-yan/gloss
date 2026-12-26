@@ -1,6 +1,11 @@
 import type { AudioPriceRate, PriceRate, UsagePrice } from "./index";
 
 const CHECKED_ON = "2026-11-17";
+const SPEECH_CHECKED_ON = "2026-12-25";
+const GROQ_MODELS_URL = "https://console.groq.com/docs/models";
+const SONIOX_PRICING_URL = "https://soniox.com/pricing";
+const ELEVENLABS_PRICING_URL = "https://elevenlabs.io/pricing/api";
+const VERCEL_MODELS_URL = "https://vercel.com/ai-gateway/models";
 const META_PRICING_URL = "https://dev.meta.ai/docs/pricing-rate-limits";
 const OPENROUTER_EMBER_URL = "https://openrouter.ai/api/v1/models/meta/muse-ember-1.1/endpoints";
 const OPENROUTER_PRICING_URL = "https://openrouter.ai/openai/gpt-oss-120b/pricing";
@@ -26,6 +31,7 @@ function audioRate(
   sourceUrl: string,
   secondRounding: AudioPriceRate["secondRounding"],
   checkedOn: string,
+  extra: Pick<AudioPriceRate, "minimumSeconds" | "billedTime"> = {},
 ): AudioPriceRate {
   return Object.freeze({
     microsPerSecond,
@@ -34,6 +40,7 @@ function audioRate(
     status,
     sourceUrl,
     checkedOn,
+    ...extra,
   });
 }
 
@@ -104,17 +111,36 @@ function openRouterTextPrice(model: string): UsagePrice {
 }
 
 function groqTextPrice(model: string, input: number, cacheRead: number, output: number): UsagePrice {
-  const source = "https://console.groq.com/docs/models";
+  const source = GROQ_MODELS_URL;
   return Object.freeze({
     model,
     unit: "micro-USD per million tokens",
     rates: Object.freeze({
-      freshInput: tokenRate(input, "known", source),
-      cacheRead: tokenRate(cacheRead, "estimated", source),
-      cacheWrite: unknownTokenRate(source),
-      output: tokenRate(output, "known", source),
-      reasoning: tokenRate(output, "estimated", source),
+      freshInput: tokenRate(input, "known", source, SPEECH_CHECKED_ON),
+      // Half the input price: https://console.groq.com/docs/prompt-caching
+      cacheRead: tokenRate(cacheRead, "estimated", source, SPEECH_CHECKED_ON),
+      cacheWrite: tokenRate(null, "unknown", source, SPEECH_CHECKED_ON),
+      output: tokenRate(output, "known", source, SPEECH_CHECKED_ON),
+      reasoning: tokenRate(output, "estimated", source, SPEECH_CHECKED_ON),
     }),
+  });
+}
+
+// Speech priced per hour of audio on the provider's own page.
+function speechPrice(
+  model: string,
+  usdPerHour: number,
+  sourceUrl: string,
+  status: AudioPriceRate["status"] = "known",
+  extra: Pick<AudioPriceRate, "minimumSeconds" | "billedTime"> = {},
+): UsagePrice {
+  const none = tokenRate(null, "unknown", sourceUrl, SPEECH_CHECKED_ON);
+  return Object.freeze({
+    model,
+    unit: "micro-USD per million tokens",
+    rates: Object.freeze({ freshInput: none, cacheRead: none, cacheWrite: none, output: none, reasoning: none }),
+    // Four decimals: a long binary fraction would round a whole cost up.
+    audio: audioRate(Math.round((usdPerHour * 1e10) / 3600) / 1e4, status, sourceUrl, "fractional", SPEECH_CHECKED_ON, extra),
   });
 }
 
@@ -145,8 +171,24 @@ export const USAGE_PRICES: Readonly<Record<string, UsagePrice>> = Object.freeze(
   "meta/muse-spark-1.3": metaTextPrice("meta/muse-spark-1.3"),
   "openai/gpt-oss-120b": openRouterTextPrice("openai/gpt-oss-120b"),
   "@preset/gpt-oss-120b-balanced": openRouterTextPrice("@preset/gpt-oss-120b-balanced"),
-  "groq:openai/gpt-oss-20b": groqTextPrice("openai/gpt-oss-20b", 75_000, 37_500, 300_000),
-  "groq:openai/gpt-oss-120b": groqTextPrice("openai/gpt-oss-120b", 150_000, 75_000, 600_000),
+  "groq:openai/gpt-oss-20b": groqTextPrice("openai/gpt-oss-20b", 170_000, 85_000, 360_000),
+  "groq:openai/gpt-oss-120b": groqTextPrice("openai/gpt-oss-120b", 330_000, 165_000, 710_000),
+  // "$0.04 per hour", "$0.111 per hour", and at least 10 seconds for each request:
+  // https://console.groq.com/docs/speech-to-text
+  "groq:whisper-large-v3-turbo": speechPrice("whisper-large-v3-turbo", 0.04, GROQ_MODELS_URL, "known", { minimumSeconds: 10 }),
+  "groq:whisper-large-v3": speechPrice("whisper-large-v3", 0.111, GROQ_MODELS_URL, "known", { minimumSeconds: 10 }),
+  // "$0.54 per hour of audio" live, "$0.10 per hour of audio" after stopping.
+  "vercel:microsoft/mai-transcribe-2-streaming": speechPrice("microsoft/mai-transcribe-2-streaming", 0.54,
+    `${VERCEL_MODELS_URL}/microsoft/mai-transcribe-2-streaming`),
+  "vercel:microsoft/mai-transcribe-2": speechPrice("microsoft/mai-transcribe-2", 0.10,
+    `${VERCEL_MODELS_URL}/microsoft/mai-transcribe-2`),
+  // Soniox bills tokens and gives "about" an hourly price, so these are estimates.
+  // Live time is the time the stream is open: https://docs.soniox.com/stt/rt/connection-keepalive
+  "soniox:stt-rt-v6": speechPrice("stt-rt-v6", 0.12, SONIOX_PRICING_URL, "estimated", { billedTime: "connection" }),
+  "soniox:stt-async-v6": speechPrice("stt-async-v6", 0.10, SONIOX_PRICING_URL, "estimated"),
+  // "$0.20 per hour" for a recording, "$0.22 per hour" live, per second with no minimum.
+  "elevenlabs:scribe_v3": speechPrice("scribe_v3", 0.20, ELEVENLABS_PRICING_URL),
+  "elevenlabs:scribe_v3_live": speechPrice("scribe_v3_live", 0.22, ELEVENLABS_PRICING_URL),
   "openrouter:meta/muse-ember-1.1": openRouterEmber11Price("meta/muse-ember-1.1"),
   "openrouter:openai/gpt-oss-20b": openRouterTextPrice("openai/gpt-oss-20b"),
   "openrouter:openai/gpt-oss-120b": openRouterTextPrice("openai/gpt-oss-120b"),

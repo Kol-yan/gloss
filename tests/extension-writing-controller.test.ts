@@ -13,6 +13,77 @@ import { Deferred, FakeElement, harness, type Message } from "./helpers/writing-
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
 describe("active writing controller", () => {
+  it("checks a sentence once this browser's own limit per minute has room again", async () => {
+    let busy = true;
+    const h = harness({
+      handler: (message) => message.type !== "check" || message.cacheOnly ? undefined
+        : busy ? { ok: false, error: "busy" } : {
+          ok: true, identity: { learnerId: "learner-a", origin: "https://gloss.test" },
+          textHash: "text-hash", contextToken: "context-token", suggestions: [],
+        },
+    });
+    const field = h.field("");
+    await h.flush();
+    h.change(field, "She go to school.");
+    // The limit frees a place only after up to a minute.
+    await h.advance(40_000);
+    const paid = () => h.messages.filter((message) => message.type === "check" && !message.cacheOnly).length;
+    const refused = paid();
+    busy = false;
+    await h.advance(3_000);
+    expect(paid()).toBe(refused + 1);
+    await h.advance(20_000);
+    expect(paid()).toBe(refused + 1);
+  });
+
+  const pausedFor = (h: () => number, length: number) => ({
+    ok: false, error: "rate_limited", retryAt: h() + length, task: "writing", fallbackConfigured: false,
+  });
+
+  it("resumes by itself after a long pause, however often it asked meanwhile", async () => {
+    const start = 1_800_000_000_000;
+    let paused = true;
+    const h = harness({ handler: (message) => message.type !== "check" || message.cacheOnly ? undefined
+      : paused ? { ...pausedFor(() => start, 600_000) } : {
+        ok: true, identity: { learnerId: "learner-a", origin: "https://gloss.test" },
+        textHash: "text-hash", contextToken: "context-token", suggestions: [],
+      } });
+    const paid = () => h.messages.filter((message) => message.type === "check" && !message.cacheOnly).length;
+    const field = h.field("");
+    await h.flush();
+    h.change(field, "She go to school.");
+    await h.advance(300_000);
+    const during = paid();
+    expect(during).toBeGreaterThan(3);
+    paused = false;
+    await h.advance(65_000);
+    expect(paid()).toBe(during + 1);
+  });
+
+  it("stops after three pauses in a row and says that the check did not finish", async () => {
+    const h = harness({ handler: (message) => message.type !== "check" || message.cacheOnly ? undefined
+      : pausedFor(() => clock, 5_000) });
+    let clock = 1_800_000_000_000;
+    const paid = () => h.messages.filter((message) => message.type === "check" && !message.cacheOnly).length;
+    const field = h.field("");
+    await h.flush();
+    h.change(field, "She go to school.");
+    for (let second = 0; second < 60; second += 1) {
+      clock += 1_000;
+      await h.advance(1_000);
+    }
+    expect(paid()).toBe(3);
+    h.panel.openRail();
+    h.panel.tab("ai");
+    await h.flush();
+    await h.advance(16);
+    expect(h.panel.model?.problem).toBe(true);
+    expect(h.panel.model?.statusLine?.action?.label).toBe("Try again");
+    h.panel.handlers.onStatusAction();
+    await h.advance(1_000);
+    expect(paid()).toBe(4);
+  });
+
   it("records typed forms for saved, starter and Word check entries with the panel closed", async () => {
     const h = harness({
       fieldKind: "textarea",

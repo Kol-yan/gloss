@@ -4,7 +4,7 @@
 // https://docs.soniox.com/stt/models and https://docs.soniox.com/stt/concepts/supported-languages.
 // Soniox documents internal_error as retryable for REST and async jobs:
 // https://docs.soniox.com/api-reference/errors (read 2026-11-20).
-import { sendProviderRequest, markCurrentProviderFallbackEligible } from "../budget/provider-request";
+import { sendProviderRequest, markCurrentProviderFallbackEligible, recordFailedTranscription } from "../budget/provider-request";
 import type { AppConfig } from "../config";
 import {
   ModelHttpError,
@@ -111,6 +111,9 @@ export async function sonioxTranscribe(
       throw new ModelOutputError("no_transcript", null, transcript.latencyMs);
     }
     return { text: transcriptRecord.text.trim(), durationMs, latencyMs: Date.now() - startedAt };
+  } catch (error) {
+    recordFailedTranscription();
+    throw error;
   } finally {
     if (transcriptionId) {
       await cleanup(`${BASE_URL}/transcriptions/${transcriptionId}`, apiKey, options.config);

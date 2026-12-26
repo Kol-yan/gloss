@@ -17,6 +17,7 @@ import { runCheckJob, type ProofreadDeps } from "../proofread/service";
 import { isEnglishSpeech } from "../dictation/evidence";
 import { asExpression, readMyWords } from "./my-words";
 import { insertIndependentUse, readIndependentUseEvents } from "./journal";
+import { dayIn, learnerTimeZone, learningDay } from "./day";
 import { readWordsForDailyChoice } from "./priority/engine";
 import { normalizeWord } from "./priority/intake";
 
@@ -144,8 +145,11 @@ export function recordAppLearningEvents(
 ): AppLearningEventsResponse {
   const db = deps.db ?? getDb();
   const now = deps.now ?? new Date();
+  // The learning day of an event. Older clients send only a UTC day.
+  const zone = learnerTimeZone();
+  const dayOf = (event: AppLearningEvent) => event.occurredAt ? dayIn(new Date(event.occurredAt), zone) : event.day;
   const uniqueEvents = [...new Map(input.events.map((event) => [
-    `${event.wordId}|${event.kind}|${event.day}|${event.programKind}`,
+    `${event.wordId}|${event.kind}|${dayOf(event)}|${event.programKind}`,
     event,
   ])).values()];
   const wordIds = [...new Set(uniqueEvents.map((event) => event.wordId))];
@@ -173,7 +177,7 @@ export function recordAppLearningEvents(
         learner.id,
         event.wordId,
         event.kind,
-        `app:${event.day}:${event.programKind}`,
+        `app:${dayOf(event)}:${event.programKind}`,
         event.programKind,
         occurredAt,
       );
@@ -181,10 +185,6 @@ export function recordAppLearningEvents(
     }
     return { recorded };
   }, db);
-}
-
-function utcDayStart(now: Date): Date {
-  return new Date(`${now.toISOString().slice(0, 10)}T00:00:00.000Z`);
 }
 
 function matchedWordIds(text: string, words: readonly { expressionId: string; text: string }[]): string[] {
@@ -221,7 +221,7 @@ export function recordDictationWordUses(
   const matchedIds = inRaw.filter((id) => inFinal.has(id));
   if (!matchedIds.length) return [];
 
-  const dayStart = utcDayStart(now);
+  const dayStart = immediate((tx) => learningDay(tx, learner.id, now).start, db);
   return immediate((tx) => {
     const placeholders = matchedIds.map(() => "?").join(", ");
     const visible = tx.prepare(
@@ -246,15 +246,16 @@ export function recordDictationWordUses(
     if (!recorded.length) return [];
 
     // Keep the word engine in sync for future scheduling; the returned count
-    // is the number of distinct UTC days with the learner's own use, not an
+    // is the number of distinct days with the learner's own use, not an
     // activation decision that may also depend on the engine's spacing rule.
     readWordsForDailyChoice(tx, learner.id, now);
+    const zone = learnerTimeZone();
     const useDaysByWord = new Map<string, Set<string>>();
     for (const event of readIndependentUseEvents(tx, learner.id, { until: now })) {
       const timestamp = Date.parse(event.createdAt);
       if (!Number.isFinite(timestamp)) continue;
       const days = useDaysByWord.get(event.normalizedText) ?? new Set<string>();
-      days.add(new Date(timestamp).toISOString().slice(0, 10));
+      days.add(dayIn(new Date(timestamp), zone));
       useDaysByWord.set(event.normalizedText, days);
     }
     return recorded.flatMap((id) => {
