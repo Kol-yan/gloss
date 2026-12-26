@@ -1,12 +1,16 @@
 // No advice on the screen holds a mistake. The real device checker reads what
 // advice would leave behind; only the model's answers are written by hand.
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import type { LocalLinter } from "harper.js";
 import type { Suggestion } from "@/shared/contracts";
 import { AdviceCheck, isWordSwap } from "@/shared/writing/advice-check";
 import { mergeCheckSuggestions, SentenceCheckSession } from "@/shared/writing/check-pipeline";
 import { collectLints, createLinter } from "@/shared/writing/harper-lint";
 import { mapLints } from "@/shared/writing/local-lint";
+
+// Every test reads several texts with the real checker, which is slow on a busy
+// machine. What the tests look at is the answer, not how fast it comes.
+vi.setConfig({ testTimeout: 30_000 });
 
 let linter: LocalLinter;
 beforeAll(async () => {
