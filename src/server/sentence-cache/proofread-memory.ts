@@ -5,6 +5,7 @@ import { withCheckLanguages } from "../../shared/writing/check-languages";
 import { normalizeText, plainSpaces, splitSentences } from "../../shared/writing/text";
 import type { Learner } from "../auth/sessions";
 import { getConfig, isEmbeddedLocalModeActive, type AppConfig } from "../config";
+import { withSecretFilter } from "../../shared/writing/secrets";
 import { getDb } from "../db";
 import { ConflictError, InvalidRequestError } from "../errors";
 import { browserKeyRouteAccess, providerAccessForLearner, resolveProviderAccess, resolveTextRoute, usesBrowserKey, type ProviderAccess } from "../models/access";
@@ -12,6 +13,7 @@ import { selectTextModelRoute } from "../models/dispatch";
 import { ModelNotConfiguredError, UnknownModelError } from "../models/errors";
 import { PROOFREAD_ROLE } from "../models/roles";
 import { requireTextEpoch, textEpoch } from "../privacy/text-epoch";
+import { keepsSecrets, mustHoldBack } from "../privacy/secret-filter";
 import { readCheckLanguages } from "../proofread/check-languages";
 import type { ProofreadOutput } from "../proofread/schema";
 import { proofreadContexts, resolveSentenceAnswers } from "../proofread/sentence-results";
@@ -40,10 +42,12 @@ export function proofreadMemoryContext(learner: Learner, deps: ContextDeps = {})
   }
 }
 
-// Adding a language changes the revision, so every client drops its answers and
+// Adding a language or changing the filter changes the revision, so every client drops its answers and
 // reads them again from memory. The memory itself does not depend on it.
 function settingsRevision(db: DatabaseSync, learnerId: string, ctx?: string): string {
-  return withCheckLanguages(ctx?.slice(0, 24) ?? "unconfigured", readCheckLanguages(learnerId, db));
+  return withSecretFilter(
+    withCheckLanguages(ctx?.slice(0, 24) ?? "unconfigured", readCheckLanguages(learnerId, db)), keepsSecrets(learnerId, db),
+  );
 }
 
 export function memoryRevisions(db: DatabaseSync, learnerId: string, epoch: number, ctx?: string): CheckMemoryState {
@@ -64,6 +68,7 @@ export function recordAppliedFix(learner: Learner, input: CheckMemoryAppliedRequ
     || after === null || after.length > MAX_TEXT_LENGTH || normalizeText(after) !== after) throw new InvalidRequestError();
   const target = splitSentences(after);
   if (target.length !== 1) return false;
+  if (mustHoldBack(learner.id, [before, after], db)) return false;
   const contexts = proofreadMemoryContext(learner, { ...deps, db });
   if (!contexts) return false;
   if (input.settingsRevision !== undefined && input.settingsRevision !== settingsRevision(db, learner.id, contexts.context)) {

@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { normalizeText, splitSentences } from "@/lib/text";
 import { checkedSentenceStarts, DEFAULT_CHECK_LANGUAGES } from "@/shared/writing/check-languages";
+import { withoutSecrets } from "@/shared/writing/secrets";
 import { matchExpressions, unassistedMatches } from "@/lib/expression-matches";
 import { MAX_LEARNING_EXPRESSIONS, type AppLearningEvent, type AppLearningEventsRequest, type AppLearningEventsResponse, type DictationWordUse, type Expression, type LearningRequest, type LearningResponse, type WritingEvidenceRequest } from "@/shared/contracts";
 import type { Learner } from "../auth/sessions";
@@ -8,6 +9,7 @@ import { getQuotaUsage } from "../budget";
 import { getDb, immediate, learnerScope } from "../db";
 import type { ServerDeps } from "../deps";
 import { InvalidRequestError } from "../errors";
+import { keepsSecrets } from "../privacy/secret-filter";
 import { requireTextEpoch } from "../privacy/text-epoch";
 import { newId } from "../ids";
 import { LEARNING_ROLE } from "../models/roles";
@@ -103,7 +105,8 @@ export async function learning(learner: Learner, input: LearningRequest, deps: P
   // One list for every reader: practice words count here like saved ones.
   const expressions = readMyWords(deps.db ?? getDb(), learner.id, deps.now ?? new Date())
     .filter((word) => !word.mastered).slice(0, MAX_LEARNING_EXPRESSIONS).map(asExpression);
-  const english = englishOnly(text);
+  // The whole text is searched first, before any of it is taken out.
+  const english = englishOnly(keepsSecrets(learner.id, deps.db) ? withoutSecrets(text) : text);
   if (!expressions.length || !english.trim()) return { suggestions: [], quota: getQuotaUsage(learner, deps).detect };
   const result = await runCheckJob(learner, { ...input, text }, {
     purpose: "learning", quotaKind: "detect", role: LEARNING_ROLE,

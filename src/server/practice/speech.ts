@@ -9,6 +9,7 @@ import { getConfig, type AppConfig } from "../config";
 import { getDb, immediate, learnerScope } from "../db";
 import type { ServerDeps } from "../deps";
 import { ConflictError, InvalidRequestError, NotFoundError } from "../errors";
+import { mustHoldBack } from "../privacy/secret-filter";
 import { newId } from "../ids";
 import {
   ModelHttpError,
@@ -117,7 +118,7 @@ export async function transcribeAttempt(
     );
   }
   immediate((tx) => {
-    if (!sessionExercise) store(tx, learner.id, attemptId, result.text, info.seconds);
+    if (!sessionExercise && !mustHoldBack(learner.id, [result.text], tx)) store(tx, learner.id, attemptId, result.text, info.seconds);
     settle(reservation.id, maxCostMicros, { db: tx, now });
   }, db);
 

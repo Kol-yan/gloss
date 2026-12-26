@@ -19,6 +19,7 @@ import { InvalidRequestError } from "../errors";
 import { newId } from "../ids";
 import { splitSentences } from "@/lib/text";
 import type { ModelRequestClient } from "../usage/request-telemetry";
+import { mustHoldBack } from "../privacy/secret-filter";
 import { resolveProviderAccess, resolveTextRoute, speechModel, type ProviderAccess } from "../models/access";
 import { transcribeWithAccess } from "../models/dispatch";
 import { parseModelJson } from "../models/json";
@@ -290,6 +291,8 @@ export async function cleanDictationFinal(
 ): Promise<string | null> {
   const { config, db, now } = deps;
   if (!transcript.trim()) return null;
+  // The words are inserted as spoken; this text never becomes an AI request.
+  if (mustHoldBack(learnerId, [transcript], db)) return null;
   const sentences = splitSentences(transcript).length;
   const telemetry = { client: deps.client ?? "unknown" as const, sentences };
   try {

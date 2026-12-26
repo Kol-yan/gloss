@@ -4,6 +4,7 @@ import { isPresetModel } from "@/shared/ai-settings";
 import type { DatabaseSync, SQLOutputValue } from "node:sqlite";
 import {
   BudgetExhaustedError,
+  HeldBackError,
   AiDisabledError,
   RateLimitedError,
 } from "../errors";
@@ -19,6 +20,7 @@ import type { AppConfig } from "../config";
 import { mockProviderFetch } from "../models/mock-provider";
 import { createPinnedCustomFetcher, validateCustomAddress } from "../models/key-test";
 import { listStoredKeys } from "../models/key-store";
+import { mustHoldBack } from "../privacy/secret-filter";
 import { wantsZeroRetention } from "../models/provider-options";
 import { allowedLocalAddress, createLocalFetcher, LOCAL_PROVIDER, localAuthorization, localRoute } from "../models/local-model";
 import {
@@ -630,6 +632,11 @@ async function inspectRequest(
     const role = context.deps.reservation.role ?? "";
     validateChatPayload(payload, policy, role, context.zeroRetention);
     const messages = payload.messages as { role: string; content: string }[];
+    // The last look before any text leaves. Every service holds such text back
+    // earlier, so this one only catches a path that forgot to. Learner text may
+    // sit inside JSON, where a line break is written as an escape.
+    if (mustHoldBack(context.deps.reservation.learnerId, messages.flatMap(({ content }) =>
+      [content, content.replace(/\\[nrt"\\/]/gu, "  ")]), context.deps.db)) throw new HeldBackError();
     if (role === KEY_CHECK_TEXT_ROLE_NAME) {
       if (payload.response_format !== undefined || policy.jsonSchema?.name !== "key_check") {
         throw new ProviderRequestBlockedError();

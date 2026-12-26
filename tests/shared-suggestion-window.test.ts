@@ -569,6 +569,24 @@ describe("suggestion window empty state", () => {
     expect(box.textContent).not.toContain("No suggestions in this text.");
   });
 
+  it("says in one quiet line that a sentence stayed out of AI", () => {
+    const line = "Not sent to AI: looks like it has a key or card number.";
+    const times = (box: { textContent: string | null }) => (box.textContent ?? "").split(line).length - 1;
+    const box = root();
+    drawWindow(box, { items: [], index: 0, heldBack: true });
+    expect(times(box)).toBe(1);
+    expect(box.textContent).not.toContain("All good");
+    const item = { id: "a", original: "go", replacement: "goes", reason: "Verb form.", kind: "correction" as const };
+    for (const view of ["one", "list"] as const) {
+      drawWindow(box, { items: [item], index: 0, view, heldBack: true });
+      expect(times(box)).toBe(1);
+      expect(box.textContent).toContain("Accept");
+    }
+    // One message at a time: a problem already explains the window.
+    drawWindow(box, { items: [], index: 0, heldBack: true, notChecked: "gloss could not reach its server." });
+    expect(times(box)).toBe(0);
+  });
+
   it("says checking instead of all good while text is checked", () => {
     const box = root();
     drawWindow(box, { items: [], index: 0, checking: true });

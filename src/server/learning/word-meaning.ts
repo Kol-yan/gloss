@@ -6,6 +6,7 @@ import { getDb, immediate, type Row } from "../db";
 import { resolveProviderAccess, resolveTextRoute, type ProviderAccess } from "../models/access";
 import { parseModelJson } from "../models/json";
 import { estimateMaxCostMicros, type ChatMessage } from "../models/meta";
+import { mustHoldBack } from "../privacy/secret-filter";
 import { runReservedChat } from "../models/reserved-chat";
 import { WORD_MEANING_ROLE } from "../models/roles";
 
@@ -136,10 +137,12 @@ export async function fillSavedWordMeaning(
       if (attempt > 1) await retryDelay(RETRY_DELAYS_MS[attempt - 2]);
       const expression = readPendingExpression(db, learnerId, expressionId);
       if (!expression) return;
+      if (mustHoldBack(learnerId, [expression.text], db)) return;
+      const sentence = mustHoldBack(learnerId, [expression.sourceSentence], db) ? null : expression.sourceSentence;
 
       let meaning: string;
       try {
-        meaning = await requestMeaning(learnerId, expressionId, attempt, expression, { ...deps, db });
+        meaning = await requestMeaning(learnerId, expressionId, attempt, { text: expression.text, sourceSentence: sentence }, { ...deps, db });
       } catch {
         continue;
       }

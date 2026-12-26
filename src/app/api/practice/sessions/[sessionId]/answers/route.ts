@@ -11,7 +11,8 @@ import {
 import { evaluatePracticeOutput, unavailablePracticeOutput } from "@/server/practice/output-evaluation";
 import { fundingSource, providerAccessForRequest, usesBrowserKey, type ProviderAccess } from "@/server/models/access";
 import { setupMessage } from "@/shared/provider-key-copy";
-import { QuotaExceededError } from "@/server/errors";
+import { HeldBackError, QuotaExceededError } from "@/server/errors";
+import { mustHoldBack } from "@/server/privacy/secret-filter";
 import { localModelProblem, ModelNotConfiguredError } from "@/server/models/errors";
 import { LOCAL_PROBLEM_MESSAGES } from "@/shared/local-model-copy";
 import { TODAY_FREE_CHECKS_USED_UP } from "@/shared/quota-messages";
@@ -26,6 +27,8 @@ export async function POST(request: Request, context: { params: Promise<{ sessio
     } catch (error) {
       return requestBodyErrorResponse(error);
     }
+    // Refused before it is stored or used up, so the task stays open.
+    if (mustHoldBack(learner.id, [input.answer])) throw new HeldBackError();
     let providerAccess: ProviderAccess | undefined;
     try {
       providerAccess = providerAccessForRequest(learner, request);

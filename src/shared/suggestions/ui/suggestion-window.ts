@@ -27,6 +27,7 @@ import {
   type SuggestionView,
 } from "./suggestion-card";
 import { kindOf, shorten } from "./card";
+import { HELD_BACK_MESSAGE } from "../../writing/secrets";
 import { renderStatusLine as renderProblemLine, statusLineFor } from "./status-line";
 
 export type WindowItem = SuggestionView & { id: string };
@@ -51,6 +52,9 @@ export type WindowModel = {
   /** The text was not fully checked: one sentence that says why. The empty
    * window shows it and never claims that all is good. */
   notChecked?: string;
+  /** A sentence stayed out of AI because it has a key or a card number. One
+   * quiet line says so, unless a problem already explains the window. */
+  heldBack?: boolean;
   /** Replaces the note under "All good". */
   emptyText?: string;
   /** The host has list-only sections (statuses, sentences to check, words,
@@ -219,6 +223,10 @@ function appendRefusedWrite(root: Element, item: WindowItem | undefined, model: 
   root.append(line);
 }
 
+function heldBackLine(model: WindowModel): Element[] {
+  return model.heldBack && !model.notChecked ? [el("p", "gs-status gs-held", HELD_BACK_MESSAGE)] : [];
+}
+
 /** The counter row: one button per present kind, the current kind marked,
  * a click jumps to the first suggestion of that kind. */
 export function renderKindCounters(items: readonly WindowItem[], index: number, onJump: (index: number) => void): Element | null {
@@ -246,8 +254,8 @@ function emptyState(model: WindowModel, toggle: () => void): Element {
   box.setAttribute("role", "status");
   if (model.checking) {
     box.append(uiIcon("ring", "gs-ic gs-spin"), el("p", "gs-empty-note", "Checking your text…"));
-  } else if (model.notChecked) {
-    box.append(uiIcon("info", "gs-ic gs-notchecked-ic"), el("p", "gs-empty-note", model.notChecked));
+  } else if (model.notChecked || model.heldBack) {
+    box.append(uiIcon("info", "gs-ic gs-notchecked-ic"), el("p", "gs-empty-note", model.notChecked || HELD_BACK_MESSAGE));
   } else {
     box.append(uiIcon("checkCircle", "gs-ic gs-allgood-ic"), el("p", "gs-allgood", "All good"));
     box.append(el("p", "gs-empty-note", model.emptyText || "No suggestions in this text."));
@@ -338,6 +346,7 @@ export function renderSuggestionWindow(root: Element, model: WindowModel, handle
       }
     });
     if (items.length) root.append(list);
+    root.append(...heldBackLine(model));
     if (typeof handlers.renderExtras === "function") handlers.renderExtras(root);
     appendRefusedWrite(root, items[index], model, handlers);
     handlers.onPreview?.(items[index]?.id ?? null);
@@ -366,6 +375,7 @@ export function renderSuggestionWindow(root: Element, model: WindowModel, handle
   root.append(actions, ...dictionaryLink(item, handlers));
   const counters = renderKindCounters(items, index, select);
   if (counters) root.append(counters);
+  root.append(...heldBackLine(model));
   appendRefusedWrite(root, item, model, handlers);
   handlers.onPreview?.(item.id);
 }
