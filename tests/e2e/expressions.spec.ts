@@ -102,8 +102,24 @@ test("practice now from my words opens the new practice with that word in the ro
 test("the header keeps one line and the word row stays low on a phone", async ({ page }) => {
   await joinAsNewLearner(page);
   await finishOnboardingSetup(page);
+  // The starter words differ from learner to learner, and with a wide system font
+  // a phrase such as "on second thought" takes a line more than a single word.
+  // The measured row holds a word of the test's own, with a meaning longer than
+  // the two lines a row shows.
+  expect(await page.evaluate(async () => (await fetch("/api/expressions/capture", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      text: "resolve",
+      meaning: "to find a solution to a problem or a disagreement, especially one that has gone on for a long time and that nobody else could settle",
+      sentence: "We need to resolve the problem soon.",
+      familiarity: "known_unused",
+    }),
+  })).status)).toBe(200);
   await page.goto("/expressions");
   await expect(page.getByRole("heading", { name: "My words", level: 1 })).toBeVisible();
+  const row = page.getByRole("list", { name: "Your words" }).getByRole("listitem")
+    .filter({ has: page.getByRole("button", { name: /^resolve\b/ }) });
+  await expect(row).toHaveCount(1);
   for (const width of [320, 360, 390, 430]) {
     await page.setViewportSize({ width, height: 844 });
     const header = page.getByRole("banner").first();
@@ -113,8 +129,7 @@ test("the header keeps one line and the word row stays low on a phone", async ({
     expect(await page.evaluate(() => document.documentElement.scrollWidth), `page at ${width}`).toBeLessThanOrEqual(width);
   }
   await page.setViewportSize({ width: 390, height: 844 });
-  // Three lines: the word with its sound, the meaning, the state.
-  const row = page.getByRole("list", { name: "Your words" }).getByRole("listitem").first();
+  // Three parts: the word with its sound, two lines of meaning, the state.
   expect((await row.boundingBox())!.height).toBeLessThan(135);
 });
 

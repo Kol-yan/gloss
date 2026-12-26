@@ -23,12 +23,17 @@ export async function joinAsNewLearner(page: Page): Promise<void> {
 }
 
 // A server-rendered onboarding button can be visible before React attaches its
-// click handler. The history marker is written by the mounted client effect.
+// click handler. The history marker is written by the mounted client effect; it
+// outlives a reload, so the page's own elements have to belong to React as well.
 export async function waitForOnboardingHydration(page: Page): Promise<void> {
   await expect.poll(
     async () => {
       try {
-        return await page.evaluate(() => (window.history.state as { onboarding?: unknown } | null)?.onboarding === true);
+        return await page.evaluate(() => {
+          const content = document.querySelector(".onboarding-window");
+          return (window.history.state as { onboarding?: unknown } | null)?.onboarding === true
+            && content !== null && Object.keys(content).some((key) => key.startsWith("__reactFiber$"));
+        });
       } catch (error) {
         // A redirect can replace the document between polling and evaluation.
         if (error instanceof Error && error.message.includes("Execution context was destroyed")) return false;
