@@ -24,25 +24,23 @@ Checks your English as you type in text fields on any website, and saves words y
 gloss helps you write English you can stand behind, in the places where you already write.
 
 Check as you type
-Write in a supported text field on a website: an email, a comment, a form, or a chat message. gloss checks locally on focus and after edits. Trusted typing can also send changed sentences for detection; flagged sentences are sent for AI proofreading only while the AI tab is open. Red underlines are mistakes. Blue underlines are style notes. Hover or click an underline to see the fix and a short reason, then choose Apply or Dismiss. Apply edits the text the way typing would, so Ctrl+Z undoes it.
+Write in a supported text field on a website: an email, a comment, a form, or a chat message. Spelling, grammar and punctuation are checked inside the extension, without an account or a key. Mistakes get a red underline. Point at one to see the fix, then click the green text to accept it or choose Dismiss.
 
-Save the words you want to learn
-Select a word or a short phrase on any page, right-click, and choose Add to My words. You can add a meaning in your own words right away. Switch on Highlight My words in the toolbar popup to see your saved words marked on the page you are reading; hover one to see its meaning.
-
-Practise on gloss.li
-My words is part of your gloss workspace at gloss.li, where you can practise using your words in short writing and speaking tasks.
-
-No sign-in
-gloss.li starts a free guest workspace for you the first time you open it, and the extension uses it. The free workspace includes a daily number of writing checks; the popup shows how many are left today.
+More with gloss for Mac
+These parts need the free gloss app for Mac running on the same computer, or a gloss server you run yourself:
+- AI suggestions, with your own AI provider key or a local model. A provider may charge you for use.
+- My words: select a word or a short phrase on a page, right-click and choose Add to My words. You can add a meaning in your own words.
+- Highlight My words: a switch in the toolbar popup marks your saved words on the page you are reading.
+The app needs a Mac with Apple silicon and macOS 13.5 or later. Practice with your words opens from the app. Get it at https://gloss.li
 
 You stay in control
-- Turn checks off for one site in the toolbar popup, or for all sites in the settings.
-- Password fields, fields for names, emails, card numbers and one-time codes, and read-only fields are never checked.
+- Turn checks off for one site in the toolbar popup, for good or for an hour, or for all sites in the settings.
+- Password fields, fields for names, emails, card numbers and one-time codes, search boxes and read-only fields are not checked.
 - Highlighting runs only after you switch it on for a page, and the page text never leaves your browser.
 - No page address or page title is sent anywhere.
 
 What gloss sends
-The extension talks only to the gloss server (gloss.li by default, or a server you host yourself). Local Checks stay on your device. For cloud features it sends eligible changed sentences after trusted typing, Learning text when you open Learning and meet its typed-input rules, the words you add, and AI suggestion decisions. Page URLs and titles are not sent. Privacy policy: https://gloss.li/privacy
+Checks inside the extension make no network request. When gloss for Mac or your own server is connected, the extension sends it the sentences you changed, the words you add with the sentence around them, and your choice on AI suggestions. For AI suggestions, the app or server passes text to the AI provider set up there. The whole field is sent only when you choose Check all text. Privacy policy: https://gloss.li/privacy
 
 gloss is open source under the AGPL: https://github.com/Kol-yan/gloss
 ```
@@ -50,7 +48,7 @@ gloss is open source under the AGPL: https://github.com/Kol-yan/gloss
 ## Category
 
 **Productivity › Education.** gloss is a tool for learning to write in English
-(My words, practice). If the review or the owner prefers to be listed next to
+(corrections with reasons, My words). If the review or the owner prefers to be listed next to
 other writing checkers, **Productivity › Tools** fits the checks just as well.
 
 ## Language

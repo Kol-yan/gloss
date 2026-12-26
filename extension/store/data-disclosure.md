@@ -1,8 +1,9 @@
 # Data usage disclosure
 
 Answers for **Privacy practices → Data usage**. The extension connects to the
-gloss server configured in its settings: `https://gloss.li` by default, or a
-self-hosted server the user sets up.
+gloss for Mac app on the same computer, or to a self-hosted server the user sets
+up. Without either, the saved address is `https://gloss.li`, which offers no
+accounts, so only the checks inside the extension work.
 
 ## What the extension does with data
 
