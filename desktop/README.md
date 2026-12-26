@@ -17,7 +17,8 @@ on your computer:
   of the keyboard), speak, and let go. The cleaned-up text (punctuation added,
   fillers removed, your words unchanged) is pasted where you are typing. A
   quick tap starts hands-free recording; tap again to stop. Recordings end at
-  60 seconds. On Windows and Linux, hold **Ctrl+Alt+D** instead.
+  15 minutes by default; choose 5, 15 or 30 minutes under
+  **Settings → Shortcuts**. On Windows and Linux, hold **Ctrl+Alt+D** instead.
 - **Check as you type.** While you type in another app, gloss checks after a
   short pause and shows a small badge with the number of mistakes beside the
   field; a blue dot on it means that only advice waits. Click it to open the
