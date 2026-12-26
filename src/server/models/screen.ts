@@ -497,6 +497,7 @@ export function buildUsageView(learnerId: string, now: Date = new Date(), db: Da
   }
   const totals = new Map<string, Total>();
   const taskTotals = new Map<DailyModelUsage["task"], Total>();
+  const providerTasks = new Map<string, Set<DailyModelUsage["task"]>>();
   const add = <Key>(map: Map<Key, Total>, key: Key, row: DailyModelUsage) => {
     const entry = map.get(key) ?? {
       cost: 0, costUnknown: false, requests: 0, priceUnknown: false,
@@ -519,15 +520,20 @@ export function buildUsageView(learnerId: string, now: Date = new Date(), db: Da
     if (!row.day.startsWith(month)) continue;
     add(totals, row.provider, row);
     add(taskTotals, row.task, row);
+    providerTasks.set(row.provider, (providerTasks.get(row.provider) ?? new Set()).add(row.task));
   }
+  // The person's own server goes by the name they gave it, as in Models.
+  const ownName = totals.has(CUSTOM_PROVIDER)
+    ? listStoredKeys(learnerId, { db }).find((key) => key.provider === CUSTOM_PROVIDER)?.label : null;
   return {
     answeredFromMemory: readMonthlyAnsweredFromMemory(learnerId, month, { db }),
     month,
     rows: [...totals.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([provider, entry]) => ({
       provider,
-      providerName: providerName(provider),
+      providerName: (provider === CUSTOM_PROVIDER && ownName) || providerName(provider),
       costMicros: entry.costUnknown ? null : entry.cost,
       ...prices(entry),
+      tasks: [...providerTasks.get(provider)!].sort(),
     })),
     tasks: (["dictation", "writing", "practice"] as const).flatMap((task) => {
       const entry = taskTotals.get(task);

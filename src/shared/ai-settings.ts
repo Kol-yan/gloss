@@ -141,6 +141,8 @@ export interface AiUsageRow {
   priceUnknown: boolean;
   // Null when older rows recorded only whether a price was missing.
   unpricedRequests: number | null;
+  // What this provider was used for this month. Absent on older servers.
+  tasks?: AiUsageTaskRow["task"][];
 }
 
 // One operation (the role of the call) on one provider, for the month.
