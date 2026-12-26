@@ -273,6 +273,9 @@ desktop/
   (`app_choice.rs`). Terminal programs are put on the list once
   (`terminals.rs`); one you take off stays off the list. Dictation works in all
   of them.
+- **Large texts.** More than 2000 characters that were not typed (a paste, an
+  opened document) are checked on this Mac only, until you press **Check with
+  AI** in the suggestion window.
 - **Dictation.** The default microphone is recorded at its own rate, mixed
   to mono, resampled to 16 kHz and sent to `POST /api/speech/dictate`, the
   route that adds the word-preserving clean-up. (`/api/speech/transcribe` is

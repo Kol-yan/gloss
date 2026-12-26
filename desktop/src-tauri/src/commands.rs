@@ -328,12 +328,14 @@ pub fn complete_auto_check(
     rows: Vec<crate::auto_check::check_projection::CheckRow>,
     fixable_ids: Vec<String>,
     held_back: Option<bool>,
+    ai_waits: Option<bool>,
     skipped: Option<Vec<(usize, usize)>>,
     pending: bool,
 ) {
     let mut projection =
         crate::auto_check::check_projection::CheckProjection::new(rows, fixable_ids, pending, &suggestions);
     projection.held_back = held_back.unwrap_or(false);
+    projection.ai_waits = ai_waits.unwrap_or(false);
     projection.skipped = skipped.unwrap_or_default();
     crate::auto_check::runtime::complete_check_projection(
         token,
@@ -537,9 +539,10 @@ pub fn card_undo() {
 }
 
 /// "Try again" on a status line: forget the lasting problem, check again.
+/// "Check with AI" in the window sends `release` for a text that waited.
 #[tauri::command]
-pub fn status_retry() {
-    crate::auto_check::runtime::retry_after_problem();
+pub fn status_retry(release: Option<bool>) {
+    crate::auto_check::runtime::retry_after_problem(release.unwrap_or(false));
 }
 
 /// The learner asked for the full suggestion list behind the card.

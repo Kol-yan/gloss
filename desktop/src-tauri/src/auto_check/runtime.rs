@@ -66,7 +66,11 @@ enum Event {
     CheckReset {
         generation: u64,
     },
-    RetryCheck,
+    /// `release`: the person pressed "Check with AI", so a large text that
+    /// waited for them goes too.
+    RetryCheck {
+        release: bool,
+    },
     /// The settings webview reported on the check that runs there.
     LocalCheckReported(LocalCheckReport),
     #[cfg(test)]
@@ -148,7 +152,7 @@ impl Event {
             Self::Scrolled => "scroll-wheel",
             Self::CheckProjection { .. } => "check-projection",
             Self::CheckReset { .. } => "check-reset",
-            Self::RetryCheck => "check-retry",
+            Self::RetryCheck { .. } => "check-retry",
             Self::LocalCheckReported(_) => "local-check-report",
             #[cfg(test)]
             Self::Answer { .. } => "local-check-answer",
@@ -1912,8 +1916,11 @@ impl Reader {
                     self.refresh_current_check();
                 }
             }
-            Event::RetryCheck => {
+            Event::RetryCheck { release } => {
                 if let (Some(app), Some(field)) = (self.app(), self.field.as_ref()) {
+                    if release {
+                        let _ = app.emit_to("settings", "automatic-check-release", field.token);
+                    }
                     let _ = app.emit_to("settings", "automatic-check-retry", field.token);
                 }
                 self.refresh_pause_notices();
@@ -3120,6 +3127,7 @@ impl Reader {
             "fixAll": fix_all,
             "failed": failed,
             "checking": self.still_checking(),
+            "aiWaits": self.projection.as_ref().is_some_and(|projection| projection.ai_waits),
             "heldBack": self.projection.as_ref().is_some_and(|projection| projection.held_back),
             "providerPauseUntil": self.provider_pause_until_ms,
             "providerPauseFallbackConfigured": self.provider_pause_fallback_configured,
@@ -5815,6 +5823,7 @@ fn local_check_request(
         authorized,
         origin,
         applied: None,
+        spoken: crate::dictation::just_spoken(),
     })
 }
 
@@ -5849,6 +5858,7 @@ fn headless_local_check_request(
         authorized: Vec::new(),
         origin,
         applied: None,
+        spoken: None,
     })
 }
 
@@ -5888,6 +5898,10 @@ struct LocalCheckRequest {
     /// instead of arming a new model dispatch. Local checks still run.
     #[serde(skip_serializing_if = "Option::is_none")]
     applied: Option<LocalCheckApplied>,
+    /// What was dictated in the last moments: the person's own words, however
+    /// many of them appear in the field at once.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    spoken: Option<String>,
 }
 
 /// The write-back behind a local check request: `before` is the whole
@@ -6176,9 +6190,10 @@ pub fn note_provider_pause(retry_at_ms: u64, fallback_configured: Option<bool>) 
 }
 
 /// "Try again" on a lasting problem: forget it and check the field again.
-pub fn retry_after_problem() {
+/// "Check with AI" does the same with `release`, for a text that waited.
+pub fn retry_after_problem(release: bool) {
     crate::problem::clear();
-    send(Event::RetryCheck);
+    send(Event::RetryCheck { release });
 }
 
 /// Re-reads the setting after it changed in the settings window.

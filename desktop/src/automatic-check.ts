@@ -29,6 +29,8 @@ export const LOCAL_CHECK_EVENT = "automatic-local-check";
 export const CHECK_RESET_EVENT = "automatic-check-reset";
 export const CHECK_DETACH_EVENT = "automatic-check-detach";
 export const CHECK_RETRY_EVENT = "automatic-check-retry";
+/** Comes before a retry when the person pressed "Check with AI". */
+export const CHECK_RELEASE_EVENT = "automatic-check-release";
 export const CHECK_DISMISSED_EVENT = "automatic-check-dismissed";
 
 /** One local check request. `generation` is the field session; `elapsedMs`
@@ -55,6 +57,8 @@ export type LocalCheckRequest = {
   text: string;
   elapsedMs: number;
   applied?: LocalCheckApplied;
+  /** What was dictated in the last moments. */
+  spoken?: string;
   /** Why Rust asked for this check, decided where the field and text
    * change are known. Absent on older readers: the scope then falls back
    * to telling a refocus from a text change itself. */
@@ -68,7 +72,7 @@ export type LocalCheckRequest = {
 export function parseLocalCheckRequest(payload: unknown): LocalCheckRequest | null {
   if (typeof payload !== "object" || payload === null) return null;
   const request = payload as Record<string, unknown>;
-  const { token, generation, text, elapsedMs, caret, textEpoch, authorized, origin, applied } = request;
+  const { token, generation, text, elapsedMs, caret, textEpoch, authorized, origin, applied, spoken } = request;
   if (!Number.isSafeInteger(token) || !Number.isSafeInteger(generation)) return null;
   if (typeof text !== "string" || typeof elapsedMs !== "number" || !Number.isFinite(elapsedMs) || elapsedMs < 0) return null;
   if (origin !== undefined && origin !== "focus" && origin !== "typing") return null;
@@ -82,6 +86,7 @@ export function parseLocalCheckRequest(payload: unknown): LocalCheckRequest | nu
         || !Number.isSafeInteger(candidate.occurrence)
         || (candidate.occurrence as number) < 0;
     }))) return null;
+  if (spoken !== undefined && typeof spoken !== "string") return null;
   if (applied !== undefined && !parseApplied(applied, text)) return null;
   return {
     token: token as number,
@@ -89,6 +94,7 @@ export function parseLocalCheckRequest(payload: unknown): LocalCheckRequest | nu
     text,
     elapsedMs,
     ...(applied === undefined ? {} : { applied: applied as LocalCheckApplied }),
+    ...(spoken === undefined ? {} : { spoken }),
     ...(origin === undefined ? {} : { origin: origin as CheckOrigin }),
     ...(caret === undefined ? {} : { caret }),
     ...(textEpoch === undefined ? {} : { textEpoch: textEpoch as number }),
@@ -605,6 +611,8 @@ export type CompleteAutoCheckArgs = {
   fixableIds: string[];
   /** A sentence stays out of AI because it has a key or a card number. */
   heldBack: boolean;
+  /** A large text that was not typed waits for "Check with AI". */
+  aiWaits: boolean;
   /** [start, end] of every part where a learned word does not count: code, quoted words, other languages. */
   skipped: Array<[number, number]>;
   pending: boolean;
@@ -942,6 +950,7 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): {
       rows: projection.rows,
       fixableIds: projection.fixableIds.filter((id) => target.verified.has(id)),
       heldBack: session.holdsBack(text),
+      aiWaits: session.waitsForPerson(text),
       skipped: notOwnUse(text).map(({ start, end }) => [start, end]),
       pendingRanges,
     }, nextPublishSequence());
@@ -1250,6 +1259,8 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): {
     // local check below still runs for the new text.
     const epoch = request.textEpoch ?? 0;
     if (epoch > target.epoch) adoptEpoch(target, epoch);
+    session.observe(String(request.token), request.text,
+      request.applied ? "fix" : request.spoken === undefined ? undefined : { spoken: request.spoken });
     if (request.applied && epoch === target.epoch) session.derive(request.applied.before, request.text, request.applied.edits);
     const typing = !request.applied && (request.origin === "typing" ? textChanged || newGrant : request.origin === undefined && !focused && textChanged);
     const focus = !typing && (request.applied !== undefined || request.origin === "focus" || (request.origin === undefined && focused));
@@ -1348,6 +1359,9 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): {
     }),
     listenSafely(CHECK_RESET_EVENT, onReset),
     listenSafely(CHECK_DETACH_EVENT, onDetach),
+    listenSafely(CHECK_RELEASE_EVENT, (token) => {
+      if (scope?.attached && scope.token === token && scope.text !== null) session.letThrough(scope.text);
+    }),
     listenSafely(CHECK_RETRY_EVENT, (token) => {
       if (scope?.attached && scope.token === token && scope.text !== null) {
         // A deliberate retry of this exact scope: it re-authorizes the

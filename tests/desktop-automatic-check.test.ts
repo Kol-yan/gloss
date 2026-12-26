@@ -247,11 +247,12 @@ describe("complete_auto_check arguments", () => {
       rows: [],
       fixableIds: ["s-1"],
       heldBack: false,
+      aiWaits: false,
       skipped: [],
     };
     const idle = completeAutoCheckArgs({ ...base, pendingRanges: [] }, 7);
     expect(Object.keys(idle).sort()).toEqual(
-      ["fixableIds", "generation", "heldBack", "localSuggestions", "pending", "rows", "sequence", "skipped", "suggestions", "text", "token"],
+      ["aiWaits", "fixableIds", "generation", "heldBack", "localSuggestions", "pending", "rows", "sequence", "skipped", "suggestions", "text", "token"],
     );
     expect(idle.pending).toBe(false);
     expect(idle.sequence).toBe(7);

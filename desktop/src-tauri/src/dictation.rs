@@ -800,6 +800,20 @@ fn take_generation<T>(slot: &mut Option<(u64, T)>, generation: u64) -> Option<T>
     }
 }
 
+/// The last dictated text and when it was written into a field.
+static SPOKEN: std::sync::Mutex<Option<(String, Instant)>> = std::sync::Mutex::new(None);
+const SPOKEN_FOR: Duration = Duration::from_secs(30);
+
+/// The text dictated a moment ago. The check then knows that it was spoken,
+/// not pasted. An older one is dropped.
+pub fn just_spoken() -> Option<String> {
+    let mut spoken = lock(&SPOKEN);
+    if spoken.as_ref().is_some_and(|(_, at)| at.elapsed() > SPOKEN_FOR) {
+        *spoken = None;
+    }
+    spoken.as_ref().map(|(text, _)| text.clone())
+}
+
 fn store_delivery_target(
     state: &AppState,
     generation: u64,
@@ -945,6 +959,8 @@ impl runtime::StreamSink for AppStreamSink {
             return DeliveryOutcome::Suppressed { reason: selection::CopyReason::Cancelled };
         }
         let state = self.app.state::<AppState>();
+        // Before the paste: the reader can see the new text at once.
+        *lock(&SPOKEN) = Some((text.to_owned(), Instant::now()));
         let outcome = selection::deliver_to_target_cancellable(
             state.platform.as_ref(),
             self.target.as_ref(),

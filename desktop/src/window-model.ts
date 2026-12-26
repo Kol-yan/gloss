@@ -23,6 +23,8 @@ export type MacCompactModel = ProblemView & {
   checking?: boolean;
   /** A sentence stays out of AI because it has a key or a card number. */
   heldBack?: boolean;
+  /** A large text that was not typed waits for "Check with AI". */
+  aiWaits?: boolean;
   index: number;
   total: number;
   counts?: { checks: number; ai: number; learning: number };

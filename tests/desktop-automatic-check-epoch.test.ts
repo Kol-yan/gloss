@@ -147,7 +147,8 @@ describe("ambient sends at a positive epoch", () => {
     const sentences = Array.from({ length: 501 }, (_, index) => `W${index.toString().padStart(3, "0")} I go.`);
     const hidden = sentences.join(" ");
     expect(hidden.length).toBeLessThan(6000);
-    h.emit(LOCAL_CHECK_EVENT, request({ text: hidden, textEpoch: 1 }));
+    // The last sentence is typed; the rest was there and waits for the person.
+    h.emit(LOCAL_CHECK_EVENT, request({ text: sentences.slice(0, 500).join(" "), textEpoch: 1 }));
     await h.flush();
     h.runTimers();
     await h.flush();

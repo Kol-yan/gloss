@@ -149,6 +149,7 @@ export function createCompactWindow(env: CompactEnv): CompactWindow {
       sendDecision("undo", "card_undo");
       status = shown;
     },
+    onCheckAi: () => void env.send("status_retry", { release: true }),
     onIndex: (next) => {
       index = next;
       selectedId = model?.items[next]?.id ?? null;
@@ -189,6 +190,7 @@ export function createCompactWindow(env: CompactEnv): CompactWindow {
       failedId: model.failed ?? undefined,
       notChecked: windowStatus(model)?.reason,
       heldBack: model.heldBack === true,
+      aiWaits: model.aiWaits === true,
     }, undoable ? handlers : { ...handlers, onUndo: undefined });
     appendWindowStatus(env.host, model, env.send);
     markDragRegion(env.host);
