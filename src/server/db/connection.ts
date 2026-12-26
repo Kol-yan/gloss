@@ -3,7 +3,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { getConfig, isEmbeddedLocalModeActive } from "../config";
 import { SERVER_VERSION } from "../version";
-import { backUpDatabase } from "./backup";
+import { backUpDatabase, expireOldBackups } from "./backup";
 import { migrate, refuseNewerDatabase } from "./migrate";
 import { runImmediate } from "./transaction";
 
@@ -46,6 +46,7 @@ export function openDatabase(filePath: string, { migrationsDir, backupVersion }:
           ? undefined
           : (lastApplied) => backUpDatabase(resolved, backupVersion, lastApplied),
       });
+      if (!isMemory && backupVersion !== undefined) expireOldBackups(resolved);
       return db;
     } catch (error) {
       db.close();

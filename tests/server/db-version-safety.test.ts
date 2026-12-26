@@ -1,4 +1,4 @@
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, chmodSync, utimesSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, chmodSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -188,6 +188,85 @@ describe("an update of an existing database", () => {
     expect(backups()).toEqual([]);
   });
 
+  it("expires an old automatic copy after a successful no-op embedded open", () => {
+    seed();
+    const expired = path.join(dir, "glossy-before-8.0.0-0042.db");
+    writeFileSync(expired, "old automatic copy");
+    const old = (Date.now() - 8 * 24 * 60 * 60 * 1000) / 1000;
+    utimesSync(expired, old, old);
+
+    openEmbedded().close();
+
+    expect(existsSync(expired)).toBe(false);
+  });
+
+  it("keeps an automatic copy just inside the seven-day age limit", () => {
+    seed();
+    const recent = path.join(dir, "glossy-before-8.0.0-0042.db");
+    writeFileSync(recent, "recent automatic copy");
+    const insideLimit = (Date.now() - 7 * 24 * 60 * 60 * 1000 + 60_000) / 1000;
+    utimesSync(recent, insideLimit, insideLimit);
+
+    openEmbedded().close();
+
+    expect(existsSync(recent)).toBe(true);
+  });
+
+  it("expires only regular automatic copies for this database", () => {
+    seed();
+    const old = (Date.now() - 8 * 24 * 60 * 60 * 1000) / 1000;
+    const expired = path.join(dir, "glossy-before-8.0.0-0042.db");
+    const wrongName = path.join(dir, "glossy-before-manual-0042.db");
+    const wrongDatabase = path.join(dir, "other-before-8.0.0-0042.db");
+    const directory = path.join(dir, "glossy-before-8.0.0-0043.db");
+    const symlinkTarget = path.join(dir, "manual-target.db");
+    const symlink = path.join(dir, "glossy-before-8.0.0-0044.db");
+    writeFileSync(expired, "expired automatic copy");
+    writeFileSync(wrongName, "manual file");
+    writeFileSync(wrongDatabase, "copy for another database");
+    mkdirSync(directory);
+    writeFileSync(symlinkTarget, "manual target");
+    symlinkSync(symlinkTarget, symlink);
+    for (const target of [expired, wrongName, wrongDatabase, directory, symlinkTarget]) {
+      utimesSync(target, old, old);
+    }
+
+    openEmbedded().close();
+
+    expect(existsSync(expired)).toBe(false);
+    expect(existsSync(wrongName)).toBe(true);
+    expect(existsSync(wrongDatabase)).toBe(true);
+    expect(lstatSync(directory).isDirectory()).toBe(true);
+    expect(lstatSync(symlink).isSymbolicLink()).toBe(true);
+    expect(existsSync(symlinkTarget)).toBe(true);
+  });
+
+  it("does not expire old copies on a hosted database open", () => {
+    seed();
+    const oldCopy = path.join(dir, "glossy-before-8.0.0-0042.db");
+    writeFileSync(oldCopy, "old automatic copy");
+    const old = (Date.now() - 8 * 24 * 60 * 60 * 1000) / 1000;
+    utimesSync(oldCopy, old, old);
+
+    track(openDatabase(file, { migrationsDir: migrations })).close();
+
+    expect(existsSync(oldCopy)).toBe(true);
+  });
+
+  it("does not expire old copies when an embedded migration fails", () => {
+    seed();
+    const oldCopy = path.join(dir, "glossy-before-8.0.0-0042.db");
+    writeFileSync(oldCopy, "old automatic copy");
+    const old = (Date.now() - 8 * 24 * 60 * 60 * 1000) / 1000;
+    utimesSync(oldCopy, old, old);
+    addMigration("0900_broken.sql", "CREATE TABLE next_feature (id TEXT); SELECT * FROM missing_table;");
+
+    expect(() => openEmbedded()).toThrow(/missing_table/);
+
+    expect(existsSync(oldCopy)).toBe(true);
+    expect(backups()).toHaveLength(2);
+  });
+
   it("keeps the last three copies and touches no other file", () => {
     seed();
     writeFileSync(path.join(dir, "glossy-mine.db"), "mine");
@@ -195,7 +274,8 @@ describe("an update of an existing database", () => {
       addMigration(`090${step}_next.sql`, `CREATE TABLE next_${step} (id TEXT);`);
       openEmbedded(`1.${step}.0`).close();
       const made = backups().find((name) => name.includes(`-1.${step}.0-`))!;
-      utimesSync(path.join(dir, made), 1_000 + step, 1_000 + step);
+      const recent = (Date.now() - (KEPT_BACKUPS + 2 - step) * 60 * 1000) / 1000;
+      utimesSync(path.join(dir, made), recent, recent);
     }
     expect(backups()).toEqual(["glossy-before-1.2.0-0901.db", "glossy-before-1.3.0-0902.db", "glossy-before-1.4.0-0903.db"]);
     expect(existsSync(path.join(dir, "glossy-mine.db"))).toBe(true);
@@ -215,6 +295,21 @@ describe("an update of an existing database", () => {
 
   it("reports a missing source as a failed copy", () => {
     expect(() => backUpDatabase(path.join(dir, "absent.db"), "1.0.0", "0001_init.sql")).toThrow(DatabaseBackupError);
+  });
+
+  it("reports a backup failure and leaves a directory at the draft path alone", () => {
+    seed();
+    addMigration("0900_next.sql", "CREATE TABLE next_feature (id TEXT);");
+    const occupied = path.join(dir, `glossy-before-9.9.9-alpha.1-${latest().slice(0, 4)}.db.partial`);
+    mkdirSync(occupied);
+    const marker = path.join(occupied, "marker");
+    writeFileSync(marker, "keep");
+
+    expect(() => openEmbedded()).toThrow(DatabaseBackupError);
+    expect(readFileSync(marker, "utf8")).toBe("keep");
+    const db = track(new DatabaseSync(file));
+    expect(names(db)).not.toContain("0900_next.sql");
+    expectLearnerData(db);
   });
 });
 
