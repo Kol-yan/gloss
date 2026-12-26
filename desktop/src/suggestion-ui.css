@@ -161,6 +161,7 @@ button.gs-fix:disabled { cursor: default; opacity: .65; }
 .gs-section-text { min-width: 0; color: var(--gs-ink); overflow-wrap: anywhere; }
 .gs-pill { align-self: flex-start; border: 1px solid var(--gs-accent); border-radius: 999px; padding: 4px 12px; background: var(--gs-accent);
   color: var(--gs-on-accent); font-size: 12px; font-weight: 600; }
+.gs-empty .gs-pill { align-self: center; }
 .gs-pill:disabled { opacity: .6; cursor: default; }
 .gs-badge { position: relative; display: grid; place-items: center; width: 28px; height: 28px; padding: 0; border-radius: 50%;
   background: var(--gs-badge); border: 2px solid var(--gs-brand); box-shadow: 0 1px 3px rgb(32 49 57 / .18); cursor: pointer; font: 700 13px/1 var(--gs-font); }

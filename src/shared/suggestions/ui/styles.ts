@@ -253,6 +253,7 @@ export const SUGGESTION_UI_CSS = [
   ".gs-section-text { min-width: 0; color: var(--gs-ink); overflow-wrap: anywhere; }",
   ".gs-pill { align-self: flex-start; border: 1px solid var(--gs-accent); border-radius: 999px; padding: 4px 12px; background: var(--gs-accent);",
   "  color: var(--gs-on-accent); font-size: 12px; font-weight: 600; }",
+  ".gs-empty .gs-pill { align-self: center; }",
   ".gs-pill:disabled { opacity: .6; cursor: default; }",
   // The round field badge: count, all good, checking.
   ".gs-badge { position: relative; display: grid; place-items: center; width: 28px; height: 28px; padding: 0; border-radius: 50%;",

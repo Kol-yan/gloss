@@ -55,6 +55,8 @@ export type WindowModel = {
   /** A sentence stayed out of AI because it has a key or a card number. One
    * quiet line says so, unless a problem already explains the window. */
   heldBack?: boolean;
+  /** A large text that was not typed waits: the window offers "Check with AI". */
+  aiWaits?: boolean;
   /** Replaces the note under "All good". */
   emptyText?: string;
   /** The host has list-only sections (statuses, sentences to check, words,
@@ -68,6 +70,8 @@ export type WindowHandlers = {
   onAccept?: (id: string, replacement?: string) => void;
   onDismiss?: (id: string) => void;
   onUndo?: () => void;
+  /** The person asks for AI on a text that waits. */
+  onCheckAi?: () => void;
   /** The selected index changed (arrows, counters, list rows). Without this
    * handler the window re-renders itself. */
   onIndex?: (index: number) => void;
@@ -227,6 +231,17 @@ function heldBackLine(model: WindowModel): Element[] {
   return model.heldBack && !model.notChecked ? [el("p", "gs-status gs-held", HELD_BACK_MESSAGE)] : [];
 }
 
+/** A problem comes first: with one the button would only repeat it. */
+function checkAiButton(model: WindowModel, handlers: WindowHandlers, look: "gs-pill" | "gs-link" = "gs-link"): Element[] {
+  if (!model.aiWaits || model.notChecked || typeof handlers.onCheckAi !== "function") return [];
+  const button = actionButton(look, "Check with AI", () => handlers.onCheckAi?.(), { "data-focus": "check-waiting" });
+  if (look === "gs-pill") return [button];
+  // Beside a suggestion it stays quiet: Accept is the main action there.
+  const row = el("div", "gs-links");
+  row.append(button);
+  return [row];
+}
+
 /** The counter row: one button per present kind, the current kind marked,
  * a click jumps to the first suggestion of that kind. */
 export function renderKindCounters(items: readonly WindowItem[], index: number, onJump: (index: number) => void): Element | null {
@@ -249,13 +264,16 @@ export function renderKindCounters(items: readonly WindowItem[], index: number, 
   return row;
 }
 
-function emptyState(model: WindowModel, toggle: () => void): Element {
+function emptyState(model: WindowModel, handlers: WindowHandlers, toggle: () => void): Element {
+  const checkAi = checkAiButton(model, handlers, "gs-pill");
   const box = el("div", "gs-empty");
   box.setAttribute("role", "status");
   if (model.checking) {
     box.append(uiIcon("ring", "gs-ic gs-spin"), el("p", "gs-empty-note", "Checking your text…"));
   } else if (model.notChecked || model.heldBack) {
-    box.append(uiIcon("info", "gs-ic gs-notchecked-ic"), el("p", "gs-empty-note", model.notChecked || HELD_BACK_MESSAGE));
+    box.append(uiIcon("info", "gs-ic gs-notchecked-ic"), el("p", "gs-empty-note", model.notChecked || HELD_BACK_MESSAGE), ...checkAi);
+  } else if (checkAi.length > 0) {
+    box.append(uiIcon("sparkle", "gs-ic gs-notchecked-ic"), ...checkAi);
   } else {
     box.append(uiIcon("checkCircle", "gs-ic gs-allgood-ic"), el("p", "gs-allgood", "All good"));
     box.append(el("p", "gs-empty-note", model.emptyText || "No suggestions in this text."));
@@ -300,7 +318,7 @@ export function renderSuggestionWindow(root: Element, model: WindowModel, handle
   root.append(header(handlers));
   if (!items.length && view === "one") {
     if (model.status) root.append(renderStatusLine(model.status, handlers.onUndo));
-    root.append(emptyState(model, toggle));
+    root.append(emptyState(model, handlers, toggle));
     handlers.onPreview?.(null);
     return;
   }
@@ -346,7 +364,7 @@ export function renderSuggestionWindow(root: Element, model: WindowModel, handle
       }
     });
     if (items.length) root.append(list);
-    root.append(...heldBackLine(model));
+    root.append(...heldBackLine(model), ...checkAiButton(model, handlers));
     if (typeof handlers.renderExtras === "function") handlers.renderExtras(root);
     appendRefusedWrite(root, items[index], model, handlers);
     handlers.onPreview?.(items[index]?.id ?? null);
@@ -375,7 +393,7 @@ export function renderSuggestionWindow(root: Element, model: WindowModel, handle
   root.append(actions, ...dictionaryLink(item, handlers));
   const counters = renderKindCounters(items, index, select);
   if (counters) root.append(counters);
-  root.append(...heldBackLine(model));
+  root.append(...heldBackLine(model), ...checkAiButton(model, handlers));
   appendRefusedWrite(root, item, model, handlers);
   handlers.onPreview?.(item.id);
 }

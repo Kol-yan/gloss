@@ -587,6 +587,28 @@ describe("suggestion window empty state", () => {
     expect(times(box)).toBe(0);
   });
 
+  it("offers Check with AI for a large text that waits, and never says that all is good", () => {
+    const box = root();
+    let asked = 0;
+    const buttons = () => box.queryAll("button").filter((button) => button.textContent === "Check with AI");
+    const handlers = { onCheckAi: () => { asked += 1; } };
+    drawWindow(box, { items: [], index: 0, aiWaits: true }, handlers);
+    expect(buttons()).toHaveLength(1);
+    expect(box.textContent).not.toContain("All good");
+    buttons()[0].fire("click");
+    expect(asked).toBe(1);
+    const item = { id: "a", original: "go", replacement: "goes", reason: "Verb form.", kind: "correction" as const };
+    for (const view of ["one", "list"] as const) {
+      drawWindow(box, { items: [item], index: 0, view, aiWaits: true }, handlers);
+      expect(buttons()).toHaveLength(1);
+    }
+    // A problem has its own action.
+    drawWindow(box, { items: [], index: 0, aiWaits: true, notChecked: "gloss could not reach its server." }, handlers);
+    expect(buttons()).toHaveLength(0);
+    drawWindow(box, { items: [], index: 0, aiWaits: true, checking: true }, handlers);
+    expect(buttons()).toHaveLength(0);
+  });
+
   it("says checking instead of all good while text is checked", () => {
     const box = root();
     drawWindow(box, { items: [], index: 0, checking: true });
