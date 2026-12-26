@@ -12,10 +12,8 @@ export const MAC_APP_GENERAL_URL = "gloss://settings/general";
 export const MAC_APP_PRESENCE_URL = "http://127.0.0.1:47931/";
 // Answers only in an app that has the link in lib/native-link.mjs.
 const MAC_APP_LINK_URL = "http://127.0.0.1:47931/browser-link";
-// Public page behind the "Get it" link shown when the Mac app is missing.
-// The repository has no dedicated Mac download URL; this reuses the existing
-// public homepage so the link is never invented. Confirm the final address.
-export const MAC_APP_DOWNLOAD_URL = "https://gloss.li";
+// Every "Get gloss for Mac" leads here: the download and the one step macOS needs.
+export const MAC_APP_DOWNLOAD_URL = "https://gloss.li/install#mac";
 
 const MAC_APP_PRESENCE_TIMEOUT_MS = 800;
 const STARTUP_PROBE_TIMEOUT_MS = 250;

@@ -213,7 +213,7 @@
     }, ms);
   }
 
-  const ACTION_LABELS = { options: "Open settings", app: "Open gloss" };
+  const ACTION_LABELS = { options: "Open settings", app: "Open gloss", "get-mac": "Get gloss for Mac" };
 
   // `handlers.open(target)` opens a gloss page or the settings;
   // `handlers.saveMeaning(word, meaning)` resolves to true when saved.

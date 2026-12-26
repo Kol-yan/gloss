@@ -22,7 +22,12 @@ function isThisComputer(origin) {
   }
 }
 
-export function accountLines(status) {
+/** @param {any} status @param {boolean} [checksOn] The browser-wide switch of the popup. */
+export function accountLines(status, checksOn = true) {
+  if (status?.error === "no_app") {
+    const needed = "AI and My words need gloss for Mac.";
+    return { text: checksOn ? "Spelling and grammar work." : needed, note: checksOn ? needed : "", openApp: false, getMac: true };
+  }
   if (!status?.ok) {
     return {
       text: status?.starting === true ? "Reconnecting to gloss for Mac…" : ACCOUNT_ERRORS[status?.error] ?? "gloss is not available right now. Please try again.",

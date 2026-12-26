@@ -12,6 +12,7 @@ import {
 import { createApi, isLoopbackOrigin } from "./lib/api.mjs";
 import { extensionVersion } from "./lib/compat.mjs";
 import {
+  MAC_APP_DOWNLOAD_URL,
   MAC_APP_GENERAL_URL,
   MAC_APP_PROVIDERS_URL,
   MAC_APP_WRITING_FALLBACK_URL,
@@ -23,7 +24,7 @@ import {
 import { markDismissedFindings, writeDismissedFindings } from "./lib/dismissals.mjs";
 import { readDictionaryWords, syncDictionary, writeDictionaryWordOperation } from "./lib/dictionary.mjs";
 import { createNativeLink } from "./lib/native-link.mjs";
-import { createRouter, saveToast, selectionToast } from "./lib/router.mjs";
+import { checkToast, createRouter, saveToast, selectionToast } from "./lib/router.mjs";
 import {
   DEFAULT_SETTINGS,
   normalizeSite,
@@ -175,6 +176,24 @@ function appClosed(answer) {
     ? { ...answer, error: "app_closed" } : answer;
 }
 
+// Why the Mac app cannot do what was asked, or null when its engine answers. The
+// default address has no editor and no accounts, so without the app there is
+// nothing to open. A server the learner chose never needs the app.
+async function macAppProblem() {
+  const { appOrigin } = await readStoredSettings();
+  if (appOrigin !== DEFAULT_ORIGIN) return null;
+  const { origin, problem } = await currentEngine();
+  if (origin) return null;
+  return problem ?? (macLink.waitingForApp() ? "app_closed" : "no_app");
+}
+
+// "Sign in" and "not answering" mean one thing without the app: it is missing.
+async function appMissing(answer) {
+  return !answer?.ok && ["signed_out", "unavailable", "unreachable"].includes(answer?.error)
+    && await macAppProblem().catch(() => null) === "no_app"
+    ? { ...answer, error: "no_app" } : answer;
+}
+
 async function whoIsAsking(context) {
   return appClosed(await serverApi.me(context));
 }
@@ -314,14 +333,23 @@ async function openSettings(target = "settings") {
 }
 
 async function openApp(path) {
+  if (await macAppProblem() === "no_app") {
+    await ext.tabs.create({ url: MAC_APP_DOWNLOAD_URL });
+    return;
+  }
   const { appOrigin } = await getSettingsWithDiscovery();
   if (!appOrigin) return showOptions();
   await ext.tabs.create({ url: `${appOrigin}${path}` });
 }
 
-async function openSelection(info) {
+async function openSelection(info, tab) {
   if (normalizeSelection(info.selectionText) === null) return;
   try {
+    const problem = await macAppProblem();
+    if (problem) {
+      await notify(tab, checkToast(problem));
+      return;
+    }
     const { appOrigin } = await getSettingsWithDiscovery();
     const origin = parseAppOrigin(appOrigin);
     if (!origin) {
@@ -348,12 +376,13 @@ const PROBLEM_ICONS = {
 // a short badge on the toolbar button instead.
 async function notify(tab, toast) {
   if (!tab || tab.id === undefined || tab.id < 0) return;
+  const done = toast.tone !== "error" && !toast.action;
   try {
     await ext.tabs.sendMessage(tab.id, { type: "toast", toast }, { frameId: 0 });
   } catch {
     try {
-      await ext.action.setBadgeBackgroundColor({ tabId: tab.id, color: toast.tone === "error" ? "#a03a26" : "#0a665f" });
-      await ext.action.setBadgeText({ tabId: tab.id, text: toast.tone === "error" ? "!" : "✓" });
+      await ext.action.setBadgeBackgroundColor({ tabId: tab.id, color: done ? "#0a665f" : "#a03a26" });
+      await ext.action.setBadgeText({ tabId: tab.id, text: done ? "✓" : "!" });
       await ext.action.setTitle({ tabId: tab.id, title: toast.text });
       setTimeout(() => {
         ext.action.setBadgeText({ tabId: tab.id, text: "" }).catch(() => undefined);
@@ -386,7 +415,7 @@ async function addSelection(info, tab) {
   }
   const result = await api.saveWord(prepared.text, undefined, undefined, sentence);
   if (result.ok) router.forgetWords();
-  await notify(tab, saveToast(appClosed(result), prepared.text));
+  await notify(tab, saveToast(await appMissing(appClosed(result)), prepared.text));
 }
 
 async function respond(message, sender) {
@@ -458,6 +487,7 @@ async function respond(message, sender) {
     else if (message.target === "settings") await openSettings();
     else if (message.target === "fallback") await openSettings("fallback");
     else if (message.target === "mac") await openSettings("mac");
+    else if (message.target === "get-mac") await ext.tabs.create({ url: MAC_APP_DOWNLOAD_URL });
     else if (message.target === "app") await openApp("/");
     else if (message.target === "sign-in") await openApp("/onboarding");
     else if (message.target === "words") await openApp("/words");
@@ -469,8 +499,11 @@ async function respond(message, sender) {
     return { ok: true };
   }
   const answer = await router.handle(message, sender);
-  return message?.type === "status" && answer?.error === "app_closed" && macLink.starting()
-    ? { ...answer, starting: true } : answer;
+  // The panel in a page keeps the codes it knows; the popup and the settings
+  // page say that the app is missing.
+  if (message?.type !== "status") return answer;
+  if (answer?.error === "app_closed" && macLink.starting()) return { ...answer, starting: true };
+  return extensionPage(sender) ? appMissing(answer) : answer;
 }
 
 function extensionPage(sender) {
@@ -559,7 +592,7 @@ ext.runtime.onInstalled.addListener(() => void startInOpenTabs().catch(() => und
 ext.runtime.onStartup?.addListener(createMenus);
 ext.contextMenus.onClicked.addListener((info, tab) => {
   if (info.menuItemId === ADD_MENU_ID) void addSelection(info, tab).catch(() => undefined);
-  else if (info.menuItemId === MENU_ID) void openSelection(info);
+  else if (info.menuItemId === MENU_ID) void openSelection(info, tab).catch(() => undefined);
 });
 // sendResponse with `return true` works in every browser; a returned
 // promise is not honored everywhere.

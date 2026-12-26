@@ -191,7 +191,7 @@ describe("AI tab without a key", () => {
     expect(resolveSettingsTarget({ appWasRunning: false, appStarted: true })).toBe("mac-app");
     expect(resolveSettingsTarget({ appWasRunning: false, appStarted: false })).toBe("extension-page");
     // The settings page carries the one-line Mac note with a public link.
-    expect(MAC_APP_DOWNLOAD_URL).toBe("https://gloss.li");
+    expect(MAC_APP_DOWNLOAD_URL).toBe("https://gloss.li/install#mac");
     const options = readFileSync("extension/options.html", "utf8");
     expect(options).toContain("gloss</span> for Mac");
     expect(options).toContain("Get it");

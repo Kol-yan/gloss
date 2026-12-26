@@ -65,6 +65,7 @@ const SAVE_ERRORS = {
   unreachable: { text: "Could not reach your gloss server. Check that it is running." },
   signed_out: { text: "The word was not saved. Open gloss in this browser first, then add it again.", action: "app" },
   app_closed: { text: "The word was not saved. Open gloss for Mac, then add it again." },
+  no_app: { text: "Saving a word needs gloss for Mac.", action: "get-mac" },
   invalid: { text: "Select a word or a short phrase to add." },
 };
 
@@ -81,6 +82,13 @@ export function saveToast(result, word) {
   return known
     ? { tone: "error", ...known }
     : { tone: "error", text: "Could not save the word. Please try again." };
+}
+
+// What the page shows when "Check with gloss" has no editor to open: `error` is
+// "no_app", "app_closed" or an update message.
+export function checkToast(error) {
+  if (error === "no_app") return { tone: "info", text: "Checking a selection needs gloss for Mac.", action: "get-mac" };
+  return { tone: "info", text: UPDATE_MESSAGES[error] ?? "Open gloss for Mac, then check the selection again." };
 }
 
 export function selectionToast(reason) {

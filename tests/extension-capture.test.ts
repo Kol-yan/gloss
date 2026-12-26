@@ -188,6 +188,7 @@ describe("extension background wiring", () => {
     vi.stubGlobal("chrome", {
       runtime: {
         id: "gloss-extension",
+        getURL: (file: string) => `chrome-extension://gloss-extension/${file}`,
         lastError: undefined,
         openOptionsPage: openOptions,
         getManifest: () => ({ content_scripts: [{ js: ["content/words.js", "content/main.js"] }] }),
@@ -242,6 +243,49 @@ describe("extension background wiring", () => {
     await vi.waitFor(() => expect(createTab).toHaveBeenCalledOnce());
     expect(createTab.mock.calls[0][0]).toEqual({ url: "http://localhost:13320/#text=A+sample" });
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  const noServer = () => get.mockImplementation(async (defaults: Record<string, unknown>) => ({ ...defaults }));
+
+  it("stays on the page and offers the Mac app when Check with gloss has nowhere to go", async () => {
+    noServer();
+    clicked({ menuItemId: MENU_ID, selectionText: "A private sample", pageUrl: tab.url }, tab);
+    await vi.waitFor(() => expect(sendToTab).toHaveBeenCalledOnce());
+    expect(sendToTab.mock.calls[0]).toEqual([7, {
+      type: "toast",
+      toast: { tone: "info", text: "Checking a selection needs gloss for Mac.", action: "get-mac" },
+    }, { frameId: 0 }]);
+    expect(createTab).not.toHaveBeenCalled();
+    onMessage({ type: "open", target: "get-mac" }, { id: "gloss-extension" }, vi.fn());
+    await vi.waitFor(() => expect(createTab).toHaveBeenCalledWith({ url: "https://gloss.li/install#mac" }));
+  });
+
+  it("marks the toolbar button where the page cannot show that message", async () => {
+    noServer();
+    sendToTab.mockRejectedValue(new Error("Receiving end does not exist."));
+    clicked({ menuItemId: MENU_ID, selectionText: "A sample" }, tab);
+    await vi.waitFor(() => expect(setBadgeText).toHaveBeenCalledWith({ tabId: 7, text: "!" }));
+  });
+
+  it("tells the popup that the app is missing, and a page only what it knows", async () => {
+    noServer();
+    fetchMock.mockImplementation(async () => json({ error: { code: "unauthorized", message: "" } }, 401));
+    const ask = async (url: string) => {
+      const respond = vi.fn();
+      onMessage({ type: "status" }, { id: "gloss-extension", url, tab: url.startsWith("http") ? tab : undefined, frameId: 0 }, respond);
+      await vi.waitFor(() => expect(respond).toHaveBeenCalled());
+      return respond.mock.calls[0][0].error;
+    };
+    expect(await ask("chrome-extension://gloss-extension/popup.html")).toBe("no_app");
+    expect(await ask("https://private.example/secret")).not.toBe("no_app");
+  });
+
+  it("offers the Mac app when a word could not be saved without it", async () => {
+    noServer();
+    fetchMock.mockImplementation(async () => json({ error: { code: "unauthorized", message: "" } }, 401));
+    clicked({ menuItemId: ADD_MENU_ID, selectionText: "word" }, tab);
+    await vi.waitFor(() => expect(sendToTab).toHaveBeenCalledTimes(2));
+    expect(sendToTab.mock.calls[1][1].toast).toEqual({ tone: "error", text: "Saving a word needs gloss for Mac.", action: "get-mac" });
   });
 
   it("saves a selected word with its sentence from the same frame, then shows a toast", async () => {
@@ -316,8 +360,8 @@ describe("extension background wiring", () => {
 
   it("opens settings without navigating text when settings are invalid or unavailable", async () => {
     for (const failure of ["invalid", "unavailable"]) {
-      if (failure === "invalid") get.mockResolvedValueOnce({ appOrigin: "http://remote.example" });
-      else get.mockRejectedValueOnce(new Error("Storage unavailable"));
+      if (failure === "invalid") get.mockResolvedValue({ appOrigin: "http://remote.example" });
+      else get.mockRejectedValue(new Error("Storage unavailable"));
       clicked({ menuItemId: MENU_ID, selectionText: "A private sample" }, tab);
       await vi.waitFor(() => expect(openOptions).toHaveBeenCalledTimes(failure === "invalid" ? 1 : 2));
     }

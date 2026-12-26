@@ -187,7 +187,7 @@ function createPopupHarness(
   const elements = new Map<string, PopupElement>();
   for (const id of [
     "controls-section", "site-buttons", "checks-status", "highlight", "highlight-status",
-    "account", "account-note", "open-app-row", "settings", "open-app",
+    "account", "account-note", "open-app-row", "settings", "open-app", "get-mac",
     "browser-checks", "browser-checks-status", "version",
   ]) elements.set(id, new PopupElement());
   const createdButtons: PopupButton[] = [];

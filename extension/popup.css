@@ -45,7 +45,7 @@ p { margin: 0; }
 .version { margin-top: 16px; color: var(--ink-muted); font-size: 12px; }
 
 .open-row { margin-top: 12px; }
-.open-row[hidden] { display: none; }
+.open-row[hidden], .open-row button[hidden] { display: none; }
 
 section.browser-switch { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line); }
 section[aria-label="Extension controls"] { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line); }

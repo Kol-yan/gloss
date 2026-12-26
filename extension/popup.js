@@ -138,22 +138,32 @@ async function loadBrowserChecks() {
 // While there is no connection the line looks again, so an app that starts
 // shows up in an open popup.
 const RECHECK_MS = 2_000;
-const CONNECTION_ERRORS = ["app_closed", "unavailable", "unreachable"];
+const CONNECTION_ERRORS = ["no_app", "app_closed", "unavailable", "unreachable"];
+
+let account = null;
 
 async function loadAccount() {
-  const status = await send({ type: "status" });
-  const lines = accountLines(status);
+  account = await send({ type: "status" });
+  showAccount();
+  if (CONNECTION_ERRORS.includes(account?.error)) setTimeout(() => void loadAccount(), RECHECK_MS);
+}
+
+function showAccount() {
+  if (!account) return;
+  const lines = accountLines(account, browserChecks.checked);
   $("account").replaceChildren(brandFragment(lines.text));
   $("account-note").replaceChildren(brandFragment(lines.note));
   $("account-note").hidden = !lines.note;
-  $("open-app-row").hidden = !lines.openApp;
-  needsWorkspace = lines.openApp;
+  $("open-app-row").hidden = !lines.openApp && !lines.getMac;
+  $("open-app").hidden = !lines.openApp;
+  $("get-mac").hidden = !lines.getMac;
+  needsWorkspace = Boolean(lines.openApp || lines.getMac);
   $("highlight").disabled = needsWorkspace || !page?.ok;
   if (needsWorkspace) {
     $("highlight").checked = false;
-    $("highlight-status").textContent = "Open gloss in this browser to use My words.";
+    // Without the app the line above has said it already.
+    $("highlight-status").textContent = lines.getMac ? "" : "Open gloss in this browser to use My words.";
   }
-  if (CONNECTION_ERRORS.includes(status?.error)) setTimeout(() => void loadAccount(), RECHECK_MS);
 }
 
 async function init() {
@@ -174,6 +184,7 @@ async function init() {
   }
   $("highlight").disabled = needsWorkspace;
   showHighlight(page.highlight);
+  showAccount();
   showChecks(page.checks);
 }
 
@@ -189,6 +200,7 @@ browserChecks.addEventListener("change", async () => {
       return;
     }
     showBrowserChecks(on);
+    showAccount();
     if (page?.checks) showChecks(page.checks);
     await refreshSite();
   } catch {
@@ -218,6 +230,11 @@ $("settings").addEventListener("click", async () => {
 
 $("open-app").addEventListener("click", async () => {
   await send({ type: "open", target: "app" });
+  window.close();
+});
+
+$("get-mac").addEventListener("click", async () => {
+  await send({ type: "open", target: "get-mac" });
   window.close();
 });
 
