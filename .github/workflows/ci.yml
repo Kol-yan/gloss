@@ -111,6 +111,13 @@ jobs:
       fail-fast: false
       matrix:
         shard: [1, 2]
+    # GitHub gives up on a Mac job that finds no free Mac runner in about 15
+    # minutes, and the whole run turns red. So the Mac jobs of every push and pull
+    # request share two lanes, one job at a time each, and ask for a runner only
+    # when their turn comes. Waiting jobs stay in line; none is dropped.
+    concurrency:
+      group: macos-runner-${{ matrix.shard }}
+      queue: max
     env:
       NEXT_TELEMETRY_DISABLED: "1"
     steps:
