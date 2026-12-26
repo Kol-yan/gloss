@@ -135,7 +135,7 @@ test.describe.serial("the Mac app and this browser", () => {
     const popup = await context!.newPage();
     try {
       await popup.goto(`chrome-extension://${EXTENSION_ID}/popup.html`);
-      await expect(popup.locator("#account")).not.toHaveText(/^(?:Checking.*)?$/u);
+      await expect(popup.locator("#account")).not.toHaveText(/^(?:Connecting…)?$/u);
       return (await popup.locator("#account").textContent()) ?? "";
     } finally {
       await popup.close();
