@@ -97,6 +97,8 @@ const FOREIGN: Reading = { languages: [], foreign: true };
 // Share of a sentence that has to be English words. Learners misspell many
 // words, so it is low; words that other languages have too count for half.
 const ENGLISH_SHARE = 0.3;
+// A word one slip away from a known one. Alone it is enough: "somthing".
+const MISSPELLED_WEIGHT = 0.75;
 const FOREIGN_MIN_WORDS = 3;
 
 function readLatin(tokens: readonly string[], sentence: string): Reading {
@@ -133,10 +135,11 @@ function readLatin(tokens: readonly string[], sentence: string): Reading {
   if (best >= 2 && best > english && best >= share * 0.75) {
     return { languages: [...scores].filter(([, score]) => score === best).map(([language]) => language) };
   }
-  const enough = () => share >= 1 && share >= counted * ENGLISH_SHARE;
-  // Only a sentence with few known words is searched for misspelled ones.
-  if (!enough() && accented === 0) {
-    for (const word of words) if (englishWeight(word) === 0 && looksMisspelled(word)) share += 0.75;
+  const enough = () => share >= MISSPELLED_WEIGHT && share >= counted * ENGLISH_SHARE;
+  // Only a sentence with few known words is searched for misspelled ones. A
+  // number glued to a word makes it an id: "booking-2026-A7".
+  if (!enough() && accented === 0 && !/\d[-\p{L}]|[-\p{L}]\d/u.test(sentence)) {
+    for (const word of words) if (englishWeight(word) === 0 && looksMisspelled(word)) share += MISSPELLED_WEIGHT;
   }
   if (enough()) return { languages: ["en"], loose: english === 0 };
   if (accented >= 2 && accented * 3 >= tokens.length) return FOREIGN;

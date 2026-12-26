@@ -93,7 +93,7 @@ describe("a script and the words around it", () => {
     "I import json files every day.", "Return the book, then close the window.", "Select a table from the menu.",
     "return the book tomorrow", "let me know if you can", "git is hard to learn", "if you want to come, bring food",
     "class starts at 9", "find the file and send me", "for the party we need: milk, bread", "Sounds good", "thx, see u tmrw",
-    "I has went to teh stor yestarday", "wat hapend yesturday evning", "WHERE ARE YOU", "go home -> sleep -> work",
+    "I has went to teh stor yestarday", "wat hapend yesturday evning", "WHERE ARE YOU", "somthing", "somthing warmup.", "go home -> sleep -> work",
     "Name: Anna\nAge: 25\nCity: Riga", "- milk\n- eggs\n- bread", "monday: gym\ntuesday: shopping", "[ ] buy milk\n[x] call Anna", "From: Berlin\nTo: Munich\nDate: Friday",
     "import/export business is hard", "At 10:30:00 the train leave", "I paid $20,then he gave me $5 back;it was strange.", "I like it :) :D <3",
   ])("checks %j", (text) => expect(checkedIn(text).join("\n")).toBe(text));
@@ -186,6 +186,18 @@ describe("speed", () => {
 
   // The limit is 2 ms. Shared test machines are slower than a laptop, so the
   // guard here only catches a change of the order of growth.
+  // Patterns that try every way to split a line stop a server for minutes.
+  it("judges a line made to be slow without delay", () => {
+    const pieces = ["a:b ", " b=\"x\"", "->a()", ".a", "(a)", " ", "\t", "2025 <a@b> ", "a, ", "[a]", "x.y(", "\\d", "{}", "a ", "a_"];
+    const beginnings = ["", "a", "<a", "On ", "import ", "for ", "if ", "select a", "public ", "/", "class A "];
+    for (const beginning of beginnings) for (const piece of pieces) for (const end of ["!", ":", ")", "\""]) {
+      const text = `${(beginning + piece.repeat(500)).slice(0, 990)}${end}`;
+      const started = performance.now();
+      checkedText(text);
+      expect(performance.now() - started, JSON.stringify([beginning, piece, end])).toBeLessThan(500);
+    }
+  });
+
   it("does not grow out of hand on long or strange texts", () => {
     const pieces = [`${PYTHON_SCRIPT}\n`, "I goed to the shop and see https://example.com/x now.\n", "a.b-", "/a", "'a", "a(", "a_", "$a", "[a", "=a "];
     for (const piece of pieces) {

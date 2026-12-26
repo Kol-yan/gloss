@@ -30,7 +30,8 @@ function splitLines(text: string): Line[] {
 function line(text: string, start: number, end: number): Line {
   const raw = text.slice(start, Math.min(end, start + JUDGED_LENGTH));
   const trimmed = raw.trim();
-  return { start, end, text: trimmed, indent: trimmed ? raw.length - raw.trimStart().length : 0 };
+  // Long runs of spaces say nothing and make patterns slow.
+  return { start, end, text: trimmed.replace(/[^\S\t]{3,}|\t{3,}/gu, (run) => run.slice(0, 2)), indent: trimmed ? raw.length - raw.trimStart().length : 0 };
 }
 
 const WORD = /(?<![\p{L}\p{N}_.$@#/\\-])[\p{L}][\p{L}\p{M}'\u2019]*(?![\p{L}\p{N}_$(\[=\\]|\.\p{L})/gu;
@@ -98,9 +99,9 @@ const SURE: readonly RegExp[] = [
   /^select\s+\w+\s+from\s+\w+(?:\s+where\s+\S+\s*(?:[=<>]|in\b|is\b|like\b).*|\s*;)$/iu,
   /^insert\s+into\s+\S+\s*(?:\(|values\b)|^update\s+\S+\s+set\s+\S+\s*=|^delete\s+from\s+\S+(?:\s*;|\s+where\s+\S+\s*[=<>])|^(?:create|alter|drop)\s+table\s+\S+\s*(?:\(|;|add\b|drop\b)/iu,
   // Markup, styles, data.
-  /^<\/?[a-z][\w:-]*(?:\s+[\w:@.-]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|\{.*\}|\S+))?)*\s*\/?>|^<(?:!DOCTYPE|!--|\?xml|\?php)|<\/[a-z][\w:-]*>$/iu,
+  /^<\/?[a-z][\w:-]*(?:\s[^<>]*)?>|^<\w[^<>]*\s[\w:@.-]+=[^<]*>|^<(?:!DOCTYPE|!--|\?xml|\?php)|<\/[a-z][\w:-]*>$/iu,
   /^<[a-z][\w:-]*(?:\s+[\w:@.-]+\s*=.*)?$/iu,
-  /^(?:[.#*@:]?[\w-]+(?:[.:#[][^{]*)?(?:\s*[,>+~ ]\s*[.#*:]?[\w-]+(?:[.:#[][^{]*)?)*|@(?:media|supports|keyframes|font-face|layer)\b[^{]*)\s*\{(?:[^{}]*\})?$/u,
+  /^(?:[.#*:]?[\w-]|\*|@(?:media|supports|keyframes|font-face|layer)\b)[^{}"'=;?!]*\{(?:[^{}]*:[^{}]*\})?$/u,
   /^(?:--)?[a-z][a-z-]*\s*:\s*[^;:]+;$/u,
   /^["'][\w$ .@/-]+["']\s*:\s*(?:["'[{\d-]|true\b|false\b|null\b)/u,
   /^\{\s*["'\w].*[:}]|^\[\s*(?:[{["'\d].*[\],]|\]),?$/u,
@@ -109,12 +110,12 @@ const SURE: readonly RegExp[] = [
   /^=\s*(?:[A-Z][A-Z0-9.]*\(|\$?[A-Z]{1,3}\$?\d+\b|\d)/u,
   /^\\(?:[a-zA-Z]+\*?(?:\[[^\]]*\])?\{|\[|\(|item\b|hline\b|maketitle\b|centering\b)|^\$\$|\$\$$/u,
   // Statements that end or open like code.
-  rule(`^${NAME}(?:(?:\\.|->|::)${NAME}|\\[[^\\]]*\\])*(?:\\([^()]*\\))?(?:(?:\\.|->|::)${NAME}(?:\\(.*\\))?)*\\(.*\\)\\s*(?:;|\\{|:|,|=>.*|\\.${NAME}.*)$`),
+  rule(`^${NAME}[^\\s(]*\\(.*\\)\\s*(?:[;{:,]|=>.*|\\.${NAME}.*)$`),
   rule(`^${NAME}(?:(?:\\.|->|::)${NAME})*\\((?:[^\\p{L}]|\\)|.*(?:[=[\\]{}"_]|\\w[.(]\\w|,\\S|\\(\\))).*\\)?$`),
   rule(`^(?:await\\s+|return\\s+|new\\s+|raise\\s+|throw\\s+|yield\\s+|print\\s*|defer\\s+|go\\s+)+${NAME}(?:(?:\\.|->|::)${NAME})*\\(.*\\)?[;,]?$`),
   /^(?:return|break|continue|throw|yield|await)\b[^;]*;$/u,
   /^\}?\s*(?:else|finally|do|try)\s*(?:\{|:)$|^\}?\s*(?:else\s+if|catch|elif)\b.*(?:\{|:)$|^except\b[^,]*:$/u,
-  /^(?:if|for|foreach|while|switch|catch)\s*\(.*\)\s*(?:\{.*|\S+.*;)$/u,
+  /^(?:if|for|foreach|while|switch|catch)\s*\(.*\)\s*(?:\{.*|\S.*;)$/u,
   /^(?:if|while|elif)\s+(?:not\s+)?[\w.]+(?:\(.*\)|\[.*\])?\s*(?:[=!<>]=?|\bin\b|\bis\b|\band\b|\bor\b).*:$/u,
   /^(?:async\s+)?for\s+[\w, ()]+\s+in\s+[\w.]+\s*(?:[([].*)?:/u, /^with\s+\S.*\bas\s+\w+\s*:/u,
   /^(?:if|elif|while)\s+.*:\s*(?:(?:continue|break|pass|return|raise|yield)\b.*|[\w.]+\(.*\)|[\w.[\]]+\s*[-+*/]?=.*)$/u,
@@ -330,7 +331,16 @@ function joinBlocks(lines: readonly Line[], verdicts: Verdict[]): void {
 
 // ---- other people's words ----
 
-const ATTRIBUTION = /^(?:>\s*)?(?:On\b.*(?:\d{4}|\d\d?:\d\d|<\S+@\S+>).*\bwrote:|.*\d.*<\S+@\S+>.*:)$/u;
+const ADDRESS = /<[^\s<>@]+@[^\s<>@]+>/u;
+
+/** "On ... wrote:", or the same line in another language with an address. */
+function isAttribution(text: string): boolean {
+  if (!text.endsWith(":") || text.length > 400) return false;
+  const line = text.replace(/^>\s*/u, "");
+  if (/^On\b/u.test(line) && /\bwrote:$/u.test(line)) return /\d{4}|\d:\d\d/u.test(line) || ADDRESS.test(line);
+  return ADDRESS.test(line) && /\d/u.test(line.slice(0, line.search(ADDRESS)));
+}
+
 const FORWARDED = /^(?:-{3,}\s*(?:Original Message|Forwarded message|Original Appointment)\s*-{3,}|Begin forwarded message:|_{20,})$/iu;
 const HEADER = /^\*?(?:From|Sent|Date|To|Cc|Subject|Reply-To)\s*:\*?\s*\S/u;
 
@@ -340,8 +350,8 @@ function quotedLines(lines: readonly Line[]): boolean[] {
     const { text } = lines[index];
     if (quoted[index] || !text) continue;
     // Mail programs break a long "On ... wrote:" line in two.
-    const joined = /^On\b/u.test(text) && !ATTRIBUTION.test(text) && lines[index + 1]?.text ? `${text} ${lines[index + 1].text}` : text;
-    const attribution = ATTRIBUTION.test(joined);
+    const joined = /^On\b/u.test(text) && !isAttribution(text) && lines[index + 1]?.text ? `${text} ${lines[index + 1].text}` : text;
+    const attribution = isAttribution(joined);
     const headers = /^\*?From\s*:/u.test(text)
       && [1, 2, 3, 4].filter((step) => HEADER.test(lines[index + step]?.text ?? "")).length >= 2
       && [1, 2, 3, 4].some((step) => /^\*?(?:Sent|Subject)\s*:/u.test(lines[index + step]?.text ?? ""));
@@ -402,7 +412,7 @@ export function foreignBlocks(text: string): TextRange[] {
 
 // Things inside a sentence that are not words of it. No fix may change them.
 const INLINE = new RegExp([
-  "(`+)(?!`)[^\\n]*?[^`\\n]\\1(?!`)",
+  "(?<!`)(`{1,3})(?!`)[^\\n]*?[^`\\n]\\1(?!`)",
   "\\b[a-z][a-z0-9+.-]{1,20}://[^\\s<>\"]+[^\\s<>\"'.,;:!?)\\]}]",
   "\\bwww\\.[^\\s<>\"]+[^\\s<>\"'.,;:!?)\\]}]",
   "(?<![\\w.+-])[\\w.+-]+@[\\w-]+(?:\\.[\\w-]+)+",
