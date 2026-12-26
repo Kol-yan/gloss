@@ -36,6 +36,14 @@ export interface SpeechStreamSessionUsage {
   connectedSeconds: number;
   // False when the session broke or was cancelled before its final text.
   answered: boolean;
+  // The provider got no speech or refused the key, so the known price is zero.
+  unbilled?: boolean;
+  // The operation in Usage; a live dictation unless a key is being tested.
+  role?: string;
+}
+
+export function billsConnectionTime(provider: SpeechStreamProviderId, model: string): boolean {
+  return usagePriceForProviderModel(provider, model)?.audio?.billedTime === "connection";
 }
 
 // One live session is one request in Usage, however many ten-second blocks it
@@ -46,16 +54,17 @@ export function recordSpeechStreamUsage(
   deps: { db: DatabaseSync; now: Date },
 ): void {
   const price = usagePriceForProviderModel(session.provider, session.model);
-  const billedSeconds = price?.audio?.billedTime === "connection" ? session.connectedSeconds : session.audioSeconds;
+  const billedSeconds = session.unbilled ? 0
+    : billsConnectionTime(session.provider, session.model) ? session.connectedSeconds : session.audioSeconds;
   const usage = normalizeProviderAudioUsage(
-    "audio", { audioSeconds: billedSeconds }, session.answered ? price : undefined,
+    "audio", { audioSeconds: billedSeconds }, session.answered || session.unbilled ? price : undefined,
   );
   recordModelUsage({
     learnerId: session.learnerId,
     provider: session.provider,
     task: "dictation",
     model: session.model,
-    role: SPEECH_STREAM_ROLE,
+    role: session.role ?? SPEECH_STREAM_ROLE,
     usage: usage && { ...usage, audioSeconds: session.audioSeconds },
     answered: session.answered,
     measured: false,

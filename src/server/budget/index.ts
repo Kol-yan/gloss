@@ -25,6 +25,7 @@ import {
 import { newId } from "../ids";
 import { staleBefore } from "../stale";
 import type { FundingSource } from "../models/access";
+import { ModelHttpError, ModelOutputError, ModelProviderPausedError, TaskModelUnavailableError } from "../models/errors";
 import { logModelRequest, sanitizeModelRequestRole, type ModelRequestTelemetry } from "../usage/request-telemetry";
 import { queueSpendAlertCheck } from "./alerts";
 import { isEmbeddedLocalLearner } from "../auth/embedded-local-state";
@@ -280,6 +281,54 @@ export function settleFromUsage(
   return settleReservation(reservationId, cost, deps, true);
 }
 
+// Nothing was sent, or the provider refused the request: the known cost is zero
+// and the reserved amount is free again. A charge the provider reported wins.
+export function settleUnbilled(
+  reservationId: string,
+  reason: "not_sent" | "refused",
+  deps: BudgetDeps = {},
+): Reservation {
+  return immediate((db) => {
+    db.prepare(`UPDATE usage_reservations
+      SET status = 'settled', actual_cost_micros = 0, settled_at = ?, unbilled = ?
+      WHERE id = ? AND status <> 'settled' AND reported_cost_micros IS NULL`)
+      .run((deps.now ?? new Date()).toISOString(), reason, reservationId);
+    return toReservation(findReservation(db, reservationId));
+  }, deps.db ?? getDb());
+}
+
+// Closes a call that failed, by what is known about it:
+// - no request left this server, or the provider refused it: no charge;
+// - an unusable answer was still billed: `billedCostMicros`, or the maximum;
+// - anything else (a dropped connection, a server error) may have been billed,
+//   so it keeps holding the maximum as an unknown outcome.
+export function closeFailedCall(
+  reservationId: string,
+  error: unknown,
+  deps: BudgetDeps = {},
+  billedCostMicros?: number,
+): Reservation {
+  return immediate((db) => {
+    const row = findReservation(db, reservationId);
+    const inner = { ...deps, db };
+    if (error instanceof ModelOutputError) {
+      return settle(reservationId, billedCostMicros ?? Number(row.max_cost_micros), inner);
+    }
+    const sent = db.prepare("SELECT 1 FROM budget_dispatches WHERE reservation_id = ?").get(reservationId);
+    if (!sent) return settleUnbilled(reservationId, "not_sent", inner);
+    if (isRefusal(error)) return settleUnbilled(reservationId, "refused", inner);
+    return markUnknown(reservationId, inner);
+  }, deps.db ?? getDb());
+}
+
+// A client error is a refusal before any work. A timeout answer (408) and
+// server errors say nothing about the work already done.
+function isRefusal(error: unknown): boolean {
+  // Own-key calls only: every saved route is resting, so no answer was made.
+  if (error instanceof ModelProviderPausedError || error instanceof TaskModelUnavailableError) return true;
+  return error instanceof ModelHttpError && error.status >= 400 && error.status < 500 && error.status !== 408;
+}
+
 // Only the budget transport may call this after reading the provider response.
 // The architecture check enforces that source boundary. A dispatch claim is
 // required, and this write must commit before the response leaves the transport.
@@ -365,13 +414,17 @@ export interface BudgetStatus {
   switchOn: boolean;
   ceilingMicros: number;
   // Settled actual cost plus the max cost of open and unknown reservations.
-  // A settled zero counts as max: zero reports are untrusted.
+  // A settled zero counts as max unless the call is known to be unbilled.
   spentMicros: number;
+  // The part of spentMicros that is not a known charge: open calls and calls
+  // with an unknown outcome, held at their maximum so the ceiling stays safe.
+  heldMicros: number;
   ceilingReached: boolean;
   // Kill switch on and the ceiling not reached: what /api/me reports.
   aiAvailable: boolean;
   // All-time hosted charged spend (never resets) and its ceiling.
   periodSpentMicros: number;
+  periodHeldMicros: number;
   periodCeilingMicros: number;
   // True when now is at or past ownerFundedUntil: hosted calls are refused.
   expired: boolean;
@@ -395,9 +448,11 @@ export function getBudgetStatus(deps: BudgetDeps = {}): BudgetStatus {
     switchOn,
     ceilingMicros: config.dailyBudgetMicros,
     spentMicros: spent,
+    heldMicros: sumCharges(db, HELD_CHARGE, start, end),
     ceilingReached,
     aiAvailable: switchOn && !ceilingReached,
     periodSpentMicros: periodSpent,
+    periodHeldMicros: sumCharges(db, HELD_CHARGE),
     periodCeilingMicros: periodCeiling,
     expired,
   };
@@ -475,39 +530,35 @@ function unitsUsed(
 // Hosted spend charged today. One row's charge: `recordProviderReportedCost`
 // writes the provider cost to both actual_cost_micros and
 // reported_cost_micros; the second is the source of truth, so the first must
-// not be added a second time. Only a provider report lowers a charge; an
-// untrusted actual of 0 (or missing) and every open or unknown row count max.
-const ROW_CHARGE = `CASE
+// not be added a second time. Only a provider report or a call known to be
+// unbilled lowers a charge; an untrusted actual of 0 (or missing) and every open or unknown row count max.
+export const ROW_CHARGE = `CASE
   WHEN reported_cost_micros > 0 THEN reported_cost_micros
+  WHEN status = 'settled' AND unbilled IS NOT NULL THEN 0
   WHEN status = 'settled' AND COALESCE(actual_cost_micros, 0) = max_cost_micros THEN max_cost_micros
   WHEN status = 'settled' AND COALESCE(actual_cost_micros, 0) > 0 THEN COALESCE(actual_cost_micros, 0)
   ELSE max_cost_micros END`;
 
-function spentMicros(db: DatabaseSync, start: string, end: string): number {
-  const row = db
-    .prepare(
-      `SELECT COALESCE(SUM(${ROW_CHARGE}), 0) AS spent
-       FROM usage_reservations WHERE funding_source = 'hosted' AND created_at >= ? AND created_at < ?`,
-    )
-    .get(start, end);
-  const spent = Number(row?.spent ?? 0);
-  if (!Number.isSafeInteger(spent)) throw new RangeError("daily spend total is not a safe integer");
-  return spent;
+// The part of ROW_CHARGE nobody confirmed.
+const HELD_CHARGE = `CASE
+  WHEN reported_cost_micros > 0 OR unbilled IS NOT NULL THEN 0
+  WHEN status = 'settled' AND COALESCE(actual_cost_micros, 0) > 0 THEN 0
+  ELSE max_cost_micros END`;
+
+// Without a day the sum is all-time and unfiltered by date: prior rows always
+// count, so the total survives restarts and UTC day rollovers.
+function sumCharges(db: DatabaseSync, charge: string, start?: string, end?: string): number {
+  const query = `SELECT COALESCE(SUM(${charge}), 0) AS total FROM usage_reservations WHERE funding_source = 'hosted'`;
+  const row = start !== undefined && end !== undefined
+    ? db.prepare(`${query} AND created_at >= ? AND created_at < ?`).get(start, end)
+    : db.prepare(query).get();
+  const total = Number(row?.total ?? 0);
+  if (!Number.isSafeInteger(total)) throw new RangeError("spend total is not a safe integer");
+  return total;
 }
 
-// All-time hosted charged spend. Intentionally unfiltered by date: prior rows
-// always count, so the total survives restarts and UTC day rollovers.
-function periodSpentMicros(db: DatabaseSync): number {
-  const row = db
-    .prepare(
-      `SELECT COALESCE(SUM(${ROW_CHARGE}), 0) AS spent
-       FROM usage_reservations WHERE funding_source = 'hosted'`,
-    )
-    .get();
-  const spent = Number(row?.spent ?? 0);
-  if (!Number.isSafeInteger(spent)) throw new RangeError("period spend total is not a safe integer");
-  return spent;
-}
+const spentMicros = (db: DatabaseSync, start: string, end: string) => sumCharges(db, ROW_CHARGE, start, end);
+const periodSpentMicros = (db: DatabaseSync) => sumCharges(db, ROW_CHARGE);
 
 function findReservation(db: DatabaseSync, id: string): Record<string, SQLOutputValue> {
   const row = db.prepare("SELECT * FROM usage_reservations WHERE id = ?").get(id);

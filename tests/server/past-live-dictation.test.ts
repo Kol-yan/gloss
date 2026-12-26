@@ -46,6 +46,10 @@ it("brings past live sessions into Usage as a count, with no made-up seconds or 
   session("mine", "2026-12-03", 1, "unknown");
   session("mine", "2026-12-04", 11, "settled");
   session("hosted", "2026-12-04", 1, "settled");
+  // Testing a live key reserved a block under the same role.
+  db.exec(`INSERT INTO usage_reservations (id, learner_id, kind, request_id, units, max_cost_micros, actual_cost_micros, status,
+      created_at, funding_source, role) VALUES ('key', 'mine', 'asrSeconds', 'speech-stream:key-check-1:block:0', 1, 0, 0,
+      'settled', '2026-12-04T11:00:00.000Z', 'byok', 'dictation_stream_asr')`);
   db.exec(`INSERT INTO model_usage_daily (learner_id, day, provider, task, requests, input_tokens, cache_read_tokens,
       output_tokens, audio_seconds, cost_micros, price_unknown, price_estimated, unpriced_requests) VALUES
     ('mine', '2026-12-03', 'groq', 'dictation', 2, 0, 0, 0, 7.5, 900, 0, 0, 0),
@@ -58,7 +62,7 @@ it("brings past live sessions into Usage as a count, with no made-up seconds or 
 
   expect(migrate(db).slice(0, 2)).toEqual(["0048_usage_audio_seconds.sql", "0049_past_live_dictation.sql"]);
 
-  expect(ledger()).toEqual(before);
+  expect(ledger()).toEqual(before.map((row) => ({ ...row, unbilled: null })));
   expect(db.prepare(`SELECT learner_id, day, provider, requests, audio_seconds, cost_micros, unpriced_requests, price_unknown
     FROM model_usage_daily ORDER BY learner_id, day, provider`).all()).toEqual([
     { learner_id: "hosted", day: "2026-12-04", provider: "meta", requests: 3, audio_seconds: null, cost_micros: 375, unpriced_requests: 1, price_unknown: 1 },

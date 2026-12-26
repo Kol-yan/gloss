@@ -105,6 +105,7 @@ describe("Word check migrations", () => {
         "0047_dictionary.sql",
         "0048_usage_audio_seconds.sql",
         "0049_past_live_dictation.sql",
+        "0050_reservation_outcome.sql",
       ]);
       expect(db.prepare("SELECT level FROM learners WHERE id = ?").get(learner)).toEqual({ level: null });
       expect(

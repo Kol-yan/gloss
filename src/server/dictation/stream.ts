@@ -2,8 +2,9 @@ import type { DatabaseSync } from "node:sqlite";
 import type { ModelRequestClient } from "../usage/request-telemetry";
 import { hashToken } from "../auth/tokens";
 import { getSessionCookieName, type Learner } from "../auth/sessions";
-import { getBudgetStatus, getQuotaUsage, isAiEnabled, markUnknown, reserve, settle } from "../budget";
+import { getBudgetStatus, getQuotaUsage, isAiEnabled, markUnknown, reserve, settle, settleUnbilled } from "../budget";
 import {
+  billsConnectionTime,
   claimSpeechStreamDispatch,
   recordSpeechStreamUsage,
   SPEECH_STREAM_MODEL,
@@ -107,6 +108,8 @@ interface StreamState {
   startedMono: number;
   lastActivityMono: number;
   audioBytes: number;
+  // Some speech may have reached the provider.
+  audioSent: boolean;
   nextAudioSequence: number;
   reservedSeconds: number;
   reservations: Array<{ id: string; status: string; maxCostMicros: number }>;
@@ -277,6 +280,7 @@ export async function startSpeechStream(
     startedMono,
     lastActivityMono: startedMono,
     audioBytes: 0,
+    audioSent: false,
     nextAudioSequence: 0,
     reservedSeconds: initialUnits,
     reservations: [{ id: reservation.id, status: reservation.status, maxCostMicros: reservation.maxCostMicros }],
@@ -347,12 +351,13 @@ export async function startSpeechStream(
     scheduleActiveTimers(state);
     return startResponse(state);
   } catch (error) {
-    markReservationsUnknown(state);
+    if (isProviderKeyRejected(error)) state.failureCode ??= "provider_key_rejected";
+    closeUnfinishedReservations(state);
     recordStreamUsage(state, false);
     stopTimers(state);
     state.connection?.close();
     removeState(registry, state);
-    const code = state.failureCode ?? (isProviderKeyRejected(error) ? "provider_key_rejected" : "provider_unavailable");
+    const code = state.failureCode ?? "provider_unavailable";
     throw new SpeechStreamHttpError(code, 503);
   }
 }
@@ -408,6 +413,7 @@ export async function acceptSpeechStreamAudio(
     await ensureAudioCoverage(state, projectedSeconds);
     assertStreamCanContinue(state);
     if (!state.connection) throw new Error("Speech provider is unavailable");
+    state.audioSent = true;
     await state.connection.sendAudio(frame);
   } catch (error) {
     if (error instanceof SpeechStreamHttpError) throw error;
@@ -526,7 +532,7 @@ export async function cancelSpeechStream(
     state.finalEventId = null;
     stopTimers(state);
     state.connection?.close();
-    markReservationsUnknown(state);
+    closeUnfinishedReservations(state);
     recordStreamUsage(state, false);
     resolveStop(state);
     notifyWaiters(state);
@@ -888,7 +894,7 @@ async function failStream(
   state.evidenceText = null;
   stopActiveTimers(state);
   state.connection?.close();
-  markReservationsUnknown(state);
+  closeUnfinishedReservations(state);
   recordStreamUsage(state, false);
   if (suppressEvents) state.events = [];
   else appendEvent(state, { type: "Error", code, message: ERROR_MESSAGES[code] });
@@ -1071,6 +1077,27 @@ function markReservationsUnknown(state: StreamState): void {
   }
 }
 
+// A session without a final text. It cost nothing when the provider refused the
+// key or got no speech, except where the open connection itself is billed.
+// Anything else may have been billed.
+function unbilledReason(state: StreamState): "not_sent" | "refused" | null {
+  if (state.failureCode === "provider_key_rejected") return "refused";
+  if (state.audioSent) return null;
+  return state.connection && billsConnectionTime(state.provider, state.model) ? null : "not_sent";
+}
+
+function closeUnfinishedReservations(state: StreamState): void {
+  const reason = unbilledReason(state);
+  if (!reason) return markReservationsUnknown(state);
+  for (const reservation of state.reservations) {
+    try {
+      settleUnbilled(reservation.id, reason, { db: state.db, now: new Date() });
+    } catch {
+      // The reservation keeps holding its maximum.
+    }
+  }
+}
+
 function recordStreamUsage(state: StreamState, answered: boolean): void {
   if (state.usageRecorded) return;
   state.usageRecorded = true;
@@ -1082,6 +1109,7 @@ function recordStreamUsage(state: StreamState, answered: boolean): void {
       audioSeconds: state.audioBytes / bytesPerSecond(state.audioEncoding),
       connectedSeconds: Math.max(0, (getRegistry().monotonicNow() - state.startedMono) / 1000),
       answered,
+      unbilled: !answered && unbilledReason(state) !== null,
     }, { db: state.db, now: new Date() });
   } catch (error) {
     // Counting never costs the person their text.

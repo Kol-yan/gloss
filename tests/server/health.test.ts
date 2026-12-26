@@ -95,6 +95,7 @@ describe("GET /api/health", () => {
         "0047_dictionary.sql",
         "0048_usage_audio_seconds.sql",
         "0049_past_live_dictation.sql",
+        "0050_reservation_outcome.sql",
     ]);
   });
 

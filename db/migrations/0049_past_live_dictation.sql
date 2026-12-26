@@ -12,6 +12,8 @@ SELECT learner_id,
        SUM(status = 'settled') AS answers
 FROM usage_reservations
 WHERE role = 'dictation_stream_asr' AND request_id LIKE 'speech-stream:%:block:0'
+  -- Testing a live key reserved the same way. That is not a dictation.
+  AND request_id NOT LIKE 'speech-stream:key-check-%'
 GROUP BY 1, 2, 3, 4;
 
 INSERT INTO model_usage_daily

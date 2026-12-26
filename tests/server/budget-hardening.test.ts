@@ -6,6 +6,7 @@ import { spawn } from "node:child_process";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  closeFailedCall,
   getBudgetStatus,
   markUnknown,
   reserve,
@@ -16,7 +17,8 @@ import {
 } from "@/server/budget";
 import { sendOnceAlert, notifyGuestCreation } from "@/server/budget/alerts";
 import { openDatabase } from "@/server/db";
-import { BudgetExhaustedError } from "@/server/errors";
+import { BudgetExhaustedError, RateLimitedError } from "@/server/errors";
+import { ModelHttpError, ModelOutputError, ModelTimeoutError } from "@/server/models/errors";
 import { newId } from "@/server/ids";
 import { createTempDb, insertLearner, testConfig, type TempDb } from "./helpers/db";
 
@@ -370,4 +372,57 @@ describe("cap race across processes", () => {
     // Reopen for cleanup.
     temp.db = openDatabase(temp.path);
   }, 120_000);
+});
+
+describe("failed calls", () => {
+  const config = cfg();
+  const status = () => getBudgetStatus({ db: temp.db, now: T0, config });
+  function failed(error: Error, sent = true) {
+    const learner = insertLearner(temp.db);
+    const deps = { db: temp.db, now: T0, config };
+    const r = reserve(input(learner, crypto.randomUUID(), { maxCostMicros: 5000 }), deps);
+    if (sent) temp.db.prepare("INSERT INTO budget_dispatches (reservation_id, dispatched_at) VALUES (?, ?)").run(r.id, T0.toISOString());
+    return closeFailedCall(r.id, error, deps);
+  }
+
+  it.each([400, 401, 402, 404, 422, 429])("charges nothing for a request the provider refused with %i", (code) => {
+    expect(failed(new ModelHttpError(code, 1))).toMatchObject({ status: "settled", actualCostMicros: 0 });
+    expect(status()).toMatchObject({ spentMicros: 0, heldMicros: 0, periodSpentMicros: 0, periodHeldMicros: 0 });
+  });
+
+  it("charges nothing for a request that never left", () => {
+    failed(new RateLimitedError(), false);
+    expect(status()).toMatchObject({ spentMicros: 0, heldMicros: 0 });
+  });
+
+  it.each([
+    ["a dropped connection", new ModelTimeoutError("network", 1)],
+    ["a timeout answer", new ModelHttpError(408, 1)],
+    ["a server error", new ModelHttpError(503, 1)],
+  ])("holds the maximum after %s, but does not call it spent", (_name, error) => {
+    expect(failed(error)).toMatchObject({ status: "unknown", actualCostMicros: null });
+    expect(status()).toMatchObject({ spentMicros: 5000, heldMicros: 5000, periodSpentMicros: 5000, periodHeldMicros: 5000 });
+  });
+
+  it("charges an unusable answer", () => {
+    expect(failed(new ModelOutputError("invalid_output", null, 1))).toMatchObject({ status: "settled", actualCostMicros: 5000 });
+    expect(status()).toMatchObject({ spentMicros: 5000, heldMicros: 0 });
+  });
+
+  it("does not free a charge that was already settled or reported", () => {
+    const learner = insertLearner(temp.db);
+    const deps = { db: temp.db, now: T0, config };
+    const r = reserve(input(learner, "paid", { maxCostMicros: 5000 }), deps);
+    temp.db.prepare("INSERT INTO budget_dispatches (reservation_id, dispatched_at) VALUES (?, ?)").run(r.id, T0.toISOString());
+    recordProviderReportedCost(r.id, 1200, deps);
+    expect(closeFailedCall(r.id, new ModelHttpError(400, 1), deps).actualCostMicros).toBe(1200);
+    expect(status().spentMicros).toBe(1200);
+  });
+
+  it("does not let unknown outcomes pass the ceiling", () => {
+    const small = cfg({ dailyBudgetMicros: 8000 });
+    failed(new ModelTimeoutError("network", 1));
+    expect(() => reserve(input(insertLearner(temp.db), "next", { maxCostMicros: 5000 }), { db: temp.db, now: T0, config: small }))
+      .toThrow(BudgetExhaustedError);
+  });
 });
