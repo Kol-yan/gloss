@@ -10,8 +10,8 @@ use url::Url;
 use crate::state::{AppState, lock};
 
 const REPOSITORY: &str = "https://github.com/Kol-yan/gloss";
-/// Installing, permissions, updating and removing, in plain words.
-const HELP_URL: &str = "https://gloss.li/install";
+/// Updating, removing, permissions and problems, in plain words.
+const HELP_URL: &str = "https://github.com/Kol-yan/gloss/blob/main/docs/help.md";
 const NOT_OPENED: &str = "That could not be opened. Try again.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]

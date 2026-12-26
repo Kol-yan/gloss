@@ -25,6 +25,7 @@ describe("privacy page", () => {
     expect(html).toContain("The server does not save that.");
     expect(html).toContain("surrounding sentence (up to 200 characters)");
     expect(html).toContain("saved server address, which defaults to gloss.li");
+    expect(html.replace(/\s+/gu, " ")).toContain("the whole field only when you choose Check all text");
     expect(html).toContain("github.com/Kol-yan/gloss/issues");
   });
 
@@ -34,8 +35,8 @@ describe("privacy page", () => {
     expect(html).toContain("every input that is not plain text");
     expect(html).toContain("name, id, aria-label, placeholder or label");
     expect(html).not.toContain("does not read the visible label text");
-    expect(html).toContain("Search boxes and fields for a number, a link or an address are left out too");
-    expect(html).toContain("A plain text input with spellcheck off is skipped too");
+    expect(html).toContain("search boxes and fields for a number, a link or an address");
+    expect(html).toContain("plain text inputs with spellcheck off");
     expect(html).not.toMatch(/id, label or placeholder/);
     expect(html).not.toContain("never read");
   });

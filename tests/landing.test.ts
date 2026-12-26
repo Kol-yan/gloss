@@ -31,8 +31,10 @@ describe("landing", () => {
     expect(html).toContain("early alpha for Apple silicon");
     expect(html).toContain("Chrome extension");
     expect(html).toContain("Source code");
-    expect(html).toContain('href="/download/mac"');
-    expect(html).toContain('href="/download/extension"');
+    // Both Get links open the install page: a file that arrives without a word helps nobody.
+    expect(html).toMatch(/<a aria-label="Get the Mac app"[^>]*href="\/install#mac"/u);
+    expect(html).toMatch(/<a aria-label="Get the Chrome extension"[^>]*href="\/install#extension"/u);
+    expect(html).not.toMatch(/href="\/download|How to install/u);
     expect(html).toContain('href="https://github.com/Kol-yan/gloss"');
     expect(html).toContain('href="/install"');
     expect(html).toContain('href="/privacy"');
@@ -61,13 +63,9 @@ describe("landing", () => {
   it("carries the approved copy, the product stage with a poster and the learning heading", () => {
     const html = renderToStaticMarkup(createElement(Landing));
     expect(html).toContain("turns words from your own writing into practice.");
-    expect(html).toContain("Free local grammar checks · Open source · Bring your own AI key for cloud features");
+    expect(html).toContain("Free grammar checks on your device · Open source · Your own AI key for suggestions, dictation and practice");
     expect(html).toContain("Turn the words you know into words you use.");
     expect(html).toContain("For everyone who writes in English.");
-    expect(html).toContain("<b>Without a key:</b> grammar, spelling and punctuation checks on your device.");
-    expect(html).toContain("<b>With your own AI key in the Mac app:</b> AI suggestions, dictation and practice.");
-    expect(html).toContain("macOS 13.5 or later, Apple silicon (M1 or newer)");
-    expect(html).toContain("Practice runs in the Mac app or on");
     expect(html).toContain('href="/install"');
     expect(html).toContain('href="/install#mac"');
     // True before the first release and after it: no link promises a file or a status.
@@ -101,7 +99,7 @@ describe("landing", () => {
   it("renders the same page when the demo switch is on", () => {
     const html = renderToStaticMarkup(createElement(Landing, { demo: true }));
     expect(html).toContain("Write it right. Then make the words your own.");
-    expect(html).toContain('href="/download/mac"');
+    expect(html).toContain('href="/install#mac"');
   });
 
   it("leads nowhere into the hosted demo", () => {
@@ -112,9 +110,8 @@ describe("landing", () => {
     }
     expect(html).not.toContain("Start practising");
     expect(html).not.toContain("every text field");
-    expect(html).toContain("recall it from a situation");
     // The worked practice example on the page itself.
-    expect(html).toContain("One practice round, from a sample example");
+    expect(html).toContain("One practice round");
     expect(html).toContain("Saved from your writing");
     expect(html).toContain(">push back<");
     expect(html).toContain("Your manager wants to start the project on Monday");

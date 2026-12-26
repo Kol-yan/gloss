@@ -78,7 +78,6 @@ describe("what the website says about provider keys", () => {
     expect(strays.sort()).toEqual([
       // Where the Mac app keeps keys, the public page's one-line pitch, and an
       // API answer that only the app's own key screen shows.
-      "app/privacy/page.tsx",
       "features/landing/landing.tsx",
       "server/models/key-test.ts",
       "shared/provider-key-copy.ts",

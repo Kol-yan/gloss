@@ -4,129 +4,76 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { binary } from "harper.js/binary";
 import { describe, expect, it } from "vitest";
 import InstallPage from "@/app/install/page";
-import { accessScreen } from "../desktop/src/first-run-view";
 import { statusLineFor } from "@/shared/suggestions/ui/status-line";
 import { NotReady } from "@/features/download/not-ready";
-import { collectLints, createLinter } from "@/shared/writing/harper-lint";
-import { mapLints } from "@/shared/writing/local-lint";
+import { HELP, MACOS_MINIMUM } from "@/features/landing/facts";
+import { accountLines } from "../extension/lib/status.mjs";
+
+const help = readFileSync(join(process.cwd(), "docs/help.md"), "utf8");
+const flatHelp = help.replace(/\s+/gu, " ");
 
 describe("install page", () => {
   const html = renderToStaticMarkup(createElement(InstallPage));
+  const text = html.replace(/<[^>]+>/gu, " ").replaceAll("&amp;", "&").replace(/\s+/gu, " ").trim();
 
-  it("gives the Mac steps, the quarantine command and both permissions", () => {
-    expect(html).toContain("xattr -dr com.apple.quarantine /Applications/gloss.app");
-    expect(html.indexOf("Open Anyway")).toBeGreaterThan(0);
-    expect(html.indexOf("Open Anyway")).toBeLessThan(html.indexOf("Terminal"));
-    expect(html).toContain("not signed with an Apple Developer ID yet");
-    expect(html).toContain("<strong>Access to your apps</strong> (Accessibility in macOS)");
-    expect(html).toContain("<strong>Microphone</strong>");
-    expect(html).toContain('href="/download/mac"');
-    expect(html).toContain("Mac with Apple silicon (M1 or newer); there is no Intel build");
+  it("is read in ten seconds", () => {
+    expect(text.split(" ").length).toBeLessThanOrEqual(90);
   });
 
-  it("names the access as the app does, with the macOS name beside it", () => {
-    expect(html).not.toContain("Accessibility is off");
-    const page = html.replace(/<[^>]+>/g, "").replaceAll("&amp;", "&");
-    expect(page).toContain("If Settings → General in gloss says Off here, choose Allow next to it.");
-    expect(page).toContain("When it says All apps, turn");
-    // The same words on the screens of the app.
+  it("gives the Mac download, the requirement and the one step macOS needs", () => {
+    const mac = html.slice(html.indexOf('id="mac"'), html.indexOf('id="extension"'));
+    expect(mac).toContain('href="/download/mac"');
+    expect(mac).toContain(`macOS ${MACOS_MINIMUM} or later, Apple silicon`);
+    expect(mac).toContain("System Settings \u2192 Privacy &amp; Security \u2192 <strong class=\"whitespace-nowrap\">Open Anyway</strong>");
+  });
+
+  it("gives the extension in three steps", () => {
+    const extension = html.slice(html.indexOf('id="extension"'));
+    expect(extension).toContain('href="/download/extension"');
+    expect(extension.match(/<li>/gu)).toHaveLength(3);
+    for (const name of ["keep the folder", "chrome://extensions", "Developer mode", "Load unpacked"]) expect(extension).toContain(name);
+  });
+
+  it("confesses nothing and teaches nobody to open an app", () => {
+    expect(text).not.toMatch(/not signed|Developer ID|paid|drag|Applications|Terminal|Quit|permission|Microphone|provider key/iu);
+  });
+
+  it("links the rest in one quiet line, and nowhere into the hosted demo", () => {
+    expect(HELP).toBe("https://github.com/Kol-yan/gloss/blob/main/docs/help.md");
+    expect(html).toContain(`href="${HELP}"`);
+    expect(html).not.toMatch(/href="\/(onboarding|editor|practice|settings)/);
+    // Help in the Mac app opens the same page.
+    expect(readFileSync(join(process.cwd(), "desktop/src-tauri/src/app_links.rs"), "utf8")).toContain(`HELP_URL: &str = "${HELP}"`);
+  });
+});
+
+describe("the help page", () => {
+  it("covers updates, the blocked launch, permissions, removal and building", () => {
+    for (const heading of ["## Update", "### macOS does not open the app", "## Remove", "## Build from source"]) expect(help).toContain(`\n${heading}\n`);
+    expect(help).toContain("xattr -dr com.apple.quarantine /Applications/gloss.app");
+    expect(flatHelp).toContain("(**Cancel** on macOS 13 and 14)");
+    expect(flatHelp).toContain("Your words, settings and keys stay.");
+    expect(flatHelp).toContain("**Microphone**: for dictation");
+  });
+
+  it("names the controls as the app and the extension do", () => {
     const line = statusLineFor({ kind: "permission_off", permission: "accessibility" });
     expect([line?.text, line?.action?.label]).toEqual(["Off", "Allow"]);
+    expect(flatHelp).toContain("If **Access to your apps** says **Off**, choose **Allow**. If it says **All apps**");
     const settings = readFileSync(join(process.cwd(), "desktop/settings.html"), "utf8");
     expect(settings).toContain('<span class="setting-name">Access to your apps</span>');
     expect(settings).toContain('data-state="on">All apps</span>');
-    const screen = accessScreen({ access: "missing", perApp: false, section: "Accessibility" });
-    expect(html).toContain(`<strong>${screen?.title}</strong>`);
-  });
-
-  it("explains the blocked launch on every supported macOS, dictation and where to report a problem", () => {
-    expect(html).toContain("<strong>Cancel</strong> on macOS 13 and 14");
-    expect(html).toContain("about an hour after you tried to open the app");
-    expect(html).toContain("hold the <strong>right Command</strong> key");
-    expect(readFileSync(join(process.cwd(), "desktop/src-tauri/src/settings.rs"), "utf8")).toContain('RIGHT_COMMAND_DICTATION: &str = "RightCommand"');
     const tray = readFileSync(join(process.cwd(), "desktop/src-tauri/src/tray.rs"), "utf8");
-    expect(tray).toContain('"help-menu", "Help"');
-    expect(tray).toContain('"Report a problem\u2026"');
-    expect(html).toContain("<strong>Help</strong> → <strong>Report a problem</strong>");
-  });
-
-  it("gives the extension steps for loading it by hand", () => {
-    expect(html).toContain("chrome://extensions");
-    expect(html).toContain("Developer mode");
-    expect(html).toContain("Load unpacked");
-    expect(html).toContain('href="/download/extension"');
-    expect(html).toContain("Firefox 140 or newer: an unsigned preview");
-    expect(html).toContain("If a part has no published");
-  });
-
-  it("names the stage, the macOS version and the Firefox status as the README does", () => {
-    const readme = readFileSync(join(process.cwd(), "README.md"), "utf8");
-    expect(html).toContain("Mac app (early alpha)");
-    expect(html).toContain("Chrome extension (early alpha)");
-    expect(readme.match(/\| Early alpha for /g)).toHaveLength(2);
-    for (const text of [html, readme]) {
-      expect(text).toContain("macOS 13.5 or later");
-      expect(text).toContain("Firefox 140 or newer");
-      expect(text).toContain("unsigned preview");
-    }
-  });
-
-  it("says AI suggestions and My words need the Mac app or a server", () => {
-    expect(html).toMatch(/AI suggestions and My words need the[\s\S]*Mac app[\s\S]*to be running/);
-    expect(html).toContain("on-device checks only");
-  });
-
-  it("says which features need a key and where the web app runs", () => {
-    expect(html).toContain("add a provider key in Settings → Providers");
-    expect(html).toContain('href="https://github.com/Kol-yan/gloss#run-it-locally"');
-  });
-
-  it("leads from the first launch to a checked text", () => {
-    const steps = [
-      "drag", "Applications", "choose <strong>Done</strong>", "Open Anyway", "<strong>Open System Settings",
-      "in TextEdit and pause", "menu bar", "add a provider key", "Control+Option+G",
-    ].map((text) => html.indexOf(text));
-    expect(steps).not.toContain(-1);
-    expect(steps).toEqual([...steps].sort((a, b) => a - b));
-    // The words on the buttons of the app and of the extension's popup.
-    const settings = readFileSync(join(process.cwd(), "desktop/settings.html"), "utf8");
-    expect(settings).toContain(">Open System Settings</button>");
-    expect(settings).toContain(">Control+Option+G</kbd>");
-    expect(readFileSync(join(process.cwd(), "desktop/src-tauri/src/tray.rs"), "utf8")).toContain('"Quit gloss"');
-    expect(readFileSync(join(process.cwd(), "extension/lib/status.mjs"), "utf8")).toContain("Connected to gloss for Mac");
-    expect(html).toContain("Connected to gloss for Mac");
-    expect(html).toContain("Keep the folder");
-  });
-
-  it("gives a sentence to try that is corrected without a key", { timeout: 60_000 }, async () => {
-    const samples = [...html.matchAll(/<q>([^<]+)<\/q>/g)].map((match) => match[1]);
-    expect(samples).toEqual([samples[0], samples[0]]);
-    const linter = await createLinter(binary);
-    const fixes = mapLints(samples[0], await collectLints(linter, samples[0]), []);
-    expect(fixes.map((fix) => [fix.original, fix.replacement])).toEqual([["go", "went"]]);
-  });
-
-  it("says how to update and what stays", () => {
-    const update = html.slice(html.indexOf('id="update"'), html.indexOf('id="remove"'));
-    expect(update).toContain("Quit gloss");
-    expect(update).toContain("Your words, settings and keys stay");
-    expect(update).toContain("Accessibility");
-    expect(update).toContain("chrome://extensions");
-  });
-
-  it("links nowhere into the hosted demo", () => {
-    expect(html).not.toMatch(/href="\/(onboarding|editor|practice|settings)/);
+    for (const name of ['"help-menu", "Help"', '"Report a problem\u2026"', '"Quit gloss"']) expect(tray).toContain(name);
+    expect(flatHelp).toContain("**Help \u2192 Report a problem**");
+    expect(help).toContain(accountLines({ ok: true, byok: true, aiEnabled: true, origin: "http://127.0.0.1:4000" }).text);
   });
 });
 
 describe("removing gloss", () => {
-  const html = renderToStaticMarkup(createElement(InstallPage));
-  const commands = [...html.slice(html.indexOf('id="remove"')).matchAll(/<pre[^>]*><code>([\s\S]*?)<\/code>/g)]
-    .map((match) => match[1].replaceAll("&quot;", '"').replaceAll("&amp;", "&"));
-  const guide = readFileSync(join(process.cwd(), "desktop/README.md"), "utf8");
+  const commands = [...help.slice(help.indexOf("\n## Remove\n")).matchAll(/```bash\n\s*(.+)\n\s*```/gu)].map((match) => match[1]);
   const hosts = readFileSync(join(process.cwd(), "desktop/src-tauri/src/browser_link/hosts.rs"), "utf8");
   // Every folder the app writes its file for a browser to.
   const folders = [...hosts.matchAll(/"([^"\n]*NativeMessagingHosts)"/g)].map((match) => match[1])
@@ -134,7 +81,6 @@ describe("removing gloss", () => {
 
   it("deletes the app's files of every browser and its data, and nothing else", () => {
     expect(commands).toHaveLength(2);
-    for (const command of commands) expect(guide).toContain(command);
     expect(folders).toHaveLength(8);
     const home = mkdtempSync(join(tmpdir(), "gloss-remove-"));
     try {

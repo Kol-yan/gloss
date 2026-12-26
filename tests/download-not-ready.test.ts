@@ -15,7 +15,7 @@ describe("download not-ready page", () => {
       expect(none).toContain(`${NAMES[product]} is not published yet`);
       expect(none).toContain("Open the build guide");
       expect(none).not.toContain("Browse all releases");
-      expect(none).toContain("Install steps");
+      expect(none).toContain(">Install<");
       expect(none).toContain("Back to gloss");
 
       const unknown = render(product, { status: "unknown" });
@@ -36,7 +36,7 @@ describe("download not-ready page", () => {
   }
 
   it("names the supported Macs on the Mac page only", () => {
-    expect(render("mac", { status: "none" })).toContain("There is no Intel build.");
+    expect(render("mac", { status: "none" })).toContain("It needs a Mac with Apple silicon.");
     expect(render("extension", { status: "none" })).not.toContain("Intel");
   });
 });

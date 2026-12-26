@@ -11,14 +11,14 @@ const EXAMPLE = {
   answer: "Could we push back the start date until next Thursday?",
 } as const;
 import { CaptureHandoff } from "./capture-handoff";
-import { GITHUB, MACOS_MINIMUM, STAGE } from "./facts";
+import { GITHUB, STAGE } from "./facts";
 import { HashScroll } from "./hash-scroll";
 import { HeroLoop } from "./hero-loop";
 import "./landing.css";
 
 // Each tile shows a real gloss screen with the whole sentence inside it, never cut at an edge.
 const BLOCKS = [
-  { title: "Check as you write", text: "Grammar and punctuation, in the gloss editor, the Mac app and supported text fields.", image: "/landing/tile-check.png", width: 756, height: 310 },
+  { title: "Check as you write", text: "Spelling, grammar and punctuation, in the browser and in Mac apps.", image: "/landing/tile-check.png", width: 756, height: 310 },
   { title: "Dictate", text: "Hold a key, speak, and clean text lands where you were typing.", image: "/landing/tile-dictate.png", width: 504, height: 194 },
   { title: "Keep your words", text: "Save words and phrases. gloss marks them again when you write.", image: "/landing/tile-words.png", width: 756, height: 374 },
 ] as const;
@@ -28,7 +28,7 @@ const TOOLS = [
     icon: "laptop",
     title: "Mac app",
     line: `${STAGE} for Apple silicon — check and dictate in other apps`,
-    href: "/download/mac",
+    href: "/install#mac",
     label: "Get the Mac app",
     action: "Get",
   },
@@ -36,7 +36,7 @@ const TOOLS = [
     icon: "browser",
     title: "Chrome extension",
     line: `${STAGE} — checks supported text fields as you type`,
-    href: "/download/extension",
+    href: "/install#extension",
     label: "Get the Chrome extension",
     action: "Get",
   },
@@ -51,7 +51,7 @@ const TOOLS = [
 ] as const;
 
 // The landing page is one quiet column of type; the living word line carries the brand.
-// Nothing here needs a session: every link is a download, a guide or the source code.
+// Nothing here needs a session: every link leads to the install page, the privacy page or the source code.
 export function Landing({ demo = false }: { demo?: boolean }) {
   return (
     <div className="landing">
@@ -76,12 +76,7 @@ export function Landing({ demo = false }: { demo?: boolean }) {
             <Link href="/install#mac" className={buttonClasses("primary", "md")}>Get gloss for Mac</Link>
             <a href="#tools" className={buttonClasses("quiet", "md", "landing-scroll")}>All downloads</a>
           </div>
-          <p className="landing-quiet">Free local grammar checks · Open source · Bring your own AI key for cloud features</p>
-          <ul className="landing-needs">
-            <li><b>Without a key:</b> grammar, spelling and punctuation checks on your device.</li>
-            <li><b>With your own AI key in the Mac app:</b> AI suggestions, dictation and practice.</li>
-            <li><b>Mac app:</b> macOS {MACOS_MINIMUM} or later, Apple silicon (M1 or newer).</li>
-          </ul>
+          <p className="landing-quiet">Free grammar checks on your device · Open source · Your own AI key for suggestions, dictation and practice</p>
         </div>
         <HeroLoop />
       </section>
@@ -107,9 +102,9 @@ export function Landing({ demo = false }: { demo?: boolean }) {
       <section aria-labelledby="landing-learn-title" className="landing-learn">
         <div className="landing-inner">
           <h2 id="landing-learn-title">Turn the words you know into words you use.</h2>
-          <p className="landing-practice">A word you save from your own English writing comes back here: first recognize it, then recall it from a situation and use it in a sentence of your own. Practice runs in the Mac app or on <a href={`${GITHUB}#run-it-locally`}>your own computer or server</a>, with your own AI key or a local model.</p>
+          <p className="landing-practice">Save a word from your writing. In short rounds in the Mac app it comes back until you use it yourself.</p>
           <figure className="landing-example">
-            <figcaption>One practice round, from a sample example</figcaption>
+            <figcaption>One practice round</figcaption>
             <ol className="landing-example-steps">
               <li>
                 <span className="landing-example-label">Saved from your writing</span>
@@ -142,17 +137,15 @@ export function Landing({ demo = false }: { demo?: boolean }) {
                 <span className="landing-tool-text">
                   <b>{tool.title}</b> — {tool.line}
                 </span>
-                <a href={tool.href} aria-label={tool.label} className="landing-tool-link">{tool.action}</a>
+                <Link href={tool.href} aria-label={tool.label} className="landing-tool-link">{tool.action}</Link>
               </li>
             ))}
           </ul>
-          <p className="landing-install-link"><Link href="/install">How to install</Link></p>
         </div>
       </section>
 
       <footer className="landing-footer">
         <div className="landing-inner">
-          <span><BrandedText text="Made to make your words your own." /></span>
           <span className="landing-footer-links">
             <Link href="/install">Install</Link>
             <Link href="/privacy">Privacy</Link>

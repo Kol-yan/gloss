@@ -100,12 +100,17 @@ describe.each(Object.entries(themes))("%s theme", (_name, t) => {
 });
 
 describe("landing panels", () => {
-  // The panels hold light pictures in both themes, so their fill is a literal
+  // The picture tiles hold light pictures in both themes, so their fill is a literal
   // copy of the light paper colour instead of the page variable.
   it("end their gradient on the light paper colour in the light theme", () => {
     const landing = readFileSync(new URL("../src/features/landing/landing.css", import.meta.url), "utf8");
     expect(landing.match(/--landing-panel-end: (#[0-9a-f]{6});/)?.[1]).toBe(brandTokens.color.paper);
-    expect(landing.match(/linear-gradient\(180deg, #fffdf9, var\(--landing-panel-end\)\)/g)).toHaveLength(2);
+    expect(landing.match(/linear-gradient\(180deg, #fffdf9, var\(--landing-panel-end\)\)/g)).toHaveLength(1);
+  });
+
+  it("let the practice example, which is text, follow the theme", () => {
+    const landing = readFileSync(new URL("../src/features/landing/landing.css", import.meta.url), "utf8");
+    expect(/\.landing-example \{([^}]*)\}/u.exec(landing)?.[1]).toContain("background: var(--color-card);");
   });
 });
 

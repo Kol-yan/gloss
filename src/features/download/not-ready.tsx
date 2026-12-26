@@ -8,7 +8,7 @@ const COPY: Record<Product, { name: string; download: string; readme: string; no
     name: "The Mac app",
     download: "Download the Mac app",
     readme: `${REPOSITORY_URL}/blob/main/desktop/README.md`,
-    note: "The Mac app needs a Mac with Apple silicon (M1 or newer). There is no Intel build.",
+    note: "It needs a Mac with Apple silicon.",
   },
   extension: {
     name: "The extension",
@@ -30,7 +30,7 @@ export function NotReady({ product, download }: { product: Product; download?: D
   let body = <p>Looking for the newest version on GitHub.</p>;
   if (download?.status === "none") {
     title = `${copy.name} is not published yet`;
-    body = <p>There is no version to download yet. Until the first one is out, you can build gloss from source. {guide}</p>;
+    body = <p>You can build it from source. {guide}</p>;
   } else if (download?.status === "unknown") {
     title = `${copy.name}: download not found`;
     body = <p>We could not reach GitHub to find the newest version. {RELEASES}</p>;
@@ -43,7 +43,7 @@ export function NotReady({ product, download }: { product: Product; download?: D
       <h1 className="text-3xl font-semibold tracking-tight">{title}</h1>
       {body}
       {copy.note ? <p>{copy.note}</p> : null}
-      <p className="text-sm text-ink-muted"><Link href="/install" className={LINK}>Install steps</Link> · <Link href="/" className={LINK}>Back to gloss</Link></p>
+      <p className="text-sm text-ink-muted"><Link href="/install" className={LINK}>Install</Link> · <Link href="/" className={LINK}>Back to gloss</Link></p>
     </article>
   );
 }
