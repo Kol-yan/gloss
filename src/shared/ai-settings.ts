@@ -40,6 +40,15 @@ export interface AiDataPolicy {
   page: string;
 }
 
+// A switch of one provider, shown in its own window.
+export interface AiProviderOption {
+  id: string;
+  label: string;
+  about: string;
+  presetNote?: string;
+  on: boolean;
+}
+
 const OWN_SERVER_KEEPS = "gloss can\u2019t tell what this server keeps.";
 
 /** The line for a server the person named. Only an address of this very
@@ -48,6 +57,14 @@ export function ownServerRetention(address: string | undefined): string {
   let host = "";
   try { host = new URL((address ?? "").trim()).hostname; } catch { /* Not an address yet. */ }
   return host === "localhost" || host === "[::1]" || /^127(?:\.\d{1,3}){3}$/.test(host) ? "Stays on this Mac." : OWN_SERVER_KEEPS;
+}
+
+/** An OpenRouter preset, alone or after a model: "@preset/name" or
+ * "vendor/model@preset/name". It brings its own routing, and OpenRouter puts a
+ * request's provider block in place of the preset's whole block. So gloss
+ * sends none, and its own switches do not reach a preset. */
+export function isPresetModel(model: string): boolean {
+  return model.includes("@preset/");
 }
 
 export interface AiProviderView {
@@ -70,8 +87,9 @@ export interface AiProviderView {
   // in use now.
   addresses?: AiLocalAddress[];
   address?: string;
-  // Absent on older servers.
+  // Both absent on older servers.
   data?: AiDataPolicy;
+  options?: AiProviderOption[];
 }
 
 export interface AiModelView {

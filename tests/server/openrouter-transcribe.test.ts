@@ -3,6 +3,7 @@ import type { AppConfig } from "@/server/config";
 
 vi.mock("@/server/budget/provider-request", () => ({
   sendProviderRequest: vi.fn(),
+  zeroRetentionFields: () => undefined,
 }));
 
 import { sendProviderRequest } from "@/server/budget/provider-request";

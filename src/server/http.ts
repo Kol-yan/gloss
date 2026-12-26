@@ -21,6 +21,7 @@ import {
 } from "./errors";
 import {
   ModelHttpError,
+  ModelNoPrivateServiceError,
   ModelNotConfiguredError,
   ModelQuotaError,
   ModelOutputError,
@@ -176,6 +177,7 @@ export function errorResponse(error: unknown): Response {
       return jsonError(code, DEFAULT_STATUS[code],
         modelSetupErrorMessage(code) ?? MESSAGES[code], undefined, undefined, name);
     }
+    if (error instanceof ModelNoPrivateServiceError) return jsonError("model_unavailable", 503, error.reason);
     return jsonError("model_unavailable", 503);
   }
   if (error instanceof ModelOutputError) {

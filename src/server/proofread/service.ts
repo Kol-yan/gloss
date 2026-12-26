@@ -4,6 +4,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import { hashText, normalizeText, plainSpaces, splitSentences, type Sentence } from "@/lib/text";
 import { sentencesInLanguages } from "@/shared/writing/check-languages";
+import { isPresetModel } from "@/shared/ai-settings";
 import { sanitizeIpa } from "@/lib/pronunciation";
 import {
   MAX_TEXT_LENGTH,
@@ -309,7 +310,7 @@ export async function runCheckJob(
   const access = resolveProviderAccess(learner.id, deps.providerAccess, db);
   const route = resolveTextRoute(access, config, job.role.tier, db);
   // An opaque preset cannot guarantee that this operation never uses Spark.
-  if (job.purpose === "learning" && (/spark/i.test(route.model) || route.model.startsWith("@preset/"))) {
+  if (job.purpose === "learning" && (/spark/i.test(route.model) || isPresetModel(route.model))) {
     throw new ModelNotConfiguredError("model_not_selected");
   }
   const selection = job.reuse ? selectTextModelRoute(route, job.purpose,

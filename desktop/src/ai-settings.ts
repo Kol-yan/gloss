@@ -4,8 +4,8 @@
 import { providersToLoad } from "./provider-load";
 import { aiApi, type AiProviderModelsView } from "./ai-api";
 import {
-  failedAddKeyState, modelsHaveProblem, moreProviders, providerProblem, renderAddKey, renderModels, renderMore, renderOnboarding, renderOnboardingMore, renderProviders, renderUsage,
-  testResultKey, type AddKeyState, type ModelPlace, type ModelStatus, type ProviderProblem,
+  TASKS, failedAddKeyState, modelsHaveProblem, moreProviders, providerProblem, renderAddKey, renderModels, renderMore, renderOnboarding, renderOnboardingMore, renderProviders, renderUsage,
+  testResultKey, usesPreset, type AddKeyState, type ModelPlace, type ModelStatus, type ProviderProblem,
 } from "./ai-view";
 import { errorMessage, invoke, listen } from "./bridge";
 import { focusFallbackField } from "./fallback-field";
@@ -15,7 +15,7 @@ import { dedupeModels, handlePickerKey, isPresetValue, nextBackupForPrimary, ord
   type PickerModel, type PickerPlacement, type PickerProviderState } from "./model-picker";
 import { fallbackTaskFromSettingsPage } from "../../src/shared/suggestions/ui/fallback-link";
 import { STATUS_GOOD_NEWS_MS } from "../../src/shared/suggestions/ui/status-line";
-import { LOCAL_NO_KEY, LOCAL_PROVIDER, ownServerRetention, sameModelId, type AiSettingsView, type AiTask, type AiUsageView } from "../../src/shared/ai-settings";
+import { isPresetModel, LOCAL_NO_KEY, LOCAL_PROVIDER, ownServerRetention, sameModelId, type AiSettingsView, type AiTask, type AiUsageView } from "../../src/shared/ai-settings";
 
 type Page = "general" | "shortcuts" | "dictionary" | "blocklist" | "models" | "providers" | "usage";
 const PAGES: readonly Page[] = ["general", "shortcuts", "dictionary", "blocklist", "models", "providers", "usage"];
@@ -417,7 +417,7 @@ function render() {
     else if (current.kind === "more-all") html += renderOnboardingMore(view);
     else {
       const provider = view.providers.find((item) => item.id === current.state.provider);
-      if (provider) html += renderAddKey(provider, current.state);
+      if (provider) html += renderAddKey(provider, current.state, usesPreset(view, provider.id));
     }
   }
   root.innerHTML = html;
@@ -551,12 +551,19 @@ async function submitKey(form: HTMLFormElement) {
   const data = new FormData(form);
   const text = (name: string) => String(data.get(name) ?? "");
   const local = state.provider === LOCAL_PROVIDER;
-  const fields: { key: string; name?: string; address?: string; model?: string } = {
+  const known = view.providers.find((provider) => provider.id === state.provider);
+  const options = known?.options?.length
+    ? Object.fromEntries(known.options.map(({ id }) => [id, data.getAll("option").includes(id)])) : undefined;
+  const fields: Parameters<typeof aiApi.addKey>[1] = {
+    ...(options ? { options } : {}),
     key: text("key"),
     ...(state.provider === "custom" ? { name: text("name"), address: text("address") } : {}),
     ...(local ? { address: text("address"), ...(text("model").trim() ? { model: text("model").trim() } : {}) } : {}),
   };
   state.key = fields.key;
+  state.options = options;
+  // An empty key field in Edit keeps the key: only the switches are saved.
+  const keepsKey = Boolean(options && known?.keyAdded && !fields.key.trim());
   if (local) {
     state.address = fields.address;
     state.model = fields.model;
@@ -564,8 +571,12 @@ async function submitKey(form: HTMLFormElement) {
   state.busy = true;
   state.error = null;
   render();
-  let result;
+  let result: { ok: true } | { ok: false; message: string };
   try {
+    if (keepsKey && options) {
+      await aiApi.saveProviderOptions(state.provider, options);
+      result = { ok: true };
+    } else
     // The app keeps something for every connection, also for one without a key.
     result = await aiApi.addKey(state.provider, local && !fields.key.trim() ? { ...fields, key: LOCAL_NO_KEY } : fields);
   } catch (failure) {
@@ -576,9 +587,10 @@ async function submitKey(form: HTMLFormElement) {
     closeDialog();
     forgetProvider(provider);
     await refresh();
-    notes[provider] = works(provider);
+    notes[provider] = keepsKey ? "Saved" : works(provider);
     render();
     setTimeout(() => { delete notes[provider]; render(); }, 4000);
+    if (options?.zero_retention) await testChosenModels(provider);
     return;
   }
   Object.assign(state, failedAddKeyState(state, fields.key, result.message));
@@ -588,6 +600,31 @@ async function submitKey(form: HTMLFormElement) {
   const address = root?.querySelector<HTMLInputElement>("#ai-address");
   if (name) name.value = String(fields.name ?? "");
   if (address) address.value = String(fields.address ?? "");
+}
+
+// Not every model has a service that keeps nothing. The chosen ones are tried
+// at once, so a model that stopped working says so in its own row.
+async function testChosenModels(provider: string) {
+  // Practice and Answers often share one model; it is asked once.
+  const tried = new Map<string, { ok: boolean; reason: string }>();
+  for (const { id } of TASKS) {
+    const data = view?.tasks[id];
+    for (const [place, choice] of [["main", data?.selected], ["fallback", data?.backup]] as const) {
+      // A preset sets its own rules, so the switch does not change it.
+      if (choice?.provider !== provider || isPresetModel(choice.model)) continue;
+      const key = `${id === "dictation"}|${choice.model}`;
+      try {
+        let result = tried.get(key);
+        if (!result) {
+          const answer = await aiApi.checkModel(id, provider, choice.model);
+          result = { ok: answer.ok, reason: answer.ok ? "" : answer.message };
+          tried.set(key, result);
+        }
+        recordTest(id, pickerKey(choice), place, result);
+      } catch { /* Not tested says nothing about the model. */ }
+    }
+  }
+  render();
 }
 
 async function testKey(provider: string) {

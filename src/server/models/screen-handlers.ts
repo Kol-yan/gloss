@@ -38,15 +38,19 @@ import { listStoredKeys, readProviderKey, removeProviderKey, saveProviderKey, ty
 import { openAiCompatibleChat } from "./openai-compatible";
 import { KEY_CHECK_SPEECH_ROLE_NAME, KEY_CHECK_TEXT_ROLE, KEY_CHECK_TEXT_ROLE_NAME, MODEL_CHECK_ROLE_NAME, MODEL_CHECK_SPEECH_ROLE_NAME } from "./roles";
 import {
-  buildProviderSettingsModels, buildSettingsView, buildSettingsViewWithDiscovery, buildUsageView, clearCheckResults, CUSTOM_PROVIDER,
-  InvalidChoiceError, rememberCheckResult, saveTaskChoice, settleChoices,
+  buildProviderSettingsModels, buildSettingsView, buildSettingsViewWithDiscovery, buildUsageView, CUSTOM_PROVIDER,
+  InvalidChoiceError, saveTaskChoice, settleChoices,
 } from "./screen";
+import { clearCheckResults, rememberCheckResult } from "./check-results";
+import { areProviderOptions, clearProviderOptions, saveProviderOptions, wantsZeroRetention } from "./provider-options";
 import { SCREEN_MODELS } from "./screen-providers";
 import { sonioxTranscribe } from "./soniox-asr";
 import { elevenLabsTranscribe } from "./elevenlabs-asr";
 import { openElevenLabsRealtimeSession } from "./elevenlabs-realtime-asr";
 import { vercelTranscribe } from "./vercel-asr";
-import { ModelHttpError, ModelOutputError, ModelTimeoutError } from "./errors";
+import {
+  ModelHttpError, ModelNoPrivateServiceError, ModelOutputError, ModelTimeoutError,
+} from "./errors";
 import { LOCAL_PROBLEM_MESSAGES } from "@/shared/local-model-copy";
 import { LOCAL_MODEL_TIMEOUT_MS, localProblemOf } from "./local-model";
 import type { MetaTranscribeInput } from "./meta-asr";
@@ -76,7 +80,10 @@ const KeyRequest = z.object({
   address: z.string().max(200).optional(),
   // A local model typed by hand.
   model: z.string().trim().max(160).optional(),
+  // The provider's own switches, saved with the key.
+  options: z.record(z.string().max(40), z.boolean()).optional(),
 }).strict();
+const OptionsRequest = z.object({ options: z.record(z.string().max(40), z.boolean()) }).strict();
 
 function isKnownProvider(provider: string): boolean {
   return provider === CUSTOM_PROVIDER || isScreenProvider(provider) ||
@@ -151,8 +158,9 @@ export async function handleCheckModel(
   const key = readProviderKey(learner.id, body.provider, options);
   if (!key) return jsonError("not_found");
   // Checked models of a connected provider are never probed again: no
-  // request leaves the server.
-  if (catalogued) return jsonOk({ ok: true, message: "Checked by gloss" });
+  // request leaves the server. Zero data retention is the exception, because
+  // it decides whether the model answers at all.
+  if (catalogued && !wantsZeroRetention(learner.id, body.provider, db)) return jsonOk({ ok: true, message: "Checked by gloss" });
   const result = body.task === "dictation"
     ? await probeUncheckedSpeech(learner.id, body.provider, body.model, key, { ...options, db })
     : await probeUncheckedModel(learner.id, body.provider, body.model, key, { ...options, db });
@@ -179,6 +187,7 @@ async function probeUncheckedSpeech(
     return { ok: true, message: "Works" };
   } catch (error) {
     closeFailedCall(reservation.id, error, deps);
+    if (error instanceof ModelNoPrivateServiceError) return { ok: false, message: error.reason };
     return { ok: false, message: error instanceof ModelOutputError
       ? "Did not answer in the format gloss needs"
       : error instanceof ModelHttpError && [401, 403].includes(error.status)
@@ -266,6 +275,7 @@ async function probeUncheckedModel(
     closeFailedCall(reservation.id, error, reservationDeps);
     const local = provider === LOCAL_PROVIDER ? localProblemOf(error) : null;
     if (local) return { ok: false, message: LOCAL_PROBLEM_MESSAGES[local] };
+    if (error instanceof ModelNoPrivateServiceError) return { ok: false, message: error.reason };
     // 400 from the provider means the shape was refused: a format mismatch,
     // not an access verdict. Only explicit 401/403 blame the key.
     if (error instanceof ModelOutputError ||
@@ -603,6 +613,7 @@ export async function handleAddKey(
   let body: z.infer<typeof KeyRequest>;
   try { body = KeyRequest.parse(await readBoundedJson(request)); } catch (error) { return requestBodyErrorResponse(error); }
   if (provider === LOCAL_PROVIDER) return addLocalModel(body, learner, options);
+  if (body.options && !areProviderOptions(provider, body.options)) return jsonError("invalid_request");
   const key = body.key.trim();
   let address: string | undefined;
   if (provider === CUSTOM_PROVIDER) {
@@ -634,6 +645,8 @@ export async function handleAddKey(
   const result = await checkProviderWithGloss(learner, provider, key, options,
     address && models ? { address, models } : undefined);
   if (!result.ok) return jsonOk<AiKeyResult>({ ok: false, message: result.message ?? KEY_FAILED_MESSAGE });
+  // Before the key: no request may leave with the new key and the old switches.
+  if (body.options) saveProviderOptions(learner.id, provider, body.options, options.db);
   // A new key may reach different models: drop stale probe verdicts. This
   // runs before the embedded return on purpose: embedded rotation drops them
   // too even though nothing is persisted.
@@ -653,6 +666,20 @@ export async function handleAddKey(
   saveProviderKey(learner.id, provider, key, { label: body.name, address, models }, options);
   settleChoices(learner.id, options);
   return jsonOk<AiKeyResult>({ ok: true });
+}
+
+// The switches in a provider's window, changed while its key stays as it is.
+export async function handleSaveProviderOptions(
+  request: Request, learner: Learner, provider: string, options: HandlerOptions = {},
+): Promise<Response> {
+  if (!isScreenProvider(provider)) return jsonError("not_found");
+  let body: z.infer<typeof OptionsRequest>;
+  try { body = OptionsRequest.parse(await readBoundedJson(request)); } catch (error) { return requestBodyErrorResponse(error); }
+  if (!areProviderOptions(provider, body.options)) return jsonError("invalid_request");
+  if (!listStoredKeys(learner.id, options).some((key) => key.provider === provider)) return jsonError("not_found");
+  saveProviderOptions(learner.id, provider, body.options, options.db);
+  clearCheckResults(learner.id, provider);
+  return jsonOk(buildSettingsView(learner.id, options));
 }
 
 // A local server is asked for its model list only: loading a model can take a
@@ -703,6 +730,12 @@ export async function handleTestKey(
     const result = await testLocalServer(local.baseUrl, key, undefined, options);
     return jsonOk<AiKeyResult>(result.ok ? { ok: true } : { ok: false, message: result.message ?? LOCAL_TEST_MESSAGES.offline });
   }
+  // The key alone says nothing about a private service for this voice model.
+  if (selectedModel && wantsZeroRetention(learner.id, provider, options.db)) {
+    const verdict = await probeUncheckedSpeech(learner.id, provider, selectedModel, key, { ...options, db: options.db ?? getDb() });
+    rememberCheckResult(learner.id, keyFingerprint(key), provider, selectedModel, verdict);
+    return jsonOk(verdict);
+  }
   const address = stored?.address;
   const result = await checkProviderWithGloss(learner, provider, key, options,
     address ? { address, models: stored?.models ?? [] } : undefined, selectedModel);
@@ -712,6 +745,7 @@ export async function handleTestKey(
 export function handleRemoveKey(learner: Learner, provider: string, options: HandlerOptions = {}): Response {
   if (!isKnownProvider(provider)) return jsonError("not_found");
   removeProviderKey(learner.id, provider, options);
+  clearProviderOptions(learner.id, provider, options.db);
   clearCheckResults(learner.id, provider);
   settleChoices(learner.id, options);
   return jsonOk(buildSettingsView(learner.id, options));

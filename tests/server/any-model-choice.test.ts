@@ -8,9 +8,10 @@ import {
   hasCachedProviderModelForTask, keyFingerprint, hasCachedProviderModelList,
 } from "@/server/models/provider-model-list";
 import {
-  buildProviderSettingsModels, buildSettingsView, buildSettingsViewWithDiscovery, clearCheckResults, InvalidChoiceError, readCheckResult,
-  rememberCheckResult, saveTaskChoice, settleChoices,
+  buildProviderSettingsModels, buildSettingsView, buildSettingsViewWithDiscovery, InvalidChoiceError,
+  saveTaskChoice, settleChoices,
 } from "@/server/models/screen";
+import { clearCheckResults, readCheckResult, rememberCheckResult } from "@/server/models/check-results";
 import { handleCheckModel, handleSaveChoice } from "@/server/models/screen-handlers";
 import { defaultModelPreferences, saveModelPreferences } from "@/server/models/settings";
 import { providerAccessForLearner, resolveTextRoute } from "@/server/models/access";
@@ -768,7 +769,7 @@ describe("any model of a connected provider", () => {
 
   it("verdicts are fingerprint-scoped: a rotated key starts unchecked", async () => {
     rememberCheckResult("learner-1", "fp-old", "groq", "m", { ok: true, message: "Works" });
-    const { readCheckResult } = await import("@/server/models/screen");
+    const { readCheckResult } = await import("@/server/models/check-results");
     expect(readCheckResult("learner-1", "fp-old", "groq", "m")).toEqual({ ok: true, message: "Works" });
     expect(readCheckResult("learner-1", "fp-new", "groq", "m")).toBeUndefined();
   });

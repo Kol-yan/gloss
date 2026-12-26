@@ -4,7 +4,7 @@
 import type {
   AiProviderView, AiSettingsView, AiTask, AiUsageOperationRow, AiUsageRow, AiUsageView,
 } from "../../src/shared/ai-settings";
-import { LOCAL_PROVIDER, ownServerRetention } from "../../src/shared/ai-settings";
+import { isPresetModel, LOCAL_PROVIDER, ownServerRetention } from "../../src/shared/ai-settings";
 import { PROBLEM_DOT_HTML, statusLineFor, statusRowHtml, type StatusProblem } from "../../src/shared/suggestions/ui/status-line";
 import { providerIcon } from "./ai-icons";
 import {
@@ -58,8 +58,10 @@ function dataLine(data: NonNullable<AiProviderView["data"]>): string {
 // link, so the text stays open while the pointer or the focus is inside.
 function providerTip(provider: AiProviderView): string {
   if (!provider.keyAdded || !provider.data) return tip(provider.tooltip);
+  const on = (provider.options ?? []).filter((option) => option.on).map((option) => `${option.label} is on.`);
+  const about = [provider.tooltip, ...on].join(" ");
   return `<span class="q linked" tabindex="0" role="group" aria-label="About ${esc(provider.name)}">?<span class="tb">` +
-    `${esc(provider.tooltip)} ${dataLine(provider.data)}</span></span>`;
+    `${esc(about)} ${dataLine(provider.data)}</span></span>`;
 }
 
 const recommended = (phrase: string) =>
@@ -312,7 +314,7 @@ export function providerRow(provider: AiProviderView, menuOpen: boolean, note: s
        <div class="menu-wrap"><button type="button" class="dots" aria-label="${esc(provider.name)} ${local ? "options" : "key options"}" aria-haspopup="menu" aria-expanded="${menuOpen}" data-action="menu" data-provider="${esc(provider.id)}">···</button>${menuOpen
       ? `<div class="menu" role="menu">
           <button type="button" role="menuitem" data-action="test-key" data-provider="${esc(provider.id)}">Test</button>
-          <button type="button" role="menuitem" data-action="replace-key" data-provider="${esc(provider.id)}">${local ? "Edit" : "Replace key"}</button>
+          <button type="button" role="menuitem" data-action="replace-key" data-provider="${esc(provider.id)}">${local || provider.options?.length ? "Edit" : "Replace key"}</button>
           <button type="button" role="menuitem" data-action="remove-key" data-provider="${esc(provider.id)}">Remove</button></div>` : ""}</div>`
     : `<div class="act"><button type="button" class="btn" data-action="add-key" data-provider="${esc(provider.id)}">${local ? "Set up" : "Add key"}</button></div><div></div>`;
   const serves = provider.serves ? `<span class="d">${esc(provider.serves)}</span>` : "";
@@ -358,6 +360,8 @@ export interface AddKeyState {
   // The local model form keeps what was typed while it is redrawn.
   address?: string;
   model?: string;
+  // The provider's switches as they stand in the form.
+  options?: Record<string, boolean>;
 }
 
 export function failedAddKeyState(state: AddKeyState, key: string, error: string): AddKeyState {
@@ -366,9 +370,30 @@ export function failedAddKeyState(state: AddKeyState, key: string, error: string
 
 const PLACEHOLDERS: Record<string, string> = { groq: "gsk_…", openrouter: "sk-or-…" };
 
-export function renderAddKey(provider: AiProviderView, state: AddKeyState): string {
+/** Whether a task runs on a preset, which brings its own rules. */
+export function usesPreset(view: AiSettingsView, provider: string): boolean {
+  return TASKS.some(({ id }) => [view.tasks[id]?.selected, view.tasks[id]?.backup]
+    .some((choice) => choice?.provider === provider && isPresetModel(choice.model)));
+}
+
+// The switches of this provider alone, from the catalog. Another provider gets
+// its own by naming them there.
+function optionRows(provider: AiProviderView, state: AddKeyState, preset: boolean): string {
+  return (provider.options ?? []).map((option) => {
+    const on = state.options?.[option.id] ?? option.on;
+    return `<div class="opt-row"><span class="opt-name">${esc(option.label)}${tip(option.about)}</span><label class="switch">` +
+      `<input type="checkbox" role="switch" name="option" value="${esc(option.id)}" aria-label="${esc(option.label)}"${on ? " checked" : ""} />` +
+      `<span class="track" aria-hidden="true"></span></label></div>` +
+      (preset && option.presetNote ? `<p class="keeps">${esc(option.presetNote)}</p>` : "");
+  }).join("");
+}
+
+export function renderAddKey(provider: AiProviderView, state: AddKeyState, preset = false): string {
   if (provider.id === LOCAL_PROVIDER) return renderLocalModel(provider, state);
   const custom = provider.id === "custom";
+  // The same window later: the key stays unless a new one is pasted.
+  const edit = provider.keyAdded && Boolean(provider.options?.length);
+  const placeholder = edit ? "Key added. Paste a new one to replace it" : PLACEHOLDERS[provider.id] ?? "Paste the key";
   const field = (id: string, label: string, extra: string) =>
     `<label class="f" for="${id}">${label}</label><input id="${id}" type="text" ${extra} autocomplete="off" spellcheck="false" />`;
   return `<div class="scrim"><div class="pop" role="dialog" aria-modal="true" aria-labelledby="pop-title">
@@ -377,13 +402,14 @@ export function renderAddKey(provider: AiProviderView, state: AddKeyState): stri
     <form id="ai-key-form" class="stack-form">
       ${custom ? `${field("ai-name", "Name", 'name="name"')}${field("ai-address", "Address", 'name="address" inputmode="url" placeholder="https://"')}` : ""}
       <label class="f" for="ai-key">API key</label>
-      <input id="ai-key" class="mono" type="password" name="key" autocomplete="off" spellcheck="false" value="${esc(state.key ?? "")}" placeholder="${esc(PLACEHOLDERS[provider.id] ?? "Paste the key")}" />
+      <input id="ai-key" class="mono" type="password" name="key" autocomplete="off" spellcheck="false" value="${esc(state.key ?? "")}" placeholder="${esc(placeholder)}" />
       <p class="error" role="alert" id="ai-key-error">${state.error ? esc(state.error) : ""}</p>
       ${provider.data ? `<p class="keeps">${dataLine(provider.data)}</p>` : ""}
-      <div class="popfoot">${provider.keyPage
+      ${optionRows(provider, state, preset)}
+      <div class="popfoot">${provider.keyPage && !edit
       ? `<button type="button" class="link" data-action="open-key-page" data-page="${esc(provider.keyPage)}">Get a key on ${esc(provider.keyPage.split("/")[0]!)} ↗</button>` : "<span></span>"}
         <span class="popbtns"><button type="button" class="btn ghost" data-action="close">Cancel</button>
-        <button type="submit" class="btn pri"${state.busy ? " disabled" : ""}>Add</button></span></div>
+        <button type="submit" class="btn pri"${state.busy ? " disabled" : ""}>${edit ? "Save" : "Add"}</button></span></div>
       ${state.linkError ? `<p class="error" role="status">${esc(state.linkError)}</p>` : ""}
     </form></div></div>`;
 }

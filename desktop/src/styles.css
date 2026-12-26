@@ -2688,6 +2688,24 @@ html:has(body.dictation-island) {
   color: var(--ink-muted);
 }
 
+/* A switch of this provider alone. */
+.settings .pop .opt-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+
+.settings .pop .opt-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+}
+
 .settings .popfoot {
   display: flex;
   justify-content: space-between;

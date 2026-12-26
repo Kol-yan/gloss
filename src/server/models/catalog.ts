@@ -57,6 +57,10 @@ export interface ProviderScreenInfo {
   readonly keyPage: string;
   readonly testPath: string;
   readonly data: ProviderDataPolicy;
+  // Switches that concern this provider alone. They appear in its own window,
+  // so nobody else sees them; a new one needs only an entry here and the code
+  // that obeys it.
+  readonly options?: readonly ProviderOption[];
 }
 
 // What the provider's own page says about keeping text or speech.
@@ -68,6 +72,18 @@ export interface ProviderDataPolicy {
   readonly page: string;
   readonly checkedAt: string;
 }
+
+export interface ProviderOption {
+  readonly id: string;
+  readonly label: string;
+  // Shown behind the "?".
+  readonly about: string;
+  // Shown under the switch while a task uses a preset of the provider,
+  // because a preset sets its own rules.
+  readonly presetNote?: string;
+}
+
+export const ZERO_RETENTION = "zero_retention";
 
 export interface ModelDescriptor {
   readonly provider: ProviderId;
@@ -289,6 +305,12 @@ const PROVIDER_SCREEN: Readonly<Record<ProviderId, ProviderScreenInfo>> = {
   openrouter: {
     visible: true, phrase: "Many models, one key", tooltip: "One key reaches many models. The price depends on which provider serves each request.", keyPage: "openrouter.ai/settings/keys", testPath: "/models",
     data: { text: "OpenRouter passes your text to other services. Some of them may store it.", page: "openrouter.ai/docs/guides/features/zdr", checkedAt: "2026-12-25" },
+    options: [{
+      id: ZERO_RETENTION,
+      label: "Zero data retention",
+      about: "gloss uses only services that OpenRouter lists as not storing your text. Some models then stop working. Text flagged as unsafe may still be kept.",
+      presetNote: "Doesn\u2019t apply to your preset. Set it in the preset on OpenRouter.",
+    }],
   },
   meta: {
     visible: false, phrase: "Muse models", tooltip: "Meta's usage policy prohibits use in Russia and Belarus.", keyPage: "dev.meta.ai", testPath: "/models",

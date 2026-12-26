@@ -7,6 +7,7 @@ import {
   getModelScreenInfo,
   type ModelTask,
   type ProviderDataPolicy,
+  type ProviderOption,
 } from "./catalog";
 
 export interface ScreenProvider {
@@ -21,6 +22,7 @@ export interface ScreenProvider {
   address: string;
   testPath: string;
   data: ProviderDataPolicy;
+  options: readonly ProviderOption[];
 }
 
 export interface ScreenModel {
@@ -49,6 +51,7 @@ export const SCREEN_PROVIDERS: readonly ScreenProvider[] = PROVIDER_CATALOG.map(
   address: provider.baseUrl ?? "",
   testPath: provider.screen.testPath,
   data: provider.screen.data,
+  options: provider.screen.options ?? [],
 }));
 
 export const SCREEN_MODELS: readonly ScreenModel[] = MODEL_CATALOG.flatMap((model) => {

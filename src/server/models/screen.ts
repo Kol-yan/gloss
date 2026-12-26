@@ -2,16 +2,17 @@
 // adds models from the connected providers without exposing credentials.
 import type { DatabaseSync } from "node:sqlite";
 import {
-  ownServerRetention, sameModelId,
+  isPresetModel, ownServerRetention, sameModelId,
   type AiChoice, type AiModelView, type AiProviderView, type AiSettingsView, type AiTask, type AiUsageView,
 } from "@/shared/ai-settings";
 import { getDb } from "../db";
 import { type DailyModelUsage, readDailyModelUsage, readMonthlyAnsweredFromMemory, readMonthlyRoleModelUsage } from "../usage/counter";
-import { getModelScreenInfo, isRetiredFor, MODEL_CATALOG, PROVIDER_CATALOG } from "./catalog";
+import { getModelScreenInfo, isRetiredFor, MODEL_CATALOG, PROVIDER_CATALOG, type ProviderOption } from "./catalog";
 import {
   KEY_CHECK_SPEECH_ROLE_NAME, KEY_CHECK_TEXT_ROLE_NAME, MODEL_CHECK_ROLE_NAME, MODEL_CHECK_SPEECH_ROLE_NAME,
 } from "./roles";
 import { listStoredKeys, readProviderKey, type KeyStoreOptions, type StoredKeyInfo } from "./key-store";
+import { readProviderOptions } from "./provider-options";
 import { SCREEN_PROVIDERS } from "./screen-providers";
 import {
   ALL_MODEL_TASKS, choiceForTask, defaultModelPreferences, hasSavedModelPreferences, readModelPreferences, saveModelPreferences,
@@ -21,6 +22,7 @@ import {
   discoverProviderModels, discoverProviderModelsWithStatus, filterDiscoveredForTask,
   hasCachedProviderModelForTask, hasCachedProviderModelList, keyFingerprint, MODEL_ID_PATTERN, prettyName, type ProviderModelFetcher,
 } from "./provider-model-list";
+import { readCheckResult } from "./check-results";
 import { validateCustomAddress } from "./key-test";
 import { LOCAL_PROVIDER, localAddressChoices, localModelsAllowed, localRoute } from "./local-model";
 import { getConfig, type AppConfig } from "../config";
@@ -143,7 +145,9 @@ function providerServes(id: string): string {
   return [text ? "Text" : "", tasks.has("Dictation") ? "Dictation" : ""].filter(Boolean).join(" · ");
 }
 
-function providerViews(added: ReadonlySet<string>, stored: readonly StoredKeyInfo[]): AiProviderView[] {
+function providerViews(
+  added: ReadonlySet<string>, stored: readonly StoredKeyInfo[], learnerId: string, db: DatabaseSync,
+): AiProviderView[] {
   const custom = stored.find((key) => key.provider === CUSTOM_PROVIDER);
   const local = stored.find((key) => key.provider === LOCAL_PROVIDER);
   const views = SCREEN_PROVIDERS.map((provider): AiProviderView => ({
@@ -158,6 +162,7 @@ function providerViews(added: ReadonlySet<string>, stored: readonly StoredKeyInf
     more: !provider.visible,
     keyPage: provider.keyPage,
     data: { text: provider.data.text, page: provider.data.page },
+    ...(provider.options.length ? { options: withState(provider.options, readProviderOptions(learnerId, provider.id, db)) } : {}),
   }));
   views.push({
     id: CUSTOM_PROVIDER,
@@ -191,6 +196,9 @@ function providerViews(added: ReadonlySet<string>, stored: readonly StoredKeyInf
   }
   return views;
 }
+
+const withState = (options: readonly ProviderOption[], on: ReadonlySet<string>) =>
+  options.map((option) => ({ ...option, on: on.has(option.id) }));
 
 export function buildSettingsView(learnerId: string, options: KeyStoreOptions = {}): AiSettingsView {
   const db = options.db ?? getDb();
@@ -227,7 +235,7 @@ export function buildSettingsView(learnerId: string, options: KeyStoreOptions = 
         : [],
     };
   }
-  return { providers: providerViews(added, stored), tasks };
+  return { providers: providerViews(added, stored, learnerId, db), tasks };
 }
 
 export class InvalidChoiceError extends Error {}
@@ -263,7 +271,7 @@ export function saveTaskChoice(
     if (choice.provider === LOCAL_PROVIDER) return task !== "dictation" && connected.has(LOCAL_PROVIDER);
     const key = stored.find((item) => item.provider === choice.provider);
     const apiKey = key && readProviderKey(learnerId, choice.provider, { ...options, db });
-    if (choice.provider === "openrouter" && choice.model.startsWith("@preset/")) {
+    if (choice.provider === "openrouter" && isPresetModel(choice.model)) {
       return Boolean(apiKey && task !== "dictation");
     }
     const cacheOptions = { customBaseUrl: key?.provider === CUSTOM_PROVIDER ? key.address ?? undefined : undefined };
@@ -335,41 +343,6 @@ export interface DiscoveryOptions extends KeyStoreOptions {
   learnerId?: string;
 }
 
-// Probe verdicts live only in memory, keyed by learner, key fingerprint,
-// provider and model, bounded to the most recent entries. A verdict answers
-// "this key reaches this model", so it dies with either side: rotating a key
-// clears its verdicts. Nothing is persisted and no key is stored.
-const MAX_CHECK_RESULTS = 128;
-const checkResults = new Map<string, { ok: boolean; message: string }>();
-
-function checkKey(learnerId: string, fingerprint: string, provider: string, model: string): string {
-  return `${learnerId}\u0000${fingerprint}\u0000${provider}\u0000${model}`;
-}
-
-export function rememberCheckResult(
-  learnerId: string, fingerprint: string, provider: string, model: string, result: { ok: boolean; message: string },
-): void {
-  if (checkResults.size >= MAX_CHECK_RESULTS) {
-    const oldest = checkResults.keys().next().value;
-    if (oldest !== undefined) checkResults.delete(oldest);
-  }
-  checkResults.set(checkKey(learnerId, fingerprint, provider, model), result);
-}
-
-export function readCheckResult(
-  learnerId: string, fingerprint: string, provider: string, model: string,
-): { ok: boolean; message: string } | undefined {
-  return checkResults.get(checkKey(learnerId, fingerprint, provider, model));
-}
-
-export function clearCheckResults(learnerId: string, provider?: string): void {
-  for (const key of [...checkResults.keys()]) {
-    if (key.startsWith(`${learnerId}\u0000`) && (provider === undefined || key.split("\u0000")[2] === provider)) {
-      checkResults.delete(key);
-    }
-  }
-}
-
 // The async full list for the picker. The sync buildSettingsView stays usable
 // on its own; HTTP GET and the choice save refresh through this loader.
 export async function buildSettingsViewWithDiscovery(
@@ -396,7 +369,7 @@ export async function buildSettingsViewWithDiscovery(
     const fingerprints = new Map(connections.map(({ key, fingerprint }) => [key.provider, fingerprint]));
     for (const row of data.models) {
       const fingerprint = fingerprints.get(row.provider);
-      const verdict = fingerprint && row.checked === false
+      const verdict = fingerprint
         ? readCheckResult(learnerId, fingerprint, row.provider, row.model) : undefined;
       if (verdict) row.checkResult = verdict;
     }
