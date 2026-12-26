@@ -1,11 +1,12 @@
 //! Words of the day for the tray menu and the dictation island.
 //!
 //! One bounded in-memory cache, fenced by session identity, server origin and
-//! the UTC day. A single background worker performs the HTTP fetch; a refresh
-//! asked while a fetch is in flight queues one follow-up instead of starting
-//! overlapping network work. Stale responses (a session, origin or day change
-//! in between) are dropped. Without an account, a ready engine or on error the
-//! cache is cleared silently: the menu section and the island line disappear.
+//! the calendar day on this computer, the day the engine picks the words for.
+//! A single background worker performs the HTTP fetch; a refresh asked while a
+//! fetch is in flight queues one follow-up instead of starting overlapping
+//! network work. Stale responses (a session, origin or day change in between)
+//! are dropped. Without an account, a ready engine or on error the cache is
+//! cleared silently: the menu section and the island line disappear.
 
 use std::sync::OnceLock;
 use std::thread;
@@ -39,7 +40,7 @@ pub(crate) struct DailyCache {
 }
 
 impl DailyCache {
-    /// A snapshot is usable only for the same origin, session and UTC day.
+    /// A snapshot is usable only for the same origin, session and local day.
     /// `None` also covers the empty cache, so the menu and island stay quiet.
     fn snapshot(&self, origin: &str, token: &str, cookie_name: &str, today: &str) -> Option<Vec<CachedWord>> {
         if self.origin.as_deref() == Some(origin)
@@ -176,6 +177,25 @@ pub fn utc_today() -> String {
     crate::writing::utc_day_string((secs / 86_400) as i64)
 }
 
+/// The calendar day at `at` in this computer's time zone. The system looks the
+/// zone up again after it changes, so a journey needs no restart.
+#[cfg(unix)]
+fn local_day(at: SystemTime) -> String {
+    let secs = at.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() as libc::time_t;
+    // SAFETY: `tm` holds only numbers and a pointer that may be null, so zeroes
+    // are valid; both pointers live through the call.
+    let mut parts: libc::tm = unsafe { std::mem::zeroed() };
+    if unsafe { libc::localtime_r(&secs, &mut parts) }.is_null() {
+        return utc_today();
+    }
+    format!("{:04}-{:02}-{:02}", parts.tm_year + 1900, parts.tm_mon + 1, parts.tm_mday)
+}
+
+#[cfg(not(unix))]
+fn local_day(_at: SystemTime) -> String {
+    utc_today()
+}
+
 /// Runtime gates for the words feature, injected by `request_refresh` and
 /// `snapshot_for` so the decision path is testable without an app handle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -226,7 +246,7 @@ pub(crate) trait DailyEnvironment {
     fn origin(&self) -> String;
     fn session(&self) -> Option<Session>;
     fn today(&self) -> String;
-    fn fetch(&self, session: &Session, day: &str) -> Result<Vec<CachedWord>, ()>;
+    fn fetch(&self, session: &Session) -> Result<Vec<CachedWord>, ()>;
     fn with_cache<R>(&self, f: impl FnOnce(&mut DailyCache) -> R) -> R;
     fn publish(&self);
     fn refresh_island(&self);
@@ -254,14 +274,12 @@ impl DailyEnvironment for AppEnvironment<'_> {
     }
 
     fn today(&self) -> String {
-        utc_today()
+        local_day(SystemTime::now())
     }
 
-    fn fetch(&self, session: &Session, day: &str) -> Result<Vec<CachedWord>, ()> {
+    // The answer's own `day` is a UTC day and says nothing about these words.
+    fn fetch(&self, session: &Session) -> Result<Vec<CachedWord>, ()> {
         let response = tauri::async_runtime::block_on(self.state.client.words_today(session)).map_err(|_| ())?;
-        if response.day != day {
-            return Err(());
-        }
         Ok(response.words.iter().take(3).map(TodayWordFull::to_cached).collect())
     }
 
@@ -368,7 +386,7 @@ fn fetch_once_with<E: DailyEnvironment>(env: &E, ticket: u64) -> Option<u64> {
         return again;
     };
     let before_day = env.today();
-    let fetched = env.fetch(&before_session, &before_day);
+    let fetched = env.fetch(&before_session);
     let usable = env.availability().usable();
     let after_origin = env.origin();
     let after_session = env.session();
@@ -511,7 +529,7 @@ mod tests {
             self.day.borrow().clone()
         }
 
-        fn fetch(&self, _session: &Session, _day: &str) -> Result<Vec<CachedWord>, ()> {
+        fn fetch(&self, _session: &Session) -> Result<Vec<CachedWord>, ()> {
             let result = self.fetched.borrow().clone();
             if let Some(effect) = self.after_fetch.borrow().as_ref() {
                 effect(self);
@@ -543,6 +561,32 @@ mod tests {
             queued: false,
             generation: 0,
         }
+    }
+
+    #[test]
+    fn the_day_follows_the_clock_of_this_computer() {
+        // A zone belongs to the whole process, so each one gets its own.
+        for (zone, day) in [
+            ("America/Vancouver", "2026-12-25"),
+            ("UTC", "2026-12-26"),
+            ("Asia/Tokyo", "2026-12-26"),
+            ("Pacific/Honolulu", "2026-12-25"),
+        ] {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "daily_words::tests::prints_the_local_day", "--ignored", "--nocapture"])
+                .env("TZ", zone)
+                .output()
+                .unwrap();
+            let printed = String::from_utf8_lossy(&output.stdout).into_owned();
+            assert!(printed.contains(&format!("day={day};")), "{zone}: {printed}");
+        }
+    }
+
+    #[test]
+    #[ignore = "run by the_day_follows_the_clock_of_this_computer in a zone of its own"]
+    fn prints_the_local_day() {
+        // 2026-12-26 01:30 UTC, still the evening of December 25 in Vancouver.
+        println!("day={};", local_day(UNIX_EPOCH + Duration::from_secs(1_798_248_600)));
     }
 
     #[test]
