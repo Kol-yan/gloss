@@ -536,10 +536,25 @@ async function expectAssistedEvidenceAfterApplyUndo(waitForApplyCommit: boolean)
   await openPanel(page, "#apply");
   await expect(page.getByRole("button", { name: "Accept: goed to good" })).toBeVisible();
   const firstValue = await field.inputValue();
-  await page.getByRole("button", { name: "Accept: goed to good" }).click();
-  await expect(field).toHaveValue(firstValue.replace("goed", "good"));
-  if (waitForApplyCommit) await expect(page.getByRole("button", { name: "Accept: goed to good" })).toHaveCount(0);
-  await field.press(UNDO_SHORTCUT);
+  const fixedValue = firstValue.replace("goed", "good");
+  if (waitForApplyCommit) {
+    await page.getByRole("button", { name: "Accept: goed to good" }).click();
+    await expect(field).toHaveValue(fixedValue);
+    await expect(page.getByRole("button", { name: "Accept: goed to good" })).toHaveCount(0);
+    await field.press(UNDO_SHORTCUT);
+  } else {
+    // The extension looks at the field again 20 ms after its change. A key
+    // sent from here can come later than that, so the page itself takes the
+    // change back as soon as the change has arrived.
+    await field.evaluate((element, fixed) => {
+      const area = element as HTMLTextAreaElement;
+      area.addEventListener("input", () => {
+        if (area.value === fixed) queueMicrotask(() => { area.dataset.undone = String(document.execCommand("undo")); });
+      });
+    }, fixedValue);
+    await page.getByRole("button", { name: "Accept: goed to good" }).click();
+    await expect(field).toHaveAttribute("data-undone", "true");
+  }
   await expect(field).toHaveValue(firstValue);
   await typeAtEnd(page, "#apply", " I also used goed and trulytyped.");
   await expect(field).toHaveValue(`${firstValue} I also used goed and trulytyped.`);
@@ -881,6 +896,39 @@ test("checks rich text spelling locally with no signed-in session", async () => 
 
 
 
+
+test("a redraw cannot take a button away in the middle of a quick second press", async () => {
+  const instance = await startPanelHarness();
+  const page = instance.page;
+  await page.locator("#apply").focus();
+  await page.keyboard.type("somthing warmup. ");
+  await expect.poll(() => page.locator("gloss-ui .gs-line").count(), { timeout: 30_000 }).toBeGreaterThan(0);
+  await openPanel(page, "#apply");
+  const kept = await page.locator("gloss-writing-panel").evaluate(async (host) => {
+    const rail = host.shadowRoot!.querySelector(".rail")!;
+    const send = (target: Element, type: string) => target.dispatchEvent(new PointerEvent(type, {
+      bubbles: true, composed: true, pointerId: 1, isPrimary: true, button: 0,
+    }));
+    const frame = () => new Promise(requestAnimationFrame);
+    // Starts at a frame, so the timer below comes before the next two.
+    await frame();
+    const first = rail.querySelector("header, .gs-head") ?? rail;
+    send(first, "pointerdown");
+    send(first, "pointerup");
+    first.dispatchEvent(new MouseEvent("click", { bubbles: true, composed: true }));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const second = rail.querySelector("button")!;
+    send(second, "pointerdown");
+    window.dispatchEvent(new Event("resize"));
+    for (let count = 0; count < 5; count += 1) await frame();
+    const during = second.isConnected;
+    send(second, "pointerup");
+    for (let count = 0; count < 5; count += 1) await frame();
+    return { during, after: second.isConnected };
+  });
+  // The redraw waits for the end of the press and then happens.
+  expect(kept).toEqual({ during: true, after: false });
+});
 
 test("keeps assisted provenance when native Undo immediately follows Apply", async () => {
   await startPanelHarness();
@@ -1591,11 +1639,19 @@ test("a touch tap on the badge at phone width opens the window and Accept works 
   if (!box) throw new Error("Badge has no box");
   await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
   await expect(page.getByRole("dialog", { name: "Writing suggestions" })).toBeVisible({ timeout: 15_000 });
-  const accept = page.getByRole("button", { name: "Accept: somthing to something" });
-  await expect(accept).toBeVisible();
-  const acceptBox = await accept.boundingBox();
-  if (!acceptBox) throw new Error("Accept has no box");
-  await page.touchscreen.tap(acceptBox.x + acceptBox.width / 2, acceptBox.y + acceptBox.height / 2);
+  // The window can redraw its buttons at any time: find the one on the page
+  // now and read its place in one step.
+  const hit: { point: { x: number; y: number } | null } = { point: null };
+  await expect.poll(async () => {
+    hit.point = await page.locator("gloss-writing-panel").evaluate((host) => {
+      const button = host.shadowRoot?.querySelector('button[aria-label="Accept: somthing to something"]');
+      const rect = button?.getBoundingClientRect();
+      return rect?.width ? { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 } : null;
+    });
+    return hit.point !== null;
+  }).toBe(true);
+  if (!hit.point) throw new Error("Accept has no box");
+  await page.touchscreen.tap(hit.point.x, hit.point.y);
   await expect(page.locator("#apply")).toHaveValue("something here.");
   expectNoExternalRequests(instance);
 });

@@ -91,6 +91,7 @@ async function createProductionBackgroundPackage(): Promise<{ output: string; pa
       catch { reply = { ok: false, error: "unavailable" }; }
       window.postMessage({ source: "${SOURCE}-reply", requestId, reply }, "*");
     });
+    document.documentElement.dataset.bridge = "ready";
   })();\n`);
   return { output, parent };
 }
@@ -103,6 +104,8 @@ test.describe("packaged MV3 local checker lifecycle", () => {
     const built = await createProductionBackgroundPackage();
     packageParent = built.parent;
     harness = await startHarness({ extensionPath: built.output, fixtureHtml: TEST_PAGE });
+    // A message posted before the bridge listens is lost and never answered.
+    await expect(harness.page.locator("html")).toHaveAttribute("data-bridge", "ready");
   });
 
   test.afterAll(async () => {

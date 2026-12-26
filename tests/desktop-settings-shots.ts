@@ -251,7 +251,10 @@ async function main(): Promise<void> {
           }
         }
         if (state === "fallback-needs-provider") {
-          const empty = document.querySelector("#ai-fallback-field .fallback-empty");
+          // Several fallback paragraphs share the class; the one carrying
+          // the second-model message is the one with the Add provider button.
+          const paragraphs = Array.from(document.querySelectorAll("#ai-fallback-field .fallback-empty"));
+          const empty = paragraphs.find((el) => el.querySelector('[data-action="go"]') && /Needs a second model/.test(el.textContent || "")) || null;
           out.needsSecondModel = empty && /Needs a second model/.test(empty.textContent || "") ? true : "fail:" + (empty ? (empty.textContent || "").slice(0, 40) : "-1");
           out.addProviderVisible = seen(empty && empty.querySelector('[data-action="go"]'), null);
           out.fallbackPickerAbsent = document.querySelector("#ai-fallback") ? "fail" : true;
@@ -386,9 +389,6 @@ async function main(): Promise<void> {
       new Function(FIXTURE_SCRIPT + `
       const raw = localStorage.getItem("shot-fix") || "{}";
       const fix = JSON.parse(raw);
-      const locked = new Set();
-      let releaseResolvers = [];
-      window.__shotRelease = () => { for (const r of releaseResolvers) r(); releaseResolvers = []; };
       const data = buildFixtures(fix);
       // Usage operations per provider. "all": every attempt has token counts;
       // "partial": some attempts have none; "none": the main check has no counts.
@@ -458,8 +458,10 @@ async function main(): Promise<void> {
             const parts = reqPath.split("/");
             const provider = decodeURIComponent(parts[4]);
             if (fix.holdProvider && provider === fix.holdProvider) {
-              if (!locked.has(provider)) { locked.add(provider); await new Promise((r) => releaseResolvers.push(r)); }
-              return JSON.stringify({ status: "loaded", models: [], nextOffset: null });
+              // Hold every matching request until the page closes. Holding
+              // only the first let a duplicate catalog request answer
+              // "loaded" and clear the provider's loading status.
+              await new Promise(() => {});
             }
             if (fix.failProvider && provider === fix.failProvider)
               return JSON.stringify({ status: "failed", models: [], nextOffset: null });

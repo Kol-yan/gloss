@@ -62,10 +62,62 @@ async function boxOf(backendNodeId: number): Promise<Box> {
   return { left, top, right, bottom };
 }
 
-async function press(name: RegExp): Promise<void> {
-  await expect.poll(async () => Boolean(await button(name)), { message: `button ${name}` }).toBe(true);
-  const box = await boxOf((await button(name))!.backendDOMNodeId!);
-  await page.mouse.click((box.left + box.right) / 2, (box.top + box.bottom) / 2);
+async function buttonPoint(name: RegExp): Promise<{ x: number; y: number } | null> {
+  const { root } = await cdp.send("DOM.getDocument", { depth: -1, pierce: true }) as { root: DomNode };
+  const hosts = [root];
+  while (hosts.length) {
+    const node = hosts.pop()!;
+    if (node.nodeName !== "GLOSS-WRITING-PANEL" && node.nodeName !== "GLOSS-UI") {
+      hosts.push(...(node.children ?? []));
+      continue;
+    }
+    const shadow = node.shadowRoots?.[0];
+    if (!shadow) continue;
+    const { object: { objectId } } = await cdp.send("DOM.resolveNode", { backendNodeId: shadow.backendNodeId });
+    if (!objectId) continue;
+    try {
+      // Resolve the stable shadow root. Find the live button and read its hit
+      // point in one browser turn, even if the rail rebuilt its children.
+      const { result } = await cdp.send("Runtime.callFunctionOn", {
+        objectId,
+        functionDeclaration: `function (pattern, flags) {
+          const name = new RegExp(pattern, flags);
+          for (const button of this.querySelectorAll('button:not(:disabled)')) {
+            if (!name.test(button.getAttribute('aria-label') || button.textContent.trim())) continue;
+            const rect = button.getBoundingClientRect();
+            const x = rect.x + rect.width / 2;
+            const y = rect.y + rect.height / 2;
+            if (rect.width && rect.height && button.contains(this.elementFromPoint(x, y))) return { x, y };
+          }
+          return null;
+        }`,
+        arguments: [{ value: name.source }, { value: name.flags }],
+        returnByValue: true,
+      });
+      if (result.value) return result.value;
+    } finally {
+      await cdp.send("Runtime.releaseObject", { objectId });
+    }
+  }
+  return null;
+}
+
+async function press(name: RegExp, duringPress?: () => Promise<void>): Promise<void> {
+  const hit: { point: Awaited<ReturnType<typeof buttonPoint>> } = { point: null };
+  await expect.poll(async () => {
+    hit.point = await buttonPoint(name);
+    return hit.point !== null;
+  }, { message: `hit point for button ${name}` }).toBe(true);
+  if (!hit.point) throw new Error(`Button ${name} has no hit point`);
+  const { x, y } = hit.point;
+  if (!duringPress) {
+    await page.mouse.click(x, y);
+    return;
+  }
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  try { await duringPress(); }
+  finally { await page.mouse.up(); }
 }
 
 // The extension draws in a closed shadow root, so its lines are read through
@@ -186,8 +238,16 @@ for (const editor of EDITORS) {
   test(`${editor}: Fix all and its Undo`, async () => {
     await start(editor);
     await expect.poll(badgeCount, { timeout: 30_000 }).toBeGreaterThan(1);
-    await press(/^Open gloss writing suggestions/);
-    await press(/^Show more/);
+    // The badge redraws its number while the button is held.
+    await press(/^Open gloss writing suggestions/, () => page.evaluate(async () => {
+      window.dispatchEvent(new Event("resize"));
+      for (let frame = 0; frame < 4; frame += 1) await new Promise(requestAnimationFrame);
+    }));
+    // Voice availability can redraw the rail. An update while the button
+    // is held must leave the pointer-up able to expand the same rail.
+    await press(/^Show more/, () => page.evaluate(() => {
+      speechSynthesis.dispatchEvent(new Event("voiceschanged"));
+    }));
     await press(/^Fix all/);
     await expectText(editor, ALL_FIXED);
     await press(/^Undo/);

@@ -98,10 +98,19 @@ jobs:
 
   # The extension E2E measures underline geometry against rendered text, so
   # keep both the macOS baseline and a Linux Chrome user baseline covered.
-  extension-e2e:
-    name: Extension E2E (macOS)
+  # The macOS suite runs as two Playwright shards on two runners at the same
+  # time. Sharding by Playwright itself needs no file list to keep up to
+  # date: a new spec file lands in a shard on its own. The aggregate job
+  # below keeps the exact "Extension E2E (macOS)" check name branch
+  # protection requires, and fails unless both shards succeeded.
+  extension-e2e-shard:
+    name: Extension E2E (macOS) shard ${{ matrix.shard }}
     runs-on: macos-latest
     timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     env:
       NEXT_TELEMETRY_DISABLED: "1"
     steps:
@@ -117,8 +126,26 @@ jobs:
       - run: npm run build
       - name: Install Chromium for extension E2E
         run: npx playwright install chromium
-      - name: Extension end-to-end tests
-        run: npm run test:extension:e2e
+      - name: Extension end-to-end tests (shard ${{ matrix.shard }})
+        run: npm run test:extension:e2e -- --shard=${{ matrix.shard }}/2
+
+  # Runs even when a shard failed, was skipped or was cancelled, so the
+  # required check name above never silently passes or disappears.
+  extension-e2e:
+    name: Extension E2E (macOS)
+    needs: extension-e2e-shard
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Fail unless both macOS shards succeeded
+        env:
+          SHARD_RESULT: ${{ needs.extension-e2e-shard.result }}
+        run: |
+          if [ "$SHARD_RESULT" != "success" ]; then
+            echo "Extension E2E (macOS) shards did not all succeed: $SHARD_RESULT"
+            exit 1
+          fi
 
   extension-e2e-linux:
     name: Extension E2E (Linux)
