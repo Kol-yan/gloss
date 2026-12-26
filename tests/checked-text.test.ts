@@ -241,7 +241,7 @@ describe("speed", () => {
   // Patterns that try every way to split a line stop a server for minutes.
   it("judges a line made to be slow without delay", () => {
     const pieces = ["a:b ", " b=\"x\"", "->a()", ".a", "(a)", " ", "\t", "2025 <a@b> ", "a, ", "[a]", "x.y(", "\\d", "{}", "a ", "a_",
-      "1 aed, ", "0 aaaa ", "a/", "A1 ", "a-1.", "(1 a", "* * ", "St ", "1.1.1", "aA", "a::"];
+      "1 aed, ", "0 aaaa ", "a/", "A1 ", "a-1.", "(1 a", "* * ", "St ", "1.1.1", "aA", "a::", "[1", "(1", "\"a ", "'a/", "1 to a, ", "Aa: 1, "];
     const beginnings = ["", "a", "<a", "On ", "import ", "for ", "if ", "select a", "public ", "/", "class A ", "Tests 1 ", "warning: ", "tel: "];
     for (const beginning of beginnings) for (const piece of pieces) for (const end of ["!", ":", ")", "\""]) {
       const text = `${(beginning + piece.repeat(500)).slice(0, 990)}${end}`;

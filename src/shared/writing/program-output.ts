@@ -111,7 +111,7 @@ const FINDINGS = /\b(?:\d+|no) (?:errors?|warnings?|issues?|problems?|failures?|
 const NO_ERRORS = /\b(?:no|\d+) (?:errors?|warnings?|failures?)\b.* in \d+\.\d+ ?s(?:ec(?:onds)?)?\.?$/u;
 // A command the program tells to run next.
 const ADVICE = /^(?:\S+ ){0,5}(?:run|use|try|see):? (?:``|'[^']+'|"[^"]+"|(?:npm|npx|yarn|pnpm|pip|cargo|git|brew|docker) [a-z])/iu;
-const CODE_IN_LINE = /'[\w.-]+\/[\w./-]+'|"[a-z]+ [^"]*"|\((?:\d+|[^()]*\d[^()]*)\)|\[[^\]]*\d[^\]]*\]/u;
+const CODE_IN_LINE = /'[\w.-]+\/[\w./-]+'|"[a-z]+ [^"]*"|\([^()\d]*\d[^()]*\)|\[[^\][\d]*\d[^\][]*\]/u;
 
 /** Words set apart by two or more spaces, as in a column. The space after a
  * full stop is a habit of typing. */
