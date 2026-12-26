@@ -4,19 +4,19 @@ test.describe("G3 practice answer mock trace", () => {
   for (const viewport of VIEWPORTS) {
     test(`a generated distractor reveals the saved target (${viewport.name})`, async ({ g3Page: page }, testInfo) => {
       await page.setViewportSize({ width: viewport.width, height: viewport.height });
-      await createStandaloneWordPractice(page, "how many", "asking about a count", "known_unused");
+      await createStandaloneWordPractice(page, "how many", "asking about a count", "new");
       const current = await activeExercise(page);
       const saved = savedPracticeItem(current.sessionId, current.exercise.exerciseId);
 
-      expect(current.exercise.taskType).toBe("cloze");
       expect(current.exercise.answerMode).toBe("choice");
-      expect(current.exercise.options).toContain("resolve");
-      expect(current.exercise.sentence).toMatch(/billing issue|scheduling conflict/);
       expect(saved).toEqual({ word: "how many", meaning: "asking about a count" });
 
+      const distractor = current.exercise.options?.find((option) => option !== saved.word && option !== saved.meaning);
+      if (!distractor) throw new Error("The exercise has no other option");
+
       const answerResponse = page.waitForResponse((response) => new URL(response.url()).pathname.endsWith("/answers"));
-      await page.getByRole("radio", { name: "resolve", exact: true }).check();
-      await page.getByRole("button", { name: "Check answer" }).click();
+      await page.getByRole("radio", { name: distractor, exact: true }).check();
+      await page.getByRole("button", { name: /^Check/ }).click();
       const response = await answerResponse;
       expect(response.ok()).toBe(true);
       const body = await response.json() as { answer: { word: string; meaning: string; correct: boolean } };

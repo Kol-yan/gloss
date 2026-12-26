@@ -7,6 +7,8 @@ import { BASE_URL, ROOT, serverEnv } from "./env";
 // simulated model providers (GLOSSY_MODEL_MOCK). No test reaches a real provider.
 export default defineConfig({
   testDir: ".",
+  // These two need the Mac app's own server: playwright.embedded.config.ts.
+  testIgnore: ["embedded-browser-key.spec.ts", "mac-follow.spec.ts"],
   // Traces and failure screenshots stay outside the repository.
   outputDir: process.env.GLOSS_E2E_OUTPUT_DIR ?? path.join(os.tmpdir(), "gloss-e2e-results"),
   globalSetup: "./global-setup.ts",
