@@ -17,7 +17,7 @@ pub mod privacy_gate;
 pub(crate) mod window_list;
 pub mod writing_guard;
 #[cfg(target_os = "macos")]
-pub(crate) use macos::text_geometry;
+pub(crate) use macos::{bundle_id, text_geometry};
 #[cfg(not(target_os = "macos"))]
 mod portable;
 

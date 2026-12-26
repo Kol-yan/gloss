@@ -37,6 +37,7 @@ mod settings;
 mod shortcuts;
 mod slots;
 mod state;
+mod terminals;
 #[cfg(debug_assertions)]
 mod test_hook;
 mod text;
@@ -565,6 +566,10 @@ pub fn run() {
             let config_dir = app.path().app_config_dir()?;
             let store = SettingsStore::new(&config_dir);
             let mut initial_settings = store.load();
+            #[cfg(target_os = "macos")]
+            if terminals::settle_installed(&mut initial_settings) && store.save(&initial_settings).is_err() {
+                log::warn!("[gloss] terminals: the Block list could not be saved");
+            }
             // Where the server was last time; the real address follows once it
             // answers. Nothing is sent there before that.
             initial_settings.server_url = engine::loopback_origin(preferred_port);

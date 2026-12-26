@@ -2128,6 +2128,15 @@ impl Reader {
                 crate::tray::refresh(&app);
             }
         }
+        // A terminal starts switched off, also one installed a minute ago.
+        #[cfg(target_os = "macos")]
+        if let Some(bundle) = crate::platform::bundle_id(frontmost.pid)
+            && self.with_state(|state| crate::terminals::settle_front(state, &bundle, &app_name)).unwrap_or(false)
+            && let Some(app) = self.app()
+        {
+            crate::tray::refresh(&app);
+            crate::state::publish(&app);
+        }
         let enabled = self
             .with_state(|state| super::read_if_enabled(&app_name, &state.settings(), || ()).is_some())
             .unwrap_or(false);

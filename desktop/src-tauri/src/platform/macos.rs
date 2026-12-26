@@ -157,6 +157,10 @@ fn field_pid_for(token: u64) -> Option<i32> {
         .and_then(|registered| registered.pid)
 }
 
+pub(crate) fn bundle_id(pid: i32) -> Option<String> {
+    NSRunningApplication::runningApplicationWithProcessIdentifier(pid)?.bundleIdentifier().map(|id| id.to_string())
+}
+
 /// The frontmost process as AppKit sees it, without Accessibility.
 fn process_identity(running: &NSRunningApplication) -> ProcessIdentity {
     let process_name = running

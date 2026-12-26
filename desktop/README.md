@@ -249,6 +249,7 @@ desktop/
         ├── tray.rs, windows.rs   menu-bar icon and window placement
         ├── updates.rs            the daily look for a newer version
         ├── login_item.rs         Open at login, kept by macOS
+        ├── terminals.rs          terminal programs that start on the Block list
         ├── app_choice.rs         an app picked from its folder for the Block list
         ├── app_links.rs          help, the problem form, the download page, the logs
         └── state.rs, commands.rs app state and the commands the windows call
@@ -269,7 +270,9 @@ desktop/
 - **Block list.** gloss stays off in the apps on **Settings → Block list**. The
   list keeps the name macOS shows for a running app, which can differ from the
   name of its file; **Choose another app…** reads that name from the app itself
-  (`app_choice.rs`).
+  (`app_choice.rs`). Terminal programs are put on the list once
+  (`terminals.rs`); one you take off stays off the list. Dictation works in all
+  of them.
 - **Dictation.** The default microphone is recorded at its own rate, mixed
   to mono, resampled to 16 kHz and sent to `POST /api/speech/dictate`, the
   route that adds the word-preserving clean-up. (`/api/speech/transcribe` is

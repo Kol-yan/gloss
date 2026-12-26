@@ -114,6 +114,10 @@ pub struct Settings {
     /// Display names of programs where automatic checks stay off.
     #[serde(default = "default_disabled_programs")]
     pub disabled_programs: Vec<String>,
+    /// Bundle ids of the terminals that were put on the Block list once. The
+    /// person may take them off again, and nothing puts them back.
+    #[serde(default)]
+    pub settled_terminals: Vec<String>,
     /// Display name to epoch seconds: programs switched off for one hour.
     /// An entry counts only while it lies in the future; expired entries are
     /// dropped when settings load or save.
@@ -172,6 +176,7 @@ impl Default for Settings {
             check_for_updates: true,
             appearance: Appearance::default(),
             disabled_programs: default_disabled_programs(),
+            settled_terminals: Vec::new(),
             disabled_until: Default::default(),
             badge_places: Default::default(),
         }
@@ -633,6 +638,7 @@ mod tests {
             dictation_max_duration_minutes: DEFAULT_DICTATION_MAX_DURATION_MINUTES,
             check_as_you_type: true,
             disabled_programs: vec!["Notes".into()],
+            settled_terminals: vec!["com.apple.Terminal".into()],
             disabled_until: Default::default(),
             badge_places: Default::default(),
         };
