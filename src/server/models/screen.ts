@@ -185,7 +185,7 @@ function providerViews(
       recommended: false,
       serves: "Text",
       phrase: "Ollama, LM Studio",
-      tooltip: "A model that runs on your own computer. Nothing is charged.",
+      tooltip: "A model server you run yourself. gloss needs no key for it.",
       keyAdded: Boolean(local),
       more: true,
       keyPage: "",

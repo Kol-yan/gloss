@@ -49,14 +49,17 @@ export interface AiProviderOption {
   on: boolean;
 }
 
+const LOCAL_SERVER_KEEPS = "Goes to this server on your Mac. If its model runs elsewhere, your text goes there too.";
 const OWN_SERVER_KEEPS = "gloss can\u2019t tell what this server keeps.";
 
-/** The line for a server the person named. Only an address of this very
- * computer earns the promise. */
+/** The line for a server the person named. It never promises that the text
+ * stays here: a program on this very computer can pass it on (Ollama runs cloud
+ * models behind its local address under any name, LM Studio reaches models on
+ * other devices), and gloss cannot see that from the address or the name. */
 export function ownServerRetention(address: string | undefined): string {
   let host = "";
   try { host = new URL((address ?? "").trim()).hostname; } catch { /* Not an address yet. */ }
-  return host === "localhost" || host === "[::1]" || /^127(?:\.\d{1,3}){3}$/.test(host) ? "Stays on this Mac." : OWN_SERVER_KEEPS;
+  return host === "localhost" || host === "[::1]" || /^127(?:\.\d{1,3}){3}$/.test(host) ? LOCAL_SERVER_KEEPS : OWN_SERVER_KEEPS;
 }
 
 /** An OpenRouter preset, alone or after a model: "@preset/name" or

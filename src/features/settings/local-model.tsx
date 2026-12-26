@@ -140,7 +140,7 @@ export function LocalModelView(props: LocalModelViewProps) {
     return <details className="mx-auto w-full max-w-xl rounded-card border border-line bg-card shadow-card">
       <summary className="cursor-pointer px-5 py-4 text-sm font-semibold outline-none focus-visible:ring-2 focus-visible:ring-accent sm:px-7">More: use a local model</summary>
       <div className="flex flex-col gap-4 px-5 pb-5 sm:px-7 sm:pb-7">
-        <p className="text-sm leading-snug text-ink-muted">Your text stays on your own server. Nothing is charged.</p>
+        <p className="text-sm leading-snug text-ink-muted">Your text goes to the model server you connect. If its model runs elsewhere, your text goes there too.</p>
         <ConnectForm {...props}>{status}</ConnectForm>
       </div>
     </details>;
