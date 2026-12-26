@@ -27,9 +27,10 @@
         /* gloss-tokens:end extension-ui-dark */
       }
       ${host} .panel { color: var(--g-ink); background: var(--g-card); border-color: var(--g-line); }
-      ${host} button { background: var(--g-accent); border-color: var(--g-accent); color: var(--g-on-accent); }
-      ${host} button.quiet { background: transparent; color: var(--g-accent); border-color: var(--g-quiet-line); }
-      ${host} button.close, ${host} .tip .label { color: var(--g-ink-muted); }
+      /* Only the toasts: a wider rule would also repaint the shared card. */
+      ${host} .panel button { background: var(--g-accent); border-color: var(--g-accent); color: var(--g-on-accent); }
+      ${host} .panel button.quiet { background: transparent; color: var(--g-accent); border-color: var(--g-quiet-line); }
+      ${host} .panel button.close, ${host} .tip .label { color: var(--g-ink-muted); }
       ${host} .daily-word-highlight { background: rgb(63 184 170 / .18); border-bottom-color: var(--g-mark); }
       ${host} .daily-mark { color: var(--g-mark); text-shadow: 0 0 2px var(--g-card); }
       ${host} .toast input { background: var(--g-white); border-color: var(--g-line-strong); }
@@ -447,7 +448,16 @@
     else hideCard({ restoreFocus: false });
   }
   function onCardKeyDown(event) {
-    if (!card || event.key !== "Escape") return;
+    if (!card || event.key !== "Escape" || event.defaultPrevented === true || event.repeat === true
+      || event.isComposing === true || event.keyCode === 229
+      || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    const focusedInCard = Boolean(shadow?.activeElement && card.contains(shadow.activeElement));
+    if (!focusedInCard) {
+      // The key belongs to the page: put the card away and leave focus alone.
+      if (typeof cardHandlers?.close === "function") cardHandlers.close({ restoreFocus: false });
+      else hideCard({ restoreFocus: false });
+      return;
+    }
     event.preventDefault();
     event.stopPropagation();
     if (typeof cardHandlers?.close === "function") cardHandlers.close({ restoreFocus: true });

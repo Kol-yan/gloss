@@ -3012,11 +3012,19 @@
     }, 0);
   }
 
-  function onKeyDown(event) {
+  // Closing our own card takes nothing from the page, so it does not depend on
+  // whether the page lets the key travel on.
+  function onEscapeCapture(event) {
+    if (event.key !== "Escape" || !applyCard || event.defaultPrevented === true || event.repeat === true || event.isComposing === true
+      || event.keyCode === 229 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
     const target = asElement(event);
-    if (event.key === "Escape" && applyCard && !panel.isOwnNode(target) && !ui.isOwnNode(target)) closeCard();
+    if (!panel.isOwnNode(target) && !ui.isOwnNode(target)) closeCard();
+  }
+
+  function onKeyDown(event) {
+    const composing = event.isComposing === true || event.keyCode === 229;
     if (event.key === "Enter" && event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey
-      && !event.isComposing) openCardAtCaret(event);
+      && !event.defaultPrevented && event.repeat !== true && !composing) openCardAtCaret(event);
   }
 
   function onScroll() {
@@ -3064,7 +3072,9 @@
     document.addEventListener("compositionend", onCompositionEnd, true);
     document.addEventListener("pointermove", onPointerMove, true);
     document.addEventListener("pointerup", onPointerUp, true);
-    document.addEventListener("keydown", onKeyDown, true);
+    // Host editors get first refusal on explicit shortcuts such as Alt+Enter.
+    document.addEventListener("keydown", onKeyDown);
+    document.addEventListener("keydown", onEscapeCapture, true);
     window.addEventListener("scroll", onScroll, true);
     window.addEventListener("resize", onScroll);
     resizeObserver = typeof ResizeObserver === "function" ? new ResizeObserver(() => requestRender()) : null;
@@ -3087,7 +3097,8 @@
     document.removeEventListener("compositionend", onCompositionEnd, true);
     document.removeEventListener("pointermove", onPointerMove, true);
     document.removeEventListener("pointerup", onPointerUp, true);
-    document.removeEventListener("keydown", onKeyDown, true);
+    document.removeEventListener("keydown", onKeyDown);
+    document.removeEventListener("keydown", onEscapeCapture, true);
     window.removeEventListener("scroll", onScroll, true);
     window.removeEventListener("resize", onScroll);
     mutationObserver?.disconnect();
