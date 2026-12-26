@@ -509,6 +509,64 @@ describe("active writing controller", () => {
     expect(h.panel.model?.statusLine?.text).toBe("Device checks off");
   });
 
+  it("checks the last of many fields visited in a second once the full queue of the device checker has room", async () => {
+    // The checker holds twenty questions and refuses the rest at once.
+    const waiting: Array<{ reply: Deferred<Message>; message: Message }> = [];
+    let open = 0;
+    const h = harness({ handler: (message) => {
+      if (message.type !== "local-check") return undefined;
+      if (open >= 20) return { ok: false, fieldId: message.fieldId, error: "busy" };
+      open += 1;
+      const reply = new Deferred<Message>();
+      waiting.push({ reply, message });
+      return reply.promise;
+    } });
+    for (let index = 0; index < 28; index += 1) h.field(`Field ${index} has somthing.`);
+    await h.advance(280);
+    expect(waiting).toHaveLength(20);
+    h.panel.openRail();
+    await h.flush();
+    await h.advance(16);
+    // The window says that it is still checking, not that all is good.
+    expect(h.panel.model?.scanning).toBe(true);
+    for (let round = 0; round < 3; round += 1) {
+      for (const { reply, message } of waiting.splice(0)) {
+        const start = String(message.text).indexOf("somthing");
+        reply.resolve({
+          ok: true, fieldId: message.fieldId, text: message.text,
+          suggestions: [{ id: "last", source: "local", category: "error", start, end: start + 8, original: "somthing", replacement: "something", candidates: ["something"] }],
+        });
+        open -= 1;
+      }
+      await h.advance(1_100);
+    }
+    expect(h.panel.model?.suggestions?.map((item: { original: string }) => item.original)).toEqual(["somthing"]);
+    expect(h.panel.model?.scanning).toBe(false);
+  });
+
+  it("stops asking a device checker that stays full and says that device checks are off", async () => {
+    const h = harness({ handler: (message) => message.type === "local-check"
+      ? { ok: false, fieldId: message.fieldId, error: "busy" } : undefined });
+    const input = h.field("A sentence with somthing in it.");
+    const asked = () => h.messages.filter((message) => message.type === "local-check").length;
+    const minute = async () => { for (let second = 0; second < 60; second += 1) await h.advance(1_000); };
+    await minute();
+    await minute();
+    const during = asked();
+    // The first question and one a second for a minute.
+    expect(during).toBe(61);
+    await minute();
+    expect(asked()).toBe(during);
+    h.panel.openRail();
+    await h.flush();
+    await h.advance(16);
+    expect(h.panel.model?.statusLine?.text).toBe("Device checks off");
+    // New text asks again.
+    h.change(input, "Another sentence with somthing in it.");
+    await h.advance(280);
+    expect(asked()).toBe(during + 1);
+  });
+
   const slowFinding = (message: Message) => ({
     ok: true, fieldId: message.fieldId, text: message.text,
     suggestions: [{ id: "slow", source: "local", category: "error", start: 16, end: 24, original: "somthing", replacement: "something", candidates: ["something"] }],

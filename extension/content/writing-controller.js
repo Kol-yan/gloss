@@ -407,6 +407,7 @@
       localStatus: "idle",
       localTimer: 0,
       localRun: 0,
+      localRefusals: 0,
       syncTimer: 0,
       localFindings: [],
       localFindingsText: null,
@@ -1258,6 +1259,7 @@
   }
 
   function scheduleLocal(state) {
+    state.localRefusals = 0;
     clearManagedTimeout(state.localTimer);
     state.localTimer = scheduleManaged(() => {
       state.localTimer = 0;
@@ -1296,6 +1298,10 @@
   // question. Without a second one the field would wait for ever.
   const LOCAL_ANSWER_MS = 8_000;
   const LOCAL_TRIES = 3;
+  // The checker refuses at once while its queue is full, as after a quick walk
+  // through many fields. The question comes back until there is room.
+  const LOCAL_REFUSED_MS = 1_000;
+  const LOCAL_REFUSALS = 60;
 
   function answerInTime(question) {
     return new Promise((resolve) => {
@@ -1354,9 +1360,19 @@
       answer = await first;
       if (outdated() || state.text !== capturedText) return;
     }
+    if (answer?.error === "busy" && state.localRefusals < LOCAL_REFUSALS) {
+      state.localRefusals += 1;
+      // A newer text or dictionary already has its own question on the way.
+      if (!state.localTimer) state.localTimer = scheduleManaged(() => {
+        state.localTimer = 0;
+        void runLocal(state);
+      }, LOCAL_REFUSED_MS);
+      return;
+    }
+    state.localRefusals = 0;
     const current = readCurrent(state);
     if (!current) return;
-    state.localStatus = answer?.ok ? "ready" : answer?.error === "busy" ? "idle" : "unavailable";
+    state.localStatus = answer?.ok ? "ready" : "unavailable";
     if (answer?.ok && answer.fieldId === fieldId && answer.text === G.normalizeText(slice.text)
       && Array.isArray(answer.suggestions)) {
       const origins = new Map();
