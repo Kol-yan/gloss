@@ -222,8 +222,6 @@ impl TodayWordFull {
 #[serde(rename_all = "camelCase")]
 pub struct WordsTodayResponse {
     #[serde(default)]
-    pub day: String,
-    #[serde(default)]
     pub words: Vec<TodayWordFull>,
     #[serde(default)]
     pub own_words: Vec<OwnWord>,
@@ -1831,7 +1829,6 @@ mod tests {
         });
         let result = tauri::async_runtime::block_on(Client::new().words_today(&test_session(server))).unwrap();
         worker.join().unwrap();
-        assert_eq!(result.day, "2026-11-29");
         assert_eq!(
             result.words.iter().map(|word| (word.text.as_str(), word.used_today)).collect::<Vec<_>>(),
             vec![("delay", false), ("receive", true), ("hotel", false)]
