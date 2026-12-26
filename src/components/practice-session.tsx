@@ -1018,6 +1018,15 @@ export function PracticeSession(props: PracticeSessionProps) {
 
 type PracticeProgress = { total: number; done: number; current: number | null };
 
+type PracticeFocusDestination = "answer" | "next" | "familiarity" | "grammar-result";
+type PracticeFocusTransition = {
+  destination: PracticeFocusDestination;
+  source: HTMLElement;
+  /** False when nothing in the round held focus, as on arrival or after a tap. */
+  fromControl: boolean;
+  moved: boolean;
+};
+
 // The 72px header and the card under it are the same on every screen of a
 // round, so the card never moves between question, review and results.
 function PracticeFrame({ progress = null, children }: { progress?: PracticeProgress | null; children: ReactNode }) {
@@ -1138,9 +1147,12 @@ function PracticeSessionBody({ client, initialFixture, expressionId, expressionI
   const [answer, setAnswer] = useState<PracticeSessionAnswerView | null>(start.answer);
   const [answerWasDontKnow, setAnswerWasDontKnow] = useState(false);
   const continueButtonRef = useRef<HTMLButtonElement | null>(null);
+  const focusTransitionRef = useRef<PracticeFocusTransition | null>(null);
   const [summary, setSummary] = useState<PracticeSessionFinishResponse | null>(start.summary);
   const [completed, setCompleted] = useState(start.completed);
   const [selected, setSelected] = useState<number | null>(start.selected);
+  const [familiarityChoice, setFamiliarityChoice] = useState<number | null>(null);
+  const [familiarityFocusIndex, setFamiliarityFocusIndex] = useState(0);
   const [typedAnswer, setTypedAnswer] = useState(initialFixture === "voice-recording" || initialFixture === "voice-text" ? "I was reluctant to go there alone" : "");
   const [hintBlocks, setHintBlocks] = useState(start.hintBlocks ?? []);
   const [hintLevel, setHintLevel] = useState(start.exercise?.hintLevel ?? start.hintBlocks?.length ?? 0);
@@ -1174,13 +1186,29 @@ function PracticeSessionBody({ client, initialFixture, expressionId, expressionI
   const expressionAppliedRef = useRef(false);
   const easierWordRef = useRef<string | undefined>(undefined);
   const choiceRefs = useRef<Array<HTMLButtonElement | null>>([]);
-  const focusedExerciseRef = useRef<string | null>(null);
   const endPrimaryRef = useRef<HTMLButtonElement & HTMLAnchorElement>(null);
   const recallId = useId();
 
   const setScreen = (next: Screen) => {
     stageRef.current = next;
     setScreenState(next);
+  };
+  const requestFocusTransition = (destination: PracticeFocusDestination): PracticeFocusTransition | null => {
+    // A second event during the same request must not replace the focus owner
+    // that the admitted action recorded.
+    if (busyRef.current) return null;
+    const source = document.activeElement ?? document.body;
+    const fromControl = Boolean(source.closest('[aria-label="Practice session"]'));
+    if (!(source instanceof HTMLElement) || (source !== document.body && !fromControl)) {
+      focusTransitionRef.current = null;
+      return null;
+    }
+    const transition = { destination, source, fromControl, moved: false };
+    focusTransitionRef.current = transition;
+    return transition;
+  };
+  const clearFocusTransition = (transition: PracticeFocusTransition | null) => {
+    if (transition && focusTransitionRef.current === transition) focusTransitionRef.current = null;
   };
   const markSessionLost = () => {
     setSessionLost(true);
@@ -1312,6 +1340,8 @@ function PracticeSessionBody({ client, initialFixture, expressionId, expressionI
 
   const checkGrammar = async (text: string) => {
     if (!grammarTask) return;
+    const focusTransition = requestFocusTransition("grammar-result");
+    let checked = false;
     await withLock(async () => {
       setNotice(null);
       const result = await answerGrammarRewrite(grammarTask.id, text);
@@ -1320,12 +1350,15 @@ function PracticeSessionBody({ client, initialFixture, expressionId, expressionI
         else setNotice("We couldn't check that. Try again in a moment.");
         return;
       }
+      checked = true;
       setGrammarResult(result.data);
     });
+    if (!checked) clearFocusTransition(focusTransition);
   };
 
   const leaveGrammar = async (skip: boolean) => {
     if (!sessionId || !grammarTask) return;
+    const focusTransition = requestFocusTransition("next");
     const task = grammarTask;
     await withLock(async () => {
       // A skip is stored as a skip and never counts against the point.
@@ -1335,12 +1368,14 @@ function PracticeSessionBody({ client, initialFixture, expressionId, expressionI
       setNotice(null);
       await loadNext(sessionId);
     });
+    if (stageRef.current.name === "error") clearFocusTransition(focusTransition);
   };
 
   // `easierWordId`: a round of that one word with an easy task. A retry after a
   // failed start asks for the same round again.
   const startSession = async (startAnotherRound = false, easierWordId?: string) => {
     easierWordRef.current = easierWordId;
+    requestFocusTransition("next");
     setNotice(null);
     await withLock(async () => {
       activeRunRef.current?.controller.abort();
@@ -1444,6 +1479,7 @@ function PracticeSessionBody({ client, initialFixture, expressionId, expressionI
 
   const submitAnswer = async (dontKnow = false) => {
     if (!sessionId || !exercise) return;
+    const focusTransition = requestFocusTransition("answer");
     const run = activeRunRef.current;
     const value = dontKnow ? "" : exercise.answerMode !== "choice"
       ? typedAnswer.trim()
@@ -1480,13 +1516,16 @@ function PracticeSessionBody({ client, initialFixture, expressionId, expressionI
       setAnswer(result.data.answer);
       setScreen({ name: "answer" });
     });
+    if (stageRef.current.name !== "answer") clearFocusTransition(focusTransition);
   };
 
   // Moving on without answering: the server stores a skip (never a miss), and
   // the next task opens at once because there is no answer card to read.
   const skipExercise = async () => {
     if (!sessionId || !exercise) return;
+    const focusTransition = requestFocusTransition("next");
     const run = activeRunRef.current;
+    let advanced = false;
     await withLock(async () => {
       setNotice(null);
       const result = await sessionClient.answer(sessionId, {
@@ -1507,8 +1546,10 @@ function PracticeSessionBody({ client, initialFixture, expressionId, expressionI
       }
       if (!initialFixture) clearPendingPracticeAnswer(sessionId);
       setCompleted((value) => Math.min(value + 1, readinessRef.current.total));
+      advanced = true;
       await loadNext(sessionId, run);
     });
+    if (!advanced) clearFocusTransition(focusTransition);
   };
 
   const transcribeVoice: Transcribe = async (wav, attemptId, signal) => {
@@ -1591,6 +1632,13 @@ function PracticeSessionBody({ client, initialFixture, expressionId, expressionI
 
   const submitFamiliarity = async (rating: PracticeFamiliarityRating) => {
     if (!sessionId || !exercise || busy || familiaritySaved) return;
+    const chosen = FAMILIARITY_CHOICES.findIndex((choice) => choice.rating === rating);
+    if (chosen >= 0) {
+      setFamiliarityChoice(chosen);
+      setFamiliarityFocusIndex(chosen);
+    }
+    const focusTransition = requestFocusTransition("next");
+    let advanced = false;
     await withLock(async () => {
       setNotice(null);
       const run = activeRunRef.current;
@@ -1612,8 +1660,10 @@ function PracticeSessionBody({ client, initialFixture, expressionId, expressionI
       await new Promise((resolve) => setTimeout(resolve, 700));
       if (!isCurrentRun(run)) return;
       setFamiliaritySaved(false);
+      advanced = true;
       await loadNext(sessionId, run);
     });
+    if (!advanced) clearFocusTransition(focusTransition);
   };
 
   // "Try again" sends the answer again while its text or choice is still there;
@@ -1624,25 +1674,36 @@ function PracticeSessionBody({ client, initialFixture, expressionId, expressionI
   const retry = () => {
     if (screen.name !== "error") return;
     if (screen.retry === "prepare") void startSession(Boolean(easierWordRef.current), easierWordRef.current);
-    else if (screen.retry === "finish" && sessionId) void withLock(() => finishSession(sessionId));
-    else if (screen.retry === "next" && sessionId) void withLock(() => loadNext(sessionId));
-    else if (screen.retry === "answer") void submitAnswer();
+    else if (screen.retry === "finish" && sessionId) {
+      requestFocusTransition("next");
+      void withLock(() => finishSession(sessionId));
+    } else if (screen.retry === "next" && sessionId) {
+      requestFocusTransition("next");
+      void withLock(() => loadNext(sessionId));
+    } else if (screen.retry === "answer") void submitAnswer();
   };
 
   const continueAnswer = async () => {
     if (!sessionId) return;
     if (exercise?.familiarityQuestion && !exercise.familiarity) {
+      requestFocusTransition("familiarity");
+      setFamiliarityChoice(null);
+      setFamiliarityFocusIndex(0);
       setScreen({ name: "familiarity" });
       return;
     }
+    const focusTransition = requestFocusTransition("next");
     await withLock(async () => {
       setCompleted((value) => Math.min(value + 1, readinessRef.current.total));
       await loadNext(sessionId);
     });
+    if (stageRef.current.name === "error") clearFocusTransition(focusTransition);
   };
 
   useEffect(() => {
     mountedRef.current = true;
+    // On arrival a text answer takes the caret, unless something else holds focus.
+    requestFocusTransition("next");
     if (!fixedFixture && screen.name === "boot" && !firstStartRef.current) {
       firstStartRef.current = true;
       void startSession();
@@ -1726,16 +1787,20 @@ function PracticeSessionBody({ client, initialFixture, expressionId, expressionI
   useEffect(() => {
     const onDocumentKeyDown = (event: KeyboardEvent) => {
       if (sessionLost) return;
+      if (event.defaultPrevented) return;
       // IME composition: Enter confirms the composed text, it must not submit.
       if (event.isComposing || event.keyCode === 229) return;
+      // Enter held down after an answer must not run on through the review.
       if (event.repeat) {
         if (event.key === "Enter") event.preventDefault();
         return;
       }
       const target = event.target;
       const element = target instanceof HTMLElement ? target : null;
+      const inPractice = Boolean(element?.closest('[aria-label="Practice session"]'));
+      if (!inPractice && target !== document.body) return;
       const typing = element?.isContentEditable
-        || (element instanceof HTMLInputElement && element.type === "text")
+        || element instanceof HTMLInputElement
         || element instanceof HTMLTextAreaElement;
       const onChoice = Boolean(element?.closest('[role="radio"]'));
       const onButton = !onChoice && Boolean(element?.closest("button, a, summary"));
@@ -1745,19 +1810,20 @@ function PracticeSessionBody({ client, initialFixture, expressionId, expressionI
       // focus to Exit.
       // Checked via the DOM because this listener's closure can be stale.
       if (event.key === "Escape" && (element?.closest('[role="menu"][aria-label="More actions"]') || element?.closest('button[aria-haspopup="menu"][aria-expanded="true"], button[aria-controls$="-word-reason"]'))) return;
+      if (event.key === "Escape" && (event.shiftKey || event.altKey || event.ctrlKey || event.metaKey)) return;
       if (event.key === "Escape" && (screen.name === "exercise" || screen.name === "answer" || screen.name === "familiarity")) {
         event.preventDefault();
         document.querySelector<HTMLAnchorElement>(".practice-session-exit-link")?.focus();
         return;
       }
-      if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
+      if (event.key === "Enter" && event.ctrlKey !== event.metaKey && !event.altKey && !event.shiftKey) {
         if (screen.name === "exercise" && exercise?.answerMode === "output") {
           event.preventDefault();
           void submitAnswer();
         }
         return;
       }
-      if (event.altKey || event.ctrlKey || event.metaKey) return;
+      if (event.altKey || event.ctrlKey || event.metaKey || (event.shiftKey && event.key !== "?")) return;
 
       if (screen.name === "exercise" && exercise) {
         if (exercise.answerMode === "choice" && /^[1-4]$/.test(event.key) && !typing) {
@@ -1803,29 +1869,62 @@ function PracticeSessionBody({ client, initialFixture, expressionId, expressionI
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [screen, exercise, typedAnswer, selected, usedHint, sessionId, busy, sessionLost, sessionClient, hintLevel, hintPending]);
 
-  const prevScreenNameRef = useRef(screen.name);
-  const answerFocusPendingRef = useRef(false);
   useEffect(() => {
-    if (screen.name === "answer" && prevScreenNameRef.current !== "answer") answerFocusPendingRef.current = true;
-    prevScreenNameRef.current = screen.name;
-    if (screen.name !== "answer") answerFocusPendingRef.current = false;
-    // Continue may still be disabled while the check finishes; focus it once enabled.
-    if (answerFocusPendingRef.current && screen.name === "answer" && !busy) {
-      answerFocusPendingRef.current = false;
-      continueButtonRef.current?.focus({ preventScroll: true });
+    const noteMovedFocus = (event: Event) => {
+      const transition = focusTransitionRef.current;
+      if (!transition) return;
+      if (event.type === "keydown") {
+        if ((event as KeyboardEvent).key === "Tab") transition.moved = true;
+        return;
+      }
+      const target = event.target;
+      if (event.type === "focusin" && target === document.body) return;
+      if (target instanceof Node && (target === transition.source || transition.source.contains(target))) return;
+      transition.moved = true;
+    };
+    document.addEventListener("focusin", noteMovedFocus, true);
+    document.addEventListener("pointerdown", noteMovedFocus, true);
+    document.addEventListener("keydown", noteMovedFocus, true);
+    return () => {
+      document.removeEventListener("focusin", noteMovedFocus, true);
+      document.removeEventListener("pointerdown", noteMovedFocus, true);
+      document.removeEventListener("keydown", noteMovedFocus, true);
+    };
+  }, []);
+
+  useEffect(() => {
+    const transition = focusTransitionRef.current;
+    if (!transition) return;
+
+    let target: HTMLElement | null = null;
+    if (!busy && transition.destination === "answer" && screen.name === "answer") {
+      target = continueButtonRef.current;
+    } else if (!busy && transition.destination === "familiarity" && screen.name === "familiarity") {
+      target = choiceRefs.current[familiarityFocusIndex] ?? choiceRefs.current[0];
+    } else if (!busy && transition.destination === "grammar-result" && screen.name === "grammar" && grammarResult) {
+      target = document.querySelector<HTMLElement>('[aria-label="Practice session"] .practice-session-footer-answer .practice-session-primary-button');
+    } else if (!busy && transition.destination === "next") {
+      if (screen.name === "exercise" && exercise) {
+        if (exercise.answerMode !== "choice") target = document.getElementById(recallId);
+        else if (transition.fromControl) target = choiceRefs.current[0];
+        else focusTransitionRef.current = null;
+      } else if (screen.name === "grammar") {
+        target = document.querySelector<HTMLElement>('[aria-label="Practice session"] textarea');
+      } else if (screen.name === "end") {
+        target = endPrimaryRef.current
+          ?? document.querySelector<HTMLElement>('[aria-label="Practice session"] .practice-session-end-actions a');
+      }
     }
-  }, [screen.name, busy]);
 
-  useEffect(() => {
-    if (screen.name !== "exercise" || !exercise || exercise.answerMode === "choice" || busy) return;
-    if (focusedExerciseRef.current === exercise.exerciseId) return;
-    focusedExerciseRef.current = exercise.exerciseId;
-    document.getElementById(recallId)?.focus({ preventScroll: true });
-  }, [screen.name, exercise, busy, recallId]);
-
-  useEffect(() => {
-    if (screen.name === "end" && !busy) endPrimaryRef.current?.focus({ preventScroll: true });
-  }, [screen.name, busy]);
+    if (target) {
+      focusTransitionRef.current = null;
+      const focusStayedWithAction = !transition.moved
+        && (document.activeElement === transition.source || document.activeElement === document.body);
+      if (focusStayedWithAction && target.isConnected) target.focus({ preventScroll: true });
+    } else if (screen.name === "error" || screen.name === "invite") {
+      focusTransitionRef.current = null;
+    }
+  }, [screen.name, exercise, grammarResult, familiarityFocusIndex, busy, recallId]);
 
   const pickChoice = (index: number) => {
     setSelected(index);
@@ -1840,6 +1939,17 @@ function PracticeSessionBody({ client, initialFixture, expressionId, expressionI
     if (!step || !count) return;
     event.preventDefault();
     pickChoice((index + step + count) % count);
+  };
+
+  const moveFamiliarityChoice = (event: ReactKeyboardEvent<HTMLButtonElement>, index: number) => {
+    const step = event.key === "ArrowRight" || event.key === "ArrowDown" ? 1
+      : event.key === "ArrowLeft" || event.key === "ArrowUp" ? -1 : 0;
+    if (!step) return;
+    const next = (index + step + FAMILIARITY_CHOICES.length) % FAMILIARITY_CHOICES.length;
+    event.preventDefault();
+    setFamiliarityChoice(next);
+    setFamiliarityFocusIndex(next);
+    choiceRefs.current[next]?.focus();
   };
 
   const checkForm = (event: FormEvent<HTMLFormElement>) => {
@@ -2133,7 +2243,16 @@ function PracticeSessionBody({ client, initialFixture, expressionId, expressionI
             <p className={styles.instruction}>How well did you know it before today?</p>
             <div className={styles.familiarityOptions} role="radiogroup" aria-label="How well did you know it">
               {FAMILIARITY_CHOICES.map(({ rating, label, hint }, index) => (
-                <ChoiceButton key={rating} index={index} selected={exercise.familiarity === rating} disabled={busy || sessionLost || familiaritySaved} onPick={() => void submitFamiliarity(rating)}>
+                  <ChoiceButton
+                    key={rating}
+                    index={index}
+                    selected={exercise.familiarity === rating || familiarityChoice === index}
+                    tabIndex={index === familiarityFocusIndex ? 0 : -1}
+                    disabled={busy || sessionLost || familiaritySaved}
+                    buttonRef={(node) => { choiceRefs.current[index] = node; }}
+                    onPick={() => void submitFamiliarity(rating)}
+                    onKeyDown={(event) => moveFamiliarityChoice(event, index)}
+                  >
                   <b>{label}</b>
                   <span className={styles.familiarityHint}>{hint}</span>
                 </ChoiceButton>

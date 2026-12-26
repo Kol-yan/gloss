@@ -477,7 +477,8 @@ describe("practice session UI", () => {
     const src = readFileSync(path.join(process.cwd(), "src/components/practice-session.tsx"), "utf8");
     expect(src).toContain("Here’s the answer");
     expect(src).toContain("answerRevealed");
-    expect(src).toContain("continueButtonRef.current?.focus({ preventScroll: true })");
+    expect(src).toContain("target = continueButtonRef.current;");
+    expect(src).toContain("target.focus({ preventScroll: true })");
     expect(src).not.toContain("Get feedback");
   });
 

@@ -1,3 +1,4 @@
+import { useRef, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { Button } from "@/components/ui/button";
 import { WordReason } from "@/components/word-reason";
 import type { GrammarPoint } from "@/shared/contracts";
@@ -13,12 +14,13 @@ export const NOT_FOR_ME_HELP = "Hides this point. It returns if the mistake come
 
 // "Words" and "Grammar" side by side, like the filters below them.
 export function WordsTabs({ tab, onTabChange }: { tab: WordsTab; onTabChange?: (tab: WordsTab) => void }) {
+  const tabsRef = useRef<HTMLDivElement>(null);
   const tabs: { value: WordsTab; label: string }[] = [
     { value: "words", label: "Words" },
     { value: "grammar", label: "Grammar" },
   ];
   return (
-    <div role="tablist" aria-label="My words" className="mt-4 flex gap-1 border-b border-line">
+    <div ref={tabsRef} role="tablist" aria-label="My words" className="mt-4 flex gap-1 border-b border-line">
       {tabs.map((item) => (
         <button
           key={item.value}
@@ -27,7 +29,19 @@ export function WordsTabs({ tab, onTabChange }: { tab: WordsTab; onTabChange?: (
           id={`my-words-tab-${item.value}`}
           aria-selected={tab === item.value}
           aria-controls="my-words-panel"
+          tabIndex={tab === item.value ? 0 : -1}
+          data-tab={item.value}
           onClick={() => onTabChange?.(item.value)}
+          onKeyDown={(event: ReactKeyboardEvent<HTMLButtonElement>) => {
+            if (!onTabChange || !["ArrowRight", "ArrowLeft", "Home", "End"].includes(event.key)) return;
+            event.preventDefault();
+            const current = tabs.findIndex(({ value }) => value === item.value);
+            const next = event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1
+              : (current + (event.key === "ArrowRight" ? 1 : -1) + tabs.length) % tabs.length;
+            const nextTab = tabs[next].value;
+            onTabChange(nextTab);
+            tabsRef.current?.querySelector<HTMLButtonElement>(`[data-tab="${nextTab}"]`)?.focus();
+          }}
           className={`-mb-px border-b-2 px-3 py-2 text-sm font-semibold transition-colors ${tab === item.value
             ? "border-accent text-ink"
             : "border-transparent text-ink-muted hover:text-ink"}`}

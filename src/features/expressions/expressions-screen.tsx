@@ -273,6 +273,7 @@ export function ExpressionsScreen({
             const { expression } = item;
             const rowExpanded = expanded?.id === expression.id && expanded.queryKey === queryKey;
             const detailsId = `word-details-${index}`;
+            const detailsTriggerId = `${detailsId}-trigger`;
             const hasIpa = Boolean(sanitizeIpa(expression.ipa, expression.text));
             const toggle = () => setExpanded(rowExpanded ? null : { id: expression.id, queryKey });
             return (
@@ -283,6 +284,7 @@ export function ExpressionsScreen({
                   <div className="contents min-w-0 sm:col-start-1 sm:row-start-1 sm:block">
                     <div className={`row-start-1 flex min-w-0 items-center gap-x-1 ${hasIpa ? "col-start-1" : "col-span-2 col-start-1"}`}>
                       <button
+                        id={detailsTriggerId}
                         type="button"
                         aria-expanded={rowExpanded}
                         aria-controls={detailsId}
@@ -320,7 +322,7 @@ export function ExpressionsScreen({
                   <OwnUseProgress word={expression.text} progress={item.activeProgress} className="col-span-full sm:col-span-2 sm:col-start-1 sm:row-start-2" />
                 </div>
 
-                {rowExpanded ? <WordRowDetails item={item} id={detailsId} onMove={onMove} /> : null}
+                {rowExpanded ? <WordRowDetails item={item} id={detailsId} labelledBy={detailsTriggerId} onMove={onMove} /> : null}
               </li>
             );
           })}
@@ -371,17 +373,19 @@ function MoveToast({ notice, onDismiss }: { notice: MoveNotice; onDismiss: () =>
 export function WordRowDetails({
   item,
   id,
+  labelledBy,
   onMove,
 }: {
   item: LearningWord;
   id: string;
+  labelledBy?: string;
   onMove?: (item: LearningWord, status: WordMove["status"]) => void;
 }) {
   const { expression } = item;
   const moves = wordMoves(item.status);
   const showExample = isMyWordsExample(item.example, expression.text);
   return (
-    <div id={id} className="grid min-w-0 gap-x-8 gap-y-4 pb-4 pl-1 sm:grid-cols-2">
+    <div id={id} role="region" aria-labelledby={labelledBy || undefined} aria-label={labelledBy ? undefined : expression.text} className="grid min-w-0 gap-x-8 gap-y-4 pb-4 pl-1 sm:grid-cols-2">
         {expression.meaning.trim() ? <Detail label="Definition">{expression.meaning}</Detail> : null}
         <TranslationDetail translation={item.translation} />
         {showExample ? (

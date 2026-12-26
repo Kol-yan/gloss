@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useLayoutEffect, useRef, type KeyboardEvent } from "react";
+import { useLayoutEffect, useRef, type KeyboardEvent } from "react";
 import { Button } from "@/components/ui/button";
 import { AlertIcon, CloseIcon } from "@/components/ui/icons";
 import { VocabularyPronunciation } from "@/components/vocabulary-pronunciation";
@@ -83,7 +83,7 @@ export function InlinePopover({
 
   // A keyboard learner is already working with the keyboard, so focus follows
   // the popover; Apply is the action Enter takes.
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (via === "keyboard") rootRef.current?.querySelector<HTMLElement>("[data-popover-apply]")?.focus();
   }, [id, via]);
 
