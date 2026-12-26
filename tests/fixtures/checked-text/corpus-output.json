@@ -1,0 +1,1744 @@
+[
+ {
+  "id": "out-01-npm-install",
+  "kind": "output",
+  "text": "npm warn deprecated inflight@1.0.6: This module is not supported, and leaks memory\nadded 128 packages, and audited 129 packages in 4s\n37 packages are looking for funding\nrun `npm fund` for details\n3 vulnerabilities (1 low, 2 moderate)\nTo address all issues, run: npm audit fix\nRun `npm audit` for details.",
+  "check": [],
+  "skip": [
+   "npm warn deprecated inflight@1.0.6: This module is not supported, and leaks memory",
+   "added 128 packages, and audited 129 packages in 4s",
+   "37 packages are looking for funding",
+   "run `npm fund` for details",
+   "3 vulnerabilities (1 low, 2 moderate)",
+   "To address all issues, run: npm audit fix",
+   "Run `npm audit` for details."
+  ]
+ },
+ {
+  "id": "out-02-pip-install",
+  "kind": "output",
+  "text": "Collecting requests==2.32.3\n  Downloading requests-2.32.3-py3-none-any.whl (64 kB)\nCollecting idna<4,>=2.5\n  Downloading idna-3.7-py3-none-any.whl (61 kB)\nInstalling collected packages: idna, requests\nSuccessfully installed idna-3.7 requests-2.32.3\nWARNING: Running pip as the 'root' user can result in broken permissions",
+  "check": [],
+  "skip": [
+   "Collecting requests==2.32.3",
+   "Downloading requests-2.32.3-py3-none-any.whl (64 kB)",
+   "Collecting idna<4,>=2.5",
+   "Downloading idna-3.7-py3-none-any.whl (61 kB)",
+   "Installing collected packages: idna, requests",
+   "Successfully installed idna-3.7 requests-2.32.3",
+   "WARNING: Running pip as the 'root' user can result in broken permissions"
+  ]
+ },
+ {
+  "id": "out-03-cargo-build",
+  "kind": "output",
+  "text": "warning: unused variable: `count`\n  --> app/main.rs:14:9\n14 |     let count = 5;\n   |         ^^^^^ help: if this is intentional, prefix it with an underscore: `_count`\nwarning: `demo-app` (bin \"demo-app\") generated 1 warning\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.42s",
+  "check": [],
+  "skip": [
+   "warning: unused variable: `count`",
+   "--> app/main.rs:14:9",
+   "14 |     let count = 5;",
+   "|         ^^^^^ help: if this is intentional, prefix it with an underscore: `_count`",
+   "warning: `demo-app` (bin \"demo-app\") generated 1 warning",
+   "Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.42s"
+  ]
+ },
+ {
+  "id": "out-04-gem-install",
+  "kind": "output",
+  "text": "Fetching rake-13.2.1.gem\nSuccessfully installed rake-13.2.1\nParsing documentation for rake-13.2.1\nInstalling ri documentation for rake-13.2.1\nDone installing documentation for rake after 0 seconds\n1 gem installed",
+  "check": [],
+  "skip": [
+   "Fetching rake-13.2.1.gem",
+   "Successfully installed rake-13.2.1",
+   "Parsing documentation for rake-13.2.1",
+   "Installing ri documentation for rake-13.2.1",
+   "Done installing documentation for rake after 0 seconds",
+   "1 gem installed"
+  ]
+ },
+ {
+  "id": "out-05-composer-require",
+  "kind": "output",
+  "text": "./composer.json has been updated\nRunning composer update monolog/monolog\nLoading composer repositories with package information\nUpdating dependencies\nLock file operations: 1 install, 0 updates, 0 removals\n  - Locking monolog/monolog (3.6.0)\nWriting lock file\nInstalling dependencies from lock file (including require-dev)\nPackage operations: 1 install, 0 updates, 0 removals\n  - Installing monolog/monolog (3.6.0): Extracting archive\nGenerating autoload files",
+  "check": [],
+  "skip": [
+   "./composer.json has been updated",
+   "Running composer update monolog/monolog",
+   "Loading composer repositories with package information",
+   "Updating dependencies",
+   "Lock file operations: 1 install, 0 updates, 0 removals",
+   "- Locking monolog/monolog (3.6.0)",
+   "Writing lock file",
+   "Installing dependencies from lock file (including require-dev)",
+   "Package operations: 1 install, 0 updates, 0 removals",
+   "- Installing monolog/monolog (3.6.0): Extracting archive",
+   "Generating autoload files"
+  ]
+ },
+ {
+  "id": "out-06-apt-update",
+  "kind": "output",
+  "text": "Hit:1 deb.example.org bookworm InRelease\nGet:2 deb.example.org bookworm-updates InRelease [55.4 kB]\nGet:3 deb.example.org bookworm/main amd64 Packages [8790 kB]\nFetched 8846 kB in 3s (2948 kB/s)\nReading package lists... Done\n12 packages can be updated. Run 'apt list --upgradable' to see them.",
+  "check": [],
+  "skip": [
+   "Hit:1 deb.example.org bookworm InRelease",
+   "Get:2 deb.example.org bookworm-updates InRelease [55.4 kB]",
+   "Get:3 deb.example.org bookworm/main amd64 Packages [8790 kB]",
+   "Fetched 8846 kB in 3s (2948 kB/s)",
+   "Reading package lists... Done",
+   "12 packages can be updated. Run 'apt list --upgradable' to see them."
+  ]
+ },
+ {
+  "id": "out-07-gcc-compile",
+  "kind": "output",
+  "text": "app/main.c: In function 'main':\napp/main.c:9:14: warning: format '%d' expects argument of type 'int', but argument 2 has type 'long int' [-Wformat=]\n    9 |   printf(\"%d items\", total);\n      |              ~~     ^~~~~\n      |              %ld\napp/main.c:15:3: warning: control reaches end of non-void function [-Wreturn-type]\nCompilation finished with 2 warnings",
+  "check": [],
+  "skip": [
+   "app/main.c: In function 'main':",
+   "app/main.c:9:14: warning: format '%d' expects argument of type 'int', but argument 2 has type 'long int' [-Wformat=]",
+   "9 |   printf(\"%d items\", total);",
+   "|              ~~     ^~~~~",
+   "|              %ld",
+   "app/main.c:15:3: warning: control reaches end of non-void function [-Wreturn-type]",
+   "Compilation finished with 2 warnings"
+  ]
+ },
+ {
+  "id": "out-08-maven-build",
+  "kind": "output",
+  "text": "[INFO] Scanning for projects...\n[INFO] Building shop-api 1.4.2\n[INFO] --- maven-compiler-plugin:3.11.0:compile (default-compile) @ shop-api ---\n[INFO] Compiling 14 source files with javac [debug release 17] to target/classes\n[WARNING] app/Money.java uses unchecked or unsafe operations.\n[INFO] BUILD SUCCESS\n[INFO] Total time:  3.208 s\n[INFO] Finished at: 2026-12-26T10:15:22+01:00",
+  "check": [],
+  "skip": [
+   "[INFO] Scanning for projects...",
+   "[INFO] Building shop-api 1.4.2",
+   "[INFO] --- maven-compiler-plugin:3.11.0:compile (default-compile) @ shop-api ---",
+   "[INFO] Compiling 14 source files with javac [debug release 17] to target/classes",
+   "[WARNING] app/Money.java uses unchecked or unsafe operations.",
+   "[INFO] BUILD SUCCESS",
+   "[INFO] Total time:  3.208 s",
+   "[INFO] Finished at: 2026-12-26T10:15:22+01:00"
+  ]
+ },
+ {
+  "id": "out-09-eslint",
+  "kind": "output",
+  "text": "app/cart.js\n  12:5   error    'total' is assigned a value but never used        no-unused-vars\n  19:18  warning  Unexpected console statement                        no-console\n  27:33  error    Missing semicolon                                   semi\n\n\u2716 3 problems (2 errors, 1 warning)\n  0 errors and 1 warning potentially fixable with the `--fix` option.",
+  "check": [],
+  "skip": [
+   "app/cart.js",
+   "12:5   error    'total' is assigned a value but never used        no-unused-vars",
+   "19:18  warning  Unexpected console statement                        no-console",
+   "27:33  error    Missing semicolon                                   semi",
+   "\u2716 3 problems (2 errors, 1 warning)",
+   "0 errors and 1 warning potentially fixable with the `--fix` option."
+  ]
+ },
+ {
+  "id": "out-10-flake8",
+  "kind": "output",
+  "text": "app/report.py:8:80: E501 line too long (83 > 79 characters)\napp/report.py:21:1: F401 'os' imported but unused\napp/report.py:34:9: E128 continuation line under-indented for visual indent\napp/utils.py:3:1: E302 expected 2 blank lines, found 1",
+  "check": [],
+  "skip": [
+   "app/report.py:8:80: E501 line too long (83 > 79 characters)",
+   "app/report.py:21:1: F401 'os' imported but unused",
+   "app/report.py:34:9: E128 continuation line under-indented for visual indent",
+   "app/utils.py:3:1: E302 expected 2 blank lines, found 1"
+  ]
+ },
+ {
+  "id": "out-11-tsc",
+  "kind": "output",
+  "text": "app/server.ts(42,5): error TS2322: Type 'string' is not assignable to type 'number'.\napp/server.ts(57,18): error TS2345: Argument of type 'boolean' is not assignable to parameter of type 'string'.\napp/cart.ts(11,3): error TS6133: 'discount' is declared but its value is never read.\nFound 3 errors in 2 files.\nErrors  Files\n     1  app/cart.ts:11\n     2  app/server.ts:42",
+  "check": [],
+  "skip": [
+   "app/server.ts(42,5): error TS2322: Type 'string' is not assignable to type 'number'.",
+   "app/server.ts(57,18): error TS2345: Argument of type 'boolean' is not assignable to parameter of type 'string'.",
+   "app/cart.ts(11,3): error TS6133: 'discount' is declared but its value is never read.",
+   "Found 3 errors in 2 files.",
+   "Errors  Files",
+   "1  app/cart.ts:11",
+   "2  app/server.ts:42"
+  ]
+ },
+ {
+  "id": "out-12-mypy",
+  "kind": "output",
+  "text": "app/pricing.py:18: error: Incompatible return value type (got \"str\", expected \"int\")  [return-value]\napp/pricing.py:26: note: By default the type of the left-hand side is the type of the right-hand side\napp/cart.py:7: error: Argument 1 to \"append\" of \"list\" has incompatible type \"str\"; expected \"int\"  [arg-type]\nFound 2 errors in 2 files (checked 6 source files)",
+  "check": [],
+  "skip": [
+   "app/pricing.py:18: error: Incompatible return value type (got \"str\", expected \"int\")  [return-value]",
+   "app/pricing.py:26: note: By default the type of the left-hand side is the type of the right-hand side",
+   "app/cart.py:7: error: Argument 1 to \"append\" of \"list\" has incompatible type \"str\"; expected \"int\"  [arg-type]",
+   "Found 2 errors in 2 files (checked 6 source files)"
+  ]
+ },
+ {
+  "id": "out-13-pytest",
+  "kind": "output",
+  "text": "============================= test session starts ==============================\nplatform linux -- Python 3.12.4, pytest-8.2.0, pluggy-1.5.0\nrootdir: /app\ncollected 18 items\n\napp/test_cart.py ...........\napp/test_pricing.py .......\n\n========================= 18 passed in 0.37s =========================",
+  "check": [],
+  "skip": [
+   "============================= test session starts ==============================",
+   "platform linux -- Python 3.12.4, pytest-8.2.0, pluggy-1.5.0",
+   "rootdir: /app",
+   "collected 18 items",
+   "app/test_cart.py ...........",
+   "app/test_pricing.py .......",
+   "========================= 18 passed in 0.37s ========================="
+  ]
+ },
+ {
+  "id": "out-14-jest",
+  "kind": "output",
+  "text": "PASS app/cart.test.js\n  cart totals\n    \u2713 adds two items\n    \u2713 applies a discount over 100 dollars\n    \u2713 returns zero for an empty cart\n\nTest Suites: 1 passed, 1 total\nTests:       3 passed, 3 total\nSnapshots:   0 total\nTime:        1.284 s\nRan all test suites.",
+  "check": [],
+  "skip": [
+   "PASS app/cart.test.js",
+   "cart totals",
+   "\u2713 adds two items",
+   "\u2713 applies a discount over 100 dollars",
+   "\u2713 returns zero for an empty cart",
+   "Test Suites: 1 passed, 1 total",
+   "Tests:       3 passed, 3 total",
+   "Snapshots:   0 total",
+   "Time:        1.284 s",
+   "Ran all test suites."
+  ]
+ },
+ {
+  "id": "out-15-go-test",
+  "kind": "output",
+  "text": "=== RUN   TestAddPrices/empty_cart\n--- PASS: TestAddPrices/empty_cart (0.00s)\n--- PASS: TestAddPrices (0.00s)\n=== RUN   TestRoundTotal/discount\n--- PASS: TestRoundTotal/discount (0.01s)\nok      demo.local/cart     0.018s",
+  "check": [],
+  "skip": [
+   "=== RUN   TestAddPrices/empty_cart",
+   "--- PASS: TestAddPrices/empty_cart (0.00s)",
+   "--- PASS: TestAddPrices (0.00s)",
+   "=== RUN   TestRoundTotal/discount",
+   "--- PASS: TestRoundTotal/discount (0.01s)",
+   "ok      demo.local/cart     0.018s"
+  ]
+ },
+ {
+  "id": "out-16-gradle-build",
+  "kind": "output",
+  "text": "> Task :compileJava\n> Task :classes\n> Task :testClasses\n> Task :jar\nDeprecated Gradle features were used in this build, making it incompatible with Gradle 9.0.\nYou can use '--warning-mode all' to show the individual deprecation warnings and determine if they come from your own scripts or plugins.\nBUILD SUCCESSFUL in 6s\n4 actionable tasks: 4 executed",
+  "check": [],
+  "skip": [
+   "> Task :compileJava",
+   "> Task :classes",
+   "> Task :testClasses",
+   "> Task :jar",
+   "Deprecated Gradle features were used in this build, making it incompatible with Gradle 9.0.",
+   "You can use '--warning-mode all' to show the individual deprecation warnings and determine if they come from your own scripts or plugins.",
+   "BUILD SUCCESSFUL in 6s",
+   "4 actionable tasks: 4 executed"
+  ]
+ },
+ {
+  "id": "out-17-make-build",
+  "kind": "output",
+  "text": "gcc -O2 -Wall -c app/main.c -o app/main.o\ngcc -O2 -Wall -c app/util.c -o app/util.o\ngcc -O2 app/main.o app/util.o -o app/server\nstrip app/server\nBuild complete: app/server is ready",
+  "check": [],
+  "skip": [
+   "gcc -O2 -Wall -c app/main.c -o app/main.o",
+   "gcc -O2 -Wall -c app/util.c -o app/util.o",
+   "gcc -O2 app/main.o app/util.o -o app/server",
+   "strip app/server",
+   "Build complete: app/server is ready"
+  ]
+ },
+ {
+  "id": "out-18-docker-ps",
+  "kind": "output",
+  "text": "CONTAINER ID   IMAGE          COMMAND                  CREATED       STATUS       PORTS                    NAMES\na1b2c3d4e5f6   shop-web:1.4     \"python app/main.py\"     2 hours ago   Up 2 hours   0.0.0.0:8080->8000/tcp   shop-web-1\nb7c8d9e0f1a2   postgres:16      \"docker-entrypoint.sh postgres\"   2 hours ago   Up 2 hours   5432/tcp                 shop-db-1\nc3d4e5f6a7b8   redis:7-alpine   \"docker-entrypoint.sh redis-server\"   3 days ago   Up 3 days   6379/tcp                 shop-cache-1",
+  "check": [],
+  "skip": [
+   "CONTAINER ID   IMAGE          COMMAND                  CREATED       STATUS       PORTS                    NAMES",
+   "a1b2c3d4e5f6   shop-web:1.4     \"python app/main.py\"     2 hours ago   Up 2 hours   0.0.0.0:8080->8000/tcp   shop-web-1",
+   "b7c8d9e0f1a2   postgres:16      \"docker-entrypoint.sh postgres\"   2 hours ago   Up 2 hours   5432/tcp                 shop-db-1",
+   "c3d4e5f6a7b8   redis:7-alpine   \"docker-entrypoint.sh redis-server\"   3 days ago   Up 3 days   6379/tcp                 shop-cache-1"
+  ]
+ },
+ {
+  "id": "out-19-kubectl-pods",
+  "kind": "output",
+  "text": "NAME                            READY   STATUS    RESTARTS   AGE\nweb-6f8d9c7b5-x2k4p                 1/1     Running   0          12m\nweb-6f8d9c7b5-m9q3z                 1/1     Running   0          12m\nworker-7c5b8d4f9-p7r2m             0/1     CrashLoopBackOff   3          12m\ncache-5d9f7b6c8-h4t8w               1/1     Running   1          2d",
+  "check": [],
+  "skip": [
+   "NAME                            READY   STATUS    RESTARTS   AGE",
+   "web-6f8d9c7b5-x2k4p                 1/1     Running   0          12m",
+   "web-6f8d9c7b5-m9q3z                 1/1     Running   0          12m",
+   "worker-7c5b8d4f9-p7r2m             0/1     CrashLoopBackOff   3          12m",
+   "cache-5d9f7b6c8-h4t8w               1/1     Running   1          2d"
+  ]
+ },
+ {
+  "id": "out-20-git-status",
+  "kind": "output",
+  "text": "On branch feature/login-page\nYour branch is up to date with 'origin/feature/login-page'.\n\nChanges not staged for commit:\n  (use \"git add <file>...\" to update what will be committed)\n  (use \"git restore <file>...\" to discard changes in working directory)\n        modified:   app/login.html\n        modified:   app/login.js\n\nUntracked files:\n  (use \"git add <file>...\" to include in what will be committed)\n        app/login.test.js\n\nno changes added to commit (use \"git add\" and/or \"git commit -a\")",
+  "check": [],
+  "skip": [
+   "On branch feature/login-page",
+   "Your branch is up to date with 'origin/feature/login-page'.",
+   "Changes not staged for commit:",
+   "(use \"git add <file>...\" to update what will be committed)",
+   "(use \"git restore <file>...\" to discard changes in working directory)",
+   "modified:   app/login.html",
+   "modified:   app/login.js",
+   "Untracked files:",
+   "(use \"git add <file>...\" to include in what will be committed)",
+   "app/login.test.js",
+   "no changes added to commit (use \"git add\" and/or \"git commit -a\")"
+  ]
+ },
+ {
+  "id": "out-21-systemctl-status",
+  "kind": "output",
+  "text": "\u25cf shop-web.service - Shop web application\n     Loaded: loaded (/app/shop-web.service; enabled; preset: enabled)\n     Active: active (running) since Sat 2026-12-26 09:12:04 CET; 3h 4min ago\n       Docs: https://status.example.com\n   Main PID: 4821 (python)\n      Tasks: 3 (limit: 4915)\n     Memory: 84.2M\n        CPU: 12.480s\n             \u2514\u25004821 /app/run-server --port 8080",
+  "check": [],
+  "skip": [
+   "\u25cf shop-web.service - Shop web application",
+   "Loaded: loaded (/app/shop-web.service; enabled; preset: enabled)",
+   "Active: active (running) since Sat 2026-12-26 09:12:04 CET; 3h 4min ago",
+   "Docs: https://status.example.com",
+   "Main PID: 4821 (python)",
+   "Tasks: 3 (limit: 4915)",
+   "Memory: 84.2M",
+   "CPU: 12.480s",
+   "\u2514\u25004821 /app/run-server --port 8080"
+  ]
+ },
+ {
+  "id": "out-22-ps-aux",
+  "kind": "output",
+  "text": "USER         PID %CPU %MEM    VSZ   RSS TTY      STAT START   TIME COMMAND\nroot           1  0.0  0.1  22536  1240 ?        Ss   09:00   0:01 /app/init-system\nworker      4821  2.3  4.1 412340 86200 ?        Sl   09:12   4:17 /app/run-server --port 8080\nworker      4917  0.4  1.8 298104 37100 ?        Sl   09:12   0:52 /app/worker --queue jobs\nvisitor     5302  0.0  0.2  10244  4100 pts/0    Ss   10:02   0:00 bash",
+  "check": [],
+  "skip": [
+   "USER         PID %CPU %MEM    VSZ   RSS TTY      STAT START   TIME COMMAND",
+   "root           1  0.0  0.1  22536  1240 ?        Ss   09:00   0:01 /app/init-system",
+   "worker      4821  2.3  4.1 412340 86200 ?        Sl   09:12   4:17 /app/run-server --port 8080",
+   "worker      4917  0.4  1.8 298104 37100 ?        Sl   09:12   0:52 /app/worker --queue jobs",
+   "visitor     5302  0.0  0.2  10244  4100 pts/0    Ss   10:02   0:00 bash"
+  ]
+ },
+ {
+  "id": "out-23-df",
+  "kind": "output",
+  "text": "Filesystem      Size  Used Avail Use% Mounted on\noverlay          50G   31G   17G  65% /app\ntmpfs           1.9G     0  1.9G   0% /home/user/run\nhome-partition   200G  144G   46G  76% /home/user/data",
+  "check": [],
+  "skip": [
+   "Filesystem      Size  Used Avail Use% Mounted on",
+   "overlay          50G   31G   17G  65% /app",
+   "tmpfs           1.9G     0  1.9G   0% /home/user/run",
+   "home-partition   200G  144G   46G  76% /home/user/data"
+  ]
+ },
+ {
+  "id": "out-24-ping",
+  "kind": "output",
+  "text": "PING gateway.example.com (93.184.216.34) 56(84) bytes of data.\n64 bytes from 93.184.216.34: icmp_seq=1 ttl=64 time=11.8 ms\n64 bytes from 93.184.216.34: icmp_seq=2 ttl=64 time=12.4 ms\n64 bytes from 93.184.216.34: icmp_seq=3 ttl=64 time=11.2 ms\n\n--- gateway.example.com ping statistics ---\n3 packets transmitted, 3 received, 0% packet loss, time 2002ms\nrtt min/avg/max/mdev = 11.200/11.800/12.400/0.489 ms",
+  "check": [],
+  "skip": [
+   "PING gateway.example.com (93.184.216.34) 56(84) bytes of data.",
+   "64 bytes from 93.184.216.34: icmp_seq=1 ttl=64 time=11.8 ms",
+   "64 bytes from 93.184.216.34: icmp_seq=2 ttl=64 time=12.4 ms",
+   "64 bytes from 93.184.216.34: icmp_seq=3 ttl=64 time=11.2 ms",
+   "--- gateway.example.com ping statistics ---",
+   "3 packets transmitted, 3 received, 0% packet loss, time 2002ms",
+   "rtt min/avg/max/mdev = 11.200/11.800/12.400/0.489 ms"
+  ]
+ },
+ {
+  "id": "out-25-wget",
+  "kind": "output",
+  "text": "--2026-12-26 10:20:31--  https://files.example.com/releases/report.csv\nResolving files.example.com (files.example.com)... 93.184.216.34\nConnecting to files.example.com (files.example.com)|93.184.216.34|:443... connected.\nHTTP request sent, awaiting response... 200 OK\nLength: 482913 (472K) [text/csv]\nSaving to: 'app/report.csv'\n     0K .......... .......... .......... 27%  1.24M 0s\n    50K .......... ..........             100%  89.3M=0.04s\n2026-12-26 10:20:31 (89.3 MB/s) - 'app/report.csv' saved [482913/482913]",
+  "check": [],
+  "skip": [
+   "--2026-12-26 10:20:31--  https://files.example.com/releases/report.csv",
+   "Resolving files.example.com (files.example.com)... 93.184.216.34",
+   "Connecting to files.example.com (files.example.com)|93.184.216.34|:443... connected.",
+   "HTTP request sent, awaiting response... 200 OK",
+   "Length: 482913 (472K) [text/csv]",
+   "Saving to: 'app/report.csv'",
+   "0K .......... .......... .......... 27%  1.24M 0s",
+   "50K .......... ..........             100%  89.3M=0.04s",
+   "2026-12-26 10:20:31 (89.3 MB/s) - 'app/report.csv' saved [482913/482913]"
+  ]
+ },
+ {
+  "id": "out-26-psql",
+  "kind": "output",
+  "text": " id |  customer        | orders |   total\n----+------------------+--------+---------\n  1 | Marta Klein      |      4 |  129.50\n  2 | Jonas Weber      |      2 |   58.00\n  3 | Priya Nair       |      7 |  310.25\n(3 rows)",
+  "check": [],
+  "skip": [
+   "id |  customer        | orders |   total",
+   "----+------------------+--------+---------",
+   "1 | Marta Klein      |      4 |  129.50",
+   "2 | Jonas Weber      |      2 |   58.00",
+   "3 | Priya Nair       |      7 |  310.25",
+   "(3 rows)"
+  ]
+ },
+ {
+  "id": "out-27-terraform-plan",
+  "kind": "output",
+  "text": "Terraform used the selected providers to generate the following execution plan. Resource actions are indicated with the following symbols:\n  + create\n  ~ update in-place\n <= read (data resources)\n\nTerraform will perform the following actions:\n\n  # shop_bucket.this will be created\n  + resource \"shop_bucket\" \"this\" {\n      + bucket = \"shop-files-4821\"\n        id     = (known after apply)\n    }\n\nPlan: 1 to add, 1 to change, 0 to destroy.\nNote: You didn't use the -out option to save this plan, so Terraform can't guarantee to take exactly these actions if you run \"terraform apply\" now.",
+  "check": [],
+  "skip": [
+   "Terraform used the selected providers to generate the following execution plan. Resource actions are indicated with the following symbols:",
+   "+ create",
+   "~ update in-place",
+   "<= read (data resources)",
+   "Terraform will perform the following actions:",
+   "# shop_bucket.this will be created",
+   "+ resource \"shop_bucket\" \"this\" {",
+   "+ bucket = \"shop-files-4821\"",
+   "id     = (known after apply)",
+   "}",
+   "Plan: 1 to add, 1 to change, 0 to destroy.",
+   "Note: You didn't use the -out option to save this plan, so Terraform can't guarantee to take exactly these actions if you run \"terraform apply\" now."
+  ]
+ },
+ {
+  "id": "out-28-ansible",
+  "kind": "output",
+  "text": "PLAY [webservers] ***************************************************************\n\nTASK [Gathering Facts] *********************************************************\nok: [web1.example.com]\nok: [web2.example.com]\n\nTASK [Install nginx] ***********************************************************\nchanged: [web1.example.com]\nskipping: [web2.example.com]\n\nTASK [Copy shop config] ********************************************************\nchanged: [web2.example.com]\n\nPLAY RECAP *********************************************************************\nweb1.example.com             : ok=3    changed=1    unreachable=0    failed=0    skipped=0    rescued=0    ignored=0\nweb2.example.com             : ok=3    changed=1    unreachable=0    failed=0    skipped=0    rescued=0    ignored=0",
+  "check": [],
+  "skip": [
+   "PLAY [webservers] ***************************************************************",
+   "TASK [Gathering Facts] *********************************************************",
+   "ok: [web1.example.com]",
+   "ok: [web2.example.com]",
+   "TASK [Install nginx] ***********************************************************",
+   "changed: [web1.example.com]",
+   "skipping: [web2.example.com]",
+   "TASK [Copy shop config] ********************************************************",
+   "changed: [web2.example.com]",
+   "PLAY RECAP *********************************************************************",
+   "web1.example.com             : ok=3    changed=1    unreachable=0    failed=0    skipped=0    rescued=0    ignored=0",
+   "web2.example.com             : ok=3    changed=1    unreachable=0    failed=0    skipped=0    rescued=0    ignored=0"
+  ]
+ },
+ {
+  "id": "cfg-01-dockerfile",
+  "kind": "config",
+  "text": "FROM python:3.12-slim\nWORKDIR /app\nCOPY requirements.txt .\nRUN pip install --no-cache-dir -r requirements.txt\nCOPY app ./app\nEXPOSE 8000\nCMD [\"python\", \"app/main.py\"]",
+  "check": [],
+  "skip": [
+   "FROM python:3.12-slim",
+   "WORKDIR /app",
+   "COPY requirements.txt .",
+   "RUN pip install --no-cache-dir -r requirements.txt",
+   "COPY app ./app",
+   "EXPOSE 8000",
+   "CMD [\"python\", \"app/main.py\"]"
+  ]
+ },
+ {
+  "id": "cfg-02-ssh-config",
+  "kind": "config",
+  "text": "Host web-server\n    HostName web1.example.com\n    User deployer\n    Port 2222\n    IdentityFile /home/user/.ssh/id_ed25519_web\n\nHost db-backup\n    HostName db1.example.com\n    User backup\n    Port 2200\n    IdentityFile /home/user/.ssh/id_ed25519_db\n    StrictHostKeyChecking ask",
+  "check": [],
+  "skip": [
+   "Host web-server",
+   "HostName web1.example.com",
+   "User deployer",
+   "Port 2222",
+   "IdentityFile /home/user/.ssh/id_ed25519_web",
+   "Host db-backup",
+   "HostName db1.example.com",
+   "User backup",
+   "Port 2200",
+   "IdentityFile /home/user/.ssh/id_ed25519_db",
+   "StrictHostKeyChecking ask"
+  ]
+ },
+ {
+  "id": "cfg-03-crontab",
+  "kind": "config",
+  "text": "# nightly backup of the shop database\n0 2 * * * /app/backup-db.sh >> /home/user/logs/backup.log 2>&1\n# check the status page every fifteen minutes\n0,15,30,45 * * * * curl -fsS https://status.example.com >> /home/user/logs/status.log 2>&1\n30 6 * * 1 /app/weekly-report.py",
+  "check": [],
+  "skip": [
+   "# nightly backup of the shop database",
+   "0 2 * * * /app/backup-db.sh >> /home/user/logs/backup.log 2>&1",
+   "# check the status page every fifteen minutes",
+   "0,15,30,45 * * * * curl -fsS https://status.example.com >> /home/user/logs/status.log 2>&1",
+   "30 6 * * 1 /app/weekly-report.py"
+  ]
+ },
+ {
+  "id": "cfg-04-hosts",
+  "kind": "config",
+  "text": "127.0.0.1 localhost\n127.0.1.1 shop-devbox\n\n# internal network names\n192.168.10.11 web1.example.com web1\n192.168.10.12 web2.example.com web2\n192.168.10.20 printer.office-scanner\n10.44.0.8 docs.internal.example.com",
+  "check": [],
+  "skip": [
+   "127.0.0.1 localhost",
+   "127.0.1.1 shop-devbox",
+   "# internal network names",
+   "192.168.10.11 web1.example.com web1",
+   "192.168.10.12 web2.example.com web2",
+   "192.168.10.20 printer.office-scanner",
+   "10.44.0.8 docs.internal.example.com"
+  ]
+ },
+ {
+  "id": "cfg-05-gitignore",
+  "kind": "config",
+  "text": "__pycache__/\n*.py[cod]\nnode_modules/\ndist/\nbuild/\n*.log\n.DS_Store\n.idea/\n.vscode/\napp/local-settings.ini",
+  "check": [],
+  "skip": [
+   "__pycache__/",
+   "*.py[cod]",
+   "node_modules/",
+   "dist/",
+   "build/",
+   "*.log",
+   ".DS_Store",
+   ".idea/",
+   ".vscode/",
+   "app/local-settings.ini"
+  ]
+ },
+ {
+  "id": "cfg-06-editorconfig",
+  "kind": "config",
+  "text": "root = true\n\n[*]\ncharset = utf-8\nend_of_line = lf\nindent_style = space\nindent_size = 2\ninsert_final_newline = true\ntrim_trailing_whitespace = true\n\n[*.py]\nindent_size = 4\n\n[Makefile]\nindent_style = tab",
+  "check": [],
+  "skip": [
+   "root = true",
+   "[*]",
+   "charset = utf-8",
+   "end_of_line = lf",
+   "indent_style = space",
+   "indent_size = 2",
+   "insert_final_newline = true",
+   "trim_trailing_whitespace = true",
+   "[*.py]",
+   "indent_size = 4",
+   "[Makefile]",
+   "indent_style = tab"
+  ]
+ },
+ {
+  "id": "cfg-07-postal-us",
+  "kind": "config",
+  "text": "Harriet Collins\n481 Maple Street, Apt 7\nSpringfield, IL 62704\nUnited States\nPhone: +1 (217) 555-0148\nEmail: harriet.collins@example.com",
+  "check": [],
+  "skip": [
+   "Harriet Collins",
+   "481 Maple Street, Apt 7",
+   "Springfield, IL 62704",
+   "United States",
+   "Phone: +1 (217) 555-0148",
+   "Email: harriet.collins@example.com"
+  ]
+ },
+ {
+  "id": "cfg-08-postal-canada",
+  "kind": "config",
+  "text": "Mateo Alvarez\n92 Roncesvalles Avenue, Unit 3\nToronto, ON M6R 2K3\nCanada\nPhone: +1 (416) 555-0173\nEmail: mateo.alvarez@example.ca",
+  "check": [],
+  "skip": [
+   "Mateo Alvarez",
+   "92 Roncesvalles Avenue, Unit 3",
+   "Toronto, ON M6R 2K3",
+   "Canada",
+   "Phone: +1 (416) 555-0173",
+   "Email: mateo.alvarez@example.ca"
+  ]
+ },
+ {
+  "id": "cfg-09-postal-australia",
+  "kind": "config",
+  "text": "Freya Lindholm\n17 Glebe Point Road\nGlebe, NSW 2037\nAustralia\nPhone: +61 2 5550 1482\nEmail: freya.lindholm@example.com.au",
+  "check": [],
+  "skip": [
+   "Freya Lindholm",
+   "17 Glebe Point Road",
+   "Glebe, NSW 2037",
+   "Australia",
+   "Phone: +61 2 5550 1482",
+   "Email: freya.lindholm@example.com.au"
+  ]
+ },
+ {
+  "id": "learner-01-many-numbers",
+  "kind": "learner",
+  "text": "Yesterday we drove 214 kilometres and arrived at half past six in the evening.\nI bought 3 tickets for 27 dollars each and we had 9 seats in the big room.\nMy brother is 17 years old and he reads about 40 pages every night before sleep.\nWe have 5 workers in our small shop and usually we open at 8 o'clock",
+  "check": [
+   "Yesterday we drove 214 kilometres and arrived at half past six in the evening.",
+   "I bought 3 tickets for 27 dollars each and we had 9 seats in the big room.",
+   "My brother is 17 years old and he reads about 40 pages every night before sleep.",
+   "We have 5 workers in our small shop and usually we open at 8 o'clock"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-02-test-results",
+  "kind": "learner",
+  "text": "I recieve my test results yesterday and I was very happy becouse I passed.\nIn matematic I got 92 from 100 points and in english I got 78 points.\nMy teacher said my writing became much more better in this month.\nOnly five students from our class passed the hard test on first time",
+  "check": [
+   "I recieve my test results yesterday and I was very happy becouse I passed.",
+   "In matematic I got 92 from 100 points and in english I got 78 points.",
+   "My teacher said my writing became much more better in this month.",
+   "Only five students from our class passed the hard test on first time"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-03-git-notes",
+  "kind": "learner",
+  "text": "My notes about git because I always forget the commands\nI must first write git add and then git commit, not the other way\nYesterday I lost my changes because I did not push them to the server\nNow before I go home I allways push my work to github",
+  "check": [
+   "My notes about git because I always forget the commands",
+   "I must first write git add and then git commit, not the other way",
+   "Yesterday I lost my changes because I did not push them to the server",
+   "Now before I go home I allways push my work to github"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-04-docker-notes",
+  "kind": "learner",
+  "text": "Docker notes for me, I am learning this hard thing\nContainer is like a small computer inside my computer, I think so\nFirst I run docker ps to see all containers that are working\nIf container is stoped I can start it again with docker start",
+  "check": [
+   "Docker notes for me, I am learning this hard thing",
+   "Container is like a small computer inside my computer, I think so",
+   "First I run docker ps to see all containers that are working",
+   "If container is stoped I can start it again with docker start"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-05-install-notes",
+  "kind": "learner",
+  "text": "Today I tryed to install three programs on my new laptop and it was not easy\nThe internet was slow so first program needed almost two hours\nI forgot to restart computer after install and second program did not work\nFinaly all programs works good and I can start my homework",
+  "check": [
+   "Today I tryed to install three programs on my new laptop and it was not easy",
+   "The internet was slow so first program needed almost two hours",
+   "I forgot to restart computer after install and second program did not work",
+   "Finaly all programs works good and I can start my homework"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-06-shopping-list",
+  "kind": "learner",
+  "text": "Shopping list for saturday dinner with my parents\nBuy 2 kilos of potatoes, 1 kilo of onions and 500 grams of cheese\nWe need 6 eggs, one liter of milk and fresh bread for the morning\nDo not forget coffee, we have only 100 grams left at home",
+  "check": [
+   "Shopping list for saturday dinner with my parents",
+   "Buy 2 kilos of potatoes, 1 kilo of onions and 500 grams of cheese",
+   "We need 6 eggs, one liter of milk and fresh bread for the morning",
+   "Do not forget coffee, we have only 100 grams left at home"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-07-packing-list",
+  "kind": "learner",
+  "text": "Packing list for my trip to mountains next week\nI will take 2 pairs of warm socks, one heavy jacket and 4 t-shirts\nAlso I need my notebook, 3 books and the red bag from the hall\nPlease put my toothbrush and medicine in the small pocket",
+  "check": [
+   "Packing list for my trip to mountains next week",
+   "I will take 2 pairs of warm socks, one heavy jacket and 4 t-shirts",
+   "Also I need my notebook, 3 books and the red bag from the hall",
+   "Please put my toothbrush and medicine in the small pocket"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-08-todo-list",
+  "kind": "learner",
+  "text": "Things I must do today before evening lessons\nCall grandmother and ask about her birthday present\nFinish my english homework on page 34 and learn 20 new words\nWash my sport shoes because tommorow we have running training",
+  "check": [
+   "Things I must do today before evening lessons",
+   "Call grandmother and ask about her birthday present",
+   "Finish my english homework on page 34 and learn 20 new words",
+   "Wash my sport shoes because tommorow we have running training"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-09-message-address",
+  "kind": "learner",
+  "text": "Hi Anna, please come to my house on friday evening after lessons\nWe live at 14 Willow Lane, near the old school building\nMy mother will cook dinner for us at seven o clock sharp\nCall me when you arrive at the gate and I will go outside",
+  "check": [
+   "Hi Anna, please come to my house on friday evening after lessons",
+   "We live at 14 Willow Lane, near the old school building",
+   "My mother will cook dinner for us at seven o clock sharp",
+   "Call me when you arrive at the gate and I will go outside"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-10-schedule",
+  "kind": "learner",
+  "text": "My schedule for this week in school is very busy\nOn monday we have english first, then matematic and history lesson\nWednesday is hardest day because we have six lessons without long break\nOn friday lessons finish early and I go to sport training at four",
+  "check": [
+   "My schedule for this week in school is very busy",
+   "On monday we have english first, then matematic and history lesson",
+   "Wednesday is hardest day because we have six lessons without long break",
+   "On friday lessons finish early and I go to sport training at four"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-11-recipe",
+  "kind": "learner",
+  "text": "My mothers soup recipe that I write here so I do not forget it\nCut 3 potatoes and 2 carrots in small pieces and fry onion in oil\nAdd one liter water, salt two spoons and cook for 20 minutes slowly\nBefore serving put fresh herbs on top and eat with warm bread",
+  "check": [
+   "My mothers soup recipe that I write here so I do not forget it",
+   "Cut 3 potatoes and 2 carrots in small pieces and fry onion in oil",
+   "Add one liter water, salt two spoons and cook for 20 minutes slowly",
+   "Before serving put fresh herbs on top and eat with warm bread"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-12-bug-report",
+  "kind": "learner",
+  "text": "Hello, I found a problem in your program and I write about it here\nWhen I press save button second time, program closes without any message\nIt happens every time on my phone after I changed the language to english\nI lose all my text and this is very bad for my work at school",
+  "check": [
+   "Hello, I found a problem in your program and I write about it here",
+   "When I press save button second time, program closes without any message",
+   "It happens every time on my phone after I changed the language to english",
+   "I lose all my text and this is very bad for my work at school"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-13-status-update",
+  "kind": "learner",
+  "text": "Hello team, small update from me about our work this week\nYesterday I finished the first part of homework report for our boss\nToday I check mistakes in the texts and send them to Maria for reading\nTommorow morning I will answer your questions in our meeting",
+  "check": [
+   "Hello team, small update from me about our work this week",
+   "Yesterday I finished the first part of homework report for our boss",
+   "Today I check mistakes in the texts and send them to Maria for reading",
+   "Tommorow morning I will answer your questions in our meeting"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-14-no-punctuation",
+  "kind": "learner",
+  "text": "monday morning bus late again whole class waiting in rain\nteacher asked why nobody brings homework today\nnew books arrived for english lessons this morning\nwe will read first story together after lunch break",
+  "check": [
+   "monday morning bus late again whole class waiting in rain",
+   "teacher asked why nobody brings homework today",
+   "new books arrived for english lessons this morning",
+   "we will read first story together after lunch break"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-15-keyword-lines",
+  "kind": "learner",
+  "text": "From my notebook, things I learn in computer lessons this month\nRun the program first and read the message on the screen carefully\nCopy the homework text into my notebook before the lesson ends\nError in my exercise number 4, please check it tommorow teacher\nTotal points for this week are 46 from 50 possible points\nHost is the computer name in our school network, I understand now\nChanges in my notebook are finished, I send photo to teacher",
+  "check": [
+   "From my notebook, things I learn in computer lessons this month",
+   "Run the program first and read the message on the screen carefully",
+   "Copy the homework text into my notebook before the lesson ends",
+   "Error in my exercise number 4, please check it tommorow teacher",
+   "Total points for this week are 46 from 50 possible points",
+   "Host is the computer name in our school network, I understand now",
+   "Changes in my notebook are finished, I send photo to teacher"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-16-more-keywords",
+  "kind": "learner",
+  "text": "User name for school computer lesson is in my english notebook\nAdded ten new english words to my list before dinner today\nPlease send the adress of school library to my phone number\nLesson starts at nine and ends at half past twelve today",
+  "check": [
+   "User name for school computer lesson is in my english notebook",
+   "Added ten new english words to my list before dinner today",
+   "Please send the adress of school library to my phone number",
+   "Lesson starts at nine and ends at half past twelve today"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-17-poem-message",
+  "kind": "learner",
+  "text": "I write you this short message in the quiet evening light\nRain is singing on the window and my tea is getting cold\nTomorrow sun will wake the streets and we will walk again\nPlease keep this small poem in your pocket like a warm stone",
+  "check": [
+   "I write you this short message in the quiet evening light",
+   "Rain is singing on the window and my tea is getting cold",
+   "Tomorrow sun will wake the streets and we will walk again",
+   "Please keep this small poem in your pocket like a warm stone"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-18-workout-log",
+  "kind": "learner",
+  "text": "Workout log from today in my notebook with all numbers\nI runned 5 kilometres in 31 minutes alongside the river park\nThen I did 20 push ups, 30 squats and some stretching exercises\nMy legs hurt a little now but I feel strong and very happy",
+  "check": [
+   "Workout log from today in my notebook with all numbers",
+   "I runned 5 kilometres in 31 minutes alongside the river park",
+   "Then I did 20 push ups, 30 squats and some stretching exercises",
+   "My legs hurt a little now but I feel strong and very happy"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-19-price-list-message",
+  "kind": "learner",
+  "text": "Prices in the small shop near our school this month, I ask yesterday\nFresh bread costs 2 dollars, milk bottle costs 3 dollars here\nEggs are 4 dollars for ten pieces and cheese is 9 dollars per kilo\nFruit juice small bottle is only 1 dollar fifty cents today",
+  "check": [
+   "Prices in the small shop near our school this month, I ask yesterday",
+   "Fresh bread costs 2 dollars, milk bottle costs 3 dollars here",
+   "Eggs are 4 dollars for ten pieces and cheese is 9 dollars per kilo",
+   "Fruit juice small bottle is only 1 dollar fifty cents today"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-20-travel-plan",
+  "kind": "learner",
+  "text": "Our family travel plan for august holidays this year\nWe will drive to the sea town and stay there ten nights in a hotel\nFather booked two rooms for 8 persons in our big family group\nChildren want to swim every morning before breakfast at nine",
+  "check": [
+   "Our family travel plan for august holidays this year",
+   "We will drive to the sea town and stay there ten nights in a hotel",
+   "Father booked two rooms for 8 persons in our big family group",
+   "Children want to swim every morning before breakfast at nine"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-21-homework-note",
+  "kind": "learner",
+  "text": "Homework note from my english teacher in the school diary\nLearn twenty words from page 112 and write sentences with them\nRead the story about a small village and answer five questions\nBring the book tommorow and do not forget your exercise notebook",
+  "check": [
+   "Homework note from my english teacher in the school diary",
+   "Learn twenty words from page 112 and write sentences with them",
+   "Read the story about a small village and answer five questions",
+   "Bring the book tommorow and do not forget your exercise notebook"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-22-delivery-message",
+  "kind": "learner",
+  "text": "Message for the delivery man who brings boxes to our office today\nPlease come to the back door after two o clock in the afternoon\nWe have 14 small boxes and they are heavy and full of books\nCall our manager Anna before you arrive at the building gate",
+  "check": [
+   "Message for the delivery man who brings boxes to our office today",
+   "Please come to the back door after two o clock in the afternoon",
+   "We have 14 small boxes and they are heavy and full of books",
+   "Call our manager Anna before you arrive at the building gate"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-23-diary-entry",
+  "kind": "learner",
+  "text": "Diary entry for today, I write in english because lessons start next week\nIn the morning I helped my father fix the old bicycle in the yard\nWe changed both wheels and cleaned the chain for almost one hour\nNow bicycle runs quiet and I will ride it to school tommorow",
+  "check": [
+   "Diary entry for today, I write in english because lessons start next week",
+   "In the morning I helped my father fix the old bicycle in the yard",
+   "We changed both wheels and cleaned the chain for almost one hour",
+   "Now bicycle runs quiet and I will ride it to school tommorow"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-24-invitation",
+  "kind": "learner",
+  "text": "Invitation to my birthday party in our garden next saturday\nPlease come at five o clock and bring your sport shoes with you\nMother will make a big cake with twelve candles on it for me\nWe will play football games and listen music until nine",
+  "check": [
+   "Invitation to my birthday party in our garden next saturday",
+   "Please come at five o clock and bring your sport shoes with you",
+   "Mother will make a big cake with twelve candles on it for me",
+   "We will play football games and listen music until nine"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-25-instructions-brother",
+  "kind": "learner",
+  "text": "Instructions for my younger brother when he comes home from school\nFirst eat the soup in the kitchen, it stands on the stove warm\nThen do your homework before you go outside to play with friends\nDo not open the window in the bedroom because rain is coming",
+  "check": [
+   "Instructions for my younger brother when he comes home from school",
+   "First eat the soup in the kitchen, it stands on the stove warm",
+   "Then do your homework before you go outside to play with friends",
+   "Do not open the window in the bedroom because rain is coming"
+  ],
+  "skip": []
+ },
+ {
+  "id": "out2-01-yarn-install",
+  "kind": "output",
+  "text": "yarn install v1.22.22\n[1/4] Resolving packages...\n[2/4] Fetching packages...\n[3/4] Linking dependencies...\nwarning react-dom@18.2.0 has unmet peer dependency react@^18.2.0\n[4/4] Building fresh packages...\nsuccess Saved lockfile.\nDone in 3.42s.",
+  "check": [],
+  "skip": [
+   "yarn install v1.22.22",
+   "[1/4] Resolving packages...",
+   "[2/4] Fetching packages...",
+   "[3/4] Linking dependencies...",
+   "warning react-dom@18.2.0 has unmet peer dependency react@^18.2.0",
+   "[4/4] Building fresh packages...",
+   "success Saved lockfile.",
+   "Done in 3.42s."
+  ]
+ },
+ {
+  "id": "out2-02-poetry-install",
+  "kind": "output",
+  "text": "Installing dependencies from lock file\nPackage operations: 2 installs, 0 updates, 0 removals\n  - Installing idna (3.7)\n  - Installing requests (2.32.3)\nWriting lock file\nInstalling the current project: shop-api (1.4.2)",
+  "check": [],
+  "skip": [
+   "Installing dependencies from lock file",
+   "Package operations: 2 installs, 0 updates, 0 removals",
+   "- Installing idna (3.7)",
+   "- Installing requests (2.32.3)",
+   "Writing lock file",
+   "Installing the current project: shop-api (1.4.2)"
+  ]
+ },
+ {
+  "id": "out2-03-nuget-restore",
+  "kind": "output",
+  "text": "  Determining projects to restore...\n/app/src/Shop.Api/Shop.Api.csproj : warning NU1903: Package 'Example.Json' 12.0.3 has a known high severity vulnerability\n  Restored /app/src/Shop.Api/Shop.Api.csproj (in 1.24 sec).\n  Restored /app/tests/Shop.Tests/Shop.Tests.csproj (in 812 ms).\nRestore complete, with 1 warning(s).",
+  "check": [],
+  "skip": [
+   "Determining projects to restore...",
+   "/app/src/Shop.Api/Shop.Api.csproj : warning NU1903: Package 'Example.Json' 12.0.3 has a known high severity vulnerability",
+   "Restored /app/src/Shop.Api/Shop.Api.csproj (in 1.24 sec).",
+   "Restored /app/tests/Shop.Tests/Shop.Tests.csproj (in 812 ms).",
+   "Restore complete, with 1 warning(s)."
+  ]
+ },
+ {
+  "id": "out2-04-brew-install",
+  "kind": "output",
+  "text": "==> Fetching dependencies for ripgrep\nInstalling dependencies: pcre2\n==> Downloading https://formulae.example.com/ripgrep-14.1.0.tar.gz\n==> Pouring ripgrep--14.1.0.arm64_sonoma.bottle.tar.gz\n\ud83c\udf7a  /home/user/homebrew/Cellar/ripgrep/14.1.0: 13 files, 2.8MB",
+  "check": [],
+  "skip": [
+   "==> Fetching dependencies for ripgrep",
+   "Installing dependencies: pcre2",
+   "==> Downloading https://formulae.example.com/ripgrep-14.1.0.tar.gz",
+   "==> Pouring ripgrep--14.1.0.arm64_sonoma.bottle.tar.gz",
+   "\ud83c\udf7a  /home/user/homebrew/Cellar/ripgrep/14.1.0: 13 files, 2.8MB"
+  ]
+ },
+ {
+  "id": "out2-05-clang-compile",
+  "kind": "output",
+  "text": "app/net.c:12:9: warning: format specifies type 'int' but the argument has type 'long' [-Wformat]\n    printf(\"%d bytes\", total);\n           ~~          ^~~~~\napp/net.c:20:5: error: use of undeclared identifier 'socket_fd'\n    socket_fd = 7;\n1 warning and 1 error generated.",
+  "check": [],
+  "skip": [
+   "app/net.c:12:9: warning: format specifies type 'int' but the argument has type 'long' [-Wformat]",
+   "printf(\"%d bytes\", total);",
+   "~~          ^~~~~",
+   "app/net.c:20:5: error: use of undeclared identifier 'socket_fd'",
+   "socket_fd = 7;",
+   "1 warning and 1 error generated."
+  ]
+ },
+ {
+  "id": "out2-06-javac",
+  "kind": "output",
+  "text": "app/Shop.java:7: error: class, interface, enum, or record expected\napp/Shop.java:9: warning: [deprecation] oldMethod() in Shop has been deprecated\napp/Shop.java:14: error: ';' expected\n  total += prices.get(i)\n                    ^\n3 errors\n1 warning",
+  "check": [],
+  "skip": [
+   "app/Shop.java:7: error: class, interface, enum, or record expected",
+   "app/Shop.java:9: warning: [deprecation] oldMethod() in Shop has been deprecated",
+   "app/Shop.java:14: error: ';' expected",
+   "total += prices.get(i)",
+   "^",
+   "3 errors",
+   "1 warning"
+  ]
+ },
+ {
+  "id": "out2-07-dotnet-build",
+  "kind": "output",
+  "text": "MSBuild version 17.9.8 for .NET\n  Determining projects to restore...\n  All projects are up-to-date for restore.\n/app/src/Shop.Api/Program.cs(12,25): warning CS0219: The variable 'count' is assigned but its value is never used [/app/src/Shop.Api/Shop.Api.csproj]\n  Shop.Api -> /app/src/Shop.Api/bin/Debug/net8.0/Shop.Api.dll\nBuild succeeded.\n    1 Warning(s)\n    0 Error(s)\nTime Elapsed 00:00:03.42",
+  "check": [],
+  "skip": [
+   "MSBuild version 17.9.8 for .NET",
+   "Determining projects to restore...",
+   "All projects are up-to-date for restore.",
+   "/app/src/Shop.Api/Program.cs(12,25): warning CS0219: The variable 'count' is assigned but its value is never used [/app/src/Shop.Api/Shop.Api.csproj]",
+   "Shop.Api -> /app/src/Shop.Api/bin/Debug/net8.0/Shop.Api.dll",
+   "Build succeeded.",
+   "1 Warning(s)",
+   "0 Error(s)",
+   "Time Elapsed 00:00:03.42"
+  ]
+ },
+ {
+  "id": "out2-08-phpstan",
+  "kind": "output",
+  "text": "Note: Using configuration file /app/phpstan.neon.\n  Line   app/Pricing.php\n  18     Call to an undefined method Cart::totalPrice().\n  26     Parameter #1 $items of method Pricing::sum() expects array of int, int given.\n [ERROR] Found 2 errors",
+  "check": [],
+  "skip": [
+   "Note: Using configuration file /app/phpstan.neon.",
+   "Line   app/Pricing.php",
+   "18     Call to an undefined method Cart::totalPrice().",
+   "26     Parameter #1 $items of method Pricing::sum() expects array of int, int given.",
+   "[ERROR] Found 2 errors"
+  ]
+ },
+ {
+  "id": "out2-09-rubocop",
+  "kind": "output",
+  "text": "Inspecting 3 files\n.W.\n3 files inspected, 1 offense detected\nOffenses:\napp/pricing.rb:9:14: W: Lint/UnusedMethodArgument: Unused method argument - discount. If it is necessary, use _ or _discount as an argument name to indicate that it will not be used.",
+  "check": [],
+  "skip": [
+   "Inspecting 3 files",
+   ".W.",
+   "3 files inspected, 1 offense detected",
+   "Offenses:",
+   "app/pricing.rb:9:14: W: Lint/UnusedMethodArgument: Unused method argument - discount. If it is necessary, use _ or _discount as an argument name to indicate that it will not be used."
+  ]
+ },
+ {
+  "id": "out2-10-golangci-lint",
+  "kind": "output",
+  "text": "app/cart.go:18:9: `total` is unused (unused)\napp/pricing.go:7:1: File is not `gofmt`-ed with `-s` (gofmt)\napp/pricing.go:24:2: ineffectual assignment to err (ineffassign)\n3 issues:\n* gofmt: 1\n* ineffassign: 1\n* unused: 1",
+  "check": [],
+  "skip": [
+   "app/cart.go:18:9: `total` is unused (unused)",
+   "app/pricing.go:7:1: File is not `gofmt`-ed with `-s` (gofmt)",
+   "app/pricing.go:24:2: ineffectual assignment to err (ineffassign)",
+   "3 issues:",
+   "* gofmt: 1",
+   "* ineffassign: 1",
+   "* unused: 1"
+  ]
+ },
+ {
+  "id": "out2-11-pyright",
+  "kind": "output",
+  "text": "  app/pricing.py:18:22 - error: Expression of type \"str\" cannot be assigned to declared type \"int\"\n  app/pricing.py:18:22 - note: \"str\" is incompatible with \"int\"\n  app/cart.py:7:5 - error: \"append\" is not a known member of \"None\"\n2 errors, 0 warnings, 0 informations",
+  "check": [],
+  "skip": [
+   "app/pricing.py:18:22 - error: Expression of type \"str\" cannot be assigned to declared type \"int\"",
+   "app/pricing.py:18:22 - note: \"str\" is incompatible with \"int\"",
+   "app/cart.py:7:5 - error: \"append\" is not a known member of \"None\"",
+   "2 errors, 0 warnings, 0 informations"
+  ]
+ },
+ {
+  "id": "out2-12-dart-analyze",
+  "kind": "output",
+  "text": "Analyzing app...\n  error \u2022 The argument type 'String' can't be assigned to the parameter type 'int'. \u2022 app/pricing.dart:18:22 \u2022 argument_type_not_assignable\n   info \u2022 Unused import: 'dart:convert'. \u2022 app/cart.dart:2:8 \u2022 unused_import\n2 issues found.",
+  "check": [],
+  "skip": [
+   "Analyzing app...",
+   "error \u2022 The argument type 'String' can't be assigned to the parameter type 'int'. \u2022 app/pricing.dart:18:22 \u2022 argument_type_not_assignable",
+   "info \u2022 Unused import: 'dart:convert'. \u2022 app/cart.dart:2:8 \u2022 unused_import",
+   "2 issues found."
+  ]
+ },
+ {
+  "id": "out2-13-rspec",
+  "kind": "output",
+  "text": "....F....\nFailures:\n  1) Cart total returns discount for large orders\n     Failure/Error: expect(cart.total).to eq(115)\n       expected: 115\n            got: 120\n     # ./spec/cart_spec.rb:24:in `block (3 levels) in <top (required)>'\nFinished in 0.42 seconds (files took 0.31 seconds to load)\n10 examples, 1 failure\nFailed examples:\nrspec ./spec/cart_spec.rb:24 # Cart total returns discount for large orders",
+  "check": [],
+  "skip": [
+   "....F....",
+   "Failures:",
+   "1) Cart total returns discount for large orders",
+   "Failure/Error: expect(cart.total).to eq(115)",
+   "expected: 115",
+   "got: 120",
+   "# ./spec/cart_spec.rb:24:in `block (3 levels) in <top (required)>'",
+   "Finished in 0.42 seconds (files took 0.31 seconds to load)",
+   "10 examples, 1 failure",
+   "Failed examples:",
+   "rspec ./spec/cart_spec.rb:24 # Cart total returns discount for large orders"
+  ]
+ },
+ {
+  "id": "out2-14-vitest",
+  "kind": "output",
+  "text": " RUN  v1.6.0 /app\n \u2713 app/cart.test.ts (3 tests) 12ms\n \u2713 app/pricing.test.ts (4 tests) 18ms\n \u276f app/format.test.ts (5 tests | 1 failed) 22ms\n   \u00d7 formats totals with cents\n Test Files  2 passed | 1 failed (3)\n      Tests  11 passed | 1 failed (12)\n   Start at  10:15:22\n   Duration  1.24s (transform 312ms, setup 0ms, collect 498ms, tests 52ms)",
+  "check": [],
+  "skip": [
+   "RUN  v1.6.0 /app",
+   "\u2713 app/cart.test.ts (3 tests) 12ms",
+   "\u2713 app/pricing.test.ts (4 tests) 18ms",
+   "\u276f app/format.test.ts (5 tests | 1 failed) 22ms",
+   "\u00d7 formats totals with cents",
+   "Test Files  2 passed | 1 failed (3)",
+   "Tests  11 passed | 1 failed (12)",
+   "Start at  10:15:22",
+   "Duration  1.24s (transform 312ms, setup 0ms, collect 498ms, tests 52ms)"
+  ]
+ },
+ {
+  "id": "out2-15-phpunit",
+  "kind": "output",
+  "text": "PHPUnit 11.2.0 by Sebastian Bergmann and contributors.\nRuntime: PHP 8.3.8\nConfiguration: /app/phpunit.xml\n........F...........  20 / 20 (100%)\nTime: 00:00.412, Memory: 12.00 MB\nThere was 1 failure:\n1) CartTest::testDiscountForLargeOrders\nFailed asserting that 120.0 matches expected 115.0.\n/app/tests/CartTest.php:24\nFAILURES!\nTests: 20, Assertions: 31, Failures: 1.",
+  "check": [],
+  "skip": [
+   "PHPUnit 11.2.0 by Sebastian Bergmann and contributors.",
+   "Runtime: PHP 8.3.8",
+   "Configuration: /app/phpunit.xml",
+   "........F...........  20 / 20 (100%)",
+   "Time: 00:00.412, Memory: 12.00 MB",
+   "There was 1 failure:",
+   "1) CartTest::testDiscountForLargeOrders",
+   "Failed asserting that 120.0 matches expected 115.0.",
+   "/app/tests/CartTest.php:24",
+   "FAILURES!",
+   "Tests: 20, Assertions: 31, Failures: 1."
+  ]
+ },
+ {
+  "id": "out2-16-bazel-build",
+  "kind": "output",
+  "text": "INFO: Invocation ID: 9f3ac217b6404e58\nINFO: Analyzed 1 target (0 packages loaded, 0 targets configured).\nINFO: Found 1 target...\n[12 / 13] Compiling app/main.cc; 0s remote-cache, local\nINFO: Elapsed time: 4.213s, Critical Path: 1.02s\nINFO: 13 processes: 13 local.\nINFO: Build completed successfully, 13 total actions",
+  "check": [],
+  "skip": [
+   "INFO: Invocation ID: 9f3ac217b6404e58",
+   "INFO: Analyzed 1 target (0 packages loaded, 0 targets configured).",
+   "INFO: Found 1 target...",
+   "[12 / 13] Compiling app/main.cc; 0s remote-cache, local",
+   "INFO: Elapsed time: 4.213s, Critical Path: 1.02s",
+   "INFO: 13 processes: 13 local.",
+   "INFO: Build completed successfully, 13 total actions"
+  ]
+ },
+ {
+  "id": "out2-17-ninja-build",
+  "kind": "output",
+  "text": "[1/3] Building CXX object CMakeFiles/shop.dir/main.cc.o\n[2/3] Building CXX object CMakeFiles/shop.dir/cart.cc.o\n[3/3] Linking CXX executable app/shop\nBuild finished: app/shop is ready to run",
+  "check": [],
+  "skip": [
+   "[1/3] Building CXX object CMakeFiles/shop.dir/main.cc.o",
+   "[2/3] Building CXX object CMakeFiles/shop.dir/cart.cc.o",
+   "[3/3] Linking CXX executable app/shop",
+   "Build finished: app/shop is ready to run"
+  ]
+ },
+ {
+  "id": "out2-18-cmake-build",
+  "kind": "output",
+  "text": "[ 50%] Building CXX object CMakeFiles/shop.dir/main.cc.o\n[ 75%] Building CXX object CMakeFiles/shop.dir/cart.cc.o\n[100%] Linking CXX executable shop\n[100%] Built target shop\nCMake build finished with no errors in 3.1 seconds",
+  "check": [],
+  "skip": [
+   "[ 50%] Building CXX object CMakeFiles/shop.dir/main.cc.o",
+   "[ 75%] Building CXX object CMakeFiles/shop.dir/cart.cc.o",
+   "[100%] Linking CXX executable shop",
+   "[100%] Built target shop",
+   "CMake build finished with no errors in 3.1 seconds"
+  ]
+ },
+ {
+  "id": "out2-19-podman-ps",
+  "kind": "output",
+  "text": "CONTAINER ID   IMAGE          COMMAND                  CREATED       STATUS       PORTS                    NAMES\nd4e5f6a7b8c9   shop-web:1.4     \"python app/main.py\"     3 hours ago   Up 3 hours   0.0.0.0:8080->8000/tcp   shop-web-1\ne5f6a7b8c9d0   postgres:16      \"postgres\"   3 hours ago   Up 3 hours   5432/tcp                 shop-db-1",
+  "check": [],
+  "skip": [
+   "CONTAINER ID   IMAGE          COMMAND                  CREATED       STATUS       PORTS                    NAMES",
+   "d4e5f6a7b8c9   shop-web:1.4     \"python app/main.py\"     3 hours ago   Up 3 hours   0.0.0.0:8080->8000/tcp   shop-web-1",
+   "e5f6a7b8c9d0   postgres:16      \"postgres\"   3 hours ago   Up 3 hours   5432/tcp                 shop-db-1"
+  ]
+ },
+ {
+  "id": "out2-20-helm-list",
+  "kind": "output",
+  "text": "NAME        NAMESPACE   REVISION  UPDATED                   STATUS    CHART              APP VERSION\nshop-web    production  42        2026-12-26 09:40:11 +0100   deployed  shop-web-1.4.2     1.4.2\ncache       production  7         2026-12-25 18:02:44 +0100   deployed  redis-17.3.7       7.2.4\nworker      staging     3         2026-12-24 11:20:09 +0100   failed    shop-worker-0.9.1  0.9.1",
+  "check": [],
+  "skip": [
+   "NAME        NAMESPACE   REVISION  UPDATED                   STATUS    CHART              APP VERSION",
+   "shop-web    production  42        2026-12-26 09:40:11 +0100   deployed  shop-web-1.4.2     1.4.2",
+   "cache       production  7         2026-12-25 18:02:44 +0100   deployed  redis-17.3.7       7.2.4",
+   "worker      staging     3         2026-12-24 11:20:09 +0100   failed    shop-worker-0.9.1  0.9.1"
+  ]
+ },
+ {
+  "id": "out2-21-journalctl",
+  "kind": "output",
+  "text": "Dec 26 10:01:12 web1 systemd[1]: Started Shop web application.\nDec 26 10:01:13 web1 python[4821]: Listening on port 8080\nDec 26 10:03:44 web1 python[4821]: Health check passed with status 200 in 3 ms\nDec 26 10:07:02 web1 systemd[1]: shop-web.service: Main process exited, code=exited, status=1/FAILURE\nDec 26 10:07:02 web1 systemd[1]: shop-web.service: Failed with result 'exit-code'.\nDec 26 10:07:03 web1 systemd[1]: Started Shop web application.",
+  "check": [],
+  "skip": [
+   "Dec 26 10:01:12 web1 systemd[1]: Started Shop web application.",
+   "Dec 26 10:01:13 web1 python[4821]: Listening on port 8080",
+   "Dec 26 10:03:44 web1 python[4821]: Health check passed with status 200 in 3 ms",
+   "Dec 26 10:07:02 web1 systemd[1]: shop-web.service: Main process exited, code=exited, status=1/FAILURE",
+   "Dec 26 10:07:02 web1 systemd[1]: shop-web.service: Failed with result 'exit-code'.",
+   "Dec 26 10:07:03 web1 systemd[1]: Started Shop web application."
+  ]
+ },
+ {
+  "id": "out2-22-mysql-batch",
+  "kind": "output",
+  "text": "id\tname\ttotal\n1\tMarta Klein\t129.50\n2\tJonas Weber\t58.00\n3\tPriya Nair\t310.25\n3 rows in set (0.00 sec)",
+  "check": [],
+  "skip": [
+   "id\tname\ttotal",
+   "1\tMarta Klein\t129.50",
+   "2\tJonas Weber\t58.00",
+   "3\tPriya Nair\t310.25",
+   "3 rows in set (0.00 sec)"
+  ]
+ },
+ {
+  "id": "out2-23-sqlite3",
+  "kind": "output",
+  "text": "id  name         total\n--  -----------  -----\n1   Marta Klein  129.50\n2   Jonas Weber  58.00\n3   Priya Nair   310.25",
+  "check": [],
+  "skip": [
+   "id  name         total",
+   "--  -----------  -----",
+   "1   Marta Klein  129.50",
+   "2   Jonas Weber  58.00",
+   "3   Priya Nair   310.25"
+  ]
+ },
+ {
+  "id": "out2-24-redis-cli",
+  "kind": "output",
+  "text": "127.0.0.1:6379> INFO server\n# Server\nredis_version:7.2.4\nredis_mode:standalone\nuptime_in_seconds:86400\nconnected_clients:12\nused_memory_human:1.84M\n# Clients\nblocked_clients:0",
+  "check": [],
+  "skip": [
+   "127.0.0.1:6379> INFO server",
+   "# Server",
+   "redis_version:7.2.4",
+   "redis_mode:standalone",
+   "uptime_in_seconds:86400",
+   "connected_clients:12",
+   "used_memory_human:1.84M",
+   "# Clients",
+   "blocked_clients:0"
+  ]
+ },
+ {
+  "id": "out2-25-aws-s3-ls",
+  "kind": "output",
+  "text": "2026-12-26 08:00:01          PRE archive/\n2026-12-20 09:12:44    482913 report-december.csv\n2026-12-21 14:03:10   1024004 backup-shop-db.sql.gz\n2026-12-22 16:45:30      9132 invoice-template.pdf",
+  "check": [],
+  "skip": [
+   "2026-12-26 08:00:01          PRE archive/",
+   "2026-12-20 09:12:44    482913 report-december.csv",
+   "2026-12-21 14:03:10   1024004 backup-shop-db.sql.gz",
+   "2026-12-22 16:45:30      9132 invoice-template.pdf"
+  ]
+ },
+ {
+  "id": "out2-26-flyctl-deploy",
+  "kind": "output",
+  "text": "==> Verifying app config\n==> Building image from app files\n--> Building image done\nImage: registry.example.com/shop-web:1.4.2\n==> Creating release\nRelease v42 created\nHostname: shop-web-4821.fly.dev\nYou can check the status with: flyctl status --app shop-web",
+  "check": [],
+  "skip": [
+   "==> Verifying app config",
+   "==> Building image from app files",
+   "--> Building image done",
+   "Image: registry.example.com/shop-web:1.4.2",
+   "==> Creating release",
+   "Release v42 created",
+   "Hostname: shop-web-4821.fly.dev",
+   "You can check the status with: flyctl status --app shop-web"
+  ]
+ },
+ {
+  "id": "out2-27-ss-sockets",
+  "kind": "output",
+  "text": "State Recv-Q Send-Q Local Address:Port Peer Address:Port Process\nLISTEN 0 4096 0.0.0.0:8080 0.0.0.0:* users:((\"python\",pid=4821,fd=7))\nLISTEN 0 511 127.0.0.1:5432 0.0.0.0:* users:((\"postgres\",pid=1204,fd=9))\nLISTEN 0 4096 *:22 *:* users:((\"sshd\",pid=731,fd=3))\nESTAB 0 0 192.168.10.11:51234 93.184.216.34:443 users:((\"curl\",pid=5302,fd=5))",
+  "check": [],
+  "skip": [
+   "State Recv-Q Send-Q Local Address:Port Peer Address:Port Process",
+   "LISTEN 0 4096 0.0.0.0:8080 0.0.0.0:* users:((\"python\",pid=4821,fd=7))",
+   "LISTEN 0 511 127.0.0.1:5432 0.0.0.0:* users:((\"postgres\",pid=1204,fd=9))",
+   "LISTEN 0 4096 *:22 *:* users:((\"sshd\",pid=731,fd=3))",
+   "ESTAB 0 0 192.168.10.11:51234 93.184.216.34:443 users:((\"curl\",pid=5302,fd=5))"
+  ]
+ },
+ {
+  "id": "out2-28-dig",
+  "kind": "output",
+  "text": "; <<>> DiG 9.18.24 <<>> web1.example.com\n;; global options: +cmd\n;; Got answer:\n;; ->>HEADER<<- opcode: QUERY, status: NOERROR, id: 48210\n;; flags: qr rd ra; QUERY: 1, ANSWER: 1, AUTHORITY: 0, ADDITIONAL: 1\n;web1.example.com. IN A\nweb1.example.com. 300 IN A 192.168.10.11\n;; Query time: 12 msec\n;; SERVER: 192.168.10.1#53(192.168.10.1) (UDP)\n;; WHEN: Fri Dec 26 10:22:31 CET 2026\n;; MSG SIZE  rcvd: 56",
+  "check": [],
+  "skip": [
+   "; <<>> DiG 9.18.24 <<>> web1.example.com",
+   ";; global options: +cmd",
+   ";; Got answer:",
+   ";; ->>HEADER<<- opcode: QUERY, status: NOERROR, id: 48210",
+   ";; flags: qr rd ra; QUERY: 1, ANSWER: 1, AUTHORITY: 0, ADDITIONAL: 1",
+   ";web1.example.com. IN A",
+   "web1.example.com. 300 IN A 192.168.10.11",
+   ";; Query time: 12 msec",
+   ";; SERVER: 192.168.10.1#53(192.168.10.1) (UDP)",
+   ";; WHEN: Fri Dec 26 10:22:31 CET 2026",
+   ";; MSG SIZE  rcvd: 56"
+  ]
+ },
+ {
+  "id": "out2-29-curl-download",
+  "kind": "output",
+  "text": "  % Total    % Received % Xferd  Average Speed   Time    Time     Time  Current\n                                 Dload  Upload  Total   Spent    Left  Speed\n  0     0   0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0\n100 482913 100 482913    0     0  1842k      0 --:--:-- --:--:-- --:--:-- 2104k",
+  "check": [],
+  "skip": [
+   "% Total    % Received % Xferd  Average Speed   Time    Time     Time  Current",
+   "Dload  Upload  Total   Spent    Left  Speed",
+   "0     0   0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0",
+   "100 482913 100 482913    0     0  1842k      0 --:--:-- --:--:-- --:--:-- 2104k"
+  ]
+ },
+ {
+  "id": "out2-30-lsblk",
+  "kind": "output",
+  "text": "NAME   MAJ:MIN RM   SIZE RO TYPE MOUNTPOINTS\nsda      8:0    0    50G  0 disk\n\u251c\u2500sda1   8:1    0   49.9G  0 part /app\n\u2514\u2500sda2   8:2    0   100M  0 part\nsr0     11:0    1   1024M  0 rom\nloop0    7:0    0   88.5M  1 loop /home/user/snap-app",
+  "check": [],
+  "skip": [
+   "NAME   MAJ:MIN RM   SIZE RO TYPE MOUNTPOINTS",
+   "sda      8:0    0    50G  0 disk",
+   "\u251c\u2500sda1   8:1    0   49.9G  0 part /app",
+   "\u2514\u2500sda2   8:2    0   100M  0 part",
+   "sr0     11:0    1   1024M  0 rom",
+   "loop0    7:0    0   88.5M  1 loop /home/user/snap-app"
+  ]
+ },
+ {
+  "id": "out2-31-nginx-conf",
+  "kind": "config",
+  "text": "server {\n    listen 8080;\n    server_name shop.example.com;\n    root /app/public;\n    location / { try_files $uri $uri/ =404; }\n    location /app-api/ { proxy_pass http://127.0.0.1:9000; }\n} # main server block",
+  "check": [],
+  "skip": [
+   "server {",
+   "listen 8080;",
+   "server_name shop.example.com;",
+   "root /app/public;",
+   "location / { try_files $uri $uri/ =404; }",
+   "location /app-api/ { proxy_pass http://127.0.0.1:9000; }",
+   "} # main server block"
+  ]
+ },
+ {
+  "id": "out2-32-htaccess",
+  "kind": "config",
+  "text": "RewriteEngine On\nRewriteCond %{HTTP_HOST} ^www\\.example\\.com$ [NC]\nRewriteRule ^(.*)$ https://example.com/$1 [L,R=301]\nHeader set X-Content-Type-Options nosniff\nSetEnvIf Request_URI \"\\.log$\" block_request=1\nErrorDocument 404 /app/not-found.html",
+  "check": [],
+  "skip": [
+   "RewriteEngine On",
+   "RewriteCond %{HTTP_HOST} ^www\\.example\\.com$ [NC]",
+   "RewriteRule ^(.*)$ https://example.com/$1 [L,R=301]",
+   "Header set X-Content-Type-Options nosniff",
+   "SetEnvIf Request_URI \"\\.log$\" block_request=1",
+   "ErrorDocument 404 /app/not-found.html"
+  ]
+ },
+ {
+  "id": "out2-33-systemd-unit",
+  "kind": "config",
+  "text": "[Unit]\nDescription=Shop web application\nAfter=network.target\n\n[Service]\nType=simple\nUser=worker\nWorkingDirectory=/app\nExecStart=/app/run-server --port 8080\nRestart=on-failure\n\n[Install]\nWantedBy=multi-user.target",
+  "check": [],
+  "skip": [
+   "[Unit]",
+   "Description=Shop web application",
+   "After=network.target",
+   "[Service]",
+   "Type=simple",
+   "User=worker",
+   "WorkingDirectory=/app",
+   "ExecStart=/app/run-server --port 8080",
+   "Restart=on-failure",
+   "[Install]",
+   "WantedBy=multi-user.target"
+  ]
+ },
+ {
+  "id": "out2-34-gitlab-ci",
+  "kind": "config",
+  "text": "build-job:\n  stage: build\n  script: # first stage\n    - echo \"Building the shop app\"\ntest-job:\n  stage: test\n  script: # second stage\n    - echo \"Running the shop tests\"\ndeploy-job:\n  stage: deploy\n  script: # third stage\n    - echo \"Deploying to production\"",
+  "check": [],
+  "skip": [
+   "build-job:",
+   "stage: build",
+   "script: # first stage",
+   "- echo \"Building the shop app\"",
+   "test-job:",
+   "stage: test",
+   "script: # second stage",
+   "- echo \"Running the shop tests\"",
+   "deploy-job:",
+   "stage: deploy",
+   "script: # third stage",
+   "- echo \"Deploying to production\""
+  ]
+ },
+ {
+  "id": "out2-35-toml-config",
+  "kind": "config",
+  "text": "[tool.shop]\nname = \"shop-api\"\nversion = \"1.4.2\"\nworkers = 4\ndebug = false\n\n[tool.shop.server]\nhost = \"0.0.0.0\"\nport = 8080",
+  "check": [],
+  "skip": [
+   "[tool.shop]",
+   "name = \"shop-api\"",
+   "version = \"1.4.2\"",
+   "workers = 4",
+   "debug = false",
+   "[tool.shop.server]",
+   "host = \"0.0.0.0\"",
+   "port = 8080"
+  ]
+ },
+ {
+  "id": "out2-36-ini-mysql",
+  "kind": "config",
+  "text": "[mysqld]\nbind-address = 127.0.0.1\nport = 3306\nmax_connections = 120\ninnodb_buffer_pool_size = 256M\n\n[client]\ndefault-character-set = utf8mb4\nsocket = /home/user/mysql.sock",
+  "check": [],
+  "skip": [
+   "[mysqld]",
+   "bind-address = 127.0.0.1",
+   "port = 3306",
+   "max_connections = 120",
+   "innodb_buffer_pool_size = 256M",
+   "[client]",
+   "default-character-set = utf8mb4",
+   "socket = /home/user/mysql.sock"
+  ]
+ },
+ {
+  "id": "out2-37-shell-profile",
+  "kind": "config",
+  "text": "export EDITOR=\"vim\"\nexport LANG=\"en_GB.UTF-8\"\nexport PATH=\"/home/user/bin:$PATH\"\nalias ll=\"ls -al\"\numask 022\nsource /home/user/.zprofile.local",
+  "check": [],
+  "skip": [
+   "export EDITOR=\"vim\"",
+   "export LANG=\"en_GB.UTF-8\"",
+   "export PATH=\"/home/user/bin:$PATH\"",
+   "alias ll=\"ls -al\"",
+   "umask 022",
+   "source /home/user/.zprofile.local"
+  ]
+ },
+ {
+  "id": "out2-38-address-uk",
+  "kind": "address",
+  "text": "Elinor Price\n24 Mill Road, Flat 2\nCambridge CB2 1TN\nUnited Kingdom\nPhone: +44 20 7946 0955\nEmail: elinor.price@example.co.uk",
+  "check": [],
+  "skip": [
+   "Elinor Price",
+   "24 Mill Road, Flat 2",
+   "Cambridge CB2 1TN",
+   "United Kingdom",
+   "Phone: +44 20 7946 0955",
+   "Email: elinor.price@example.co.uk"
+  ]
+ },
+ {
+  "id": "out2-39-address-germany",
+  "kind": "address",
+  "text": "Tomas Brenner\n18 Gartenstrasse\n10115 Berlin\nGermany\nPhone: +49 30 5550 1471\nEmail: tomas.brenner@example.de",
+  "check": [],
+  "skip": [
+   "Tomas Brenner",
+   "18 Gartenstrasse",
+   "10115 Berlin",
+   "Germany",
+   "Phone: +49 30 5550 1471",
+   "Email: tomas.brenner@example.de"
+  ]
+ },
+ {
+  "id": "out2-40-address-japan",
+  "kind": "address",
+  "text": "Aya Kobayashi\n3-14-8 Nishi-Shinjuku\nShinjuku-ku, Tokyo 160-0023\nJapan\nPhone: +81 3 5550 0148\nEmail: aya.kobayashi@example.jp",
+  "check": [],
+  "skip": [
+   "Aya Kobayashi",
+   "3-14-8 Nishi-Shinjuku",
+   "Shinjuku-ku, Tokyo 160-0023",
+   "Japan",
+   "Phone: +81 3 5550 0148",
+   "Email: aya.kobayashi@example.jp"
+  ]
+ },
+ {
+  "id": "learner2-01-morning-routine",
+  "kind": "learner",
+  "text": "My morning routine before school on winter days\nI wake up at 6:15 and drink tea with bread and cheese\nBus number 8 comes at 7:05 near our house every day\nI arrive school at 7:40 and lessons begin at eight sharp",
+  "check": [
+   "My morning routine before school on winter days",
+   "I wake up at 6:15 and drink tea with bread and cheese",
+   "Bus number 8 comes at 7:05 near our house every day",
+   "I arrive school at 7:40 and lessons begin at eight sharp"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner2-02-train-timetable",
+  "kind": "learner",
+  "text": "Train to capital city leaves at 6:45 and arrives at 8:10 in morning\nReturn train from big station is at 17:20, platform number 3 usually\nTicket for student costs 12 euros if we buy it before friday",
+  "check": [
+   "Train to capital city leaves at 6:45 and arrives at 8:10 in morning",
+   "Return train from big station is at 17:20, platform number 3 usually",
+   "Ticket for student costs 12 euros if we buy it before friday"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner2-03-book-review",
+  "kind": "learner",
+  "text": "Book review: The Little Prince, I read it in three evenings\nMy mark is 9 from 10 becouse story is sad and very beautiful",
+  "check": [
+   "Book review: The Little Prince, I read it in three evenings",
+   "My mark is 9 from 10 becouse story is sad and very beautiful"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner2-04-lost-bag",
+  "kind": "learner",
+  "text": "Lost: blue school bag with yellow zipper\nLast seen: classroom 214 after lunch break\nPlease write to me if you found it anywhere",
+  "check": [
+   "Lost: blue school bag with yellow zipper",
+   "Last seen: classroom 214 after lunch break",
+   "Please write to me if you found it anywhere"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner2-05-dentist-appointment",
+  "kind": "learner",
+  "text": "Appointment request for dentist clinic, please help me\nName: Lukas Meyer, patient number: 4821\nWanted time: thursday morning before nine o clock\nMy phone is 555 0148, I can speak english and german",
+  "check": [
+   "Appointment request for dentist clinic, please help me",
+   "Name: Lukas Meyer, patient number: 4821",
+   "Wanted time: thursday morning before nine o clock",
+   "My phone is 555 0148, I can speak english and german"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner2-06-landlord-heating",
+  "kind": "learner",
+  "text": "Letter to landlord about heating in my flat this winter\nRoom temperature is only 16 degrees in the evening hours\nI pay rent 850 euros every month and heating must work good\nMy small daughter is coughing from this cold every night\nPlease send worker this week because we cannot live so",
+  "check": [
+   "Letter to landlord about heating in my flat this winter",
+   "Room temperature is only 16 degrees in the evening hours",
+   "I pay rent 850 euros every month and heating must work good",
+   "My small daughter is coughing from this cold every night",
+   "Please send worker this week because we cannot live so"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner2-07-sick-note",
+  "kind": "learner",
+  "text": "Sick note: my son Tomas was ill yesterday with high temperature 39 degrees\nHe stays home today and tommorow he returns to school lessons again",
+  "check": [
+   "Sick note: my son Tomas was ill yesterday with high temperature 39 degrees",
+   "He stays home today and tommorow he returns to school lessons again"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner2-08-match-report",
+  "kind": "learner",
+  "text": "Football match report from saturday afternoon in school yard\nOur team won 3 to 2 against class 8B in last ten minutes\nTwo goals from Andrei and one goal from me in second half\nReferee gave red card to player from other team for bad foul",
+  "check": [
+   "Football match report from saturday afternoon in school yard",
+   "Our team won 3 to 2 against class 8B in last ten minutes",
+   "Two goals from Andrei and one goal from me in second half",
+   "Referee gave red card to player from other team for bad foul"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner2-09-forecast-percent",
+  "kind": "learner",
+  "text": "Rain chance is 80 percent tommorow morning in our region\nWind speed goes to 45 kilometres per hour after lunch time\nPlease close windows because storm comes from the sea side",
+  "check": [
+   "Rain chance is 80 percent tommorow morning in our region",
+   "Wind speed goes to 45 kilometres per hour after lunch time",
+   "Please close windows because storm comes from the sea side"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner2-10-project-files",
+  "kind": "learner",
+  "text": "Files for my project, I send them in this message to teacher\nFirst file is essay-final-v2.docx with my english text inside\nSecond file is notes-page7-scan.png from my notebook photo\nVersion 3 of presentation is not ready, I finish it tommorow",
+  "check": [
+   "Files for my project, I send them in this message to teacher",
+   "First file is essay-final-v2.docx with my english text inside",
+   "Second file is notes-page7-scan.png from my notebook photo",
+   "Version 3 of presentation is not ready, I finish it tommorow"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner2-11-washing-machine",
+  "kind": "learner",
+  "text": "How to use washing machine in our student house, step one\nPut clothes inside, add one small cup powder and press green button\nProgram number 4 is for cotton clothes and takes 55 minutes usually",
+  "check": [
+   "How to use washing machine in our student house, step one",
+   "Put clothes inside, add one small cup powder and press green button",
+   "Program number 4 is for cotton clothes and takes 55 minutes usually"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner2-12-interview-prep",
+  "kind": "learner",
+  "text": "My notes before job interview in cafe shop next tuesday\nInterview is at 10:30 and I must come 15 minutes earlier\nI take my school certificate and passport photo in folder\nBoss name is Mrs Weber and she speaks english very good\nWear clean shirt and smile, do not speak too fast",
+  "check": [
+   "My notes before job interview in cafe shop next tuesday",
+   "Interview is at 10:30 and I must come 15 minutes earlier",
+   "I take my school certificate and passport photo in folder",
+   "Boss name is Mrs Weber and she speaks english very good",
+   "Wear clean shirt and smile, do not speak too fast"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner2-13-new-flat",
+  "kind": "learner",
+  "text": "My new flat is small but very sunny in the mornings\nLiving room is 4 metres wide and kitchen is only 2 metres\nRent is 620 euros and bus stop stands two minutes from door\nPlease come saturday at eleven and see it with your own eyes",
+  "check": [
+   "My new flat is small but very sunny in the mornings",
+   "Living room is 4 metres wide and kitchen is only 2 metres",
+   "Rent is 620 euros and bus stop stands two minutes from door",
+   "Please come saturday at eleven and see it with your own eyes"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner2-14-piano-practice",
+  "kind": "learner",
+  "text": "Piano practice today for 40 minutes after school lessons\nI play song number 7 from book page 23 slowly five times\nTeacher says my left hand is better but rhythm still weak",
+  "check": [
+   "Piano practice today for 40 minutes after school lessons",
+   "I play song number 7 from book page 23 slowly five times",
+   "Teacher says my left hand is better but rhythm still weak"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner2-15-directions-route",
+  "kind": "learner",
+  "text": "Directions from bus station to my house for english evening party\nFirst street: turn left at second traffic light crossing\nWalk 300 metres, then house number 9 is on right side\nGate is blue and my name is on small bell beside door",
+  "check": [
+   "Directions from bus station to my house for english evening party",
+   "First street: turn left at second traffic light crossing",
+   "Walk 300 metres, then house number 9 is on right side",
+   "Gate is blue and my name is on small bell beside door"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner2-16-library-overdue",
+  "kind": "learner",
+  "text": "Library note: book down-to-earth geography is 6 days overdue\nFine is 3 euros and I bring it tommorow morning for sure",
+  "check": [
+   "Library note: book down-to-earth geography is 6 days overdue",
+   "Fine is 3 euros and I bring it tommorow morning for sure"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner2-17-lost-phone",
+  "kind": "learner",
+  "text": "Message to family: I lost my phone in bus number 42 today\nLast battery was 18 percent and phone is black with red case\nIf somebody calls it, please answer and tell them my old number",
+  "check": [
+   "Message to family: I lost my phone in bus number 42 today",
+   "Last battery was 18 percent and phone is black with red case",
+   "If somebody calls it, please answer and tell them my old number"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner2-18-trip-money-list",
+  "kind": "learner",
+  "text": "Trip money list for english class museum visit next week\nOlena: 15 euros paid, Danylo: 15 euros paid, Sofia: money tommorow\nLev is absent today from school because he is sick at home\nTotal money in my bag now is 45 euros from three students",
+  "check": [
+   "Trip money list for english class museum visit next week",
+   "Olena: 15 euros paid, Danylo: 15 euros paid, Sofia: money tommorow",
+   "Lev is absent today from school because he is sick at home",
+   "Total money in my bag now is 45 euros from three students"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner2-19-market-receipt",
+  "kind": "learner",
+  "text": "Receipt from market today in my message to mother\nTomatoes 2 kg: 5 euros, cucumbers 1 kg: 3 euros\nApples 3 kg: 6 euros, total paid 14 euros at market",
+  "check": [
+   "Receipt from market today in my message to mother",
+   "Tomatoes 2 kg: 5 euros, cucumbers 1 kg: 3 euros",
+   "Apples 3 kg: 6 euros, total paid 14 euros at market"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner2-20-phone-settings",
+  "kind": "learner",
+  "text": "My phone settings from this morning, I look at screen\nBrightness: middle level, Sound: silent mode for lessons\nBattery saver: on, Language: english only for school phone",
+  "check": [
+   "My phone settings from this morning, I look at screen",
+   "Brightness: middle level, Sound: silent mode for lessons",
+   "Battery saver: on, Language: english only for school phone"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner2-21-birthday-card",
+  "kind": "learner",
+  "text": "Happy birthday cousin, you are 16 today and very brave\nGrandmother sends big cake and 100 euros in blue envelope",
+  "check": [
+   "Happy birthday cousin, you are 16 today and very brave",
+   "Grandmother sends big cake and 100 euros in blue envelope"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner2-22-neighbour-flowers",
+  "kind": "learner",
+  "text": "Please water my flowers on monday and wednesday evening\nI am away from 12 july to 20 july in family holiday",
+  "check": [
+   "Please water my flowers on monday and wednesday evening",
+   "I am away from 12 july to 20 july in family holiday"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner2-23-museum-visit",
+  "kind": "learner",
+  "text": "Museum visit today with english class group of students\nEntry ticket: 6 euros for students, visit time two hours\nWe saw old maps from year 1890 in second big hall",
+  "check": [
+   "Museum visit today with english class group of students",
+   "Entry ticket: 6 euros for students, visit time two hours",
+   "We saw old maps from year 1890 in second big hall"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner2-24-pen-friend-letter",
+  "kind": "learner",
+  "text": "Letter to my pen friend in Canada about our family\nI am 15 years old and I learn english for three years now\nMy father is 46 and works in factory number 12 in town\nMy sister is 19, she studies medicine at university now",
+  "check": [
+   "Letter to my pen friend in Canada about our family",
+   "I am 15 years old and I learn english for three years now",
+   "My father is 46 and works in factory number 12 in town",
+   "My sister is 19, she studies medicine at university now"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner2-25-deadline-reminder",
+  "kind": "learner",
+  "text": "Homework deadline: friday 9:00, book page 88, bring dictionary",
+  "check": [
+   "Homework deadline: friday 9:00, book page 88, bring dictionary"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner2-26-grandmother-photos",
+  "kind": "learner",
+  "text": "Photos for grandmother from school trip in mountains\nLake photo 01 shows sun at 7 morning, bus photo 02 is blurry",
+  "check": [
+   "Photos for grandmother from school trip in mountains",
+   "Lake photo 01 shows sun at 7 morning, bus photo 02 is blurry"
+  ],
+  "skip": []
+ }
+]

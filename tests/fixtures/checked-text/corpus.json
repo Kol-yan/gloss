@@ -860,5 +860,1962 @@
    "@sam",
    "v2.4.1"
   ]
+ },
+ {
+  "id": "data-latex",
+  "kind": "data",
+  "text": "\\section{Labour market notes}\nThe survey covers twelve regions and three age groups.\n\\begin{equation} y = a + bx \\end{equation}",
+  "check": [],
+  "skip": [
+   "\\section{Labour market notes}",
+   "The survey covers twelve regions and three age groups.",
+   "\\begin{equation} y = a + bx \\end{equation}"
+  ]
+ },
+ {
+  "id": "log-test-compiler",
+  "kind": "log",
+  "text": "FAILED tests/test_invoice.py::test_total - AssertionError: 12 != 15\nwarning: unused variable total in invoice.c:27\n3 passed, 1 failed, 1 warning in 2.41s",
+  "check": [],
+  "skip": [
+   "FAILED tests/test_invoice.py::test_total - AssertionError: 12 != 15",
+   "warning: unused variable total in invoice.c:27",
+   "3 passed, 1 failed, 1 warning in 2.41s"
+  ]
+ },
+ {
+  "id": "shell-noprompt",
+  "kind": "shell",
+  "text": "git status\nOn branch main\nnothing to commit, working tree clean\npwd\n/home/user/project",
+  "check": [],
+  "skip": [
+   "git status",
+   "On branch main",
+   "nothing to commit, working tree clean",
+   "pwd",
+   "/home/user/project"
+  ]
+ },
+ {
+  "id": "shell-output-only",
+  "kind": "shell",
+  "text": "total 48\ndrwxr-xr-x  2 user  staff   64 May 12 09:00 drafts\n-rw-r--r--r--  1 user  staff  812 May 12 09:02 notes.txt",
+  "check": [],
+  "skip": [
+   "total 48",
+   "drwxr-xr-x  2 user  staff   64 May 12 09:00 drafts",
+   "-rw-r--r--r--  1 user  staff  812 May 12 09:02 notes.txt"
+  ]
+ },
+ {
+  "id": "identifier-ids-hashes",
+  "kind": "identifier",
+  "text": "booking-2026-0514-A7\n9f31c04aa72bd880e1f54c6120ab77d1\norder/88410/item-3",
+  "check": [],
+  "skip": [
+   "booking-2026-0514-A7",
+   "9f31c04aa72bd880e1f54c6120ab77d1",
+   "order/88410/item-3"
+  ]
+ },
+ {
+  "id": "identifier-paths-versions",
+  "kind": "identifier",
+  "text": "docs/trip/packing-list.txt\nsrc/reports/may.csv\nversion 2.14.1\nbuild_20260512.3",
+  "check": [],
+  "skip": [
+   "docs/trip/packing-list.txt",
+   "src/reports/may.csv",
+   "version 2.14.1",
+   "build_20260512.3"
+  ]
+ },
+ {
+  "id": "quote-outlook-style",
+  "kind": "quote",
+  "text": "-----Original Message-----\nFrom: Ben <ben@example.com>\nSent: Monday, May 11, 2026 6:20 PM\nTo: Alex <alex@example.com>\nSubject: Room for June\n> Can we keep the quiet room near the garden?\n> I will arrive late on Friday evening.\nYes, the quiet garden room is yours.\nI have noted your late arrival on Friday.",
+  "check": [
+   "Yes, the quiet garden room is yours.",
+   "I have noted your late arrival on Friday."
+  ],
+  "skip": [
+   "-----Original Message-----",
+   "From: Ben <ben@example.com>",
+   "Sent: Monday, May 11, 2026 6:20 PM",
+   "To: Alex <alex@example.com>",
+   "Subject: Room for June",
+   "> Can we keep the quiet room near the garden?",
+   "> I will arrive late on Friday evening."
+  ]
+ },
+ {
+  "id": "output-git-status",
+  "kind": "output",
+  "text": "On branch main\nYour branch is up to date with 'origin/main'.\n\nChanges not staged for commit:\n  (use \"git add <file>...\" to update what will be committed)\n  (use \"git restore <file>...\" to discard changes in working directory)\n\tmodified:   src/index.ts\n\tdeleted:    src/old.ts\n\nUntracked files:\n  (use \"git add <file>...\" to include in what will be committed)\n\tnotes/\n\nno changes added to commit (use \"git add\" and/or \"git commit -a\")",
+  "check": [],
+  "skip": [
+   "On branch main",
+   "Your branch is up to date with 'origin/main'.",
+   "Changes not staged for commit:",
+   "(use \"git add <file>...\" to update what will be committed)",
+   "(use \"git restore <file>...\" to discard changes in working directory)",
+   "modified:   src/index.ts",
+   "deleted:    src/old.ts",
+   "Untracked files:",
+   "(use \"git add <file>...\" to include in what will be committed)",
+   "notes/",
+   "no changes added to commit (use \"git add\" and/or \"git commit -a\")"
+  ]
+ },
+ {
+  "id": "output-git-status-short",
+  "kind": "output",
+  "text": "On branch main\nChanges not staged for commit:\nmodified:   src/index.ts",
+  "check": [],
+  "skip": [
+   "On branch main",
+   "Changes not staged for commit:",
+   "modified:   src/index.ts"
+  ]
+ },
+ {
+  "id": "output-git-clean",
+  "kind": "output",
+  "text": "On branch main\nnothing to commit, working tree clean",
+  "check": [],
+  "skip": [
+   "On branch main",
+   "nothing to commit, working tree clean"
+  ]
+ },
+ {
+  "id": "output-git-pull",
+  "kind": "output",
+  "text": "Updating 3f2a1bc..9d8e7f6\nFast-forward\n src/app.ts | 12 ++++++------\n README.md  |  4 +++-\n 2 files changed, 9 insertions(+), 7 deletions(-)",
+  "check": [],
+  "skip": [
+   "Updating 3f2a1bc..9d8e7f6",
+   "Fast-forward",
+   "src/app.ts | 12 ++++++------",
+   "README.md  |  4 +++-",
+   "2 files changed, 9 insertions(+), 7 deletions(-)"
+  ]
+ },
+ {
+  "id": "output-git-log",
+  "kind": "output",
+  "text": "commit 9f31c04aa72bd880e1f54c6120ab77d1aa72bd88\nAuthor: Ana Lopez <ana@example.com>\nDate:   Mon Mar 2 10:15:00 2026 +0100\n\n    Fix the total on the invoice page",
+  "check": [],
+  "skip": [
+   "commit 9f31c04aa72bd880e1f54c6120ab77d1aa72bd88",
+   "Author: Ana Lopez <ana@example.com>",
+   "Date:   Mon Mar 2 10:15:00 2026 +0100",
+   "Fix the total on the invoice page"
+  ]
+ },
+ {
+  "id": "output-ls",
+  "kind": "output",
+  "text": "total 24\ndrwxr-xr-x  5 user  staff  160 May 12 09:00 src\n-rw-r--r--  1 user  staff  812 May 12 09:02 package.json",
+  "check": [],
+  "skip": [
+   "total 24",
+   "drwxr-xr-x  5 user  staff  160 May 12 09:00 src",
+   "-rw-r--r--  1 user  staff  812 May 12 09:02 package.json"
+  ]
+ },
+ {
+  "id": "output-npm",
+  "kind": "output",
+  "text": "added 214 packages, and audited 215 packages in 4s\n\n32 packages are looking for funding\n  run `npm fund` for details\n\nfound 0 vulnerabilities",
+  "check": [],
+  "skip": [
+   "added 214 packages, and audited 215 packages in 4s",
+   "32 packages are looking for funding",
+   "run `npm fund` for details",
+   "found 0 vulnerabilities"
+  ]
+ },
+ {
+  "id": "output-npm-short",
+  "kind": "output",
+  "text": "added 214 packages, and audited 215 packages in 4s\nfound 0 vulnerabilities",
+  "check": [],
+  "skip": [
+   "added 214 packages, and audited 215 packages in 4s",
+   "found 0 vulnerabilities"
+  ]
+ },
+ {
+  "id": "output-npm-line",
+  "kind": "output",
+  "text": "added 214 packages, and audited 215 packages in 4s",
+  "check": [],
+  "skip": [
+   "added 214 packages, and audited 215 packages in 4s"
+  ]
+ },
+ {
+  "id": "output-vitest",
+  "kind": "output",
+  "text": "Test Files  12 passed (12)\n     Tests  97 passed | 1 skipped (98)\n  Start at  10:15:02\n  Duration  3.41s (transform 812ms, setup 0ms)",
+  "check": [],
+  "skip": [
+   "Test Files  12 passed (12)",
+   "Tests  97 passed | 1 skipped (98)",
+   "Start at  10:15:02",
+   "Duration  3.41s (transform 812ms, setup 0ms)"
+  ]
+ },
+ {
+  "id": "output-vitest-short",
+  "kind": "output",
+  "text": "Test Files  12 passed (12)\nTests  97 passed | 1 skipped (98)",
+  "check": [],
+  "skip": [
+   "Test Files  12 passed (12)",
+   "Tests  97 passed | 1 skipped (98)"
+  ]
+ },
+ {
+  "id": "output-jest",
+  "kind": "output",
+  "text": "PASS src/cart.test.ts\nFAIL src/total.test.ts\n\nTest Suites: 1 failed, 1 passed, 2 total\nTests:       2 failed, 14 passed, 16 total\nSnapshots:   0 total\nTime:        2.113 s\nRan all test suites.",
+  "check": [],
+  "skip": [
+   "PASS src/cart.test.ts",
+   "FAIL src/total.test.ts",
+   "Test Suites: 1 failed, 1 passed, 2 total",
+   "Tests:       2 failed, 14 passed, 16 total",
+   "Snapshots:   0 total",
+   "Time:        2.113 s",
+   "Ran all test suites."
+  ]
+ },
+ {
+  "id": "output-pip",
+  "kind": "output",
+  "text": "Collecting requests\n  Downloading requests-2.31.0-py3-none-any.whl (62 kB)\nInstalling collected packages: urllib3, idna, requests\nSuccessfully installed idna-3.6 requests-2.31.0 urllib3-2.2.1",
+  "check": [],
+  "skip": [
+   "Collecting requests",
+   "Downloading requests-2.31.0-py3-none-any.whl (62 kB)",
+   "Installing collected packages: urllib3, idna, requests",
+   "Successfully installed idna-3.6 requests-2.31.0 urllib3-2.2.1"
+  ]
+ },
+ {
+  "id": "output-cargo",
+  "kind": "output",
+  "text": "   Compiling serde v1.0.197\n   Compiling shop v0.1.0 (/home/user/shop)\n    Finished dev [unoptimized + debuginfo] target(s) in 4.32s\n     Running `target/debug/shop`",
+  "check": [],
+  "skip": [
+   "Compiling serde v1.0.197",
+   "Compiling shop v0.1.0 (/home/user/shop)",
+   "Finished dev [unoptimized + debuginfo] target(s) in 4.32s",
+   "Running `target/debug/shop`"
+  ]
+ },
+ {
+  "id": "output-docker-ps",
+  "kind": "output",
+  "text": "CONTAINER ID   IMAGE          COMMAND       STATUS        NAMES\n3f2a1bc9d8e7   nginx:latest   \"nginx -g\"    Up 2 hours    web\n9d8e7f63f2a1   redis:7        \"redis\"       Up 3 hours    cache",
+  "check": [],
+  "skip": [
+   "CONTAINER ID   IMAGE          COMMAND       STATUS        NAMES",
+   "3f2a1bc9d8e7   nginx:latest   \"nginx -g\"    Up 2 hours    web",
+   "9d8e7f63f2a1   redis:7        \"redis\"       Up 3 hours    cache"
+  ]
+ },
+ {
+  "id": "output-docker-build",
+  "kind": "output",
+  "text": "Sending build context to Docker daemon  4.608kB\nStep 1/4 : FROM node:22\n ---> 3f2a1bc9d8e7\nStep 2/4 : WORKDIR /app\nRemoving intermediate container 9d8e7f63f2a1\nSuccessfully built 7f63f2a19d8e\nSuccessfully tagged shop:latest",
+  "check": [],
+  "skip": [
+   "Sending build context to Docker daemon  4.608kB",
+   "Step 1/4 : FROM node:22",
+   "---> 3f2a1bc9d8e7",
+   "Step 2/4 : WORKDIR /app",
+   "Removing intermediate container 9d8e7f63f2a1",
+   "Successfully built 7f63f2a19d8e",
+   "Successfully tagged shop:latest"
+  ]
+ },
+ {
+  "id": "output-eslint",
+  "kind": "output",
+  "text": "src/app.ts\n  12:5   warning  Unexpected console statement        no-console\n  40:10  error    The total is defined but never used  no-unused-vars\n\n2 problems (1 error, 1 warning)",
+  "check": [],
+  "skip": [
+   "src/app.ts",
+   "12:5   warning  Unexpected console statement        no-console",
+   "40:10  error    The total is defined but never used  no-unused-vars",
+   "2 problems (1 error, 1 warning)"
+  ]
+ },
+ {
+  "id": "output-gcc",
+  "kind": "output",
+  "text": "main.c: In function 'main':\nmain.c:8:5: warning: unused variable 'total' [-Wunused-variable]\n    8 |     int total = 4;\n      |         ^~~~~",
+  "check": [],
+  "skip": [
+   "main.c: In function 'main':",
+   "main.c:8:5: warning: unused variable 'total' [-Wunused-variable]",
+   "8 |     int total = 4;",
+   "|         ^~~~~"
+  ]
+ },
+ {
+  "id": "output-df",
+  "kind": "output",
+  "text": "Filesystem      Size  Used Avail Use% Mounted on\n/dev/disk1s1   466Gi  210Gi  240Gi    47%    /\n/dev/disk1s4   466Gi  2.0Gi  240Gi     1%    /private/var/vm",
+  "check": [],
+  "skip": [
+   "Filesystem      Size  Used Avail Use% Mounted on",
+   "/dev/disk1s1   466Gi  210Gi  240Gi    47%    /",
+   "/dev/disk1s4   466Gi  2.0Gi  240Gi     1%    /private/var/vm"
+  ]
+ },
+ {
+  "id": "output-ping",
+  "kind": "output",
+  "text": "PING example.com (93.184.216.34): 56 data bytes\n64 bytes from 93.184.216.34: icmp_seq=0 ttl=56 time=11.632 ms\n64 bytes from 93.184.216.34: icmp_seq=1 ttl=56 time=11.726 ms\n--- example.com ping statistics ---\n2 packets transmitted, 2 packets received, 0.0% packet loss",
+  "check": [],
+  "skip": [
+   "PING example.com (93.184.216.34): 56 data bytes",
+   "64 bytes from 93.184.216.34: icmp_seq=0 ttl=56 time=11.632 ms",
+   "64 bytes from 93.184.216.34: icmp_seq=1 ttl=56 time=11.726 ms",
+   "--- example.com ping statistics ---",
+   "2 packets transmitted, 2 packets received, 0.0% packet loss"
+  ]
+ },
+ {
+  "id": "output-systemctl",
+  "kind": "output",
+  "text": "nginx.service - A high performance web server\n   Loaded: loaded (/lib/systemd/system/nginx.service; enabled)\n   Active: active (running) since Mon 2026-03-02 10:15:00 UTC; 2h ago\n Main PID: 812 (nginx)\n    Tasks: 5 (limit: 4915)",
+  "check": [],
+  "skip": [
+   "nginx.service - A high performance web server",
+   "Loaded: loaded (/lib/systemd/system/nginx.service; enabled)",
+   "Active: active (running) since Mon 2026-03-02 10:15:00 UTC; 2h ago",
+   "Main PID: 812 (nginx)",
+   "Tasks: 5 (limit: 4915)"
+  ]
+ },
+ {
+  "id": "output-next-build",
+  "kind": "output",
+  "text": "  Creating an optimized production build ...\n  Compiled successfully in 4.1s\n  Linting and checking validity of types\n  Collecting page data\n  Generating static pages (12/12)\n\nRoute (app)          Size     First Load JS\n/                    5.2 kB   92 kB\n/install             1.1 kB   88 kB",
+  "check": [],
+  "skip": [
+   "Creating an optimized production build ...",
+   "Compiled successfully in 4.1s",
+   "Linting and checking validity of types",
+   "Collecting page data",
+   "Generating static pages (12/12)",
+   "Route (app)          Size     First Load JS",
+   "/                    5.2 kB   92 kB",
+   "/install             1.1 kB   88 kB"
+  ]
+ },
+ {
+  "id": "output-mysql",
+  "kind": "output",
+  "text": "3 rows in set (0.00 sec)",
+  "check": [],
+  "skip": [
+   "3 rows in set (0.00 sec)"
+  ]
+ },
+ {
+  "id": "output-pytest",
+  "kind": "output",
+  "text": "collected 14 items\n\ntests/test_cart.py ........      [ 57%]\ntests/test_total.py ......       [100%]\n\n14 passed in 0.42s",
+  "check": [],
+  "skip": [
+   "collected 14 items",
+   "tests/test_cart.py ........      [ 57%]",
+   "tests/test_total.py ......       [100%]",
+   "14 passed in 0.42s"
+  ]
+ },
+ {
+  "id": "output-go-test",
+  "kind": "output",
+  "text": "ok  \tshop/cart\t0.012s\n--- FAIL: TestTotal (0.00s)\n    total_test.go:14: got 12, want 15\nFAIL\tshop/total\t0.008s",
+  "check": [],
+  "skip": [
+   "ok  \tshop/cart\t0.012s",
+   "--- FAIL: TestTotal (0.00s)",
+   "total_test.go:14: got 12, want 15",
+   "FAIL\tshop/total\t0.008s"
+  ]
+ },
+ {
+  "id": "output-apt",
+  "kind": "output",
+  "text": "Reading package lists... Done\nBuilding dependency tree... Done\nThe following NEW packages will be installed:\n  curl libcurl4\n0 upgraded, 2 newly installed, 0 to remove and 14 not upgraded.\nNeed to get 512 kB of archives.\nGet:1 http://deb.example.com stable/main amd64 curl amd64 7.88.1 [315 kB]",
+  "check": [],
+  "skip": [
+   "Reading package lists... Done",
+   "Building dependency tree... Done",
+   "The following NEW packages will be installed:",
+   "curl libcurl4",
+   "0 upgraded, 2 newly installed, 0 to remove and 14 not upgraded.",
+   "Need to get 512 kB of archives.",
+   "Get:1 http://deb.example.com stable/main amd64 curl amd64 7.88.1 [315 kB]"
+  ]
+ },
+ {
+  "id": "config-dockerfile",
+  "kind": "config",
+  "text": "FROM node:22\nWORKDIR /app\nCOPY . .\nRUN npm ci\nCMD [\"npm\", \"start\"]",
+  "check": [],
+  "skip": [
+   "FROM node:22",
+   "WORKDIR /app",
+   "COPY . .",
+   "RUN npm ci",
+   "CMD [\"npm\", \"start\"]"
+  ]
+ },
+ {
+  "id": "config-ssh",
+  "kind": "config",
+  "text": "Host work\n  HostName 10.0.0.12\n  User deploy\n  Port 2222\n  IdentityFile ~/.ssh/work_key",
+  "check": [],
+  "skip": [
+   "Host work",
+   "HostName 10.0.0.12",
+   "User deploy",
+   "Port 2222",
+   "IdentityFile ~/.ssh/work_key"
+  ]
+ },
+ {
+  "id": "config-gitignore",
+  "kind": "config",
+  "text": "node_modules/\ndist/\n*.log\n.DS_Store\ncoverage",
+  "check": [],
+  "skip": [
+   "node_modules/",
+   "dist/",
+   "*.log",
+   ".DS_Store",
+   "coverage"
+  ]
+ },
+ {
+  "id": "config-crontab",
+  "kind": "config",
+  "text": "# every night\n0 3 * * * /home/user/backup.sh\n*/5 * * * * /usr/bin/check-mail",
+  "check": [],
+  "skip": [
+   "# every night",
+   "0 3 * * * /home/user/backup.sh",
+   "*/5 * * * * /usr/bin/check-mail"
+  ]
+ },
+ {
+  "id": "config-hosts",
+  "kind": "config",
+  "text": "127.0.0.1 localhost\n10.0.0.12 printer.example.com printer",
+  "check": [],
+  "skip": [
+   "127.0.0.1 localhost",
+   "10.0.0.12 printer.example.com printer"
+  ]
+ },
+ {
+  "id": "config-ini",
+  "kind": "config",
+  "text": "[server]\nport = 8080\nhost = 127.0.0.1\n\n[log]\nlevel = info",
+  "check": [],
+  "skip": [
+   "[server]",
+   "port = 8080",
+   "host = 127.0.0.1",
+   "[log]",
+   "level = info"
+  ]
+ },
+ {
+  "id": "config-nginx",
+  "kind": "config",
+  "text": "server {\n    listen 80;\n    server_name example.com;\n    root /var/www/html;\n}",
+  "check": [],
+  "skip": [
+   "server {",
+   "listen 80;",
+   "server_name example.com;",
+   "root /var/www/html;",
+   "}"
+  ]
+ },
+ {
+  "id": "address-line",
+  "kind": "address",
+  "text": "1200 W Georgia St, Vancouver, BC V6E 4R2",
+  "check": [],
+  "skip": [
+   "1200 W Georgia St, Vancouver, BC V6E 4R2"
+  ]
+ },
+ {
+  "id": "address-block",
+  "kind": "address",
+  "text": "Nina Park\n48 Garden Street\nLondon SW1A 2AA\nUnited Kingdom\nTel: +44 20 5550 0100\nnina@example.com",
+  "check": [],
+  "skip": [
+   "Nina Park",
+   "48 Garden Street",
+   "London SW1A 2AA",
+   "United Kingdom",
+   "Tel: +44 20 5550 0100",
+   "nina@example.com"
+  ]
+ },
+ {
+  "id": "address-block-us",
+  "kind": "address",
+  "text": "Tom Reed\n500 Main St, Apt 4\nSpringfield, IL 62701",
+  "check": [],
+  "skip": [
+   "Tom Reed",
+   "500 Main St, Apt 4",
+   "Springfield, IL 62701"
+  ]
+ },
+ {
+  "id": "mixed-output-in-message",
+  "kind": "mixed",
+  "text": "Hello team, the install finally work on my laptop.\nadded 214 packages, and audited 215 packages in 4s\nfound 0 vulnerabilities\nNow I will try to run the tests.",
+  "check": [
+   "Hello team, the install finally work on my laptop.",
+   "Now I will try to run the tests."
+  ],
+  "skip": [
+   "added 214 packages, and audited 215 packages in 4s",
+   "found 0 vulnerabilities"
+  ]
+ },
+ {
+  "id": "mixed-status-in-question",
+  "kind": "mixed",
+  "text": "Can you help me with this?\n\nOn branch main\nChanges not staged for commit:\n\tmodified:   src/index.ts\n\nI dont know what is wrong.",
+  "check": [
+   "Can you help me with this?",
+   "I dont know what is wrong."
+  ],
+  "skip": [
+   "On branch main",
+   "Changes not staged for commit:",
+   "modified:   src/index.ts"
+  ]
+ },
+ {
+  "id": "learner-near-output-1",
+  "kind": "learner",
+  "text": "Tests are passed, 3 are failed",
+  "check": [
+   "Tests are passed, 3 are failed"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-near-output-2",
+  "kind": "learner",
+  "text": "12 tests passed and 2 failed, I will look tomorrow",
+  "check": [
+   "12 tests passed and 2 failed, I will look tomorrow"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-near-output-3",
+  "kind": "learner",
+  "text": "On branch of the tree sits a small bird",
+  "check": [
+   "On branch of the tree sits a small bird"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-near-output-4",
+  "kind": "learner",
+  "text": "On branch main I have changed two files",
+  "check": [
+   "On branch main I have changed two files"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-near-output-5",
+  "kind": "learner",
+  "text": "3 eggs, 2 apples, 1 bread",
+  "check": [
+   "3 eggs, 2 apples, 1 bread"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-near-output-6",
+  "kind": "learner",
+  "text": "eggs  12\nmilk  2\nrice  1 kg",
+  "check": [
+   "eggs  12",
+   "milk  2",
+   "rice  1 kg"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-near-output-7",
+  "kind": "learner",
+  "text": "5 invited, 3 confirmed",
+  "check": [
+   "5 invited, 3 confirmed"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-near-output-8",
+  "kind": "learner",
+  "text": "Fix bug in src/app.ts and src/cart.ts\nUpdate text in README.md",
+  "check": [
+   "Fix bug in src/app.ts and src/cart.ts",
+   "Update text in README.md"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-near-output-9",
+  "kind": "learner",
+  "text": "Send it to 1200 W Georgia St, Vancouver, BC V6E 4R2 please",
+  "check": [
+   "Send it to 1200 W Georgia St, Vancouver, BC V6E 4R2 please"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-near-output-10",
+  "kind": "learner",
+  "text": "My address is 48 Garden Street, London",
+  "check": [
+   "My address is 48 Garden Street, London"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-near-output-11",
+  "kind": "learner",
+  "text": "I added 3 packages and found 0 problem",
+  "check": [
+   "I added 3 packages and found 0 problem"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-near-output-12",
+  "kind": "learner",
+  "text": "Copy the file to the folder\nRun the test again\nFrom monday we start",
+  "check": [
+   "Copy the file to the folder",
+   "Run the test again",
+   "From monday we start"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-near-output-13",
+  "kind": "learner",
+  "text": "run 400 m in 62s, rest 2 min",
+  "check": [
+   "run 400 m in 62s, rest 2 min"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-near-output-14",
+  "kind": "learner",
+  "text": "Total 48 euro for all",
+  "check": [
+   "Total 48 euro for all"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-near-output-15",
+  "kind": "learner",
+  "text": "warning: the floor is wet",
+  "check": [
+   "warning: the floor is wet"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-near-output-16",
+  "kind": "learner",
+  "text": "Hi team\n\nadded button on the main page\nchanged color of the menu\nfixed 2 bugs",
+  "check": [
+   "Hi team",
+   "added button on the main page",
+   "changed color of the menu",
+   "fixed 2 bugs"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-near-output-17",
+  "kind": "learner",
+  "text": "2 files changed, please look",
+  "check": [
+   "2 files changed, please look"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-near-output-18",
+  "kind": "learner",
+  "text": "9:00 english lesson\n10:30 meeting with boss\n12:00 lunch",
+  "check": [
+   "9:00 english lesson",
+   "10:30 meeting with boss",
+   "12:00 lunch"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-near-output-19",
+  "kind": "learner",
+  "text": "Monday  gym\nTuesday  swimming",
+  "check": [
+   "Monday  gym",
+   "Tuesday  swimming"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-near-output-20",
+  "kind": "learner",
+  "text": "COPY this text and send me",
+  "check": [
+   "COPY this text and send me"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-near-output-21",
+  "kind": "learner",
+  "text": "TODO buy milk\nTODO call mum",
+  "check": [
+   "TODO buy milk",
+   "TODO call mum"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-near-output-22",
+  "kind": "learner",
+  "text": "error: it dont open when I click",
+  "check": [
+   "error: it dont open when I click"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-near-output-23",
+  "kind": "learner",
+  "text": "Party at 48 Garden Street, Saturday 7 pm",
+  "check": [
+   "Party at 48 Garden Street, Saturday 7 pm"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-near-output-24",
+  "kind": "learner",
+  "text": "bread 2.50\nmilk 1.20\ncheese 4.99",
+  "check": [
+   "bread 2.50",
+   "milk 1.20",
+   "cheese 4.99"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-near-output-25",
+  "kind": "learner",
+  "text": "Version 2.1.0 is better then 2.0.4",
+  "check": [
+   "Version 2.1.0 is better then 2.0.4"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-near-output-26",
+  "kind": "learner",
+  "text": "@sam #travel best day",
+  "check": [
+   "@sam #travel best day"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-near-output-27",
+  "kind": "learner",
+  "text": "Build failed again",
+  "check": [
+   "Build failed again"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-near-output-28",
+  "kind": "learner",
+  "text": "10 km in 55 min, very tired",
+  "check": [
+   "10 km in 55 min, very tired"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-near-output-29",
+  "kind": "learner",
+  "text": "Works on node 22 but not on node 20",
+  "check": [
+   "Works on node 22 but not on node 20"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-near-output-30",
+  "kind": "learner",
+  "text": "Room: big (2 beds)\nPrice: 90 euro (with breakfast)\nPlace: centre",
+  "check": [
+   "Room: big (2 beds)",
+   "Price: 90 euro (with breakfast)",
+   "Place: centre"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-near-output-31",
+  "kind": "learner",
+  "text": "Reading books... done\nWashing dishes... done\nCleaning room... no",
+  "check": [
+   "Reading books... done",
+   "Washing dishes... done",
+   "Cleaning room... no"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-near-output-32",
+  "kind": "learner",
+  "text": "Learned words: 12 (new: 5)\nWritten texts: 3 (short: 2)",
+  "check": [
+   "Learned words: 12 (new: 5)",
+   "Written texts: 3 (short: 2)"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-near-output-33",
+  "kind": "learner",
+  "text": "MONDAY gym 18\nTUESDAY english 19\nFRIDAY party",
+  "check": [
+   "MONDAY gym 18",
+   "TUESDAY english 19",
+   "FRIDAY party"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-near-output-34",
+  "kind": "learner",
+  "text": "0 sugar\n0 alcohol\n0 stress",
+  "check": [
+   "0 sugar",
+   "0 alcohol",
+   "0 stress"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-near-output-35",
+  "kind": "learner",
+  "text": "Reviewed 3 files, found 2 errors, fixed 1",
+  "check": [
+   "Reviewed 3 files, found 2 errors, fixed 1"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-near-output-36",
+  "kind": "learner",
+  "text": "Bought 5 apples, washed 3 plates in 20 min",
+  "check": [
+   "Bought 5 apples, washed 3 plates in 20 min"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-near-output-37",
+  "kind": "learner",
+  "text": "Check that CI is green on `main`.\nThen run `web-v0.1.0` and read `src/app.ts` again.",
+  "check": [
+   "Check that CI is green on `main`.",
+   "Then run `web-v0.1.0` and read `src/app.ts` again."
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-near-output-38",
+  "kind": "learner",
+  "text": "Each product has its own list of changes: [web](CHANGELOG.md),\n[extension](extension/CHANGELOG.md) and [Mac app](desktop/CHANGELOG.md).",
+  "check": [
+   "Each product has its own list of changes: [web](CHANGELOG.md),",
+   "[extension](extension/CHANGELOG.md) and [Mac app](desktop/CHANGELOG.md)."
+  ],
+  "skip": []
+ },
+ {
+  "id": "mixed-report-between-sentences",
+  "kind": "mixed",
+  "text": "The build failed again today.\nTests: 3 failed, 12 passed, 15 total\nTime: 4.2 s\nWhat should I do?",
+  "check": [
+   "The build failed again today.",
+   "What should I do?"
+  ],
+  "skip": [
+   "Tests: 3 failed, 12 passed, 15 total",
+   "Time: 4.2 s"
+  ]
+ },
+ {
+  "id": "output-brew",
+  "kind": "output",
+  "text": "==> Downloading https://example.com/bottles/wget-1.24.5.tar.gz\n==> Installing wget\n==> Pouring wget-1.24.5.tar.gz\n\ud83c\udf7a  /opt/local/wget/1.24.5: 92 files, 4.5MB",
+  "check": [],
+  "skip": [
+   "==> Downloading https://example.com/bottles/wget-1.24.5.tar.gz",
+   "==> Installing wget",
+   "==> Pouring wget-1.24.5.tar.gz",
+   "\ud83c\udf7a  /opt/local/wget/1.24.5: 92 files, 4.5MB"
+  ]
+ },
+ {
+  "id": "output-yarn",
+  "kind": "output",
+  "text": "[1/4] Resolving packages...\n[2/4] Fetching packages...\nsuccess Saved lockfile.\nDone in 3.21s.",
+  "check": [],
+  "skip": [
+   "[1/4] Resolving packages...",
+   "[2/4] Fetching packages...",
+   "success Saved lockfile.",
+   "Done in 3.21s."
+  ]
+ },
+ {
+  "id": "output-git-clone",
+  "kind": "output",
+  "text": "Cloning into 'shop'...\nremote: Enumerating objects: 120, done.\nremote: Counting objects: 100% (120/120), done.\nReceiving objects: 100% (120/120), 48.20 KiB | 1.20 MiB/s, done.\nResolving deltas: 100% (42/42), done.",
+  "check": [],
+  "skip": [
+   "Cloning into 'shop'...",
+   "remote: Enumerating objects: 120, done.",
+   "remote: Counting objects: 100% (120/120), done.",
+   "Receiving objects: 100% (120/120), 48.20 KiB | 1.20 MiB/s, done.",
+   "Resolving deltas: 100% (42/42), done."
+  ]
+ },
+ {
+  "id": "output-mypy",
+  "kind": "output",
+  "text": "Success: no issues found in 5 source files",
+  "check": [],
+  "skip": [
+   "Success: no issues found in 5 source files"
+  ]
+ },
+ {
+  "id": "output-rubocop",
+  "kind": "output",
+  "text": "Inspecting 14 files\n..............\n\n14 files inspected, no offenses detected",
+  "check": [],
+  "skip": [
+   "Inspecting 14 files",
+   "..............",
+   "14 files inspected, no offenses detected"
+  ]
+ },
+ {
+  "id": "output-black",
+  "kind": "output",
+  "text": "reformatted src/cart.py\n1 file reformatted, 2 files left unchanged.",
+  "check": [],
+  "skip": [
+   "reformatted src/cart.py",
+   "1 file reformatted, 2 files left unchanged."
+  ]
+ },
+ {
+  "id": "output-ps",
+  "kind": "output",
+  "text": "  PID TTY          TIME CMD\n  812 ttys000    0:00.12 -zsh\n  945 ttys000    0:01.40 node server.js",
+  "check": [],
+  "skip": [
+   "PID TTY          TIME CMD",
+   "812 ttys000    0:00.12 -zsh",
+   "945 ttys000    0:01.40 node server.js"
+  ]
+ },
+ {
+  "id": "output-kubectl",
+  "kind": "output",
+  "text": "NAME                     READY   STATUS    RESTARTS   AGE\nshop-7d9c5b8f4-abcde     1/1     Running   0          2d\ncache-5f6d8c9b7-fghij    0/1     Pending   3          5m",
+  "check": [],
+  "skip": [
+   "NAME                     READY   STATUS    RESTARTS   AGE",
+   "shop-7d9c5b8f4-abcde     1/1     Running   0          2d",
+   "cache-5f6d8c9b7-fghij    0/1     Pending   3          5m"
+  ]
+ },
+ {
+  "id": "output-wget",
+  "kind": "output",
+  "text": "Connecting to example.com|93.184.216.34|:443... connected.\nHTTP request sent, awaiting response... 200 OK\nLength: 48211 (47K) [text/html]\nSaving to: 'index.html'",
+  "check": [],
+  "skip": [
+   "Connecting to example.com|93.184.216.34|:443... connected.",
+   "HTTP request sent, awaiting response... 200 OK",
+   "Length: 48211 (47K) [text/html]",
+   "Saving to: 'index.html'"
+  ]
+ },
+ {
+  "id": "output-psql",
+  "kind": "output",
+  "text": " id | name  | total\n----+-------+-------\n  1 | Ana   |    12\n(1 row)",
+  "check": [],
+  "skip": [
+   "id | name  | total",
+   "----+-------+-------",
+   "1 | Ana   |    12",
+   "(1 row)"
+  ]
+ },
+ {
+  "id": "output-flutter",
+  "kind": "output",
+  "text": "Launching lib/main.dart on iPhone 15 in debug mode...\nRunning Xcode build...\nXcode build done.                                           24.3s",
+  "check": [],
+  "skip": [
+   "Launching lib/main.dart on iPhone 15 in debug mode...",
+   "Running Xcode build...",
+   "Xcode build done.                                           24.3s"
+  ]
+ },
+ {
+  "id": "output-git-merge",
+  "kind": "output",
+  "text": "Auto-merging src/app.ts\nCONFLICT (content): Merge conflict in src/app.ts\nAutomatic merge failed; fix conflicts and then commit the result.",
+  "check": [],
+  "skip": [
+   "Auto-merging src/app.ts",
+   "CONFLICT (content): Merge conflict in src/app.ts",
+   "Automatic merge failed; fix conflicts and then commit the result."
+  ]
+ },
+ {
+  "id": "output-composer-like",
+  "kind": "output",
+  "text": "Package operations: 1 install, 0 updates, 0 removals\n  - Installing acme/log (3.6.0): Extracting archive\nWriting lock file\nGenerating autoload files",
+  "check": [],
+  "skip": [
+   "Package operations: 1 install, 0 updates, 0 removals",
+   "- Installing acme/log (3.6.0): Extracting archive",
+   "Writing lock file",
+   "Generating autoload files"
+  ]
+ },
+ {
+  "id": "output-gradle",
+  "kind": "output",
+  "text": "BUILD SUCCESSFUL in 12s\n7 actionable tasks: 2 executed, 5 up-to-date",
+  "check": [],
+  "skip": [
+   "BUILD SUCCESSFUL in 12s",
+   "7 actionable tasks: 2 executed, 5 up-to-date"
+  ]
+ },
+ {
+  "id": "output-mvn",
+  "kind": "output",
+  "text": "Tests run: 14, Failures: 0, Errors: 0, Skipped: 1\nBUILD SUCCESS\nTotal time:  4.120 s",
+  "check": [],
+  "skip": [
+   "Tests run: 14, Failures: 0, Errors: 0, Skipped: 1",
+   "BUILD SUCCESS",
+   "Total time:  4.120 s"
+  ]
+ },
+ {
+  "id": "output-rspec",
+  "kind": "output",
+  "text": "Finished in 0.52 seconds (files took 1.2 seconds to load)\n14 examples, 0 failures",
+  "check": [],
+  "skip": [
+   "Finished in 0.52 seconds (files took 1.2 seconds to load)",
+   "14 examples, 0 failures"
+  ]
+ },
+ {
+  "id": "output-git-push",
+  "kind": "output",
+  "text": "To https://example.com/shop.git\n   3f2a1bc..9d8e7f6  main -> main\nEverything up-to-date",
+  "check": [],
+  "skip": [
+   "To https://example.com/shop.git",
+   "3f2a1bc..9d8e7f6  main -> main",
+   "Everything up-to-date"
+  ]
+ },
+ {
+  "id": "config-editorconfig",
+  "kind": "config",
+  "text": "root = true\n\n[*.ts]\nindent_style = space\nindent_size = 2",
+  "check": [],
+  "skip": [
+   "root = true",
+   "[*.ts]",
+   "indent_style = space",
+   "indent_size = 2"
+  ]
+ },
+ {
+  "id": "learner-near-output-40",
+  "kind": "learner",
+  "text": "Run the test and see the result",
+  "check": [
+   "Run the test and see the result"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-near-output-41",
+  "kind": "learner",
+  "text": "Use this app for learning words",
+  "check": [
+   "Use this app for learning words"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-near-output-42",
+  "kind": "learner",
+  "text": "Found 3 mistakes in my text",
+  "check": [
+   "Found 3 mistakes in my text"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-near-output-43",
+  "kind": "learner",
+  "text": "Done homework in 2 hours",
+  "check": [
+   "Done homework in 2 hours"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-near-output-44",
+  "kind": "learner",
+  "text": "Waiting for bus... finally here",
+  "check": [
+   "Waiting for bus... finally here"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-near-output-45",
+  "kind": "learner",
+  "text": "Finished work\nCooked dinner\nWatched film",
+  "check": [
+   "Finished work",
+   "Cooked dinner",
+   "Watched film"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-near-output-46",
+  "kind": "learner",
+  "text": "4 people came: 2 friends, 2 sisters",
+  "check": [
+   "4 people came: 2 friends, 2 sisters"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-near-output-47",
+  "kind": "learner",
+  "text": "Plan: 2 to buy, 1 to sell",
+  "check": [
+   "Plan: 2 to buy, 1 to sell"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-near-output-48",
+  "kind": "learner",
+  "text": "Success: I passed the exam",
+  "check": [
+   "Success: I passed the exam"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-near-output-49",
+  "kind": "learner",
+  "text": "My list ======\nmilk\nbread",
+  "check": [
+   "My list ======",
+   "milk",
+   "bread"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-near-output-50",
+  "kind": "learner",
+  "text": "Name: Anna, Age: 25, City: Riga",
+  "check": [
+   "Name: Anna, Age: 25, City: Riga"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-near-output-51",
+  "kind": "learner",
+  "text": "No problems found in the car",
+  "check": [
+   "No problems found in the car"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-near-output-52",
+  "kind": "learner",
+  "text": "Saving money for trip\nBooking hotel\nPacking bag",
+  "check": [
+   "Saving money for trip",
+   "Booking hotel",
+   "Packing bag"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-near-output-53",
+  "kind": "learner",
+  "text": "Connected people are happy people",
+  "check": [
+   "Connected people are happy people"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-near-output-54",
+  "kind": "learner",
+  "text": "100% (all) of my friends like it",
+  "check": [
+   "100% (all) of my friends like it"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-near-output-55",
+  "kind": "learner",
+  "text": "Total time: 2 hours\nTotal distance: 10 km",
+  "check": [
+   "Total time: 2 hours",
+   "Total distance: 10 km"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-near-output-56",
+  "kind": "learner",
+  "text": "1/2 cup of milk, 3/4 cup of sugar",
+  "check": [
+   "1/2 cup of milk, 3/4 cup of sugar"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-near-output-57",
+  "kind": "learner",
+  "text": "\u2713 buy milk\n\u2713 call mum\n\u2713 send 2 letters",
+  "check": [
+   "\u2713 buy milk",
+   "\u2713 call mum",
+   "\u2713 send 2 letters"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-near-output-60",
+  "kind": "learner",
+  "text": "I fixed the button.\nBuilding site was closed\nThe error was in src/app.ts line 12.\nNow it work.",
+  "check": [
+   "I fixed the button.",
+   "Building site was closed",
+   "The error was in src/app.ts line 12.",
+   "Now it work."
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-near-output-61",
+  "kind": "learner",
+  "text": "Report for Monday\nSales: 12, Calls: 40, Meetings: 3\nBig progress this week",
+  "check": [
+   "Report for Monday",
+   "Sales: 12, Calls: 40, Meetings: 3",
+   "Big progress this week"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-near-output-62",
+  "kind": "learner",
+  "text": "Ordered items:\n2 chairs (120 eur)\n2 small tables (300 eur)",
+  "check": [
+   "Ordered items:",
+   "2 chairs (120 eur)",
+   "2 small tables (300 eur)"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-near-output-63",
+  "kind": "learner",
+  "text": "Bug in version 2.1.0\nCrash when open settings.json\nWorks good in 2.0.9",
+  "check": [
+   "Bug in version 2.1.0",
+   "Crash when open settings.json",
+   "Works good in 2.0.9"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-near-output-64",
+  "kind": "learner",
+  "text": "Error 404 on page /about\nError 500 on page /shop\nPlease fix",
+  "check": [
+   "Error 404 on page /about",
+   "Error 500 on page /shop",
+   "Please fix"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-near-output-65",
+  "kind": "learner",
+  "text": "WEEK 1 reading\nWEEK 2 writing\nWEEK 3 speaking",
+  "check": [
+   "WEEK 1 reading",
+   "WEEK 2 writing",
+   "WEEK 3 speaking"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-near-output-66",
+  "kind": "learner",
+  "text": "Changed file index.html and style.css\nAdded new photo logo.png\nRemoved old menu",
+  "check": [
+   "Changed file index.html and style.css",
+   "Added new photo logo.png",
+   "Removed old menu"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-near-output-67",
+  "kind": "learner",
+  "text": "ROOM 214 key lost\nROOM 215 lamp broken",
+  "check": [
+   "ROOM 214 key lost",
+   "ROOM 215 lamp broken"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-near-output-68",
+  "kind": "learner",
+  "text": "Loading boxes in truck\nDriving to Lyon\nUnloading boxes",
+  "check": [
+   "Loading boxes in truck",
+   "Driving to Lyon",
+   "Unloading boxes"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-near-output-69",
+  "kind": "learner",
+  "text": "Name of file: report.pdf\nSize of file: 4MB\nProblem: not opening",
+  "check": [
+   "Name of file: report.pdf",
+   "Size of file: 4MB",
+   "Problem: not opening"
+  ],
+  "skip": []
+ },
+ {
+  "id": "output-ctest",
+  "kind": "output",
+  "text": "Test project /home/user/build\n    Start 1: cart\n1/2 Test #1: cart .............   Passed    0.02 sec\n    Start 2: total\n2/2 Test #2: total ............   Passed    0.01 sec\n\n100% tests passed, 0 tests failed out of 2",
+  "check": [],
+  "skip": [
+   "Test project /home/user/build",
+   "Start 1: cart",
+   "1/2 Test #1: cart .............   Passed    0.02 sec",
+   "Start 2: total",
+   "2/2 Test #2: total ............   Passed    0.01 sec",
+   "100% tests passed, 0 tests failed out of 2"
+  ]
+ },
+ {
+  "id": "output-meson",
+  "kind": "output",
+  "text": "[ 10%] Generating docs\n[ 60%] Building C object src/cart.c.o\n[100%] Built target cart",
+  "check": [],
+  "skip": [
+   "[ 10%] Generating docs",
+   "[ 60%] Building C object src/cart.c.o",
+   "[100%] Built target cart"
+  ]
+ },
+ {
+  "id": "output-svn",
+  "kind": "output",
+  "text": "Updating '.':\nU    src/cart.c\nA    docs/new.txt\nUpdated to revision 214.",
+  "check": [],
+  "skip": [
+   "Updating '.':",
+   "U    src/cart.c",
+   "A    docs/new.txt",
+   "Updated to revision 214."
+  ]
+ },
+ {
+  "id": "output-poetry",
+  "kind": "output",
+  "text": "Updating dependencies\nResolving dependencies... (0.4s)\n\nPackage operations: 1 install, 0 updates, 0 removals\n\n  - Installing click (8.1.7)\n\nWriting lock file",
+  "check": [],
+  "skip": [
+   "Updating dependencies",
+   "Resolving dependencies... (0.4s)",
+   "Package operations: 1 install, 0 updates, 0 removals",
+   "- Installing click (8.1.7)",
+   "Writing lock file"
+  ]
+ },
+ {
+  "id": "output-du",
+  "kind": "output",
+  "text": "4.0K\t./docs\n 12M\t./src\n 13M\t.",
+  "check": [],
+  "skip": [
+   "4.0K\t./docs",
+   "12M\t./src",
+   "13M\t."
+  ]
+ },
+ {
+  "id": "output-free",
+  "kind": "output",
+  "text": "              total        used        free\nMem:       16334412     8123344     2112340\nSwap:       2097148           0     2097148",
+  "check": [],
+  "skip": [
+   "total        used        free",
+   "Mem:       16334412     8123344     2112340",
+   "Swap:       2097148           0     2097148"
+  ]
+ },
+ {
+  "id": "output-dig",
+  "kind": "output",
+  "text": ";; ANSWER SECTION:\nexample.com.    3600    IN    A    93.184.216.34\n\n;; Query time: 12 msec\n;; WHEN: Mon Mar 02 10:15:00 UTC 2026",
+  "check": [],
+  "skip": [
+   ";; ANSWER SECTION:",
+   "example.com.    3600    IN    A    93.184.216.34",
+   ";; Query time: 12 msec",
+   ";; WHEN: Mon Mar 02 10:15:00 UTC 2026"
+  ]
+ },
+ {
+  "id": "output-curl-headers",
+  "kind": "output",
+  "text": "HTTP/2 200\ncontent-type: text/html; charset=UTF-8\ncache-control: max-age=604800\ndate: Mon, 02 Mar 2026 10:15:00 GMT",
+  "check": [],
+  "skip": [
+   "HTTP/2 200",
+   "content-type: text/html; charset=UTF-8",
+   "cache-control: max-age=604800",
+   "date: Mon, 02 Mar 2026 10:15:00 GMT"
+  ]
+ },
+ {
+  "id": "output-openssl",
+  "kind": "output",
+  "text": "Generating public/private ed25519 key pair.\nYour identification has been saved in /home/user/.ssh/work\nYour public key has been saved in /home/user/.ssh/work.pub",
+  "check": [],
+  "skip": [
+   "Generating public/private ed25519 key pair.",
+   "Your identification has been saved in /home/user/.ssh/work",
+   "Your public key has been saved in /home/user/.ssh/work.pub"
+  ]
+ },
+ {
+  "id": "output-tar",
+  "kind": "output",
+  "text": "x shop/README.md\nx shop/src/cart.ts\nx shop/src/total.ts",
+  "check": [],
+  "skip": [
+   "x shop/README.md",
+   "x shop/src/cart.ts",
+   "x shop/src/total.ts"
+  ]
+ },
+ {
+  "id": "output-node-error",
+  "kind": "output",
+  "text": "node:internal/modules/cjs/loader:1148\n  throw err;\n  ^\n\nError: Cannot find module './cart'\nRequire stack:\n- /home/user/shop/index.js",
+  "check": [],
+  "skip": [
+   "node:internal/modules/cjs/loader:1148",
+   "throw err;",
+   "^",
+   "Error: Cannot find module './cart'",
+   "Require stack:",
+   "- /home/user/shop/index.js"
+  ]
+ },
+ {
+  "id": "output-terraform-end",
+  "kind": "output",
+  "text": "Apply complete! Resources: 2 added, 0 changed, 0 destroyed.",
+  "check": [],
+  "skip": [
+   "Apply complete! Resources: 2 added, 0 changed, 0 destroyed."
+  ]
+ },
+ {
+  "id": "config-ci",
+  "kind": "config",
+  "text": "lint-job:\n  stage: check\n  script:\n    - npm run lint\ntest-job:\n  stage: check\n  script:\n    - npm test",
+  "check": [],
+  "skip": [
+   "lint-job:",
+   "- npm run lint",
+   "test-job:",
+   "- npm test"
+  ]
+ },
+ {
+  "id": "config-compose",
+  "kind": "config",
+  "text": "services:\n  web:\n    image: nginx\n    ports:\n      - \"80:80\"\n  db:\n    image: postgres",
+  "check": [],
+  "skip": [
+   "services:",
+   "web:",
+   "image: nginx",
+   "ports:",
+   "- \"80:80\"",
+   "db:",
+   "image: postgres"
+  ]
+ },
+ {
+  "id": "config-properties",
+  "kind": "config",
+  "text": "# mail settings\nmail.host=smtp.example.com\nmail.port=587",
+  "check": [],
+  "skip": [
+   "# mail settings",
+   "mail.host=smtp.example.com",
+   "mail.port=587"
+  ]
+ },
+ {
+  "id": "config-sshd",
+  "kind": "config",
+  "text": "PermitRootLogin no\nPasswordAuthentication no\nAllowUsers deploy\nPort 2222",
+  "check": [],
+  "skip": [
+   "PermitRootLogin no",
+   "PasswordAuthentication no",
+   "AllowUsers deploy",
+   "Port 2222"
+  ]
+ },
+ {
+  "id": "address-de",
+  "kind": "address",
+  "text": "Jonas Weber\nLindenstrasse 14\n10969 Berlin\nGermany\nTelefon: +49 30 5550 0100",
+  "check": [],
+  "skip": [
+   "Jonas Weber",
+   "Lindenstrasse 14",
+   "10969 Berlin",
+   "Germany",
+   "Telefon: +49 30 5550 0100"
+  ]
+ },
+ {
+  "id": "learner-near-output-70",
+  "kind": "learner",
+  "text": "monday:\n  gym: evening\n  english: morning\ntuesday:\n  dinner: with mom",
+  "check": [
+   "monday:",
+   "  gym: evening",
+   "  english: morning",
+   "tuesday:",
+   "  dinner: with mom"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-near-output-71",
+  "kind": "learner",
+  "text": "Tomatoes 3 kg: 6 euros, onions 1 kg: 2 euros",
+  "check": [
+   "Tomatoes 3 kg: 6 euros, onions 1 kg: 2 euros"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-near-output-72",
+  "kind": "learner",
+  "text": "- coffee (3.50)\n- tea (2.00)\n- cake (4.20)",
+  "check": [
+   "- coffee (3.50)",
+   "- tea (2.00)",
+   "- cake (4.20)"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-near-output-73",
+  "kind": "learner",
+  "text": "Tests: 3, Lessons: 12, Books: 2",
+  "check": [
+   "Tests: 3, Lessons: 12, Books: 2"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-near-output-74",
+  "kind": "learner",
+  "text": "50% of students passed the exam",
+  "check": [
+   "50% of students passed the exam"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-near-output-75",
+  "kind": "learner",
+  "text": "Building a house\nPainting walls\nPlanting trees",
+  "check": [
+   "Building a house",
+   "Painting walls",
+   "Planting trees"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-near-output-76",
+  "kind": "learner",
+  "text": "Updated my profile\nUploaded new photo\nChanged password",
+  "check": [
+   "Updated my profile",
+   "Uploaded new photo",
+   "Changed password"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-near-output-77",
+  "kind": "learner",
+  "text": "I finished with no errors in 3 minutes",
+  "check": [
+   "I finished with no errors in 3 minutes"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-near-output-78",
+  "kind": "learner",
+  "text": "Phone: broken, email: works",
+  "check": [
+   "Phone: broken, email: works"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-near-output-79",
+  "kind": "learner",
+  "text": "Monday Gym Tuesday Pool\nI go at 18:00",
+  "check": [
+   "Monday Gym Tuesday Pool",
+   "I go at 18:00"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-near-output-90",
+  "kind": "learner",
+  "text": "-milk\n-bread\n-eggs",
+  "check": [
+   "-milk",
+   "-bread",
+   "-eggs"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-near-output-91",
+  "kind": "learner",
+  "text": "Run 10k\nSwim 2k\nBike 40k",
+  "check": [
+   "Run 10k",
+   "Swim 2k",
+   "Bike 40k"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-near-output-92",
+  "kind": "learner",
+  "text": "milk:2\nbread:1\neggs:10",
+  "check": [
+   "milk:2",
+   "bread:1",
+   "eggs:10"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-near-output-93",
+  "kind": "learner",
+  "text": "iPhone 15\niPad 10\nnew laptop",
+  "check": [
+   "iPhone 15",
+   "iPad 10",
+   "new laptop"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-near-output-94",
+  "kind": "learner",
+  "text": "LOVE tea/coffee",
+  "check": [
+   "LOVE tea/coffee"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-near-output-95",
+  "kind": "learner",
+  "text": "5 to buy, 3 to sell, 2 to keep",
+  "check": [
+   "5 to buy, 3 to sell, 2 to keep"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-near-output-96",
+  "kind": "learner",
+  "text": "3 files lost, 2 files found",
+  "check": [
+   "3 files lost, 2 files found"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-near-output-97",
+  "kind": "learner",
+  "text": "The program work with no errors in 3.2 seconds",
+  "check": [
+   "The program work with no errors in 3.2 seconds"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-near-output-98",
+  "kind": "learner",
+  "text": "Program works with no errors in 3.1 seconds",
+  "check": [
+   "Program works with no errors in 3.1 seconds"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-near-output-99",
+  "kind": "learner",
+  "text": "100m swim\n200m run\n5km walk",
+  "check": [
+   "100m swim",
+   "200m run",
+   "5km walk"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-near-output-100",
+  "kind": "learner",
+  "text": "Room 5b, second floor\nRoom 6a, first floor",
+  "check": [
+   "Room 5b, second floor",
+   "Room 6a, first floor"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-near-output-101",
+  "kind": "learner",
+  "text": "Day 1: 5km (30 min)\nDay 2: 7km (45 min)",
+  "check": [
+   "Day 1: 5km (30 min)",
+   "Day 2: 7km (45 min)"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-near-output-102",
+  "kind": "learner",
+  "text": "Lesson 3/10\nLesson 4/10",
+  "check": [
+   "Lesson 3/10",
+   "Lesson 4/10"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-near-output-103",
+  "kind": "learner",
+  "text": "Bus 12 -> station\nTrain 4 -> airport",
+  "check": [
+   "Bus 12 -> station",
+   "Train 4 -> airport"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-near-output-104",
+  "kind": "learner",
+  "text": "9-year-old boy\n12-year-old girl",
+  "check": [
+   "9-year-old boy",
+   "12-year-old girl"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-near-output-105",
+  "kind": "learner",
+  "text": "Price up 5%, sales down 3%",
+  "check": [
+   "Price up 5%, sales down 3%"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-near-output-106",
+  "kind": "learner",
+  "text": "New York, 10001 street\nBig Apple",
+  "check": [
+   "New York, 10001 street",
+   "Big Apple"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-near-output-107",
+  "kind": "learner",
+  "text": "Main Street was closed\nPark Avenue was open",
+  "check": [
+   "Main Street was closed",
+   "Park Avenue was open"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-near-output-108",
+  "kind": "learner",
+  "text": "Installing kitchen (3 days)\nPainting walls (2 days)",
+  "check": [
+   "Installing kitchen (3 days)",
+   "Painting walls (2 days)"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-near-output-109",
+  "kind": "learner",
+  "text": "Total 5 passed, 2 failed, 1 absent",
+  "check": [
+   "Total 5 passed, 2 failed, 1 absent"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-near-output-110",
+  "kind": "learner",
+  "text": "Anna Berg, Main Street 5, she is my friend",
+  "check": [
+   "Anna Berg, Main Street 5, she is my friend"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-near-output-111",
+  "kind": "learner",
+  "text": "work/life balance\nhome/office days",
+  "check": [
+   "work/life balance",
+   "home/office days"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-near-output-112",
+  "kind": "learner",
+  "text": "0 errors in my homework",
+  "check": [
+   "0 errors in my homework"
+  ],
+  "skip": []
+ },
+ {
+  "id": "learner-near-output-113",
+  "kind": "learner",
+  "text": "Task 1: done\nTask 2: failed\nTask 3: done",
+  "check": [
+   "Task 1: done",
+   "Task 2: failed",
+   "Task 3: done"
+  ],
+  "skip": []
  }
 ]

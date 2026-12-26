@@ -7,9 +7,10 @@
 // learn follow the same answer. No model takes part in it.
 // Runtime imports stay relative: the desktop build has no "@/" alias.
 import { BASE_CHECK_LANGUAGE, CHECK_LANGUAGES, DEFAULT_CHECK_LANGUAGES, readLanguage, type Reading } from "./check-languages";
+import { inlineItems, type TextRange } from "./inline-items";
 import { keepsAnswers } from "./remembered";
 import { splitSentences, type Sentence } from "./text";
-import { foreignBlocks, inlineItems, type TextRange } from "./text-blocks";
+import { foreignBlocks } from "./text-blocks";
 
 type Part = {
   sentence: Sentence;

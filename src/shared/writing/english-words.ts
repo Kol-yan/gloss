@@ -38,6 +38,7 @@ const EVERYDAY = words(`
   sold cheap expensive forgot forget forgotten remember bring brought catch caught teach taught fly flew swim swam sing sang dance
   yours ours theirs myself yourself himself herself itself ourselves themselves nobody somebody anybody everybody anyone anywhere
   somewhere nowhere everywhere whenever wherever whatever though although however therefore
+  cake cakes cookie cookies kg km euro euros dollar dollars eur usd pcs
   merry christmas easter hahaha haha tasty delicious lovely amazing perfect
   wat goed teh becouse becuse becaus wich thier recieve alot dosent wasent havent hasnt couldnt wouldnt shouldnt werent
 `);
@@ -51,6 +52,7 @@ const SHARED = words(`
   super bus film sport park bank bar pub ja nu to pa ta tu ya da on ona ale jest via ultra bank student album format minute moment
   route page pages train important art long grand son sons main point points tout sur pour mine jeans chat but
   sang dance fin mit wer rat rot gift not fast war bald tag wand hell arm den man must kan har var vara bra
+  kg km euro euros eur usd pcs
   wat tak jak kind pan pani most pod bez ale lot dam den nad kolo problem makan air
 `);
 

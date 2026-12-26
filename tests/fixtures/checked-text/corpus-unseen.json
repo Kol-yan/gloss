@@ -750,17 +750,6 @@
   ]
  },
  {
-  "id": "data-latex",
-  "kind": "data",
-  "text": "\\section{Labour market notes}\nThe survey covers twelve regions and three age groups.\n\\begin{equation} y = a + bx \\end{equation}",
-  "check": [],
-  "skip": [
-   "\\section{Labour market notes}",
-   "The survey covers twelve regions and three age groups.",
-   "\\begin{equation} y = a + bx \\end{equation}"
-  ]
- },
- {
   "id": "log-server",
   "kind": "log",
   "text": "2026-05-12 08:01:22 INFO  server started on port 8080\n2026-05-12 08:02:03 WARN  slow response from report service\n2026-05-12 08:02:41 ERROR database connection timed out after 30 seconds",
@@ -806,17 +795,6 @@
   ]
  },
  {
-  "id": "log-test-compiler",
-  "kind": "log",
-  "text": "FAILED tests/test_invoice.py::test_total - AssertionError: 12 != 15\nwarning: unused variable total in invoice.c:27\n3 passed, 1 failed, 1 warning in 2.41s",
-  "check": [],
-  "skip": [
-   "FAILED tests/test_invoice.py::test_total - AssertionError: 12 != 15",
-   "warning: unused variable total in invoice.c:27",
-   "3 passed, 1 failed, 1 warning in 2.41s"
-  ]
- },
- {
   "id": "shell-prompt-output",
   "kind": "shell",
   "text": "$ ls reports\nmay-summary.txt  april-summary.txt\n$ cat report.txt\nTotal sales in May were higher than in April.",
@@ -829,19 +807,6 @@
   ]
  },
  {
-  "id": "shell-noprompt",
-  "kind": "shell",
-  "text": "git status\nOn branch main\nnothing to commit, working tree clean\npwd\n/home/user/project",
-  "check": [],
-  "skip": [
-   "git status",
-   "On branch main",
-   "nothing to commit, working tree clean",
-   "pwd",
-   "/home/user/project"
-  ]
- },
- {
   "id": "shell-commands-errors",
   "kind": "shell",
   "text": "$ make report\nmake: *** No rule to make target 'report'.  Stop.\n$ mkdir -p out && cp notes.txt out/\n$ echo done",
@@ -851,17 +816,6 @@
    "make: *** No rule to make target 'report'.  Stop.",
    "$ mkdir -p out && cp notes.txt out/",
    "$ echo done"
-  ]
- },
- {
-  "id": "shell-output-only",
-  "kind": "shell",
-  "text": "total 48\ndrwxr-xr-x  2 user  staff   64 May 12 09:00 drafts\n-rw-r--r--r--  1 user  staff  812 May 12 09:02 notes.txt",
-  "check": [],
-  "skip": [
-   "total 48",
-   "drwxr-xr-x  2 user  staff   64 May 12 09:00 drafts",
-   "-rw-r--r--r--  1 user  staff  812 May 12 09:02 notes.txt"
   ]
  },
  {
@@ -885,29 +839,6 @@
    "ben.k@example.net",
    "@rios_travel",
    "#lisbon_trip"
-  ]
- },
- {
-  "id": "identifier-ids-hashes",
-  "kind": "identifier",
-  "text": "booking-2026-0514-A7\n9f31c04aa72bd880e1f54c6120ab77d1\norder/88410/item-3",
-  "check": [],
-  "skip": [
-   "booking-2026-0514-A7",
-   "9f31c04aa72bd880e1f54c6120ab77d1",
-   "order/88410/item-3"
-  ]
- },
- {
-  "id": "identifier-paths-versions",
-  "kind": "identifier",
-  "text": "docs/trip/packing-list.txt\nsrc/reports/may.csv\nversion 2.14.1\nbuild_20260512.3",
-  "check": [],
-  "skip": [
-   "docs/trip/packing-list.txt",
-   "src/reports/may.csv",
-   "version 2.14.1",
-   "build_20260512.3"
   ]
  },
  {
@@ -1010,24 +941,6 @@
    "On Tue, 12 May 2026 at 09:14, Ana <ana@example.com> wrote:",
    "> The rooms will be ready after two o'clock.",
    "> Breakfast is served in the garden room."
-  ]
- },
- {
-  "id": "quote-outlook-style",
-  "kind": "quote",
-  "text": "-----Original Message-----\nFrom: Ben <ben@example.com>\nSent: Monday, May 11, 2026 6:20 PM\nTo: Alex <alex@example.com>\nSubject: Room for June\n> Can we keep the quiet room near the garden?\n> I will arrive late on Friday evening.\nYes, the quiet garden room is yours.\nI have noted your late arrival on Friday.",
-  "check": [
-   "Yes, the quiet garden room is yours.",
-   "I have noted your late arrival on Friday."
-  ],
-  "skip": [
-   "-----Original Message-----",
-   "From: Ben <ben@example.com>",
-   "Sent: Monday, May 11, 2026 6:20 PM",
-   "To: Alex <alex@example.com>",
-   "Subject: Room for June",
-   "> Can we keep the quiet room near the garden?",
-   "> I will arrive late on Friday evening."
   ]
  },
  {

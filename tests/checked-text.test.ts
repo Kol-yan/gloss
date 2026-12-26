@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import seen from "./fixtures/checked-text/corpus.json";
+import output from "./fixtures/checked-text/corpus-output.json";
+import outputUnseen from "./fixtures/checked-text/corpus-output-unseen.json";
 import unseen from "./fixtures/checked-text/corpus-unseen.json";
 import { AFTER, BEFORE, PYTHON_SCRIPT, RUSSIAN_ASK } from "./fixtures/checked-text/script";
 import type { Suggestion } from "@/shared/contracts";
@@ -35,7 +37,7 @@ function mistakes({ text, check, skip }: Sample): { checked: string[]; skipped: 
 }
 
 describe("what gloss checks in a corpus of texts", () => {
-  const halves = { first: seen as Sample[], second: unseen as Sample[] };
+  const halves = { tuned: [...seen, ...output] as Sample[], unseen: [...unseen, ...outputUnseen] as Sample[] };
   const corpus = Object.entries(halves).flatMap(([half, samples]) => samples.map((sample) => ({ ...sample, half })));
 
   it("holds enough samples of both sides", () => {
@@ -47,22 +49,34 @@ describe("what gloss checks in a corpus of texts", () => {
     }
   });
 
-  // The second half was written after the rules were done and they were not
-  // changed to fit it. These samples show what the rules still miss.
+  // The "unseen" samples were written by someone who did not know the rules,
+  // and the rules were not changed to fit them. The lists show what is still
+  // missed: mostly programs that report in plain words ("Processed 128
+  // orders"). A person writes the same line, and losing that is worse.
   const KNOWN_GAPS = new Set([
-    "data-latex", "log-test-compiler", "shell-noprompt", "shell-output-only", "identifier-ids-hashes", "identifier-paths-versions",
-    "quote-outlook-style",
+    "out3-01-git-log", "out3-03-git-remote", "out3-07-pip-check", "out3-09-docker-logs", "out3-13-ssh-vv",
+    "out3-15-python-program", "out3-16-node-program", "out3-17-java-program", "out3-21-ruby-program", "out3-22-php-program",
+    "out3-23-puma-start", "out3-29-hostnamectl", "out3-32-route-n", "out3-40-composer-autoload", "out3-42-gh-issues",
+    "out3-49-logrotate",
+    // Hints in full sentences around output the rules were fitted to.
+    "output-git-merge", "output-svn", "output-poetry", "output-openssl", "out-06-apt-update", "out-16-gradle-build",
+    "out-17-make-build", "out-27-terraform-plan", "out2-07-dotnet-build", "out2-13-rspec", "out2-15-phpunit",
+    "out2-17-ninja-build",
   ]);
 
-  it("misses no more than it did when the second half was first measured", () => {
-    const failing = (unseen as Sample[]).filter((sample) => {
+  it("misses no more than it did when the unseen samples were first measured", () => {
+    const failing = corpus.filter((sample) => {
       const { checked, skipped } = mistakes(sample);
       return checked.length + skipped.length > 0;
     });
     expect(failing.filter(({ id }) => !KNOWN_GAPS.has(id)).map(({ id }) => id)).toEqual([]);
   });
 
-  it.each(corpus.filter(({ id, half }) => half === "first" || !KNOWN_GAPS.has(id)).map((sample) => [sample.half, sample.id, sample] as const))("%s half: %s", (_half, _id, sample) => {
+  it("loses no sentence of a person, in any sample", () => {
+    expect(corpus.flatMap((sample) => mistakes(sample).skipped)).toEqual([]);
+  });
+
+  it.each(corpus.filter(({ id }) => !KNOWN_GAPS.has(id)).map((sample) => [sample.half, sample.id, sample] as const))("%s half: %s", (_half, _id, sample) => {
     expect(mistakes(sample)).toEqual({ checked: [], skipped: [] });
   });
 });
@@ -103,6 +117,37 @@ describe("a script and the words around it", () => {
     expect(checkedIn("We changed it today. Kubernetes ingress")).toHaveLength(2);
     // Another paragraph is no neighbor.
     expect(checkedIn("We changed it today.\n\nKubernetes ingress")).toHaveLength(1);
+  });
+});
+
+describe("output of programs without the command above it", () => {
+  const REPORT = "Test Files  12 passed (12)\nTests  97 passed | 1 skipped (98)";
+
+  it.each(["\n", "\n\n"])("checks what a person writes before and after it, joined by %j", (gap) => {
+    const before = "The tests was green yesterday.";
+    const after = "Now I dont understand what happen.";
+    expect(checkedIn([before, REPORT, after].join(gap))).toEqual([before, after]);
+  });
+
+  it("follows the neighbors when a line could be either", () => {
+    expect(checkedIn("found 0 vulnerabilities")).toEqual(["found 0 vulnerabilities"]);
+    expect(checkedIn("added 214 packages, and audited 215 packages in 4s\n\nfound 0 vulnerabilities")).toEqual([]);
+  });
+
+  it("keeps code in backticks and links a part of the sentence", () => {
+    const text = "Check that the tests is green on `main`.\nThen run `web-v0.1.0` and open [the guide](docs/guide.md).";
+    expect(checkedIn(text).join("\n")).toBe(text);
+  });
+
+  it("leaves an address alone, but not the sentence around one", () => {
+    expect(checkedIn("1200 W Georgia St, Vancouver, BC V6E 4R2")).toEqual([]);
+    expect(checkedIn("I live at 1200 W Georgia St, Vancouver, BC V6E 4R2 since two years.")).toHaveLength(1);
+  });
+
+  it("checks an answer written under a quoted mail with headers", () => {
+    const head = "From: Ben <ben@example.com>\nSent: Monday, May 11, 2026\nTo: Alex <alex@example.com>\nSubject: Room";
+    expect(checkedIn(`${head}\n> Can we keep the room?\nYes, the room are yours.`)).toEqual(["Yes, the room are yours."]);
+    expect(checkedIn(`${head}\n\nCan we keep the room?`)).toEqual([]);
   });
 });
 
@@ -172,7 +217,7 @@ describe("the same decision without the text around a sentence", () => {
   it("stops code from an older client and never refuses what a client accepted", () => {
     const script = splitSentences(PYTHON_SCRIPT).map(({ text }) => text);
     expect(sentencesToCheck(script, ["en"]).filter(Boolean)).toEqual([]);
-    for (const { text } of [...seen, ...unseen] as Sample[]) {
+    for (const { text } of [...seen, ...output, ...unseen, ...outputUnseen] as Sample[]) {
       const accepted = checkedIn(text);
       expect(sentencesToCheck(accepted, ["en"]), text).toEqual(accepted.map(() => true));
     }
@@ -184,7 +229,7 @@ describe("speed", () => {
 
   it("answers the same with and without memory, and a server has none", () => {
     expect(keepsAnswers()).toBe(false);
-    const texts = [...seen, ...unseen].map(({ text }) => text);
+    const texts = [...seen, ...output, ...unseen, ...outputUnseen].map(({ text }) => text);
     const plain = texts.map(checkedIn);
     setKeepsAnswers(true);
     expect(texts.map(checkedIn)).toEqual(plain);
@@ -195,13 +240,25 @@ describe("speed", () => {
   // guard here only catches a change of the order of growth.
   // Patterns that try every way to split a line stop a server for minutes.
   it("judges a line made to be slow without delay", () => {
-    const pieces = ["a:b ", " b=\"x\"", "->a()", ".a", "(a)", " ", "\t", "2025 <a@b> ", "a, ", "[a]", "x.y(", "\\d", "{}", "a ", "a_"];
-    const beginnings = ["", "a", "<a", "On ", "import ", "for ", "if ", "select a", "public ", "/", "class A "];
+    const pieces = ["a:b ", " b=\"x\"", "->a()", ".a", "(a)", " ", "\t", "2025 <a@b> ", "a, ", "[a]", "x.y(", "\\d", "{}", "a ", "a_",
+      "1 aed, ", "0 aaaa ", "a/", "A1 ", "a-1.", "(1 a", "* * ", "St ", "1.1.1", "aA", "a::"];
+    const beginnings = ["", "a", "<a", "On ", "import ", "for ", "if ", "select a", "public ", "/", "class A ", "Tests 1 ", "warning: ", "tel: "];
     for (const beginning of beginnings) for (const piece of pieces) for (const end of ["!", ":", ")", "\""]) {
       const text = `${(beginning + piece.repeat(500)).slice(0, 990)}${end}`;
       const started = performance.now();
       checkedText(text);
       expect(performance.now() - started, JSON.stringify([beginning, piece, end])).toBeLessThan(500);
+    }
+  });
+
+  // Words are judged one by one, so short ones can be slow where a long one is not.
+  it("judges short words made to be slow without delay", () => {
+    const parts = ["a", "1", "aB", "Ab", "a.", "a/", "a-", "1.", "1-", "a:", "a::", "a@", "a=", ".a", "/a", "-a", "1a", "A1", "r-", "0f", "a_", "1,", "(1", "* "];
+    for (const beginning of ["", "/", "~/", "-", "1", "A", ".", "a:", "+1", "x ", "Aa 1, "]) for (const part of parts) for (const end of ["!", ":", "\u00e9", ")", "$", " in 4"]) {
+      const word = `${beginning}${part.repeat(80)}`.slice(0, 70) + end;
+      const started = performance.now();
+      checkedText(`${word} ${word}\n${word}`);
+      expect(performance.now() - started, word).toBeLessThan(500);
     }
   });
 

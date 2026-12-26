@@ -1,15 +1,15 @@
 // Finds the parts of a text that are not a person's own sentences: code, data,
-// logs, commands with their output, quoted mail, and small things inside a
-// sentence such as links, paths and `inline code`.
+// logs, commands with their output and quoted mail.
 //
 // A line is judged first, then its block. "Sure" lines have a form prose never
 // has. "Maybe" lines look a little like code; they count only next to a sure
 // line. So "return the book" is prose alone and code inside a script.
 // Runtime imports stay relative: the desktop build has no "@/" alias.
 import { englishWeight, isSentenceWord } from "./english-words";
+import type { TextRange } from "./inline-items";
+import { outputLines } from "./program-output";
 import { remembered } from "./remembered";
 
-export type TextRange = { start: number; end: number };
 type Line = TextRange & { text: string; indent: number };
 type Verdict = "prose" | "maybe" | "sure";
 
@@ -158,7 +158,7 @@ function judgeLine(text: string): Verdict {
   const assignment = ASSIGNMENT.exec(text);
   if (assignment && !prose.sentence) {
     const [, name, rest, before, after, value = ""] = assignment;
-    const wordy = !rest && englishWeight(name.toLowerCase()) > 0 && before && after && /^[\p{L} '\u2019.!?,-]+$/u.test(value);
+    const wordy = !rest && englishWeight(name.toLowerCase()) > 0 && before && after && /^[\p{L} '\u2019.!?,-]+$/u.test(value) && !/^(?:true|false|null)$/u.test(value);
     return wordy || value === "" ? "maybe" : "sure";
   }
   const marks = text.replace(STRING, "\"\"").replace(SMILEYS, "").match(MARKS)?.length ?? 0;
@@ -179,6 +179,8 @@ function markKeyed(lines: readonly Line[], verdicts: Verdict[]): void {
     let last = first;
     let keys = 0;
     let signs = 0;
+    // The same names again, further in: every entry of a list is built alike.
+    const inner = new Map<string, number>();
     for (; last < lines.length; last += 1) {
       const { text, indent } = lines[last];
       const keyed = text.length < 300 ? KEYED.exec(text) : null;
@@ -187,6 +189,12 @@ function markKeyed(lines: readonly Line[], verdicts: Verdict[]): void {
         const nested = !keyed[1] && lines[last + 1]?.text !== undefined && lines[last + 1].text !== ""
           && (lines[last + 1].indent > indent || lines[last + 1].text.startsWith("- "));
         if (nested || (keyed[1] && DATA_VALUE.test(keyed[1])) || /[_.]|\w-\w/u.test(text.slice(0, text.indexOf(":")))) signs += 1;
+        else if (indent > 0 && !/\S\s+[^#\s]\S*\s+\S/u.test(keyed[1] ?? "")) {
+          const name = text.slice(0, text.indexOf(":"));
+          const times = (inner.get(name) ?? 0) + 1;
+          inner.set(name, times);
+          if (times > 1) signs += times === 2 ? 2 : 1;
+        }
       } else if (!text || !(keys > 0 && (/^- \S+$/u.test(text) || (/^- /u.test(text) && indent > 0) || text.startsWith("# ")))) break;
     }
     if (keys >= 2 && signs * 2 >= keys && signs >= 2) for (let index = first; index < last; index += 1) verdicts[index] = "sure";
@@ -255,6 +263,15 @@ function markSpans(lines: readonly Line[], verdicts: Verdict[]): void {
     }
     while (index < close) verdicts[index += 1] = "sure";
   }
+}
+
+/** Text between two LaTeX commands, with no empty line around it, belongs to
+ * the document. Elsewhere a paragraph of an essay is a person's text. */
+function markLatex(lines: readonly Line[], verdicts: Verdict[]): void {
+  const command = (index: number) => /^\\[a-zA-Z]+\*?[[{]/u.test(lines[index]?.text ?? "");
+  lines.forEach(({ text }, index) => {
+    if (text && command(index - 1) && command(index + 1)) verdicts[index] = "sure";
+  });
 }
 
 const DIFF_START = /^(?:diff --git |@@ -\d+)/u;
@@ -356,8 +373,9 @@ function quotedLines(lines: readonly Line[]): boolean[] {
       && [1, 2, 3, 4].filter((step) => HEADER.test(lines[index + step]?.text ?? "")).length >= 2
       && [1, 2, 3, 4].some((step) => /^\*?(?:Sent|Subject)\s*:/u.test(lines[index + step]?.text ?? ""));
     if (!attribution && !headers && !FORWARDED.test(text)) continue;
-    if (attribution) {
-      const from = joined === text ? index : index + 1;
+    if (attribution || headers || FORWARDED.test(text)) {
+      let from = joined === text ? index : index + 1;
+      if (!attribution) while (HEADER.test(lines[from + 1]?.text ?? "")) from += 1;
       quoted.fill(true, index, from + 1);
       // An answer written below or between quoted lines is the person's own.
       const next = lines.findIndex(({ text: other }, at) => at > from && other !== "");
@@ -382,6 +400,8 @@ export function foreignBlocks(text: string): TextRange[] {
     markTagged(lines, verdicts);
     markOutput(text, lines, verdicts);
   }
+  outputLines(lines, (index) => verdicts[index] === "sure").forEach((output, index) => { if (output) verdicts[index] = "sure"; });
+  markLatex(lines, verdicts);
   markSpans(lines, verdicts);
   let fence: string | null = null;
   const fenced = lines.map(({ text: content }) => {
@@ -409,31 +429,3 @@ export function foreignBlocks(text: string): TextRange[] {
   });
   return ranges;
 }
-
-// Things inside a sentence that are not words of it. No fix may change them.
-const INLINE = new RegExp([
-  "(?<!`)(`{1,3})(?!`)[^\\n]*?[^`\\n]\\1(?!`)",
-  "\\b[a-z][a-z0-9+.-]{1,20}://[^\\s<>\"]+[^\\s<>\"'.,;:!?)\\]}]",
-  "\\bwww\\.[^\\s<>\"]+[^\\s<>\"'.,;:!?)\\]}]",
-  "(?<![\\w.+-])[\\w.+-]+@[\\w-]+(?:\\.[\\w-]+)+",
-  "</?[a-zA-Z][\\w:-]*(?:\\s[^<>\\n]*)?>|&(?:[a-z]{2,8}|#\\d{2,5});",
-  "\\$\\{[^}\\n]*\\}|\\{\\{[^}\\n]*\\}\\}|%[sd]\\b",
-  "\\$(?=[^$\\n]*[\\\\^_=])[^$\\n]+\\$|\\\\[a-zA-Z]+\\{[^}\\n]*\\}",
-  "(?<![\\w/])(?:~|\\.{1,2})?/[\\w.@-]+(?:/[\\w.@-]+)+/?|(?<![\\w\\\\])[A-Z]:\\\\[^\\s]+",
-  "(?<![\\w/.@-])[\\w.@-]+(?:/[\\w.@-]+)+\\.[a-z]\\w{0,4}\\b",
-  "(?<!\\S)/[a-z][\\w-]*(?![\\w/])",
-  "(?<![\\w&/])#[\\p{L}\\p{N}_]+|(?<![\\w.])@[\\w.-]*\\w(?:/[\\w.-]+)?",
-  "(?<![\\w$.])[\\w$]+(?:\\.[\\w$]+)*\\(\\)",
-  "(?<![\\w$.])(?=[\\w$.]*(?:\\w[._]\\w|[a-z][A-Z]))[\\w$.]+\\([^()\\n]{0,80}\\)",
-  "(?<![\\p{L}\\p{N}_])[\\p{L}\\p{N}]+(?:_[\\p{L}\\p{N}]+)+\\b",
-  "(?<![\\w.-])(?:[\\w-]+\\.){1,8}(?:com|org|net|io|dev|app|ai|co|edu|gov|li|js|mjs|cjs|jsx|ts|tsx|py|rb|rs|java|kt|swift|cpp|cs|php|html|css|scss|json|ya?ml|toml|ini|xml|csv|tsv|md|txt|pdf|docx?|xlsx?|pptx?|png|jpe?g|gif|svg|webp|mp[34]|zip|tar|gz|exe|dmg|log|sql|sh|env)\\b",
-  "\\bv\\d+(?:\\.\\d+)*\\b|\\b\\d+\\.\\d+\\.\\d+[\\w.-]*",
-  "\\b[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\\b|\\b(?=[a-f]*\\d)(?=\\d*[a-f])[0-9a-f]{7,64}\\b|\\b[\\p{L}_]+-\\d{3,}\\b",
-  "(?<![\\w-])[A-Za-z0-9+/=_-]{40,}",
-].join("|"), "gu");
-
-/** Inline code, links, addresses, names and ids inside `text`, in order. */
-export const inlineItems = remembered((text: string): readonly TextRange[] => {
-  if (!/[^\p{L}\p{N}\s,!?'"\u2019]/u.test(text) && !/\d[a-f]|[a-f]\d|\S{40}|v\d/u.test(text)) return [];
-  return Array.from(text.matchAll(INLINE), (match) => ({ start: match.index, end: match.index + match[0].length }));
-});

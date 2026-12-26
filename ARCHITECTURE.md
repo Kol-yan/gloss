@@ -353,11 +353,18 @@ counts, underlines, Fix all, advice and uses of the learner's words follow it.
   commands with their output, formulas and quoted mail. A line is judged first,
   then its block, so a comment or a string in a script belongs to the script.
   Prose right before and after a block stays prose.
+- `program-output.ts` finds what programs print and read as settings when the
+  command above it is missing, and postal and contact blocks. It looks at the
+  build of the lines (columns, paths, versions, counts with units, keywords in
+  capitals), not at names of tools. One such line needs another beside it unless
+  only a program could have written it. A line in the form of a sentence that
+  could be a person's stays checked: losing it is worse than checking output.
 - `check-languages.ts` reads the language of a sentence. English needs a sign:
   about a third of its words must be English ones (`english-words.ts`). A
   sentence that says too little follows its neighbors in the same paragraph, and
   without them it is not checked.
-- Links, paths, names, ids and inline code inside a sentence stay as written.
+- Links, paths, names, ids and inline code inside a sentence
+  (`inline-items.ts`) stay as written.
   The words around them are checked. A fix that changes one is dropped, on the
   device and on the server.
 
