@@ -1,0 +1,64 @@
+# Starts a Mac job again when GitHub had no free Mac for it. GitHub cancels such
+# a job after about 15 minutes, before its first step.
+#
+# Only a job that GitHub itself marks as never taken by a runner is started
+# again. A job that ran and failed, or that a person or a newer push cancelled,
+# stays as it is. A run gets at most three restarts.
+#
+# This workflow can start jobs again, so it never checks out or runs code of the
+# run it looks at, and it reads names from that run only as data.
+name: Restart lost Mac jobs
+
+on:
+  workflow_run:
+    workflows: ["Desktop app (macOS)", "Extension E2E (macOS)", "Release"]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  restart:
+    if: >-
+      contains(fromJSON('["failure", "cancelled"]'), github.event.workflow_run.conclusion) &&
+      github.event.workflow_run.run_attempt <= 3
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write # start a job again
+      checks: read # read why GitHub cancelled it
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RUN_ID: ${{ github.event.workflow_run.id }}
+      WORKFLOW_ID: ${{ github.event.workflow_run.workflow_id }}
+      WORKFLOW_NAME: ${{ github.event.workflow_run.name }}
+      EVENT: ${{ github.event.workflow_run.event }}
+      BRANCH: ${{ github.event.workflow_run.head_branch }}
+    steps:
+      - name: Start a lost job again
+        run: |
+          # A newer run of the same branch replaces this one. Starting the old
+          # one again would cancel the newer one. Releases do not replace
+          # each other.
+          if [ "$WORKFLOW_NAME" != "Release" ]; then
+            newest=$(gh api --method GET "repos/$GH_REPO/actions/workflows/$WORKFLOW_ID/runs" \
+              -f branch="$BRANCH" -f event="$EVENT" -f per_page=1 --jq '.workflow_runs[0].id')
+            if [ "$newest" != "$RUN_ID" ]; then
+              echo "Run $newest is newer; nothing to start again."
+              exit 0
+            fi
+          fi
+
+          jobs=$(gh api "repos/$GH_REPO/actions/runs/$RUN_ID/jobs?filter=latest&per_page=100" \
+            --jq '.jobs[] | select(.conclusion == "cancelled" and (.steps | length) == 0) | .id')
+          for job in $jobs; do
+            reasons=$(gh api "repos/$GH_REPO/check-runs/$job/annotations" --jq '.[].message')
+            if grep -q "was not acquired by Runner" <<< "$reasons"; then
+              # One per run: GitHub refuses a second one while the run is active.
+              # Another lost job gets its turn when this attempt ends.
+              gh api --method POST "repos/$GH_REPO/actions/jobs/$job/rerun"
+              echo "Started job $job again."
+              exit 0
+            fi
+          done
+          echo "No job was lost for want of a Mac."
