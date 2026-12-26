@@ -322,6 +322,12 @@ A "verify" mode (a server option for re-checking corrected text; no API route
 uses it yet) reports errors only: a sentence that comes back unchanged has no
 suggestions.
 
+## Keys and card numbers
+
+Sentences with a known key format or a card number stay out of model requests
+unless the learner turns that off (`src/shared/writing/secrets.ts`; see
+[Keys and card numbers](docs/models.md#keys-and-card-numbers)).
+
 ## Languages to check
 
 A learner chooses which languages writing checks cover. English is always on;

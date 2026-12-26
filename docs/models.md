@@ -393,8 +393,32 @@ matching provider; keys are not returned in API responses, logs or journal
 exports. The encryption secret is `GLOSSY_KEY_SECRET` or a generated file
 beside the database; see [Self-hosting](../SELF_HOSTING.md).
 
-OpenRouter requests ask it to prefer providers that deny data collection. This
-is a routing preference, not verified zero retention.
+What each provider says about keeping text or speech is stored with its page and
+the date it was read in `src/server/models/catalog.ts`. The app shows it in the
+window that adds the key and behind the "?" of the provider. Where the page gives
+no time, the app says that gloss could not confirm it. "Stays on this Mac" appears
+only for an address of the same computer.
+
+### Zero data retention at OpenRouter
+
+OpenRouter passes a request on to other services. By default gloss sends a text
+request without a data rule and a speech request with `data_collection: "deny"`,
+which asks OpenRouter to skip services that collect data.
+
+The OpenRouter window has a **Zero data retention** switch, off by default. While
+it is on, every request to OpenRouter (text, speech, a fallback, a model test)
+carries `provider.zdr: true` and `provider.data_collection: "deny"`, and
+`provider-request.ts` refuses a request without them. OpenRouter then uses only
+services it lists as not storing requests. Its list includes services that may keep
+text flagged as unsafe, so this is not a promise that nobody ever keeps anything.
+When no such service runs a model, the request fails, the model's row says why, and
+gloss neither repeats it without the switch nor asks the fallback.
+
+A [preset](https://openrouter.ai/docs/guides/features/presets) (`@preset/name` or
+`vendor/model@preset/name`) is outside this switch: OpenRouter would replace the
+preset's whole `provider` block with the one in the request, so gloss sends none and
+the window says to set the rule in the preset. A zero retention rule in the preset
+or in the OpenRouter account stays in force whatever the switch in gloss says.
 
 BYOK calls have no gloss daily quotas or operator daily/period spending
 ceilings. They still pass the global AI switch and request-size and role limits,
@@ -402,6 +426,39 @@ with at most two active calls per learner/provider connection and no gloss
 per-minute reservation cap. Unpriced BYOK models have no gloss per-call money
 bound. BYOK usage does not count against hosted budgets. A missing or failing
 visitor key never falls back to the operator's credentials.
+
+## Keys and card numbers
+
+**Keep keys and card numbers out of AI** (General, Advanced in the Mac app) is on
+by default. A sentence with a finding is not sent to a model. Checks on the device
+still cover it, the other sentences are checked as usual, and the suggestions
+window says "Not sent to AI: looks like it has a key or card number."
+
+The detector is `src/shared/writing/secrets.ts`. It uses no network and knows exact
+formats only:
+
+- keys of OpenAI, OpenRouter, Groq, GitHub, AWS, Google, Slack and Stripe, and keys
+  that start with `sk-ant-`;
+- PEM private key blocks, signed tokens (JWT) and a login with its password in a link;
+- card numbers that pass the Luhn check at a prefix and length of a card system.
+
+It does not guess from words such as "password" or from random-looking text, so
+**it can miss a secret**: an unknown format, a changed or split key, a password in
+plain words. It searches the whole text before that is split into sentences,
+because a key block runs across several.
+
+The website, the extension and the Mac app apply it before a request. The server
+applies it again to writing checks, detection, saved words, word meanings,
+dictation clean-up and practice answers, and stores no finding in its sentence
+memory, word examples or mistake examples. `provider-request.ts` looks once more at
+every text request and refuses one with a finding before it is counted as sent.
+Dictated text with a finding is inserted as spoken, without the clean-up. A practice
+answer with one is refused and the task stays open.
+
+**The audio of dictation is not checked**: a number read aloud reaches the speech
+provider. The switch is stored in `learners.keep_secrets_from_ai`, read and changed
+through `/api/ai-settings/private-text`, and reaches the clients in
+`settingsRevision`.
 
 ## Text sent for model work
 
