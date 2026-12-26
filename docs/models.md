@@ -234,9 +234,17 @@ Every provider attempt is one request in Usage, a live dictation included,
 however many ten-second blocks it reserved. Live and after-stop dictation also
 record the length of the speech. Prices are in `src/server/usage/prices.ts`,
 each with the provider's page and the day it was checked. A model without a
-published price, and a live session that ended without its text, count as
-"Unknown" or "at least", never as zero. Live dictations from before this was
-counted appear as a number of requests from an unknown provider.
+published price, and a live session that ended without its text, never count as
+zero: the page says once how many requests came without a price, and the figure
+above it is then the least you spent. A task or provider without a single known
+price reads "Unknown". Live dictations from before this was counted have no
+provider, so they are only part of that number.
+
+In the Mac app the page shows the month's estimated cost, what it went on
+(writing, practice, dictation) and which providers it goes to. **Copy details**
+copies the rest as plain text: tokens and averages for each kind of request,
+answers, fallbacks, length of speech and sentences answered from memory. The
+text holds no keys, nothing you wrote and not the name of your own server.
 
 ## Reservations, quotas and settlement
 
