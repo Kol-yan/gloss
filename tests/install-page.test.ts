@@ -42,6 +42,17 @@ describe("install page", () => {
     expect(html).toContain(`<strong>${screen?.title}</strong>`);
   });
 
+  it("explains the blocked launch on every supported macOS, dictation and where to report a problem", () => {
+    expect(html).toContain("<strong>Cancel</strong> on macOS 13 and 14");
+    expect(html).toContain("about an hour after you tried to open the app");
+    expect(html).toContain("hold the <strong>right Command</strong> key");
+    expect(readFileSync(join(process.cwd(), "desktop/src-tauri/src/settings.rs"), "utf8")).toContain('RIGHT_COMMAND_DICTATION: &str = "RightCommand"');
+    const tray = readFileSync(join(process.cwd(), "desktop/src-tauri/src/tray.rs"), "utf8");
+    expect(tray).toContain('"help-menu", "Help"');
+    expect(tray).toContain('"Report a problem\u2026"');
+    expect(html).toContain("<strong>Help</strong> → <strong>Report a problem</strong>");
+  });
+
   it("gives the extension steps for loading it by hand", () => {
     expect(html).toContain("chrome://extensions");
     expect(html).toContain("Developer mode");
