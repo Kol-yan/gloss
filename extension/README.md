@@ -270,6 +270,12 @@ test newer app code. The extension tests cover shared writing
 logic, message routing, settings, field safety and panel behavior. The capture
 route has its own tests in `tests/server/expressions-capture.test.ts`.
 
+`tests/extension-e2e/typing-cost.spec.ts` keeps typing fast on heavy pages. It
+counts the work for one letter and one scroll step, not the time, so a slow
+computer does not fail it. To see the time on your computer, run
+`npx tsx tests/extension-typing-cost.ts`; add `--memory` for ten minutes of
+typing on a virtual clock.
+
 To replace both unpacked packages at their shared development paths, run this
 from the repository root:
 
