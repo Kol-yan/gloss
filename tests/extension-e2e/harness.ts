@@ -4,7 +4,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { CHECKER_READY_HTML, CHECKER_READY_PATH, HANG_MS, recordChecks, waitForChecker } from "./settling";
+import { CHECKER_READY_HTML, CHECKER_READY_PATH, HANG_MS, isCheckerReadyRequest, recordChecks, waitForChecker } from "./settling";
 
 export type ApiRequest = { method: string; path: string; body: unknown; learnerId: string | null };
 export type ApiResponse = { status?: number; body: unknown };
@@ -31,7 +31,6 @@ export type HarnessOptions = {
   viewport?: { width: number; height: number };
   deviceScaleFactor?: number;
   hasTouch?: boolean;
-  clockTime?: string;
   onApiRequest?: (request: ApiRequest) => ApiResponse | undefined | Promise<ApiResponse | undefined>;
   // Defaults keep the bundled Chromium and the --load-extension flags.
   browserChannel?: "chromium" | "chrome";
@@ -330,8 +329,10 @@ export async function startHarness(options: HarnessOptions = {}): Promise<Harnes
       body: await readBody(req),
       learnerId: typeof learnerHeader === "string" ? learnerHeader : null,
     };
-    apiRequests.push(request);
-    const custom = await options.onApiRequest?.(request);
+    // What starting the checker sent can arrive after the fixture has opened.
+    const own = !options.checkerReady || !isCheckerReadyRequest(request.body);
+    if (own) apiRequests.push(request);
+    const custom = own ? await options.onApiRequest?.(request) : undefined;
     const response = custom ?? defaultApiResponse(request);
     json(res, response.status ?? 200, response.body, origin);
   });
@@ -441,10 +442,6 @@ export async function startHarness(options: HarnessOptions = {}): Promise<Harnes
       for (const previous of context.pages()) {
         if (previous !== page) await previous.close();
       }
-    }
-    if (options.clockTime) {
-      const time = new Date(options.clockTime);
-      await page.clock.install({ time });
     }
     if (options.checkerReady) {
       await recordChecks({ worker });

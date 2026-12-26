@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { startHarness, type ApiRequest, type ApiResponse, type Harness } from "./harness";
-import { waitForWritingChecks } from "./settling";
+import { connectionAnswered, stopExtensionClock, waitForWritingChecks } from "./settling";
 
 const runFile = promisify(execFile);
 const FIXTURE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Words of the day</title>
@@ -85,7 +85,6 @@ function response(request: ApiRequest): ApiResponse | undefined {
 
 async function start(options: {
   viewport?: { width: number; height: number };
-  clockTime?: string;
   fixtureHtml?: string;
   onApiRequest?: (request: ApiRequest) => ApiResponse | undefined | Promise<ApiResponse | undefined>;
 } = {}): Promise<Harness> {
@@ -138,11 +137,6 @@ async function waitForTodayWords(page: Page) {
   return widget;
 }
 
-async function pauseClock(page: Page): Promise<void> {
-  const future = await page.evaluate(() => Date.now() + 60_000);
-  await page.clock.pauseAt(new Date(future));
-}
-
 async function expectNoForeignRequests(instance: Harness): Promise<void> {
   // The service worker may probe the loopback local-server discovery
   // endpoint; like panel.spec.ts, tolerate only that benign probe.
@@ -181,17 +175,17 @@ test.afterEach(async () => {
 });
 
 test("shows no floating today's words overlays, keeps own-use marks and the My words list", async () => {
-  instance = await start({ viewport: CAPTURES[0].viewport, clockTime: "2026-11-17T10:00:00.000Z" });
+  instance = await start({ viewport: CAPTURES[0].viewport });
   const page = instance.page;
   await page.emulateMedia({ colorScheme: "light" });
   const field = await focus(page);
   const widget = await waitForTodayWords(page);
-  await pauseClock(page);
+  let runFor = await stopExtensionClock(page);
 
   await field.pressSequentially("x");
   // No once-per-day floating reminder pill may appear while typing.
   await expect(page.locator("gloss-ui .today-reminder[role='status']")).toHaveCount(0);
-  await page.clock.runFor(6_000);
+  await runFor(6_000);
   await expect(page.locator("gloss-ui .today-reminder[role='status']")).toHaveCount(0);
   await capture(page, "no-overlay");
 
@@ -203,11 +197,11 @@ test("shows no floating today's words overlays, keeps own-use marks and the My w
   await page.mouse.move(4, 4);
 
   // Reload and check again: still no floating reminder for the same UTC day.
-  await page.clock.resume();
   await page.reload();
   const reloadedField = await focus(page);
   const reloadedWidget = await waitForTodayWords(page);
-  await pauseClock(page);
+  // The mark lives for two seconds of the extension's own clock.
+  runFor = await stopExtensionClock(page);
   await reloadedField.pressSequentially("bottlenecks ");
   await expect(page.locator("gloss-ui .today-reminder[role='status']")).toHaveCount(0);
   await expect.poll(() => instance?.apiRequests.filter((request) =>
@@ -253,7 +247,7 @@ test("shows no floating today's words overlays, keeps own-use marks and the My w
   expect(JSON.stringify(wordsTraffic)).not.toContain("bottlenecks");
   await expectNoForeignRequests(instance);
   await capture(page, "mark", async () => { await expect(page.locator("gloss-ui .daily-mark").first()).toBeVisible(); });
-  await page.clock.runFor(2_000);
+  await runFor(2_000);
   await expect(page.locator("gloss-ui .daily-mark")).toHaveCount(0);
   const afterMark = await reloadedField.evaluate((element) => ({
     value: (element as HTMLTextAreaElement).value,
@@ -261,7 +255,6 @@ test("shows no floating today's words overlays, keeps own-use marks and the My w
     end: (element as HTMLTextAreaElement).selectionEnd,
   }));
   expect(afterMark).toEqual({ value: "bottlenecks ", start: 12, end: 12 });
-  await page.clock.resume();
 
   // The suggestions window still opens over a clean field, with no floating
   // overlay covering it. (The full My words list inside the window needs a
@@ -359,7 +352,6 @@ test("keeps the own-use checkmark clear of the next letter without changing the 
 
   instance = await start({
     viewport: CAPTURES[0].viewport,
-    clockTime: "2026-11-17T10:00:00.000Z",
     fixtureHtml: OWN_USE_FIXTURE,
     onApiRequest: ownUseResponse,
   });
@@ -369,7 +361,9 @@ test("keeps the own-use checkmark clear of the next letter without changing the 
   await field.focus();
   await expect.poll(() => instance?.apiRequests.filter((request) =>
     request.path === "/api/words/today" && request.method === "GET").length ?? 0).toBeGreaterThan(0);
-  await pauseClock(page);
+  await connectionAnswered(page);
+  // The mark lives for two seconds of the extension's own clock.
+  await stopExtensionClock(page);
   await field.pressSequentially("brought in a");
   await expect.poll(() => instance?.apiRequests.filter((request) =>
     request.path === "/api/words/today" && request.method === "POST").length ?? 0).toBe(1);

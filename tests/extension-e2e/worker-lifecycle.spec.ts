@@ -51,7 +51,9 @@ async function writingPanelButtonIsVisible(cdp: CDPSession): Promise<boolean> {
 async function sendLocalCheck(page: Page, fieldId: string, text: string) {
   return page.evaluate(({ source, fieldId, text }) => new Promise<unknown>((resolve, reject) => {
     const requestId = crypto.randomUUID();
-    const timeout = setTimeout(() => reject(new Error("Local check did not answer")), 20_000);
+    // The first answer includes the start of the checker, which is slow on a busy
+    // computer. This test counts starts and does not measure them.
+    const timeout = setTimeout(() => reject(new Error("Local check did not answer")), 60_000);
     const receive = (event: MessageEvent) => {
       if (event.source !== window || event.data?.source !== `${source}-reply` || event.data?.requestId !== requestId) return;
       clearTimeout(timeout);
@@ -114,6 +116,7 @@ test.describe("packaged MV3 local checker lifecycle", () => {
   });
 
   test("initializes one Harper engine, stays local, and initializes once after worker restart", async () => {
+    test.setTimeout(240_000);
     const replies = await Promise.all(Array.from({ length: 8 }, (_, index) =>
       sendLocalCheck(harness.page, `field-${index}`, "He are late.")));
     for (const reply of replies) {
@@ -148,7 +151,7 @@ test.describe("packaged MV3 local checker lifecycle", () => {
       expectDeniedOnlyLocalDiscovery(harness);
 
       for (let index = 0; index < 28; index += 1) await harness.page.locator(`#field-${index}`).focus();
-      await expect.poll(() => writingPanelButtonIsVisible(pageCdp), { timeout: 8_000 }).toBe(true);
+      await expect.poll(() => writingPanelButtonIsVisible(pageCdp), { timeout: 30_000 }).toBe(true);
       const pageLocalCheck = await sendLocalCheck(harness.page, "many-fields-after-restart", "He are late.");
       expect(pageLocalCheck).toMatchObject({ ok: true, initializationCount: 1 });
       expect((pageLocalCheck as { suggestions: unknown[] }).suggestions.length).toBeGreaterThan(0);

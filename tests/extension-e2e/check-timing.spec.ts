@@ -1,20 +1,24 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import { execFile } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { startHarness, type ApiRequest, type Harness } from "./harness";
+import { connectionAnswered, HANG_MS, stopExtensionClock, waitForWritingChecks } from "./settling";
 
 const runFile = promisify(execFile);
 
 // Wave 109 task B timing scenarios at the extension boundary (D-plan T9 and
 // the T5 shape): a focus-only activation sends one memory-only lookup and
 // never a model check; a trusted edit arms the 1500 ms dispatch pause.
-// The page clock is installed by the harness, so pauses are virtual and the
-// test process never sleeps the full pause in real time.
+// The test moves the extension's clock by hand, so a pause never ends because a
+// computer is slow.
+//
+// The first start of the on-device checker holds the background worker, for
+// many seconds on a slow computer, and every answer to the page waits behind
+// it. These tests count requests, so they start with the checker running.
 
-const CLOCK_TIME = "2026-12-17T10:00:00.000Z";
 const CHECK_PAUSE_MS = 1500;
 const TYPING_GAP_MS = 200;
 
@@ -37,6 +41,14 @@ function proofreadRequests(instance: Harness): ApiRequest[] {
 
 function modelRequests(instance: Harness): ApiRequest[] {
   return proofreadRequests(instance).filter((request) => bodyOf(request).memoryOnly !== true);
+}
+
+// The extension sends only what it saw being typed, and only once it knows who
+// the person is. It asks that when a field gets focus.
+async function focusAndConnect(page: Page, selector: string): Promise<void> {
+  await waitForWritingChecks(page);
+  await page.locator(selector).focus();
+  await connectionAnswered(page);
 }
 
 function sentenceCount(request: ApiRequest): number {
@@ -68,12 +80,13 @@ test.describe("extension check timing on the virtual clock", () => {
   });
 
   test("T9: cold focus sends nothing from a filled-in field, and an edit sends only the changed sentence, once", async () => {
-    test.setTimeout(60_000);
+    test.setTimeout(HANG_MS * 2);
     const words = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"];
     const sentences = words.map((word) => `We saw ${word} birds near the lake.`);
     const text = sentences.join(" ");
     instance = await startHarness({
       extensionPath: extensionPackage,
+      checkerReady: true,
       fixtureHtml: FIXTURE.replace(
         '<textarea id="field"></textarea>',
         `<textarea id="field">${text}</textarea>`,
@@ -81,18 +94,12 @@ test.describe("extension check timing on the virtual clock", () => {
     });
     const page = instance.page;
     const field = page.locator("#field");
-    await field.focus();
-
-    // The words request follows the account answer and the focus lookup, so
-    // by then a lookup would have been sent.
-    await expect.poll(() => instance!.apiRequests.some((request) => request.path === "/api/words/today"), { timeout: 15_000 })
-      .toBe(true);
-    // Install the virtual clock only now: freezing timers before the first
-    // navigation would stall the extension's own identity refresh.
-    await page.clock.pauseAt(new Date(CLOCK_TIME));
+    // The focus lookup follows the account answer, so by then it is on its way.
+    await focusAndConnect(page, "#field");
+    const runFor = await stopExtensionClock(page);
 
     // Ten virtual seconds of focus alone: still no model check.
-    await page.clock.runFor(10_000);
+    await runFor(10_000);
     expect(proofreadRequests(instance!)).toEqual([]);
 
     // A trusted edit at the end of sentence 12 ("lake" -> "lakes", the
@@ -102,50 +109,53 @@ test.describe("extension check timing on the virtual clock", () => {
       input.setSelectionRange(input.value.length - 1, input.value.length - 1);
     });
     await page.keyboard.type("s");
-    await page.clock.runFor(CHECK_PAUSE_MS - 1);
+    await runFor(CHECK_PAUSE_MS - 1);
+    // A check sent too early would reach the background before this question.
+    await connectionAnswered(page);
     expect(modelRequests(instance!).length).toBe(0);
-    await page.clock.runFor(1);
-    await expect.poll(() => modelRequests(instance!).length, { timeout: 15_000 }).toBe(1);
+    await runFor(1);
+    await expect.poll(() => modelRequests(instance!).length, { timeout: 30_000 }).toBe(1);
     expect(bodyOf(modelRequests(instance!)[0]).sentences).toEqual(["We saw twelve birds near the lakes."]);
-    await page.clock.runFor(10_000);
+    await runFor(10_000);
     expect(modelRequests(instance!).length).toBe(1);
     // The other eleven sentences left the page in no request at all.
     expect(JSON.stringify(instance!.apiRequests)).not.toContain("We saw one");
   });
 
   test("slowed typing sends exactly one model check after the pause, with all three sentences", async () => {
-    test.setTimeout(60_000);
-    instance = await startHarness({ extensionPath: extensionPackage, fixtureHtml: FIXTURE });
+    test.setTimeout(HANG_MS * 2);
+    instance = await startHarness({ extensionPath: extensionPackage, checkerReady: true, fixtureHtml: FIXTURE });
     const page = instance.page;
     const field = page.locator("#field");
-    await field.focus();
-    await expect.poll(() => instance!.apiRequests.some((request) => request.path === "/api/me"), { timeout: 15_000 })
-      .toBe(true);
-    await page.clock.pauseAt(new Date(CLOCK_TIME));
+    await focusAndConnect(page, "#field");
+    const runFor = await stopExtensionClock(page);
 
     // Trusted keystrokes with a virtual 200 ms gap between chunks: the pause
     // restarts on every edit, so nothing is sent while typing continues.
     for (const chunk of ["I has a cat. ", "She go to school. ", "We was happy."]) {
+      await runFor(TYPING_GAP_MS);
       await page.keyboard.type(chunk);
-      await page.clock.runFor(TYPING_GAP_MS);
     }
     await expect(field).toHaveValue("I has a cat. She go to school. We was happy.");
-    await page.clock.runFor(CHECK_PAUSE_MS - 1);
+    await runFor(CHECK_PAUSE_MS - 1);
+    // A check sent too early would reach the background before this question.
+    await connectionAnswered(page);
     expect(modelRequests(instance!).length).toBe(0);
-    await page.clock.runFor(1);
-    await expect.poll(() => modelRequests(instance!).length, { timeout: 15_000 }).toBe(1);
+    await runFor(1);
+    await expect.poll(() => modelRequests(instance!).length, { timeout: 30_000 }).toBe(1);
     expect(sentenceCount(modelRequests(instance!)[0])).toBe(3);
 
-    await page.clock.runFor(5_000);
+    await runFor(5_000);
     expect(modelRequests(instance!).length).toBe(1);
   });
 
   test("T23: the same text typed in a second field and a second tab sends no further proofread HTTP", async () => {
-    test.setTimeout(60_000);
+    test.setTimeout(HANG_MS * 2);
     const standard = "The aquarium opens tomorrow. We can book seats online.";
     const source = "tomorrow";
     instance = await startHarness({
       extensionPath: extensionPackage,
+      checkerReady: true,
       fixtureHtml: FIXTURE.replace("</body>", '<textarea id="field-b"></textarea></body>'),
       fixturePages: {
         "/other.html": FIXTURE.replace('<textarea id="field"></textarea>',
@@ -173,17 +183,13 @@ test.describe("extension check timing on the virtual clock", () => {
           const { nodes } = await cdp.send("Accessibility.getFullAXTree");
           return nodes.some((node) => node.role?.value === "button"
             && node.name?.value === "Open gloss writing suggestions, 1 correction");
-        }).toBe(true);
+        }, { timeout: 30_000 }).toBe(true);
       } finally {
         await cdp.detach();
       }
     };
 
-    // Only text the extension saw being typed is sent, so it has to be there
-    // before the first key: it asks who the person is when a field gets focus.
-    // The words request goes out only after that answer has arrived.
-    await page.locator("#field").focus();
-    await expect.poll(() => instance!.apiRequests.some((request) => request.path === "/api/words/today"), { timeout: 15_000 }).toBe(true);
+    await focusAndConnect(page, "#field");
     await page.locator("#field").pressSequentially(standard);
     await expectFix(page);
     expect(modelRequests(instance!)).toHaveLength(1);

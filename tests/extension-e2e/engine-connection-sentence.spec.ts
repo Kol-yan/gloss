@@ -6,6 +6,8 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
+import { NO_MAC_APP } from "./harness";
+import { CHECKER_READY_HTML, CHECKER_READY_PATH, HANG_MS, isCheckerReadyRequest, waitForChecker, waitForWritingChecks } from "./settling";
 
 const runFile = promisify(execFile);
 
@@ -234,7 +236,7 @@ test.describe("sentence suggestions through the Mac app connection path", () => 
       const pathname = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
       const session = typeof req.headers["x-gloss-session"] === "string" ? req.headers["x-gloss-session"] : null;
       const body = await readBody(req);
-      apiRequests.push({ method: req.method ?? "GET", path: pathname, body, session });
+      if (!isCheckerReadyRequest(body)) apiRequests.push({ method: req.method ?? "GET", path: pathname, body, session });
       if (req.method === "GET" && pathname === "/api/me") {
         json(res, 200, {
           learner: { id: "engine-fixture-learner" },
@@ -312,7 +314,7 @@ test.describe("sentence suggestions through the Mac app connection path", () => 
     fixture = createServer((req, res) => {
       res.setHeader("Cache-Control", "no-store");
       res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
-      res.end(FIXTURE);
+      res.end(req.url === CHECKER_READY_PATH ? CHECKER_READY_HTML : FIXTURE);
     });
     await listen(fixture, 0, "127.0.0.1");
     const fixturePort = (fixture.address() as { port: number }).port;
@@ -362,18 +364,27 @@ test.describe("sentence suggestions through the Mac app connection path", () => 
   });
 
   test("typing reaches the engine through the link to the Mac app and shows the badge with a sentence card", async () => {
-    test.setTimeout(180_000);
+    test.setTimeout(HANG_MS * 3);
     const origins = (globalThis as { __glossEngineOrigins?: { engine: string; fixture: string } }).__glossEngineOrigins;
     if (!origins) throw new Error("Engine fixture did not start");
     const extensionPath = path.join(packageParent, "extension");
     const context = await chromium.launchPersistentContext(path.join(profileParent, "profile"), {
       channel: "chromium",
       headless: true,
-      args: [`--disable-extensions-except=${extensionPath}`, `--load-extension=${extensionPath}`],
+      args: [NO_MAC_APP, `--disable-extensions-except=${extensionPath}`, `--load-extension=${extensionPath}`],
     });
     try {
       const page = await context.newPage();
+      const cdp = await context.newCDPSession(page);
+      await cdp.send("DOM.enable");
+      // The first start of the on-device checker holds the background worker,
+      // for many seconds on a slow computer, and the sentence check waits
+      // behind it. This test is about the engine address, so that start comes first.
+      await page.goto(`${origins.fixture}${CHECKER_READY_PATH}`, { waitUntil: "domcontentloaded" });
+      await waitForChecker(page, cdp);
+      apiRequests.length = 0;
       await page.goto(origins.fixture, { waitUntil: "domcontentloaded" });
+      await waitForWritingChecks(page);
       const field = page.locator("#sample");
       await field.focus();
       // The discovered engine address used to go stale seconds after typing
@@ -383,8 +394,6 @@ test.describe("sentence suggestions through the Mac app connection path", () => 
       await field.pressSequentially(SAMPLE_TEXT, { delay: 12 });
       await expect(field).toHaveValue(SAMPLE_TEXT);
 
-      const cdp = await context.newCDPSession(page);
-      await cdp.send("DOM.enable");
       // The sentence check must reach the engine on its own: opening the
       // panel first would ask the app through an unrelated request
       // and hide the stale-cache failure this test guards against.
@@ -392,7 +401,7 @@ test.describe("sentence suggestions through the Mac app connection path", () => 
       // alone must reach /api/proofread, light the badge and offer the card.
       // On the owner's machine only detect arrived and the screen stayed empty.
       {
-        const deadline = Date.now() + 30_000;
+        const deadline = Date.now() + HANG_MS;
         for (;;) {
           if (apiRequests.some((request) => request.path === "/api/proofread")) break;
           if (Date.now() > deadline) {
@@ -406,7 +415,9 @@ test.describe("sentence suggestions through the Mac app connection path", () => 
       // The badge counts the open suggestions while the panel stays closed: the
       // three sentence fixes, plus any device-local findings in the same text.
       await waitAx(cdp, "button", badgeShowsAtLeastThree, 30_000);
-      // Hover the first underline: the sentence card offers the correction.
+      // Hover the first underline: the sentence card offers the correction. The
+      // pointer does not move again: the card has to stay when the engine's
+      // answer replaces the finding of the device.
       {
         const underline = await firstUnderlineBox(cdp);
         if (!underline) throw new Error("No underline to hover");
