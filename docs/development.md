@@ -102,6 +102,36 @@ npm run check:docs
   `tests/server/evaluation-prompt-version.test.ts` fail when a prompt changes
   without a version bump and a committed corpus run.
 
+## Checks on GitHub
+
+| When | On Linux | On a Mac |
+|---|---|---|
+| Push to `main`, pull request | Lint, types, unit tests, build, web and extension end-to-end suites | The app build with the Rust checks, when files it is made of change |
+| Every night on `main` | | The extension end-to-end suite |
+| Release | | Both of the above; nothing is published until they are green |
+
+Free Mac runners are scarce, so a push asks for one at most. The nightly run
+(`.github/workflows/extension-macos.yml`) starts at 09:17 UTC, so a fault that
+only a Mac shows appears within about a day. You can also start it by hand. Only
+the Mac run covers:
+
+- the connection between the extension and gloss for Mac
+  (`mac-bridge.spec.ts` and the Mac tests in `engine-connection-sentence.spec.ts`);
+- Command-key shortcuts for undo, paste and select all;
+- the position of underlines over text drawn with macOS fonts.
+
+When GitHub finds no Mac for a job in about 15 minutes, it cancels the job.
+`restart-lost-mac-jobs.yml` starts such a job again, at most three times. It never
+restarts a job that ran and failed.
+
+After a change in `.github/workflows`, run
+[actionlint](https://github.com/rhysd/actionlint). Version 1.7.12 does not know the
+`queue` key yet:
+
+```bash
+actionlint -ignore 'unexpected key "queue"'
+```
+
 ## Pictures in the README and on the site
 
 One command takes them again:
