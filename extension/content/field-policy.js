@@ -10,6 +10,16 @@
   const SECRET_LABEL = /\b(?:pass|passwords?|passcodes?|passphrases?|passkeys?|passport|tokens?|secrets?|(?:api|private|ssh|gpg|pgp) ?keys?|mnemonic|seeds?|recovery|otp|2fa|one ?time|verification|cvv|cvc|(?:credit|debit|bank|payment) card|card (?:number|no|details|security|verification)|cardholder|iban|ssn|social security|pin)\b/;
   const OPT_OUT = [["data-gloss", "off"], ["data-gramm", "false"], ["data-enable-grammarly", "false"]];
 
+  // A box for a search, a number, an address or a phone is not for sentences.
+  // The type often says "text"; these attributes tell the truth. "combobox" is
+  // no such sign: comment fields that offer names have that role too.
+  const NOT_PROSE_KEYBOARD = new Set(["search", "numeric", "decimal", "tel", "url", "email"]);
+
+  function holdsNoProse(attr, tag) {
+    return attr("role") === "searchbox" || attr("enterkeyhint") === "search" || NOT_PROSE_KEYBOARD.has(attr("inputmode"))
+      || (tag !== "DIV" && /^(?:q|query|search)$/.test(attr("name") ?? ""));
+  }
+
   // "recoveryPhrase", "recovery_phrase" and "Recovery  phrase" read the same.
   function words(value) {
     return typeof value === "string"
@@ -30,7 +40,7 @@
     const inputType = (field.type ?? "text").toLowerCase();
     const autocomplete = attr("autocomplete");
     if (autocomplete && autocomplete !== "on" && autocomplete !== "off") return null;
-    if (holdsSecret(field)) return null;
+    if (holdsSecret(field) || holdsNoProse(attr, tag)) return null;
     if (tag === "INPUT" && attr("spellcheck") === "false") return null;
     if (tag === "TEXTAREA") return "textarea";
     if (tag === "INPUT") return inputType === "text" ? "input" : null;
@@ -39,10 +49,12 @@
 
   function attributesFor(element) {
     const attributes = {};
-    for (const name of ["spellcheck", "autocomplete", "data-gloss", "data-gramm", "data-enable-grammarly", "name", "id", "aria-label", "placeholder"]) {
+    for (const name of ["spellcheck", "autocomplete", "data-gloss", "data-gramm", "data-enable-grammarly", "name", "id", "aria-label", "placeholder",
+      "role", "inputmode", "enterkeyhint"]) {
       const value = element.getAttribute(name);
       if (value !== null) attributes[name] = value;
     }
+    if (element.closest('[role="search"], search')) attributes.role = "searchbox";
     if (element.closest('[data-gloss="off"]')) attributes["data-gloss"] = "off";
     return attributes;
   }
