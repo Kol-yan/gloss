@@ -3111,6 +3111,7 @@ impl Reader {
             "fixAll": fix_all,
             "failed": failed,
             "checking": self.still_checking(),
+            "heldBack": self.projection.as_ref().is_some_and(|projection| projection.held_back),
             "providerPauseUntil": self.provider_pause_until_ms,
             "providerPauseFallbackConfigured": self.provider_pause_fallback_configured,
             "problem": crate::problem::json(),

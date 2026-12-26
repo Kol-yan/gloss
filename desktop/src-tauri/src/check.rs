@@ -36,7 +36,7 @@ pub enum PanelView {
     #[serde(rename_all = "camelCase")]
     Checking { preview: String },
     #[serde(rename_all = "camelCase")]
-    Ready { text: String, suggestions: Vec<Suggestion>, quota: Option<QuotaState> },
+    Ready { text: String, suggestions: Vec<Suggestion>, quota: Option<QuotaState>, held_back: bool },
     #[serde(rename_all = "camelCase")]
     Notice { title: String, detail: String, action: Option<PanelAction> },
 }
@@ -161,6 +161,7 @@ pub fn open_field(app: &AppHandle, field: TextField) {
             quota: QuotaState { used: 0.0, limit: 0.0 },
             unknown: None,
             outdated: None,
+            held_back: None,
             text_epoch: None,
             decisions_revision: None,
             settings_revision: None,
@@ -182,7 +183,7 @@ pub fn open_field(app: &AppHandle, field: TextField) {
         if !set_view(
             &app,
             generation,
-            PanelView::Ready { text: normalized.clone(), suggestions: local.clone(), quota: None },
+            PanelView::Ready { text: normalized.clone(), suggestions: local.clone(), quota: None, held_back: false },
         ) {
             return;
         }
@@ -264,7 +265,12 @@ pub fn open_field(app: &AppHandle, field: TextField) {
         let _ = set_view(
             &app,
             generation,
-            PanelView::Ready { text: normalized, suggestions: response.suggestions, quota: Some(response.quota) },
+            PanelView::Ready {
+                text: normalized,
+                suggestions: response.suggestions,
+                quota: Some(response.quota),
+                held_back: response.held_back.unwrap_or(false),
+            },
         );
     });
 }
@@ -873,6 +879,7 @@ fn run(app: AppHandle, generation: u64, source_app: Option<FocusedApp>) {
                 text: text.clone(),
                 suggestions: response.suggestions.clone(),
                 quota: Some(response.quota),
+                held_back: response.held_back.unwrap_or(false),
             };
             let source = match field {
                 Some(field) => {
@@ -994,6 +1001,7 @@ pub fn apply_default_fixes(app: &AppHandle) -> Result<String, String> {
         quota: QuotaState { used: 0.0, limit: 0.0 },
         unknown: None,
         outdated: None,
+        held_back: None,
         text_epoch: None,
         decisions_revision: None,
         settings_revision: None,
@@ -1012,7 +1020,7 @@ pub fn apply_default_fixes(app: &AppHandle) -> Result<String, String> {
             automatic: true,
         });
     }
-    if !set_view(app, generation, PanelView::Ready { text: normalized, suggestions, quota: None }) {
+    if !set_view(app, generation, PanelView::Ready { text: normalized, suggestions, quota: None, held_back: false }) {
         return Err("The check changed. Try again.".into());
     }
     apply(app, chosen)?;
@@ -1442,9 +1450,11 @@ mod tests {
             text: "t".into(),
             suggestions: vec![],
             quota: Some(QuotaState { used: 1.0, limit: 20.0 }),
+            held_back: true,
         };
         let value = serde_json::to_value(view).unwrap();
         assert_eq!(value["phase"], "ready");
+        assert_eq!(value["heldBack"], true);
         assert_eq!(value["quota"]["limit"], 20.0);
         assert_eq!(serde_json::to_value(PanelView::Idle).unwrap(), serde_json::json!({ "phase": "idle" }));
     }

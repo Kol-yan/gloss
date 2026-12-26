@@ -59,6 +59,8 @@ pub struct CheckProjection {
     pub rows: Vec<CheckRow>,
     pub fixable_ids: Vec<String>,
     pub pending: bool,
+    /// A sentence stayed out of AI because it has a key or a card number.
+    pub held_back: bool,
     original_starts: HashMap<String, usize>,
 }
 
@@ -86,7 +88,7 @@ impl ResolvedRow<'_> {
 impl CheckProjection {
     pub fn new(rows: Vec<CheckRow>, fixable_ids: Vec<String>, pending: bool, suggestions: &[Suggestion]) -> Self {
         let original_starts = suggestions.iter().map(|suggestion| (suggestion.id.clone(), suggestion.start)).collect();
-        Self { rows, fixable_ids, pending, original_starts }
+        Self { rows, fixable_ids, pending, held_back: false, original_starts }
     }
 
     /// Keep already checked rows whose ranges still describe this field.

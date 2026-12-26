@@ -97,7 +97,7 @@ export type PanelAction = "openSettings" | "grantAccessibility" | "openMicrophon
 export type PanelView =
   | { phase: "idle" }
   | { phase: "checking"; preview: string }
-  | { phase: "ready"; text: string; suggestions: Suggestion[]; quota: QuotaState | null }
+  | { phase: "ready"; text: string; suggestions: Suggestion[]; quota: QuotaState | null; heldBack?: boolean }
   | { phase: "notice"; title: string; detail: string; action: PanelAction | null };
 
 export function remaining(quota: QuotaState | null): number | null {

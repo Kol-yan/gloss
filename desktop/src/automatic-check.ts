@@ -21,7 +21,6 @@ import {
 } from "../../src/shared/writing/check-pipeline";
 import { respectDictionary } from "../../src/shared/writing/dictionary";
 import type { SentenceRange } from "../../src/shared/writing/types";
-import { checkLanguagesFromRevision } from "../../src/shared/writing/check-languages";
 import { splitSentences, type Sentence } from "../../src/shared/writing/text";
 import { completeThirdPersonNegativePair, verifyLocalFix } from "../../src/shared/writing/local-fixes";
 
@@ -603,6 +602,8 @@ export type CompleteAutoCheckArgs = {
   suggestions: Suggestion[];
   rows: unknown[];
   fixableIds: string[];
+  /** A sentence stays out of AI because it has a key or a card number. */
+  heldBack: boolean;
   pending: boolean;
 };
 
@@ -758,13 +759,13 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): {
         target.cacheCounted = false;
       }
       target.settingsRevision = answer.settingsRevision;
-      session.setLanguages(checkLanguagesFromRevision(answer.settingsRevision));
+      session.applySettings(answer.settingsRevision);
     }
     return settingsChanged;
   }
 
-  /** Learns the languages to check. Replies carry them, but a sentence that is
-   * left out gets no reply, so a text with such a sentence asks for them; this
+  /** Learns what may be checked. Replies carry it, but a sentence that is
+   * left out gets no reply, so a text with such a sentence asks for it; this
    * also catches a change made in the browser. */
   async function readSettings(target: Scope, force = false): Promise<void> {
     if (settingsReading || target.text === null || (!force && !session.leavesOut(target.text))) return;
@@ -778,7 +779,7 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): {
       const before = target.settingsRevision;
       noteRevisions(target, { settingsRevision: state.settingsRevision });
       if (target.settingsRevision === before || !target.attached || target.text === null) return;
-      // The added language is read from memory now; a model check still
+      // What may be checked now is read from memory now; a model check still
       // needs typing, as for any text.
       memoryLookups.delete(target.token);
       if (target.dueAt === null) await lookupMemory(target, target.text);
@@ -937,6 +938,7 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): {
       suggestions: projection.suggestions,
       rows: projection.rows,
       fixableIds: projection.fixableIds.filter((id) => target.verified.has(id)),
+      heldBack: session.holdsBack(text),
       pendingRanges,
     }, nextPublishSequence());
     void call("complete_auto_check", { ...args }).catch(() => undefined);

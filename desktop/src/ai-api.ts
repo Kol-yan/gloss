@@ -42,6 +42,9 @@ export const aiApi = {
     call<AiSettingsView>("PUT", "/api/ai-settings/choice", { task, primary, backup }),
   addKey: (provider: string, fields: { key: string; name?: string; address?: string; model?: string; options?: Record<string, boolean> }) =>
     call<AiKeyResult>("PUT", `/api/ai-settings/keys/${provider}`, fields),
+  privateText: () => call<{ keepSecrets: boolean }>("GET", "/api/ai-settings/private-text"),
+  savePrivateText: (keepSecrets: boolean) =>
+    call<{ keepSecrets: boolean }>("PUT", "/api/ai-settings/private-text", { keepSecrets }),
   // A provider's own switches, without touching its key.
   saveProviderOptions: (provider: string, options: Record<string, boolean>) =>
     call<AiSettingsView>("PUT", `/api/ai-settings/provider-options/${provider}`, { options }),

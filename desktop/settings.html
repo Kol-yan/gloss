@@ -169,6 +169,21 @@
           <section class="card">
             <div class="setting-row">
               <div class="setting-title">
+                <span class="setting-name">Keep keys and card numbers out of AI</span>
+                <span class="q" tabindex="0" role="note" aria-label="Sentences with a known key format or card number are not sent to AI. It can miss some, and dictation audio is not checked.">?<span class="tb" role="tooltip">Sentences with a known key format or card number are not sent to AI. It can miss some, and dictation audio is not checked.</span></span>
+              </div>
+              <div class="setting-side">
+                <label class="switch">
+                  <input id="keep-secrets" type="checkbox" role="switch" aria-label="Keep keys and card numbers out of AI" checked disabled />
+                  <span class="track" aria-hidden="true"></span>
+                </label>
+              </div>
+            </div>
+            <p id="keep-secrets-problem" class="row-problem" hidden></p>
+          </section>
+          <section class="card">
+            <div class="setting-row">
+              <div class="setting-title">
                 <span class="setting-name">Practice in another browser</span>
                 <span class="q" tabindex="0" role="note" aria-label="Paste the link into that browser. It works once.">?<span class="tb" role="tooltip">Paste the link into that browser. It works once.</span></span>
               </div>
