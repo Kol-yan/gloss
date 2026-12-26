@@ -351,9 +351,9 @@ async function poll(sessionId: string, after = 0, headers = cookieHeader()) {
   }), { params: Promise.resolve({ sessionId }) });
 }
 
-async function waitFor(predicate: () => boolean, timeoutMs = 750): Promise<void> {
+async function waitFor(predicate: () => boolean | Promise<boolean>, timeoutMs = 750): Promise<void> {
   const deadline = Date.now() + timeoutMs;
-  while (!predicate()) {
+  while (!(await predicate())) {
     if (Date.now() >= deadline) throw new Error("Timed out waiting for the speech stream");
     await new Promise((resolve) => setTimeout(resolve, 2));
   }
@@ -774,11 +774,53 @@ describe("realtime speech stream bridge", () => {
     error.mockRestore();
   });
 
-  it("does not clean or emit a final on abnormal close and keeps uncertain reservations charged", async () => {
-    plan.closeCode = 1011;
+  const endedWithText = async (learnerId: string, sessionId: string) => {
+    await waitFor(() => reservationRows(learnerId).some((row) => row.status === "unknown"));
+    let events: Array<{ type: string }> = [];
+    await waitFor(async () => {
+      ({ events } = await (await poll(sessionId)).json() as { events: typeof events });
+      return events.some(({ type }) => type === "Final");
+    });
+    expect(events.at(-1)).toMatchObject({
+      type: "Final", text: "We need to move the meeting.", rawText: "we need to move the meeting", cleaned: true,
+    });
+    expect(events.some(({ type }) => type === "Error")).toBe(false);
+    expect(cleanFinal).toHaveBeenCalledTimes(1);
+    // How the provider bills a broken end is not known.
+    expect(reservationRows(learnerId).every((row) => row.status === "unknown")).toBe(true);
+    expect(readDailyModelUsage(learnerId, { db: db() })).toMatchObject([{ requests: 1 }]);
+  };
+
+  it.each([1005, 1006, 1011])("keeps the finished text when the provider closes with code %i", async (code) => {
+    plan.closeCode = code;
     const { learner } = login("owner");
-    const response = await start(startInput({ maxDurationSeconds: 1800 }));
-    const { sessionId } = await response.json();
+    const { sessionId } = await (await start(startInput({ maxDurationSeconds: 1800 }))).json();
+    mono = 1_000;
+    await sendAudio(sessionId, 0, new Uint8Array(1024));
+    await stop(sessionId, 0);
+    await endedWithText(learner.id, sessionId);
+  });
+
+  it("keeps the finished text when an error comes before the connection drops", async () => {
+    plan.closeOnEnd = false;
+    const { learner } = login("owner");
+    const { sessionId } = await (await start(startInput({ maxDurationSeconds: 1800 }))).json();
+    mono = 1_000;
+    await sendAudio(sessionId, 0, new Uint8Array(1024));
+    await stop(sessionId, 0);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    sockets[0]!.dispatchEvent(new Event("error"));
+    sockets[0]!.close(1006);
+    await endedWithText(learner.id, sessionId);
+  });
+
+  it.each([
+    ["no final text", { sendFinalOnEnd: false }],
+    ["an empty final text", { finalText: " " }],
+  ])("reports an abnormal close with %s as an error and keeps uncertain reservations charged", async (_what, without) => {
+    Object.assign(plan, { closeCode: 1011 }, without);
+    const { learner } = login("owner");
+    const { sessionId } = await (await start(startInput({ maxDurationSeconds: 1800 }))).json();
     mono = 1_000;
     await sendAudio(sessionId, 0, new Uint8Array(1024));
     await stop(sessionId, 0);
@@ -787,6 +829,21 @@ describe("realtime speech stream bridge", () => {
     const events = await (await poll(sessionId)).json();
     expect(events.events.some((event: { type: string }) => event.type === "Final")).toBe(false);
     expect(events.events.at(-1)).toMatchObject({ type: "Error", code: "provider_unavailable" });
+  });
+
+  it("does not pass off a text that ended before the person stopped as the whole dictation", async () => {
+    plan.onAudio = (socket) => {
+      socket.emitProviderEvent({ type: "transcript", transcript: "we need", final: true });
+      setTimeout(() => socket.close(1011), 0);
+    };
+    const { learner } = login("owner");
+    const { sessionId } = await (await start(startInput({ maxDurationSeconds: 1800 }))).json();
+    mono = 1_000;
+    await sendAudio(sessionId, 0, new Uint8Array(1024));
+    await waitFor(() => reservationRows(learner.id).some((row) => row.status === "unknown"));
+    const { events } = await (await poll(sessionId)).json();
+    expect(events.some((event: { type: string }) => event.type === "Final")).toBe(false);
+    expect(events.at(-1)).toMatchObject({ type: "Error", code: "provider_unavailable" });
   });
 
   it("does not expose provider error details containing a key or transcript", async () => {
@@ -915,12 +972,11 @@ describe("realtime speech stream bridge", () => {
     expect(events.events.at(-1)).toMatchObject({ type: "Error", code: "provider_unavailable" });
   });
 
-  it("keeps a final pending until normal close, then fails if the provider never closes", async () => {
+  it("waits for the provider to close, then gives the finished text if it never does", async () => {
     vi.useFakeTimers();
     plan.closeOnEnd = false;
     const { learner } = login("owner");
-    const response = await start(startInput({ maxDurationSeconds: 1800 }));
-    const { sessionId } = await response.json();
+    const { sessionId } = await (await start(startInput({ maxDurationSeconds: 1800 }))).json();
     mono = 1_000;
     await sendAudio(sessionId, 0, new Uint8Array(1024));
     await stop(sessionId, 0);
@@ -930,10 +986,8 @@ describe("realtime speech stream bridge", () => {
     expect(reservationRows(learner.id).some((row) => row.status === "settled")).toBe(false);
     await vi.advanceTimersByTimeAsync(15_001);
     vi.useRealTimers();
-    const events = await (await poll(sessionId)).json();
-    expect(events.events.some((event: { type: string; code?: string }) => event.type === "Error" && event.code === "provider_unavailable")).toBe(true);
-    expect(reservationRows(learner.id).some((row) => row.status === "unknown")).toBe(true);
-    expect(cleanFinal).not.toHaveBeenCalled();
+    await endedWithText(learner.id, sessionId);
+    expect(sockets[0]!.readyState).toBe(3);
   });
 
   it("suppresses delivery on cancel, and closes funding on AI disable, BYOK switch and session revocation", async () => {

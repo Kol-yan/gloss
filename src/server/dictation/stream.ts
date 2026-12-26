@@ -749,34 +749,16 @@ async function drainProviderEvents(state: StreamState): Promise<void> {
 async function handleProviderEvent(state: StreamState, event: SpeechStreamProviderEvent): Promise<void> {
   if (state.status === "cancelled" || state.status === "error") return;
   if (event.type === "failure") {
-    await failStream(state, event.reason ?? "provider_unavailable");
+    if (hasWholeText(state)) await finishStream(state, false);
+    else await failStream(state, event.reason ?? "provider_unavailable");
     return;
   }
   if (event.type === "closed") {
-    if (event.code !== 1000) {
-      if (state.status === "final") markReservationsUnknown(state);
-      else await failStream(state, "provider_unavailable");
-      return;
-    }
-    if (!state.finalReceived) {
-      await failStream(state, "provider_unavailable");
-      return;
-    }
-    clearTimeout(state.finalTimer ?? undefined);
-    clearTimeout(state.durationTimer ?? undefined);
-    clearTimeout(state.idleTimer ?? undefined);
-    clearTimeout(state.stopDrainTimer ?? undefined);
-    state.finalTimer = null;
-    state.durationTimer = null;
-    state.idleTimer = null;
-    state.stopDrainTimer = null;
-    settleReservations(state);
-    recordStreamUsage(state, true);
-    await emitFinalTranscript(state);
-    if (isCancelledOrErrored(state)) return;
-    state.connection = null;
-    stopActiveTimers(state);
-    scheduleRetention(state);
+    // The text is out already, after a failure that came before this close.
+    if (state.status === "final") return;
+    if (event.code === 1000 && state.finalReceived) await finishStream(state, true);
+    else if (hasWholeText(state)) await finishStream(state, false);
+    else await failStream(state, "provider_unavailable");
     return;
   }
 
@@ -792,6 +774,35 @@ async function handleProviderEvent(state: StreamState, event: SpeechStreamProvid
 
   state.finalReceived = true;
   state.pendingFinalText = event.transcript.trim();
+}
+
+// The provider sent its finished text for everything the person said. A
+// connection that breaks after that takes nothing away from the text.
+function hasWholeText(state: StreamState): boolean {
+  return state.status === "stopping" && Boolean(state.pendingFinalText) &&
+    state.nextAudioSequence - 1 === state.stopLastSequence;
+}
+
+// `closedNormally` is false when the end broke off: what the provider bills
+// then is not known.
+async function finishStream(state: StreamState, closedNormally: boolean): Promise<void> {
+  clearTimeout(state.finalTimer ?? undefined);
+  clearTimeout(state.durationTimer ?? undefined);
+  clearTimeout(state.idleTimer ?? undefined);
+  clearTimeout(state.stopDrainTimer ?? undefined);
+  state.finalTimer = null;
+  state.durationTimer = null;
+  state.idleTimer = null;
+  state.stopDrainTimer = null;
+  if (closedNormally) settleReservations(state);
+  else markReservationsUnknown(state);
+  recordStreamUsage(state, true);
+  await emitFinalTranscript(state);
+  if (isCancelledOrErrored(state)) return;
+  if (!closedNormally) state.connection?.close();
+  state.connection = null;
+  stopActiveTimers(state);
+  scheduleRetention(state);
 }
 
 async function emitFinalTranscript(state: StreamState): Promise<void> {
@@ -920,7 +931,8 @@ function maybeEndStreamAfterDrain(state: StreamState): void {
   void state.connection.endStream().then(() => {
     if (state.status === "stopping" && !state.finalTimer) {
       state.finalTimer = setTimeout(() => {
-      if (state.status === "stopping") void failStream(state, "provider_unavailable");
+        // Through the queue, so it never runs beside an event being handled.
+        if (state.status === "stopping") queueProviderEvent(state, { type: "failure" });
       }, FINAL_TIMEOUT_MS);
       state.finalTimer.unref?.();
     }
