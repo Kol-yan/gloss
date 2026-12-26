@@ -1,7 +1,9 @@
 # Builds the desktop app for the runner's native macOS architecture and
 # uploads the .app and .dmg as workflow artifacts. When the release workflow
-# calls it with a release tag, it builds that tag and attaches the files to
-# the (still draft) GitHub Release.
+# calls it with a release tag, it builds and checks that tag. For a desktop tag
+# it also attaches the files to the (still draft) GitHub Release.
+#
+# This is the only Mac job of a push or a pull request.
 #
 # Without signing secrets the bundle is ad-hoc signed, which is enough to run
 # it on the Mac that downloads it (see desktop/README.md). With the secrets
@@ -36,7 +38,7 @@ on:
   workflow_call:
     inputs:
       release_tag:
-        description: Desktop release tag to build and publish, such as desktop-v0.1.0-alpha.1
+        description: Release tag to build, such as desktop-v0.1.0-alpha.1; only a desktop tag gets the files
         type: string
         required: true
       build:
@@ -59,10 +61,12 @@ jobs:
       mac_arch: ${{ steps.target.outputs.mac_arch }}
     runs-on: macos-latest
     timeout-minutes: 60
-    # Waits in the shorter of the two Mac lanes of the CI workflow (see there). A
-    # release does not wait behind them.
+    # GitHub gives up on a Mac job that finds no free Mac runner in about 15
+    # minutes. So all Mac jobs outside a release share one lane and ask for a
+    # runner one at a time. Waiting jobs stay in line. Releases have
+    # their own lane.
     concurrency:
-      group: ${{ inputs.release_tag && format('macos-release-{0}', inputs.release_tag) || 'macos-runner-2' }}
+      group: ${{ inputs.release_tag && 'macos-release' || 'macos-runner' }}
       queue: max
     env:
       APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
@@ -76,7 +80,7 @@ jobs:
           ref: ${{ inputs.release_tag }}
 
       - name: Check the version matches the release tag
-        if: inputs.release_tag
+        if: startsWith(inputs.release_tag, 'desktop-v')
         env:
           TAG: ${{ inputs.release_tag }}
         run: |
@@ -183,7 +187,7 @@ jobs:
 
   publish:
     needs: bundle
-    if: inputs.release_tag
+    if: startsWith(inputs.release_tag, 'desktop-v')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

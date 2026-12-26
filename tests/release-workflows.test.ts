@@ -23,7 +23,7 @@ describe("release workflows", () => {
     expect(config.draft).toBe(true);
     expect(config["force-tag-creation"]).toBe(true);
     expect(release).toMatch(/gh release create "\$TAG" --draft/);
-    expect(release).toMatch(/publish:\s+needs: \[plan, desktop, extension\]/);
+    expect(release).toMatch(/publish:\s+needs: \[plan, desktop, extension-macos, extension\]/);
     expect(release).toContain("--draft=false");
     expect(desktop).not.toContain("release edit");
   });
@@ -234,6 +234,99 @@ describe("release dry run", () => {
     for (const file of ["gloss-0.1.0-alpha.1-macos-arm64.dmg", "gloss-0.1.0-alpha.1-macos-arm64.app.zip"]) {
       expect(existsSync(path.join(dir, "release", file)), file).toBe(true);
     }
+  });
+});
+
+describe("Mac jobs", () => {
+  const files = readdirSync(path.join(root, ".github/workflows"));
+  const macJobs = (file: string) => read(`.github/workflows/${file}`).match(/runs-on: macos/g)?.length ?? 0;
+
+  it("asks for one Mac per push: the app build", () => {
+    const onPush = files.filter((file) => /^ {2}(push|pull_request):/m.test(read(`.github/workflows/${file}`)));
+    expect(onPush.sort()).toEqual(["ci.yml", "desktop-macos.yml", "release.yml"]);
+    expect(onPush.map(macJobs)).toEqual([0, 1, 0]);
+    expect(read(".github/workflows/ci.yml")).toContain("name: Extension E2E (Linux)");
+  });
+
+  it("runs the extension suite on a Mac every night and before a release", () => {
+    const nightly = read(".github/workflows/extension-macos.yml");
+    expect(macJobs("extension-macos.yml")).toBe(1);
+    expect(nightly).toMatch(/^ {2}schedule:/m);
+    expect(nightly).toMatch(/^ {2}workflow_call:/m);
+    // Without the app's frontend the tests of the link to the Mac app skip themselves.
+    expect(nightly).toMatch(/working-directory: desktop\n {8}run: \|\n {10}npm ci\n {10}npm run build\n/);
+    const rust = /toolchain: "(.*)"/;
+    expect(rust.exec(nightly)?.[1]).toBe(rust.exec(read(".github/workflows/desktop-macos.yml"))?.[1]);
+    const release = read(".github/workflows/release.yml");
+    for (const job of ["desktop", "extension-macos"]) {
+      expect(release).toMatch(new RegExp(`\\n {2}${job}:\\n {4}needs: plan\\n {4}if: needs\\.plan\\.outputs\\.released == 'true'\\n`));
+    }
+  });
+
+  describe("lost to a lack of machines", () => {
+    const workflow = read(".github/workflows/restart-lost-mac-jobs.yml");
+    const LOST = "The job was not acquired by Runner of type hosted even after multiple attempts";
+    type Job = { id: number; conclusion: string; steps: number; why?: string };
+
+    // `gh` answers from files and applies the real --jq filters; a restart is only logged.
+    function restart(jobs: Job[], { newest = 7, name = "Desktop app (macOS)" } = {}) {
+      const dir = mkdtempSync(path.join(tmpdir(), "gloss-restart-"));
+      try {
+        const save = (file: string, value: unknown) => writeFileSync(path.join(dir, file), JSON.stringify(value));
+        save("runs", { workflow_runs: [{ id: newest }] });
+        save("jobs", { jobs: jobs.map((job) => ({ ...job, steps: Array(job.steps).fill({}) })) });
+        for (const job of jobs) save(`notes-${job.id}`, job.why ? [{ message: job.why }] : []);
+        writeFileSync(path.join(dir, "gh"), `#!/bin/bash
+url=""; filter=.
+while [ $# -gt 0 ]; do
+  case "$1" in repos/*) url=$1 ;; --jq) filter=$2; shift ;; esac
+  shift
+done
+case "$url" in
+  */rerun) echo "$url" >> "$DIR/log" ;;
+  */annotations) id=\${url%/annotations}; jq -r "$filter" "$DIR/notes-\${id##*/}" ;;
+  *"/jobs?"*) jq -r "$filter" "$DIR/jobs" ;;
+  */runs) jq -r "$filter" "$DIR/runs" ;;
+  *) exit 1 ;;
+esac
+`);
+        chmodSync(path.join(dir, "gh"), 0o755);
+        writeFileSync(path.join(dir, "log"), "");
+        const body = workflow.slice(workflow.indexOf("run: |\n") + 7).replace(/^ {10}/gm, "");
+        const result = spawnSync("bash", ["-e", "-c", body], {
+          encoding: "utf8",
+          env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, DIR: dir, GH_REPO: "o/r", RUN_ID: "7", WORKFLOW_ID: "1", WORKFLOW_NAME: name, EVENT: "push", BRANCH: "main" },
+        });
+        expect(result.status, result.stderr).toBe(0);
+        return readFileSync(path.join(dir, "log"), "utf8").trim();
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }
+
+    it("starts a job again only when no runner took it", () => {
+      const rerun = "repos/o/r/actions/jobs/2/rerun";
+      expect(restart([{ id: 1, conclusion: "failure", steps: 22 }, { id: 2, conclusion: "cancelled", steps: 0, why: LOST }])).toBe(rerun);
+      expect(restart([{ id: 1, conclusion: "failure", steps: 22 }])).toBe("");
+      expect(restart([{ id: 1, conclusion: "cancelled", steps: 0, why: "Canceling since a higher priority waiting request exists" }])).toBe("");
+      expect(restart([{ id: 1, conclusion: "cancelled", steps: 0 }])).toBe("");
+      expect(restart([{ id: 1, conclusion: "cancelled", steps: 22, why: "The operation was canceled." }])).toBe("");
+    });
+
+    it("leaves a run alone that a newer push replaced, except a release", () => {
+      const lost = [{ id: 2, conclusion: "cancelled", steps: 0, why: LOST }];
+      expect(restart(lost, { newest: 8 })).toBe("");
+      expect(restart(lost, { newest: 8, name: "Release" })).toBe("repos/o/r/actions/jobs/2/rerun");
+    });
+
+    it("stops after three restarts, never runs code of the run and may do little else", () => {
+      expect(workflow).toContain("github.event.workflow_run.run_attempt <= 3");
+      expect(workflow).not.toMatch(/uses:|contents:/);
+      expect(workflow).toContain("permissions: {}");
+      for (const name of [...workflow.matchAll(/workflows: \[(.*)\]/g)][0][1].split(", ")) {
+        expect(files.some((file) => read(`.github/workflows/${file}`).includes(`\nname: ${JSON.parse(name)}\n`)), name).toBe(true);
+      }
+    });
   });
 });
 

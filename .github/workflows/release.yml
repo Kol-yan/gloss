@@ -137,16 +137,26 @@ jobs:
           echo "released=true" >> "$GITHUB_OUTPUT"
           echo "${component}_tag=$TAG" >> "$GITHUB_OUTPUT"
 
+  # Every release needs a green Mac app build with the Rust checks. The files
+  # are attached only when the desktop app itself is released.
   desktop:
     needs: plan
-    if: needs.plan.outputs.desktop_tag != ''
+    if: needs.plan.outputs.released == 'true'
     uses: ./.github/workflows/desktop-macos.yml
     with:
-      release_tag: ${{ needs.plan.outputs.desktop_tag }}
+      release_tag: ${{ needs.plan.outputs.desktop_tag || needs.plan.outputs.extension_tag || needs.plan.outputs.web_tag }}
       build: ${{ github.run_number }}
     secrets: inherit
     permissions:
       contents: write
+
+  # Pushes run the extension suite on Linux only, so a release runs it on a Mac.
+  extension-macos:
+    needs: plan
+    if: needs.plan.outputs.released == 'true'
+    uses: ./.github/workflows/extension-macos.yml
+    with:
+      release_tag: ${{ needs.plan.outputs.extension_tag || needs.plan.outputs.desktop_tag || needs.plan.outputs.web_tag }}
 
   extension:
     needs: plan
@@ -181,22 +191,24 @@ jobs:
           zip_path="$RUNNER_TEMP/gloss-extension-${version}.zip"
           GLOSS_EXTENSION_ZIP_OUT="$zip_path" npm run extension:zip
           test "$(unzip -p "$zip_path" manifest.json | jq -r .version)" = "${version%%-*}.${GLOSS_BUILD}"
-          unzip -l "$zip_path"
-          if unzip -l "$zip_path" | grep -q 'writing-local-checker'; then
+          files=$(unzip -l "$zip_path")
+          echo "$files"
+          if grep -q 'writing-local-checker' <<< "$files"; then
             echo "::error::The zip holds the test stub of the checker"
             exit 1
           fi
-          unzip -l "$zip_path" | grep -q 'harper_wasm_bg.wasm'
+          grep -q 'harper_wasm_bg.wasm' <<< "$files"
           mkdir release
           cp "$zip_path" release/
           gh release upload "$TAG" "release/gloss-extension-${version}.zip" --clobber
 
   # Every release was created as a draft. It becomes visible only after all
-  # downloads are attached and a reviewer of the "release" environment approves;
-  # if a job above failed, the draft stays hidden. A push that released nothing
-  # skips this job, so it never asks for an approval.
+  # downloads are attached, both Mac jobs are green and a reviewer of the
+  # "release" environment approves; if a job above failed, the draft stays
+  # hidden. A push that released nothing skips this job, so it never asks for an
+  # approval.
   publish:
-    needs: [plan, desktop, extension]
+    needs: [plan, desktop, extension-macos, extension]
     if: always() && needs.plan.outputs.released == 'true' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
     environment: release
     runs-on: ubuntu-latest
