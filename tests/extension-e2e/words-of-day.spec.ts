@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { startHarness, type ApiRequest, type ApiResponse, type Harness } from "./harness";
+import { waitForWritingChecks } from "./settling";
 
 const runFile = promisify(execFile);
 const FIXTURE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Words of the day</title>
@@ -119,10 +120,22 @@ async function captureE(page: Page, name: string): Promise<void> {
 }
 
 async function focus(page: Page) {
+  // Focusing at DOMContentLoaded can race the document-idle extension and its
+  // async site setting. Wait for the controller that consumes the focus event.
+  await waitForWritingChecks(page);
   const field = page.getByRole("textbox", { name: "Writing field" });
   await field.focus();
   await expect(page.getByRole("button", { name: /^Open gloss writing suggestions/ })).toBeVisible();
   return field;
+}
+
+async function waitForTodayWords(page: Page) {
+  const widget = page.getByRole("button", { name: /^Open gloss writing suggestions/ });
+  await widget.click();
+  await page.getByRole("button", { name: "Show more" }).click();
+  await expect(page.locator("gloss-writing-panel .gs-section-row[aria-label='bottleneck, not yet']")).toBeVisible();
+  await widget.click();
+  return widget;
 }
 
 async function pauseClock(page: Page): Promise<void> {
@@ -172,8 +185,7 @@ test("shows no floating today's words overlays, keeps own-use marks and the My w
   const page = instance.page;
   await page.emulateMedia({ colorScheme: "light" });
   const field = await focus(page);
-  await expect.poll(() => instance?.apiRequests.filter((request) => request.path === "/api/words/today" && request.method === "GET").length ?? 0)
-    .toBeGreaterThan(0);
+  const widget = await waitForTodayWords(page);
   await pauseClock(page);
 
   await field.pressSequentially("x");
@@ -185,7 +197,6 @@ test("shows no floating today's words overlays, keeps own-use marks and the My w
 
   // No badge-hover tooltip may appear either: today's words live in the
   // panel's My words section only.
-  const widget = page.getByRole("button", { name: /^Open gloss writing suggestions/ });
   await expect(widget).toBeVisible();
   await widget.hover();
   await expect(page.locator("gloss-ui .today-tip[role='tooltip']")).toHaveCount(0);
@@ -194,17 +205,8 @@ test("shows no floating today's words overlays, keeps own-use marks and the My w
   // Reload and check again: still no floating reminder for the same UTC day.
   await page.clock.resume();
   await page.reload();
-  await expect.poll(() => instance?.apiRequests.filter((request) => request.path === "/api/words/today").length ?? 0)
-    .toBeGreaterThan(0);
   const reloadedField = await focus(page);
-  const reloadedWidget = page.getByRole("button", { name: /^Open gloss writing suggestions/ });
-  await reloadedWidget.click();
-  await page.getByRole("button", { name: "Show more" }).click();
-  // The request may be served from the worker cache after reload. Wait for
-  // the visible word row so the typing check starts after data is ready.
-  await expect(page.locator("gloss-writing-panel .gs-section-row[aria-label='bottleneck, not yet']")).toBeVisible();
-  await reloadedWidget.click();
-  await reloadedField.focus();
+  const reloadedWidget = await waitForTodayWords(page);
   await pauseClock(page);
   await reloadedField.pressSequentially("bottlenecks ");
   await expect(page.locator("gloss-ui .today-reminder[role='status']")).toHaveCount(0);
@@ -214,20 +216,21 @@ test("shows no floating today's words overlays, keeps own-use marks and the My w
   await reloadedWidget.hover();
   await expect(page.locator("gloss-ui .today-tip[role='tooltip']")).toHaveCount(0);
   await page.mouse.move(4, 4);
-  await expect(page.locator("gloss-ui .daily-mark").first()).toBeVisible();
-  const highlight = page.locator("gloss-ui .daily-word-highlight").first();
-  await expect(highlight).toBeVisible();
-  const highlightBox = await highlight.boundingBox();
-  const checkBox = await page.locator("gloss-ui .daily-mark").first().boundingBox();
-  expect(highlightBox).not.toBeNull();
-  expect(checkBox).not.toBeNull();
-  expect(checkBox!.x).toBeGreaterThanOrEqual(highlightBox!.x + highlightBox!.width);
-  const highlightStyle = await highlight.evaluate((element) => {
-    const style = getComputedStyle(element);
-    return { background: style.backgroundColor, underline: style.borderBottomWidth };
-  });
-  expect(highlightStyle.background).not.toBe("rgba(0, 0, 0, 0)");
-  expect(highlightStyle.underline).toBe("2px");
+  // Each draw replaces both marks. Read the pair from one rendered frame.
+  await expect.poll(() => page.locator("gloss-ui").evaluate((host) => {
+    const highlight = host.shadowRoot?.querySelector(".daily-word-highlight");
+    const check = host.shadowRoot?.querySelector(".daily-mark");
+    if (!highlight || !check) return null;
+    const highlightBox = highlight.getBoundingClientRect();
+    const checkBox = check.getBoundingClientRect();
+    const style = getComputedStyle(highlight);
+    return {
+      drawn: highlightBox.width > 0 && highlightBox.height > 0 && checkBox.width > 0 && checkBox.height > 0,
+      checkAfterWord: checkBox.left >= highlightBox.right,
+      colored: style.backgroundColor !== "rgba(0, 0, 0, 0)",
+      underline: style.borderBottomWidth,
+    };
+  })).toEqual({ drawn: true, checkAfterWord: true, colored: true, underline: "2px" });
 
   const typed = await field.evaluate((element) => ({
     value: (element as HTMLTextAreaElement).value,

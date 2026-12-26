@@ -1,7 +1,7 @@
 // Waiting for what happens in the page instead of for time to pass, so a busy
 // machine changes how long a test takes and not its result.
 
-import type { CDPSession, Frame, Page } from "@playwright/test";
+import { expect, type CDPSession, type Frame, type Page } from "@playwright/test";
 import type { Harness } from "./harness";
 
 /** Stops a test that hangs. No step is expected to need this long. */
@@ -107,6 +107,34 @@ export async function recordChecks(instance: Pick<Harness, "worker">): Promise<v
 
 export function lastCheckedText(instance: Pick<Harness, "worker">): Promise<string | undefined> {
   return instance.worker.evaluate(() => (globalThis as AskedWorker).__glossAsked);
+}
+
+/** Wait for the document-idle controller to finish reading the site setting. */
+export async function waitForWritingChecks(page: Page): Promise<void> {
+  await page.bringToFront();
+  const cdp = await page.context().newCDPSession(page);
+  const worlds = new Set<number>();
+  cdp.on("Runtime.executionContextCreated", ({ context }) => {
+    const details = context.auxData as { isDefault?: boolean } | undefined;
+    if (details?.isDefault === false) worlds.add(context.id);
+  });
+  cdp.on("Runtime.executionContextDestroyed", ({ executionContextId }) => worlds.delete(executionContextId));
+  try {
+    await cdp.send("Runtime.enable");
+    await expect.poll(async () => {
+      for (const contextId of worlds) {
+        const { result } = await cdp.send("Runtime.evaluate", {
+          contextId,
+          expression: "globalThis.glossWritingChecks?.isEnabled() === true",
+          returnByValue: true,
+        });
+        if (result.value === true) return true;
+      }
+      return false;
+    }, { message: "writing checks enabled in this page" }).toBe(true);
+  } finally {
+    await cdp.detach();
+  }
 }
 
 /**

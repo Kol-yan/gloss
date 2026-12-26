@@ -139,7 +139,7 @@ Each product has its own version and changelog: [web](CHANGELOG.md),
 
 ## What's next
 
-[ROADMAP.md](ROADMAP.md) lists the planned stages and when each one is done.
+[ROADMAP.md](ROADMAP.md) shows what we plan to add.
 
 ## License
 
