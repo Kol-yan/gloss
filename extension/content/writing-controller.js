@@ -1053,7 +1053,7 @@
     const current = todayFor(identity);
     if (!current || !state.text || !state.doc) return [];
     const typed = unassistedTypedRanges(state);
-    return G.unassistedMatches(G.onlyChecked(state.text), current.ownWords, state.doc.assisted ?? [])
+    return G.unassistedMatches(G.forOwnUse(state.text), current.ownWords, state.doc.assisted ?? [])
       .filter((match) => rangeFullyIncluded(match.start, match.end, typed));
   }
 

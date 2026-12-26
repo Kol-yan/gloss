@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { normalizeText, splitSentences } from "@/lib/text";
-import { checkedText, mayChange, onlyChecked } from "@/shared/writing/checked-text";
+import { checkedText, forOwnUse, mayChange, onlyChecked } from "@/shared/writing/checked-text";
 import { withoutSecrets } from "@/shared/writing/secrets";
 import { matchExpressions, unassistedMatches } from "@/lib/expression-matches";
 import { MAX_LEARNING_EXPRESSIONS, type AppLearningEvent, type AppLearningEventsRequest, type AppLearningEventsResponse, type DictationWordUse, type Expression, type LearningRequest, type LearningResponse, type WritingEvidenceRequest } from "@/shared/contracts";
@@ -121,7 +121,7 @@ export function recordWriting(learner: Learner, input: WritingEvidenceRequest, d
   // text scan must not extend the immediate transaction.
   const expressions = activeExpressions(learner, { db }, MAX_WRITING_EXPRESSIONS);
   const expressionIds = [...new Set(
-    unassistedMatches(onlyChecked(text), expressions, input.assistedRanges).map((match) => match.expression.id),
+    unassistedMatches(forOwnUse(text), expressions, input.assistedRanges).map((match) => match.expression.id),
   )];
   if (!expressionIds.length) return { expressionIds };
   return immediate((tx) => {

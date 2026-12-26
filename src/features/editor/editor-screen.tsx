@@ -38,7 +38,7 @@ import {
   subscribePersonalDictionary,
 } from "@/shared/writing/personal-dictionary";
 import { checkLanguagesFromRevision } from "@/shared/writing/check-languages";
-import { leftOutLanguages, onlyChecked } from "@/shared/writing/checked-text";
+import { leftOutLanguages, forOwnUse } from "@/shared/writing/checked-text";
 import { hasSecret, keepsSecretsFromRevision } from "@/shared/writing/secrets";
 import { SamplePicker } from "./sample-picker";
 import type { CheckLocal, CheckStatus, CheckWithAi, Dictate, ProofreadOutcome, ProviderPause, RecheckSentences } from "./types";
@@ -205,7 +205,7 @@ export function EditorScreen({
   const lastManualCheck = useRef<string | null>(null);
   const learningRequests = useRef(new Map<string, { status: LearningStatus; suggestions?: Suggestion[] }>());
   const independent = useMemo(() => {
-    const found = unassistedMatches(onlyChecked(doc.text), expressions, doc.assisted);
+    const found = unassistedMatches(forOwnUse(doc.text), expressions, doc.assisted);
     return [...new Map(found.map((match) => [match.expression.id, match.expression])).values()];
   }, [doc.text, expressions, doc.assisted]);
   const recordedWriting = useRef(new Set<string>());

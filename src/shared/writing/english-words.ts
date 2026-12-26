@@ -95,6 +95,10 @@ const MISSPELLED_MIN_LENGTH = 5;
 /** One slip away from a known word: a letter too many, missing, wrong or
  * swapped. Weak evidence, because foreign words come close by accident. */
 export function looksMisspelled(word: string): boolean {
+  return nearKnown(word) || /(?:s|ed|ing)$/u.test(word) && nearKnown(word.replace(/(?:s|ed|ing)$/u, ""));
+}
+
+function nearKnown(word: string): boolean {
   if (word.length < MISSPELLED_MIN_LENGTH || word.length > 14 || !/^[a-z]+$/u.test(word)) return false;
   for (let at = 0; at <= word.length; at += 1) {
     const before = word.slice(0, at);

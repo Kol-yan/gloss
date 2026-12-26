@@ -4,7 +4,7 @@ import unseen from "./fixtures/checked-text/corpus-unseen.json";
 import { AFTER, BEFORE, PYTHON_SCRIPT, RUSSIAN_ASK } from "./fixtures/checked-text/script";
 import type { Suggestion } from "@/shared/contracts";
 import { SentenceCheckSession } from "@/shared/writing/check-pipeline";
-import { checkedText, leftOutLanguages, mayChange, onlyChecked, sentencesToCheck } from "@/shared/writing/checked-text";
+import { checkedText, forOwnUse, leftOutLanguages, mayChange, onlyChecked, sentencesToCheck } from "@/shared/writing/checked-text";
 import { mapLints, type RawLint } from "@/shared/writing/local-lint";
 import { keepsAnswers, setKeepsAnswers } from "@/shared/writing/remembered";
 import { detectableSentences } from "@/shared/writing/sentence-detect";
@@ -93,7 +93,7 @@ describe("a script and the words around it", () => {
     "I import json files every day.", "Return the book, then close the window.", "Select a table from the menu.",
     "return the book tomorrow", "let me know if you can", "git is hard to learn", "if you want to come, bring food",
     "class starts at 9", "find the file and send me", "for the party we need: milk, bread", "Sounds good", "thx, see u tmrw",
-    "I has went to teh stor yestarday", "wat hapend yesturday evning", "WHERE ARE YOU", "somthing", "somthing warmup.", "go home -> sleep -> work",
+    "I has went to teh stor yestarday", "wat hapend yesturday evning", "WHERE ARE YOU", "somthing", "wrd wrtten mstakes", "somthing warmup.", "go home -> sleep -> work",
     "Name: Anna\nAge: 25\nCity: Riga", "- milk\n- eggs\n- bread", "monday: gym\ntuesday: shopping", "[ ] buy milk\n[x] call Anna", "From: Berlin\nTo: Munich\nDate: Friday",
     "import/export business is hard", "At 10:30:00 the train leave", "I paid $20,then he gave me $5 back;it was strange.", "I like it :) :D <3",
   ])("checks %j", (text) => expect(checkedIn(text).join("\n")).toBe(text));
@@ -148,6 +148,13 @@ describe("fixes around the parts that are left alone", () => {
     });
     session.complete(batch, [fix("calls", "call"), fix("get_user", "getUser")]);
     expect(session.results(text).map(({ suggestion }) => suggestion.original)).toEqual(["calls"]);
+  });
+
+  it("counts a learned word that stands alone, but not one in code or another language", () => {
+    expect(forOwnUse("bottlenecks ")).toBe("bottlenecks ");
+    expect(forOwnUse("bottlenecks = find(all)").trim()).toBe("");
+    expect(forOwnUse(PYTHON_SCRIPT).trim()).toBe("");
+    expect(forOwnUse("Vamos al hotel con mis amigos.").trim()).toBe("");
   });
 
   it("gives back the same length when the rest is masked", () => {

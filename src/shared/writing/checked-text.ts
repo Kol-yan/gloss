@@ -147,11 +147,28 @@ export function keepsInline(text: string, inline: readonly TextRange[], fix: { s
 /** `text` with spaces in place of everything that is not checked. Offsets stay,
  * so an emoji becomes two spaces. */
 export function onlyChecked(text: string, languages: readonly string[] = DEFAULT_CHECK_LANGUAGES): string {
-  const { skipped } = checkedText(text, languages);
-  if (skipped.length === 0) return text;
+  return masked(text, checkedText(text, languages).skipped);
+}
+
+/** The parts where a word is no use of a learned English word: code, quoted
+ * words, other languages. A piece too short to tell is not one of them, because
+ * a learned word can stand alone in a field. */
+export function notOwnUse(text: string): TextRange[] {
+  const { analysis, languages } = analysisOf(text);
+  const foreign = analysis.parts.filter(({ left }, index) =>
+    left || (languages[index].length > 0 && !languages[index].includes(BASE_CHECK_LANGUAGE)));
+  return [...analysis.blocks, ...foreign.map(({ sentence: { start, end } }) => ({ start, end }))]
+    .sort((a, b) => a.start - b.start || b.end - a.end);
+}
+
+/** `text` with only the parts where learned words count. Offsets stay. */
+export const forOwnUse = (text: string): string => masked(text, notOwnUse(text));
+
+function masked(text: string, ranges: readonly TextRange[]): string {
+  if (ranges.length === 0) return text;
   let result = "";
   let at = 0;
-  for (const { start, end } of skipped) {
+  for (const { start, end } of ranges) {
     if (end <= at) continue;
     const from = Math.max(start, at);
     result += text.slice(at, from) + text.slice(from, end).replace(/[^\n]/g, " ");
