@@ -717,12 +717,14 @@
       checking: model.scanning === true || model.waiting === true,
       notChecked: model.notChecked || "",
       heldBack: model.heldBack === true,
+      aiWaits: model.aiWaits === true,
       emptyText: model.checksNotice || "",
       hasExtras: hasExtras(),
     }, {
       onAccept: (id, replacement) => handlers.onApply?.(id, replacement),
       onDismiss: (id) => handlers.onDismiss?.(id),
       onUndo: () => handlers.onUndo?.(),
+      onCheckAi: () => handlers.onCheckAi?.(),
       onIndex: (index) => {
         compactIndex = index;
         compactId = items[index]?.id ?? null;

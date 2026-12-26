@@ -43,7 +43,8 @@ extension says what to update. Any other address turns the Mac app off for the e
 **Writing suggestions.** Type in a field and pause. Point at an underlined word, or open
 the gloss button, to see the fix. AI gets only the sentences you changed; a quoted letter,
 a prefilled form and text you did not touch stay on the page. **Check all text** sends the
-rest of the field once. A dismissed suggestion stays dismissed; **Show dismissed** brings
+rest of the field once. A paste of more than 2000 characters waits for **Check with AI**.
+A dismissed suggestion stays dismissed; **Show dismissed** brings
 it back.
 
 **Add to My words.** Select up to 80 characters, right-click and choose it. The sentence

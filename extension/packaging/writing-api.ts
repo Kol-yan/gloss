@@ -3,6 +3,7 @@ import * as documentState from "@/shared/writing/editor-reducer";
 import * as adviceCheck from "@/shared/writing/advice-check";
 import * as checkPipeline from "@/shared/writing/check-pipeline";
 import * as checkLanguages from "@/shared/writing/check-languages";
+import * as largeText from "@/shared/writing/large-text";
 import * as checkedText from "@/shared/writing/checked-text";
 import * as secrets from "@/shared/writing/secrets";
 import * as localLint from "@/shared/writing/local-lint";
@@ -33,6 +34,7 @@ const api = Object.freeze({
   ...adviceCheck,
   ...checkPipeline,
   ...checkLanguages,
+  ...largeText,
   ...checkedText,
   ...secrets,
   ...localLint,

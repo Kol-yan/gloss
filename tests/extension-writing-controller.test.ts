@@ -3155,9 +3155,9 @@ describe("wave 2 memory lookup and pauses", () => {
     const input = h.field("");
     await h.flush();
     const sentences = Array.from({ length: 40 }, (_, index) =>
-      `Sentence ${String(index).padStart(2, "0")} contains several ordinary English words.`);
+      `Sentence ${String(index).padStart(2, "0")} contains several ordinary words.`);
     const pasted = [...sentences, "Sentence 40 has ordinary text."].join(" ");
-    expect(pasted).toHaveLength(2150);
+    expect(pasted).toHaveLength(1830);
     h.change(input, pasted, "insertFromPaste");
     await h.advance(1500);
     await h.flush();

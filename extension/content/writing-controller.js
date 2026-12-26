@@ -442,6 +442,11 @@
       activeTab: "checks",
       removed: false,
     };
+    // The page's own text is only the starting point. What was written before
+    // gloss started was the person's, and a large paste among it waits.
+    const written = early.join(" ");
+    if (written.length > G.LARGE_TEXT_LIMIT) state.checkSession.observe(state.fieldId, snapshot.text);
+    else state.checkSession.observe(state.fieldId, snapshot.text, "page");
     fields.set(field.element, state);
     resizeObserver?.observe(field.element);
     return state;
@@ -591,10 +596,13 @@
     requestRender();
   }
 
+  // One for the page: a large text that waits still waits in another field.
+  const largeText = new G.LargeTextHold();
+
   // The settings revision names the languages to check and says whether
   // sentences with a key or a card number stay here.
   function newCheckSession() {
-    const session = new G.SentenceCheckSession();
+    const session = new G.SentenceCheckSession(largeText);
     session.applySettings?.(lastSettingsRevision);
     return session;
   }
@@ -735,7 +743,7 @@
     // Focus alone sends nothing: a quoted letter or a form the site filled in
     // stays in the browser until the person changes a sentence of it. Answers
     // the extension already holds may be shown for any sentence.
-    const changed = (sentence) => mayLeave(state, sentence);
+    const changed = (sentence) => mayLeave(state, sentence) && !largeText.holds(sentence.text);
     const untouched = (sentence) => !state.editedSentences.has(sentence.text) && sentenceAuthorized(state, sentence);
     if (state.checkSession.pending(state.text, untouched).length) {
       await lookUpAnswers(state, (sentence) => sentenceAuthorized(state, sentence), true);
@@ -975,6 +983,7 @@
   function explicitSentence(state, offset) {
     const scope = G.detectableSentences(state.text).find((sentence) => sentence.start <= offset && offset <= sentence.end);
     if (!scope) return;
+    state.checkSession.letThrough(state.text, (sentence) => rangesOverlap(scope, sentence));
     state.intentRanges = [{ start: scope.start, end: scope.end }];
     state.explicitCheck = { scope };
     state.checkDue = Date.now();
@@ -985,7 +994,15 @@
   function checkWholeText(state) {
     if (!fieldStillValid(state)) return;
     rememberOwnSentences(state, G.splitSentences(state.text));
+    state.checkSession.letThrough(state.text);
     checkOwnSentences(state, true);
+  }
+
+  // "Check with AI" on a large text that waited.
+  function checkWaitingText(state) {
+    if (!fieldStillValid(state)) return;
+    state.checkSession.letThrough(state.text, (sentence) => state.editedSentences.has(sentence.text));
+    checkOwnSentences(state);
   }
 
   // Sends every sentence that may leave and has no answer yet, without the
@@ -1185,7 +1202,7 @@
     return touched.filter((piece) => own.some((range) => rangesOverlap(range, piece)));
   }
 
-  function rememberEdit(state, snapshot, trusted, authorized = null, modelEdit = trusted) {
+  function rememberEdit(state, snapshot, trusted, authorized = null, modelEdit = trusted, inputType = undefined) {
     const before = state.text;
     const after = snapshot.text;
     if (before === after) {
@@ -1193,6 +1210,7 @@
       return false;
     }
     const change = diff(before, after);
+    state.checkSession.observe(state.fieldId, after, modelEdit ? G.changeFromInput(inputType) : "page");
     state.explicitCheck = false;
     let touched = sentencesTouched(before, after, change);
     if (modelEdit && onlyLineBreaks(before, after, change)) touched = piecesOfOwnSentences(state, before, change, touched);
@@ -1749,7 +1767,9 @@
       : state.dismissUndo ? { kind: "dismissed", count: state.dismissUndo.count } : null;
     const checksNotice = "";
     const unanswered = unansweredByAi(state);
-    const canCheckAll = !statusLine && (unanswered === "untouched" || unanswered === "changes_only");
+    const aiWaits = identityFresh && Boolean(identity) && !statusLine && unanswered !== "waiting"
+      && state.checkSession.waitsForPerson(state.text, (sentence) => state.editedSentences.has(sentence.text));
+    const canCheckAll = !statusLine && !aiWaits && (unanswered === "untouched" || unanswered === "changes_only");
     panel.render({
       tab,
       counts,
@@ -1763,9 +1783,10 @@
       lastAction,
       waiting: unanswered === "waiting" && !statusLine,
       notChecked: statusLine?.reason ?? (unanswered === "signed_out" ? G.statusLineFor?.({ kind: "signed_out" })?.reason
-        : unanswered === "untouched" ? UNTOUCHED_NOTE : unanswered === "changes_only" ? CHANGES_ONLY_NOTE : ""),
+        : aiWaits ? "" : unanswered === "untouched" ? UNTOUCHED_NOTE : unanswered === "changes_only" ? CHANGES_ONLY_NOTE : ""),
       heldBack: identityFresh && Boolean(identity) && state.checkSession.holdsBack?.(state.text) === true,
       canCheckAll,
+      aiWaits,
       checksNotice,
       todayWords: identityFresh ? todayFor(identity)?.words ?? [] : [],
       todayStatus: identityFresh && todayFor(identity) ? "ready" : "unavailable",
@@ -1780,6 +1801,7 @@
     }, {
       onStatusAction: runTabAction,
       onCheckAll: () => checkWholeText(state),
+      onCheckAi: () => checkWaitingText(state),
       onSetup: () => void sender({ type: "open", target: "settings" }),
       onOpen: () => void refreshIdentity(state),
       onClose: () => {
@@ -2017,6 +2039,7 @@
     }
     state.doc = { ...next, suggestions: rebased, text: after.text };
     state.text = after.text;
+    state.checkSession.observe(state.fieldId, after.text, "fix");
     state.snapshot = after;
     closeCard();
     scheduleLocal(state);
@@ -2554,6 +2577,7 @@
     shiftDismissedSuggestionsAfterApply(state, suggestion, before.text, after.text);
     state.pendingApply = null;
     state.text = after.text;
+    state.checkSession.observe(state.fieldId, after.text, "fix");
     state.snapshot = after;
     state.suggestionsContext.delete(id);
     closeCard();
@@ -2888,7 +2912,7 @@
     const at = F.selectionOffset(state.field, snapshot);
     const authorized = Number.isInteger(input.caret) && Number.isInteger(at)
       && G.attributedTextChange?.(state.text, snapshot.text, { start: input.caret, end: input.caret }, at, input.type);
-    rememberEdit(state, snapshot, typed, authorized || null, true);
+    rememberEdit(state, snapshot, typed, authorized || null, true, input.type);
   }
 
   function syncText(state) {
@@ -2980,7 +3004,7 @@
     // checked without counting as independent use of words. OS input can also
     // insert a trusted replacement.
     const modelEdit = typed || (trusted && CHECKED_NOT_TYPED.has(type));
-    rememberEdit(state, snapshot, typed, authorized || null, modelEdit);
+    rememberEdit(state, snapshot, typed, authorized || null, modelEdit, type);
   }
 
   function onCompositionStart(event) {

@@ -34,7 +34,8 @@ quoted letter and prefilled text stay on the page. Text the user typed while
 the page was still loading counts as typed: it is noted in page memory and
 dropped when checks are off on that page. When the user types directly
 in front of an existing sentence, both count as one until the typed sentence
-ends. **Check all text** sends the whole field once. A Learning evidence request
+ends. A paste or drop of more than 2000 characters is sent only after **Check
+with AI**. **Check all text** sends the whole field once. A Learning evidence request
 carries one changed sentence, with the offsets of parts the user did not type,
 and only when it contains a fully typed word. Initial text, paste, drop, Apply
 and Undo do not count as typed input.
