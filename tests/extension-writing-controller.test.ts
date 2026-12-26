@@ -2307,6 +2307,75 @@ describe("window decisions and Undo", () => {
     expect((h.panel.model?.compactItems as Message[]) ?? []).toHaveLength(1);
   });
 
+  describe("the open card when the AI answer lands", () => {
+    const text = "We went out and buyed a apple.";
+    const start = text.indexOf("buyed");
+    const fix = (id: string, original: string, replacement: string) => {
+      const at = text.indexOf(original);
+      return { id, category: "error", start: at, end: at + original.length, original, replacement, reason: "Grammar.", meaningChange: false };
+    };
+
+    async function openDeviceCard(pointerStays = true) {
+      const answer = new Deferred<Message>();
+      const h = harness({
+        geometryRects: true,
+        localSuggestions: (checked) => (checked === text ? [fix("local-buyed", "buyed", "bought")] : []),
+        handler: (message) => (message.type === "check" && !message.memoryOnly ? answer.promise : undefined),
+      });
+      let card: { suggestion: Message; handlers: Record<string, (...args: unknown[]) => unknown> } | null = null;
+      h.context.glossUi.showCard = (_rect: unknown, suggestion: Message, handlers: Record<string, () => unknown>) => {
+        card = { suggestion, handlers };
+      };
+      h.context.glossUi.hideCard = () => { card = null; };
+      const shown = () => card as { suggestion: Message; handlers: Record<string, (...args: unknown[]) => unknown> } | null;
+      const input = h.field("");
+      await h.flush();
+      h.change(input, text);
+      await h.advance(3000);
+      await h.advance(16);
+      h.fire("pointermove", input, { clientX: start * 8 + 4, clientY: 50 });
+      await h.advance(16);
+      expect(shown()?.suggestion.replacement).toBe("bought");
+      if (!pointerStays) h.fire("pointermove", input, { clientX: 900, clientY: 500 });
+      await h.advance(16);
+      const land = async (suggestions: Message[]) => {
+        answer.resolve({
+          ok: true, identity: { learnerId: "learner-a", origin: "https://gloss.test" },
+          textHash: "hash", contextToken: "token", suggestions,
+        });
+        await h.flush();
+        await h.advance(16);
+      };
+      return { h, input, shown, land };
+    }
+
+    it("goes on with the wider AI correction under a still pointer", async () => {
+      const { h, shown, land } = await openDeviceCard();
+      await land([fix("ai-buyed", "buyed a", "bought an")]);
+      expect(shown()?.suggestion.replacement).toBe("bought an");
+
+      // Dismiss is the end of the card.
+      shown()?.handlers.dismiss();
+      await h.advance(16);
+      await h.advance(16);
+      expect(shown()).toBeNull();
+    });
+
+    it("closes when the pointer has left the word", async () => {
+      const { shown, land } = await openDeviceCard(false);
+      await land([fix("ai-buyed", "buyed a", "bought an")]);
+      expect(shown()).toBeNull();
+    });
+
+    it("closes when the person changed the text under it", async () => {
+      const { h, input, shown } = await openDeviceCard();
+      h.change(input, "We went out and bought an apple.");
+      await h.advance(3000);
+      await h.advance(16);
+      expect(shown()).toBeNull();
+    });
+  });
+
   it("keeps an AI fix from being accepted while its sentence is checked again", async () => {
     const pending = new Deferred<Message>();
     let batches = 0;

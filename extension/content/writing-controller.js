@@ -1893,7 +1893,7 @@
     }
     if (applyCard && !applyCard.state.marks.some((mark) => applyCard.suggestion.sentenceGroup
       ? applyCard.suggestion.memberIds.includes(mark.suggestion.id)
-      : mark.suggestion.id === applyCard.suggestion.id) && !followRecheck(applyCard)) closeCard();
+      : mark.suggestion.id === applyCard.suggestion.id) && !followRecheck(applyCard) && !showReplacement(applyCard)) closeCard();
     if (active) updatePanel(active);
     panel.position?.();
   }
@@ -1908,6 +1908,19 @@
     if (!same) return false;
     open.suggestion = { ...suggestion, id: same.suggestion.id };
     return true;
+  }
+
+  // An answer can put another finding in place of the one on the open card, as
+  // when AI corrects more words around a misspelling. The text and the pointer
+  // stayed as they were, so the card goes on with the finding that is there now.
+  function showReplacement(open) {
+    const { state, suggestion } = open;
+    if (!pointer || state.text !== open.text) return false;
+    const hit = hitTest(pointer.x, pointer.y);
+    if (!hit || hit.state !== state || hit.suggestion.checking
+      || hit.suggestion.start >= suggestion.end || hit.suggestion.end <= suggestion.start) return false;
+    openCard(state, hit.suggestion, hit.rect);
+    return applyCard !== null && applyCard !== open;
   }
 
   function hitTest(x, y) {
@@ -2074,6 +2087,8 @@
     if (!fieldStillValid(state) || !Array.isArray(ids)) return;
     const present = ids.filter((id) => state.doc.suggestions.some((item) => item.id === id));
     if (!present.length) return;
+    // Dismiss on a sentence fix also ends its card, whatever else is under it.
+    if (applyCard?.state === state && applyCard.suggestion.memberIds?.some((id) => present.includes(id))) closeCard();
     for (const id of present) dismissSuggestion(state, id);
     clearFixAllUndo(state);
     clearDismissUndo(state);
@@ -2169,7 +2184,7 @@
       if (focus) ui.focusCard?.();
       return;
     }
-    const opened = { state, suggestion: grouped };
+    const opened = { state, suggestion: grouped, text: state.text };
     applyCard = opened;
     // Only a sentence with a fix is tinted; a sentence still being checked
     // keeps its dashed line and no tint, as nothing is wrong with it yet.
