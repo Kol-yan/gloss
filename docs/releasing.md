@@ -36,6 +36,23 @@ start again at 1, and browsers would treat new builds as old ones.
 `/download/mac` and `/download/extension` give the newest stable version of
 their product. Until there is one, they give the newest pre-release.
 
+## Mac app updates
+
+The Mac app's optional update check reads the public GitHub release list. It
+waits a day after a reply and at least an hour if GitHub is unreachable.
+The request carries no installed version. When a newer desktop release has a
+`.dmg`, gloss offers a link to its release page. Install the `.dmg` by hand
+using the [Update steps](https://gloss.li/install#update). **Help** in the Mac
+app opens the same install guide.
+
+Replacing the app in Applications leaves its data and local settings in
+`~/Library/Application Support/gloss.desktop` and its provider keys in the
+macOS Keychain. The database's pre-migration copies and the manual restore
+steps are described in [Restore a backup on a Mac](restore-a-backup.md).
+The same guide explains what remains when you
+[remove the Mac app](restore-a-backup.md#remove-the-mac-app).
+For a self-hosted server, follow [Back up](../SELF_HOSTING.md#5-back-up).
+
 ## Set up GitHub once
 
 Do this before the first release.
@@ -117,8 +134,9 @@ the permission before it turns the update on.
 
 On a Mac with Apple silicon, download the files from the draft release.
 
-1. Install the app from the `.dmg` over the previous version. Open it as the
-   [install page](https://gloss.li/install) says.
+1. Install the app from the `.dmg` over the previous version and choose
+   **Replace**. The Mac app does not install updates itself; follow the
+   [install guide](https://gloss.li/install#update) for the manual steps.
 2. **Settings** shows the new version. Your saved words are still there.
 3. Select a sentence with a mistake in TextEdit and press **⌃⌥G**.
 4. Dictate a sentence into a text field.
@@ -163,12 +181,15 @@ ten minutes:
 gh release edit desktop-v0.1.0-alpha.2 --draft
 ```
 
-Then fix the problem and release the next number. Do not move or reuse a tag,
-and do not ask people to install an older Mac app over a newer one: the
-database is only ever migrated forward, and an older app refuses to open it. The
-copy made before the update is the only way back; see
-[Restore a backup on a Mac](restore-a-backup.md). The Chrome Web Store also accepts only
-a higher version, and the next build number provides that.
+Then fix the problem and release the next number. Do not move or reuse a tag.
+The database records applied schema migrations, not the Mac app release number.
+An app that does not include a migration already recorded in the database
+refuses to open it and leaves it unchanged, so do not assume an arbitrary older
+app can open current data. To return to the schema from before an update, use
+the pre-migration copy and keep the current database files together as
+described in [Restore a backup on a Mac](restore-a-backup.md). The Chrome Web
+Store also accepts only a higher version, and the next build number provides
+that.
 
 If a release has the right version but a broken or missing file, run the
 workflow again with the same tag. It builds that tag again and replaces the
