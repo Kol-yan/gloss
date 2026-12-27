@@ -1,8 +1,8 @@
 import { addAndForgetKey, answerWordCheck, appUrl, expect, screenshot, test, VIEWPORTS } from "./g3/fixtures";
 
-test.describe("G3 onboarding provider guidance", () => {
+test.describe("G3 onboarding without a provider key", () => {
   for (const viewport of VIEWPORTS) {
-    test(`shows the provider setup instruction when first practice has no key (${viewport.name})`, async ({ g3Page: page }, testInfo) => {
+    test(`opens a ready-made first practice (${viewport.name})`, async ({ g3Page: page }, testInfo) => {
       await page.setViewportSize({ width: viewport.width, height: viewport.height });
       // Without an invite: a workspace on the shared demo does not keep a key.
       await addAndForgetKey(page);
@@ -15,8 +15,10 @@ test.describe("G3 onboarding provider guidance", () => {
       const response = await completion;
       expect(response.status()).toBe(200);
       await expect(page).toHaveURL(appUrl("/practice"));
-      await expect(page.getByRole("heading", { name: "Practice needs your provider key." })).toBeVisible();
-      await screenshot(page, testInfo, `G3-1-provider-guidance-${viewport.name}.png`);
+      const session = page.getByRole("region", { name: "Practice session" });
+      await expect(session.getByRole("radiogroup", { name: "Choose one answer" })).toBeVisible();
+      await expect(page.getByText("Practice needs your provider key.")).toHaveCount(0);
+      await screenshot(page, testInfo, `G3-1-keyless-practice-${viewport.name}.png`);
     });
   }
 });

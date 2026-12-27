@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { BrandName } from "@/components/brand";
-import { DemoSpentNotice, GuestSessionRecovery, PracticeNeedsKeyNotice } from "@/components/invite-required";
+import { DemoSpentNotice, GuestSessionRecovery } from "@/components/invite-required";
 import { serverHasNoKey } from "@/features/editor/cloud-access";
 import { VocabularyPronunciation } from "@/components/vocabulary-pronunciation";
 import { WordReason } from "@/components/word-reason";
@@ -1122,10 +1122,8 @@ function PracticeSessionAccess({ expressionId, expressionIds }: Pick<PracticeSes
   const identity = `${result.data.learner.id}:${result.data.accessMode}:${access.sessionRevision}`;
   return (
     <div className="relative h-full">
-      {!result.data.aiEnabled && result.data.accessMode === "hosted" ? (
-        <div className="absolute left-4 right-24 top-2 z-[80]">{serverHasNoKey(result.data)
-          ? <PracticeNeedsKeyNotice className="mx-auto max-w-xl" />
-          : <DemoSpentNotice className="mx-auto max-w-xl" />}</div>
+      {!result.data.aiEnabled && result.data.accessMode === "hosted" && !serverHasNoKey(result.data) ? (
+        <div className="absolute left-4 right-24 top-2 z-[80]"><DemoSpentNotice className="mx-auto max-w-xl" /></div>
       ) : null}
       <PracticeSessionBody key={identity} client={livePracticeSessionClient} expressionId={expressionId} expressionIds={expressionIds} />
     </div>
