@@ -276,11 +276,11 @@ export function groupHead(provider: string, title: string, count: number | null 
 
 // ------------------------------------------------------------------ Picker rows
 
-function noneRow(selectedKey: string, action: string): string {
+function noneRow(selectedKey: string, action: string, label: string): string {
   const selected = selectedKey === "";
   return `<button type="button" role="option" aria-selected="${selected}" class="model-option" data-action="${action}" data-choice="">` +
     `<span class="tick" aria-hidden="true">${selected ? "✓" : ""}</span>` +
-    `<span class="model-text"><span class="mname-text">No fallback</span></span><span class="tags"></span></button>`;
+    `<span class="model-text"><span class="mname-text">${esc(label)}</span></span><span class="tags"></span></button>`;
 }
 
 function pickerRow(model: PickerModel, selectedKey: string, action: string, query: string, showId: boolean,
@@ -338,7 +338,7 @@ function providerStateRow(item: PickerProviderState): string {
 }
 
 export function renderModelPicker(models: PickerModel[], selectedKey: string, query: string,
-  action: string, id: string, noneFirst = false, preset: PresetField | null = null,
+  action: string, id: string, noneFirst: boolean | string = false, preset: PresetField | null = null,
   providerStates: PickerProviderState[] = [], dictation = false): string {
   if (preset?.open) {
     return `<div class="model-picker" id="${esc(id)}">${presetField(preset)}</div>`;
@@ -359,11 +359,13 @@ export function renderModelPicker(models: PickerModel[], selectedKey: string, qu
     const title = models.find((model) => model.provider === "openrouter")?.providerName ?? "OpenRouter";
     groups.push({ provider: "openrouter", title, models: [] });
   }
-  const none = noneFirst ? noneRow(selectedKey, action) : "";
-  const empty = searching && filtered.length === 0 && !showPreset
+  const none = noneFirst && (!searching || noneFirst === true || noneFirst.toLowerCase().includes(query.trim().toLowerCase()))
+    ? noneRow(selectedKey, action, noneFirst === true ? "No fallback" : noneFirst) : "";
+  const inheritedOptionFound = typeof noneFirst === "string" && none !== "";
+  const empty = searching && filtered.length === 0 && !showPreset && !inheritedOptionFound
     ? `<div class="model-empty" role="status"><b>No models match “${esc(query.trim())}”</b>` +
       `<button type="button" class="link" data-action="clear-search">Clear search</button></div>`
-    : !searching && groups.length === 0
+    : !searching && groups.length === 0 && !inheritedOptionFound
       ? `<div class="model-empty" role="status"><b>No models yet</b></div>` : "";
   const body = groups.filter((group) => group.models.length || !searching ||
     (showPreset && group.provider === "openrouter") ||

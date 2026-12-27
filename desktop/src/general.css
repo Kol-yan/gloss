@@ -364,3 +364,342 @@
   margin: -2px 0 0;
   padding: 0 16px 10px;
 }
+
+/* Dictation editing follows the same compact settings rows as General. */
+.settings .dictation-card {
+  overflow: hidden;
+  border-radius: 12px;
+}
+
+.settings .dictation-enabled-row {
+  min-height: 46px !important;
+  padding: 10px 16px !important;
+}
+
+.settings #dictation-editing-details[hidden] {
+  display: none;
+}
+
+.settings .dictation-style-row {
+  align-items: center;
+  border-top: 1px solid var(--line-soft);
+  padding-top: 8px !important;
+  padding-bottom: 8px !important;
+}
+
+.settings .dictation-levels {
+  flex: none;
+  max-width: 100%;
+  margin-left: auto;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.settings .dictation-levels label {
+  flex: 0 1 auto;
+}
+
+.settings .dictation-levels span {
+  white-space: nowrap;
+}
+
+.settings .dictation-example {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-items: baseline;
+  gap: 4px 14px;
+  margin: 0;
+  padding: 4px 16px 0;
+  font-size: 14px;
+  line-height: 1.45;
+}
+
+.settings .dictation-example dt {
+  color: var(--ink-muted);
+}
+
+.settings .dictation-example dd {
+  min-width: 0;
+  margin: 0;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.settings .dictation-example .dictation-said {
+  color: var(--ink-muted);
+}
+
+.settings .dictation-prompt-preview {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  margin: 4px 16px 0;
+  color: var(--ink-muted);
+  font-size: 14px;
+  line-height: 1.55;
+}
+
+.settings .dictation-prompt-preview[hidden] {
+  display: none;
+}
+
+.settings .dictation-prompt-link {
+  padding: 10px 16px 14px;
+}
+
+.settings .dictation-load-problem {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: -2px 0 0;
+  padding: 0 16px 10px;
+  color: var(--error);
+  font-size: 13px;
+}
+
+.settings .dictation-load-problem[hidden] {
+  display: none;
+}
+
+.settings .dictation-load-problem .link-button {
+  flex: none;
+  color: var(--error);
+}
+
+.settings #dictation-models {
+  margin-top: 8px;
+}
+
+.settings .dictation-prompt-dialog {
+  position: relative;
+  width: min(560px, calc(100vw - 32px));
+  max-width: calc(100vw - 32px);
+  max-height: calc(100vh - 32px);
+  margin: auto;
+  padding: 20px 22px 18px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--card);
+  color: var(--ink);
+  box-shadow: 0 24px 60px rgba(32, 49, 57, 0.28);
+}
+
+.settings .dictation-prompt-dialog::backdrop {
+  background: rgba(32, 49, 57, 0.3);
+}
+
+.settings .dictation-prompt-dialog[open] {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.settings .dictation-prompt-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.settings .dictation-prompt-head h3 {
+  flex: 1;
+  margin: 0;
+  font-size: 19px;
+  font-weight: 600;
+}
+
+.settings .dictation-close {
+  display: grid;
+  flex: none;
+  width: 34px;
+  height: 34px;
+  place-items: center;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--ink-muted);
+  font-size: 24px;
+  line-height: 1;
+}
+
+.settings .dictation-close:hover:not(:disabled) {
+  background: var(--surface);
+}
+
+.settings #dictation-prompt-text {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 190px;
+  max-height: min(58vh, 640px);
+  resize: vertical;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  line-height: 1.5;
+  overflow: auto;
+}
+
+.settings #dictation-prompt-text:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.settings .has-long-prompt #dictation-prompt-text {
+  height: 342px;
+}
+
+.settings .dictation-prompt-problem {
+  margin: -4px 0 0;
+  color: var(--error);
+  font-size: 13px;
+}
+
+.settings .dictation-prompt-problem:empty {
+  display: none;
+}
+
+.settings .dictation-prompt-footer,
+.settings .dictation-prompt-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.settings .dictation-prompt-footer {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  margin-top: 2px;
+}
+
+.settings .dictation-prompt-actions {
+  justify-content: flex-end;
+}
+
+.settings .dictation-prompt-footer .dictation-prompt-actions {
+  margin-inline-start: auto;
+}
+
+.settings .dictation-prompt-dialog button.dictation-secondary,
+.settings .dictation-prompt-dialog button.dictation-primary,
+.settings .dictation-prompt-dialog button.dictation-danger {
+  min-height: 38px;
+  padding: 7px 14px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.settings .dictation-prompt-dialog button.dictation-secondary {
+  background: transparent;
+  color: var(--ink-muted);
+}
+
+.settings .dictation-prompt-dialog button.dictation-secondary:hover:not(:disabled) {
+  background: var(--surface);
+  color: var(--ink);
+}
+
+.settings .dictation-prompt-dialog button.dictation-primary {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+.settings .dictation-prompt-dialog button.dictation-primary:hover:not(:disabled) {
+  background: var(--accent-strong);
+}
+
+.settings .dictation-prompt-dialog button.dictation-danger {
+  border-color: var(--error);
+  background: var(--error);
+  color: var(--card);
+}
+
+.settings .dictation-prompt-dialog button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.settings .dictation-prompt-dialog button:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.settings .dictation-discard-confirm {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 10px;
+  padding: 28px;
+  border-radius: inherit;
+  background: var(--card);
+}
+
+.settings .dictation-discard-confirm[hidden] {
+  display: none;
+}
+
+.settings .dictation-discard-confirm h4,
+.settings .dictation-discard-confirm p {
+  margin: 0;
+}
+
+.settings .dictation-discard-confirm h4 {
+  font-size: 18px;
+}
+
+.settings .dictation-discard-confirm p {
+  color: var(--ink-muted);
+  font-size: 14px;
+}
+
+.settings .dictation-discard-confirm .dictation-prompt-actions {
+  margin-top: 10px;
+}
+
+.settings .dictation-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+@media (max-width: 560px) {
+  .settings .dictation-style-row {
+    align-items: flex-start;
+  }
+
+  .settings .dictation-levels {
+    flex: 1 1 100%;
+    margin-left: 0;
+    justify-content: flex-start;
+  }
+
+  .settings .dictation-levels span {
+    padding-left: 8px;
+    padding-right: 8px;
+  }
+
+  .settings .dictation-prompt-dialog {
+    padding: 16px;
+  }
+
+  .settings #dictation-prompt-text {
+    min-height: 150px;
+  }
+}

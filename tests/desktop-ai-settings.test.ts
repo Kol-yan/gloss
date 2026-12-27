@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { AiSettingsView, AiUsageOperationRow, AiUsageView } from "@/shared/ai-settings";
 import { PROVIDER_ICONS } from "../desktop/src/ai-icons";
 import {
-  failedAddKeyState, logo, providerProblem, providerRow, renderAddKey, renderModels, renderMore, renderProviders,
+  failedAddKeyState, logo, providerProblem, providerRow, renderAddKey, renderDictationModel, renderModels, renderMore, renderProviders,
   renderUsage, speechLength, TASKS, usageDetails,
 } from "../desktop/src/ai-view";
 import { dedupeModels, handlePickerKey, isPresetValue, planProbe, renderModelPicker } from "../desktop/src/model-picker";
@@ -68,6 +68,22 @@ const operations: AiUsageOperationRow[] = [
     outputTokens: 150, reasoningTokens: 0, averageTokens: 750 },
 ];
 const withOperations: AiUsageView = { ...usage, operations };
+
+it("places the current Dictation model verdict beside a single picker chevron", () => {
+  const model = view.tasks.writing.selected!;
+  const preset = { open: false, value: "", error: null };
+  const verdict = { choice: model, result: { ok: false, message: "The provider did not answer." } };
+  const html = renderDictationModel(view, null, null, false, true, "", preset, [], new Map(), verdict);
+  expect(html).toContain("GPT-OSS 120B");
+  expect(html).toContain('aria-selected="true" class="model-option" data-action="pick-model" data-choice=""');
+  expect(html).toContain("Did not answer");
+  expect(html).not.toContain("Muse Voice Transcribe");
+  expect(html.match(/class="select-chevron"/g)).toHaveLength(1);
+  expect(renderModels(view, "writing").match(/class="select-chevron"/g)).toHaveLength(1);
+  const dedicated = renderDictationModel(view, view.tasks.writing.models[1], null, false, false, "", preset, [], new Map(), verdict);
+  expect(dedicated).toContain("GPT-OSS 20B");
+  expect(dedicated).not.toContain("Did not answer");
+});
 
 function everyScreen(): string[] {
   return [
@@ -322,9 +338,9 @@ describe("AI pages of the settings window", () => {
 
   it("renders saved settings before loading provider lists and rejects stale list responses", () => {
     const settings = readFileSync("desktop/src/ai-settings.ts", "utf8");
-    expect(settings).toMatch(/view = withProviderModels\(nextView\);[\s\S]*?render\([^)]*\);[\s\S]*?void loadProviderModelsForTask\(nextView, task, revision\)/);
+    expect(settings).toMatch(/view = withProviderModels\(nextView\);[\s\S]*?render\([^)]*\);[\s\S]*?void loadProviderModelsForTask\(nextView, modelTask\(\), revision\)/);
     expect(settings).toContain('result = await aiApi.loadProviderModels(provider.id, taskId)');
-    expect(settings).toContain('revision !== settingsLoadRevision || page !== "models" || task !== taskId');
+    expect(settings).toContain('revision !== settingsLoadRevision || (page !== "models" && page !== "dictation") || modelTask() !== taskId');
     expect(settings).toContain('state: "loading"');
     expect(settings).toContain('state: "failed"');
     expect(readFileSync("desktop/src/ai-api.ts", "utf8"))
@@ -452,10 +468,10 @@ describe("AI pages of the settings window", () => {
     expect(settings).toContain('provider === LOCAL_PROVIDER ? "Works" : "Key works"');
   });
 
-  it("keeps General and Shortcuts under a seven-item sidebar backed by settings scripts", () => {
+  it("puts Dictation after Shortcuts in the settings sidebar", () => {
     const html = readFileSync("desktop/settings.html", "utf8");
     const labels = [...html.matchAll(/data-nav="(\w+)">[\s\S]*?<\/svg>([^<]+)</g)].map((match) => match[2]);
-    expect(labels).toEqual(["General", "Shortcuts", "Models", "Providers", "Usage", "Dictionary", "Block list"]);
+    expect(labels).toEqual(["General", "Shortcuts", "Dictation", "Models", "Providers", "Usage", "Dictionary", "Block list"]);
     expect(html).toContain('src="/src/settings.ts"');
     expect(html).toContain('src="/src/ai-settings.ts"');
   });

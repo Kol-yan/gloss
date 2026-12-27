@@ -57,8 +57,8 @@ export const aiApi = {
   },
   // One compatibility probe for a model gloss has not checked. The choice is
   // saved separately either way; the probe only reports Works or the reason.
-  checkModel: (task: AiTask, provider: string, model: string) =>
-    call<AiKeyResult>("POST", "/api/ai-settings/check", { task, provider, model }),
+  checkModel: (task: AiTask, provider: string, model: string, editing = false) =>
+    call<AiKeyResult>("POST", "/api/ai-settings/check", { task, provider, model, ...(editing ? { editing } : {}) }),
   removeKey: (provider: string) => call<AiSettingsView>("DELETE", `/api/ai-settings/keys/${provider}`),
   // The languages writing checks cover, shared with the browser.
   checkLanguages: () => call<{ languages: string[] }>("GET", "/api/ai-settings/check-languages"),
