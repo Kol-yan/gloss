@@ -226,11 +226,14 @@ describe("the switch", () => {
   });
 
   it("is saved with a new key only when the key works, and goes with the key", async () => {
+    fetchMock.mockResolvedValueOnce(reply('{"answer":"yes"}'));
     const add = (status: number) => handleAddKey(put({ key: TEST_BYOK_KEY, options: { zero_retention: true } }), learner, "openrouter",
       { ...options(), fetcher: async () => Response.json({ data: {} }, { status }) });
     expect(await (await add(401)).json()).toMatchObject({ ok: false });
     expect(wantsZeroRetention(learner.id, "openrouter", temp.db)).toBe(false);
     expect(await (await add(200)).json()).toMatchObject({ ok: true });
+    // The check of the new key already keeps to the switch that comes with it.
+    expect(sent().provider).toEqual({ require_parameters: true, ...PRIVATE });
     expect(wantsZeroRetention(learner.id, "openrouter", temp.db)).toBe(true);
     handleRemoveKey(learner, "openrouter", options());
     expect(readProviderOptions(learner.id, "openrouter", temp.db).size).toBe(0);

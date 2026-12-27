@@ -4,12 +4,14 @@ import type { SpeechStreamAudioEncoding } from "@/shared/contracts";
 import type { SpeechStreamDispatchClaim } from "../budget/speech-stream";
 import {
   consumeProviderDispatchClaim,
-  isProviderKeyRejected,
+  speechFailureReason,
+  type SpeechFailureReason,
   type SpeechStreamProvider,
   type SpeechStreamProviderConnection,
   type SpeechStreamProviderOpenInput,
   type SpeechStreamProviderSocketFactory,
 } from "./speech-stream-provider";
+import { ModelHttpError } from "./errors";
 
 // Model protocol checked 2026-11-21: https://vercel.com/ai-gateway/models/microsoft/mai-transcribe-2-streaming
 // Server streaming API checked 2026-11-21: https://ai-sdk.dev/docs/reference/ai-sdk-core/stream-transcribe
@@ -61,15 +63,13 @@ export async function openVercelRealtimeSession(
         if (socketOpenSettled) return;
         socketOpenSettled = true;
         clearTimeout(startTimeout);
-        rejectSocketOpen(isProviderKeyRejected(event)
-          ? event as unknown as Error
-          : new Error("Vercel AI Gateway connection failed"));
+        rejectSocketOpen(new ModelHttpError(knownStatus(event) ?? 503, 0, "vercel"));
       }, { once: true });
       socket.addEventListener("close", () => {
         if (socketOpenSettled) return;
         socketOpenSettled = true;
         clearTimeout(startTimeout);
-        rejectSocketOpen(new Error("Vercel AI Gateway connection closed before ready"));
+        rejectSocketOpen(new ModelHttpError(503, 0, "vercel"));
       }, { once: true });
     }
     return socket;
@@ -77,7 +77,7 @@ export async function openVercelRealtimeSession(
   const startTimeout = setTimeout(() => {
     if (socketOpenSettled) return;
     socketOpenSettled = true;
-    rejectSocketOpen(new Error("Vercel AI Gateway transcription stream timed out"));
+    rejectSocketOpen(new ModelHttpError(503, 0, "vercel"));
     abortController.abort();
   }, START_TIMEOUT_MS);
   startTimeout.unref?.();
@@ -126,7 +126,7 @@ export async function openVercelRealtimeSession(
           }
           input.onEvent({
             type: "failure",
-            ...(isProviderKeyRejected(part.error) ? { reason: "provider_key_rejected" as const } : {}),
+            ...failureReason(part.error),
           });
           abortController.abort();
           break;
@@ -143,7 +143,7 @@ export async function openVercelRealtimeSession(
         } else {
           input.onEvent({
             type: "failure",
-            ...(isProviderKeyRejected(error) ? { reason: "provider_key_rejected" as const } : {}),
+            ...failureReason(error),
           });
           input.onEvent({ type: "closed", code: 1011 });
         }
@@ -216,6 +216,17 @@ export async function openVercelRealtimeSession(
       void audioWriter.abort().catch(() => undefined);
     },
   };
+}
+
+function knownStatus(error: unknown): number | undefined {
+  if (typeof error !== "object" || error === null) return undefined;
+  const value = error as { status?: unknown; statusCode?: unknown };
+  return [value.status, value.statusCode].find((status): status is number => speechFailureReason(status) !== undefined);
+}
+
+function failureReason(error: unknown): { reason?: SpeechFailureReason } {
+  const reason = speechFailureReason(knownStatus(error));
+  return reason ? { reason } : {};
 }
 
 function joinTranscriptText(left: string, right: string): string {

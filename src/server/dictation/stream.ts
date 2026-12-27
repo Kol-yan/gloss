@@ -35,6 +35,7 @@ import { sonioxRealtimeSpeechProvider } from "../models/soniox-realtime-asr";
 import { elevenLabsRealtimeSpeechProvider } from "../models/elevenlabs-realtime-asr";
 import { vercelRealtimeSpeechProvider } from "../models/vercel-realtime-asr";
 import type {
+  SpeechFailureReason,
   SpeechStreamFundingSource,
   SpeechStreamProviderConnection,
   SpeechStreamProviderEvent,
@@ -750,7 +751,7 @@ async function handleProviderEvent(state: StreamState, event: SpeechStreamProvid
   if (state.status === "cancelled" || state.status === "error") return;
   if (event.type === "failure") {
     if (hasWholeText(state)) await finishStream(state, false);
-    else await failStream(state, event.reason ?? "provider_unavailable");
+    else await failStream(state, dictationFailure(event.reason));
     return;
   }
   if (event.type === "closed") {
@@ -1081,6 +1082,13 @@ function reserveRegistrySlot(registry: StreamRegistry): boolean {
     removeState(registry, evictable);
   }
   return true;
+}
+
+// While dictating, a person can act on a refused key. An empty balance or a
+// limit at the provider reads as the provider being away; the key test in
+// settings names them.
+function dictationFailure(reason: SpeechFailureReason | undefined): SpeechStreamErrorCode {
+  return reason === "provider_key_rejected" || reason === "model_access" ? "provider_key_rejected" : "provider_unavailable";
 }
 
 function markReservationsUnknown(state: StreamState): void {

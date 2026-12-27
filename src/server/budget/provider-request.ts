@@ -13,6 +13,8 @@ import {
   ModelHttpError, ModelNoPrivateServiceError, ModelProviderPausedError, ModelQuotaError, ModelTimeoutError, ModelUnavailableError,
 } from "../models/errors";
 import { getProviderDescriptor, REASONING_EFFORTS } from "../models/catalog";
+import { namesDataPolicy, outboundSchema, schemaInstruction } from "../models/chat-request";
+import { answeredStatus, documentedAvailabilityAnswer, documentedQuotaAnswer } from "../models/provider-answers";
 import type { BudgetDeps, Reservation } from "./index";
 import { getBudgetStatus, readFundedUntilMs, recordProviderReportedCost } from "./index";
 import { immediate } from "../db";
@@ -80,6 +82,8 @@ export interface BudgetedCallDeps extends BudgetDeps {
   providerCall: ProviderCallPolicy;
   dispatchKind?: "primary" | "fallback";
   textEpoch?: number;
+  // Only for the check of a new key: its privacy switch is not saved yet.
+  zeroRetention?: boolean;
 }
 
 interface BudgetedCallContext {
@@ -171,7 +175,7 @@ export function withBudgetedCall<T>(
   return calls.run({ reservationId, configRef: deps.config, deps: callDeps,
     dispatchKind: deps.dispatchKind ?? "primary",
     zeroRetention: policy.provider === "openrouter" && !isPresetModel(policy.model) &&
-      wantsZeroRetention(reservation.learnerId, policy.provider, deps.db),
+      (deps.zeroRetention ?? wantsZeroRetention(reservation.learnerId, policy.provider, deps.db)),
   }, callback);
 }
 
@@ -187,7 +191,12 @@ export function zeroRetentionFields(): { zdr: true; data_collection: "deny" } | 
 export async function sendProviderRequest(
   url: string,
   init: RequestInit,
-  options: { timeoutMs: number; signal?: AbortSignal; config: AppConfig; recordUsage?: boolean },
+  options: {
+    timeoutMs: number; signal?: AbortSignal; config: AppConfig; recordUsage?: boolean;
+    // Asked once, after the provider refused the request: the same request
+    // without the settings it does not take, or null to accept the refusal.
+    repeatWith?: (status: number, errorText: string) => { body: string; without: readonly string[] } | null;
+  },
 ): Promise<{ bodyText: string; latencyMs: number }> {
   const context = calls.getStore();
   if (!context) throw new ProviderRequestBlockedError();
@@ -231,20 +240,49 @@ export async function sendProviderRequest(
     : context.deps.providerCall.provider === "custom" ? createPinnedCustomFetcher()
       : context.deps.providerCall.provider === LOCAL_PROVIDER ? createLocalFetcher() : fetch;
 
-  let response: Response;
-  try {
-    response = await send(url, { ...request, redirect: "error", signal });
-  } catch {
-    markFallbackEligibleForRetry(context);
-    if (options.recordUsage !== false) recordTransportUsage(context, "", { answered: false });
-    emit("error", null, null);
-    const reason = timeout.aborted ? "timeout" : options.signal?.aborted ? "aborted" : "network";
-    throw new ModelTimeoutError(reason, elapsed());
+  const dispatch = async (outgoing: RequestInit) => {
+    try {
+      return await send(url, { ...outgoing, redirect: "error", signal });
+    } catch {
+      markFallbackEligibleForRetry(context);
+      if (options.recordUsage !== false) recordTransportUsage(context, "", { answered: false });
+      emit("error", null, null);
+      const reason = timeout.aborted ? "timeout" : options.signal?.aborted ? "aborted" : "network";
+      throw new ModelTimeoutError(reason, elapsed());
+    }
+  };
+  const readRefusal = async (refusal: Response) => {
+    try {
+      return await readLimitedText(refusal.body);
+    } catch (error) {
+      if (!silent) recordTransportUsage(context, "", { answered: false });
+      emit(refusal.status === 429 ? "provider_limit" : "error", null, parseRetryAfterSeconds(refusal.headers.get("retry-after")));
+      throw error;
+    }
+  };
+
+  let response = await dispatch(request);
+  let errorText = response.ok ? "" : await readRefusal(response);
+  const repeat = response.ok ? null : options.repeatWith?.(response.status, errorText) ?? null;
+  if (repeat) {
+    // A refused request did no work, so this is still the one paid request of
+    // the reservation: the same checks, the same deadline, no second claim.
+    const repeated = { ...request, body: repeat.body };
+    try {
+      claimReservation(context, await inspectRequest(url, repeated, context), true);
+    } catch (error) {
+      if (!silent) recordTransportUsage(context, "", { answered: false });
+      emit("error", null, null);
+      throw error;
+    }
+    console.info(`[gloss] model request repeated provider=${context.deps.providerCall.provider} ` +
+      `status=${response.status} without=${repeat.without.join(",")}`);
+    response = await dispatch(repeated);
+    errorText = response.ok ? "" : await readRefusal(response);
   }
 
-  const status = response.status;
+  const status = answeredStatus(context.deps.providerCall.provider, response.status, errorText);
   let bodyText = "";
-  let errorText = "";
   const retryAfter = response.headers.get("retry-after");
   if (response.ok) {
     try {
@@ -264,16 +302,7 @@ export async function sendProviderRequest(
       usage = recordTransportUsage(context, bodyText, { answered: true });
     }
     emit("ok", usage, null);
-  } else {
-    try {
-      errorText = await readLimitedText(response.body);
-    } catch (error) {
-      if (!silent) recordTransportUsage(context, "", { answered: false });
-      emit(status === 429 ? "provider_limit" : "error", null, parseRetryAfterSeconds(retryAfter));
-      throw error;
-    }
-    if (!silent) recordTransportUsage(context, "", { answered: false });
-  }
+  } else if (!silent) recordTransportUsage(context, "", { answered: false });
 
   const latencyMs = elapsed();
   if (status < 200 || status >= 300) {
@@ -312,13 +341,6 @@ export async function sendProviderRequest(
     throw new ModelHttpError(status, latencyMs, context.deps.providerCall.provider);
   }
   return { bodyText, latencyMs };
-}
-
-// OpenRouter answers 404 both when no service fits the data policy and when it
-// does not know the model. Its words are not documented, so an answer without
-// this sign gets wording that is true for both.
-function namesDataPolicy(errorText: string): boolean {
-  return /data policy|zero data retention|\bzdr\b/i.test(errorText);
 }
 
 function providerPauseIdentity(policy: ProviderCallPolicy): string {
@@ -392,67 +414,6 @@ async function readLimitedText(body: ReadableStream<Uint8Array> | null): Promise
   let offset = 0;
   for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.length; }
   return new TextDecoder("utf-8", { fatal: false }).decode(bytes);
-}
-
-export function documentedQuotaAnswer(
-  provider: ModelProvider,
-  status: number,
-  bodyText: string,
-  headers?: Headers,
-  operation?: ModelOperation,
-): string | null {
-  if (provider === "groq" && operation === "asr" && status === 429) return "groq_audio_rate_limit";
-  if (provider === "groq" && status === 429 && headers?.get("x-ratelimit-remaining-requests")?.trim() === "0") {
-    return "groq_daily_request_quota";
-  }
-  let body: unknown;
-  try { body = JSON.parse(bodyText); } catch { return null; }
-  if (!isRecord(body)) return null;
-  const error = isRecord(body.error) ? body.error : {};
-  if (provider === "soniox" && [402, 429].includes(status) &&
-    ["organization_balance_exhausted", "organization_monthly_budget_exhausted",
-      "project_monthly_budget_exhausted", "limit_exceeded"].includes(String(body.error_type ?? error.code))) {
-    return String(body.error_type ?? error.code);
-  }
-  if (provider === "vercel" && [402, 429].includes(status) &&
-    ["quota_for_entity_exceeded", "rate_limit_exceeded"].includes(String(error.code))) {
-    return String(error.code);
-  }
-  if (provider === "openrouter" && status === 402 && error.code === 402 && isRecord(error.metadata)) {
-    const source = error.metadata.limit_source;
-    if (source === "openrouter_credits" && error.metadata.reason === "weight_exceeds_budget") return null;
-    if (source === "openrouter_credits" || source === "openrouter_key_limit") return String(source);
-  }
-  if (provider === "gemini-compatible" && status === 402 &&
-    (error.code === "payment_required" || error.code === "RESOURCE_EXHAUSTED" ||
-      error.status === "RESOURCE_EXHAUSTED")) {
-    return "gemini_prepaid_credits";
-  }
-  if (provider === "gemini-compatible" && status === 429 && error.code === "quota_exceeded") {
-    return "gemini_daily_quota";
-  }
-  if (provider === "groq" && status === 400 && error.code === "blocked_api_access") {
-    return "groq_monthly_spend_limit";
-  }
-  return null;
-}
-
-function documentedAvailabilityAnswer(provider: ModelProvider, status: number, bodyText: string): string | null {
-  if (provider === "groq" && [498, 500, 502, 503].includes(status)) return `groq_http_${status}`;
-  if (status === 503) return `${provider}_service_unavailable`;
-  if (provider === "soniox") {
-    try {
-      const body: unknown = JSON.parse(bodyText);
-      if (isRecord(body)) {
-        const errorType = String(body.error_type);
-        if ((status === 500 && errorType === "internal_error") ||
-          ["model_not_available", "service_unavailable"].includes(errorType)) {
-          return errorType;
-        }
-      }
-    } catch { /* Use the generic provider failure for non-JSON answers. */ }
-  }
-  return null;
 }
 
 export function markCurrentProviderFallbackEligible(error: ModelQuotaError | ModelUnavailableError): void {
@@ -578,6 +539,10 @@ interface InspectedRequest {
   sonioxStep?: SonioxStep;
 }
 
+// A job that is not finished yet; the guide names the two middle ones too:
+// https://docs.soniox.com/api-reference/errors
+export const SONIOX_PENDING: ReadonlySet<string> = new Set(["queued", "downloading", "processing", "transcribing"]);
+
 type SonioxStep = "upload" | "create" | "poll" | "transcript" | "delete-transcription" | "delete-file";
 
 async function inspectRequest(
@@ -638,30 +603,17 @@ async function inspectRequest(
     // sit inside JSON, where a line break is written as an escape.
     if (mustHoldBack(context.deps.reservation.learnerId, messages.flatMap(({ content }) =>
       [content, content.replace(/\\[nrt"\\/]/gu, "  ")]), context.deps.db)) throw new HeldBackError();
-    if (role === KEY_CHECK_TEXT_ROLE_NAME) {
-      if (payload.response_format !== undefined || policy.jsonSchema?.name !== "key_check") {
-        throw new ProviderRequestBlockedError();
-      }
-      const inputChars = messages.reduce((n, message) => n + message.content.length, 0);
-      if (!Number.isSafeInteger(inputChars) || inputChars < 1 || inputChars > config.modelMaxInputChars) {
-        throw new ProviderRequestBlockedError();
-      }
-      return {
-        maxCostMicros: estimateMaxCostMicros(policy.model, inputChars, 1, policy.price as TextPrice),
-        units: 1,
-      };
-    }
     const responseFormat = payload.response_format as Record<string, unknown>;
     const requestSchema = isRecord(responseFormat.json_schema) ? responseFormat.json_schema : undefined;
     const schema = policy.jsonSchema?.schema ?? requestSchema?.schema;
     const name = policy.jsonSchema?.name ?? requestSchema?.name;
     if (typeof name !== "string" || !isRecord(schema)) throw new ProviderRequestBlockedError();
     const inputChars = messages.reduce((n, message) => n + message.content.length, 0) +
-      (policy.provider === "deepseek" ? 0 : JSON.stringify({ name, schema }).length);
+      (responseFormat.type === "json_object" ? 0 : JSON.stringify({ name, schema }).length);
     if (!Number.isSafeInteger(inputChars) || inputChars < 1 || inputChars > config.modelMaxInputChars) {
       throw new ProviderRequestBlockedError();
     }
-    const maxTokens = Number(payload.max_tokens);
+    const maxTokens = Number(outputLimit(payload));
     const maxCostMicros = estimateMaxCostMicros(policy.model, inputChars, maxTokens, policy.price as TextPrice);
     return { maxCostMicros, units: maxTokens };
   }
@@ -774,7 +726,7 @@ async function inspectSonioxRequest(
   }
   const id = context.sonioxTranscriptionId;
   if (id && path === `/v1/transcriptions/${id}` && init.method === "GET" && !init.body &&
-    ["queued", "processing"].includes(context.sonioxStatus ?? "")) {
+    SONIOX_PENDING.has(context.sonioxStatus ?? "")) {
     step = "poll";
     return inspectedSoniox(step, 0, context);
   }
@@ -813,7 +765,7 @@ function updateSonioxContext(context: BudgetedCallContext, step: SonioxStep, bod
       context.sonioxFileId = response.id;
     } else {
       if (typeof response.status !== "string" ||
-        !["queued", "processing", "completed", "failed", "error"].includes(response.status)) return;
+        !(SONIOX_PENDING.has(response.status) || ["completed", "failed", "error"].includes(response.status))) return;
       if (step === "create") {
         if (typeof response.id !== "string" || !/^[A-Za-z0-9_-]{1,160}$/.test(response.id)) return;
         context.sonioxTranscriptionId = response.id;
@@ -828,15 +780,14 @@ function updateSonioxContext(context: BudgetedCallContext, step: SonioxStep, bod
 function validateChatPayload(
   payload: Record<string, unknown>, policy: ProviderCallPolicy, role: string, zeroRetention: boolean,
 ): void {
-  const metaKeys = new Set(["model", "messages", "max_tokens", "reasoning_effort", "temperature", "response_format"]);
+  const metaKeys = new Set(["model", "messages", "max_tokens", "max_completion_tokens", "reasoning_effort", "temperature", "response_format"]);
   const openRouterKeys = new Set([...metaKeys, "reasoning", "usage", "provider"]);
   const openRouterCompatible = getProviderDescriptor(policy.provider)?.protocol === "openrouter-compatible";
   const allowed = openRouterCompatible ? openRouterKeys : metaKeys;
   if (Object.keys(payload).some((key) => !allowed.has(key))) throw new ProviderRequestBlockedError();
-  const oneTokenKeyCheck = role === KEY_CHECK_TEXT_ROLE_NAME;
-  if (payload.model !== policy.model || !Number.isInteger(payload.max_tokens) ||
-    (oneTokenKeyCheck ? Number(payload.max_tokens) !== 1 : Number(payload.max_tokens) < CHAT_MIN_TOKENS) ||
-    Number(payload.max_tokens) > CHAT_MAX_TOKENS) {
+  const limit = outputLimit(payload);
+  if (payload.model !== policy.model || !Number.isInteger(limit) ||
+    Number(limit) < CHAT_MIN_TOKENS || Number(limit) > CHAT_MAX_TOKENS) {
     throw new ProviderRequestBlockedError();
   }
   if (payload.temperature !== undefined && (typeof payload.temperature !== "number" ||
@@ -853,12 +804,11 @@ function validateChatPayload(
     throw new ProviderRequestBlockedError();
   }
   const format = payload.response_format;
-  if (oneTokenKeyCheck) {
-    if (format !== undefined || policy.jsonSchema?.name !== "key_check") throw new ProviderRequestBlockedError();
-  } else if (policy.provider === "deepseek") {
+  if (isRecord(format) && format.type === "json_object") {
+    // Without a strict schema the instructions must carry it.
     const schema = policy.jsonSchema;
-    const instruction = schema && `Return a valid JSON object matching this JSON Schema (${schema.name}): ${JSON.stringify(schema.schema)}`;
-    if (!isRecord(format) || format.type !== "json_object" || Object.keys(format).length !== 1 ||
+    const instruction = schema && schemaInstruction(schema);
+    if (Object.keys(format).length !== 1 ||
       typeof schema?.name !== "string" || !isRecord(schema.schema) ||
       !(payload.messages as unknown[]).some((message) => isRecord(message) && message.role === "system" &&
         message.content === instruction)) throw new ProviderRequestBlockedError();
@@ -869,7 +819,7 @@ function validateChatPayload(
     format.json_schema.strict !== true || typeof format.json_schema.name !== "string" ||
     !isRecord(format.json_schema.schema) || (policy.jsonSchema !== undefined &&
       (format.json_schema.name !== policy.jsonSchema.name ||
-        JSON.stringify(format.json_schema.schema) !== JSON.stringify(policy.jsonSchema.schema)))) {
+        JSON.stringify(format.json_schema.schema) !== JSON.stringify(outboundSchema(policy.provider, policy.jsonSchema.schema))))) {
     throw new ProviderRequestBlockedError();
   }
   if (openRouterCompatible) {
@@ -894,9 +844,10 @@ function validateChatPayload(
       if (zeroRetention && !asksZeroRetention(provider)) throw new ProviderRequestBlockedError();
       if (probe && provider.allow_fallbacks !== false) throw new ProviderRequestBlockedError();
     }
-    if (payload.reasoning_effort !== undefined || !isRecord(payload.reasoning) ||
+    // Reasoning is absent only when the model refused the setting.
+    if (payload.reasoning_effort !== undefined || (payload.reasoning !== undefined && (!isRecord(payload.reasoning) ||
       Object.keys(payload.reasoning).length !== 1 ||
-      (payload.reasoning.enabled !== true && !ALLOWED_EFFORTS.has(payload.reasoning.effort))) {
+      (payload.reasoning.enabled !== true && !ALLOWED_EFFORTS.has(payload.reasoning.effort))))) {
       throw new ProviderRequestBlockedError();
     }
     if (payload.usage !== undefined && (!isRecord(payload.usage) ||
@@ -904,6 +855,13 @@ function validateChatPayload(
       throw new ProviderRequestBlockedError();
     }
   }
+}
+
+// Exactly one name for the output limit: a request without it, or with two that
+// could differ, never leaves.
+function outputLimit(payload: Record<string, unknown>): unknown {
+  if (payload.max_tokens !== undefined && payload.max_completion_tokens !== undefined) return undefined;
+  return payload.max_completion_tokens ?? payload.max_tokens;
 }
 
 function asksZeroRetention(provider: Record<string, unknown>): boolean {
@@ -1010,7 +968,9 @@ function expectedProviderUrl(policy: ProviderCallPolicy, config: AppConfig, fund
   return `${baseUrl}${policy.operation === "chat" ? "/chat/completions" : "/audio/transcriptions"}`;
 }
 
-function claimReservation(context: BudgetedCallContext, outbound: InspectedRequest): void {
+// `repeat` is the one repeat of a refused request: it needs the claim the first
+// request made and takes no new one.
+function claimReservation(context: BudgetedCallContext, outbound: InspectedRequest, repeat = false): void {
   const { db, config, reservation, providerCall } = context.deps;
   if (db.isTransaction) throw new ProviderRequestBlockedError();
   const sendTime = new Date();
@@ -1053,7 +1013,7 @@ function claimReservation(context: BudgetedCallContext, outbound: InspectedReque
       // denied.
       if (Number(active?.n ?? 0) >= 2) throw new RateLimitedError();
     }
-    if (outbound.sonioxStep && outbound.sonioxStep !== "upload") {
+    if (repeat || outbound.sonioxStep && outbound.sonioxStep !== "upload") {
       if (!previous) throw new ProviderRequestBlockedError();
       const connection = row.funding_source === "byok"
         ? providerConnectionIdentity(String(row.learner_id), providerCall) : providerCall.provider;
@@ -1111,9 +1071,7 @@ function validateReservation(
     Number(row.max_cost_micros) !== reservation.maxCostMicros || String(row.role) !== reservation.role ||
     !contract || String(row.kind) !== contract.kind || policy.operation !== contract.operation ||
     Number(row.max_cost_micros) < outbound.maxCostMicros) throw new ProviderRequestBlockedError();
-  if (policy.operation === "chat" && (role === KEY_CHECK_TEXT_ROLE_NAME
-    ? outbound.units !== 1 || contract.maxTokens === undefined || contract.maxTokens < CHAT_MIN_TOKENS
-    : contract.maxTokens !== outbound.units)) throw new ProviderRequestBlockedError();
+  if (policy.operation === "chat" && contract.maxTokens !== outbound.units) throw new ProviderRequestBlockedError();
   if (policy.operation === "asr" && (Number(row.units) < outbound.units || Number(row.units) > MAX_AUDIO_SECONDS)) {
     throw new ProviderRequestBlockedError();
   }

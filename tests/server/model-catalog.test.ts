@@ -14,7 +14,6 @@ import {
 
 // baseUrl and keyTestUrl are optional, so they are checked separately from required fields.
 const PROVIDER_FIELDS = [
-  "acceptsReasoningEffort",
   "badge",
   "enabled",
   "group",
@@ -66,8 +65,18 @@ function modelFor(provider: string, model: string): ModelDescriptor {
 describe("provider descriptors", () => {
   it("describes each provider with exactly the fields the catalog defines", () => {
     for (const provider of PROVIDER_CATALOG) {
-      const fields = Object.keys(provider).filter((key) => key !== "baseUrl" && key !== "keyTestUrl");
+      const fields = Object.keys(provider).filter((key) => key !== "baseUrl" && key !== "keyTestUrl" && key !== "chat");
       expect(fields.sort()).toEqual(PROVIDER_FIELDS);
+    }
+  });
+
+  it("knows how to send text to every provider with a text model, and says where that was read", () => {
+    for (const provider of PROVIDER_CATALOG) {
+      const servesText = MODEL_CATALOG.some((model) => model.provider === provider.id && !model.tasks.includes("Dictation"));
+      expect(Boolean(provider.chat), provider.id).toBe(servesText);
+      if (!provider.chat) continue;
+      expect(provider.chat.sourceUrl).toMatch(/^https:\/\//);
+      expect(provider.chat.checkedAt).toMatch(/^2026-\d\d-\d\d$/);
     }
   });
 
@@ -129,11 +138,21 @@ describe("provider descriptors", () => {
 });
 
 describe("reasoning effort", () => {
-  it("marks only the models that think at length by default", () => {
-    expect(MODEL_CATALOG.filter((model) => model.thinksAtLength).map((model) => `${model.provider}:${model.model}`)).toEqual([
-      "openrouter:meta/muse-ember-1.1", "openrouter:meta/muse-spark-1.3",
-      "meta:muse-spark-1.3", "meta:muse-ember-1.1", "meta:muse-ember-1.0",
+  it("sets its own effort only for the models that think at length by default", () => {
+    const pairs = MODEL_CATALOG.flatMap((model) => typeof model.effort === "object"
+      ? [`${model.provider}:${model.model} ${model.effort.light}/${model.effort.full}`] : []);
+    expect(pairs).toEqual([
+      "openrouter:meta/muse-ember-1.1 minimal/low", "openrouter:meta/muse-spark-1.3 minimal/low",
+      "meta:muse-spark-1.3 minimal/low", "meta:muse-ember-1.1 minimal/low", "meta:muse-ember-1.0 minimal/low",
+      "gemini-compatible:gemini-3.8-flash low/low", "gemini-compatible:gemini-4-hydrogen low/low",
+      "openai:gpt-6-luna low/low", "deepseek:deepseek-flash low/low",
     ]);
+  });
+
+  it("sends no effort to a model whose provider lists none", () => {
+    expect(MODEL_CATALOG.filter((model) => model.effort === "never").map((model) => model.model))
+      .toEqual(["gpt-4.1-mini", "mistral-small-latest"]);
+    expect(reasoningEffortFor("mistral", "mistral-small-latest", 4096, "low")).toBeUndefined();
   });
 
   it("asks those models for little reasoning, and for the least when there is little room", () => {
@@ -146,10 +165,12 @@ describe("reasoning effort", () => {
     expect(effort(2048, "medium")).toBe("minimal");
   });
 
-  it("leaves every other model with what the role asks", () => {
+  it("leaves every other listed model with what the role asks", () => {
     expect(reasoningEffortFor("openrouter", "openai/gpt-oss-120b", 2048)).toBeUndefined();
     expect(reasoningEffortFor("openrouter", "openai/gpt-oss-120b", 4096, "medium")).toBe("medium");
-    expect(reasoningEffortFor("openrouter", "someone/unlisted", 2048, "low")).toBe("low");
+    // A model gloss does not know may think at length, so it is asked for little.
+    expect(reasoningEffortFor("openrouter", "someone/unlisted", 2048)).toBe("low");
+    expect(reasoningEffortFor("openrouter", "someone/unlisted", 4096, "medium")).toBe("low");
     // The same name on another provider is another model.
     expect(reasoningEffortFor("custom", "muse-ember-1.1", 2048)).toBeUndefined();
   });
@@ -197,8 +218,8 @@ describe("catalog lookups", () => {
 describe("model entries", () => {
   it("describes each model with exactly the fields the catalog defines", () => {
     for (const model of MODEL_CATALOG) {
-      // retiredFor and thinksAtLength are optional and checked on their own below.
-      expect(Object.keys(model).filter((field) => !["retiredFor", "thinksAtLength"].includes(field)).sort()).toEqual(MODEL_FIELDS);
+      // The optional fields are checked on their own.
+      expect(Object.keys(model).filter((field) => !["retiredFor", "effort", "noTemperature"].includes(field)).sort()).toEqual(MODEL_FIELDS);
     }
   });
 
@@ -295,10 +316,11 @@ describe("model entries", () => {
     expect(getModelScreenInfo("openrouter", "meta/muse-ember-1.1").name).toBe("Muse Ember 1.1");
   });
 
-  it("retires only OpenRouter Muse Spark 1.3, only for Writing, and keeps the task it can still serve", () => {
+  it("retires Muse Spark 1.3 on OpenRouter for Writing and the OpenAI model that is being shut down", () => {
     expect(MODEL_CATALOG.filter((model) => model.retiredFor)
       .map((model) => [model.provider, model.model, model.retiredFor])).toEqual([
       ["openrouter", "meta/muse-spark-1.3", ["Writing"]],
+      ["openai", "gpt-4.1-mini", ["Writing", "Practice"]],
     ]);
     expect(modelFor("openrouter", "meta/muse-spark-1.3").tasks).toEqual(["Writing", "Practice"]);
     expect(isRetiredFor("openrouter", "meta/muse-spark-1.3", "Writing")).toBe(true);

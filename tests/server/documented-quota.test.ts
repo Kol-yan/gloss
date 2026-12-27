@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { documentedQuotaAnswer } from "@/server/budget/provider-request";
+import { documentedQuotaAnswer } from "@/server/models/provider-answers";
 
 function headers(remainingRequests?: string): Headers {
   const value = new Headers();
