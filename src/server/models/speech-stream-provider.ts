@@ -13,9 +13,25 @@ export interface SpeechStreamProviderSelection {
   credential: string;
 }
 
+// Why a live session failed, when the provider said so.
+export type SpeechFailureReason = "provider_key_rejected" | "no_credit" | "rate_limited" | "model_access";
+
+// The HTTP status that names the same reason, so a live check and a recorded
+// one end in the same words.
+export const SPEECH_FAILURE_STATUS: Readonly<Record<SpeechFailureReason, number>> = Object.freeze({
+  provider_key_rejected: 401, no_credit: 402, rate_limited: 429, model_access: 404,
+});
+
+export function speechFailureReason(status: unknown): SpeechFailureReason | undefined {
+  if (status === 401) return "provider_key_rejected";
+  if (status === 402) return "no_credit";
+  if (status === 429) return "rate_limited";
+  return status === 403 || status === 404 ? "model_access" : undefined;
+}
+
 export type SpeechStreamProviderEvent =
   | { type: "transcript"; transcript: string; final: boolean }
-  | { type: "failure"; reason?: "provider_key_rejected" }
+  | { type: "failure"; reason?: SpeechFailureReason }
   | { type: "closed"; code: number };
 
 export interface SpeechStreamProviderConnection {

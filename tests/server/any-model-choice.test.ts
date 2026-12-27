@@ -685,7 +685,7 @@ describe("any model of a connected provider", () => {
     } finally { temp.cleanup(); }
   });
 
-  it("probes only saved primary or fallback: Works, then caches, never repeats catalog checks", async () => {
+  it("probes only saved primary or fallback: Works, then caches, and asks a catalogued model too", async () => {
     const ctx = setup();
     try {
       saveProviderKey(ctx.learner.id, "openrouter", ["sk", "or", "v1", "probe-test".repeat(4)].join("-"),
@@ -701,7 +701,7 @@ describe("any model of a connected provider", () => {
       expect(ok).toEqual({ ok: true, message: "Works" });
       expect(chatFetch).toHaveBeenCalledTimes(1);
       const sent = JSON.parse(String(chatFetch.mock.calls[0][1].body));
-      expect(sent.max_tokens).toBe(2048);
+      expect(sent.max_completion_tokens).toBe(2048);
       const view = await buildSettingsViewWithDiscovery(ctx.learner.id,
         { ...ctx.options, fetcher: async () => Response.json({ data: [{ id: "llama-4-maverick" }] }) });
       expect((view.tasks.writing.allModels ?? []).find((m) => m.model === "llama-4-maverick")?.checkResult)
@@ -712,12 +712,13 @@ describe("any model of a connected provider", () => {
         ctx.learner, ctx.options);
       expect(foreign.status).toBe(400);
       expect(chatFetch).not.toHaveBeenCalled();
-      // A catalog choice is answered without any request.
+      // A catalogued model is asked as well: only an answer shows that this key reaches it.
+      chatFetch.mockImplementationOnce(answer(JSON.stringify({ answer: "yes" })));
       const catalogued = await (await handleCheckModel(
         put({ task: "practice", provider: "openrouter", model: "meta/muse-spark-1.3" }),
         ctx.learner, ctx.options)).json() as { ok: boolean; message: string };
-      expect(catalogued).toEqual({ ok: true, message: "Checked by gloss" });
-      expect(chatFetch).not.toHaveBeenCalled();
+      expect(catalogued).toEqual({ ok: true, message: "Works" });
+      expect(chatFetch).toHaveBeenCalledTimes(1);
     } finally { ctx.temp.cleanup(); }
   });
 
@@ -728,6 +729,8 @@ describe("any model of a connected provider", () => {
         { provider: "groq", model: "llama-4-maverick" }, null, ctx.options);
       const chatFetch = vi.fn()
         .mockImplementationOnce(answer("not json at all {{{"))
+        // An unclear refusal is repeated once without the optional settings.
+        .mockResolvedValueOnce(Response.json({ error: { message: "nope" } }, { status: 400 }))
         .mockResolvedValueOnce(Response.json({ error: { message: "nope" } }, { status: 400 }))
         .mockResolvedValueOnce(Response.json({ error: { message: "nope" } }, { status: 401 }))
         .mockResolvedValueOnce(Response.json({ error: { code: "rate_limit_exceeded" } }, { status: 429 }));
@@ -735,16 +738,16 @@ describe("any model of a connected provider", () => {
       const check = { task: "writing", provider: "groq", model: "llama-4-maverick" };
       const bad = await (await handleCheckModel(put(check), ctx.learner, ctx.options))
         .json() as { ok: boolean; message: string };
-      expect(bad).toEqual({ ok: false, message: "Did not answer in the format gloss needs" });
+      expect(bad).toEqual({ ok: false, message: "This model does not answer in the format gloss needs." });
       const unsupported = await (await handleCheckModel(put(check), ctx.learner, ctx.options))
         .json() as { ok: boolean; message: string };
-      expect(unsupported).toEqual({ ok: false, message: "Did not answer in the format gloss needs" });
+      expect(unsupported).toEqual({ ok: false, message: "This model does not answer in the format gloss needs." });
       const denied = await (await handleCheckModel(put(check), ctx.learner, ctx.options))
         .json() as { ok: boolean; message: string };
-      expect(denied).toEqual({ ok: false, message: "This key cannot access the model" });
+      expect(denied).toEqual({ ok: false, message: "That key did not work." });
       const down = await (await handleCheckModel(put(check), ctx.learner, ctx.options))
         .json() as { ok: boolean; message: string };
-      expect(down).toEqual({ ok: false, message: "The provider did not answer the check right now" });
+      expect(down).toEqual({ ok: false, message: "This provider is getting too many requests from this key." });
     } finally { ctx.temp.cleanup(); }
   });
 
@@ -806,7 +809,7 @@ describe("any model of a connected provider", () => {
     } finally { ctx.temp.cleanup(); }
   });
 
-  it("routes a catalog text model without another compatibility probe", async () => {
+  it("checks and routes a catalog text model", async () => {
     const ctx = setup();
     try {
       saveProviderKey(ctx.learner.id, "gemini-compatible", ["gemini", "fixture", "connection"].join("-"), {}, ctx.options);
@@ -814,8 +817,8 @@ describe("any model of a connected provider", () => {
       const fetcher = vi.fn().mockImplementation(answer(JSON.stringify({ answer: "yes" })));
       vi.stubGlobal("fetch", fetcher);
       const result = await (await handleCheckModel(put({ task: "writing", provider: "gemini-compatible", model: "gemini-4-hydrogen" }), ctx.learner, ctx.options)).json();
-      expect(result).toEqual({ ok: true, message: "Checked by gloss" });
-      expect(fetcher).not.toHaveBeenCalled();
+      expect(result).toEqual({ ok: true, message: "Works" });
+      expect(fetcher).toHaveBeenCalledTimes(1);
       const access = providerAccessForLearner(ctx.learner, ctx.options);
       const route = resolveTextRoute(access, config, "fast", ctx.temp.db);
       const reservation = reserve({ learnerId: ctx.learner.id, kind: "proofread", role: "proofread", requestId: crypto.randomUUID(), units: 1, maxCostMicros: 0 }, { ...ctx.options, config });

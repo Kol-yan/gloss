@@ -214,8 +214,7 @@ export async function mockProviderFetch(url: string, init: RequestInit = {}): Pr
 
   const schema = String(record(record(request.response_format).json_schema).name ??
     textOf("system").match(/(?:^|\n)Return a valid JSON object matching this JSON Schema \(([^)\n]{1,80})\): /)?.[1] ?? "");
-  const keyCheck = textOf("system").includes("gloss provider key check");
-  const answer = keyCheck ? "1" : answerFor(schema, user, textOf("system"));
+  const answer = answerFor(schema, user, textOf("system"));
   if (answer === null) {
     console.warn("[gloss] model mock has no answer for schema", schema);
     return new Response("Unsupported request", { status: 400 });
@@ -227,7 +226,7 @@ export async function mockProviderFetch(url: string, init: RequestInit = {}): Pr
     choices: [{ index: 0, finish_reason: "stop", message: {
       role: "assistant", content: typeof answer === "string" ? answer : JSON.stringify(answer),
     } }],
-    usage: { prompt_tokens: Math.ceil(init.body.length / 4), completion_tokens: keyCheck ? 1 : 64 },
+    usage: { prompt_tokens: Math.ceil(init.body.length / 4), completion_tokens: 64 },
   });
 }
 
@@ -249,6 +248,8 @@ function wait(delayMs: number, signal: AbortSignal | null | undefined): Promise<
 
 function answerFor(schema: string, user: string, system: string): unknown {
   switch (schema) {
+    case "model_check":
+      return { answer: "yes" };
     case "detect_sentence_needs":
       return detect(user);
     case "proofread_sentences":

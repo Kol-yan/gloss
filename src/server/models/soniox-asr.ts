@@ -4,7 +4,7 @@
 // https://docs.soniox.com/stt/models and https://docs.soniox.com/stt/concepts/supported-languages.
 // Soniox documents internal_error as retryable for REST and async jobs:
 // https://docs.soniox.com/api-reference/errors (read 2026-11-20).
-import { sendProviderRequest, markCurrentProviderFallbackEligible, recordFailedTranscription } from "../budget/provider-request";
+import { SONIOX_PENDING, sendProviderRequest, markCurrentProviderFallbackEligible, recordFailedTranscription } from "../budget/provider-request";
 import type { AppConfig } from "../config";
 import {
   ModelHttpError,
@@ -78,7 +78,7 @@ export async function sonioxTranscribe(
 
     let status = typeof transcription.status === "string" ? transcription.status : "";
     let polls = 0;
-    while (status === "queued" || status === "processing") {
+    while (SONIOX_PENDING.has(status)) {
       if (polls >= 100 || Date.now() >= deadline) {
         throw new ModelTimeoutError("timeout", Date.now() - startedAt);
       }

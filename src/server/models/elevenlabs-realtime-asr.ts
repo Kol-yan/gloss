@@ -1,6 +1,9 @@
 import WebSocket from "ws";
 import {
   consumeProviderDispatchClaim,
+  SPEECH_FAILURE_STATUS,
+  speechFailureReason,
+  type SpeechFailureReason,
   type SpeechStreamProvider,
   type SpeechStreamProviderConnection,
   type SpeechStreamProviderOpenInput,
@@ -23,6 +26,16 @@ import { ModelHttpError } from "./errors";
 // no network happens.
 export const ELEVENLABS_REALTIME_MODEL = "scribe_v3_live";
 const REALTIME_URL = "wss://api.elevenlabs.io/v1/speech-to-text/realtime";
+// Every message that ends a session in the event reference, read 2026-12-26,
+// with the reason it gives. A message left out here would leave the person
+// waiting for text that never comes.
+const FAILURE_MESSAGES: ReadonlyMap<string, SpeechFailureReason | undefined> = new Map([
+  ["error", undefined], ["auth_error", "provider_key_rejected"], ["quota_exceeded", "no_credit"],
+  ["unaccepted_terms", "model_access"], ["rate_limited", "rate_limited"], ["commit_throttled", "rate_limited"],
+  ["queue_overflow", undefined], ["resource_exhausted", undefined], ["session_time_limit_exceeded", undefined],
+  ["input_error", undefined], ["invalid_request", undefined], ["chunk_size_exceeded", undefined],
+  ["insufficient_audio_activity", undefined], ["transcriber_error", undefined],
+]);
 const MAX_TRANSCRIPT_BYTES = 256 * 1024;
 const MAX_SOCKET_BUFFER_BYTES = 128 * 1024;
 const SOCKET_DRAIN_TIMEOUT_MS = 5_000;
@@ -148,11 +161,11 @@ export async function openElevenLabsRealtimeSession(
     if (!isRecord(value)) return;
     const kind = value.message_type;
     if (kind === "session_started") return;
-    if (kind === "error" || typeof value.error_code === "number" ||
+    if ((typeof kind === "string" && FAILURE_MESSAGES.has(kind)) || typeof value.error_code === "number" ||
       typeof value.error_type === "string") {
-      const keyRejected = value.error_code === 401 || value.error_code === 403 ||
-        containsKeyRefusal([value.error_type, value.error, value.message]);
-      input.onEvent({ type: "failure", ...(keyRejected ? { reason: "provider_key_rejected" as const } : {}) });
+      const reason = FAILURE_MESSAGES.get(String(kind)) ?? speechFailureReason(value.error_code) ??
+        refusalReason([value.error_type, value.error, value.message]);
+      input.onEvent({ type: "failure", ...(reason ? { reason } : {}) });
       closeQuietly(socket);
       return;
     }
@@ -185,13 +198,13 @@ export async function openElevenLabsRealtimeSession(
   }
 
   socket.addEventListener("error", (event) => {
-    const keyRejected = containsKeyRefusal([eventCauseMessage(event)]);
+    const reason = refusalReason([eventCauseMessage(event)]);
     if (!settled) {
       settled = true;
       clearTimeout(timeout);
-      rejectOpen(keyRejected ? new ModelHttpError(401, 0) : new ModelHttpError(503, 0));
+      rejectOpen(new ModelHttpError(reason ? SPEECH_FAILURE_STATUS[reason] : 503, 0, "elevenlabs"));
     } else {
-      input.onEvent({ type: "failure", ...(keyRejected ? { reason: "provider_key_rejected" as const } : {}) });
+      input.onEvent({ type: "failure", ...(reason ? { reason } : {}) });
     }
   });
 
@@ -246,7 +259,11 @@ export async function openElevenLabsRealtimeSession(
       await sendQueue;
       if (socket.readyState !== 1 || closed || commitSent) return;
       commitSent = true;
-      socket.send(JSON.stringify({ message_type: "commit" }));
+      // The only documented way to commit is an audio chunk with commit set; a
+      // separate "commit" message does not exist in the protocol.
+      socket.send(JSON.stringify({
+        message_type: "input_audio_chunk", audio_base_64: "", commit: true, sample_rate: sampleRate,
+      }));
     },
     close() {
       if (closed) return;
@@ -267,11 +284,13 @@ function eventCauseMessage(event: Event): unknown {
   return "cause" in event ? (event as { cause?: unknown }).cause : undefined;
 }
 
-function containsKeyRefusal(values: unknown[]): boolean {
-  return values.some((value) => {
-    const text = value instanceof Error ? `${value.name} ${value.message}` : typeof value === "string" ? value : "";
-    return /401|403|unauthorized|forbidden/i.test(text);
-  });
+// A refused handshake carries its HTTP status only in the text of the error.
+function refusalReason(values: unknown[]): SpeechFailureReason | undefined {
+  const text = values.map((value) =>
+    value instanceof Error ? `${value.name} ${value.message}` : typeof value === "string" ? value : "").join(" ");
+  if (/\b401\b|unauthorized|invalid_api_key/i.test(text)) return "provider_key_rejected";
+  return speechFailureReason(Number(/\b(402|403|404|429)\b/.exec(text)?.[1])) ??
+    (/forbidden/i.test(text) ? "model_access" : undefined);
 }
 
 async function waitForSocketCapacity(socket: SpeechStreamProviderSocket): Promise<void> {

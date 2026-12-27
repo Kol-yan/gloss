@@ -8,7 +8,8 @@ import { usagePriceForProviderModel } from "../usage/prices";
 import type { TextRoute } from "./access";
 import { PRODUCT_SITE } from "@/lib/public-url";
 import { localAuthorization, LOCAL_PROVIDER } from "./local-model";
-import { getModelDescriptor, getProviderDescriptor, reasoningEffortFor } from "./catalog";
+import { getProviderDescriptor } from "./catalog";
+import { buildChatRequest, knownRefusals, rememberRefusals, settingsToDrop, type ChatSetting } from "./chat-request";
 
 /** Shared OpenAI chat-completions adapter for providers with verified compatible routes. */
 export async function openAiCompatibleChat(
@@ -16,8 +17,7 @@ export async function openAiCompatibleChat(
   route: TextRoute,
   config: AppConfig,
 ): Promise<MetaChatResult> {
-  const oneTokenKeyCheck = input.jsonSchema.name === "key_check" && input.maxTokens === 1;
-  if (!Number.isInteger(input.maxTokens) || input.maxTokens < (oneTokenKeyCheck ? 1 : MIN_MAX_TOKENS)) {
+  if (!Number.isInteger(input.maxTokens) || input.maxTokens < MIN_MAX_TOKENS) {
     throw new RangeError("Output token budget is too small");
   }
   const descriptor = getProviderDescriptor(route.provider);
@@ -35,37 +35,9 @@ export async function openAiCompatibleChat(
   if (!apiKey) throw new ModelNotConfiguredError();
 
   const isOpenRouter = descriptor?.protocol === "openrouter-compatible";
-  const isDeepSeek = route.provider === "deepseek";
-  // DeepSeek Chat Completions documents JSON-object mode, while Mistral's
-  // OpenAI-compatible endpoint documents Chat Completions and custom outputs.
-  // The schema instruction lets DeepSeek follow the same app contract; the
-  // calling service still validates the returned object. Checked Nov 21, 2026:
-  // https://api-docs.deepseek.com/api/create-chat-completion/
-  // https://docs.mistral.ai/inference/conversations/chat-completion
-  const messages = isDeepSeek && !oneTokenKeyCheck ? [...input.messages, {
-    role: "system" as const,
-    content: `Return a valid JSON object matching this JSON Schema (${input.jsonSchema.name}): ${JSON.stringify(input.jsonSchema.schema)}`,
-  }] : input.messages;
-  const responseFormat = oneTokenKeyCheck ? undefined : isDeepSeek ? { type: "json_object" } : {
-    type: "json_schema",
-    json_schema: { name: input.jsonSchema.name, strict: true, schema: input.jsonSchema.schema },
-  };
-  const reasoningEffort = reasoningEffortFor(route.provider, input.model, input.maxTokens, input.reasoningEffort);
   const isPreset = isPresetModel(input.model);
-  const body = {
-    model: input.model,
-    messages,
-    max_tokens: input.maxTokens,
-    ...(isOpenRouter
-      // Without an effort the upstream picks its own: medium for gpt-oss, max
-      // for Muse Ember, which can spend the whole output budget on reasoning.
-      ? { reasoning: reasoningEffort === undefined ? { enabled: true } : { effort: reasoningEffort } }
-      // A model outside the catalog may refuse the setting and with it the call.
-      : !descriptor?.acceptsReasoningEffort || reasoningEffort === undefined ||
-        !getModelDescriptor(descriptor.id, input.model)
-        ? {} : { reasoning_effort: reasoningEffort }),
-    ...(input.temperature === undefined ? {} : { temperature: input.temperature }),
-    ...(responseFormat ? { response_format: responseFormat } : {}),
+  const bodyWithout = (without: ReadonlySet<ChatSetting>) => JSON.stringify({
+    ...buildChatRequest(route.provider, input, without),
     // OpenRouter routing is the person's own presets, never gloss's choice:
     // the request carries only require_parameters so providers honour the
     // structured output the app contract needs, and the privacy fields while
@@ -83,7 +55,7 @@ export async function openAiCompatibleChat(
         ...zeroRetentionFields(),
       },
     } : {}),
-  };
+  });
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
     ...(local ? localAuthorization(apiKey) : { Authorization: `Bearer ${apiKey}` }),
@@ -93,12 +65,22 @@ export async function openAiCompatibleChat(
     headers["HTTP-Referer"] = PRODUCT_SITE;
     headers["X-OpenRouter-Title"] = "gloss";
   }
+  const refused = knownRefusals(route.provider, baseUrl, input.model);
+  let repeated: ReadonlySet<ChatSetting> | null = null;
   const response = await sendProviderRequest(`${baseUrl}/chat/completions`, {
     method: "POST",
     redirect: "error",
     headers,
-    body: JSON.stringify(body),
-  }, { timeoutMs: input.timeoutMs ?? DEFAULT_TIMEOUT_MS, signal: input.signal, config });
+    body: bodyWithout(refused),
+  }, {
+    timeoutMs: input.timeoutMs ?? DEFAULT_TIMEOUT_MS, signal: input.signal, config,
+    // One repeat, in the same reservation, without the setting the model refused.
+    repeatWith: (status, errorText) => {
+      repeated = settingsToDrop(route.provider, input.model, status, errorText, refused);
+      return repeated && { body: bodyWithout(repeated), without: [...repeated] };
+    },
+  });
+  if (repeated) rememberRefusals(route.provider, baseUrl, input.model, repeated);
 
   let json: unknown;
   try { json = JSON.parse(response.bodyText); }
@@ -109,17 +91,15 @@ export async function openAiCompatibleChat(
     usagePriceForProviderModel(route.provider, input.model)) as TokenUsage | null;
   const choices = Array.isArray(envelope.choices) ? envelope.choices : [];
   const choice = isRecord(choices[0]) ? choices[0] : {};
-  // One token always ends at the limit, and a model that thinks first spends it
-  // on thinking: the answered request is what proves the key.
-  if (choice.finish_reason === "length" && !oneTokenKeyCheck) {
+  if (choice.finish_reason === "length") {
     throw new ModelOutputError("truncated", usage, response.latencyMs, undefined, route.provider);
   }
   const message = isRecord(choice.message) ? choice.message : {};
   const content = readContent(message.content);
-  if (!content && !oneTokenKeyCheck) throw new ModelOutputError("empty_content", usage, response.latencyMs, undefined, route.provider);
+  if (!content) throw new ModelOutputError("empty_content", usage, response.latencyMs, undefined, route.provider);
   const servingProvider = isOpenRouter && typeof envelope.provider === "string" ? envelope.provider : undefined;
   return {
-    content: content ?? "",
+    content,
     usage,
     latencyMs: response.latencyMs,
     answeredBy: { provider: route.provider, model: input.model },

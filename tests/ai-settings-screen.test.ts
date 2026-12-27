@@ -264,12 +264,10 @@ describe("custom address", () => {
         });
         const calls = providerCall.mock.calls.slice(before);
         if (provider.id === "openrouter") {
-          expect(calls, provider.id).toHaveLength(0);
           expect(keyEndpointCalls.at(-1)).toEqual({
             url: "https://openrouter.ai/api/v1/key",
             authorization: `Bearer ${key}`,
           });
-          continue;
         }
         expect(calls.length, provider.id).toBeGreaterThan(0);
         for (const [url, init] of calls) {

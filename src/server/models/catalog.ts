@@ -8,6 +8,8 @@
 // quality has been measured on gloss tasks, so the owner decides `recommended`
 // after a measurement.
 
+import { isPresetModel } from "@/shared/ai-settings";
+
 export const CATALOG_VERIFIED_AT = "2026-11-17";
 
 export type ProviderId = string;
@@ -34,7 +36,8 @@ export interface ProviderDescriptor {
   readonly group: ProviderGroup;
   readonly protocol: "openai-compatible" | "openrouter-compatible" | "unknown";
   readonly usageFormat: "openai" | "openrouter" | "unknown";
-  readonly acceptsReasoningEffort: boolean;
+  // How the provider takes a chat request; absent when it serves no text.
+  readonly chat?: ProviderChatFacts;
   readonly recommended: boolean;
   // A short label of at most four words; empty when unverified.
   readonly badge: string;
@@ -49,6 +52,27 @@ export interface ProviderDescriptor {
   readonly verified: boolean;
   readonly screen: ProviderScreenInfo;
 }
+
+// What a provider's own API page says about a chat request. The adapter and the
+// budget transport both read it, so no other file names a provider's rules.
+export interface ProviderChatFacts {
+  // The field that carries the output limit. Hidden reasoning counts in it.
+  readonly limitField: ChatLimitField;
+  // "schema": strict json_schema. "json": the provider only promises valid JSON,
+  // so the schema travels in the instructions.
+  readonly structured: "schema" | "json";
+  // The only models that take a strict schema, when others get "json".
+  readonly schemaModels?: readonly string[];
+  // JSON Schema keywords the provider refuses. gloss checks every answer itself,
+  // so leaving a limit out of the request changes nothing for the person.
+  readonly refusedSchemaKeywords?: readonly string[];
+  // "listed": some models refuse a temperature, so only catalogued ones get it.
+  readonly temperature: "all" | "listed";
+  readonly sourceUrl: string;
+  readonly checkedAt: string;
+}
+
+export type ChatLimitField = "max_tokens" | "max_completion_tokens";
 
 export interface ProviderScreenInfo {
   readonly visible: boolean;
@@ -93,11 +117,14 @@ export interface ModelDescriptor {
   // Tasks this model still serves but is no longer offered for. A saved choice
   // keeps working and stays visible; nobody else sees the model in that task.
   readonly retiredFor?: readonly ModelTask[];
-  // The model reasons at length unless it is told not to. Hidden reasoning shares
-  // the output limit with the answer, so it can use the whole limit and leave a
-  // cut-off answer. gloss then chooses the effort (see reasoningEffortFor). Set
-  // only for models whose provider documents "minimal" and "low".
-  readonly thinksAtLength?: true;
+  // How hard the model thinks. Hidden reasoning shares the output limit with the
+  // answer, so a long think can leave a cut-off answer. A pair: the model thinks
+  // at length unless told otherwise, and gloss sends "light" for light work and
+  // "full" for the rest (see reasoningEffortFor). "never": the provider lists no
+  // such setting for this model. Absent: the role decides.
+  readonly effort?: { readonly light: ReasoningEffort; readonly full: ReasoningEffort } | "never";
+  // The model's page lists no temperature, and sending one can be refused.
+  readonly noTemperature?: true;
   readonly recommended: boolean;
   // A short label of at most four words; empty when unverified.
   readonly badge: string;
@@ -122,7 +149,12 @@ const PROVIDER_FACTS: readonly Omit<ProviderDescriptor, "screen">[] = [
     group: "Text",
     protocol: "openai-compatible",
     usageFormat: "openai",
-    acceptsReasoningEffort: true,
+    // Schemas and their models: https://console.groq.com/docs/structured-outputs
+    chat: {
+      limitField: "max_completion_tokens", structured: "json", temperature: "all",
+      schemaModels: ["openai/gpt-oss-20b", "openai/gpt-oss-120b", "qwen/qwen3.8-27b", "meta-models/muse-spark-open"],
+      sourceUrl: "https://console.groq.com/docs/api-reference", checkedAt: "2026-12-26",
+    },
     recommended: true,
     badge: "Fast text inference",
     baseUrl: "https://api.groq.com/openai/v1",
@@ -137,7 +169,6 @@ const PROVIDER_FACTS: readonly Omit<ProviderDescriptor, "screen">[] = [
     group: "Dictation",
     protocol: "unknown",
     usageFormat: "unknown",
-    acceptsReasoningEffort: false,
     recommended: true,
     badge: "Async transcription",
     baseUrl: "https://api.soniox.com/v1",
@@ -152,7 +183,6 @@ const PROVIDER_FACTS: readonly Omit<ProviderDescriptor, "screen">[] = [
     group: "Dictation",
     protocol: "unknown",
     usageFormat: "unknown",
-    acceptsReasoningEffort: false,
     recommended: false,
     badge: "Live + after-stop",
     baseUrl: "https://api.elevenlabs.io/v1",
@@ -167,7 +197,6 @@ const PROVIDER_FACTS: readonly Omit<ProviderDescriptor, "screen">[] = [
     group: "Dictation",
     protocol: "openai-compatible",
     usageFormat: "openai",
-    acceptsReasoningEffort: false,
     recommended: false,
     badge: "Speech to text",
     baseUrl: "https://ai-gateway.vercel.sh/v1",
@@ -182,7 +211,12 @@ const PROVIDER_FACTS: readonly Omit<ProviderDescriptor, "screen">[] = [
     group: "Text",
     protocol: "openrouter-compatible",
     usageFormat: "openrouter",
-    acceptsReasoningEffort: false,
+    // require_parameters leaves out every service that lacks one of the sent
+    // fields, so a field the model does not list means no answer at all.
+    chat: {
+      limitField: "max_tokens", structured: "schema", temperature: "listed",
+      sourceUrl: "https://openrouter.ai/docs/api_reference/parameters", checkedAt: "2026-12-26",
+    },
     recommended: false,
     badge: "Routes to many providers",
     baseUrl: "https://openrouter.ai/api/v1",
@@ -198,7 +232,10 @@ const PROVIDER_FACTS: readonly Omit<ProviderDescriptor, "screen">[] = [
     group: "Text",
     protocol: "openai-compatible",
     usageFormat: "openai",
-    acceptsReasoningEffort: true,
+    chat: {
+      limitField: "max_tokens", structured: "schema", temperature: "all",
+      sourceUrl: "https://dev.meta.ai/docs/api-reference/chat-completions/schemas", checkedAt: "2026-12-26",
+    },
     recommended: false,
     badge: "Russia and Belarus prohibited",
     baseUrl: "https://api.meta.ai/v1",
@@ -213,7 +250,10 @@ const PROVIDER_FACTS: readonly Omit<ProviderDescriptor, "screen">[] = [
     group: "Text",
     protocol: "openai-compatible",
     usageFormat: "unknown",
-    acceptsReasoningEffort: true,
+    chat: {
+      limitField: "max_tokens", structured: "schema", temperature: "all",
+      sourceUrl: "https://ai.google.dev/gemini-api/docs/openai", checkedAt: "2026-12-26",
+    },
     recommended: false,
     badge: "",
     baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
@@ -228,7 +268,13 @@ const PROVIDER_FACTS: readonly Omit<ProviderDescriptor, "screen">[] = [
     group: "Text",
     protocol: "openai-compatible",
     usageFormat: "openai",
-    acceptsReasoningEffort: false,
+    // Reasoning models refuse max_tokens and, for some, any temperature:
+    // https://developers.openai.com/api/docs/guides/reasoning
+    chat: {
+      limitField: "max_completion_tokens", structured: "schema", temperature: "listed",
+      sourceUrl: "https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create/",
+      checkedAt: "2026-12-26",
+    },
     recommended: false,
     badge: "",
     baseUrl: "https://api.openai.com/v1",
@@ -243,7 +289,12 @@ const PROVIDER_FACTS: readonly Omit<ProviderDescriptor, "screen">[] = [
     group: "Text",
     protocol: "openai-compatible",
     usageFormat: "openai",
-    acceptsReasoningEffort: false,
+    // Keywords: https://inference-docs.cerebras.ai/capabilities/structured-outputs
+    chat: {
+      limitField: "max_completion_tokens", structured: "schema", temperature: "all",
+      refusedSchemaKeywords: ["minItems", "maxItems", "minLength", "maxLength", "pattern", "format"],
+      sourceUrl: "https://inference-docs.cerebras.ai/api-reference/chat-completions", checkedAt: "2026-12-26",
+    },
     recommended: false,
     badge: "",
     baseUrl: "https://api.cerebras.ai/v1",
@@ -258,7 +309,10 @@ const PROVIDER_FACTS: readonly Omit<ProviderDescriptor, "screen">[] = [
     group: "Text",
     protocol: "openai-compatible",
     usageFormat: "openai",
-    acceptsReasoningEffort: false,
+    chat: {
+      limitField: "max_tokens", structured: "schema", temperature: "all",
+      sourceUrl: "https://docs.mistral.ai/inference/conversations/chat-completion", checkedAt: "2026-12-26",
+    },
     recommended: false,
     badge: "",
     baseUrl: "https://api.mistral.ai/openai/v1",
@@ -274,7 +328,10 @@ const PROVIDER_FACTS: readonly Omit<ProviderDescriptor, "screen">[] = [
     group: "Text",
     protocol: "openai-compatible",
     usageFormat: "openai",
-    acceptsReasoningEffort: true,
+    chat: {
+      limitField: "max_tokens", structured: "json", temperature: "all",
+      sourceUrl: "https://api-docs.deepseek.com/api/create-chat-completion/", checkedAt: "2026-12-26",
+    },
     recommended: false,
     badge: "",
     baseUrl: "https://api.deepseek.com",
@@ -497,7 +554,7 @@ export const MODEL_CATALOG: readonly ModelDescriptor[] = [
     provider: "openrouter",
     model: "meta/muse-ember-1.1",
     tasks: ["Writing", "Practice"],
-    thinksAtLength: true,
+    effort: { light: "minimal", full: "low" },
     recommended: false,
     badge: "Low-cost Muse model",
     tooltip: "OpenRouter lists it at $0.07 per million input tokens and $0.35 per million output tokens.",
@@ -511,7 +568,7 @@ export const MODEL_CATALOG: readonly ModelDescriptor[] = [
     model: "meta/muse-spark-1.3",
     tasks: ["Writing", "Practice"],
     retiredFor: ["Writing"],
-    thinksAtLength: true,
+    effort: { light: "minimal", full: "low" },
     recommended: false,
     badge: "Meta Spark routing",
     tooltip: "OpenRouter exposes Meta Muse Spark through its model catalog and reports which upstream provider serves each request.",
@@ -536,7 +593,7 @@ export const MODEL_CATALOG: readonly ModelDescriptor[] = [
     provider: "meta",
     model: "muse-spark-1.3",
     tasks: ["Writing", "Practice"],
-    thinksAtLength: true,
+    effort: { light: "minimal", full: "low" },
     recommended: false,
     badge: "High reasoning by default",
     tooltip: "Meta's model page labels it recommended for new work, and it reasons at high effort by default.",
@@ -549,7 +606,7 @@ export const MODEL_CATALOG: readonly ModelDescriptor[] = [
     provider: "meta",
     model: "muse-ember-1.1",
     tasks: ["Writing", "Practice"],
-    thinksAtLength: true,
+    effort: { light: "minimal", full: "low" },
     recommended: false,
     badge: "Newer, cheaper Ember",
     tooltip:
@@ -563,7 +620,7 @@ export const MODEL_CATALOG: readonly ModelDescriptor[] = [
     provider: "meta",
     model: "muse-ember-1.0",
     tasks: ["Writing", "Practice"],
-    thinksAtLength: true,
+    effort: { light: "minimal", full: "low" },
     recommended: false,
     badge: "For latency-sensitive turns",
     tooltip:
@@ -590,6 +647,8 @@ export const MODEL_CATALOG: readonly ModelDescriptor[] = [
     provider: "gemini-compatible",
     model: "gemini-3.8-flash",
     tasks: ["Writing", "Practice"],
+    // "minimal" is refused: https://ai.google.dev/gemini-api/docs/thinking
+    effort: { light: "low", full: "low" },
     recommended: false,
     badge: "",
     tooltip: "The verified provider facts sheet lists this model for text tasks.",
@@ -602,6 +661,7 @@ export const MODEL_CATALOG: readonly ModelDescriptor[] = [
     provider: "gemini-compatible",
     model: "gemini-4-hydrogen",
     tasks: ["Writing", "Practice"],
+    effort: { light: "low", full: "low" },
     recommended: false,
     badge: "",
     tooltip: "The verified provider facts sheet lists this model for text tasks.",
@@ -624,8 +684,27 @@ export const MODEL_CATALOG: readonly ModelDescriptor[] = [
   },
   {
     provider: "openai",
+    model: "gpt-6-luna",
+    tasks: ["Writing", "Practice"],
+    // Its page lists efforts from "none" to "max" and no temperature.
+    effort: { light: "low", full: "low" },
+    noTemperature: true,
+    recommended: false,
+    badge: "",
+    tooltip: "OpenAI names gpt-6-luna its lowest-cost and fastest text model.",
+    features: [],
+    sourceUrl: "https://developers.openai.com/api/docs/models/gpt-6-luna",
+    verifiedAt: "2026-12-26",
+    verified: true,
+  },
+  {
+    provider: "openai",
     model: "gpt-4.1-mini",
     tasks: ["Writing", "Practice"],
+    // OpenAI shuts it down on January 14, 2027 and names gpt-6-luna instead:
+    // https://developers.openai.com/api/docs/deprecations
+    retiredFor: ["Writing", "Practice"],
+    effort: "never",
     recommended: false,
     badge: "",
     tooltip: "OpenAI lists GPT-4.1 mini as an available text model.",
@@ -650,6 +729,8 @@ export const MODEL_CATALOG: readonly ModelDescriptor[] = [
     provider: "mistral",
     model: "mistral-small-latest",
     tasks: ["Writing", "Practice"],
+    // Knows only "none" and "high": https://docs.mistral.ai/inference/conversations/reasoning
+    effort: "never",
     recommended: false,
     badge: "",
     tooltip: "Mistral lists Mistral Small as an available chat model.",
@@ -662,6 +743,8 @@ export const MODEL_CATALOG: readonly ModelDescriptor[] = [
     provider: "deepseek",
     model: "deepseek-flash",
     tasks: ["Writing", "Practice"],
+    // Thinks at "high" by default: https://api-docs.deepseek.com/guides/thinking_mode
+    effort: { light: "low", full: "low" },
     recommended: false,
     badge: "",
     tooltip: "DeepSeek lists deepseek-flash as an available chat model.",
@@ -695,6 +778,7 @@ export const MODEL_SCREEN: Readonly<Record<string, ModelScreenInfo>> = {
   "meta:muse-voice-transcribe-1.0": { name: "Muse Voice Transcribe" },
   "gemini-compatible:gemini-3.8-flash": { name: "Gemini 3.8 Flash" },
   "gemini-compatible:gemini-4-hydrogen": { name: "Gemini 4 Hydrogen" },
+  "openai:gpt-6-luna": { name: "gpt-6-luna" },
   "openai:gpt-4.1-mini": { name: "GPT-4.1 mini" },
   "cerebras:gpt-oss-120b": { name: "GPT-OSS 120B" },
   "mistral:mistral-small-latest": { name: "Mistral Small" },
@@ -720,13 +804,21 @@ export function getModelDescriptor(provider: ProviderId, model: string): ModelDe
 // Up to this output limit, even low effort can leave no room for the answer.
 const SMALL_OUTPUT_LIMIT = 2048;
 
-// The effort to send. A model that thinks at length gets "minimal" for light
-// work or a small output limit and "low" for the rest. Every other model gets
-// what the role asks; undefined keeps the provider's own default.
+// The effort to send; undefined sends none and keeps the provider's default.
+// A catalogued model gets its own pair, nothing, or what the role asks. A model
+// gloss does not know is asked for "low", which every provider with this setting
+// documents: its own default may think until the output limit is gone. If the
+// model refuses, the request is repeated without it (see chat-request.ts).
 export function reasoningEffortFor(
   provider: ProviderId, model: string, maxTokens: number, requested?: ReasoningEffort,
 ): ReasoningEffort | undefined {
-  if (!getModelDescriptor(provider, model)?.thinksAtLength) return requested;
+  // A model at the person's own address: nothing is known about its settings.
+  if (!getProviderDescriptor(provider)?.chat) return undefined;
+  const known = getModelDescriptor(provider, model);
+  // A preset of the person decides for itself.
+  if (!known) return isPresetModel(model) ? requested : "low";
+  if (known.effort === "never") return undefined;
+  if (!known.effort) return requested;
   const light = requested === "minimal" || requested === "low";
-  return light || maxTokens <= SMALL_OUTPUT_LIMIT ? "minimal" : "low";
+  return light || maxTokens <= SMALL_OUTPUT_LIMIT ? known.effort.light : known.effort.full;
 }

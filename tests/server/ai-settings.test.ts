@@ -159,7 +159,7 @@ describe("models offered by the settings screen", () => {
     } finally { ctx.temp.cleanup(); }
   });
 
-  it("checks a format-only OpenRouter key without making a model request", async () => {
+  it("asks OpenRouter about the key first and then sends one real check", async () => {
     const ctx = setup();
     const key = ["sk", "or", "v1", "mock-placeholder-key-00000000"].join("-");
     const providerCall = vi.spyOn(mockProvider, "mockProviderFetch");
@@ -169,7 +169,7 @@ describe("models offered by the settings screen", () => {
         url: "https://openrouter.ai/api/v1/key",
         auth: `Bearer ${key}`,
       }]);
-      expect(providerCall).not.toHaveBeenCalled();
+      expect(providerCall).toHaveBeenCalledTimes(1);
       expect(readProviderKey(ctx.learner.id, "openrouter", ctx.options)).toBe(key);
     } finally {
       providerCall.mockRestore();
