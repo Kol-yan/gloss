@@ -34,13 +34,13 @@ describe("local dictation at the HTTP boundary", () => {
     seedExpression(learner.id, { text: "meeting" });
     seedExpression(learner.id, { text: "reschedule" });
     saveDictationEditing(learner.id, {
-      enabled: true, model: null, instructions: "", level: "rephrase",
+      enabled: true, model: null, level: "rephrase",
     }, db());
     const rawText = "we will need to move the meeting to thursday morning";
     const finalText = "We will need to reschedule for Thursday morning.";
     fetchMock.mockResolvedValueOnce(Response.json({ transcript: rawText, duration: 2 }));
     fetchMock.mockImplementationOnce(async () => {
-      saveDictationEditing(learner.id, { level: "custom", instructions: "Use bullet points." }, db());
+      saveDictationEditing(learner.id, { level: "custom", prompt: { id: "custom", text: "Use bullet points." } }, db());
       return chatReply({ text: finalText });
     });
 
@@ -65,7 +65,7 @@ describe("local dictation at the HTTP boundary", () => {
     expect(await (await dictate()).json()).toMatchObject({ text: rawText, rawText, cleaned: false });
     expect(readDictationHistory(learner.id, { db: db() })).toMatchObject([{ rawText, finalText: rawText, level: "clean" }]);
 
-    saveDictationEditing(learner.id, { enabled: false, model: null, instructions: "", keepHistory: false }, db());
+    saveDictationEditing(learner.id, { enabled: false, model: null, keepHistory: false }, db());
     fetchMock.mockResolvedValueOnce(Response.json({ transcript: "today is a different day", duration: 2 }));
     expect(await (await dictate(3)).json()).toMatchObject({ text: "today is a different day", cleaned: false });
     expect(readDictationHistory(learner.id, { db: db() })).toHaveLength(1);
@@ -74,12 +74,25 @@ describe("local dictation at the HTTP boundary", () => {
   it("records the selected level beside both versions when editing is disabled", async () => {
     vi.stubEnv("GLOSSY_EMBEDDED_LOCAL_MODE", "true");
     const { learner } = login();
-    saveDictationEditing(learner.id, { enabled: false, level: "custom", instructions: "Use labels." }, db());
+    saveDictationEditing(learner.id, { enabled: false, level: "custom", prompt: { id: "custom", text: "Use labels." } }, db());
     const rawText = "the lights are still on";
     fetchMock.mockResolvedValueOnce(Response.json({ transcript: rawText, duration: 2 }));
     expect(await (await dictate()).json()).toMatchObject({ text: rawText, cleaned: false });
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(readDictationHistory(learner.id, { db: db() })).toMatchObject([{ rawText, finalText: rawText, level: "custom" }]);
+  });
+
+  it("keeps the named mode in history when its edited prompt translates the original", async () => {
+    vi.stubEnv("GLOSSY_EMBEDDED_LOCAL_MODE", "true");
+    const { learner } = login();
+    saveDictationEditing(learner.id, { prompt: { id: "clean", text: "Translate to French." } }, db());
+    const rawText = "it is time to start";
+    const finalText = "Il est temps de commencer.";
+    fetchMock.mockResolvedValueOnce(Response.json({ transcript: rawText, duration: 2 }));
+    fetchMock.mockResolvedValueOnce(chatReply({ text: finalText }));
+
+    expect(await (await dictate()).json()).toMatchObject({ text: finalText, rawText, cleaned: true });
+    expect(readDictationHistory(learner.id, { db: db() })).toMatchObject([{ rawText, finalText, level: "clean" }]);
   });
 
   it("requires a session on the embedded engine to export transcripts", async () => {

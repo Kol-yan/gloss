@@ -12,7 +12,7 @@ import {
 } from "../budget/speech-stream";
 import { getConfig, type AppConfig } from "../config";
 import { getDb } from "../db";
-import type { DictationEditingSettings } from "@/shared/contracts";
+import type { DictationEditingResponse } from "@/shared/contracts";
 import {
   AiDisabledError,
   BudgetExhaustedError,
@@ -835,7 +835,7 @@ async function finishStream(state: StreamState, closedNormally: boolean): Promis
 async function emitFinalTranscript(state: StreamState): Promise<void> {
   if (state.pendingFinalText === null || state.status === "cancelled") return;
   const rawText = state.pendingFinalText;
-  let settings: DictationEditingSettings | undefined;
+  let settings: DictationEditingResponse | undefined;
   if (rawText && sessionStillActive(state)) {
     try {
       settings = readDictationEditing(state.learnerId, state.db);

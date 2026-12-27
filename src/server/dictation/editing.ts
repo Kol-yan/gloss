@@ -2,7 +2,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { splitSentences } from "@/lib/text";
 import { dictionaryKey } from "@/shared/writing/dictionary";
 import { editDistance } from "@/shared/writing/word-distance";
-import type { DictationEditingLevel, DictationEditingSettings } from "@/shared/contracts";
+import type { DictationEditingLevel, DictationEditingResponse } from "@/shared/contracts";
 import type { Learner } from "../auth/sessions";
 import { closeFailedCall, reserve } from "../budget";
 import { getConfig, type AppConfig } from "../config";
@@ -22,7 +22,7 @@ import { keepsSecrets, mustHoldBack } from "../privacy/secret-filter";
 import { requireTextEpoch, textEpoch } from "../privacy/text-epoch";
 import { readDictionary } from "../proofread/dictionary";
 import type { ModelRequestClient } from "../usage/request-telemetry";
-import { buildCleanupMessages, DICTATION_JSON_SCHEMA, parseCleanup } from "./cleanup-guard";
+import { buildCleanupMessages, DICTATION_JSON_SCHEMA, parseCleanup, resolveDictationMode } from "./cleanup-guard";
 import { readDictationEditing } from "./settings";
 
 const MAX_TRANSCRIPT_CHARS = 6000;
@@ -75,7 +75,7 @@ interface CleanupDeps {
   requestId?: string;
   level?: DictationEditingLevel;
   instructions?: string;
-  settings?: DictationEditingSettings;
+  settings?: DictationEditingResponse;
   textEpoch?: number;
 }
 
@@ -128,9 +128,12 @@ export async function cleanDictationFinal(
   try {
     const settings = deps.settings ?? readDictationEditing(learnerId, db);
     const level = deps.level ?? settings.level;
-    const instructions = level === "custom" ? deps.instructions ?? settings.instructions : "";
     if (!settings.enabled) return fallback("disabled");
-    if (level === "custom" && !instructions.trim()) return fallback("no_instructions");
+    const mode = deps.instructions === undefined
+      ? settings.modes.find(({ id }) => id === level) ?? resolveDictationMode(level)
+      : resolveDictationMode(level, deps.instructions);
+    if (!mode.text) return fallback("no_instructions");
+    const instructions = mode.changed ? mode.text : "";
     const epoch = deps.textEpoch === undefined ? textEpoch(learnerId, db) : requireTextEpoch(learnerId, deps.textEpoch, db);
     if (mustHoldBack(learnerId, [transcript, instructions], db)) return fallback("private_text");
     const spellings = relevantDictationSpellings(transcript, readDictionary(learnerId, db))
@@ -160,7 +163,7 @@ export async function cleanDictationFinal(
       db, now, config, reservation, tier, textSelection, telemetry, textEpoch: epoch,
       chat: { messages, jsonSchema: DICTATION_JSON_SCHEMA, maxTokens, temperature, signal },
       parse: (content) => parseCleanup(content, transcript, {
-        level, spellings, keepSecrets,
+        level, basicGuard: mode.changed, spellings, keepSecrets,
       }),
     });
     const result = await Promise.race([editing, expired]);

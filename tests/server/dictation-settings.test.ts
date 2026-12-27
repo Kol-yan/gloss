@@ -19,64 +19,194 @@ const settings = (values: unknown) => new Request("http://localhost:3000/api/ai-
   body: JSON.stringify(values),
 });
 
+const MODE_IDS = ["clean", "grammar", "rephrase", "custom"] as const;
+type ModeId = typeof MODE_IDS[number];
+type Mode = { id: ModeId; text: string; changed: boolean; defaultText: string | null };
+type SettingsResponse = {
+  enabled: boolean;
+  model: { provider: string; model: string } | null;
+  level: ModeId;
+  keepHistory: boolean;
+  modes: Mode[];
+};
+
+const readSettings = async () => await (await GET()).json() as SettingsResponse;
+const modeFor = (value: SettingsResponse, id: ModeId) => value.modes.find((mode) => mode.id === id)!;
+const storedPrompt = (learnerId: string, id: ModeId): string | undefined => {
+  const value = db().prepare("SELECT instructions FROM dictation_editing_prompts WHERE learner_id = ? AND mode_id = ?")
+    .get(learnerId, id)?.instructions;
+  return typeof value === "string" ? value : undefined;
+};
+
 describe("dictation editing settings", () => {
-  it("saves custom instructions and their level together and clears them back to clean", async () => {
-    const mine = login();
-    const defaults = await (await GET()).json();
-    expect(defaults).toMatchObject({
-      enabled: true, instructions: "", model: null, level: "clean", keepHistory: true,
-      fixedInstructions: {
-        clean: expect.stringContaining("capitalization"),
-        grammar: expect.stringContaining("Correct grammar mistakes"),
-        rephrase: expect.stringContaining("reword awkward sentences"),
-      },
-    });
-    expect(Object.keys(defaults.fixedInstructions)).toEqual(["clean", "grammar", "rephrase"]);
-    expect((await PUT(settings({ level: "custom", instructions: "   " }))).status).toBe(400);
-    expect((await PUT(settings({ level: "grammar", instructions: "Change the default." }))).status).toBe(400);
-    expect(await (await GET()).json()).toEqual(defaults);
-    const changed = await PUT(settings({
-      enabled: false, instructions: "  Shorten the text.  ", model: null, level: "custom",
-    }));
-    expect(changed.status).toBe(200);
-    const switched = await PUT(settings({ keepHistory: false }));
-    expect(await switched.json()).toMatchObject({
-      enabled: false, instructions: "Shorten the text.", level: "custom", keepHistory: false,
-      fixedInstructions: defaults.fixedInstructions,
-    });
-    login();
-    expect(await (await GET()).json()).toMatchObject({ enabled: true, instructions: "" });
-    session.cookie = mine.sessionToken;
-    expect((await PUT(settings({ enabled: true, instructions: "", model: null }))).status).toBe(200);
-    expect(await (await GET()).json()).toMatchObject({
-      enabled: true, instructions: "", model: null, level: "clean", keepHistory: false,
-    });
-    expect((await PUT(settings({ level: "grammar" }))).status).toBe(200);
-    expect(await (await GET()).json()).toMatchObject({ level: "grammar", instructions: "", keepHistory: false });
-  });
-
-  it("reads an earlier prompt on a fixed level as custom and persists it with the next change", async () => {
+  it("returns the four modes and keeps partial setting updates independent", async () => {
     const { learner } = login();
-    db().prepare("UPDATE learners SET dictation_editing_json = ? WHERE id = ?").run(
-      JSON.stringify({ enabled: true, instructions: "Use bullet points.", model: null, level: "rephrase" }),
-      learner.id,
-    );
-    expect(await (await GET()).json()).toMatchObject({ level: "custom", instructions: "Use bullet points." });
-    expect(await (await PUT(settings({ keepHistory: false }))).json()).toMatchObject({
-      level: "custom", instructions: "Use bullet points.", keepHistory: false,
+    const initial = await readSettings();
+    expect(initial).toMatchObject({ enabled: true, model: null, level: "clean", keepHistory: true });
+    expect(Object.keys(initial).sort()).toEqual(["enabled", "keepHistory", "level", "model", "modes"]);
+    expect(initial.modes.map(({ id }) => id)).toEqual(MODE_IDS);
+    for (const mode of initial.modes) {
+      expect(Object.keys(mode).sort()).toEqual(["changed", "defaultText", "id", "text"]);
+      expect(mode.changed).toBe(false);
+      expect(mode.id === "custom" ? mode.defaultText : Boolean(mode.defaultText)).toBe(mode.id === "custom" ? null : true);
+      if (mode.id === "custom") expect(mode.text).toBe("");
+    }
+
+    const model = { provider: "groq", model: "openai/gpt-oss-20b" };
+    expect((await PUT(settings({ enabled: false, model, keepHistory: false }))).status).toBe(200);
+    expect(await readSettings()).toMatchObject({ enabled: false, model, level: "clean", keepHistory: false });
+    expect((await PUT(settings({ prompt: { id: "grammar", text: "Prefer concise wording." } }))).status).toBe(200);
+    expect(await readSettings()).toMatchObject({ enabled: false, model, level: "clean", keepHistory: false });
+    expect(modeFor(await readSettings(), "grammar")).toMatchObject({
+      text: "Prefer concise wording.", changed: true,
     });
-    expect(await (await PUT(settings({ level: "rephrase" }))).json()).toMatchObject({
-      level: "rephrase", instructions: "", keepHistory: false,
-    });
+    expect(storedPrompt(learner.id, "grammar")).toBe("Prefer concise wording.");
+    expect(storedPrompt(learner.id, "clean")).toBeUndefined();
+
+    expect((await PUT(settings({ level: "rephrase" }))).status).toBe(200);
+    expect((await PUT(settings({ prompt: { id: "grammar", text: "Use short sentences." } }))).status).toBe(200);
+    expect(await readSettings()).toMatchObject({ level: "rephrase", enabled: false, model, keepHistory: false });
+    expect(modeFor(await readSettings(), "clean")).toEqual(modeFor(initial, "clean"));
+    expect(modeFor(await readSettings(), "rephrase")).toEqual(modeFor(initial, "rephrase"));
+    expect(modeFor(await readSettings(), "grammar").text).toBe("Use short sentences.");
   });
 
-  it("requires authentication and rejects oversized instructions and unexpected fields", async () => {
+  it("stores all four prompts independently and removes blank or default text from SQLite", async () => {
+    const { learner } = login();
+    const defaults = await readSettings();
+    for (const id of MODE_IDS) {
+      const text = `Use the saved ${id} editing prompt.`;
+      expect((await PUT(settings({ prompt: { id, text } }))).status).toBe(200);
+      expect(storedPrompt(learner.id, id)).toBe(text);
+      const current = await readSettings();
+      expect(modeFor(current, id)).toMatchObject({ text, changed: true });
+      for (const other of MODE_IDS.filter((candidate) => candidate !== id)) {
+        expect(modeFor(current, other)).toEqual(modeFor(defaults, other));
+      }
+
+      expect((await PUT(settings({ prompt: { id, text: "  \t " } }))).status).toBe(200);
+      expect(storedPrompt(learner.id, id)).toBeUndefined();
+      expect(modeFor(await readSettings(), id)).toEqual(modeFor(defaults, id));
+
+      const defaultText = modeFor(defaults, id).defaultText;
+      if (defaultText !== null) {
+        expect((await PUT(settings({ prompt: { id, text: "Use a temporary instruction." } }))).status).toBe(200);
+        expect(storedPrompt(learner.id, id)).toBe("Use a temporary instruction.");
+        expect((await PUT(settings({ prompt: { id, text: defaultText } }))).status).toBe(200);
+        expect(storedPrompt(learner.id, id)).toBeUndefined();
+        expect(modeFor(await readSettings(), id)).toEqual(modeFor(defaults, id));
+      }
+    }
+  });
+
+  it("isolates learner modes and preserves the selected mode", async () => {
+    const mine = login();
+    expect((await PUT(settings({
+      level: "grammar", prompt: { id: "grammar", text: "Keep the original phrasing." },
+    }))).status).toBe(200);
+
+    const other = login();
+    expect(await readSettings()).toMatchObject({ level: "clean" });
+    expect(modeFor(await readSettings(), "grammar").changed).toBe(false);
+    expect(storedPrompt(other.learner.id, "grammar")).toBeUndefined();
+    expect((await PUT(settings({
+      level: "rephrase", prompt: { id: "rephrase", text: "Prefer active voice." },
+    }))).status).toBe(200);
+
+    session.cookie = mine.sessionToken;
+    expect(await readSettings()).toMatchObject({ level: "grammar" });
+    expect(modeFor(await readSettings(), "grammar").text).toBe("Keep the original phrasing.");
+    expect(modeFor(await readSettings(), "rephrase").changed).toBe(false);
+    expect(storedPrompt(mine.learner.id, "rephrase")).toBeUndefined();
+  });
+
+  it("selects saved custom text, rejects clearing it in place, and clears atomically when switching", async () => {
+    const { learner } = login();
+    const initial = await readSettings();
+    expect((await PUT(settings({ level: "custom" }))).status).toBe(400);
+    expect(await readSettings()).toEqual(initial);
+    expect(storedPrompt(learner.id, "custom")).toBeUndefined();
+
+    expect((await PUT(settings({ prompt: { id: "custom", text: "Use compact paragraphs." } }))).status).toBe(200);
+    expect((await PUT(settings({ level: "custom" }))).status).toBe(200);
+    const selected = await readSettings();
+    expect(selected.level).toBe("custom");
+    expect(modeFor(selected, "custom")).toMatchObject({ text: "Use compact paragraphs.", changed: true, defaultText: null });
+
+    expect((await PUT(settings({ prompt: { id: "custom", text: "   " } }))).status).toBe(400);
+    expect(await readSettings()).toEqual(selected);
+    expect(storedPrompt(learner.id, "custom")).toBe("Use compact paragraphs.");
+
+    const switched = await PUT(settings({ level: "grammar", prompt: { id: "custom", text: "  " } }));
+    expect(switched.status).toBe(200);
+    expect(await readSettings()).toMatchObject({ level: "grammar" });
+    expect(modeFor(await readSettings(), "custom")).toMatchObject({ text: "", changed: false, defaultText: null });
+    expect(storedPrompt(learner.id, "custom")).toBeUndefined();
+
+    const selectedInOnePut = await PUT(settings({
+      level: "custom", prompt: { id: "custom", text: "Use one paragraph." },
+    }));
+    expect(selectedInOnePut.status).toBe(200);
+    expect(await readSettings()).toMatchObject({ level: "custom" });
+    expect(modeFor(await readSettings(), "custom").text).toBe("Use one paragraph.");
+  });
+
+  it("requires authentication and rejects oversized prompts and unexpected fields", async () => {
     expect((await GET()).status).toBe(401);
-    expect((await PUT(settings({ enabled: false, instructions: "", model: null }))).status).toBe(401);
+    expect((await PUT(settings({ enabled: false, prompt: { id: "custom", text: "" } }))).status).toBe(401);
     login();
-    expect((await PUT(settings({ enabled: true, instructions: "x".repeat(2001), model: null }))).status).toBe(400);
-    expect((await PUT(settings({ enabled: true, instructions: "", model: null, extra: true }))).status).toBe(400);
+    expect((await PUT(settings({ prompt: { id: "custom", text: "x".repeat(2001) } }))).status).toBe(400);
+    expect((await PUT(settings({ instructions: "unexpected" }))).status).toBe(400);
+    expect((await PUT(settings({ prompt: { id: "custom", text: "", extra: true } }))).status).toBe(400);
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it.each(MODE_IDS)("sends the selected %s prompt from settings to the model", async (id) => {
+    const { learner } = login();
+    const text = `Apply this saved ${id} editing prompt.`;
+    const selected = await PUT(settings({ level: id, prompt: { id, text } }));
+    expect(selected.status).toBe(200);
+    expect(await readSettings()).toMatchObject({ level: id });
+    expect(modeFor(await readSettings(), id)).toMatchObject({ text, changed: true });
+
+    fetchMock.mockResolvedValueOnce(chatReply({ text: "We should leave before sunset." }));
+    const result = await cleanDictationFinal(learner.id, "we should leave before sunset", {
+      provider: "meta",
+    }, { db: db(), now: new Date(), config: getConfig() });
+    expect(result).toBe("We should leave before sunset.");
+    expect(fetchMock).toHaveBeenCalledOnce();
+    const payload = JSON.parse(String(fetchMock.mock.calls[0][1].body));
+    expect(payload.messages[0].content).toContain(text);
+  });
+
+  it("uses the strict guard for a default mode and the basic guard for its saved prompt", async () => {
+    const { learner } = login();
+    const transcript = "she go to the office every day";
+    fetchMock.mockResolvedValueOnce(chatReply({ text: "She goes to the office every day." }));
+    expect(await cleanDictationFinal(learner.id, transcript, { provider: "meta" }, {
+      db: db(), now: new Date(), config: getConfig(),
+    })).toBeNull();
+    const defaultMessages = JSON.parse(String(fetchMock.mock.calls[0][1].body)).messages;
+    expect(defaultMessages[0].content).toContain("Keep the speaker's own wording");
+
+    const text = "Correct every grammar error in the transcript.";
+    expect((await PUT(settings({ prompt: { id: "clean", text } }))).status).toBe(200);
+    fetchMock.mockResolvedValueOnce(chatReply({ text: "She goes to the office every day." }));
+    expect(await cleanDictationFinal(learner.id, transcript, { provider: "meta" }, {
+      db: db(), now: new Date(), config: getConfig(),
+    })).toBe("She goes to the office every day.");
+    const changedMessages = JSON.parse(String(fetchMock.mock.calls[1][1].body)).messages;
+    expect(changedMessages[0].content).toContain(text);
+
+    expect((await PUT(settings({ prompt: { id: "clean", text: "  \t " } }))).status).toBe(200);
+    expect(storedPrompt(learner.id, "clean")).toBeUndefined();
+    fetchMock.mockResolvedValueOnce(chatReply({ text: "She goes to the office every day." }));
+    expect(await cleanDictationFinal(learner.id, transcript, { provider: "meta" }, {
+      db: db(), now: new Date(), config: getConfig(),
+    })).toBeNull();
+    const resetMessages = JSON.parse(String(fetchMock.mock.calls[2][1].body)).messages;
+    expect(resetMessages[0].content).toContain("Keep the speaker's own wording");
+    expect(resetMessages[0].content).not.toContain(text);
   });
 
   it("uses the dedicated model and still tries the saved Writing fallback", async () => {
@@ -90,8 +220,9 @@ describe("dictation editing settings", () => {
     saveModelPreferences(byok.learner.id, preferences, { db: db() });
     const model = { provider: "groq", model: "openai/gpt-oss-20b" };
     const instructions = "Use British punctuation.";
-    expect((await PUT(settings({ enabled: true, level: "custom", instructions, model }))).status).toBe(200);
-    expect(await (await GET()).json()).toMatchObject({ enabled: true, level: "custom", instructions, model });
+    expect((await PUT(settings({ enabled: true, level: "custom", prompt: { id: "custom", text: instructions }, model }))).status).toBe(200);
+    expect(await readSettings()).toMatchObject({ enabled: true, level: "custom", model });
+    expect(modeFor(await readSettings(), "custom").text).toBe(instructions);
 
     fetchMock.mockResolvedValueOnce(new Response("unavailable", { status: 503 }));
     fetchMock.mockResolvedValueOnce(chatReply({ text: "Let us meet tomorrow at the library." }));

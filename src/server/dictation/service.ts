@@ -1,6 +1,6 @@
 // Dictation transcribes the recording, then edits the result if available.
 import { createHash } from "node:crypto";
-import type { DictationEditingSettings, DictationResponse } from "@/shared/contracts";
+import type { DictationEditingResponse, DictationResponse } from "@/shared/contracts";
 import type { Learner } from "../auth/sessions";
 import { closeFailedCall, reserve, settle } from "../budget";
 import { getConfig, type AppConfig } from "../config";
@@ -91,7 +91,7 @@ export async function dictate(
   }
 
   const cleanupStarted = performance.now();
-  let settings: DictationEditingSettings | undefined;
+  let settings: DictationEditingResponse | undefined;
   try {
     settings = readDictationEditing(learner.id, db);
   } catch {

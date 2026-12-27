@@ -37,6 +37,7 @@ describe("openDatabase", () => {
         "daily_word_days",
         "daily_words",
         "detect_runs",
+        "dictation_editing_prompts",
         "dictation_history",
         "dictionary_words",
         "erase_ops",

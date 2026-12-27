@@ -58,7 +58,6 @@ describe("local dictation history", () => {
     expect(save(learnerId, "earlier-recording", "earlier raw", "earlier final", "rephrase")).toBe(true);
     saveDictationEditing(learnerId, {
       enabled: true,
-      instructions: "",
       model: null,
       level: "clean",
       keepHistory: false,
@@ -68,7 +67,6 @@ describe("local dictation history", () => {
 
     saveDictationEditing(learnerId, {
       enabled: true,
-      instructions: "",
       model: null,
       level: "clean",
       keepHistory: true,
