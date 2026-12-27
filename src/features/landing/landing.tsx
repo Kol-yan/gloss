@@ -101,8 +101,10 @@ export function Landing({ demo = false }: { demo?: boolean }) {
 
       <section aria-labelledby="landing-learn-title" className="landing-learn">
         <div className="landing-inner">
-          <h2 id="landing-learn-title">Turn the words you know into words you use.</h2>
-          <p className="landing-practice">Save a word from your writing. In short rounds in the Mac app it comes back until you use it yourself.</p>
+          <div className="landing-learn-copy">
+            <h2 id="landing-learn-title">Turn the words you know into words you use.</h2>
+            <p className="landing-practice">Save a word from your writing. In short rounds in the Mac app it comes back until you use it yourself.</p>
+          </div>
           <figure className="landing-example">
             <figcaption>One practice round</figcaption>
             <ol className="landing-example-steps">

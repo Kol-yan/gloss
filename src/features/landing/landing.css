@@ -207,6 +207,10 @@
   text-wrap: balance;
 }
 
+.landing-learn-copy {
+  min-width: 0;
+}
+
 .landing-practice {
   margin: 12px 0 0;
   max-width: 52ch;
@@ -225,7 +229,7 @@
 
 .landing-stage {
   position: relative;
-  aspect-ratio: 1020 / 708;
+  aspect-ratio: 3 / 2;
   overflow: hidden;
   border-radius: clamp(18px, 2.4vw, 28px);
   background: #fbfaf7;
@@ -234,7 +238,7 @@
 
 @media (max-width: 640px) {
   .landing-stage {
-    aspect-ratio: 4 / 3;
+    aspect-ratio: 18 / 19;
   }
 }
 
@@ -248,22 +252,11 @@
   object-fit: cover;
 }
 
-/* The recording has wide empty margins. Frame the 1020x708 region that holds its window
-   (from 130,24 of 1280x800), so the text inside stays readable in a narrower box. */
-@media (min-width: 641px) {
-  .landing-stage img,
-  .landing-stage video {
-    inset: -3.39% auto auto -12.745%;
-    width: 125.49%;
-    height: 112.99%;
-    max-width: none;
-  }
-}
-
+/* The recording leaves this corner empty, left of the dictation pill. */
 .landing-stage-pause {
   position: absolute;
-  top: 12px;
-  right: 12px;
+  bottom: 16px;
+  left: 16px;
   display: grid;
   place-items: center;
   width: 36px;
@@ -563,6 +556,19 @@
   .landing-split h1 {
     max-width: none;
     font-size: clamp(42px, 4.2vw, 56px);
+  }
+
+  /* The words left, the worked round right, on the same columns as the first screen. */
+  .landing-learn .landing-inner {
+    display: grid;
+    grid-template-columns: minmax(0, .8fr) minmax(0, 1.2fr);
+    align-items: center;
+    column-gap: clamp(32px, 4vw, 48px);
+  }
+
+  .landing-example {
+    max-width: none;
+    margin: 0;
   }
 
   .landing-wide .landing-river .word-line .wl-labels > div:first-child {

@@ -71,7 +71,7 @@ describe("landing", () => {
     // True before the first release and after it: no link promises a file or a status.
     expect(html).not.toMatch(/Download status|>Status</);
     expect(html).toContain('src="/loop/gloss-hero-loop-poster.jpg"');
-    expect(html).toContain('width="1280" height="800"');
+    expect(html).toContain('width="1320" height="880"');
     // The muted loop is mounted after hydration; the server markup holds the poster only.
     expect(html).not.toContain("<video");
     for (const name of ["tile-check.png", "tile-dictate.png", "tile-words.png"]) expect(html).toContain(`/landing/${name}`);
