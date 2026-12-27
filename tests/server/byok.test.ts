@@ -3,11 +3,11 @@ import { describe, expect, it, vi } from "vitest";
 import { ApiError, MeResponse, ProofreadResponse, TranscribeResponse } from "@/shared/contracts";
 
 vi.mock("next/headers", async () => (await import("./helpers/app")).nextHeadersMock);
-// Practice preparation schedules background work with after(); the no-key
-// cases below stop before it is scheduled, but the route still imports it.
+// Record when Practice hands work to a model after the response.
+const after = vi.hoisted(() => vi.fn());
 vi.mock("next/server", async (importOriginal) => ({
   ...(await importOriginal<typeof import("next/server")>()),
-  after: () => {},
+  after,
 }));
 
 import { POST as enrollRoute } from "@/app/api/access/byok/route";
@@ -204,14 +204,15 @@ describe("public BYOK access", () => {
     expect(db().prepare("SELECT COUNT(*) AS n FROM usage_reservations WHERE learner_id = ?").get(body.learner.id)?.n).toBe(0);
   });
 
-  it("cannot prepare practice with the operator's keys when the visitor key is missing or invalid", async () => {
+  it.each([null, "invalid"])("starts ready-made practice without using the operator's keys for header %j", async (key) => {
     const body = await enroll();
     seedExpression(body.learner.id);
     const operatorSpendBefore = getBudgetStatus().spentMicros;
-    for (const key of [null, "invalid"]) {
-      const response = await prepareRoute(request("/api/practice/sessions", { requestId: requestId(), size: 4 }, key));
-      expect(ApiError.parse(await response.json()).error.code).toBe("provider_key_missing");
-    }
+    after.mockClear();
+    const response = await prepareRoute(request("/api/practice/sessions", { requestId: requestId(), size: 4 }, key));
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ canStart: true });
+    expect(after).not.toHaveBeenCalled();
     expect(fetchMock).not.toHaveBeenCalled();
     expect(getBudgetStatus().spentMicros).toBe(operatorSpendBefore);
     expect(db().prepare("SELECT COUNT(*) AS n FROM usage_reservations WHERE learner_id = ?").get(body.learner.id)?.n).toBe(0);

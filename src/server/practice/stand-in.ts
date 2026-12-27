@@ -78,6 +78,7 @@ export function standInTasks(input: {
   expressionId: string; target: string; meaning: string; taskType: PracticeTaskType;
   // The kind of task the word had last time; another one goes first.
   lastTaskType?: PracticeTaskType | null;
+  preferChoice?: boolean;
 }): StandInTask[] {
   const { expressionId, target, taskType } = input;
   const meaning = input.meaning.trim();
@@ -86,7 +87,7 @@ export function standInTasks(input: {
     taskType: kind, exercise: { ...base, rung: 4, sentence: "", prompt: target, options: null, answer: target, example: "" },
   });
   // A task in the learner's own words needs no preparation, so it stays what it was.
-  if (taskType === "define_in_own_words" || taskType === "use_in_sentence") return [output(taskType)];
+  if (!input.preferChoice && (taskType === "define_in_own_words" || taskType === "use_in_sentence")) return [output(taskType)];
   const tasks: StandInTask[] = [];
   if (meaning) {
     const others = otherEntries(expressionId, target, meaning);
