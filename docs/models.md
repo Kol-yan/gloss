@@ -114,7 +114,7 @@ against `max_tokens` and is billed as output. Without a setting, Ember reasons a
 short jobs while a person waits, so a long think could use the whole limit and
 cut the answer off.
 
-`thinksAtLength` in `src/server/models/catalog.ts` marks Ember 1.0, Ember 1.1 and
+`effort` in `src/server/models/catalog.ts` marks Ember 1.0, Ember 1.1 and
 Spark 1.3. For them gloss sends:
 
 - `minimal` when the role asks for light work or has an output limit of 2,048
@@ -122,8 +122,9 @@ Spark 1.3. For them gloss sends:
   detection and dictation clean-up;
 - `low` for the rest: proofreading and checking practice answers.
 
-Other models get the same request as before. The output limits did not change, so
-the reservation bounds and daily limits did not either. A cut-off answer is still
+Gemini, DeepSeek Flash and `gpt-6-luna` also think longer than these jobs need,
+and are always asked for `low`. The output limits did not change, so the
+reservation bounds and daily limits did not either. A cut-off answer is still
 refused and never shown as a finished one.
 
 Measured on 2026-12-24 through OpenRouter, with the same data before and after:
@@ -142,6 +143,54 @@ Sources, checked 2026-12-24: [Meta](https://dev.meta.ai/docs/reasoning),
 [OpenRouter](https://openrouter.ai/docs/guides/best-practices/reasoning-tokens) and
 its [model list](https://openrouter.ai/api/v1/models), which names the accepted
 efforts per model.
+
+## What each provider accepts
+
+Providers share one chat format but not its details. What gloss has read on each
+provider's page stands in `src/server/models/catalog.ts`, next to the provider:
+the name of the output limit, whether it takes a strict schema, which schema
+keywords it refuses and whether every model takes a temperature. Notes about one
+model stand in that model's entry. `src/server/models/chat-request.ts` builds the
+request from them, and `src/server/models/provider-answers.ts` says what each
+refusal means. Checked on December 26, 2026:
+
+| Provider | Output limit | Structured answer | Effort gloss sends |
+|---|---|---|---|
+| [Groq](https://console.groq.com/docs/api-reference) | `max_completion_tokens` | strict schema for four models, JSON for the rest | what the job asks |
+| [OpenAI](https://developers.openai.com/api/docs/guides/reasoning) | `max_completion_tokens` | strict schema | `low`; none for GPT-4.1 mini |
+| [Cerebras](https://inference-docs.cerebras.ai/capabilities/structured-outputs) | `max_completion_tokens` | strict schema without list and length limits | what the job asks |
+| [Mistral](https://docs.mistral.ai/inference/conversations/reasoning) | `max_tokens` | strict schema | none for Mistral Small |
+| [DeepSeek](https://api-docs.deepseek.com/guides/thinking_mode) | `max_tokens` | JSON, with the schema in the instructions | `low` |
+| [Gemini](https://ai.google.dev/gemini-api/docs/openai) | `max_tokens` | strict schema | `low` |
+| [Meta](https://dev.meta.ai/docs/reasoning) | `max_tokens` | strict schema | `minimal` or `low` |
+| [OpenRouter](https://openrouter.ai/docs/api_reference/parameters) | `max_tokens` | strict schema | `minimal` or `low` for Muse, else what the job asks |
+
+A person may pick any model a provider lists, also one gloss has never seen. Such
+a model is asked for `low` effort. If the provider refuses the request because of
+a setting, gloss repeats it once without that setting. The repeat stays in the
+same budget reservation, passes the same checks and never drops the output limit
+or the zero data retention fields. What a model refused is remembered until gloss
+restarts. A model from the catalog is repeated only when the provider names the
+setting.
+
+### Testing a key and a model
+
+The key test and the check of a chosen model send one short request with the same
+limit, schema and effort as real work, so a pass means that checks will work.
+OpenRouter's free key page is asked first. A failure is one sentence: a wrong key,
+no credit, no access to the model, too many requests, or an unreachable provider.
+The provider's code goes to the engine log, without the key or any text.
+
+To check the providers themselves with your own keys:
+
+```
+npm run check:providers -- --dry-run
+GROQ_API_KEY=... npm run check:providers -- --only groq
+```
+
+The script reads keys from environment variables alone (`scripts/check-providers.ts`
+lists the names), sends one real request of each kind through gloss's own code,
+never prints a key and stops before a run could cost $0.045.
 
 ## Fast tier: cleaning up dictation
 
@@ -275,7 +324,8 @@ global AI switch, request-size and role limits, and the cap of two active calls
 per learner and provider connection; gloss has no per-minute BYOK reservation
 cap. BYOK bypasses hosted daily quotas and hosted spending ceilings.
 
-Adapters do not retry ordinary failures. When a provider
+Adapters do not retry ordinary failures. The one exception is a
+[setting the model refused](#what-each-provider-accepts). When a provider
 hits a limit or stops answering, one BYOK call can be retried once on the learner's
 chosen fallback for that task. Hosted fast-tier OpenRouter requests also allow
 OpenRouter's own throughput routing to fall back across providers.
@@ -322,7 +372,7 @@ a learner chooses another model for it.
 The Mac app groups providers into Dictation and Text and shows the rest under
 More, together with an OpenAI-compatible custom endpoint (public `https` only)
 and a [local model](#local-models). A learner may use any text model of a
-connected provider. For a model gloss has not checked, the app makes one short
+connected provider. For a model gloss does not list, the app makes one short
 test request after the choice and says whether it works. Custom and local models
 serve text only.
 
