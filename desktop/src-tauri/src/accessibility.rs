@@ -73,14 +73,15 @@ pub enum FirstWindow {
     Settings,
 }
 
+/// macOS still keeps gloss out of some apps, or of all of them.
+pub fn needs_access(access: Permission) -> bool {
+    matches!(access, Permission::Missing | Permission::Partial)
+}
+
 /// The very first launch without full access shows the steps; every other
 /// launch that opens a window opens Settings.
 pub fn first_window(first_launch: bool, access: Permission) -> FirstWindow {
-    if first_launch && matches!(access, Permission::Missing | Permission::Partial) {
-        FirstWindow::Access
-    } else {
-        FirstWindow::Settings
-    }
+    if first_launch && needs_access(access) { FirstWindow::Access } else { FirstWindow::Settings }
 }
 
 /// Runtime operations are injected so permission transitions can be tested

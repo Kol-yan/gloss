@@ -40,6 +40,8 @@ pub const APP_COMMANDS: &[&str] = &[
     "export_learning_journal",
     "first_run_close",
     "first_run_state",
+    "first_run_step",
+    "first_run_text_edit",
     "forget_texts",
     "get_overview",
     "import_learning_journal",

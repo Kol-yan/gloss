@@ -85,7 +85,9 @@ You need macOS 13.5 or later, the Xcode command line tools
 
 4. **Let gloss work in your apps.** On the first launch a window lists the
    steps, opens System Settings and moves on by itself once access is given;
-   then it offers a sentence with one mistake to try. On macOS 27.3 and newer
+   then it offers a sentence with one mistake to try, shows the menu bar icon,
+   opens the same sentence in a new TextEdit document and, once a speech model
+   is set up, takes the first dictated words. Every step can be skipped. On macOS 27.3 and newer
    choose **Override System Protections** in **System & App Protection
    Override**: with **Choose Apps**, the dictation key and pasting may not
    work. On older versions turn gloss on under **Accessibility**. The

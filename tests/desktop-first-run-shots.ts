@@ -15,7 +15,7 @@ const TYPES: Record<string, string> = {
   ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".wasm": "application/wasm",
 };
 
-const NEW_MAC = { perApp: true, section: "System & App Protection Override" };
+const NEW_MAC = { perApp: true, section: "System & App Protection Override", step: "try", otherApp: true, dictationKey: "RightCommand" };
 const OLD_MAC = { perApp: false, section: "Accessibility" };
 // The shared badge sets a style attribute, which the policy refuses in every
 // window; its look does not depend on it.
@@ -28,6 +28,11 @@ async function pointAtWord(page: Page): Promise<void> {
   const box = (await page.locator("#try-marks mark").boundingBox())!;
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
   await page.locator("#try-card").waitFor({ state: "visible" });
+}
+
+async function calm(page: Page): Promise<void> {
+  await page.locator('#try-badge[data-state="calm"]').waitFor();
+  await page.locator("#try-field").focus();
 }
 
 const STATES: Record<string, State> = {
@@ -45,21 +50,35 @@ const STATES: Record<string, State> = {
     },
   },
   "ready-card": { page: "first-run", data: { ...NEW_MAC, access: "granted" }, act: pointAtWord },
-  "ready-fixed": {
+  // Fixing the sentence shows the menu bar by itself.
+  "step-1-menu-bar": {
     page: "first-run", data: { ...NEW_MAC, access: "granted" }, act: async (page) => {
       await pointAtWord(page);
       await page.locator("#try-card button.gs-fix, #try-card .gs-fix").first().click();
-      await page.locator('#try-badge[data-state="calm"]').waitFor();
+      await page.locator("#menu-bar").waitFor({ state: "visible" });
       if (await page.locator("#try-field").inputValue() !== "He goes to school every day.") throw new Error("the fix was not written");
     },
   },
-  "ready-fixed-no-key": {
-    page: "first-run", data: { ...NEW_MAC, access: "granted", needsKey: true }, act: async (page) => {
-      await pointAtWord(page);
-      await page.locator("#try-card button.gs-fix, #try-card .gs-fix").first().click();
-      await page.locator('#try-badge[data-state="calm"]').waitFor();
+  "step-2-other-app": { page: "first-run", data: { ...NEW_MAC, access: "granted", step: "otherApp" }, act: calm },
+  "step-2-other-app-last": { page: "first-run", data: { ...NEW_MAC, access: "granted", step: "otherApp", dictationKey: null }, act: calm },
+  "step-2-no-key": { page: "first-run", data: { ...NEW_MAC, access: "granted", step: "otherApp", dictationKey: null, needsKey: true }, act: calm },
+  "step-2-text-edit-failed": {
+    page: "first-run", data: { ...NEW_MAC, access: "granted", step: "otherApp", textEditFails: true }, act: async (page) => {
+      await calm(page);
+      await page.locator("#ready-text-edit").click();
+      await page.locator("#text-edit-problem").waitFor({ state: "visible" });
     },
   },
+  "step-3-dictation": { page: "first-run", data: { ...NEW_MAC, access: "granted", step: "dictation" } },
+  "step-3-dictation-words": {
+    page: "first-run", data: { ...NEW_MAC, access: "granted", step: "dictation" }, act: async (page) => {
+      await page.evaluate(() => (window as unknown as { __say: (words: string) => void }).__say("See you at the station at six."));
+      const top = async (id: string) => (await page.locator(id).boundingBox())!.y;
+      if (!(await top("#say-hint") < await top("#say-field") && await top("#say-field") < await top("#say-done"))) throw new Error("the field is out of place");
+    },
+  },
+  "step-3-other-key": { page: "first-run", data: { ...NEW_MAC, access: "granted", step: "dictation", dictationKey: "Control+Alt+D" } },
+  finished: { page: "first-run", data: { ...NEW_MAC, access: "granted", step: null } },
   "ready-login-refused": {
     page: "first-run", data: { ...NEW_MAC, access: "granted" }, act: async (page) => {
       await underlined(page);
@@ -109,9 +128,10 @@ async function main(): Promise<void> {
       await page.addInitScript({ content: `
         const data = ${JSON.stringify(state.data)}, handlers = {};
         window.__send = (event, access) => handlers[event]({ payload: { ...data, access } });
+        window.__say = (words) => handlers["first-run-words"]({ payload: words });
         window.__TAURI__ = {
-          core: { invoke: async (command) => (command === "first_run_state" || command === "panel_state" ? data
-            : command === "login_item_state" || command === "set_open_at_login" ? data.login || "off" : null) },
+          core: { invoke: async (command) => { if (command === "first_run_text_edit" && data.textEditFails) throw "TextEdit did not open."; return (command === "first_run_state" || command === "panel_state" ? data
+            : command === "login_item_state" || command === "set_open_at_login" ? data.login || "off" : null); } },
           event: { listen: async (event, handler) => { handlers[event] = handler; return () => {}; } },
         };` });
       await page.goto(`${base}/${state.page}.html`);

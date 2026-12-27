@@ -1,8 +1,10 @@
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { accessScreen, type FirstRunView, type StepPart } from "../desktop/src/first-run-view";
-import { applyFix, markedParts, TRY_DONE, TRY_HINT, TRY_TEXT } from "../desktop/src/first-try";
+import {
+  accessScreen, holdKey, MENU_LINE, OTHER_APP_LINE, stepAfter, stepFrom, withWords, type FirstRunView, type StepPart,
+} from "../desktop/src/first-run-view";
+import { applyFix, markedParts, TRY_FIXED, TRY_HINT, TRY_TEXT } from "../desktop/src/first-try";
 import { checkLocalText } from "../desktop/src/local-checker";
 import type { Suggestion } from "../src/shared/contracts";
 import { El, installDocument } from "./helpers/fake-dom";
@@ -62,7 +64,9 @@ describe("The field to try gloss", () => {
     const found = await checkLocalText(TRY_TEXT);
     expect(found.map(({ original, replacement }) => [original, replacement])).toEqual([["go", "goes"]]);
     const fixed = applyFix(TRY_TEXT, found[0]);
-    expect(fixed).toBe("He goes to school every day.");
+    expect(fixed).toBe(TRY_FIXED);
+    // TextEdit gets the same sentence.
+    expect(readFileSync("desktop/src-tauri/src/first_run.rs", "utf8")).toContain(`const SAMPLE: &str = "${TRY_TEXT}";`);
     expect(await checkLocalText(fixed)).toEqual([]);
   }, 60_000);
 
@@ -74,12 +78,54 @@ describe("The field to try gloss", () => {
   });
 });
 
+describe("The steps after access", () => {
+  const all: FirstRunView = { ...NEW_MAC, access: "granted", otherApp: true, dictationKey: "RightCommand" };
+
+  it("come in one order and leave out what cannot work", () => {
+    expect(stepAfter("try", all)).toBe("menuBar");
+    expect(stepAfter("menuBar", all)).toBe("otherApp");
+    expect(stepAfter("otherApp", all)).toBe("dictation");
+    expect(stepAfter("dictation", all)).toBeNull();
+    expect(stepAfter("menuBar", { ...all, otherApp: false })).toBe("dictation");
+    expect(stepAfter("otherApp", { ...all, dictationKey: null })).toBeNull();
+    expect(stepAfter("menuBar", { ...all, otherApp: false, dictationKey: null })).toBeNull();
+  });
+
+  it("start with the first one after Not now, and never again once they are over", () => {
+    expect(stepFrom("later", all)).toBe("try");
+    expect(stepFrom("otherApp", { ...all, otherApp: false })).toBe("dictation");
+    expect(stepFrom("dictation", { ...all, dictationKey: null })).toBeNull();
+    expect(stepFrom(null, all)).toBeNull();
+    expect(stepFrom(undefined, all)).toBeNull();
+  });
+
+  it("name the key the person has, on the key and aloud", () => {
+    expect(holdKey("RightCommand")).toEqual({ drawn: "right \u2318", spoken: "Right Command" });
+    expect(holdKey("RightOption")).toEqual({ drawn: "right \u2325", spoken: "Right Option" });
+    expect(holdKey("RightControl")).toEqual({ drawn: "right \u2303", spoken: "Right Control" });
+    expect(holdKey("Control+Alt+d")).toEqual({ drawn: "\u2303\u2325D", spoken: "Control Option d" });
+    expect(holdKey("Command+Shift+Space")).toEqual({ drawn: "\u2318\u21e7Space", spoken: "Command Shift Space" });
+  });
+
+  it("put spoken words at the caret", () => {
+    expect(withWords("", 0, 0, "See you.")).toEqual({ text: "See you.", caret: 8 });
+    expect(withWords("Hi.", 3, 3, "See you.")).toEqual({ text: "Hi. See you.", caret: 12 });
+    expect(withWords("Hi old end", 3, 6, "new")).toEqual({ text: "Hi new end", caret: 6 });
+  });
+});
+
+const focusedPages: Page[] = [];
+
 class Page extends El {
   className = "";
   value = "";
+  selectionStart = 0;
+  selectionEnd = 0;
+  disabled = false;
   innerHTML = "";
   style: Record<string, string> = {};
-  focus(): void { /* nothing to focus */ }
+  focus(): void { focusedPages.push(this); }
+  setSelectionRange(start: number, end: number): void { this.selectionStart = start; this.selectionEnd = end; }
   getBoundingClientRect() { return { left: 0, top: 0, bottom: 0, width: 400 }; }
   getClientRects() { return []; }
 }
@@ -91,6 +137,9 @@ describe("The window", () => {
   let loginItem: string;
   let accepts: boolean;
   let state: FirstRunView;
+  let steps: unknown[];
+  let textEdit: "opens" | "fails";
+  let windowEvents: Record<string, () => void>;
   let worker: { asked: Array<{ id: number; text: string }>; stopped: number; answer: ((data: unknown) => void) | null };
 
   async function open(view: FirstRunView, failing = false) {
@@ -101,8 +150,10 @@ describe("The window", () => {
         return elements.get(id);
       },
       errorMessage: String,
-      invoke: async (command: string, args?: { enabled?: boolean }) => {
+      invoke: async (command: string, args?: { enabled?: boolean; step?: unknown }) => {
         calls.push(command);
+        if (command === "first_run_step") return void steps.push(args?.step);
+        if (command === "first_run_text_edit" && textEdit === "fails") throw "TextEdit did not open.";
         if (command === "login_item_state") return loginItem;
         if (command === "set_open_at_login") return accepts ? (loginItem = args?.enabled ? "on" : "off") : loginItem;
         if (failing && command === "open_accessibility_settings") throw "no";
@@ -125,7 +176,11 @@ describe("The window", () => {
     calls = [];
     loginItem = "off";
     accepts = true;
-    vi.stubGlobal("window", { addEventListener: () => undefined });
+    steps = [];
+    textEdit = "opens";
+    focusedPages.length = 0;
+    windowEvents = {};
+    vi.stubGlobal("window", { addEventListener: (name: string, run: () => void) => { windowEvents[name] = run; } });
     worker = { asked: [], stopped: 0, answer: null };
     vi.stubGlobal("Worker", class {
       set onmessage(handler: (event: { data: unknown }) => void) { worker.answer = (data) => handler({ data }); }
@@ -141,13 +196,19 @@ describe("The window", () => {
 
   const el = (id: string) => elements.get(id)!;
 
+  const GRANTED: FirstRunView = { ...NEW_MAC, access: "granted", step: "try", otherApp: true, dictationKey: "RightOption" };
+  const answer = (suggestions: unknown[]) => {
+    const { id, text } = worker.asked.at(-1)!;
+    worker.answer!({ id, text, suggestions, ok: true });
+  };
+
   it("moves on to the field by itself when access arrives, and shows the mistake", async () => {
     await open(NEW_MAC);
     expect(el("access").hidden).toBe(false);
     expect(el("access-steps").childElementCount).toBe(3);
     expect(worker.asked).toHaveLength(0);
 
-    events.get("first-run")!({ ...NEW_MAC, access: "granted" });
+    events.get("first-run")!(GRANTED);
     expect(el("access").hidden).toBe(true);
     expect(el("ready").hidden).toBe(false);
     expect(el("try-field").value).toBe(TRY_TEXT);
@@ -162,31 +223,131 @@ describe("The window", () => {
     expect(el("try-marks").queryAll("mark").map((mark) => mark.textContent)).toEqual(["go"]);
     expect(el("try-hint").textContent).toBe(TRY_HINT);
     // The same access again must not start the field over.
-    events.get("first-run")!({ ...NEW_MAC, access: "granted" });
+    events.get("first-run")!(GRANTED);
     expect(worker.asked).toHaveLength(1);
 
+    // The fix shows where gloss lives, with no click.
     worker.answer!({ id, text, suggestions: [], ok: true });
-    expect(el("try-hint").textContent).toBe(TRY_DONE);
+    expect(el("try-hint").textContent).toBe(MENU_LINE);
+    expect([el("menu-bar").hidden, el("ready-logo").hidden]).toEqual([false, true]);
+    expect(steps).toEqual(["menuBar"]);
+  });
+
+  it("goes from the menu bar to TextEdit to dictation, and every step can be skipped", async () => {
+    await open(GRANTED);
+    expect(el("ready-next").textContent).toBe("Next");
+    el("ready-next").fire("click");
+    expect(el("try-hint").textContent).toBe(MENU_LINE);
+    el("ready-next").fire("click");
+    expect(el("try-hint").textContent).toBe(OTHER_APP_LINE);
+    expect([el("menu-bar").hidden, el("ready-text-edit").hidden]).toEqual([true, false]);
+    expect(el("ready-next").textContent).toBe("Next");
+    el("ready-next").fire("click");
+    expect([el("ready").hidden, el("say").hidden]).toEqual([true, false]);
+    expect([el("say-key").textContent, el("say-key-name").textContent]).toEqual(["right \u2325", "Right Option"]);
+    expect(focusedPages.at(-1)).toBe(el("say-field"));
+    expect(steps).toEqual(["menuBar", "otherApp", "dictation"]);
+    // The checker holds its dictionary only while it is needed.
+    expect(worker.stopped).toBe(1);
+    expect(calls).not.toContain("first_run_text_edit");
+    expect(calls).not.toContain("first_run_close");
+
+    events.get("first-run-words")!("See you at six.");
+    events.get("first-run-words")!("Bye.");
+    expect(el("say-field").value).toBe("See you at six. Bye.");
+    el("say-done").fire("click");
+    expect(calls).toContain("first_run_close");
+  });
+
+  it("opens TextEdit once and waits behind it at dictation", async () => {
+    await open({ ...GRANTED, step: "otherApp" });
+    el("ready-text-edit").fire("click");
+    await vi.waitFor(() => expect(el("say").hidden).toBe(false));
+    expect(calls.filter((name) => name === "first_run_text_edit")).toHaveLength(1);
+    expect(steps).toEqual(["dictation"]);
+  });
+
+  it("ends after TextEdit without dictation, and goes on when a speech model comes", async () => {
+    await open({ ...GRANTED, step: "otherApp", dictationKey: null });
+    expect(el("ready-next").textContent).toBe("Done");
+    el("ready-text-edit").fire("click");
+    await vi.waitFor(() => expect(el("ready-text-edit").hidden).toBe(true));
+    expect(el("say").hidden).toBe(true);
+    expect(steps).toEqual(["dictation"]);
+    events.get("first-run")!({ ...GRANTED, step: "dictation" });
+    expect(el("say").hidden).toBe(false);
+  });
+
+  it("says in one line that TextEdit did not open, and lets the person go on", async () => {
+    textEdit = "fails";
+    await open({ ...GRANTED, step: "otherApp" });
+    el("ready-text-edit").fire("click");
+    await vi.waitFor(() => expect(el("text-edit-problem").hidden).toBe(false));
+    expect(el("text-edit-problem").textContent).toBe("TextEdit did not open.");
+    await vi.waitFor(() => expect(el("ready-text-edit").disabled).toBe(false));
+    el("ready-next").fire("click");
+    expect(el("say").hidden).toBe(false);
+  });
+
+  it("goes on at the saved step after a restart, with the sentence already right", async () => {
+    await open({ ...GRANTED, step: "menuBar" });
+    expect(el("try-field").value).toBe(TRY_FIXED);
+    expect(el("menu-bar").hidden).toBe(false);
+    answer([]);
+    expect(el("try-hint").textContent).toBe(MENU_LINE);
+    expect(steps).toEqual([]);
+  });
+
+  it("shows no steps to a person who finished them", async () => {
+    await open({ ...GRANTED, step: null });
+    expect([el("ready").hidden, el("try").hidden, el("login-row").hidden]).toEqual([false, true, true]);
+    expect(el("ready-next").textContent).toBe("Done");
+    expect(worker.asked).toHaveLength(0);
+    expect(steps).toEqual([]);
+    el("ready-next").fire("click");
+    expect(calls).toContain("first_run_close");
+  });
+
+  it("leaves dictation when it stops working", async () => {
+    await open({ ...GRANTED, step: "dictation" });
+    expect(el("say").hidden).toBe(false);
+    // Back from the settings, where the microphone was switched off.
+    state = { ...GRANTED, step: "dictation", dictationKey: null };
+    windowEvents.focus();
+    await vi.waitFor(() => expect(el("say").hidden).toBe(true));
+    expect(el("ready").hidden).toBe(false);
+    expect(steps).toEqual([null]);
+  });
+
+  it("does not go back when an older state arrives late", async () => {
+    await open(GRANTED);
+    el("ready-next").fire("click");
+    events.get("first-run")!(GRANTED);
+    expect(el("menu-bar").hidden).toBe(false);
   });
 
   it("offers to add a key only while none is set up, and opens Providers", async () => {
-    await open({ ...NEW_MAC, access: "granted" });
+    const last: FirstRunView = { ...GRANTED, step: "otherApp", dictationKey: null };
+    await open(last);
     expect(el("ready-add-key").hidden).toBe(true);
     // The keys are read after the window opened.
-    events.get("first-run")!({ ...NEW_MAC, access: "granted", needsKey: true });
+    events.get("first-run")!({ ...last, needsKey: true });
     expect(el("ready-add-key").hidden).toBe(false);
     expect(worker.asked).toHaveLength(1);
 
     el("ready-add-key").fire("click");
-    await vi.waitFor(() => expect(calls.slice(-2)).toEqual(["open_settings_page", "first_run_close"]));
-    events.get("first-run")!({ ...NEW_MAC, access: "granted", needsKey: false });
+    await vi.waitFor(() => expect(calls.slice(-2)).toContain("open_settings_page"));
+    // The window waits for the key: it brings the dictation step.
+    expect(calls).not.toContain("first_run_close");
+    events.get("first-run")!({ ...last, needsKey: false, dictationKey: "RightCommand" });
     expect(el("ready-add-key").hidden).toBe(true);
+    expect(el("ready-next").textContent).toBe("Next");
   });
 
   it("offers to open at login once gloss is ready, off until the person turns it on", async () => {
     await open(NEW_MAC);
     expect(calls).not.toContain("login_item_state");
-    events.get("first-run")!({ ...NEW_MAC, access: "granted" });
+    events.get("first-run")!(GRANTED);
     const input = el("open-at-login") as unknown as Page & { checked: boolean };
     await vi.waitFor(() => expect(el("login-row").hidden).toBe(false));
     expect(input.checked).toBe(false);
@@ -200,7 +361,7 @@ describe("The window", () => {
 
   it("goes back to off and says so when macOS does not accept it", async () => {
     accepts = false;
-    await open({ ...NEW_MAC, access: "granted" });
+    await open(GRANTED);
     const input = el("open-at-login") as unknown as Page & { checked: boolean };
     await vi.waitFor(() => expect(el("login-row").hidden).toBe(false));
     input.checked = true;
@@ -211,14 +372,14 @@ describe("The window", () => {
 
   it("has no such row on a Mac that cannot do it", async () => {
     loginItem = "unavailable";
-    await open({ ...NEW_MAC, access: "granted" });
+    await open(GRANTED);
     await vi.waitFor(() => expect(calls).toContain("login_item_state"));
     await Promise.resolve();
     expect(el("login-row").hidden).toBe(true);
   });
 
   it("says when the check cannot run instead of showing a clean text", async () => {
-    await open({ ...NEW_MAC, access: "granted" });
+    await open(GRANTED);
     worker.answer!({ ...worker.asked[0], suggestions: [], ok: false });
     expect(el("try-problem").hidden).toBe(false);
     expect(el("try-problem").textContent).toContain("Device checks off");
@@ -231,7 +392,7 @@ describe("The window", () => {
     expect(el("access-steps").childElementCount).toBe(4);
     events.get("first-run")!(NEW_MAC);
     expect(el("access-steps").childElementCount).toBe(3);
-    events.get("first-run")!({ ...NEW_MAC, access: "granted" });
+    events.get("first-run")!(GRANTED);
     events.get("first-run")!(NEW_MAC);
     expect(el("ready").hidden).toBe(true);
     expect(worker.stopped).toBe(1);
@@ -267,7 +428,7 @@ describe("The window's files", () => {
   });
 
   it("shows the round mark with no frame around it", () => {
-    expect(html.match(/src="\/brand\/logo\.svg"/g)).toHaveLength(2);
+    expect(html.match(/src="\/brand\/logo\.svg"/g)).toHaveLength(3);
     const logo = /\.settings\.first-run \.first-logo \{([^}]*)\}/u.exec(readFileSync("desktop/src/first-run.css", "utf8"))![1];
     expect(logo).not.toMatch(/border|background|outline|shadow|padding/u);
   });

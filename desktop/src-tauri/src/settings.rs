@@ -128,6 +128,19 @@ pub struct Settings {
     /// anchor point chosen there (`auto_check::badge_anchor::Spot`).
     #[serde(default)]
     pub badge_places: BTreeMap<String, String>,
+    /// The step of the first launch the person is at; none once it is over.
+    #[serde(default, deserialize_with = "deserialize_first_run_step")]
+    pub first_run_step: Option<crate::first_run::Step>,
+}
+
+/// A step this version does not know counts as finished and never costs the
+/// person the rest of the settings file.
+fn deserialize_first_run_step<'de, D>(deserializer: D) -> Result<Option<crate::first_run::Step>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).unwrap_or_default())
 }
 
 /// A damaged value counts as "nothing remembered" and never costs the person
@@ -179,6 +192,7 @@ impl Default for Settings {
             settled_terminals: Vec::new(),
             disabled_until: Default::default(),
             badge_places: Default::default(),
+            first_run_step: None,
         }
     }
 }
@@ -641,6 +655,7 @@ mod tests {
             settled_terminals: vec!["com.apple.Terminal".into()],
             disabled_until: Default::default(),
             badge_places: Default::default(),
+            first_run_step: Some(crate::first_run::Step::OtherApp),
         };
         store.save(&custom).unwrap();
         let persisted = store.load();
