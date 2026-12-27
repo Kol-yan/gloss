@@ -13,6 +13,7 @@ import {
   ModelHttpError, ModelNoPrivateServiceError, ModelProviderPausedError, ModelQuotaError, ModelTimeoutError, ModelUnavailableError,
 } from "../models/errors";
 import { getProviderDescriptor, REASONING_EFFORTS } from "../models/catalog";
+import { DICTATION_CLEANUP_MAX_COST_MICROS, DICTATION_CLEANUP_ROLE } from "../models/roles";
 import { namesDataPolicy, outboundSchema, schemaInstruction } from "../models/chat-request";
 import { answeredStatus, documentedAvailabilityAnswer, documentedQuotaAnswer } from "../models/provider-answers";
 import type { BudgetDeps, Reservation } from "./index";
@@ -134,7 +135,8 @@ const ROLE_CONTRACTS: Record<string, { kind: string; operation: ModelOperation; 
   word_meaning: { kind: "practice", operation: "chat", maxTokens: 2048, maxCostMicros: WORD_MEANING_MAX_COST_MICROS },
   evaluate_attempt: { kind: "evaluate", operation: "chat", maxTokens: 4096 },
   practice_output: { kind: "evaluate", operation: "chat", maxTokens: 4096 },
-  dictation_cleanup: { kind: "proofread", operation: "chat", maxTokens: 2048 },
+  dictation_cleanup: { kind: "proofread", operation: "chat", maxTokens: DICTATION_CLEANUP_ROLE.maxTokens,
+    maxCostMicros: DICTATION_CLEANUP_MAX_COST_MICROS },
   [KEY_CHECK_TEXT_ROLE_NAME]: {
     kind: "detect", operation: "chat", maxTokens: 2048, maxCostMicros: KEY_CHECK_TEXT_MAX_COST_MICROS,
   },
@@ -204,6 +206,9 @@ export async function sendProviderRequest(
 
   const request = snapshotRequest(init);
   const outbound = await inspectRequest(url, request, context);
+  if (context.deps.reservation.role === "dictation_cleanup" && options.signal?.aborted) {
+    throw new ModelTimeoutError("aborted", 0);
+  }
   // Soniox maintenance steps (poll, transcript fetch, deletes) run with
   // recordUsage: false: they are not billable operations and leave no model
   // request line either.
@@ -263,13 +268,17 @@ export async function sendProviderRequest(
 
   let response = await dispatch(request);
   let errorText = response.ok ? "" : await readRefusal(response);
-  const repeat = response.ok ? null : options.repeatWith?.(response.status, errorText) ?? null;
+  const repeat = response.ok || options.signal?.aborted ? null : options.repeatWith?.(response.status, errorText) ?? null;
   if (repeat) {
     // A refused request did no work, so this is still the one paid request of
     // the reservation: the same checks, the same deadline, no second claim.
     const repeated = { ...request, body: repeat.body };
     try {
-      claimReservation(context, await inspectRequest(url, repeated, context), true);
+      const inspected = await inspectRequest(url, repeated, context);
+      if (context.deps.reservation.role === "dictation_cleanup" && options.signal?.aborted) {
+        throw new ModelHttpError(response.status, elapsed());
+      }
+      claimReservation(context, inspected, true);
     } catch (error) {
       if (!silent) recordTransportUsage(context, "", { answered: false });
       emit("error", null, null);

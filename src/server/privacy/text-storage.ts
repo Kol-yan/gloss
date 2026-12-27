@@ -11,6 +11,7 @@ import { cacheKeysForDb, replayHash } from "./replay-crypto";
 // W3 step 0: readable-fragment lifetime and erasure coordination. Logs carry
 // counts only, never learner text and never exception messages.
 export const SUGGESTION_TEXT_TTL_MS = 24 * 60 * 60 * 1000;
+// Dictation history is a local exception and remains until "Forget my texts".
 export const ERASE_SWEEP_INTERVAL_MS = 15 * 60 * 1000;
 export const ERASE_RETRY_MS = 60 * 1000;
 export const VACUUM_CLAIM_TTL_MS = 2 * 60 * 1000;
@@ -135,6 +136,7 @@ export function forgetTexts(
     db.prepare(
       "UPDATE detect_runs SET fingerprint = ?, response_json = ? WHERE learner_id = ? AND status = 'ok'",
     ).run("", ERASED_RESPONSE_JSON, learnerId);
+    db.prepare("DELETE FROM dictation_history WHERE learner_id = ?").run(learnerId);
     clearLearnerSentenceResults(learnerId, db);
     clearLearnerFixDecisions(learnerId, db);
     const opId = nextOp(db, "forget", at);
@@ -261,7 +263,8 @@ function sweepExpiredTextInner(db: DatabaseSync, now: number): number {
   const replies = db.prepare(`UPDATE detect_runs SET response_json = ?
     WHERE created_at <= ? AND status = 'ok' AND response_json <> ?`)
     .run(ERASED_RESPONSE_JSON, cutoff, ERASED_RESPONSE_JSON);
-  return Number(suggestions.changes) + Number(proofread.changes) + Number(detected.changes) + Number(replies.changes);
+  return Number(suggestions.changes) + Number(proofread.changes) + Number(detected.changes)
+    + Number(replies.changes);
 }
 
 // Short claim so exactly one process VACUUMs; a stale claim is taken over by

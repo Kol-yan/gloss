@@ -7,7 +7,7 @@ import { type MetaChatInput } from "./meta";
 import type { ModelRequestTelemetry } from "../usage/request-telemetry";
 import { settledTextCostMicros } from "./prices";
 import { resolveProviderAccess, resolveTextRoute, type ModelTier, type ProviderAccess, type TextRoute } from "./access";
-import { chatWithRoute } from "./dispatch";
+import { chatWithRoute, type ModelCallReservationContext } from "./dispatch";
 
 export interface ReservedChatArgs<T> {
   db: DatabaseSync;
@@ -19,6 +19,8 @@ export interface ReservedChatArgs<T> {
   tier: ModelTier;
   chat: Omit<MetaChatInput, "model">;
   providerAccess?: ProviderAccess;
+  textSelection?: ModelCallReservationContext["textSelection"];
+  textEpoch?: number;
   // Returns null when the content is not usable.
   parse: (content: string) => T | null;
   // Per-operation telemetry (client, sentence count) for the model request log.
@@ -60,10 +62,13 @@ export async function runReservedChat<T>(args: ReservedChatArgs<T>): Promise<{
 
   let result;
   try {
-    const access = resolveProviderAccess(reservation.learnerId, args.providerAccess, db);
-    route = resolveTextRoute(access, config, args.tier);
+    route = args.textSelection?.primary ??
+      resolveTextRoute(resolveProviderAccess(reservation.learnerId, args.providerAccess, db), config, args.tier);
     result = await chatWithRoute({ ...chat, model: route.model }, route, config,
-      { reservation, db, now, ...(args.telemetry ? { telemetry: args.telemetry } : {}) });
+      {
+        reservation, db, now, textSelection: args.textSelection, textEpoch: args.textEpoch,
+        ...(args.telemetry ? { telemetry: args.telemetry } : {}),
+      });
   } catch (error) {
     if (error instanceof ModelOutputError) closeUnusable(error.usage);
     else closeFailedCall(reservation.id, error, { db, now });

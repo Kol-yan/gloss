@@ -42,6 +42,7 @@ export async function POST(request: Request) {
     const result = await dictate(learner, audio, {
       providerAccess: providerAccessForRequest(learner, request),
       client: modelRequestClient(request.headers.get("x-gloss-client")),
+      signal: request.signal,
     });
     // Validate the public shape before registering deferred work, so an
     // invalid response can never leave evidence behind.
@@ -51,8 +52,9 @@ export async function POST(request: Request) {
     // records are written synchronously. Expression-specific evidence stays
     // deferred and cannot delay or break dictation.
     if (evidence && !request.signal.aborted) {
+      const rawEvidence = { ...evidence, finalText: evidence.rawText };
       try {
-        response.countedWords = recordDictationWordUses(learner, evidence);
+        response.countedWords = recordDictationWordUses(learner, rawEvidence);
       } catch {
         response.countedWords = [];
       }
@@ -61,7 +63,7 @@ export async function POST(request: Request) {
           if (request.signal.aborted) return;
           const current = await requireLearner();
           if (current.id !== learner.id) return;
-          recordSpeechEvidence(current, evidence);
+          recordSpeechEvidence(current, rawEvidence);
         } catch {
           // Never surface evidence failures or log transcript content.
         }
