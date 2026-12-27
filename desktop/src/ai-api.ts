@@ -1,5 +1,5 @@
 import type { AiKeyResult, AiModelView, AiSettingsView, AiTask, AiTestKeyRequest, AiUsageView } from "../../src/shared/ai-settings";
-import type { DictionaryRequest, DictionaryResponse } from "../../src/shared/contracts";
+import type { DictationEditingRequest, DictationEditingResponse, DictionaryRequest, DictionaryResponse } from "../../src/shared/contracts";
 import { invoke } from "./bridge";
 // The page has no network access of its own; the app forwards these calls to
 // the settings routes of the server and hands back the JSON text.
@@ -45,6 +45,9 @@ export const aiApi = {
   privateText: () => call<{ keepSecrets: boolean }>("GET", "/api/ai-settings/private-text"),
   savePrivateText: (keepSecrets: boolean) =>
     call<{ keepSecrets: boolean }>("PUT", "/api/ai-settings/private-text", { keepSecrets }),
+  dictationEditing: () => call<DictationEditingResponse>("GET", "/api/ai-settings/dictation-editing"),
+  saveDictationEditing: (settings: DictationEditingRequest) =>
+    call<DictationEditingResponse>("PUT", "/api/ai-settings/dictation-editing", settings),
   // A provider's own switches, without touching its key.
   saveProviderOptions: (provider: string, options: Record<string, boolean>) =>
     call<AiSettingsView>("PUT", `/api/ai-settings/provider-options/${provider}`, { options }),
