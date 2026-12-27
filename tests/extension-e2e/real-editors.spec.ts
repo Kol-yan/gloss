@@ -287,11 +287,12 @@ const proofreadCalls = () => harness.apiRequests.filter((request) => request.pat
 
 test("mail: the marks return after the page rebuilt the message in a background tab", async () => {
   await start("mail");
+  await page.clock.install();
   await page.keyboard.type(" I goed home.", { delay: 15 });
+  await page.clock.fastForward(1_500);
   for (const word of ["somthing", "freind", "goed home"]) {
     await expect.poll(() => underlined(word.split(" ")[0]), { timeout: 30_000 }).toBe(true);
   }
-  await page.waitForTimeout(1_500);
   const before = await badgeCount();
   await hidePage(true);
   await expect.poll(async () => (await underlines()).length).toBe(0);
@@ -315,16 +316,17 @@ test("mail: the marks return after the page rebuilt the message in a background 
 test("text the page writes by itself moves the marks and is never sent", async () => {
   await start("prosemirror");
   await expect.poll(() => underlined("somthing"), { timeout: 30_000 }).toBe(true);
+  await page.clock.install();
   const secret = "The page wrote a privte sentence.";
   await page.evaluate((text) => {
     const paragraph = document.createElement("p");
     paragraph.textContent = text;
     document.querySelector("[contenteditable] p")!.before(paragraph);
   }, secret);
+  await page.clock.fastForward(2_500);
   await expect.poll(() => underlined("privte"), { timeout: 15_000 }).toBe(true);
   await expect.poll(() => underlined("somthing")).toBe(true);
   await expect.poll(async () => (await badgeCount()) - (await underlines()).length).toBe(0);
-  await page.waitForTimeout(2_500);
   expect(JSON.stringify(proofreadCalls())).not.toContain("privte");
 });
 
