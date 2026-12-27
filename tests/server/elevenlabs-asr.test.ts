@@ -176,7 +176,9 @@ describe("ElevenLabs realtime transcription", () => {
       socket.receive({ message_type: "partial_transcript", text: "hello world" });
       await new Promise((resolve) => setTimeout(resolve, 10));
       await connection.endStream();
-      expect(JSON.parse(socket.sent[socket.sent.length - 1]!)).toEqual({ message_type: "commit" });
+      expect(JSON.parse(socket.sent[socket.sent.length - 1]!)).toEqual({
+        message_type: "input_audio_chunk", audio_base_64: "", commit: true, sample_rate: 16_000,
+      });
       socket.receive({ message_type: "committed_transcript", text: "hello world" });
       await new Promise((resolve) => setTimeout(resolve, 10));
 

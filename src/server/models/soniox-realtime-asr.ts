@@ -2,12 +2,15 @@ import type { SpeechStreamAudioEncoding } from "@/shared/contracts";
 import type { SpeechStreamDispatchClaim } from "../budget/speech-stream";
 import {
   consumeProviderDispatchClaim,
+  speechFailureReason,
+  type SpeechFailureReason,
   type SpeechStreamProvider,
   type SpeechStreamProviderConnection,
   type SpeechStreamProviderOpenInput,
   type SpeechStreamProviderSocket,
   type SpeechStreamProviderSocketFactory,
 } from "./speech-stream-provider";
+import { ModelHttpError } from "./errors";
 
 // Protocol checked 2026-11-21: https://docs.soniox.com/api-reference/stt/websocket-api
 // WebSocket credentials checked 2026-11-21: https://docs.soniox.com/authentication/websocket-authentication
@@ -18,7 +21,9 @@ const MAX_TRANSCRIPT_BYTES = 256 * 1024;
 const MAX_SOCKET_BUFFER_BYTES = 128 * 1024;
 const SOCKET_DRAIN_TIMEOUT_MS = 5_000;
 const HANDSHAKE_TIMEOUT_MS = 8_000;
-const KEEPALIVE_INTERVAL_MS = 25_000;
+// The server closes a session that is silent for 20 seconds and asks for a
+// sign of life every 5 to 10: https://docs.soniox.com/stt/rt/connection-keepalive
+const KEEPALIVE_INTERVAL_MS = 8_000;
 
 export async function openSonioxRealtimeSession(
   input: SpeechStreamProviderOpenInput,
@@ -60,7 +65,7 @@ export async function openSonioxRealtimeSession(
   const timeout = setTimeout(() => {
     if (settled) return;
     settled = true;
-    rejectOpen(new Error("Soniox realtime connection timed out"));
+    rejectOpen(new ModelHttpError(503, 0, "soniox"));
     closeQuietly(socket);
   }, HANDSHAKE_TIMEOUT_MS);
   timeout.unref?.();
@@ -86,7 +91,7 @@ export async function openSonioxRealtimeSession(
     } catch {
       settled = true;
       clearTimeout(timeout);
-      rejectOpen(new Error("Soniox realtime start failed"));
+      rejectOpen(new ModelHttpError(503, 0, "soniox"));
       closeQuietly(socket);
     }
   });
@@ -108,10 +113,8 @@ export async function openSonioxRealtimeSession(
     }
     if (!isRecord(value)) return;
     if (typeof value.error_code === "number" || typeof value.error_type === "string" || value.type === "error") {
-      const errorType = typeof value.error_type === "string" ? value.error_type.toLowerCase() : "";
-      const keyRejected = value.error_code === 401 || value.error_code === 403 ||
-        errorType === "unauthorized" || errorType === "forbidden";
-      input.onEvent({ type: "failure", ...(keyRejected ? { reason: "provider_key_rejected" as const } : {}) });
+      const reason = failureReason(value.error_code, value.error_type);
+      input.onEvent({ type: "failure", ...(reason ? { reason } : {}) });
       closeQuietly(socket);
       return;
     }
@@ -142,7 +145,7 @@ export async function openSonioxRealtimeSession(
     if (!settled) {
       settled = true;
       clearTimeout(timeout);
-      rejectOpen(new Error("Soniox realtime connection failed"));
+      rejectOpen(new ModelHttpError(503, 0, "soniox"));
     } else input.onEvent({ type: "failure" });
   });
 
@@ -153,7 +156,7 @@ export async function openSonioxRealtimeSession(
     if (!settled) {
       settled = true;
       clearTimeout(timeout);
-      rejectOpen(new Error("Soniox realtime connection closed before ready"));
+      rejectOpen(new ModelHttpError(503, 0, "soniox"));
     }
     input.onEvent({ type: "closed", code });
   });
@@ -217,6 +220,14 @@ export const sonioxRealtimeSpeechProvider: SpeechStreamProvider = {
     return openSonioxRealtimeSession(input, options);
   },
 };
+
+// https://docs.soniox.com/api-reference/errors, read 2026-12-26
+function failureReason(code: unknown, type: unknown): SpeechFailureReason | undefined {
+  const name = typeof type === "string" ? type.toLowerCase() : "";
+  if (name === "unauthenticated" || name === "unauthorized") return "provider_key_rejected";
+  if (name === "model_not_available" || name === "permission_denied" || name === "forbidden") return "model_access";
+  return speechFailureReason(code);
+}
 
 function sampleRate(encoding: SpeechStreamAudioEncoding): number {
   return encoding === "PCM_16KHZ" ? 16_000 : 24_000;
