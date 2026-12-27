@@ -24,6 +24,7 @@ mod dictation_state;
 mod engine;
 mod engine_cleanup;
 mod engine_orphans;
+mod first_run;
 mod island;
 mod learning_journal;
 mod logging;
@@ -325,7 +326,7 @@ fn connect_local_session(app: &AppHandle) {
                 log::warn!("[gloss] provider keys could not be restored from the Mac Keychain");
             }
         }
-        windows::first_run_keys_known(&app);
+        first_run::keys_known(&app).await;
         commands::send_appearance(&app);
         state::refresh_account(&app).await;
         auto_check::runtime::start(&app);
@@ -371,12 +372,24 @@ fn start_engine(app: AppHandle, app_data_dir: PathBuf, preferred_port: u16, secr
 }
 
 /// The first start of this launch worked. The app is already on its one local
-/// learner; only a first launch opens a window, the access steps or Settings.
+/// learner; only a first launch opens a window, the access steps or Settings,
+/// or a launch after the person stopped in the middle of those steps.
 fn engine_started(app: &AppHandle, origin: &str) {
     let first_launch = set_engine_origin(app, origin);
+    let state = app.state::<AppState>();
+    // Before the provider keys are read: that asks for the dictation step too.
+    if accessibility::first_window(first_launch, state.platform.accessibility()) == accessibility::FirstWindow::Access {
+        first_run::save_step(&state, Some(first_run::Step::Try));
+    }
     engine_is_back(app);
+    let step = state.settings().first_run_step;
     if first_launch {
         open_first_window(app, true);
+    } else if first_run::resumes_at_launch(step) {
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            windows::show_first_run(&handle);
+        });
     }
 }
 
@@ -687,6 +700,8 @@ pub fn run() {
             commands::allow_access,
             commands::first_run_close,
             commands::first_run_state,
+            commands::first_run_step,
+            commands::first_run_text_edit,
             commands::open_accessibility_settings,
             commands::open_microphone_settings,
             commands::open_settings_page,

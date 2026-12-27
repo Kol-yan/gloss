@@ -9,7 +9,7 @@ import { renderMacBadge } from "./badge-view";
 
 export const TRY_TEXT = "He go to school every day.";
 export const TRY_HINT = "Point at the underlined word to see the fix.";
-export const TRY_DONE = "This is how gloss works in your apps. It lives in the menu bar.";
+export const TRY_FIXED = "He goes to school every day.";
 /** The pause after the last key before the text is checked again. */
 export const TRY_PAUSE_MS = 500;
 /** The offline check loads once; an answer this late never comes. */
@@ -30,7 +30,6 @@ export interface TryElements {
   marks: HTMLElement;
   badge: HTMLElement;
   card: HTMLElement;
-  hint: HTMLElement;
   problem: HTMLElement;
 }
 
@@ -54,8 +53,12 @@ export function applyFix(text: string, suggestion: Suggestion, replacement = sug
   return text.slice(0, suggestion.start) + replacement + text.slice(suggestion.end);
 }
 
-export function createFirstTry(elements: TryElements, createWorker: () => TryWorker) {
-  const { box, field, marks, badge, card, hint, problem } = elements;
+/** `checked` hears how many fixes a finished check left, or null when there
+ * is nothing to check or no answer. */
+export function createFirstTry(
+  elements: TryElements, createWorker: () => TryWorker, checked: (fixes: number | null) => void,
+) {
+  const { box, field, marks, badge, card, problem } = elements;
   let worker: TryWorker | null = null;
   let request = 0;
   let suggestions: Suggestion[] = [];
@@ -84,7 +87,7 @@ export function createFirstTry(elements: TryElements, createWorker: () => TryWor
     drawMarks();
     badge.hidden = field.value.trim() === "";
     renderMacBadge(badge, { fixes: suggestions.length, checking });
-    if (!checking) hint.textContent = suggestions.length ? TRY_HINT : field.value.trim() ? TRY_DONE : "";
+    if (!checking) checked(field.value.trim() ? suggestions.length : null);
   }
 
   function fail(): void {
@@ -96,7 +99,7 @@ export function createFirstTry(elements: TryElements, createWorker: () => TryWor
     closeCard();
     drawMarks();
     badge.hidden = true;
-    hint.textContent = "";
+    checked(null);
     const line = statusLineFor({ kind: "device_unavailable" });
     if (line) problem.replaceChildren(renderStatusLine(line, { bare: true }));
     problem.hidden = false;
@@ -209,11 +212,10 @@ export function createFirstTry(elements: TryElements, createWorker: () => TryWor
   });
 
   return {
-    start(): void {
-      field.value = TRY_TEXT;
+    start(text = TRY_TEXT): void {
+      field.value = text;
       suggestions = [];
       dismissed = new Set();
-      hint.textContent = "";
       closeCard();
       check();
     },

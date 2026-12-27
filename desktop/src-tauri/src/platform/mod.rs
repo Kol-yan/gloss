@@ -14,10 +14,14 @@ pub mod overlay;
 pub mod panel;
 pub mod privacy_gate;
 #[cfg(target_os = "macos")]
+mod text_edit;
+#[cfg(target_os = "macos")]
 pub(crate) mod window_list;
 pub mod writing_guard;
 #[cfg(target_os = "macos")]
 pub(crate) use macos::{bundle_id, text_geometry};
+#[cfg(target_os = "macos")]
+pub(crate) use text_edit::new_text_edit_document;
 #[cfg(not(target_os = "macos"))]
 mod portable;
 

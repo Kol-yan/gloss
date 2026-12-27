@@ -47,6 +47,9 @@ pub struct AppState {
     pub engine_problem: Mutex<Option<&'static str>>,
     /// What the last look for a newer version found.
     pub updates: Mutex<crate::updates::UpdateRecord>,
+    /// A speech model is chosen and its key is there. Read only while the
+    /// first launch still has steps to show.
+    pub speech_ready: AtomicBool,
 }
 
 /// Locks a mutex even if a thread panicked while holding it: the data is
@@ -132,6 +135,7 @@ impl AppState {
             engine_version: Mutex::new(None),
             engine_problem: Mutex::new(None),
             updates: Mutex::new(updates),
+            speech_ready: AtomicBool::new(false),
         }
     }
 

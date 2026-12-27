@@ -774,6 +774,12 @@ pub struct FirstRunView {
     section: &'static str,
     /// No provider is set up yet, so AI and dictation cannot work.
     needs_key: bool,
+    /// Where the steps go on; none once they are over.
+    step: Option<crate::first_run::Step>,
+    /// TextEdit can show the same check.
+    other_app: bool,
+    /// The key to hold for dictation; none while dictation cannot work.
+    dictation_key: Option<String>,
 }
 
 pub fn first_run_view(state: &crate::state::AppState) -> FirstRunView {
@@ -783,11 +789,14 @@ pub fn first_run_view(state: &crate::state::AppState) -> FirstRunView {
         per_app,
         section: crate::accessibility::section_name(per_app),
         needs_key: state.client.needs_provider_key(),
+        step: state.settings().first_run_step,
+        other_app: crate::first_run::checks_text_edit(&state.settings()),
+        dictation_key: crate::first_run::dictation_key(state),
     }
 }
 
-/// The provider keys were read: an open window can now offer to add one.
-pub fn first_run_keys_known(app: &AppHandle) {
+/// Something the steps depend on changed, such as the provider keys.
+pub fn emit_first_run_if_visible(app: &AppHandle) {
     if first_run_visible(app) {
         emit_first_run(app);
     }
@@ -880,6 +889,7 @@ pub fn close_regular_window(app: &AppHandle, label: &str) {
     if let Some(window) = app.get_webview_window(label) {
         let _ = window.hide();
         if label == FIRST_RUN {
+            crate::first_run::window_closed(&app.state::<crate::state::AppState>());
             let _ = window.destroy();
         }
     }

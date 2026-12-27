@@ -705,6 +705,18 @@ pub fn first_run_state(state: State<'_, AppState>) -> crate::windows::FirstRunVi
     crate::windows::first_run_view(&state)
 }
 
+/// The window went on to another step, or past the last one.
+#[tauri::command]
+pub fn first_run_step(state: State<'_, AppState>, step: Option<crate::first_run::Step>) {
+    crate::first_run::save_step(&state, step);
+}
+
+/// "Try it in TextEdit". Not async: AppKit wants the main thread.
+#[tauri::command]
+pub fn first_run_text_edit() -> CommandResult<()> {
+    crate::first_run::open_sample()
+}
+
 #[tauri::command]
 pub fn first_run_close(app: AppHandle) {
     crate::windows::close_regular_window(&app, crate::windows::FIRST_RUN);
@@ -800,6 +812,9 @@ pub async fn ai_settings_request(
             #[cfg(target_os = "macos")]
             if writing_context_changed(&method, &path, body.as_deref()) {
                 crate::auto_check::runtime::invalidate_model_cache();
+            }
+            if method != "GET" {
+                crate::first_run::refresh_speech(&app).await;
             }
             Ok(text)
         }
