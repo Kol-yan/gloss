@@ -315,6 +315,9 @@ export async function buildAll() {
     put(`desktop/src-tauri/icons/${file}`, await png(traySvg(state), 36));
   }
 
+  // The idle one again, for the picture of the menu bar at the first launch.
+  put("desktop/public/brand/menu-bar.svg", traySvg({ active: false, problem: false }));
+
   // Extension toolbar icons: 16, 32, 48 full disc; 128 has the store margin.
   for (const size of EXTENSION_SIZES) {
     for (const problem of [false, true]) {
