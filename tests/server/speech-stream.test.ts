@@ -1073,12 +1073,14 @@ describe("realtime speech stream bridge", () => {
 
   it("rechecks owner funding expiry before sending another paid audio frame", async () => {
     const previous = process.env.OWNER_FUNDED_UNTIL;
-    process.env.OWNER_FUNDED_UNTIL = new Date(Date.now() + 250).toISOString();
+    const now = Date.now();
+    vi.useFakeTimers({ now, toFake: ["Date"] });
+    process.env.OWNER_FUNDED_UNTIL = new Date(now + 250).toISOString();
     try {
       const { learner } = login("owner");
       const response = await start(startInput({ maxDurationSeconds: 1800 }));
       const { sessionId } = await response.json();
-      await new Promise((resolve) => setTimeout(resolve, 275));
+      vi.setSystemTime(now + 251);
       const expired = await sendAudio(sessionId, 0, new Uint8Array(1024));
       expect(expired.status).toBe(503);
       expect(sockets[0]!.sent.filter((item) => typeof item !== "string")).toHaveLength(0);
@@ -1086,6 +1088,7 @@ describe("realtime speech stream bridge", () => {
         expect.objectContaining({ units: 10, status: "settled", max_cost_micros: 625 }),
       ]);
     } finally {
+      vi.useRealTimers();
       if (previous === undefined) delete process.env.OWNER_FUNDED_UNTIL;
       else process.env.OWNER_FUNDED_UNTIL = previous;
     }

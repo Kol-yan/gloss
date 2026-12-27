@@ -5,7 +5,7 @@ import { configDefaults, defineConfig } from "vitest/config";
 function hasRustToolchain(): boolean {
   for (const tool of ["rustc", "cargo"]) {
     try {
-      execFileSync(tool, ["--version"], { stdio: "pipe", timeout: 10_000 });
+      execFileSync(tool, ["--version"], { stdio: "pipe", timeout: 30_000 });
     } catch {
       return false;
     }

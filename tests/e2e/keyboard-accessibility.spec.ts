@@ -248,21 +248,27 @@ test("Practice roving radios and delayed answer respect keyboard focus ownership
 
   let replyArrived!: () => void;
   const waiting = new Promise<void>((resolve) => { replyArrived = resolve; });
+  let releaseReply!: () => void;
+  const replyGate = new Promise<void>((resolve) => { releaseReply = resolve; });
   await page.route("**/api/practice/sessions/*/answers", async (route) => {
     const response = await route.fetch();
     replyArrived();
-    await new Promise((resolve) => setTimeout(resolve, 900));
+    await replyGate;
     await route.fulfill({ response });
   });
-  await check.click();
-  await waiting;
-  const exit = page.getByRole("link", { name: "Exit practice" });
-  await exit.focus();
-  await expect(exit).toBeFocused();
-  await expect.poll(() => exit.evaluate((element) => document.activeElement === element), { timeout: 5_000 }).toBe(true);
-  await expect(session.getByRole("button", { name: "Continue", exact: true })).toBeVisible();
-  await expect(exit).toBeFocused();
-  await page.unrouteAll({ behavior: "wait" });
+  try {
+    await check.click();
+    await waiting;
+    const exit = page.getByRole("link", { name: "Exit practice" });
+    await exit.focus();
+    await expect(exit).toBeFocused();
+    releaseReply();
+    await expect(session.getByRole("button", { name: "Continue", exact: true })).toBeVisible();
+    await expect(exit).toBeFocused();
+  } finally {
+    releaseReply();
+    await page.unrouteAll({ behavior: "wait" });
+  }
 });
 
 test("Editor suggestion sheet traps only on phone and returns focus on Escape", async ({ kPage: page }) => {

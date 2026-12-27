@@ -58,6 +58,7 @@ for (const [name, field] of [
     });
     const { page: tab } = instance;
     await tab.goto(`${instance.fixtureOrigin}/slow`, { waitUntil: "commit" });
+    await tab.clock.install();
     await tab.locator("#reply").click();
     await tab.keyboard.press(process.platform === "darwin" ? "Meta+ArrowDown" : "Control+End");
     await tab.keyboard.type(" Yesterday she go to the shop.");
@@ -66,7 +67,7 @@ for (const [name, field] of [
     expect(sent).toHaveLength(0);
 
     await expect.poll(() => sent.length, { timeout: 25_000 }).toBeGreaterThan(0);
-    await tab.waitForTimeout(4_000);
+    await tab.clock.fastForward(4_000);
     expect(sent).toHaveLength(1);
     const body = JSON.stringify(sent[0].body);
     expect(body).toContain("Yesterday she go to the shop.");

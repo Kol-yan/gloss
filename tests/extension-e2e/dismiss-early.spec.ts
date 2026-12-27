@@ -76,6 +76,7 @@ for (const [size, viewport] of [["desktop", { width: 1280, height: 720 }], ["pho
       },
     });
     const { page } = instance;
+    await page.clock.install();
     await page.locator("#reply").focus();
     await expect(lines(page)).toHaveCount(2, { timeout: 30_000 });
     await expect.poll(() => asked).toBeGreaterThan(0);
@@ -91,14 +92,14 @@ for (const [size, viewport] of [["desktop", { width: 1280, height: 720 }], ["pho
 
     connect();
     await expect.poll(() => answered).toBeGreaterThan(0);
-    await page.waitForTimeout(1500);
+    await page.clock.fastForward(1500);
     await expect(lines(page)).toHaveCount(1);
     await shot(page, `D-2-after-connection-${size}`);
 
     await page.reload({ waitUntil: "domcontentloaded" });
     await page.locator("#reply").focus();
     await expect(lines(page)).toHaveCount(1, { timeout: 30_000 });
-    await page.waitForTimeout(1500);
+    await page.clock.fastForward(1500);
     await expect(lines(page)).toHaveCount(1);
     await shot(page, `D-3-after-reload-${size}`);
     const left = await lines(page).first().boundingBox();

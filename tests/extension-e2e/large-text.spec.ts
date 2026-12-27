@@ -62,6 +62,7 @@ for (const [name, field] of [
     });
     const { page: tab } = instance;
     await tab.goto(`${instance.fixtureOrigin}/code`);
+    await tab.clock.install();
     const reply = tab.locator("#reply");
     const write = async (text: string) => {
       await reply.click();
@@ -71,7 +72,7 @@ for (const [name, field] of [
     const sentences = () => sent.map(({ body }) => body as { sentences?: string[]; memoryOnly?: boolean })
       .filter((body) => body.memoryOnly !== true).flatMap((body) => body.sentences ?? []);
     await write(prose(2600));
-    await tab.waitForTimeout(8_000);
+    await tab.clock.fastForward(8_000);
     expect(sent).toEqual([]);
 
     // What the person types next goes by itself.

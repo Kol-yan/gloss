@@ -57,15 +57,16 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
     // welcome screen would show as a pale fragment cut by the band edge.
     await expect(page.locator(".wl-words")).toHaveCount(1);
     if (viewport.width < 520) {
+      await page.clock.install();
       // A touch replays a tap as a mouse hover that never ends: it must not pin a caption in the band.
       const touchDot = page.locator(".wl-dot.is-passive").first();
       await touchDot.dispatchEvent("pointerenter", { pointerType: "touch" });
       await touchDot.dispatchEvent("pointerleave", { pointerType: "touch" });
       // A phone has no mouse pointer, and a narrow band floats no ambient captions at all.
       await page.mouse.move(0, 0);
-      await page.waitForTimeout(2200);
+      await page.clock.runFor(2_200);
       for (let i = 0; i < 12; i++) {
-        await page.waitForTimeout(600);
+        await page.clock.runFor(600);
         await expect(page.locator(".wl-word")).toHaveCount(0);
       }
     }

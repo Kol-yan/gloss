@@ -75,7 +75,7 @@ jobs:
       run:
         working-directory: desktop
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.release_tag }}
 
@@ -88,7 +88,7 @@ jobs:
             test "$(jq -r .version "$file")" = "${TAG#desktop-v}" || { echo "::error::$file does not say ${TAG#desktop-v}"; exit 1; }
           done
 
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
           cache: npm
@@ -185,7 +185,7 @@ jobs:
         working-directory: desktop/src-tauri/target/${{ steps.target.outputs.rust_target }}/release/bundle
         run: ditto -c -k --keepParent macos/gloss.app "gloss-macos-${{ steps.target.outputs.mac_arch }}.app.zip"
 
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: gloss-macos-${{ steps.target.outputs.mac_arch }}
           path: |
@@ -206,7 +206,7 @@ jobs:
       GH_REPO: ${{ github.repository }}
       TAG: ${{ inputs.release_tag }}
     steps:
-      - uses: actions/download-artifact@v6
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: gloss-macos-${{ needs.bundle.outputs.mac_arch }}
           path: bundle

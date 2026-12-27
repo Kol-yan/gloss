@@ -57,6 +57,7 @@ for (const [name, field] of [
     });
     const { page: tab } = instance;
     await tab.goto(`${instance.fixtureOrigin}/code`);
+    await tab.clock.install();
     const reply = tab.locator("#reply");
     const write = async (text: string) => {
       await reply.click();
@@ -64,7 +65,7 @@ for (const [name, field] of [
       await tab.keyboard.insertText(text);
     };
     await write(`${RUSSIAN_ASK}\n${PYTHON_SCRIPT}`);
-    await tab.waitForTimeout(8_000);
+    await tab.clock.fastForward(8_000);
     expect(sent).toEqual([]);
 
     // The same field still checks a person's own sentences.

@@ -31,15 +31,21 @@ function advice(text: string, original: string, replacement: string, extra: Part
 
 // What a person sees once every check has answered.
 async function shown(text: string, model: Suggestion[], options: { dismissed?: (item: Suggestion) => boolean; dictionary?: string[] } = {}) {
-  let changed = 0;
-  const check = new AdviceCheck(lint, () => { changed += 1; });
+  const inFlight = new Set<Promise<readonly Suggestion[] | null>>();
+  const check = new AdviceCheck((candidate) => {
+    const answer = lint(candidate);
+    inFlight.add(answer);
+    void answer.then(() => inFlight.delete(answer), () => inFlight.delete(answer));
+    return answer;
+  }, () => undefined);
   const locals = await lint(text);
   const now = () => mergeCheckSuggestions(text, locals, check.review(text, model, options.dictionary), options.dismissed, options.dictionary);
   const early = now().filter((item) => item.source === "ai" && item.category !== "error");
-  for (let seen = -1; seen !== changed;) {
-    seen = changed;
+  for (;;) {
     now();
-    await new Promise((resolve) => setTimeout(resolve, 60));
+    const pending = [...inFlight];
+    if (pending.length === 0) break;
+    await Promise.allSettled(pending);
   }
   return { early, list: now(), advice: now().filter((item) => item.source === "ai" && item.category !== "error").map((item) => item.replacement) };
 }
@@ -94,16 +100,16 @@ describe("the text advice would leave behind", () => {
   it("stays hidden while this device cannot check it, and is asked about again later", async () => {
     let up = false;
     let asked = 0;
+    let finishAnswer!: () => void;
+    const answerArrived = new Promise<void>((resolve) => { finishAnswer = resolve; });
     const clear = "Priyanshu was ill, so we did not start installing the parts.";
-    const check = new AdviceCheck(async () => { asked += 1; return up ? [] : null; }, () => undefined);
+    const check = new AdviceCheck(async () => { asked += 1; return up ? [] : null; }, finishAnswer);
     const review = () => check.review(heavy, [advice(heavy, heavy, clear)]);
-    const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
     expect(review()).toEqual([]);
-    await settle();
-    expect(asked).toBe(3);
+    await vi.waitFor(() => expect(asked).toBe(3), { timeout: 30_000, interval: 5 });
     up = true;
     expect(review()).toEqual([]);
-    await settle();
+    await answerArrived;
     expect(review()).toHaveLength(1);
   });
 });

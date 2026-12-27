@@ -1,6 +1,7 @@
 # One grouped pull request a month per list of dependencies. Major versions of
 # packages are left out because they need planned work; security updates are not
-# affected by that. Actions are included in full: they are pinned by major version.
+# affected by that. Actions are included in full; SHA-pinned actions keep their
+# release tag in a same-line comment for Dependabot.
 version: 2
 updates:
   - package-ecosystem: npm
