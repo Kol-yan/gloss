@@ -104,7 +104,7 @@ test("my words shows the frequency label, no empty fields and the row moves with
   await expect(row.getByText("Ready to use")).toBeVisible();
 
   await row.getByRole("button", { name: "resolve", exact: true }).click();
-  const details = row.locator("[id^='word-details-']");
+  const details = row.getByRole("region", { name: "resolve" });
   await expect(details).toBeVisible();
   await expect(details).not.toContainText("Not available yet.");
   // A word saved as "known but unused" starts as Ready: it can go back to learning, or be hidden.
@@ -118,15 +118,15 @@ test("my words shows the frequency label, no empty fields and the row moves with
   await expect(row.getByText("Ready to use")).toBeVisible();
   await details.getByRole("button", { name: "Move back to learning" }).click();
   await expect(row.getByText("Learning", { exact: true })).toBeVisible();
-  await row.locator("[id^='word-details-']").getByRole("button", { name: "Mark as known" }).click();
+  await row.getByRole("region", { name: "resolve" }).getByRole("button", { name: "Mark as known" }).click();
   await expect(row.getByText("Ready to use")).toBeVisible();
 
-  await row.locator("[id^='word-details-']").getByRole("button", { name: "Hide" }).click();
+  await row.getByRole("region", { name: "resolve" }).getByRole("button", { name: "Hide" }).click();
   await expect(words.getByRole("listitem").filter({ hasText: "resolve" })).toHaveCount(0);
   await page.getByRole("button", { name: "Hidden", exact: true }).click();
   const hiddenRow = words.getByRole("listitem").filter({ hasText: "resolve" });
   await hiddenRow.getByRole("button", { name: "resolve", exact: true }).click();
-  await hiddenRow.locator("[id^='word-details-']").getByRole("button", { name: "Move back to learning" }).click();
+  await hiddenRow.getByRole("region", { name: "resolve" }).getByRole("button", { name: "Move back to learning" }).click();
   await page.getByRole("button", { name: "All", exact: true }).click();
   await expect(words.getByRole("listitem").filter({ hasText: "resolve" })).toBeVisible();
 });
@@ -135,7 +135,7 @@ async function moveToHiddenWithToast(page: Page) {
   const words = page.getByRole("list", { name: "Your words" });
   const row = words.getByRole("listitem").filter({ hasText: "resolve" });
   await row.getByRole("button", { name: "resolve", exact: true }).click();
-  await row.locator("[id^='word-details-']").getByRole("button", { name: "Hide" }).click();
+  await row.getByRole("region", { name: "resolve" }).getByRole("button", { name: "Hide" }).click();
   const notice = page.getByRole("status").filter({ hasText: "hidden from practice" });
   await expect(notice).toBeVisible();
   return { notice, words };
