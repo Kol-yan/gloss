@@ -216,16 +216,16 @@
   text-wrap: pretty;
 }
 
-/* The product stage: its box is fixed by the 16:10 ratio, so the poster, the video and the
+/* The product stage: its box is fixed by an aspect ratio, so the picture, the video and the
    late-mounted pause button never move anything. */
 .landing-stage-wrap {
-  width: min(1152px, 100% - 32px);
+  width: min(920px, 100% - 32px);
   margin: clamp(28px, 5vh, 44px) auto 0;
 }
 
 .landing-stage {
   position: relative;
-  aspect-ratio: 16 / 10;
+  aspect-ratio: 1020 / 708;
   overflow: hidden;
   border-radius: clamp(18px, 2.4vw, 28px);
   background: #fbfaf7;
@@ -246,6 +246,18 @@
   width: 100%;
   height: 100%;
   object-fit: cover;
+}
+
+/* The recording has wide empty margins. Frame the 1020x708 region that holds its window
+   (from 130,24 of 1280x800), so the text inside stays readable in a narrower box. */
+@media (min-width: 641px) {
+  .landing-stage img,
+  .landing-stage video {
+    inset: -3.39% auto auto -12.745%;
+    width: 125.49%;
+    height: 112.99%;
+    max-width: none;
+  }
 }
 
 .landing-stage-pause {
@@ -524,4 +536,36 @@
 .landing-about li b {
   color: var(--color-ink);
   font-weight: 600;
+}
+
+/* Wide screens: the words on the left, the product on the right, one shared centre line.
+   The sections below take the same width, so every left edge lines up. */
+@media (min-width: 1024px) {
+  .landing-wide .landing-inner {
+    width: min(1152px, 100% - 48px);
+  }
+
+  .landing-split {
+    display: grid;
+    grid-template-columns: minmax(0, .8fr) minmax(0, 1.2fr);
+    align-items: center;
+    column-gap: clamp(32px, 4vw, 48px);
+    width: min(1152px, 100% - 48px);
+    margin-inline: auto;
+  }
+
+  .landing-split > .landing-inner,
+  .landing-split > .landing-stage-wrap {
+    width: auto;
+    margin: 0;
+  }
+
+  .landing-split h1 {
+    max-width: none;
+    font-size: clamp(42px, 4.2vw, 56px);
+  }
+
+  .landing-wide .landing-river .word-line .wl-labels > div:first-child {
+    padding-left: max(24px, calc((100% / .62 - 1152px) / 2));
+  }
 }
