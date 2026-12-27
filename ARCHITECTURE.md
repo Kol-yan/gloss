@@ -243,6 +243,12 @@ routes remain available. Connected speech providers determine whether BYOK
 dictation can stream or transcribes after stopping. The transcript editor has
 its own Writing model selection, shared deadline and fallback to the raw text.
 
+`GET /api/ai-settings/dictation-editing` returns the selected mode and the
+effective prompt of each mode. `PUT` can update one mode's prompt and the
+selection in one transaction. The learner settings hold the selected mode;
+`dictation_editing_prompts` holds one row per edited mode. Saving an empty
+prompt or the default removes that row. Custom requires a prompt while selected.
+
 The stream role, `dictation_stream_asr`, has an audio-time cost bound rather
 than a token limit: Meta's realtime handshake exposes no output-token setting.
 It reserves audio in 10-second blocks with the configured safety margin,

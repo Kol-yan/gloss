@@ -204,10 +204,13 @@ uses the configured fast tier.
   wording. **Grammar** also corrects grammar. **Rephrase** can smooth awkward
   wording while preserving meaning, facts and tone. **Custom** follows the
   learner's own instructions and can translate, shorten or format the text.
-- `/api/ai-settings/dictation-editing` returns the three built-in prompts.
-  One request switches to Custom and saves its instructions. Clearing
-  those instructions returns to Clean. Words relevant to the transcript
-  from the learner's Dictionary can guide spelling.
+- `/api/ai-settings/dictation-editing` returns each mode's current instructions,
+  whether they were edited and its default where available. Each mode can be
+  edited or reset independently. Default instructions use the mode's text
+  checks. Edited instructions use the basic output checks and can translate,
+  shorten or format text. Custom needs instructions to be selected. One
+  request can save instructions and select a mode. Words relevant to the
+  transcript from the learner's Dictionary can guide spelling.
 - One deadline covers the primary and fallback. If editing is off, fails,
   runs out of time or is rejected by the output guard, the transcript is
   inserted as spoken.
