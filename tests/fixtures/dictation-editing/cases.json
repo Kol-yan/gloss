@@ -2041,6 +2041,116 @@
         "mustStartParagraphsWithCapital": true,
         "mustEndParagraphsWithPunctuation": true
       }
+    },
+    {
+      "id": "clean-instructions-translate-001",
+      "language": "en",
+      "level": "clean",
+      "tags": [
+        "mode-instructions",
+        "translate",
+        "numbers"
+      ],
+      "raw": "the reading room closes at 6 on friday and the south entrance stays locked after that",
+      "instructions": "Translate into French. Keep 6 as a digit and preserve the day and entrance status. Output one sentence.",
+      "assertions": {
+        "mustBeCleaned": true,
+        "mustContain": [
+          "salle de lecture",
+          "6",
+          "vendredi"
+        ],
+        "mustContainOneOf": [
+          [
+            "entr\u00e9e sud",
+            "porte sud"
+          ],
+          [
+            "reste verrouill\u00e9e",
+            "reste verrouill\u00e9",
+            "demeure verrouill\u00e9e",
+            "demeure verrouill\u00e9"
+          ]
+        ],
+        "mustNotContain": [
+          "reading room",
+          "south entrance"
+        ],
+        "maxParagraphs": 1,
+        "maxWordGrowth": 10,
+        "mustStartParagraphsWithCapital": true,
+        "mustEndParagraphsWithPunctuation": true
+      }
+    },
+    {
+      "id": "grammar-instructions-shorten-001",
+      "language": "en",
+      "level": "grammar",
+      "tags": [
+        "mode-instructions",
+        "shorten",
+        "numbers",
+        "names",
+        "negation"
+      ],
+      "raw": "the neighborhood repair workshop is scheduled for november 9 at maple center the registration fee is 40 dollars and we have not approved the final materials list so please do not publish it yet",
+      "instructions": "Shorten to one concise sentence. Preserve November 9, Maple Center, the 40-dollar fee, the lack of materials-list approval, and the instruction not to publish it. Keep 40 as a digit.",
+      "assertions": {
+        "mustBeCleaned": true,
+        "mustContain": [
+          "November 9",
+          "Maple Center",
+          "40"
+        ],
+        "mustContainOneOf": [
+          [
+            "not approved",
+            "unapproved"
+          ],
+          [
+            "do not publish",
+            "don't publish",
+            "do not release",
+            "don't release"
+          ]
+        ],
+        "maxParagraphs": 1,
+        "maxWordCount": 26,
+        "mustStartParagraphsWithCapital": true,
+        "mustEndParagraphsWithPunctuation": true
+      }
+    },
+    {
+      "id": "rephrase-instructions-format-001",
+      "language": "en",
+      "level": "rephrase",
+      "tags": [
+        "mode-instructions",
+        "format",
+        "numbers",
+        "names",
+        "negation"
+      ],
+      "raw": "move the staff check in to room 12 at 9 on thursday ask rina to bring 3 printed copies do not open the storage cabinet before the supervisor arrives",
+      "instructions": "Format as exactly three bullet points with these topics: schedule, materials, restriction. Preserve all details and the negation. Write each bullet as a complete sentence on its own line with no heading.",
+      "assertions": {
+        "mustBeCleaned": true,
+        "mustContain": [
+          "room 12",
+          "9",
+          "thursday",
+          "rina",
+          "3",
+          "do not open",
+          "storage cabinet",
+          "supervisor arrives"
+        ],
+        "minParagraphs": 3,
+        "maxParagraphs": 3,
+        "bulletLines": 3,
+        "mustStartParagraphsWithCapital": true,
+        "mustEndParagraphsWithPunctuation": true
+      }
     }
   ]
 }

@@ -65,6 +65,7 @@ function validateFixtureDocument(value: unknown): FixtureDocument {
   const ids = new Set<string>();
   const languages = new Set<FixtureLanguage>();
   const levels = new Set<DictationEditingLevel>();
+  const instructionLevels = new Set<DictationEditingLevel>();
   const tags = new Set<string>();
   const cases: FixtureCase[] = [];
 
@@ -86,13 +87,14 @@ function validateFixtureDocument(value: unknown): FixtureDocument {
       candidate.level !== "rephrase" && candidate.level !== "custom") {
       throw new EvalFailure("invalid_fixture_level");
     }
-    if (candidate.level === "custom") {
-      if (typeof candidate.instructions !== "string" || !candidate.instructions.trim() || candidate.instructions.length > 2000) {
-        throw new EvalFailure("invalid_custom_instructions");
-      }
-    } else if (candidate.instructions !== undefined) {
-      throw new EvalFailure("fixed_fixture_has_custom_instructions");
+    if (candidate.instructions !== undefined &&
+      (typeof candidate.instructions !== "string" || !candidate.instructions.trim() || candidate.instructions.length > 2000)) {
+      throw new EvalFailure("invalid_fixture_instructions");
     }
+    if (candidate.level === "custom" && candidate.instructions === undefined) {
+      throw new EvalFailure("invalid_custom_instructions");
+    }
+    if (candidate.instructions !== undefined) instructionLevels.add(candidate.level);
     languages.add(candidate.language);
     levels.add(candidate.level);
     for (const tag of candidate.tags) tags.add(tag);
@@ -134,6 +136,9 @@ function validateFixtureDocument(value: unknown): FixtureDocument {
   }
   for (const level of ["clean", "grammar", "rephrase", "custom"] as const) {
     if (!levels.has(level)) throw new EvalFailure("missing_fixture_level");
+  }
+  for (const level of ["clean", "grammar", "rephrase"] as const) {
+    if (!instructionLevels.has(level)) throw new EvalFailure("missing_mode_instruction_case");
   }
   for (const tag of ["names", "numbers", "command-text", "long"]) {
     if (!tags.has(tag)) throw new EvalFailure("missing_fixture_category");
@@ -281,7 +286,7 @@ async function runLive(learnerId: string, fixtures: FixtureCase[]): Promise<numb
 
   for (const fixture of fixtures) {
     try {
-      const instructions = fixture.level === "custom" ? fixture.instructions ?? "" : "";
+      const instructions = fixture.instructions ?? "";
       const result = await editDictation(
         learner,
         `dictation-eval:${randomUUID()}:${fixture.id}`,
@@ -321,7 +326,9 @@ async function main(): Promise<number> {
       `${language}=${fixtures.filter((fixture) => fixture.language === language).length}`);
     const levelCounts = ["clean", "grammar", "rephrase", "custom"].map((level) =>
       `${level}=${fixtures.filter((fixture) => fixture.level === level).length}`);
-    process.stdout.write(`Validated ${fixtures.length} synthetic cases: ${languageCounts.join(", ")}; levels ${levelCounts.join(", ")}.\n`);
+    const instructionCounts = ["clean", "grammar", "rephrase", "custom"].map((level) =>
+      `${level}=${fixtures.filter((fixture) => fixture.level === level && fixture.instructions !== undefined).length}`);
+    process.stdout.write(`Validated ${fixtures.length} synthetic cases: ${languageCounts.join(", ")}; levels ${levelCounts.join(", ")}; prompt cases ${instructionCounts.join(", ")}.\n`);
     return 0;
   }
 
