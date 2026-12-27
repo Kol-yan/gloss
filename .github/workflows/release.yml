@@ -12,8 +12,8 @@
 #
 # Run it by hand with a tag to publish a release that already has its version
 # and changelog entry on the chosen branch (the first alphas), or to attach the
-# downloads again. Manual runs do not need the variable. docs/releasing.md has
-# the steps.
+# downloads again to a draft. Manual runs do not need the variable.
+# docs/releasing.md has the steps.
 #
 # The run number of this workflow is the build number of every download. It
 # must only grow, so do not rename or recreate this file.
@@ -32,12 +32,17 @@ on:
 permissions:
   contents: read
 
+# Two manual runs for one tag must not attach files across each other's approval.
+# Push runs still use the planning lock below.
+concurrency:
+  group: release-run-${{ inputs.tag || github.run_id }}
+  cancel-in-progress: false
+
 jobs:
   plan:
     # Without RELEASES_ENABLED a push to main skips this whole workflow.
     if: github.event_name == 'workflow_dispatch' || vars.RELEASES_ENABLED == 'true'
-    # Only this job runs one at a time: a release that waits for approval must
-    # not hold back or cancel the runs after it.
+    # A push release waiting for approval does not hold back later planning.
     concurrency:
       group: release-${{ github.ref }}-${{ inputs.tag || 'push' }}
       cancel-in-progress: false
@@ -137,6 +142,23 @@ jobs:
           echo "released=true" >> "$GITHUB_OUTPUT"
           echo "${component}_tag=$TAG" >> "$GITHUB_OUTPUT"
 
+      # Uploads replace assets before the publish job waits for approval.
+      - name: Require draft releases before attaching any files
+        if: steps.release.outputs.releases_created == 'true' || steps.manual.outputs.released == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAGS: ${{ steps.release.outputs['tag_name'] || steps.manual.outputs.web_tag }} ${{ steps.release.outputs['desktop--tag_name'] || steps.manual.outputs.desktop_tag }} ${{ steps.release.outputs['extension--tag_name'] || steps.manual.outputs.extension_tag }}
+        run: |
+          read -r -a tags <<< "$TAGS"
+          test "${#tags[@]}" -gt 0
+          for tag in "${tags[@]}"; do
+            if ! draft=$(gh release view "$tag" --json isDraft --jq .isDraft) || [[ "$draft" != true ]]; then
+              echo "::error::Release $tag must be a draft before files can be attached."
+              exit 1
+            fi
+          done
+
   # Every release needs a green Mac app build with the Rust checks. The files
   # are attached only when the desktop app itself is released.
   desktop:
@@ -202,6 +224,18 @@ jobs:
           cp "$zip_path" release/
           gh release upload "$TAG" "release/gloss-extension-${version}.zip" --clobber
 
+      - name: Check notices and attach the extension checksum
+        working-directory: release
+        run: |
+          zip="gloss-extension-${TAG#extension-v}.zip"
+          unzip -p "$zip" LICENSE | cmp - ../LICENSE
+          for notice in licenses/README.txt licenses/harper.js-LICENSE.txt licenses/google-books-ngram-notice.txt; do
+            content=$(unzip -p "$zip" "$notice")
+            test -n "$content"
+          done
+          sha256sum -- "$zip" > SHA256SUMS.txt
+          gh release upload "$TAG" SHA256SUMS.txt --clobber
+
   # Every release was created as a draft. It becomes visible only after all
   # downloads are attached, both Mac jobs are green and a reviewer of the
   # "release" environment approves; if a job above failed, the draft stays
@@ -220,8 +254,7 @@ jobs:
       GH_REPO: ${{ github.repository }}
     steps:
       # Downloads are linked per product from the website, so no release is
-      # marked as GitHub's latest one. A version with a suffix is a pre-release;
-      # release-please marks every 0.x version as one, so the flag is always set.
+      # marked as GitHub's latest one. Set the pre-release flag from the suffix.
       - name: Publish the releases
         env:
           TAGS: ${{ needs.plan.outputs.web_tag }} ${{ needs.plan.outputs.extension_tag }} ${{ needs.plan.outputs.desktop_tag }}
