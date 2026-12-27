@@ -208,7 +208,10 @@ export async function testProviderKeyDetailed(provider: string, key: string, opt
       try { models = modelIds(await response.json()); } catch { models = []; }
       return { ok: true, models };
     }
-    if (response.status === 401) return { ok: false, message: KEY_FAILED_MESSAGE };
+    // Google answers 400, not 401, to a key it does not know.
+    if (response.status === 401 || (provider === "gemini-compatible" && response.status === 400)) {
+      return { ok: false, message: KEY_FAILED_MESSAGE };
+    }
     if (provider !== "openrouter" && (response.status === 403 || response.status === 404)) {
       return { ok: false, message: KEY_MODEL_ACCESS_MESSAGE };
     }

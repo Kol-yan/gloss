@@ -3,6 +3,7 @@ import { ModelOutputError } from "./errors";
 import { sendProviderRequest, zeroRetentionFields } from "../budget/provider-request";
 import { type MetaChatInput, type MetaChatResult } from "./meta";
 import { ASR_TIMEOUT_MS, type MetaTranscribeInput, type MetaTranscribeResult } from "./meta-asr";
+import { PRODUCT_SITE } from "@/lib/public-url";
 import { providerKey, type TextRoute } from "./access";
 import { openAiCompatibleChat } from "./openai-compatible";
 
@@ -20,9 +21,9 @@ function parseEnvelope(body: string, latencyMs: number): Record<string, unknown>
   }
 }
 
-function headers(apiKey: string, config: AppConfig): Record<string, string> {
+function headers(apiKey: string): Record<string, string> {
   return { Authorization: `Bearer ${providerKey(apiKey)}`, Accept: "application/json",
-    "HTTP-Referer": config.publicUrl, "X-OpenRouter-Title": "gloss" };
+    "HTTP-Referer": PRODUCT_SITE, "X-OpenRouter-Title": "gloss" };
 }
 
 export async function openRouterChat(
@@ -41,7 +42,7 @@ export async function openRouterTranscribe(
   const { bodyText, latencyMs } = await sendProviderRequest(`${BASE_URL}/audio/transcriptions`, {
     method: "POST",
     redirect: "error",
-    headers: { ...headers(apiKey, config), "Content-Type": "application/json" },
+    headers: { ...headers(apiKey), "Content-Type": "application/json" },
     body: JSON.stringify({
       model: input.model,
       input_audio: { data: Buffer.from(input.audio).toString("base64"), format: "wav" },

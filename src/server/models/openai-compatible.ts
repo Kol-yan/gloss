@@ -6,6 +6,7 @@ import { DEFAULT_TIMEOUT_MS, MIN_MAX_TOKENS, type MetaChatInput, type MetaChatRe
 import { normalizeProviderUsage } from "../usage";
 import { usagePriceForProviderModel } from "../usage/prices";
 import type { TextRoute } from "./access";
+import { PRODUCT_SITE } from "@/lib/public-url";
 import { localAuthorization, LOCAL_PROVIDER } from "./local-model";
 import { getModelDescriptor, getProviderDescriptor, reasoningEffortFor } from "./catalog";
 
@@ -89,7 +90,7 @@ export async function openAiCompatibleChat(
   };
   if (isOpenRouter) {
     headers.Accept = "application/json";
-    headers["HTTP-Referer"] = config.publicUrl;
+    headers["HTTP-Referer"] = PRODUCT_SITE;
     headers["X-OpenRouter-Title"] = "gloss";
   }
   const response = await sendProviderRequest(`${baseUrl}/chat/completions`, {
@@ -108,16 +109,17 @@ export async function openAiCompatibleChat(
     usagePriceForProviderModel(route.provider, input.model)) as TokenUsage | null;
   const choices = Array.isArray(envelope.choices) ? envelope.choices : [];
   const choice = isRecord(choices[0]) ? choices[0] : {};
-  // The key-check caller validates its exact one-token sentinel.
+  // One token always ends at the limit, and a model that thinks first spends it
+  // on thinking: the answered request is what proves the key.
   if (choice.finish_reason === "length" && !oneTokenKeyCheck) {
     throw new ModelOutputError("truncated", usage, response.latencyMs, undefined, route.provider);
   }
   const message = isRecord(choice.message) ? choice.message : {};
   const content = readContent(message.content);
-  if (!content) throw new ModelOutputError("empty_content", usage, response.latencyMs, undefined, route.provider);
+  if (!content && !oneTokenKeyCheck) throw new ModelOutputError("empty_content", usage, response.latencyMs, undefined, route.provider);
   const servingProvider = isOpenRouter && typeof envelope.provider === "string" ? envelope.provider : undefined;
   return {
-    content,
+    content: content ?? "",
     usage,
     latencyMs: response.latencyMs,
     answeredBy: { provider: route.provider, model: input.model },

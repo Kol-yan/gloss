@@ -171,6 +171,49 @@ describe("checking a provider key with gloss", () => {
     }
   });
 
+  // Every text provider, because any of them may serve a model that thinks before it answers.
+  it.each(["groq", "meta", "gemini-compatible", "openai", "cerebras", "mistral", "deepseek"])(
+    "accepts a %s key when the model spends its one token on thinking", async (provider) => {
+      const ctx = setup();
+      vi.stubEnv("GLOSSY_MODEL_MOCK", "true");
+      const providerCall = vi.spyOn(mockProvider, "mockProviderFetch").mockImplementation(async () => Response.json({
+        choices: [{ index: 0, finish_reason: "length", message: { role: "assistant", content: null } }],
+        usage: { prompt_tokens: 33, completion_tokens: 1 },
+      }));
+      try {
+        expect(await (await handleAddKey(put({ key: KEY }), ctx.learner, provider, ctx.options)).json())
+          .toEqual({ ok: true });
+        expect(providerCall).toHaveBeenCalledTimes(1);
+        expect(readProviderKey(ctx.learner.id, provider, ctx.options)).toBe(KEY);
+      } finally {
+        providerCall.mockRestore();
+        ctx.temp.cleanup();
+      }
+    });
+
+  it.each([
+    { list: 200, expected: { ok: true } },
+    { list: 400, expected: { ok: false, message: "That key did not work." } },
+  ])("asks the model list when the provider turns down the short request ($list)", async ({ list, expected }) => {
+    const ctx = setup();
+    vi.stubEnv("GLOSSY_MODEL_MOCK", "true");
+    const providerCall = vi.spyOn(mockProvider, "mockProviderFetch")
+      .mockImplementation(async () => Response.json({ error: { message: MOCK_RAW_ERROR_DETAIL } }, { status: 400 }));
+    const asked: string[] = [];
+    ctx.options.fetcher = async (url) => {
+      asked.push(url);
+      return Response.json({ data: [] }, { status: list });
+    };
+    try {
+      const result = await (await handleAddKey(put({ key: KEY }), ctx.learner, "gemini-compatible", ctx.options)).json();
+      expect(result).toEqual(expected);
+      expect(asked).toEqual(["https://generativelanguage.googleapis.com/v1beta/openai/models"]);
+    } finally {
+      providerCall.mockRestore();
+      ctx.temp.cleanup();
+    }
+  });
+
   it("reports an HTTP 503 as an unreachable provider and does not save the key", async () => {
     const ctx = setup();
     vi.stubEnv("GLOSSY_MODEL_MOCK", "true");

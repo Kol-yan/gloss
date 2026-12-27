@@ -38,7 +38,7 @@ describe("openRouterTranscribe", () => {
         Authorization: `Bearer ${TEST_BYOK_KEY}`,
         Accept: "application/json",
         "Content-Type": "application/json",
-        "HTTP-Referer": "http://localhost:3000",
+        "HTTP-Referer": "https://gloss.li",
         "X-OpenRouter-Title": "gloss",
       },
     });

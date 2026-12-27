@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
+import { PRODUCT_SITE } from "@/lib/public-url";
 import { isPresetModel } from "@/shared/ai-settings";
 import type { DatabaseSync, SQLOutputValue } from "node:sqlite";
 import {
@@ -614,7 +615,7 @@ async function inspectRequest(
     if (!allowedHeaders.has(name)) throw new ProviderRequestBlockedError();
     if (name === "accept" && value !== "application/json") throw new ProviderRequestBlockedError();
     if (name === "content-type" && value !== "application/json") throw new ProviderRequestBlockedError();
-    if (name === "http-referer" && value !== config.publicUrl) throw new ProviderRequestBlockedError();
+    if (name === "http-referer" && value !== PRODUCT_SITE) throw new ProviderRequestBlockedError();
     if (name === "x-openrouter-title" && value !== "gloss") throw new ProviderRequestBlockedError();
   }
   if (openRouterCompatible && policy.operation === "asr" &&

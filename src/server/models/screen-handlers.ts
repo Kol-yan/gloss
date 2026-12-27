@@ -570,9 +570,8 @@ async function checkProviderWithGloss(
         task: target.task,
         jsonSchema: input.jsonSchema,
       };
-      const result = await withBudgetedCall(reservation.id, { ...reservationDeps, providerCall },
+      await withBudgetedCall(reservation.id, { ...reservationDeps, providerCall },
         () => openAiCompatibleChat(input, route, config));
-      if (result.content.trim() !== "1") throw new Error("Model did not return the check token");
     } else {
       const audio: MetaTranscribeInput = { model: target.model, audio: silentWav() };
       const providerCall: ProviderCallPolicy = {
@@ -601,6 +600,13 @@ async function checkProviderWithGloss(
     return { ok: true };
   } catch (error) {
     closeFailedCall(reservation.id, error, reservationDeps);
+    // A provider that turns down the one-token request itself says nothing about
+    // the key, so its free model list decides.
+    if (text && !custom && error instanceof ModelHttpError && error.status === 400 &&
+      (!config.modelMock || options.fetcher)) {
+      const listed = await testProviderKeyDetailed(provider, key, { fetcher: options.fetcher });
+      return listed.ok ? { ok: true } : { ok: false, message: listed.message ?? KEY_FAILED_MESSAGE };
+    }
     return { ok: false, message: keyCheckFailureMessage(error) };
   }
 }
