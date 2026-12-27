@@ -3,8 +3,11 @@ import { createByokSession } from "@/server/auth/byok";
 import { getConfig } from "@/server/config";
 import { cleanDictationFinal } from "@/server/dictation/editing";
 import { providerAccessForLearner } from "@/server/models/access";
+import { rememberCheckResult } from "@/server/models/check-results";
 import { saveProviderKey } from "@/server/models/key-store";
+import { keyFingerprint } from "@/server/models/provider-model-list";
 import { defaultModelPreferences, saveModelPreferences } from "@/server/models/settings";
+import type { DictationEditingResponse } from "@/shared/contracts";
 
 vi.mock("next/headers", async () => (await import("./helpers/app")).nextHeadersMock);
 
@@ -21,17 +24,8 @@ const settings = (values: unknown) => new Request("http://localhost:3000/api/ai-
 
 const MODE_IDS = ["clean", "grammar", "rephrase", "custom"] as const;
 type ModeId = typeof MODE_IDS[number];
-type Mode = { id: ModeId; text: string; changed: boolean; defaultText: string | null };
-type SettingsResponse = {
-  enabled: boolean;
-  model: { provider: string; model: string } | null;
-  level: ModeId;
-  keepHistory: boolean;
-  modes: Mode[];
-};
-
-const readSettings = async () => await (await GET()).json() as SettingsResponse;
-const modeFor = (value: SettingsResponse, id: ModeId) => value.modes.find((mode) => mode.id === id)!;
+const readSettings = async () => await (await GET()).json() as DictationEditingResponse;
+const modeFor = (value: DictationEditingResponse, id: ModeId) => value.modes.find((mode) => mode.id === id)!;
 const storedPrompt = (learnerId: string, id: ModeId): string | undefined => {
   const value = db().prepare("SELECT instructions FROM dictation_editing_prompts WHERE learner_id = ? AND mode_id = ?")
     .get(learnerId, id)?.instructions;
@@ -39,6 +33,31 @@ const storedPrompt = (learnerId: string, id: ModeId): string | undefined => {
 };
 
 describe("dictation editing settings", () => {
+  it("returns the last check for the effective editing model only to its learner", async () => {
+    const { learner } = login();
+    const fixtureKey = "groq-writing-test-credential";
+    const inherited = { provider: "groq", model: "openai/gpt-oss-120b" };
+    const dedicated = { provider: "groq", model: "openai/gpt-oss-20b" };
+    const result = { ok: false, message: "The provider did not answer." };
+    const preferences = defaultModelPreferences();
+    preferences.tasks.writing.primary = inherited;
+    saveModelPreferences(learner.id, preferences, { db: db() });
+    saveProviderKey(learner.id, "groq", fixtureKey, {}, { db: db() });
+    rememberCheckResult(learner.id, keyFingerprint(fixtureKey), inherited.provider, inherited.model, result);
+
+    expect((await readSettings()).modelCheck).toEqual({ choice: inherited, result });
+    await PUT(settings({ model: dedicated }));
+    expect((await readSettings()).modelCheck).toBeUndefined();
+    rememberCheckResult(learner.id, keyFingerprint(fixtureKey), dedicated.provider, dedicated.model, result);
+    expect((await readSettings()).modelCheck).toEqual({ choice: dedicated, result });
+
+    const other = login();
+    saveProviderKey(other.learner.id, "groq", fixtureKey, {}, { db: db() });
+    await PUT(settings({ model: dedicated }));
+    expect((await readSettings()).modelCheck).toBeUndefined();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it("returns the four modes and keeps partial setting updates independent", async () => {
     const { learner } = login();
     const initial = await readSettings();

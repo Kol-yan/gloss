@@ -436,6 +436,10 @@ export interface DictationEditingMode {
 }
 export type DictationEditingResponse = DictationEditingSettings & {
   modes: DictationEditingMode[];
+  modelCheck?: {
+    choice: NonNullable<DictationEditingSettings["model"]>;
+    result: { ok: boolean; message: string };
+  };
 };
 
 export const SpeechStreamAudioEncoding = z.enum(["PCM_16KHZ", "PCM_24KHZ"]);
