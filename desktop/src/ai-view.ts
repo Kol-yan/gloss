@@ -112,14 +112,14 @@ const SEARCH = `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="
 
 // A row of the short list: the same grid, type and spacing as a picker row,
 // with a radio instead of the check mark.
-function modelRow(task: AiTask, model: PickerModel, selected: boolean, problem: string): string {
+function modelRow(task: AiTask, model: PickerModel, selected: boolean, problem: string, tabStop: boolean): string {
   const dictation = task === "dictation";
   // A row says one thing at a time: a problem replaces its marks.
   const marks = problem ? "" : modelTags(model, dictation);
   const test = dictation && selected && !problem && model.checked !== false
     ? `<button type="button" class="test" data-action="test-model" data-provider="${esc(model.provider)}" data-model="${esc(model.model)}">${MIC}Test</button>`
     : "";
-  return `<div class="row mrow${selected ? " sel" : ""}" role="radio" aria-checked="${selected}" tabindex="0" ` +
+  return `<div class="row mrow${selected ? " sel" : ""}" role="radio" aria-checked="${selected}" tabindex="${tabStop ? "0" : "-1"}" ` +
     `data-action="choose" data-choice="${esc(pickerKey(model))}" title="${esc(modelTitle(model))}">` +
     `<span class="radio" aria-hidden="true"></span>${modelText(model)}<span class="tags">${marks}${problem}${test}</span></div>`;
 }
@@ -157,7 +157,7 @@ function tabs(view: AiSettingsView, task: AiTask, results: TestResults): string 
   const shown = TASKS.filter((item) => view.tasks[item.id]);
   return `<h2 class="title">Models${tip(shown.map((item) => item.about).join("\n"), true)}</h2>` +
     `<div class="head models-head"><div class="htabs" role="tablist">${shown.map((item) =>
-    `<button type="button" role="tab" class="htab${item.id === task ? " on" : ""}" aria-selected="${item.id === task}" data-action="task" data-task="${item.id}">${item.label}${hasFailure(view, item.id, results) ? PROBLEM_DOT_HTML : ""}</button>`).join("")}</div></div>`;
+    `<button type="button" role="tab" class="htab${item.id === task ? " on" : ""}" aria-selected="${item.id === task}" tabindex="${item.id === task ? "0" : "-1"}" data-action="task" data-task="${item.id}">${item.label}${hasFailure(view, item.id, results) ? PROBLEM_DOT_HTML : ""}</button>`).join("")}</div></div>`;
 }
 
 // Why the chosen main model and fallback did not answer, or null. A test of
@@ -225,10 +225,12 @@ export function renderModels(
   const tried = unsaved && unsaved !== selectedKey && !shortList.some((model) => pickerKey(model) === unsaved)
     ? selectedBeyondList(data, choiceOf(unsaved), providerName) ?? undefined : undefined;
   const groups = groupModels([...shortList, ...(extra ? [extra] : []), ...(tried ? [tried] : [])]);
+  const shown = groups.flatMap((group) => group.models.map(pickerKey));
+  const tabStop = selectedKey && shown.includes(selectedKey) ? selectedKey : shown[0];
   const rows = groups.map((group) => groupHead(group.provider, group.title) +
     group.models.map((model) => {
       const key = pickerKey(model);
-      return modelRow(task, model, key === selectedKey, modelProblem(key, "main", status, key === selectedKey ? failures.main : null));
+      return modelRow(task, model, key === selectedKey, modelProblem(key, "main", status, key === selectedKey ? failures.main : null), key === tabStop);
     }).join("")).join("");
   const total = fullList(data).length;
   const browse = `<button type="button" class="browse-row" data-action="toggle-models" aria-haspopup="listbox" aria-expanded="${modelsOpen}">` +

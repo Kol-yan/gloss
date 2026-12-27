@@ -78,6 +78,7 @@ let chooseGeneration = 0;
 let focusFallback = false;
 let settingsLoadRevision = 0;
 let dialog: { kind: "add"; state: AddKeyState } | { kind: "more"; group: "Dictation" | "Text" } | { kind: "more-all" } | null = null;
+let dialogReturn: { action: string; provider?: string; group?: string } | null = null;
 let loadError: string | null = null;
 
 // The first-launch keys step. Continue or finding an existing key records that
@@ -104,6 +105,186 @@ function leaveStep() {
 function closeDialog() {
   if (dialog?.kind === "add") dialog.state.key = "";
   dialog = null;
+}
+
+function rememberDialogReturn(target: HTMLElement) {
+  const action = target.dataset.action ?? "";
+  const provider = target.dataset.provider;
+  if ((action === "add-key" || action === "replace-key") && target.closest(".menu-wrap") && provider) {
+    dialogReturn = { action: "menu", provider };
+  } else {
+    dialogReturn = { action, ...(provider ? { provider } : {}), ...(target.dataset.group ? { group: target.dataset.group } : {}) };
+  }
+}
+
+function restoreDialogReturn() {
+  const saved = dialogReturn;
+  dialogReturn = null;
+  if (!saved || !root) return;
+  const target = Array.from(root.querySelectorAll<HTMLElement>("[data-action]")).find((candidate) =>
+    candidate.dataset.action === saved.action &&
+    (saved.provider === undefined || candidate.dataset.provider === saved.provider) &&
+    (saved.group === undefined || candidate.dataset.group === saved.group));
+  const fallback = saved.provider
+    ? Array.from(root.querySelectorAll<HTMLElement>('[data-action="menu"]')).find((candidate) => candidate.dataset.provider === saved.provider)
+    : null;
+  (target ?? fallback)?.focus();
+}
+
+function trapDialogTab(event: KeyboardEvent) {
+  const modal = root?.querySelector<HTMLElement>('.scrim [role="dialog"]');
+  if (!modal) return;
+  const tabbable = Array.from(modal.querySelectorAll<HTMLElement>(
+    'a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])',
+  )).filter((item) => !item.hidden && item.getClientRects().length > 0);
+  if (tabbable.length === 0) {
+    event.preventDefault();
+    return;
+  }
+  const first = tabbable[0]!;
+  const last = tabbable[tabbable.length - 1]!;
+  const active = document.activeElement;
+  if (event.shiftKey && (active === first || !modal.contains(active))) {
+    event.preventDefault();
+    last.focus();
+  } else if (!event.shiftKey && (active === last || !modal.contains(active))) {
+    event.preventDefault();
+    first.focus();
+  }
+}
+
+type FocusSnapshot = {
+  id: string;
+  action: string;
+  data: Record<string, string | undefined>;
+  scope: string;
+  className: string;
+  ariaLabel: string;
+  tagName: string;
+  inDialog: boolean;
+  /** Escape put this help text away; a redraw must not bring it back. */
+  tipHidden: boolean;
+};
+
+type DialogDraftField = {
+  kind: "input" | "select" | "textarea";
+  name: string;
+  value: string;
+  checked?: boolean;
+  selected?: string[];
+  selectionStart?: number | null;
+  selectionEnd?: number | null;
+  selectionDirection?: "forward" | "backward" | "none" | null;
+};
+
+function snapshotDialogDraft(): DialogDraftField[] | null {
+  if (dialog?.kind !== "add") return null;
+  const form = root?.querySelector<HTMLFormElement>("#ai-key-form");
+  if (!form) return null;
+  return Array.from(form.elements).flatMap((control): DialogDraftField[] => {
+    if (control instanceof HTMLInputElement && control.name) {
+      const field: DialogDraftField = {
+        kind: "input",
+        name: control.name,
+        value: control.value,
+        ...(control.type === "checkbox" || control.type === "radio" ? { checked: control.checked, selected: [control.value] } : {}),
+      };
+      try {
+        field.selectionStart = control.selectionStart;
+        field.selectionEnd = control.selectionEnd;
+        field.selectionDirection = control.selectionDirection;
+      } catch { /* password and unsupported input types may not expose a selection */ }
+      return [field];
+    }
+    if (control instanceof HTMLSelectElement && control.name) {
+      return [{ kind: "select", name: control.name, value: control.value,
+        selected: Array.from(control.selectedOptions, (option) => option.value) }];
+    }
+    if (control instanceof HTMLTextAreaElement && control.name) {
+      return [{ kind: "textarea", name: control.name, value: control.value,
+        selectionStart: control.selectionStart, selectionEnd: control.selectionEnd,
+        selectionDirection: control.selectionDirection }];
+    }
+    return [];
+  });
+}
+
+function restoreDialogDraft(snapshot: DialogDraftField[] | null) {
+  if (!snapshot || dialog?.kind !== "add") return;
+  const form = root?.querySelector<HTMLFormElement>("#ai-key-form");
+  if (!form) return;
+  for (const field of snapshot) {
+    const controls = Array.from(form.elements).filter((control): control is HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement =>
+      (control instanceof HTMLInputElement || control instanceof HTMLSelectElement || control instanceof HTMLTextAreaElement) && control.name === field.name);
+    const target = controls.find((control) => {
+      if (field.kind === "input") {
+        return control instanceof HTMLInputElement &&
+          ((control.type === "checkbox" || control.type === "radio") === (field.selected !== undefined)) &&
+          (field.selected === undefined || field.selected.includes(control.value));
+      }
+      return field.kind === "select" ? control instanceof HTMLSelectElement : control instanceof HTMLTextAreaElement;
+    });
+    if (!target) continue;
+    if (target instanceof HTMLInputElement) {
+      target.value = field.value;
+      if (field.checked !== undefined) target.checked = field.checked;
+      if (field.selectionStart != null && field.selectionEnd != null) {
+        try { target.setSelectionRange(field.selectionStart, field.selectionEnd, field.selectionDirection ?? "none"); }
+        catch { /* password and unsupported input types may not expose a selection */ }
+      }
+    } else if (target instanceof HTMLSelectElement) {
+      target.value = field.value;
+      if (field.selected) Array.from(target.options).forEach((option) => { option.selected = field.selected!.includes(option.value); });
+    } else {
+      target.value = field.value;
+      if (field.selectionStart != null && field.selectionEnd != null) {
+        target.setSelectionRange(field.selectionStart, field.selectionEnd, field.selectionDirection ?? "none");
+      }
+    }
+  }
+}
+
+function snapshotFocus(): FocusSnapshot | null {
+  const active = document.activeElement;
+  if (!(active instanceof HTMLElement) || !root?.contains(active)) return null;
+  return {
+    id: active.id,
+    action: active.dataset.action ?? "",
+    data: { ...active.dataset },
+    scope: active.closest<HTMLElement>("#ai-model-picker, #ai-fallback-picker")?.id ?? "",
+    className: active.classList.contains("model-search") ? "model-search" : "",
+    ariaLabel: active.getAttribute("aria-label") ?? "",
+    tagName: active.tagName,
+    inDialog: active.closest('[role="dialog"]') !== null,
+    tipHidden: active.querySelector<HTMLElement>(".tb")?.hidden === true,
+  };
+}
+
+function restoreFocus(snapshot: FocusSnapshot | null): boolean {
+  if (!snapshot || !root) return false;
+  let target: HTMLElement | undefined;
+  if (snapshot.id) {
+    target = Array.from(root.querySelectorAll<HTMLElement>("[id]")).find((item) => item.id === snapshot.id);
+  } else if (snapshot.action) {
+    target = Array.from(root.querySelectorAll<HTMLElement>("[data-action]")).find((item) =>
+      item.dataset.action === snapshot.action && Object.entries(snapshot.data).every(([key, value]) => item.dataset[key] === value));
+  } else if (snapshot.scope && snapshot.className) {
+    target = root.querySelector<HTMLElement>(`#${snapshot.scope} .${snapshot.className}`) ?? undefined;
+  } else if (snapshot.ariaLabel) {
+    target = Array.from(root.querySelectorAll<HTMLElement>("button, input, select, textarea, [tabindex]")).find((item) =>
+      item.tagName === snapshot.tagName && item.getAttribute("aria-label") === snapshot.ariaLabel &&
+      (item.closest('[role="dialog"]') !== null) === snapshot.inDialog);
+  }
+  // Adding or removing a key swaps the row's button for its menu, or back.
+  if (!target && snapshot.data.provider && !snapshot.inDialog) {
+    target = Array.from(root.querySelectorAll<HTMLElement>('[data-action="menu"], [data-action="add-key"]'))
+      .find((item) => item.dataset.provider === snapshot.data.provider);
+  }
+  if (!target) return false;
+  target.focus();
+  const tip = snapshot.tipHidden ? target.querySelector<HTMLElement>(".tb") : null;
+  if (tip) tip.hidden = true;
+  return document.activeElement === target;
 }
 
 // The local learner session is created at the same moment as the first launch, so
@@ -286,7 +467,7 @@ async function refresh() {
     view = withProviderModels(nextView);
     loadError = null;
   }
-  render();
+  render({ preserveDialogDraft: true });
   if (focusFallback) focusFallback = false;
   if (nextView && page === "models") void loadProviderModelsForTask(nextView, task, revision);
 }
@@ -412,8 +593,10 @@ function placePicker() {
   }
 }
 
-function render() {
+function render(options: { preserveDialogDraft?: boolean } = {}) {
   if (!root) return;
+  const focusBefore = snapshotFocus();
+  const dialogDraft = options.preserveDialogDraft ? snapshotDialogDraft() : null;
   markSections();
   // The page then holds the reason itself; the line at the bottom of the
   // window would only repeat it.
@@ -441,13 +624,16 @@ function render() {
     }
   }
   root.innerHTML = html;
-  if (focusFallback) focusFallbackField(root);
+  restoreDialogDraft(dialogDraft);
+  let focused = false;
+  if (focusFallback) focused = focusFallbackField(root);
   placePicker();
   if (focusPreset) {
     const scope = focusPreset === "main" ? "ai-model-picker" : "ai-fallback-picker";
     const box = root.querySelector<HTMLInputElement>(`#${scope} .preset-input`);
     if (box) {
       box.focus();
+      focused = true;
       try { box.setSelectionRange(presetCaret, presetCaret); } catch { /* keep focus without a caret */ }
     }
     focusPreset = null;
@@ -457,16 +643,21 @@ function render() {
     const box = root.querySelector<HTMLInputElement>(`#${scope} .model-search`);
     if (box) {
       box.focus();
+      focused = true;
       try { box.setSelectionRange(searchCaret, searchCaret); } catch { /* keep focus without a caret */ }
     }
     focusSearch = null;
   }
   if (focusTrigger) {
-    root.querySelector<HTMLElement>(focusTrigger)?.focus();
+    const trigger = root.querySelector<HTMLElement>(focusTrigger);
+    trigger?.focus();
+    if (trigger) focused = true;
     focusTrigger = null;
   }
   const first = root.querySelector<HTMLElement>(dialog?.kind === "add" ? "#ai-name, #ai-address, #ai-key" : ".scrim button");
-  if (dialog) first?.focus();
+  if (!focused && dialog && focusBefore?.inDialog) focused = restoreFocus(focusBefore);
+  if (!focused && dialog) first?.focus();
+  else if (!focused && !dialog) restoreFocus(focusBefore);
 }
 
 function choiceFrom(value: string | undefined): { provider: string; model: string } | null {
@@ -604,15 +795,23 @@ async function submitKey(form: HTMLFormElement) {
   }
   if (result.ok) {
     const provider = state.provider;
-    closeDialog();
+    const stillOwnsDialog = dialog?.kind === "add" && dialog.state === state;
     forgetProvider(provider);
-    await refresh();
+    if (!stillOwnsDialog) {
+      await refresh();
+      return;
+    }
+    closeDialog();
     notes[provider] = keepsKey ? "Saved" : works(provider);
     render();
-    setTimeout(() => { delete notes[provider]; render(); }, 4000);
+    restoreDialogReturn();
+    const reload = refresh();
+    setTimeout(() => { delete notes[provider]; render({ preserveDialogDraft: true }); }, 4000);
+    await reload;
     if (options?.zero_retention) await testChosenModels(provider);
     return;
   }
+  if (dialog?.kind !== "add" || dialog.state !== state) return;
   Object.assign(state, failedAddKeyState(state, fields.key, result.message));
   render();
   // Keep the failed key only while this dialog stays open.
@@ -660,7 +859,7 @@ async function testKey(provider: string) {
   if (failure === null) {
     forgetProvider(provider);
     notes[provider] = works(provider);
-    setTimeout(() => { delete notes[provider]; render(); }, STATUS_GOOD_NEWS_MS);
+    setTimeout(() => { delete notes[provider]; render({ preserveDialogDraft: true }); }, STATUS_GOOD_NEWS_MS);
   } else {
     // A failure stays in the row until a test passes or the key changes.
     delete notes[provider];
@@ -672,6 +871,19 @@ async function testKey(provider: string) {
 // Clicks the page itself already handled; the page redraws itself while handling
 // them, so the event's target may no longer be inside it.
 const handled = new WeakSet<Event>();
+
+function selectTask(next: AiTask, keepFocus: boolean) {
+  task = next;
+  modelStatus = null;
+  closePickers();
+  const revision = ++settingsLoadRevision;
+  if (modelBaseView) {
+    view = withProviderModels(modelBaseView);
+    void loadProviderModelsForTask(modelBaseView, task, revision);
+  }
+  render();
+  if (keepFocus) root?.querySelector<HTMLElement>(`[data-action="task"][data-task="${next}"]`)?.focus();
+}
 
 function onClick(event: Event) {
   handled.add(event);
@@ -689,15 +901,7 @@ function onClick(event: Event) {
   const { action, provider, page: pageAttr } = target.dataset;
   switch (action) {
     case "task": {
-      task = target.dataset.task as AiTask;
-      modelStatus = null;
-      closePickers();
-      const revision = ++settingsLoadRevision;
-      if (modelBaseView) {
-        view = withProviderModels(modelBaseView);
-        void loadProviderModelsForTask(modelBaseView, task, revision);
-      }
-      render();
+      selectTask(target.dataset.task as AiTask, true);
       break;
     }
     case "toggle-fallback":
@@ -792,6 +996,7 @@ function onClick(event: Event) {
     case "menu": menu = menu === provider ? null : provider ?? null; render(); break;
     case "add-key":
     case "replace-key":
+      if (!dialog) rememberDialogReturn(target);
       menu = null;
       dialog = { kind: "add", state: { provider: provider ?? "", error: null, busy: false } };
       render();
@@ -812,12 +1017,22 @@ function onClick(event: Event) {
       break;
     case "more": {
       const group = target.dataset.group === "Dictation" ? "Dictation" : "Text";
-      if (view && moreProviders(view, group).length) { dialog = { kind: "more", group }; render(); }
+      if (view && moreProviders(view, group).length) {
+        rememberDialogReturn(target);
+        dialog = { kind: "more", group };
+        render();
+      }
       break;
     }
-    case "more-all": if (view) { dialog = { kind: "more-all" }; render(); } break;
+    case "more-all":
+      if (view) {
+        rememberDialogReturn(target);
+        dialog = { kind: "more-all" };
+        render();
+      }
+      break;
     case "onb-continue": leaveStep(); break;
-    case "close": closeDialog(); render(); break;
+    case "close": closeDialog(); render(); restoreDialogReturn(); break;
     case "open-page": {
       const page = pageAttr ?? "";
       const owner = dialog?.kind === "add" ? dialog.state : null;
@@ -891,7 +1106,35 @@ if (root) {
     render();
   });
   root.addEventListener("keydown", (event) => {
-    if (event.key === "Escape" && dialog) { closeDialog(); render(); return; }
+    if (dialog && event.key === "Escape") {
+      const visibleTip = document.querySelector<HTMLElement>(".q:hover .tb:not([hidden]), .q:focus .tb:not([hidden])");
+      // Let the document tooltip handler hide its own content and preserve the
+      // focused help mark. A second Escape closes the containing dialog.
+      if (visibleTip) return;
+      event.preventDefault();
+      event.stopPropagation();
+      closeDialog();
+      render();
+      restoreDialogReturn();
+      return;
+    }
+    if (dialog && event.key === "Tab") {
+      trapDialogTab(event);
+      return;
+    }
+    const taskTab = (event.target as HTMLElement).closest<HTMLButtonElement>('[role="tab"][data-action="task"]');
+    if (taskTab && ["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) {
+      const taskTabs = Array.from(root.querySelectorAll<HTMLButtonElement>('[role="tab"][data-action="task"]'));
+      const index = taskTabs.indexOf(taskTab);
+      const next = event.key === "Home" ? 0 : event.key === "End" ? taskTabs.length - 1
+        : (index + (event.key === "ArrowRight" ? 1 : taskTabs.length - 1)) % taskTabs.length;
+      const nextTask = taskTabs[next]?.dataset.task as AiTask | undefined;
+      if (nextTask) {
+        event.preventDefault();
+        selectTask(nextTask, true);
+      }
+      return;
+    }
     if (event.key === "Escape" && presetOpen && (event.target as HTMLElement).closest(".model-picker")) {
       event.preventDefault();
       presetOpen = false;
@@ -979,7 +1222,34 @@ if (root) {
       root.querySelector<HTMLElement>(wasMain ? '[data-action="toggle-models"]' : "#ai-fallback")?.focus();
       return;
     }
+    const menuWrap = menu ? (event.target as HTMLElement).closest<HTMLElement>(".menu-wrap") : null;
+    if (menuWrap && event.key === "Escape") {
+      event.preventDefault();
+      const provider = menu;
+      menu = null;
+      render();
+      Array.from(root.querySelectorAll<HTMLElement>('[data-action="menu"]'))
+        .find((item) => item.dataset.provider === provider)?.focus();
+      return;
+    }
+    if (menuWrap && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
+      const items = Array.from(menuWrap.querySelectorAll<HTMLElement>('[role="menuitem"]'));
+      const index = items.indexOf(event.target as HTMLElement);
+      event.preventDefault();
+      if (event.key === "ArrowDown") items[(index + 1) % items.length]?.focus();
+      else items[index <= 0 ? items.length - 1 : index - 1]?.focus();
+      return;
+    }
     const row = (event.target as HTMLElement).closest<HTMLElement>("[data-action=choose]");
+    // The models are one Tab stop. Arrows only move focus: choosing one saves it.
+    if (row && row === event.target && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
+      const rows = Array.from(root.querySelectorAll<HTMLElement>("#ai-model-card [data-action=choose]"));
+      const next = rows[(rows.indexOf(row) + (event.key === "ArrowDown" ? 1 : rows.length - 1)) % rows.length];
+      event.preventDefault();
+      for (const item of rows) item.tabIndex = item === next ? 0 : -1;
+      next?.focus();
+      return;
+    }
     // Buttons inside the row act for themselves.
     if (row && row === event.target && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); row.click(); }
   });

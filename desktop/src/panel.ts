@@ -282,6 +282,8 @@ const compact = createCompactWindow({
     document.body.classList.add("compact-mode");
     title.textContent = "gloss";
     actions.replaceChildren();
+    // Its status line announces what changed; the whole window is not read again.
+    content.setAttribute("aria-live", "off");
     if (compactHost.parentElement !== content) content.replaceChildren(compactHost);
     fitCompact();
   },
@@ -298,6 +300,7 @@ function fitCompact() {
 
 function leaveCompact() {
   compact.hide();
+  content.setAttribute("aria-live", "polite");
   document.body.classList.remove("compact-mode");
 }
 

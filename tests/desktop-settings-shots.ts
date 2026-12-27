@@ -440,7 +440,11 @@ async function main(): Promise<void> {
         if (command === "open_app_link") throw "That could not be opened. Try again.";
         if (command === "open_key_page") return true;
         if (command === "suspend_shortcuts" || command === "resume_shortcuts") return data.overview;
-        if (command === "save_dictation_settings" || command === "save_shortcuts" || command === "save_disabled_programs") return data.overview;
+        if (command === "save_disabled_programs") {
+          data.overview.settings.disabledPrograms = a.programs;
+          return data.overview;
+        }
+        if (command === "save_dictation_settings" || command === "save_shortcuts") return data.overview;
         if (command === "ai_settings_request") {
           if (fix.newerData) throw fix.newerData;
           const method = a.method, reqPath = a.path, body = a.body ? JSON.parse(a.body) : null;
@@ -499,13 +503,13 @@ async function main(): Promise<void> {
       "dictionary", "dictionary-empty", "dictionary-not-a-word", "dictionary-not-saved", "dictionary-tip", "shortcuts-taken", "shortcuts-taken-both",
       "picker-open", "picker-scrolled", "picker-search", "picker-search-empty", "picker-long-name",
       "picker-loading", "picker-failed", "picker-preset-row", "picker-preset-field", "picker-preset-error",
-      "picker-dictation", "fallback-set", "fallback-open", "fallback-tip", "fallback-needs-provider", "models-empty",
-      "general", "general-languages", "general-languages-all", "general-languages-tip", "general-accessibility-off", "general-access-some", "general-access-tip", "general-microphone-off", "general-microphone-not-asked", "general-advanced", "general-forget", "general-forget-confirm", "general-extension-reconnecting", "general-extension-none", "general-advanced-tip", "general-tip",
+      "picker-dictation", "fallback-set", "fallback-open", "fallback-tip", "fallback-needs-provider", "models-empty", "models-tab-keyboard-focus",
+      "general", "general-languages", "general-languages-all", "general-languages-tip", "general-language-focused", "general-accessibility-off", "general-access-some", "general-access-tip", "general-microphone-off", "general-microphone-not-asked", "general-advanced", "general-forget", "general-forget-confirm", "general-extension-reconnecting", "general-extension-none", "general-advanced-tip", "general-tip",
       "general-newer-data", "models-newer-data",
       "general-new-version", "general-updates-off", "general-updates-tip", "general-help-failed", "general-login-on", "general-login-blocked", "general-login-refused", "general-login-unavailable", "general-logs-tip",
       "usage", "usage-all-priced", "usage-no-price", "usage-empty", "usage-one-provider", "usage-own-server", "usage-large-sums",
       "usage-old-engine", "usage-copied", "providers",
-      "providers-add-groq", "providers-add-openrouter", "providers-edit-openrouter", "providers-edit-openrouter-preset", "providers-zero-retention-tip",
+      "providers-add-groq", "providers-add-openrouter", "providers-edit-openrouter", "providers-edit-openrouter-preset", "providers-zero-retention-tip", "providers-more-dialog-focus", "blocklist-focus-next",
       "providers-policy-tip", "providers-edit-menu", "providers-local", "providers-local-elsewhere", "providers-custom", "models-no-private-service", "general-secrets-off", "general-secrets-tip",
     ].filter((s) => !args.only || args.only.has(s));
 
@@ -618,6 +622,12 @@ async function interact(page: import("playwright").Page, state: string): Promise
       await page.locator('[data-nav="providers"]').click();
       await page.locator(".prow").first().waitFor();
       break;
+    case "providers-more-dialog-focus":
+      await page.locator('[data-nav="providers"]').click();
+      await page.locator('[data-action="more"][data-group="Text"]').click();
+      await page.locator('.scrim [role="dialog"]').waitFor();
+      await page.keyboard.press("Tab");
+      break;
     case "providers-add-groq":
     case "providers-add-openrouter":
     case "providers-custom":
@@ -675,10 +685,27 @@ async function interact(page: import("playwright").Page, state: string): Promise
     case "blocklist-menu":
     case "blocklist-many-apps":
     case "blocklist-problem":
+    case "blocklist-focus-next":
       await page.locator('[data-nav="blocklist"]').click();
       if (state === "blocklist-tip") await page.locator('[data-page="blocklist"] .q').first().focus();
       if (/menu|many|problem/.test(state)) await page.locator(".app-add").click();
       if (state === "blocklist-problem") await page.locator(".app-menu-item", { hasText: "Choose another app" }).click();
+      if (state === "blocklist-focus-next") {
+        await page.locator('[aria-label="Remove 1Password"]').focus();
+        await page.keyboard.press("Enter");
+        await page.locator('[aria-label="Remove 1Password"]').waitFor({ state: "detached" });
+        const focused = await page.evaluate(() => document.activeElement?.getAttribute("aria-label"));
+        if (focused !== "Remove Terminal") throw new Error(`expected next removal to keep focus, got ${focused}`);
+      }
+      break;
+    case "general-language-focused":
+      await page.locator('[data-nav="general"]').click();
+      await page.locator('[aria-label="Add a language to check"]').focus();
+      break;
+    case "models-tab-keyboard-focus":
+      await models("dictation");
+      await page.locator('[role="tab"][data-task="dictation"]').focus();
+      await page.keyboard.press("ArrowRight");
       break;
     case "general-dictation-refused":
       await page.locator('.switch:has(#dictation-enabled)').click();

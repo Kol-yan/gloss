@@ -98,7 +98,20 @@ function draw(options: DisabledProgramsOptions): void {
     const side = element("div", "setting-side");
     const remove = button("link-button", "Remove");
     remove.setAttribute("aria-label", `Remove ${program}`);
-    remove.addEventListener("click", () => save(saved().filter((other) => !sameProgram(other, program))));
+    remove.addEventListener("click", () => {
+      const latest = saved();
+      const index = latest.findIndex((other) => sameProgram(other, program));
+      const remaining = latest.filter((other) => !sameProgram(other, program));
+      save(remaining);
+      const nextName = remaining[Math.min(Math.max(index, 0), remaining.length - 1)];
+      const nextRow = nextName
+        ? [...container.querySelectorAll<HTMLElement>(".setting-row")]
+          .find((candidate) => candidate.querySelector(".setting-name")?.textContent === nextName)
+        : undefined;
+      const nextControl = nextRow?.querySelector<HTMLElement>("button") ??
+        container.querySelector<HTMLElement>(".app-add, .app-foot input");
+      nextControl?.focus();
+    });
     side.append(remove);
     row.append(title, side);
     return row;

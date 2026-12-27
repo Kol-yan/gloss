@@ -607,12 +607,13 @@ describe("sentence hover card", () => {
     };
     wire();
     expect(h.buttonByText("Dismiss")).toBeDefined();
+    // Focus is on the page, so there is nothing to give back.
     h.fireDoc("keydown", { key: "Escape" });
-    expect(calls).toEqual(["close:true"]);
+    expect(calls).toEqual(["close:false"]);
     expect(h.byClass("gs-card")).toHaveLength(0);
     wire();
     h.fireDoc("pointerdown", {});
-    expect(calls).toEqual(["close:true", "close:false"]);
+    expect(calls).toEqual(["close:false", "close:false"]);
     expect(calls).not.toContain("dismiss");
   });
 });

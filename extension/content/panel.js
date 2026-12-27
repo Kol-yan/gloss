@@ -16,6 +16,7 @@
     * { box-sizing: border-box; }
     .widget { position: fixed; z-index: 2147483647; }
     .widget[hidden] { display: none; }
+    .widget:focus-visible { outline: 3px solid var(--gs-brand); outline-offset: 2px; }
     /* A redraw replaces what is inside the badge. A press must begin on the
        button itself, or the browser drops the click when its target goes. */
     .widget > * { pointer-events: none; }
@@ -814,16 +815,22 @@
   }
 
   function onDocumentKeyDown(event) {
-    const inside = (event.composedPath?.() ?? []).some((node) => node === host || node?.getRootNode?.() === shadow);
+    // A suggestion card lives in the other gloss shadow root. Let that top
+    // surface handle Escape without closing the window underneath it.
+    if (globalThis.glossUi?.isOwnNode?.(event.target) === true) return;
+    const path = event.composedPath?.() ?? [];
+    const inside = path.some((node) => node === host || node?.getRootNode?.() === shadow);
     // Typing elsewhere means the learner has moved on; do not pull focus back.
     if (!inside) pendingFocus = null;
-    if (event.key === "Escape" && rail) {
-      // Escape closes the compact window or the full list wherever focus is
-      // (field, card or panel) without dismissing anything. Only key presses
-      // inside the panel are stopped: a page that owns the focused element
-      // still sees the key.
+    const plainEscape = event.key === "Escape" && event.defaultPrevented !== true && event.repeat !== true
+      && event.isComposing !== true && event.keyCode !== 229
+      && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey;
+    if (plainEscape && rail) {
+      // A plain Escape closes the window without dismissing a suggestion.
+      // Only focus inside this overlay is returned to the writing field; host
+      // controls keep their focus and selection and still receive the key.
       if (inside) event.stopPropagation();
-      close(true);
+      close(inside);
     }
   }
 

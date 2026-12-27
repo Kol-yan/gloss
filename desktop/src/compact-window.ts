@@ -52,6 +52,20 @@ function markDragRegion(host: Element): void {
   head?.setAttribute("data-tauri-drag-region", "deep");
 }
 
+/** The control under the keyboard, or null while focus is elsewhere. */
+function focusedControl(host: Element): string | null {
+  const active = host.ownerDocument?.activeElement;
+  return active && active !== host && host.contains(active) ? active.getAttribute("data-focus") ?? "" : null;
+}
+
+// A redraw replaces every control. Keep the keyboard on the same one, or on the
+// first action of the suggestion that took its place.
+function refocus(host: Element, name: string): void {
+  const controls = [...host.querySelectorAll<HTMLButtonElement>("button")].filter((item) => !item.disabled);
+  const find = (wanted: string) => controls.find((item) => item.getAttribute("data-focus") === wanted);
+  ((name && find(name)) || find("accept") || find("undo") || find("close") || controls[0])?.focus();
+}
+
 export function createCompactWindow(env: CompactEnv): CompactWindow {
   const setTimer = env.setTimer ?? ((run: () => void, ms: number) => setTimeout(run, ms));
   const clearTimer = env.clearTimer ?? ((handle: unknown) => clearTimeout(handle as ReturnType<typeof setTimeout>));
@@ -181,6 +195,7 @@ export function createCompactWindow(env: CompactEnv): CompactWindow {
     const items = toWindowItems(model.items);
     index = selectedIndex(items, selectedId, index);
     selectedId = items[index]?.id ?? null;
+    const focused = focusedControl(env.host);
     renderSuggestionWindow(env.host, {
       items,
       index,
@@ -194,6 +209,7 @@ export function createCompactWindow(env: CompactEnv): CompactWindow {
     }, undoable ? handlers : { ...handlers, onUndo: undefined });
     appendWindowStatus(env.host, model, env.send);
     markDragRegion(env.host);
+    if (focused !== null) refocus(env.host, focused);
     env.fit();
   }
 

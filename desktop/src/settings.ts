@@ -346,7 +346,7 @@ let languagesBusy = false;
 
 function showCheckLanguages() {
   renderCheckLanguages(checkLanguages, savedLanguages ?? [], languagesBusy || savedLanguages === null, (next) => {
-    void syncCheckLanguages(next);
+    return syncCheckLanguages(next);
   });
 }
 

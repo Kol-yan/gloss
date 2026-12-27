@@ -57,7 +57,7 @@ export async function passFrames(target: Page | Frame, count = FRAME_BUDGET): Pr
 
 type Node = { attributes?: string[]; children?: Node[]; shadowRoots?: Node[] };
 
-function hasResolvedLine(node: Node): boolean {
+export function hasResolvedLine(node: Node): boolean {
   const attributes = node.attributes ?? [];
   const at = attributes.indexOf("class");
   const classes = at >= 0 ? attributes[at + 1].split(/\s+/u) : [];

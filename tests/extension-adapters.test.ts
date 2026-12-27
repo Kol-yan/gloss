@@ -84,6 +84,35 @@ describe("field adapters", () => {
     expect(snapshot.map.rawToNormalized[6]).toBeNull();
   });
 
+  it("maps every line of a long text the same way, with and without joined characters", () => {
+    const fields = createFields();
+    const input = new FakeTextarea();
+    const woman = "\u{1F469}\u{1F3FD}\u200D\u{1F4BB}";
+    input.value = `Plain line\r\nCafe\u0301 ${woman} here\nLast \u2019line\u2019`;
+    const snapshot = fields.snapshot(fields.resolve(input)) as Snapshot;
+    expect(snapshot.text).toBe(`Plain line\nCaf\u00e9 ${woman} here\nLast \u2019line\u2019`);
+    for (const word of ["Plain", "line\n", "here", "Last"]) {
+      const at = snapshot.text.indexOf(word);
+      const [start, end] = [snapshot.map.normalizedToRaw[at]!, snapshot.map.normalizedToRaw[at + word.length]!];
+      expect(input.value.slice(start, end).replace("\r\n", "\n")).toBe(word);
+      expect(snapshot.map.rawToNormalized[start]).toBe(at);
+    }
+    // Inside the joined character there is no place to cut.
+    expect(snapshot.map.normalizedToRaw[snapshot.text.indexOf(woman) + 2]).toBeNull();
+  });
+
+  it("reads a plain field again only when its value changed", () => {
+    const fields = createFields();
+    const input = new FakeTextarea();
+    input.value = "One line.";
+    const field = fields.resolve(input);
+    const first = fields.snapshot(field);
+    expect(fields.snapshot(field)).toBe(first);
+    input.value = "One line. Two.";
+    expect(fields.snapshot(field)).not.toBe(first);
+    expect(fields.snapshot(field)?.text).toBe("One line. Two.");
+  });
+
   it("refuses an apply range that splits a grapheme cluster", async () => {
     const fields = createFields();
     const input = new FakeInput();

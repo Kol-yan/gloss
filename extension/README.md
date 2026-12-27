@@ -178,6 +178,12 @@ outside the repository. The texts for the store are in `store/`.
 The Firefox package replaces the service worker with the event page Firefox uses. It needs
 Firefox 140, or 142 on Android: the first versions with the built-in data consent.
 
+`tests/extension-e2e/typing-cost.spec.ts` keeps typing fast on heavy pages. It
+counts the work for one letter and one scroll step, not the time, so a slow
+computer does not fail it. To see the time on your computer, run
+`npx tsx tests/extension-typing-cost.ts`; add `--memory` for ten minutes of
+typing on a virtual clock.
+
 ## Known limits
 
 - **Firefox** was checked by hand in version 161 on macOS, without a window, with a mock

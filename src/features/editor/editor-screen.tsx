@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
 import { canApply, hashText, normalizeText, splitSentences } from "@/lib/text";
 import { MAX_TEXT_LENGTH, type EdgeWord, type Expression, type GrammarNotice as GrammarNoticeState, type Suggestion } from "@/shared/contracts";
 import { GrammarNote } from "./grammar-note";
@@ -55,6 +55,11 @@ import {
   isTrustedInputType,
   type TextIntentGate,
 } from "@/shared/writing/text-intent";
+
+function subscribeToViewportChange(onStoreChange: () => void): () => void {
+  window.addEventListener("resize", onStoreChange);
+  return () => window.removeEventListener("resize", onStoreChange);
+}
 
 type OfferState = { phase: "ask" | "saving" | "error" | "started"; offer: PracticeOffer };
 
@@ -174,6 +179,18 @@ export function EditorScreen({
   const checksLeft = unlimitedChecks ? null : reportedChecksLeft ?? checksLeftProp;
   const [checkedClean, setCheckedClean] = useState(false);
   const [sheetOpen, setSheetOpen] = useState(false);
+  const railRef = useRef<HTMLElement>(null);
+  const scrimRef = useRef<HTMLButtonElement>(null);
+  // The sheet covers the text only in a narrow window, where its scrim shows;
+  // in a wide one it is a plain column beside the text.
+  const sheetModal = useSyncExternalStore(
+    subscribeToViewportChange,
+    () => {
+      if (!sheetOpen) return false;
+      return scrimRef.current ? getComputedStyle(scrimRef.current).display !== "none" : false;
+    },
+    () => false,
+  );
   const [notice, setNotice] = useState<RailNotice | null>(null);
   const [sampleNotice, setSampleNotice] = useState("");
   const [offerState, setOfferState] = useState<OfferState | null>(null);
@@ -230,7 +247,6 @@ export function EditorScreen({
 
   const containerRef = useRef<HTMLDivElement>(null);
   const surfaceRef = useRef<WritingSurfaceHandle>(null);
-  const railRef = useRef<HTMLElement>(null);
   const openerRef = useRef<HTMLElement | null>(null);
   const noticeCounter = useRef(0);
 
@@ -560,15 +576,18 @@ export function EditorScreen({
 
   // After a fix from the popover the caret goes behind the new words, so typing
   // can go on where the learner was.
-  const pendingCaret = useRef<number | null>(null);
-  useEffect(() => {
-    if (pendingCaret.current === null) return;
-    surfaceRef.current?.focus(pendingCaret.current);
+  const pendingCaret = useRef<{ position: number; source: HTMLElement | null } | null>(null);
+  useLayoutEffect(() => {
+    const pending = pendingCaret.current;
+    if (!pending) return;
     pendingCaret.current = null;
-  }, [doc.text]);
+    if (document.activeElement === pending.source || document.activeElement === document.body) {
+      surfaceRef.current?.focus(pending.position);
+    }
+  }, [doc.text, popoverId]);
 
   // Move focus into the sheet when it opens.
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!sheetOpen) return;
     railRef.current?.querySelector<HTMLElement>('button[aria-label="Close suggestions"]')?.focus();
   }, [sheetOpen]);
@@ -577,10 +596,56 @@ export function EditorScreen({
     openerRef.current = document.activeElement as HTMLElement | null;
     setSheetOpen(true);
   };
-  const closeSheet = () => {
+  const closeSheet = useCallback(() => {
     setSheetOpen(false);
     openerRef.current?.focus();
-  };
+  }, []);
+
+  useEffect(() => {
+    if (!sheetModal) return;
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.defaultPrevented) return;
+      if (event.key === "Escape") {
+        if (event.isComposing || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return;
+        if ((event.target as Element | null)?.closest('button[aria-controls$="-word-reason"]')) return;
+        event.preventDefault();
+        event.stopPropagation();
+        closeSheet();
+        return;
+      }
+      if (event.key !== "Tab") return;
+      const focusable = [...(railRef.current?.querySelectorAll<HTMLElement>(
+        'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+      ) ?? [])].filter((element) => {
+        const style = getComputedStyle(element);
+        return element.tabIndex >= 0
+          && element.getAttribute("aria-hidden") !== "true"
+          && !element.closest("[inert]")
+          && element.getClientRects().length > 0
+          && style.display !== "none"
+          && style.visibility !== "hidden";
+      });
+      if (focusable.length === 0) {
+        event.preventDefault();
+        return;
+      }
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      const active = document.activeElement;
+      if (!railRef.current?.contains(active)) {
+        event.preventDefault();
+        (event.shiftKey ? last : first).focus();
+      } else if (event.shiftKey && active === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && active === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [sheetModal, closeSheet]);
 
   const handleChange = (raw: string, composing: boolean) => {
     composingRef.current = composing;
@@ -608,7 +673,8 @@ export function EditorScreen({
   };
 
   // Dictated text goes in at the caret, or at the end, separated by spaces.
-  const insertDictation = (spoken: string) => {
+  const insertDictation = (spoken: string, keepFocus = false) => {
+    const source = keepFocus && document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const text = doc.text;
     const at = surfaceRef.current?.caret() ?? text.length;
     const before = text.slice(0, at);
@@ -618,9 +684,9 @@ export function EditorScreen({
     const insert = lead + spoken.trim() + trail;
     textChange.current = { spoken };
     const next = (before + insert + after).slice(0, MAX_TEXT_LENGTH);
-    handleChange(next, false);
     const caret = Math.min(before.length + insert.length - trail.length, next.length);
-    requestAnimationFrame(() => surfaceRef.current?.focus(caret));
+    pendingCaret.current = keepFocus ? { position: caret, source } : null;
+    handleChange(next, false);
   };
 
   const apply = (id: string, replacement?: string) => {
@@ -739,7 +805,10 @@ export function EditorScreen({
   // Where the keyboard goes after a decision: the next underline, or back to the text.
   const settlePopover = (next: PopoverState, caret: number | null) => {
     setPopover(next);
-    if (!next && caret !== null) pendingCaret.current = caret;
+    if (!next && caret !== null) pendingCaret.current = {
+      position: caret,
+      source: document.activeElement instanceof HTMLElement ? document.activeElement : null,
+    };
   };
 
   const applyFromPopover = (id: string) => {
@@ -770,7 +839,8 @@ export function EditorScreen({
   // Alt+Enter in the text opens the popover at the caret, or at the next
   // underline after it. Escape puts an open popover away.
   const handleEditorKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.key === "Escape" && popoverId) {
+    if (event.key === "Escape" && !event.defaultPrevented && !event.nativeEvent.isComposing
+      && !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey && popoverId) {
       event.preventDefault();
       setPopover(null);
       return;
@@ -1042,13 +1112,6 @@ export function EditorScreen({
     }
   };
 
-  const onSheetKeyDown = (event: KeyboardEvent<HTMLElement>) => {
-    if (event.key === "Escape" && sheetOpen) {
-      event.stopPropagation();
-      closeSheet();
-    }
-  };
-
   // Without a cloud checker wired in, the button explains instead of pretending.
   let effectiveStatus: CheckStatus = (checkWithAi || checkSentences) && aiAvailable ? (unlimitedChecks && status === "quota" ? "idle" : status) : "unavailable";
   if (effectiveStatus === "idle" && checksLeft !== null && checksLeft <= 0) effectiveStatus = "quota";
@@ -1165,6 +1228,7 @@ export function EditorScreen({
 
         {sheetOpen ? (
           <button
+            ref={scrimRef}
             type="button"
             aria-hidden="true"
             tabIndex={-1}
@@ -1175,8 +1239,9 @@ export function EditorScreen({
 
         <aside
           ref={railRef}
+          role={sheetModal ? "dialog" : undefined}
+          aria-modal={sheetModal ? true : undefined}
           aria-label="Suggestions"
-          onKeyDown={onSheetKeyDown}
           className={
             "min-h-0 flex-col bg-card @3xl:static @3xl:z-auto @3xl:row-span-2 @3xl:row-start-1 @3xl:col-start-2 @3xl:flex @3xl:max-h-none @3xl:rounded-none @3xl:border-0 @3xl:border-l @3xl:border-line @3xl:bg-surface/70 @3xl:shadow-none " +
             (sheetOpen

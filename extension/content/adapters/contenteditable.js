@@ -5,51 +5,58 @@
   const BLOCK = /^(ADDRESS|ARTICLE|ASIDE|BLOCKQUOTE|DD|DIV|DL|DT|FIELDSET|FIGCAPTION|FIGURE|FOOTER|FORM|H[1-6]|HEADER|HR|LI|MAIN|NAV|OL|P|PRE|SECTION|TABLE|TBODY|TD|TH|TR|UL)$/;
   const SKIP = /^(SCRIPT|STYLE|TEMPLATE)$/;
 
-  function hidden(element) {
-    for (let current = element; current; current = current.parentElement) {
-      if (current.hidden || current.getAttribute("aria-hidden") === "true") return true;
-      const style = getComputedStyle(current);
-      if (style.display === "none" || style.visibility === "hidden" || style.visibility === "collapse") return true;
-    }
-    return false;
+  function hiddenItself(element) {
+    if (element.hidden || element.getAttribute("aria-hidden") === "true") return true;
+    const style = getComputedStyle(element);
+    return style.display === "none" || style.visibility === "hidden" || style.visibility === "collapse";
   }
 
+  // Only for an element whose parents were found visible on the way down: a
+  // long text would otherwise ask about the same parents for every word.
   function isBarrier(element) {
     return SKIP.test(element.tagName)
       || element.getAttribute("contenteditable")?.toLowerCase() === "false"
-      || hidden(element)
+      || hiddenItself(element)
       || globalThis.glossUi?.isOwnNode(element) === true;
+  }
+
+  function insideHidden(root) {
+    for (let current = root.parentElement; current; current = current.parentElement) {
+      if (hiddenItself(current)) return true;
+    }
+    return false;
   }
 
   function read(root) {
     let rawText = "";
     const segments = [];
     let barrierBefore = false;
+    // Kept apart: looking at the end of a long text after each piece is slow.
+    let lineOpen = false;
 
     function appendBoundary() {
-      if (rawText && !rawText.endsWith("\n")) {
-        rawText += "\n";
-        barrierBefore = true;
-      }
+      if (lineOpen) appendLineBreak();
     }
 
     function appendLineBreak() {
       rawText += "\n";
+      lineOpen = false;
       barrierBefore = true;
     }
 
-    function visit(node) {
+    function visit(node, barrier) {
       if (node.nodeType === Node.TEXT_NODE) {
         if (!node.data) return;
         const start = rawText.length;
         rawText += node.data;
+        lineOpen = !node.data.endsWith("\n");
         segments.push({ node, start, length: node.data.length, barrierBefore });
         barrierBefore = false;
         return;
       }
       if (node.nodeType !== Node.ELEMENT_NODE) return;
       const element = node;
-      if (isBarrier(element)) {
+      if (barrier) {
         barrierBefore = true;
         return;
       }
@@ -61,27 +68,35 @@
       let previousBlock = false;
       for (const child of children) {
         const childElement = child.nodeType === Node.ELEMENT_NODE ? child : null;
+        const childBarrier = childElement !== null && isBarrier(childElement);
         const currentBlock = childElement
-          ? BLOCK.test(childElement.tagName) || childElement.tagName === "BR" || isBarrier(childElement)
+          ? BLOCK.test(childElement.tagName) || childElement.tagName === "BR" || childBarrier
           : false;
         // A BR contributes its own authored line break below. Do not also add
         // a synthetic block separator before it, which would duplicate lines.
         const explicitBreak = childElement?.tagName === "BR";
-        if (!explicitBreak && (previousBlock || currentBlock) && rawText && !rawText.endsWith("\n")) appendBoundary();
-        visit(child);
+        if (!explicitBreak && (previousBlock || currentBlock)) appendBoundary();
+        visit(child, childBarrier);
         previousBlock = currentBlock;
       }
     }
 
-    visit(root);
+    visit(root, isBarrier(root) || insideHidden(root));
     return { rawText, segments };
   }
 
   function position(segments, offset, bias) {
+    // Segments stand in text order: find the first one that reaches the offset.
+    let first = 0;
+    let last = segments.length;
+    while (first < last) {
+      const middle = (first + last) >> 1;
+      if (segments[middle].start + segments[middle].length < offset) first = middle + 1;
+      else last = middle;
+    }
     const matches = [];
-    for (let index = 0; index < segments.length; index += 1) {
-      const segment = segments[index];
-      if (offset >= segment.start && offset <= segment.start + segment.length) matches.push({ index, segment });
+    for (let index = first; index < segments.length && segments[index].start <= offset; index += 1) {
+      matches.push({ index, segment: segments[index] });
     }
     if (!matches.length) return null;
     const exactStart = matches.filter(({ segment }) => segment.start === offset);

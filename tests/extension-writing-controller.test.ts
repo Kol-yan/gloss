@@ -1225,6 +1225,30 @@ describe("active writing controller", () => {
     expect(h.messages.filter((message) => message.type === "check" && message.memoryOnly !== true)).toHaveLength(settled);
   });
 
+  it("in a long text waits for the pause with the window and still checks the changed sentence once", async () => {
+    const long = Array.from({ length: 200 }, (_, index) => `This is sentence number ${index} of a long letter.`).join("\n");
+    const h = harness({ handler: (message) => message.type !== "check" || message.cacheOnly ? undefined : {
+      ok: true, identity: { learnerId: "learner-a", origin: "https://gloss.test" },
+      textHash: "text-hash", contextToken: "context-token", suggestions: [],
+    } });
+    const input = h.field(long);
+    await h.flush();
+    await h.advance(1_000);
+    let text = long;
+    const before = h.panel.model;
+    for (const letter of " She go to school.") {
+      text += letter;
+      h.change(input, text);
+      await h.advance(100);
+    }
+    expect(h.panel.model).toBe(before);
+    await h.advance(300);
+    expect(h.panel.model).not.toBe(before);
+    await h.advance(3_000);
+    const sent = h.messages.filter((message) => message.type === "check" && !message.memoryOnly);
+    expect(sent.map((message) => message.sentences)).toEqual([["She go to school."]]);
+  });
+
   it("untracks removed or hidden fields and observes eligibility and layout attributes", async () => {
     const h = harness();
     const input = h.field("A sentence stays local.");

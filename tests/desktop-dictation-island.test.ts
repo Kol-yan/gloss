@@ -166,6 +166,7 @@ async function createIslandHarness() {
   const islandStateModule = await import("../desktop/src/island-state");
   runInNewContext(ts.transpile(source, { target: ts.ScriptTarget.ES2022 }), {
     ...islandStateModule,
+    HTMLElement: class HTMLElement {},
     byId: (id: string) => elements.get(id),
     window: { __TAURI__: api, innerWidth: WINDOW_SIZE.width, innerHeight: WINDOW_SIZE.height },
     document,
