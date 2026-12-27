@@ -385,12 +385,17 @@ test.describe("sentence suggestions through the Mac app connection path", () => 
       apiRequests.length = 0;
       await page.goto(origins.fixture, { waitUntil: "domcontentloaded" });
       await waitForWritingChecks(page);
+      const worker = context.serviceWorkers()[0];
+      if (!worker) throw new Error("The extension background worker did not start");
+      await worker.evaluate(() => {
+        const originalNow = Date.now;
+        Date.now = () => originalNow() + 6_500;
+      });
       const field = page.locator("#sample");
       await field.focus();
       // The discovered engine address used to go stale seconds after typing
       // started, so every sentence check failed with "settings" while the
       // learner kept typing.
-      await page.waitForTimeout(6500);
       await field.pressSequentially(SAMPLE_TEXT, { delay: 12 });
       await expect(field).toHaveValue(SAMPLE_TEXT);
 

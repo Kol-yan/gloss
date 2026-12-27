@@ -96,7 +96,7 @@ describe("embedded (Mac app) local mode never asks the browser for a key", () =>
     expect(cloudAiAvailable(practiceOnly, false, "practice")).toBe(true);
     const html = renderToStaticMarkup(createElement(ServerKeysPanel, { aiTasks: practiceOnly.aiTasks }));
     expect(html).toContain("Check with AI:</strong> add a key in the gloss app");
-    expect(html).toContain("Practice:</strong> ready");
+    expect(html).toContain("Practice with AI:</strong> ready");
   });
 
   it("server /me status flags embedded local mode only when the engine is embedded", () => {

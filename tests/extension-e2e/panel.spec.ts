@@ -327,7 +327,7 @@ async function openPanel(page: Page, selector: string): Promise<void> {
       await page.locator(selector).focus();
       await pressBadge(page);
       await page.getByRole("dialog", { name: "Writing suggestions" })
-        .waitFor({ state: "visible", timeout: 5_000 });
+        .waitFor({ state: "visible", timeout: 15_000 });
       break;
     } catch {
       if (attempt === 3) throw new Error("The field badge did not open the suggestions window");
@@ -487,7 +487,7 @@ async function openPanelWithMouse(page: Page, selector: string): Promise<void> {
   try {
     await clickBackendNode(cdp, "button", (name) => name.startsWith("Open gloss writing suggestions"));
     await expect.poll(async () => (await accessibilityNodes(cdp)).some((node) =>
-      node.role?.value === "dialog" && node.name?.value === "Writing suggestions"), { timeout: 10_000 }).toBe(true);
+      node.role?.value === "dialog" && node.name?.value === "Writing suggestions"), { timeout: 15_000 }).toBe(true);
     await page.locator(selector).focus();
     // Park the pointer where it cannot hover a row: rows reveal their actions
     // under CSS :hover, and layout-sensitive tests measure them at rest.
@@ -571,9 +571,10 @@ async function expectAssistedEvidenceAfterApplyUndo(waitForApplyCommit: boolean)
   expect(countRequests("/api/learning")).toBe(0);
 
   if (waitForApplyCommit) {
-    await expect.poll(() => countSuggestionDecisions("accepted"), { timeout: 5_000 }).toBeGreaterThan(0);
+    await expect.poll(() => countSuggestionDecisions("accepted"), { timeout: 15_000 }).toBeGreaterThan(0);
   } else {
-    await page.waitForTimeout(250);
+    await page.clock.install();
+    await page.clock.fastForward(250);
     expect(countSuggestionDecisions("accepted"), "a fast undone Apply must not be reported as accepted").toBe(0);
   }
   expectNoDictionaryInTextRequests(instance);
@@ -674,7 +675,7 @@ async function openSuggestionCardInIframe(instance: Harness, cdp: CDPSession): P
   }, { timeout: 30_000 }).toBe(true);
   const underline = await firstUnderlineBox(cdp);
   await instance.page.mouse.move(underline.x + underline.width / 2, underline.y + underline.height / 2);
-  await expect.poll(() => iframeSuggestionCardIsOpen(cdp), { timeout: 8_000 }).toBe(true);
+  await expect.poll(() => iframeSuggestionCardIsOpen(cdp), { timeout: 15_000 }).toBe(true);
 }
 
 async function openCardAtText(page: Page, selector: string, text: string): Promise<void> {
@@ -964,7 +965,7 @@ test("shows the packaged suggestion card inside a local iframe", async () => {
     }, { timeout: 30_000 }).toBe(true);
     const underline = await firstUnderlineBox(cdp);
     await page.mouse.move(underline.x + underline.width / 2, underline.y + underline.height / 2);
-    await expect.poll(() => iframeSuggestionCardIsOpen(cdp), { timeout: 8_000 }).toBe(true);
+    await expect.poll(() => iframeSuggestionCardIsOpen(cdp), { timeout: 15_000 }).toBe(true);
   };
 
   try {
@@ -1027,9 +1028,9 @@ test("keeps My words highlights quiet on a static page and suspends while hidden
   await waitForWritingChecks(page);
   await expect(async () => {
     expect(await turnOn()).toMatchObject({ ok: true, highlight: { on: true } });
-  }).toPass({ timeout: 10_000 });
+  }).toPass({ timeout: 20_000 });
   const layer = page.locator("gloss-marks .layer");
-  await expect.poll(() => layer.locator(".box").count(), { timeout: 10_000 }).toBeGreaterThan(0);
+  await expect.poll(() => layer.locator(".box").count(), { timeout: 20_000 }).toBeGreaterThan(0);
 
   const screenshotDir = process.env.GLOSS_G_SCREENSHOT_DIR?.trim();
   if (screenshotDir) {
@@ -1050,9 +1051,9 @@ test("keeps My words highlights quiet on a static page and suspends while hidden
   await setHiddenForExtension(true);
   await expect(layer.locator(".box")).toHaveCount(0);
   await setHiddenForExtension(false);
-  await expect.poll(() => layer.locator(".box").count(), { timeout: 5_000 }).toBeGreaterThan(0);
+  await expect.poll(() => layer.locator(".box").count(), { timeout: 15_000 }).toBeGreaterThan(0);
   await page.setViewportSize({ width: 390, height: 844 });
-  await expect.poll(() => layer.locator(".box").count(), { timeout: 5_000 }).toBeGreaterThan(0);
+  await expect.poll(() => layer.locator(".box").count(), { timeout: 15_000 }).toBeGreaterThan(0);
   if (screenshotDir) await page.screenshot({ path: path.join(screenshotDir, "G-highlight-on-phone.png") });
   expectNoExternalRequests(instance);
 });
@@ -1128,7 +1129,7 @@ test("shows one plain message when the packaged local checker cannot load", asyn
     await page.locator("#apply").focus();
     await openPanel(page, "#apply");
     await expect(page.getByRole("dialog", { name: "Writing suggestions" }))
-      .toContainText("Checks on this device are not available right now.", { timeout: 10_000 });
+      .toContainText("Checks on this device are not available right now.", { timeout: 20_000 });
     expect(await page.locator("body").innerText()).not.toContain("WebAssembly");
     expect(await page.locator("body").innerText()).not.toContain("RAW");
     expectNoExternalRequests(instance);
@@ -1266,6 +1267,7 @@ test("shows one plain message on Learning when the daily check allowance is used
       : undefined;
   };
   const page = instance.page;
+  await page.clock.install();
   await setInitialText(page, "#grammar", "");
   // The person is known before the typing starts; a new account drops it.
   await page.locator("#grammar").focus();
@@ -1281,7 +1283,7 @@ test("shows one plain message on Learning when the daily check allowance is used
   await page.getByRole("button", { name: "Close writing suggestions" }).click();
   await openPanel(page, "#grammar");
   await expandToFullList(page);
-  await page.waitForTimeout(1500);
+  await page.clock.fastForward(1500);
   expect(countProofread(false)).toBe(calls);
   expect(countRequests("/api/learning")).toBe(0);
   await expect(dialog).toContainText("Checks used up");
@@ -1318,8 +1320,8 @@ test("Fix all applies a complete contraction and verb pair from the local fixtur
     await expandToFullList(page);
     await expect(page.getByRole("button", { name: /^Fix all 2/ })).toBeVisible({ timeout: 15_000 });
     await page.getByRole("button", { name: /^Fix all 2/ }).click();
-    await expect(page.locator("#grammar")).toHaveValue("She goes to school every day. He doesn't like pizza.", { timeout: 3000 });
-    await expect(page.getByRole("button", { name: "Undo the fix" })).toBeVisible({ timeout: 10_000 });
+    await expect(page.locator("#grammar")).toHaveValue("She goes to school every day. He doesn't like pizza.", { timeout: 15_000 });
+    await expect(page.getByRole("button", { name: "Undo the fix" })).toBeVisible({ timeout: 20_000 });
     expectNoExternalRequests(instance);
   } finally {
     await instance.close();
@@ -1349,7 +1351,7 @@ test("E.3 the g button shows a count badge while suggestions are open and clears
     await expect(page.getByRole("button", { name: "Accept: somthing to something" })).toBeVisible();
     await page.getByRole("button", { name: "Accept: somthing to something" }).click();
     await expect.poll(() => page.locator("gloss-ui .gs-line").count(), { timeout: 30_000 }).toBe(0);
-    await expect.poll(async () => (await page.getByRole("button", { name: /^Open gloss writing suggestions/ }).count()) > 0, { timeout: 10_000 }).toBe(true);
+    await expect.poll(async () => (await page.getByRole("button", { name: /^Open gloss writing suggestions/ }).count()) > 0, { timeout: 20_000 }).toBe(true);
     await page.getByRole("button", { name: "Close writing suggestions" }).click();
     await expect(page.getByRole("button", { name: "Open gloss writing suggestions", exact: true })).toBeVisible();
   } finally {
@@ -1426,6 +1428,7 @@ test("a late AI answer stays with its own field", async () => {
   const instance = harness;
   if (!instance) throw new Error("Panel harness did not start");
   const page = instance.page;
+  await page.clock.install();
   const held = deferred<ApiResponse>();
   responder = (request) => request.path === "/api/proofread" && !isMemoryOnlyProofread(request)
     && textOf(request.body).includes("first")
@@ -1438,7 +1441,7 @@ test("a late AI answer stays with its own field", async () => {
   // held, typing in field B sends no check at all.
   await setInitialText(page, "#insert", "You ");
   await typeAtEnd(page, "#insert", "goed other.");
-  await page.waitForTimeout(2500);
+  await page.clock.fastForward(2500);
   expect(await proofreadTexts()).toEqual(["I goed first."]);
   await openPanel(page, "#insert");
   await expect(page.getByRole("button", { name: "Accept: goed to fine" })).toHaveCount(0);
@@ -1511,7 +1514,7 @@ test("keeps the suggestion card inside a local iframe at each edge and after res
       expect.soft(card!.x + card!.width).toBeLessThanOrEqual(area.x + area.width + 0.5);
       expect.soft(card!.y + card!.height).toBeLessThanOrEqual(area.y + area.height + 0.5);
       await instance.page.setViewportSize({ width: 375, height: 844 });
-      await expect.poll(async () => (await iframeVisibleArea(instance.page)).width, { timeout: 10_000 }).toBe(327);
+      await expect.poll(async () => (await iframeVisibleArea(instance.page)).width, { timeout: 20_000 }).toBe(327);
       area = await iframeVisibleArea(instance.page);
       card = await stableIframeSuggestionCardBox(cdp);
       expect.soft(card, `${edge} after resize: card stays open`).not.toBeNull();

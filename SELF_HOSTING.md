@@ -23,7 +23,7 @@ cp .env.example .env.production
 | `OPENROUTER_API_KEY` | OpenRouter API key for the hosted fast tier (proofreading, sentence detection, practice tasks, translations and the review of open answers), funded by the operator. Without it those jobs answer that cloud checking is off; no other provider is used instead. |
 | `OPENROUTER_FAST_MODEL` | Optional hosted fast-tier text model from the local price table, or the supported `openai/gpt-oss-120b:floor` and `openai/gpt-oss-120b:nitro` routes; default `openai/gpt-oss-120b`. Unknown model IDs and unpriced presets are refused. The older name `OPENROUTER_PROOFREAD_MODEL` is read when this one is empty. |
 | `OPENROUTER_FAST_PRICE_IN_PER_M`, `OPENROUTER_FAST_PRICE_OUT_PER_M` | Optional USD-per-million input and output price overrides. Listed-model prices apply when omitted; each override must be at least its local table price. Price values do not enable an unknown model. |
-| `GLOSSY_KEY_SECRET` | Optional secret of at least 32 characters used to encrypt provider keys saved in AI Settings. If unset, gloss creates a random `.key-store-secret` file beside the database; keep that file with database backups. |
+| `GLOSSY_KEY_SECRET` | Secret of at least 32 characters used to encrypt provider keys saved in AI Settings. Set it in the server's environment and keep a separate backup of it. If unset, gloss uses a `.key-store-secret` file beside the database. |
 | `GLOSSY_PUBLIC_URL` | The address people open, for example `https://gloss.li`. Used for invite links and to accept form posts from your own site only. With an `https` address the session cookie is marked Secure. |
 | `TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET_KEY` | Cloudflare Turnstile widget keys. They matter only with `GLOSS_DEMO_ROUTES=true`, like the budget variables below. Both are required for guest enrollment in production; optional `TURNSTILE_ACTION` and `TURNSTILE_HOSTNAME` narrow the check. |
 | `GLOSS_DEMO_ROUTES` | Leave unset on a public site: `/onboarding`, `/editor`, `/practice`, `/words`, `/expressions`, `/settings` and `/join` redirect to `/` and guest enrollment is refused. Set `true` to bring the hosted demo back. A loopback server with `GLOSS_LOCAL_GUEST_ACCESS` and the desktop engine do not need it. API routes are not affected. |
@@ -141,9 +141,17 @@ derived answers, checked marks, dismissals and writing fragments in the
 running database and its journal after the server reports completion. Older
 backups and provider copies need their own retention policy.
 
-If provider keys are saved in AI Settings, back up `GLOSSY_KEY_SECRET` or the
-`.key-store-secret` file alongside the database. Without the matching secret,
-the saved keys cannot be decrypted after restore.
+If provider keys are saved in AI Settings, back up the encryption secret
+separately from the database, with separate access controls. Anyone who obtains
+both can read the saved provider keys. Keep `.key-store-secret` out of database
+archives and whole-directory backups that you share.
+
+If an existing server uses `.key-store-secret`, set `GLOSSY_KEY_SECRET` to the
+exact contents of that file in the server's private configuration. Restart and
+check that your existing provider still works before moving the file out of
+the data directory to its separate backup location. An unrelated new secret
+cannot read keys saved with the old one. A restore needs the matching secret.
+The Mac app keeps its provider keys in macOS Keychain.
 
 A consistent copy while the app is running, with `sqlite3` on the host:
 

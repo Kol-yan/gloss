@@ -3,7 +3,7 @@ import type { ModelRequestTelemetry } from "../usage/request-telemetry";
 import type { Reservation } from "./index";
 import { withBudgetedCall, type ProviderCallPolicy } from "./provider-request";
 import { getConfig, type AppConfig } from "../config";
-import { resolveByokTextRoute, resolveSpeechAccess, type ByokProvider, type ProviderAccess, type TextRoute } from "../models/access";
+import { resolveByokTextRoute, resolveSpeechAccess, resolveTextRoute, type ByokProvider, type ProviderAccess, type TextRoute } from "../models/access";
 import type { MetaChatInput } from "../models/meta";
 import { metaTranscribe, type MetaTranscribeInput } from "../models/meta-asr";
 import { openRouterTranscribe } from "../models/openrouter";
@@ -23,8 +23,8 @@ import { forgetPrivacyFailure, rememberCheckResult } from "../models/check-resul
 import { validateCustomAddress } from "../models/key-test";
 import { keyFingerprint } from "../models/provider-model-list";
 import { LOCAL_MODEL_TIMEOUT_MS, LOCAL_PROVIDER, localProblemOf, storedLocalRoute } from "../models/local-model";
-import { defaultTaskForRole, reportedTask } from "../models/roles";
-import { choiceForTask, hasSavedModelPreferences, readModelPreferences, type ModelTask } from "../models/settings";
+import { defaultTaskForRole, DICTATION_CLEANUP_ROLE, reportedTask } from "../models/roles";
+import { choiceForTask, hasSavedModelPreferences, readModelPreferences, type ModelChoice, type ModelTask } from "../models/settings";
 import { TextsForgottenError } from "../errors";
 
 export interface ModelCallReservationContext {
@@ -92,6 +92,7 @@ export async function chatWithRoute(
   try {
     return await invoke(selection.primary, "primary");
   } catch (error) {
+    if (budget.reservation.role === "dictation_cleanup" && input.signal?.aborted) throw error;
     const local = selection.primary.provider === LOCAL_PROVIDER && !(error instanceof ModelOutputError)
       ? localProblemOf(error) : null;
     if (!local && !isFallbackFailure(error)) throw error;
@@ -106,11 +107,34 @@ export async function chatWithRoute(
       logFallback(selection.task, selection.fallback.provider, fallbackReason(error));
       return result;
     } catch (fallbackError) {
+      if (budget.reservation.role === "dictation_cleanup" && input.signal?.aborted) throw fallbackError;
       if (fallbackError instanceof TextsForgottenError) throw fallbackError;
       if (localError) throw localError;
       throw pausedTaskError(selection.task, true, fallbackError, error);
     }
   }
+}
+
+export function selectDictationCleanupRoute(
+  access: ProviderAccess, config: AppConfig, db: DatabaseSync, model: ModelChoice | null,
+): RouteSelection {
+  const { tier } = DICTATION_CLEANUP_ROLE;
+  if (!access.apiKey || !model) {
+    return selectTextModelRoute(resolveTextRoute(access, config, tier, db),
+      "dictation_cleanup", access.apiKey ? "byok" : "hosted", db);
+  }
+  // A dedicated editing model can be the learner's only text connection.
+  // Resolve it directly and keep the saved Writing fallback.
+  const seed = resolveByokTextRoute(access.provider, model.model, tier, access.apiKey,
+    access.connections, access.learnerId);
+  const current = { ...seed, custom: access.custom, local: access.local };
+  const primary = routeForChoice(model, current, "writing", "writing", false, db);
+  if (!primary) throw new ModelNotConfiguredError("model_not_selected");
+  const backup = access.learnerId && !access.fromBrowser && hasSavedModelPreferences(access.learnerId, db)
+    ? readModelPreferences(access.learnerId, db).tasks.writing.fallback : undefined;
+  const fallback = backup && (backup.provider !== model.provider || backup.model !== model.model)
+    ? routeForChoice(backup, current, "writing", "writing", true, db) : undefined;
+  return { task: "writing", primary, ...(fallback ? { fallback } : {}) };
 }
 
 // A model that no private service runs is marked in the settings, in its own

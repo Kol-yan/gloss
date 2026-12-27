@@ -14,7 +14,7 @@ test.describe("G3 provider-key status lifecycle", () => {
 
       await page.getByRole("button", { name: "Forget key" }).click();
       await expect(ready).toHaveCount(0);
-      await expect(page.getByText("Add your provider key to continue this workspace.", { exact: true })).toBeVisible();
+      await expect(page.getByText("Add a provider key for AI checks and feedback.", { exact: true })).toBeVisible();
       await screenshot(page, testInfo, `G3-5-key-forgotten-${viewport.name}.png`);
     });
   }

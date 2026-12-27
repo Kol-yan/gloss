@@ -6,14 +6,15 @@ import {
 } from "@/shared/contracts";
 import { readBoundedJson } from "@/server/bounded-body";
 import { requireLearner } from "@/server/auth/request";
-import { errorResponse, jsonError, jsonOk, requestBodyErrorResponse } from "@/server/http";
-import { providerAccessForRequest } from "@/server/models/access";
+import { errorResponse, jsonOk, requestBodyErrorResponse } from "@/server/http";
 import { preparationAccess } from "@/server/practice/preparation-access";
 import {
   continuePracticePreparation,
   findActivePracticeSession,
   hasPreparationWork,
   preparePracticeSession,
+  practiceSessionReadiness,
+  startPracticeRound,
 } from "@/server/practice/sessions";
 
 export async function GET(request: Request) {
@@ -21,7 +22,7 @@ export async function GET(request: Request) {
     const learner = await requireLearner();
     const session = findActivePracticeSession(learner.id);
     if (session && hasPreparationWork(learner.id, session.sessionId)) {
-      const providerAccess = preparationAccess(learner, request, session.canStart);
+      const providerAccess = preparationAccess(learner, request);
       if (providerAccess) after(async () => continuePracticePreparation(learner.id, session.sessionId, providerAccess));
     }
     return jsonOk(PracticeSessionActiveResponse.parse({ session }));
@@ -39,12 +40,16 @@ export async function POST(request: Request) {
     } catch (error) {
       return requestBodyErrorResponse(error);
     }
-    const providerAccess = providerAccessForRequest(learner, request);
-    const readiness = PracticeSessionReadiness.parse(preparePracticeSession(learner, input, { providerAccess }));
-    if (readiness.status === "preparing" || (readiness.status === "ready" && readiness.ready < readiness.total)) {
+    const providerAccess = preparationAccess(learner, request);
+    const readiness = preparePracticeSession(learner, input, { providerAccess: providerAccess ?? undefined });
+    if (!providerAccess && readiness.status === "preparing") {
+      startPracticeRound(learner.id, readiness.sessionId, { preparing: false });
+      return jsonOk(PracticeSessionReadiness.parse(practiceSessionReadiness(learner.id, readiness.sessionId)));
+    }
+    if (providerAccess && (readiness.status === "preparing" || (readiness.status === "ready" && readiness.ready < readiness.total))) {
       after(async () => continuePracticePreparation(learner.id, readiness.sessionId, providerAccess));
     }
-    return jsonOk(readiness);
+    return jsonOk(PracticeSessionReadiness.parse(readiness));
   } catch (error) {
     return errorResponse(error);
   }

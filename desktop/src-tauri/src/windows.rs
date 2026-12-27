@@ -440,6 +440,8 @@ pub fn panel_visible(app: &AppHandle) -> bool {
 pub enum PanelFocus {
     Take,
     Keep,
+    /// The text-free result of a shortcut redirected to the extension.
+    BrowserNotice(u64),
 }
 
 /// Shows the panel next to the pointer, kept inside the screen's usable area.
@@ -459,33 +461,43 @@ pub fn show_panel(app: &AppHandle, focus: PanelFocus) {
     }
     match focus {
         PanelFocus::Keep => show_floating_without_activation(app, PANEL),
-        PanelFocus::Take => show_panel_with_focus(app),
+        PanelFocus::Take => show_panel_with_focus(app, None),
+        PanelFocus::BrowserNotice(generation) => show_panel_with_focus(app, Some(generation)),
     }
 }
 
 /// Shows the panel and gives it keyboard focus, without touching the app
 /// activation policy. The AppKit hook runs on the main thread.
-fn show_panel_with_focus(app: &AppHandle) {
+fn show_panel_with_focus(app: &AppHandle, browser_notice: Option<u64>) {
     let Some(window) = app.get_webview_window(PANEL) else { return };
     #[cfg(target_os = "macos")]
     {
         use objc2::MainThreadMarker;
         if MainThreadMarker::new().is_some() {
-            order_panel_with_focus(&window);
+            order_panel_with_focus(&window, browser_notice);
         } else {
-            let _ = app.run_on_main_thread(move || order_panel_with_focus(&window));
+            let _ = app.run_on_main_thread(move || order_panel_with_focus(&window, browser_notice));
         }
     }
     #[cfg(not(target_os = "macos"))]
     {
+        let _ = browser_notice;
         let _ = window.show();
         let _ = window.set_focus();
     }
 }
 
 #[cfg(target_os = "macos")]
-fn order_panel_with_focus(window: &tauri::WebviewWindow) {
-    if !browser_allows_window_order(window, PANEL) {
+fn order_panel_with_focus(window: &tauri::WebviewWindow, browser_notice: Option<u64>) {
+    // A queued handoff may open only its own text-free panel. Ordinary and
+    // compact windows still use the browser-ownership guard.
+    let can_order = match browser_notice {
+        Some(generation) => window
+            .try_state::<crate::state::AppState>()
+            .is_some_and(|state| crate::check::browser_notice_is_current(&state, generation)),
+        None => browser_allows_window_order(window, PANEL),
+    };
+    if !can_order {
         return;
     }
     let _ = window.show();
@@ -774,6 +786,12 @@ pub struct FirstRunView {
     section: &'static str,
     /// No provider is set up yet, so AI and dictation cannot work.
     needs_key: bool,
+    /// Where the steps go on; none once they are over.
+    step: Option<crate::first_run::Step>,
+    /// TextEdit can show the same check.
+    other_app: bool,
+    /// The key to hold for dictation; none while dictation cannot work.
+    dictation_key: Option<String>,
 }
 
 pub fn first_run_view(state: &crate::state::AppState) -> FirstRunView {
@@ -783,11 +801,14 @@ pub fn first_run_view(state: &crate::state::AppState) -> FirstRunView {
         per_app,
         section: crate::accessibility::section_name(per_app),
         needs_key: state.client.needs_provider_key(),
+        step: state.settings().first_run_step,
+        other_app: crate::first_run::checks_text_edit(&state.settings()),
+        dictation_key: crate::first_run::dictation_key(state),
     }
 }
 
-/// The provider keys were read: an open window can now offer to add one.
-pub fn first_run_keys_known(app: &AppHandle) {
+/// Something the steps depend on changed, such as the provider keys.
+pub fn emit_first_run_if_visible(app: &AppHandle) {
     if first_run_visible(app) {
         emit_first_run(app);
     }
@@ -880,6 +901,7 @@ pub fn close_regular_window(app: &AppHandle, label: &str) {
     if let Some(window) = app.get_webview_window(label) {
         let _ = window.hide();
         if label == FIRST_RUN {
+            crate::first_run::window_closed(&app.state::<crate::state::AppState>());
             let _ = window.destroy();
         }
     }

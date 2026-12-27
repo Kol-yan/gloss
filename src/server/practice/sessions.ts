@@ -727,11 +727,12 @@ function readItemPlan(db: DatabaseSync, learnerId: string, item: ItemRow, ids: P
 // for the learner's own words and always fits.
 function buildStandIn(
   db: DatabaseSync, learnerId: string, item: ItemRow, ids: PracticeFailureIds, suppressDerivedHints: boolean,
+  preferChoice = false,
 ): StoredExercise {
   const { requestedTaskType, lastTaskType, common } = readItemPlan(db, learnerId, item, ids);
   const expressionId = String(item.expression_id);
   const data = readPracticeWordData(db, learnerId, expressionId, common.word, common.meaning, ids);
-  const tasks = standInTasks({ expressionId, target: common.word, meaning: common.meaning, taskType: requestedTaskType, lastTaskType });
+  const tasks = standInTasks({ expressionId, target: common.word, meaning: common.meaning, taskType: requestedTaskType, lastTaskType, preferChoice });
   for (const [index, { taskType, exercise }] of tasks.entries()) {
     try {
       return validateAndStoreExercise({
@@ -748,7 +749,7 @@ function buildStandIn(
 // Gives the learner's next word a stand-in task now. The worker that still
 // prepares the word finds its lease gone and changes nothing; what it wrote to
 // the pool serves a later round.
-function issueStandIn(learnerId: string, sessionId: string, deps: ServerDeps = {}): void {
+function issueStandIn(learnerId: string, sessionId: string, preferChoice: boolean, deps: ServerDeps): void {
   const db = deps.db ?? getDb();
   immediate((tx) => {
     const session = getSession(tx, learnerId, sessionId);
@@ -760,8 +761,8 @@ function issueStandIn(learnerId: string, sessionId: string, deps: ServerDeps = {
     const ids = { sessionId, itemId: String(item.id) };
     let stored: StoredExercise | null = null;
     try {
-      stored = buildStandIn(tx, learnerId, item, ids, false);
-      logPracticeRejection("stand_in_used", { taskType: String(item.task_type), reasons: ["not_ready_in_time"] }, ids);
+      stored = buildStandIn(tx, learnerId, item, ids, false, preferChoice);
+      logPracticeRejection("stand_in_used", { taskType: String(item.task_type), reasons: [preferChoice ? "no_practice_model" : "not_ready_in_time"] }, ids);
     } catch (error) {
       logPracticeFailure("stand_in", error, ids);
       if (isDatabaseError(error)) throw error;
@@ -775,14 +776,15 @@ function issueStandIn(learnerId: string, sessionId: string, deps: ServerDeps = {
   }, db);
 }
 
-// The start screen polls readiness. When the first task is late, it gets a
-// stand-in, so a round starts whatever the provider does.
-export function startOverdueRound(learnerId: string, sessionId: string, deps: ServerDeps = {}): void {
+// Give the first task time to arrive only when this request can prepare it.
+export function startPracticeRound(
+  learnerId: string, sessionId: string, options: { preparing: boolean }, deps: ServerDeps = {},
+): void {
   const db = deps.db ?? getDb();
   const session = getSession(db, learnerId, sessionId);
   if (session.status !== "preparing") return;
-  if ((deps.now ?? new Date()).getTime() - Date.parse(String(session.created_at)) < FIRST_TASK_WAIT_MS) return;
-  issueStandIn(learnerId, sessionId, { ...deps, db });
+  if (options.preparing && (deps.now ?? new Date()).getTime() - Date.parse(String(session.created_at)) < FIRST_TASK_WAIT_MS) return;
+  issueStandIn(learnerId, sessionId, !options.preparing, { ...deps, db });
 }
 
 // The learner's next task: the prepared one when it is ready in time, else a
@@ -805,7 +807,7 @@ export async function waitForPracticeExercise(
     next = nextPracticeExercise(learnerId, sessionId, { ...deps, db });
   }
   if (next.status !== "waiting") return next;
-  issueStandIn(learnerId, sessionId, { ...deps, db });
+  issueStandIn(learnerId, sessionId, !options.preparing, { ...deps, db });
   return nextPracticeExercise(learnerId, sessionId, { ...deps, db });
 }
 

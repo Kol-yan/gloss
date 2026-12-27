@@ -81,6 +81,9 @@ pub struct PanelSession {
     view: PanelView,
     focus: Option<FocusedApp>,
     result: Option<CheckResult>,
+    // An explicit shortcut can show a text-free handoff message even when
+    // the extension owns the source. Keep the source for focus restoration.
+    browser_notice: bool,
 }
 
 pub fn view(state: &AppState) -> PanelView {
@@ -101,12 +104,18 @@ pub(crate) fn panel_source_owned(state: &AppState) -> bool {
 }
 
 #[cfg(target_os = "macos")]
+pub(crate) fn browser_notice_is_current(state: &AppState, generation: u64) -> bool {
+    let panel = lock(&state.panel);
+    panel.generation == generation && panel.browser_notice
+}
+
+#[cfg(target_os = "macos")]
 pub(crate) fn browser_ownership_changed(app: &AppHandle, pid: i32) {
     crate::auto_check::runtime::browser_ownership_changed(pid);
     let state = app.state::<AppState>();
     let source = FocusedApp { pid };
     let mut panel = lock(&state.panel);
-    if panel.focus != Some(source) || !state.platform.writing_app_owned(source) {
+    if panel.browser_notice || panel.focus != Some(source) || !state.platform.writing_app_owned(source) {
         return;
     }
     panel.focus = None;
@@ -746,6 +755,7 @@ fn next_generation(state: &AppState, focus: Option<FocusedApp>) -> u64 {
     let mut panel = lock(&state.panel);
     panel.generation += 1;
     panel.focus = focus;
+    panel.browser_notice = false;
     // The field of the previous check is no longer needed; releasing it lets
     // the focused element go too.
     if let Some(result) = panel.result.take()
@@ -756,11 +766,39 @@ fn next_generation(state: &AppState, focus: Option<FocusedApp>) -> u64 {
     panel.generation
 }
 
+fn manual_browser_notice(state: &AppState, generation: u64, source: Option<FocusedApp>) -> Option<PanelView> {
+    let source = source?;
+    if !state.platform.writing_app_owned(source) && !state.platform.writing_focus_owned() {
+        return None;
+    }
+    let mut panel = lock(&state.panel);
+    if panel.generation != generation || panel.focus != Some(source) {
+        return None;
+    }
+    let view = PanelView::Notice {
+        title: "The browser extension handles checks".into(),
+        detail: "Use the gloss extension to check writing on this page.".into(),
+        action: None,
+    };
+    panel.browser_notice = true;
+    panel.view = view.clone();
+    Some(view)
+}
+
 fn run(app: AppHandle, generation: u64, source_app: Option<FocusedApp>) {
     let state = app.state::<AppState>();
     let key = shortcuts::label(&state.settings().check_shortcut);
     let source_allowed = || !source_app.is_some_and(|app| state.platform.writing_app_owned(app));
+    let show_browser_notice = || {
+        if state.platform.focused_app() == source_app
+            && let Some(view) = manual_browser_notice(&state, generation, source_app)
+        {
+            let _ = app.emit_to("panel", "panel", view);
+            windows::show_panel(&app, windows::PanelFocus::BrowserNotice(generation));
+        }
+    };
     if !source_allowed() {
+        show_browser_notice();
         return;
     }
     // Asked first: in an app macOS keeps gloss out of, every read below only
@@ -770,6 +808,9 @@ fn run(app: AppHandle, generation: u64, source_app: Option<FocusedApp>) {
         return;
     }
     if !state.platform.writing_access_allowed() {
+        // A marker can own the focus even without a live browser link.
+        // Other privacy denials stay silent here.
+        show_browser_notice();
         return;
     }
 
@@ -785,13 +826,12 @@ fn run(app: AppHandle, generation: u64, source_app: Option<FocusedApp>) {
         return;
     };
 
-    // An explicit check stands aside too when the browser extension owns the
-    // focused field: no read, no send, no panel.
     // The field is read first: its selection is the checked text when the
     // app exposes it, and Apply writes back into the same element.
     let field = state.platform.focused_writing_field();
     let captured = selection::capture(state.platform.as_ref(), field.as_ref());
     if !source_allowed() || !state.platform.writing_access_allowed() {
+        show_browser_notice();
         return;
     }
     let captured = match captured {
@@ -957,6 +997,7 @@ fn set_view(app: &AppHandle, generation: u64, view: PanelView) -> bool {
         if panel.generation != generation || panel.focus.is_some_and(|app| state.platform.writing_app_owned(app)) {
             return false;
         }
+        panel.browser_notice = false;
         panel.view = view.clone();
     }
     let _ = app.emit_to("panel", "panel", view);
@@ -1263,6 +1304,7 @@ fn end_session(state: &AppState) {
 fn reset_panel(state: &AppState, panel: &mut PanelSession) {
     panel.generation += 1;
     panel.view = PanelView::Idle;
+    panel.browser_notice = false;
     if let Some(result) = panel.result.take()
         && let Source::Field { field, .. } = result.source
     {

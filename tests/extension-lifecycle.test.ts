@@ -157,6 +157,7 @@ class PopupElement {
 
   replaceChildren(...children: unknown[]): void {
     this.children = children;
+    this.textContent = children.filter((child) => typeof child === "string").join("");
   }
 
   append(...children: unknown[]): void {
@@ -183,6 +184,8 @@ function createPopupHarness(
   initiallyOff: boolean,
   offSites = initiallyOff ? ["site.invalid"] : [],
   status: { ok: boolean; error?: string; checks?: { limit: number; used: number } } = { ok: true, checks: { limit: 30, used: 0 } },
+  pausedHere = false,
+  checksEnabled = true,
 ) {
   const elements = new Map<string, PopupElement>();
   for (const id of [
@@ -191,7 +194,13 @@ function createPopupHarness(
     "browser-checks", "browser-checks-status", "version",
   ]) elements.set(id, new PopupElement());
   const createdButtons: PopupButton[] = [];
-  let currentChecks = { on: !initiallyOff, offHere: initiallyOff, pausedHere: false, globalOff: false, isApp: false };
+  let currentChecks = {
+    on: !initiallyOff && !pausedHere && checksEnabled,
+    offHere: initiallyOff,
+    pausedHere,
+    globalOff: !checksEnabled,
+    isApp: false,
+  };
   const page = {
     ok: true,
     host: "site.invalid",
@@ -199,7 +208,7 @@ function createPopupHarness(
     highlight: { on: false },
     editor: null,
   };
-  const stored = { ...DEFAULT_SETTINGS, checksOffSites: offSites };
+  const stored = { ...DEFAULT_SETTINGS, checksEnabled, checksOffSites: offSites };
   const save = deferred<{ ok: boolean; settings?: ReturnType<typeof readSettings>; error?: string }>();
   const saved: unknown[] = [];
   const extension = {
@@ -394,7 +403,7 @@ describe("extension lifecycle boundaries", () => {
   ])("keeps the previous site buttons after a rejected background write while $label", async ({ initiallyOff }) => {
     const popup = await createPopupHarness(initiallyOff);
     const before = popup.siteButtons().map((button) => button.textContent);
-    expect(before).toContain(initiallyOff ? "Turn on on site.invalid" : "Turn off on site.invalid");
+    expect(before).toContain(initiallyOff ? "Turn checks on for site.invalid" : "Turn off on site.invalid");
 
     const clicking = popup.buttonByText(before[0])?.click();
     await turn();
@@ -423,7 +432,9 @@ describe("extension lifecycle boundaries", () => {
     popup.setChecks({ on: false, offHere: true, pausedHere: false, globalOff: false, isApp: false });
     await clicking;
 
-    expect(popup.siteButtons().map((button) => button.textContent)).toEqual(["Turn on on site.invalid"]);
+    expect(popup.checksStatus.textContent)
+      .toBe("Writing checks are off on this site in both the extension and the Mac app.");
+    expect(popup.siteButtons().map((button) => button.textContent)).toEqual(["Turn checks on for site.invalid"]);
   });
 
   it("pauses checks for one hour from the toolbar window", async () => {
@@ -439,7 +450,30 @@ describe("extension lifecycle boundaries", () => {
     popup.setChecks({ on: false, offHere: false, pausedHere: true, globalOff: false, isApp: false });
     await clicking;
 
-    expect(popup.siteButtons().map((button) => button.textContent)).toEqual(["Turn on on site.invalid"]);
+    expect(popup.checksStatus.textContent)
+      .toBe("Writing checks are paused on this site in both the extension and the Mac app. They resume automatically.");
+    expect(popup.siteButtons().map((button) => button.textContent)).toEqual(["Turn checks on for site.invalid"]);
+  });
+
+  it("uses the site pause removal write when checks are turned back on", async () => {
+    const popup = await createPopupHarness(false, [], undefined, true);
+    const clicking = popup.buttonByText("Turn checks on for site.invalid")?.click();
+    await turn();
+
+    expect(popup.saved).toHaveLength(1);
+    expect(popup.saved[0]).toMatchObject({
+      type: "settings.write",
+      patch: { checksPauseSite: { host: "site.invalid", hours: 0 } },
+    });
+    popup.setChecks({ on: true, offHere: false, pausedHere: false, globalOff: false, isApp: false });
+    popup.save.resolve({ ok: true, settings: readSettings({ ...DEFAULT_SETTINGS }) });
+    await clicking;
+  });
+
+  it("does not describe a site exception as active while browser checks are off", async () => {
+    const popup = await createPopupHarness(true, ["site.invalid"], undefined, false, false);
+
+    expect(popup.checksStatus.textContent).toBe("Writing checks are off in this browser.");
   });
 
   it("shows a visible refusal when a new site would exceed the 500-site limit", async () => {

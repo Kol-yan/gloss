@@ -414,8 +414,16 @@ fn start_worker(app: &AppHandle, generation: u64, cancellation: Arc<AtomicBool>,
 
     // Capture the target before guest/session validation or any stream request.
     let source_app = state.platform.focused_app();
-    let decision = selection::capture_delivery_decision(state.platform.as_ref());
-    if let Err(reason) = &decision {
+    // The first launch has a field of gloss's own; it takes the words itself.
+    let into_first_run = crate::first_run::takes_dictation(app);
+    let decision = if into_first_run {
+        Err(selection::NoTarget::OwnApp)
+    } else {
+        selection::capture_delivery_decision(state.platform.as_ref())
+    };
+    if let Err(reason) = &decision
+        && !into_first_run
+    {
         // Kind of reason and app name only, never field text.
         let app_name =
             source_app.and_then(|source| state.platform.app_name(source)).unwrap_or_else(|| "unknown".into());
@@ -455,6 +463,7 @@ fn start_worker(app: &AppHandle, generation: u64, cancellation: Arc<AtomicBool>,
     trace.step(match target.as_ref() {
         Some(target) if target.presentation_anchor().is_some() => "target: field with frame",
         Some(_) => "target: app without a readable field",
+        None if into_first_run => "target: the field of the first launch",
         None => "target: none, copy only",
     });
     let mut sink = AppStreamSink {
@@ -462,6 +471,7 @@ fn start_worker(app: &AppHandle, generation: u64, cancellation: Arc<AtomicBool>,
         generation,
         cancellation: cancellation.clone(),
         target,
+        into_first_run,
         ui,
         trace: trace.clone(),
     };
@@ -889,6 +899,8 @@ struct AppStreamSink {
     generation: u64,
     cancellation: Arc<AtomicBool>,
     target: Option<DeliveryTarget>,
+    /// The words belong into the field of the first launch.
+    into_first_run: bool,
     ui: IslandState,
     trace: Arc<DictationTrace>,
 }
@@ -961,15 +973,21 @@ impl runtime::StreamSink for AppStreamSink {
         let state = self.app.state::<AppState>();
         // Before the paste: the reader can see the new text at once.
         *lock(&SPOKEN) = Some((text.to_owned(), Instant::now()));
-        let outcome = selection::deliver_to_target_cancellable(
-            state.platform.as_ref(),
-            self.target.as_ref(),
-            text,
-            Some(&self.cancellation),
-        );
+        let shown_here = self.into_first_run && crate::first_run::insert_words(&self.app, text);
+        let outcome = if shown_here {
+            DeliveryOutcome::Inserted
+        } else {
+            selection::deliver_to_target_cancellable(
+                state.platform.as_ref(),
+                self.target.as_ref(),
+                text,
+                Some(&self.cancellation),
+            )
+        };
         let route = match self.target.as_ref() {
             Some(target) if target.presentation_anchor().is_some() => "paste into the focused field",
             Some(_) => "paste into the app",
+            None if shown_here => "the field of the first launch",
             None => "copy only",
         };
         self.trace.step(&delivery_line(route, &outcome));

@@ -138,7 +138,7 @@ export function browserKeyRouteAccess(learnerId: string, db: DatabaseSync = getD
 }
 
 export function providerAccessForLearner(
-  learner: Learner,
+  learner: Pick<Learner, "id">,
   options: KeyStoreOptions = {},
 ): ProviderAccess {
   // Only sealed keys belonging to this learner; a key that comes with the

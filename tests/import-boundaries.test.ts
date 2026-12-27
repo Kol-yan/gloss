@@ -1,9 +1,13 @@
 import path from "node:path";
 import { ESLint } from "eslint";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 const RULE = "import/no-restricted-paths";
 const eslint = new ESLint();
+
+// ESLint's first lintText call initializes its parser and config on this shared
+// test machine; the boundary assertions do not depend on that startup time.
+vi.setConfig({ testTimeout: 30_000 });
 
 async function violations(filePath: string, code: string): Promise<number> {
   const [result] = await eslint.lintText(code, { filePath: path.resolve(filePath) });

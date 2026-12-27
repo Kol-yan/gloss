@@ -98,6 +98,8 @@ describe("GET /api/health", () => {
         "0050_reservation_outcome.sql",
         "0051_learner_day.sql",
         "0052_private_text.sql",
+        "0053_dictation_editing.sql",
+        "0054_dictation_history.sql",
     ]);
   });
 

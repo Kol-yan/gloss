@@ -241,7 +241,7 @@ test("an engine without keys sends the browser to the Mac app and never asks for
   await shot("practice-without-key-mac-engine");
 
   await page.goto("/settings");
-  await expect(page.getByText("Practice: add a key in the gloss app")).toBeVisible();
+  await expect(page.getByText("Practice with AI: add a key in the gloss app")).toBeVisible();
   await asksForNoKey();
   await shot("settings-keys-in-mac-app");
   expect(sentKeys).toEqual([]);

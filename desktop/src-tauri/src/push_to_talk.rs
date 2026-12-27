@@ -397,7 +397,7 @@ mod macos {
                 }
                 if super::target().is_some()
                     && key_event_is_modifier_chord(super::target_down(), keycode)
-                    && !own_window_focused(app)
+                    && !dictation_stays_out(app)
                 {
                     super::dictation::on_chord(app);
                 }
@@ -422,7 +422,7 @@ mod macos {
         if target == Some(keycode) {
             log::info!("[gloss] dictation key event: down {key_down}, flags {flags:#x}, {transition:?}");
         }
-        let own_window = own_window_focused(app);
+        let own_window = dictation_stays_out(app);
         if matches!(transition, Transition::Pressed) {
             log::info!("[gloss] dictation key pressed: target keycode {target:?}");
         }
@@ -442,8 +442,11 @@ mod macos {
         }
     }
 
-    fn own_window_focused(app: &AppHandle) -> bool {
+    /// One of gloss's own windows has the keyboard. Only the field of the
+    /// first launch that waits for spoken words is meant for dictation.
+    fn dictation_stays_out(app: &AppHandle) -> bool {
         app.webview_windows().values().any(|window| window.is_focused().unwrap_or(false))
+            && !crate::first_run::takes_dictation(app)
     }
 
     fn cancel_for_power_transition() {

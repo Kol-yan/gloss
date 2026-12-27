@@ -14,10 +14,14 @@ pub mod overlay;
 pub mod panel;
 pub mod privacy_gate;
 #[cfg(target_os = "macos")]
+mod text_edit;
+#[cfg(target_os = "macos")]
 pub(crate) mod window_list;
 pub mod writing_guard;
 #[cfg(target_os = "macos")]
 pub(crate) use macos::{bundle_id, text_geometry};
+#[cfg(target_os = "macos")]
+pub(crate) use text_edit::new_text_edit_document;
 #[cfg(not(target_os = "macos"))]
 mod portable;
 
@@ -194,6 +198,12 @@ pub trait Platform: Send + Sync {
     /// Accessibility, so it is safe while gloss's own window holds the key
     /// and for retained sources whose browser is no longer frontmost.
     fn writing_app_owned(&self, _app: FocusedApp) -> bool {
+        false
+    }
+
+    /// Whether the current writing focus has the extension marker, after
+    /// the privacy gate. Used only to explain a denied explicit check.
+    fn writing_focus_owned(&self) -> bool {
         false
     }
 

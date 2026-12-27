@@ -31,7 +31,7 @@ import { POST as audioRoute } from "@/app/api/speech/stream/[sessionId]/audio/ro
 import { GET as eventsRoute } from "@/app/api/speech/stream/[sessionId]/events/route";
 import { POST as stopRoute } from "@/app/api/speech/stream/[sessionId]/stop/route";
 import { POST as cancelRoute } from "@/app/api/speech/stream/[sessionId]/cancel/route";
-import { db, installApp, login, seedExpression, session } from "./helpers/app";
+import { db, fetchMock, installApp, login, seedExpression, session } from "./helpers/app";
 import { openMetaRealtimeSession } from "@/server/models/meta-realtime-asr";
 import { vercelRealtimeSpeechProvider } from "@/server/models/vercel-realtime-asr";
 import { sonioxRealtimeSpeechProvider } from "@/server/models/soniox-realtime-asr";
@@ -410,6 +410,47 @@ describe("realtime speech stream bridge", () => {
     expect(sockets).toHaveLength(0);
     expect(db().prepare("SELECT COUNT(*) AS count FROM usage_reservations WHERE learner_id = ?").get(hosted.learner.id))
       .toMatchObject({ count: 0 });
+  });
+
+  it("edits a live own-key transcript with the Writing model", async () => {
+    const byok = createByokSession({ db: db() });
+    session.cookie = byok.sessionToken;
+    const { saveProviderKey } = await import("@/server/models/key-store");
+    saveProviderKey(byok.learner.id, "soniox", "soniox-live-test-credential", {}, { db: db() });
+    saveProviderKey(byok.learner.id, "groq", "groq-writing-test-credential", {}, { db: db() });
+    const preferences = defaultModelPreferences();
+    preferences.tasks.dictation.primary = { provider: "soniox", model: "stt-rt-v6" };
+    preferences.tasks.writing.primary = { provider: "groq", model: "openai/gpt-oss-20b" };
+    saveModelPreferences(byok.learner.id, preferences, { db: db() });
+    const rawText = "we should leave before sunset";
+    const text = "We should leave before sunset.";
+    installSpeechStreamTestRuntime({
+      openProvider: async (_selection, input) => ({
+        extendCoverage() {},
+        async sendAudio() {},
+        async endStream() {
+          input.onEvent({ type: "transcript", transcript: rawText, final: true });
+          input.onEvent({ type: "closed", code: 1000 });
+        },
+        close() {},
+      }),
+    });
+    fetchMock.mockResolvedValueOnce(Response.json({
+      choices: [{ message: { content: JSON.stringify({ text }) } }],
+    }));
+    const response = await start();
+    expect(response.status).toBe(201);
+    const { sessionId } = await response.json();
+    expect((await sendAudio(sessionId, 0, new Uint8Array(3_200))).status).toBe(202);
+    expect((await stop(sessionId, 0)).status).toBe(202);
+    await vi.waitFor(async () => {
+      const { events } = await (await poll(sessionId)).json();
+      expect(events.at(-1)?.type).toBe("Final");
+    });
+    const { events } = await (await poll(sessionId)).json();
+    expect(events.at(-1)).toMatchObject({ type: "Final", text, rawText, cleaned: true });
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(fetchMock.mock.calls[0][0]).toBe("https://api.groq.com/openai/v1/chat/completions");
   });
 
   it.each([
@@ -1032,12 +1073,14 @@ describe("realtime speech stream bridge", () => {
 
   it("rechecks owner funding expiry before sending another paid audio frame", async () => {
     const previous = process.env.OWNER_FUNDED_UNTIL;
-    process.env.OWNER_FUNDED_UNTIL = new Date(Date.now() + 250).toISOString();
+    const now = Date.now();
+    vi.useFakeTimers({ now, toFake: ["Date"] });
+    process.env.OWNER_FUNDED_UNTIL = new Date(now + 250).toISOString();
     try {
       const { learner } = login("owner");
       const response = await start(startInput({ maxDurationSeconds: 1800 }));
       const { sessionId } = await response.json();
-      await new Promise((resolve) => setTimeout(resolve, 275));
+      vi.setSystemTime(now + 251);
       const expired = await sendAudio(sessionId, 0, new Uint8Array(1024));
       expect(expired.status).toBe(503);
       expect(sockets[0]!.sent.filter((item) => typeof item !== "string")).toHaveLength(0);
@@ -1045,6 +1088,7 @@ describe("realtime speech stream bridge", () => {
         expect.objectContaining({ units: 10, status: "settled", max_cost_micros: 625 }),
       ]);
     } finally {
+      vi.useRealTimers();
       if (previous === undefined) delete process.env.OWNER_FUNDED_UNTIL;
       else process.env.OWNER_FUNDED_UNTIL = previous;
     }
@@ -1314,7 +1358,7 @@ describe("realtime speech stream bridge", () => {
     expect(db().prepare("SELECT COUNT(*) AS n FROM evidence_events WHERE learner_id = ?").get(learner.id)).toEqual({ n: 0 });
   });
 
-  it("counts only learned words in both texts, once per UTC day, and none for other languages", async () => {
+  it("counts learned words from the raw transcript once per day and never from the edited text", async () => {
     const tasks: AfterResponseTask[] = [];
     installAfterResponseForTests((task) => tasks.push(task));
     const { learner } = login("owner");
@@ -1336,11 +1380,12 @@ describe("realtime speech stream bridge", () => {
       type: "Final",
       rawText: transcript,
       text: "We need to move the meeting with a follow-up.",
-      countedWords: [{ word: "meeting", useCount: 1 }],
+      countedWords: [{ word: "meeting", useCount: 1 }, { word: "deadline", useCount: 1 }],
     });
-    expect(db().prepare("SELECT word_id, kind FROM word_use_events WHERE learner_id = ?").all(learner.id)).toEqual([
+    expect(db().prepare("SELECT word_id, kind FROM word_use_events WHERE learner_id = ?").all(learner.id)).toEqual(expect.arrayContaining([
       { word_id: meeting, kind: "independent_speaking" },
-    ]);
+      { word_id: deadline, kind: "independent_speaking" },
+    ]));
     await tasks.shift()!();
 
     const secondStart = await start(startInput({ maxDurationSeconds: 1800 }));
@@ -1351,7 +1396,7 @@ describe("realtime speech stream bridge", () => {
     await waitFor(() => sockets[1]!.readyState === 3);
     const second = await (await poll(secondSession.sessionId)).json();
     expect(second.events.at(-1)).toMatchObject({ type: "Final", countedWords: [] });
-    expect(db().prepare("SELECT COUNT(*) AS n FROM word_use_events WHERE learner_id = ?").get(learner.id)).toEqual({ n: 1 });
+    expect(db().prepare("SELECT COUNT(*) AS n FROM word_use_events WHERE learner_id = ?").get(learner.id)).toEqual({ n: 2 });
     await tasks.shift()!();
 
     plan.finalText = "hola necesito mover la reunion";
@@ -1364,8 +1409,8 @@ describe("realtime speech stream bridge", () => {
     await waitFor(() => sockets[2]!.readyState === 3);
     const third = await (await poll(thirdSession.sessionId)).json();
     expect(third.events.at(-1)).toMatchObject({ type: "Final", countedWords: [] });
-    expect(db().prepare("SELECT COUNT(*) AS n FROM word_use_events WHERE learner_id = ?").get(learner.id)).toEqual({ n: 1 });
-    expect(db().prepare("SELECT COUNT(*) AS n FROM word_use_events WHERE word_id IN (?, ?)").get(deadline, addedOnly)).toEqual({ n: 0 });
+    expect(db().prepare("SELECT COUNT(*) AS n FROM word_use_events WHERE learner_id = ?").get(learner.id)).toEqual({ n: 2 });
+    expect(db().prepare("SELECT COUNT(*) AS n FROM word_use_events WHERE word_id = ?").get(addedOnly)).toEqual({ n: 0 });
     await tasks.shift()!();
   });
 

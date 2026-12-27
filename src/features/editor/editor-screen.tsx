@@ -647,12 +647,12 @@ export function EditorScreen({
     return () => document.removeEventListener("keydown", onKeyDown);
   }, [sheetModal, closeSheet]);
 
-  const handleChange = (raw: string, composing: boolean) => {
+  const handleChange = (raw: string, composing: boolean, assisted?: WritingRange) => {
     composingRef.current = composing;
     // Kept before the text is drawn: if drawing it fails, it is not lost.
     if (draftOwner && draftFor.current === draftOwner) saveDraft(draftOwner, raw);
     // Normalizing mid-composition would fight the input method.
-    dispatch({ type: "edit", text: composing ? raw : normalizeText(raw) });
+    dispatch({ type: "edit", text: composing ? raw : normalizeText(raw), assisted });
     setPopover(null);
     setCheckedClean(false);
     setSampleNotice("");
@@ -679,14 +679,17 @@ export function EditorScreen({
     const at = surfaceRef.current?.caret() ?? text.length;
     const before = text.slice(0, at);
     const after = text.slice(at);
-    const lead = before && !/\s$/.test(before) ? " " : "";
-    const trail = after && !/^\s/.test(after) ? " " : "";
-    const insert = lead + spoken.trim() + trail;
+    const formatted = normalizeText(spoken);
+    const lead = before && !/\s$/.test(before) && !/^\s/.test(formatted) ? " " : "";
+    const trail = after && !/^\s/.test(after) && !/\s$/.test(formatted) ? " " : "";
+    const insert = lead + formatted + trail;
     textChange.current = { spoken };
     const next = (before + insert + after).slice(0, MAX_TEXT_LENGTH);
     const caret = Math.min(before.length + insert.length - trail.length, next.length);
     pendingCaret.current = keepFocus ? { position: caret, source } : null;
-    handleChange(next, false);
+    // Speaking credit comes from the server's raw transcript, even if this
+    // edit introduced words that match the learner's writing targets.
+    handleChange(next, false, { start: at + lead.length, end: caret });
   };
 
   const apply = (id: string, replacement?: string) => {

@@ -30,6 +30,9 @@ await mkdir(runtimeDir, { recursive: true });
 await cp(standaloneDir, stagedServerDir, { recursive: true });
 await cp(path.join(repoDir, ".next", "static"), path.join(stagedServerDir, ".next", "static"), { recursive: true });
 await cp(path.join(repoDir, "public"), path.join(stagedServerDir, "public"), { recursive: true });
+for (const notice of ["LICENSE", "THIRD_PARTY_NOTICES.md"]) {
+  await copyFile(path.join(repoDir, notice), path.join(outputDir, notice));
+}
 await stageNodeRuntime(runtimeDir, target);
 if (target.platform === "darwin") await signMacRuntime(runtimeDir, stagedServerDir);
 await writeFile(path.join(outputDir, "engine-version.txt"), `${nodeVersion}\n${await hashTree(stagedServerDir)}\n`, "utf8");

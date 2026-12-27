@@ -100,11 +100,12 @@ for (const [name, viewport] of [
     }
     await shoot(page, `extension-translate-grown-${name}`);
 
+    await page.clock.install();
     await page.locator("#search").focus();
     await page.keyboard.type("He buyed a apple.");
     await expect(badge).toHaveCount(0);
     // Underlines of the field before stay; the input gets none of its own.
-    await page.waitForTimeout(1_500);
+    await page.clock.fastForward(1_500);
     const search = (await page.locator("#search").boundingBox())!;
     for (const line of await lines.all()) expect(apart(search, (await line.boundingBox())!)).toBe(true);
     await shoot(page, `extension-search-input-${name}`);

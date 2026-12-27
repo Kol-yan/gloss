@@ -9,12 +9,13 @@ test("pasted code is not checked and costs nothing", async ({ page }) => {
     if (!body.memoryOnly) sent.push(body.text ?? request.url());
   });
   await joinAsNewLearner(page);
+  await page.clock.install();
   const editor = page.getByRole("textbox", { name: "Your text" });
   const rail = page.getByRole("complementary", { name: "Suggestions" });
   for (const text of [PYTHON_SCRIPT, `${RUSSIAN_ASK}\n${PYTHON_SCRIPT}`]) {
     await editor.fill(text);
     // Longer than the pause before a check, an unfinished sentence included.
-    await page.waitForTimeout(6_000);
+    await page.clock.fastForward(6_000);
     expect(sent).toEqual([]);
     await expect(rail.getByRole("button", { name: /Fix all/ })).toHaveCount(0);
   }

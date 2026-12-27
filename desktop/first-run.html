@@ -22,7 +22,13 @@
       <p id="access-problem" class="row-problem" hidden></p>
     </main>
     <main id="ready" hidden>
-      <img class="first-logo" src="/brand/logo.svg" alt="" width="44" height="44" />
+      <img id="ready-logo" class="first-logo" src="/brand/logo.svg" alt="" width="44" height="44" />
+      <div id="menu-bar" class="menu-bar" role="img" aria-label="The gloss icon in the menu bar" hidden>
+        <span class="menu-gloss"><span class="menu-mark"></span></span>
+        <svg width="18" height="14" viewBox="0 0 18 14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M1.5 5a11 11 0 0 1 15 0M4.4 8.1a6.8 6.8 0 0 1 9.2 0" /><circle cx="9" cy="11.6" r="1.5" fill="currentColor" stroke="none" /></svg>
+        <svg width="24" height="13" viewBox="0 0 24 13" fill="none" stroke="currentColor" stroke-width="1.2"><rect x="0.6" y="0.6" width="20" height="11.8" rx="2.6" /><rect x="2.6" y="2.6" width="13" height="7.8" rx="1.2" fill="currentColor" stroke="none" /><path d="M22.8 4.8v3.4" stroke-width="1.8" stroke-linecap="round" /></svg>
+        <span class="menu-clock">Sat 9:41</span>
+      </div>
       <h1 id="ready-title" tabindex="-1">gloss is ready</h1>
       <p id="try-hint" class="first-hint" role="status"></p>
       <div id="try" class="try">
@@ -45,8 +51,19 @@
           </div>
       </div>
       <div class="first-actions">
-        <button id="ready-done" type="button" class="first-go">Done</button>
+        <button id="ready-text-edit" type="button" class="first-go" hidden>Try it in TextEdit</button>
+        <button id="ready-next" type="button" class="first-go">Done</button>
         <button id="ready-add-key" type="button" class="link-button" hidden>Add a key for AI and dictation</button>
+      </div>
+      <p id="text-edit-problem" class="row-problem" role="status" hidden></p>
+    </main>
+    <main id="say" hidden>
+      <img class="first-logo" src="/brand/logo.svg" alt="" width="44" height="44" />
+      <h1 id="say-title">Now say it</h1>
+      <p id="say-hint" class="first-hint">Hold <kbd class="hold-key"><span id="say-key" aria-hidden="true"></span><span id="say-key-name" class="spoken-only"></span></kbd> and speak.</p>
+      <textarea id="say-field" class="try-text say-text" rows="3" spellcheck="false" autocomplete="off" aria-labelledby="say-title" aria-describedby="say-hint"></textarea>
+      <div class="first-actions">
+        <button id="say-done" type="button" class="first-go">Done</button>
       </div>
     </main>
     <script type="module" src="/src/first-run.ts"></script>
