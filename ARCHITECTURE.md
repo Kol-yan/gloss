@@ -239,8 +239,9 @@ Authorization header), uses `PUSH_TO_TALK` and `CUMULATIVE`, and accepts 16 or
 24 kHz PCM16. Provider partials replace one another; a final transcript is
 cleaned once after a normal close, with the raw transcript used when cleanup is
 unavailable. Existing `/api/speech/dictate` and `/api/speech/transcribe` batch
-routes remain available. BYOK uses the batch path because realtime through
-OpenRouter is not supported here.
+routes remain available. Connected speech providers determine whether BYOK
+dictation can stream or transcribes after stopping. The transcript editor has
+its own Writing model selection, shared deadline and fallback to the raw text.
 
 The stream role, `dictation_stream_asr`, has an audio-time cost bound rather
 than a token limit: Meta's realtime handshake exposes no output-token setting.
@@ -280,6 +281,13 @@ expression identities, event kind, recording identity and time enter the
 journal, never audio or transcript text. A batch recording uses the SHA-256 of
 its canonical WAV bytes; a stream uses its recording ID. Replayed recordings
 are idempotent per learner and expression.
+
+The embedded engine can keep the original and inserted transcript in the
+same local history entry with its editing level. The text erasure epoch
+fences history writes from dictations in flight during **Forget my texts**.
+Turning history off stops new entries. A separate authenticated download
+on the embedded engine exports dictation history. Learning journal exports and
+automatic database backups omit those transcripts.
 
 ## Proofreading
 
@@ -605,8 +613,9 @@ while eligible text and ranges follow the flows described above.
 One dictionary serves the Mac app, the extension and the editor the app opens.
 The engine inside the app keeps it (`dictionary_words`) and answers
 `GET` and `POST /api/ai-settings/dictionary`. Every other server answers "not
-found", and the extension asks loopback addresses only, so the words never reach a
-website or a model provider. The first time two lists meet, both are copied
+found", and the extension asks loopback addresses only. Dictation editing can
+send up to twelve dictionary spellings relevant to the transcript to the
+selected model. The first time two lists meet, both are copied
 aside in the browser and then joined; after that the list in the app counts, and
 changes made while it is closed are sent when it answers. Fixes that respell
 a dictionary word are removed where they are shown, whether they come from the
@@ -655,6 +664,7 @@ the rows unusable, and startup removes them.
 
 Readable proofreading fragments and request replay data expire after 24
 hours. A running server sweeps at startup, on writes and every 15 minutes.
+Local dictation history has no expiry and stays until the learner deletes it.
 The server keeps usage counts and deliberately saved practice expressions.
 **Forget my texts** clears the learner's writing fragments, full answers
 (including derived answers), checked marks and dismissals, and advances an
