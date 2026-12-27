@@ -1180,9 +1180,11 @@ describe("extension toasts and status lines", () => {
   it("describes the account, highlighting and checks", () => {
     expect(accountLines({ ok: true, name: "Ana", aiEnabled: true, byok: false, checks: { used: 25, limit: 20 } }).text)
       .toBe("Connected to gloss · 0 of 20 checks left today");
-    const websiteKey = accountLines({ ok: true, name: "", aiEnabled: true, byok: true, checks: null });
+    const websiteKey = accountLines({
+      ok: true, name: "", aiEnabled: true, byok: true, origin: "https://gloss.example", checks: null,
+    });
     expect(websiteKey.text).toBe("Connected to gloss");
-    expect(websiteKey.note).toContain("gloss for Mac");
+    expect(websiteKey.note).toBe("");
     expect(`${websiteKey.text} ${websiteKey.note}`).not.toMatch(/website|hosted access|cannot access/i);
     // Own-key mode never shows a daily hosted-checks counter, even with numbers present.
     const ownKeyWithChecks = accountLines({ ok: true, name: "", aiEnabled: true, byok: true, checks: { used: 3, limit: 20 } });
@@ -1200,8 +1202,12 @@ describe("extension toasts and status lines", () => {
     expect(highlightLine({ on: false, error: "unsupported" })).toContain("cannot highlight");
     expect(checksLine({ on: false, offHere: false, globalOff: true, isApp: false })).toContain("off in this browser");
     expect(checksLine(null)).toBe("");
+    expect(checksLine({ on: false, offHere: false, pausedHere: true, globalOff: false, isApp: false }))
+      .toBe("Writing checks are paused on this site in both the extension and the Mac app. They resume automatically.");
+    expect(checksLine({ on: false, offHere: true, pausedHere: false, globalOff: true, isApp: false }))
+      .toBe("Writing checks are off in this browser.");
     expect(checksLine({ on: false, offHere: true, globalOff: false, isApp: false }, "Monaco"))
-      .toBe("gloss does not check text fields on this site.");
+      .toBe("Writing checks are off on this site in both the extension and the Mac app.");
     expect(checksLine({ on: false, offHere: false, globalOff: true, isApp: false }, "CodeMirror"))
       .toBe("Writing checks are off in this browser.");
     for (const editor of ["Ace", "Monaco", "CodeMirror"]) {

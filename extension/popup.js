@@ -98,7 +98,7 @@ function showChecks(checks) {
     );
   } else if (checks.offHere || checks.pausedHere) {
     buttons.append(
-      siteButton(`Turn on on ${site}`, async () => {
+      siteButton(`Turn checks on for ${site}`, async () => {
         if (checks.offHere) {
           const cleared = await send({ type: "settings.write", patch: { checksOffSite: { host, off: false } } });
           if (!cleared?.ok) return cleared;
