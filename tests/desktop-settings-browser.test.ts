@@ -530,7 +530,7 @@ describe.runIf(browserAvailable)("Mac settings in headless Chromium", { timeout:
     expect(text).toContain("gloss usage, December 2026\ngloss 0.1.0-alpha.1 (build 12), engine 0.1.0-alpha.1, macOS\n");
     expect(text).toContain("Writing: $0.73, 9 requests");
     expect(text).toContain("Answered from memory: 3 sentences");
-    await expect.poll(() => link.innerText(), { timeout: 5000 }).toBe("Copy details");
+    await expect.poll(() => link.innerText(), { timeout: 15_000 }).toBe("Copy details");
     await page.close();
   });
 

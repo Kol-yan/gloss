@@ -289,7 +289,7 @@ afterEach(() => {
 
 function rustcPresent(): boolean {
   try {
-    execFileSync("rustc", ["--version"], { stdio: "pipe", timeout: 10_000 });
+    execFileSync("rustc", ["--version"], { stdio: "pipe", timeout: 30_000 });
     return true;
   } catch {
     return false;

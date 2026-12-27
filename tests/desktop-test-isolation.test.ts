@@ -27,8 +27,8 @@ function loadRealConfig(pathValue: string): { skipLines: string[]; exclude: unkn
 
 function ambientRustPresent(): boolean {
   try {
-    execFileSync("rustc", ["--version"], { stdio: "pipe", timeout: 10_000 });
-    execFileSync("cargo", ["--version"], { stdio: "pipe", timeout: 10_000 });
+    execFileSync("rustc", ["--version"], { stdio: "pipe", timeout: 30_000 });
+    execFileSync("cargo", ["--version"], { stdio: "pipe", timeout: 30_000 });
     return true;
   } catch {
     return false;
