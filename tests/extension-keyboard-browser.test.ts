@@ -234,6 +234,7 @@ async function assertHostShortcutPriority(context: BrowserContext): Promise<void
         createDoc: noop,
         editorReducer: noop,
         SentenceCheckSession: noop,
+        LargeTextHold: noop,
         mergeCheckSuggestions: noop,
         AdviceCheck: noop,
         buildCheckRows: noop,
