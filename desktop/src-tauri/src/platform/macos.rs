@@ -795,6 +795,11 @@ impl Platform for MacPlatform {
         crate::browser_ownership::owns_process(app.pid)
     }
 
+    fn writing_focus_owned(&self) -> bool {
+        // SAFETY: the privacy verdict runs before the metadata-only lookup.
+        text_access_allowed_now() && unsafe { extension_owns_focus() }
+    }
+
     fn writing_field_app_owned(&self, field: &TextField) -> bool {
         extension_owns_pid(field_pid_for(field.token))
     }

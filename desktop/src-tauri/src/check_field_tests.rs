@@ -3,20 +3,24 @@
 use super::*;
 use crate::platform::{Clipboard, EditKey, Permission, Platform, PlatformError};
 use std::io::{Read, Write};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 struct TestPlatform {
     field: Mutex<Option<TextField>>,
     writing: AtomicBool,
+    owned_pid: AtomicI32,
 }
 
 impl TestPlatform {
     fn allowed() -> Self {
-        Self { field: Mutex::new(None), writing: AtomicBool::new(true) }
+        Self { field: Mutex::new(None), writing: AtomicBool::new(true), owned_pid: AtomicI32::new(0) }
     }
     fn writing_denied() -> Self {
-        Self { field: Mutex::new(None), writing: AtomicBool::new(false) }
+        Self { field: Mutex::new(None), writing: AtomicBool::new(false), owned_pid: AtomicI32::new(0) }
+    }
+    fn browser_owned(pid: i32) -> Self {
+        Self { field: Mutex::new(None), writing: AtomicBool::new(true), owned_pid: AtomicI32::new(pid) }
     }
 }
 
@@ -32,6 +36,9 @@ impl Platform for TestPlatform {
     }
     fn focused_text_field(&self) -> Option<TextField> {
         panic!("must read the retained target")
+    }
+    fn writing_app_owned(&self, app: FocusedApp) -> bool {
+        self.owned_pid.load(Ordering::SeqCst) == app.pid
     }
     fn is_own_app(&self, _: FocusedApp) -> bool {
         false
@@ -237,6 +244,59 @@ impl Drop for MockApi {
             std::fs::remove_dir_all(&self.directory).unwrap();
         }
     }
+}
+
+#[test]
+fn manual_browser_notice_updates_the_real_panel_for_an_owned_pid_without_reading_text() {
+    let api = MockApi::new();
+    let source = FocusedApp { pid: 9137 };
+    let state = api.state(Arc::new(TestPlatform::browser_owned(source.pid)));
+    let generation = crate::check::next_generation(&state, Some(source));
+
+    let notice = crate::check::manual_browser_notice(&state, generation, Some(source))
+        .expect("an extension-owned browser gets a handoff notice");
+    assert!(matches!(
+        notice,
+        PanelView::Notice { title, detail, action: None }
+            if title == "The browser extension handles checks"
+                && detail == "Use the gloss extension to check writing on this page."
+    ));
+    assert!(matches!(
+        crate::check::view(&state),
+        PanelView::Notice { ref title, ref detail, action: None }
+            if title == "The browser extension handles checks"
+                && detail == "Use the gloss extension to check writing on this page."
+    ));
+    assert_eq!(crate::state::lock(&state.panel).focus, Some(source), "dismissal keeps the source app");
+    assert_eq!(api.calls.load(Ordering::SeqCst), 0, "a handoff notice makes no proofread request");
+}
+
+#[test]
+fn manual_browser_notice_does_not_replace_a_newer_panel_generation() {
+    let api = MockApi::new();
+    let source = FocusedApp { pid: 9138 };
+    let state = api.state(Arc::new(TestPlatform::browser_owned(source.pid)));
+    let stale_generation = crate::check::next_generation(&state, Some(source));
+    let current_generation = crate::check::next_generation(&state, Some(source));
+    assert!(current_generation > stale_generation);
+    crate::state::lock(&state.panel).view = PanelView::Checking { preview: "newer check".into() };
+
+    assert!(crate::check::manual_browser_notice(&state, stale_generation, Some(source)).is_none());
+    assert!(matches!(crate::check::view(&state), PanelView::Checking { preview } if preview == "newer check"));
+    assert_eq!(api.calls.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn manual_browser_notice_leaves_unowned_focus_and_panel_untouched() {
+    let api = MockApi::new();
+    let source = FocusedApp { pid: 9139 };
+    let state = api.state(Arc::new(TestPlatform::allowed()));
+    let generation = crate::check::next_generation(&state, Some(source));
+
+    assert!(crate::check::manual_browser_notice(&state, generation, Some(source)).is_none());
+    assert!(matches!(crate::check::view(&state), PanelView::Idle));
+    assert_eq!(crate::state::lock(&state.panel).focus, Some(source));
+    assert_eq!(api.calls.load(Ordering::SeqCst), 0, "an unowned browser is not inspected or sent to the API");
 }
 
 #[test]

@@ -201,6 +201,12 @@ pub trait Platform: Send + Sync {
         false
     }
 
+    /// Whether the current writing focus has the extension marker, after
+    /// the privacy gate. Used only to explain a denied explicit check.
+    fn writing_focus_owned(&self) -> bool {
+        false
+    }
+
     /// The registry verdict for a retained field's source, without reading it.
     fn writing_field_app_owned(&self, _field: &TextField) -> bool {
         false
