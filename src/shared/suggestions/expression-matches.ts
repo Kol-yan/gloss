@@ -116,8 +116,8 @@ export function moveAssistedRanges(before: string, after: string, ranges: Writin
   const newEnd = after.length - tail;
   const delta = newEnd - oldEnd;
   return ranges.map((range) => {
-    if (range.end < start) return range;
-    if (range.start > oldEnd) return { start: range.start + delta, end: range.end + delta };
+    if (range.end <= start) return range;
+    if (range.start >= oldEnd) return { start: range.start + delta, end: range.end + delta };
     return { start: Math.min(range.start, start), end: Math.max(newEnd, range.end + delta) };
   }).filter((range) => range.end > range.start);
 }

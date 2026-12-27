@@ -59,7 +59,7 @@ export type EditorDoc = {
 };
 
 export type EditorAction =
-  | { type: "edit"; text: string }
+  | { type: "edit"; text: string; assisted?: WritingRange }
   | { type: "replace"; text: string }
   | { type: "apply"; id: string; replacement?: string }
   // Applies every safe fix (see planSafeFixes) as one step that one undo reverts.
@@ -259,10 +259,11 @@ function step(doc: EditorDoc, action: EditorAction): EditorDoc {
 
     case "edit": {
       if (action.text === doc.text) return doc;
+      const assisted = moveAssistedRanges(doc.text, action.text, doc.assisted);
       return {
         ...doc,
         text: action.text,
-        assisted: moveAssistedRanges(doc.text, action.text, doc.assisted),
+        assisted: action.assisted && action.assisted.end > action.assisted.start ? [...assisted, action.assisted] : assisted,
         suggestions: rebaseSuggestions(doc.text, action.text, doc.suggestions),
         // Typing is undone with the textarea's own undo; ours only covers untouched text.
         undo: [],
