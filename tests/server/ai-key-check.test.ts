@@ -7,7 +7,7 @@ import { withBudgetedCall } from "@/server/budget/provider-request";
 import { getConfig } from "@/server/config";
 import * as mockProvider from "@/server/models/mock-provider";
 import { MOCK_RAW_ERROR_DETAIL } from "@/server/models/mock-provider";
-import { KEY_CHECK_TEXT_ROLE } from "@/server/models/roles";
+import { resetModelFailureLog } from "@/server/budget/model-call";
 import { resolveByokTextRoute } from "@/server/models/access";
 import { openAiCompatibleChat } from "@/server/models/openai-compatible";
 import { handleAddKey, handleGetSettings, handleTestKey, type HandlerOptions } from "@/server/models/screen-handlers";
@@ -16,6 +16,7 @@ import { readDailyModelUsage } from "@/server/usage/counter";
 import { createTempDb } from "./helpers/db";
 
 const KEY = `fake-key-${"z".repeat(14)}`;
+const OPENROUTER_KEY = ["sk", "or", "v1", "check", "fixture", "1234567890"].join("-");
 
 function put(body: unknown): Request {
   return new Request("http://localhost/api", { method: "PUT", body: JSON.stringify(body) });
@@ -46,13 +47,15 @@ describe("checking a provider key with gloss", () => {
       expect(providerCall).toHaveBeenCalledTimes(1);
       const request = JSON.parse(String(providerCall.mock.calls[0]?.[1]?.body)) as {
         model: string;
-        max_tokens: number;
+        max_completion_tokens: number;
+        response_format: { type: string };
       };
       expect(request.model).toBe("openai/gpt-oss-120b");
-      expect(request.max_tokens).toBe(1);
+      expect(request.max_completion_tokens).toBe(2048);
+      expect(request.response_format.type).toBe("json_schema");
       expect(readProviderKey(ctx.learner.id, "groq", ctx.options)).toBe(KEY);
       expect(readDailyModelUsage(ctx.learner.id, { db: ctx.temp.db })).toMatchObject([
-        { provider: "groq", task: "writing", requests: 1, outputTokens: 1 },
+        { provider: "groq", task: "writing", requests: 1, outputTokens: 64 },
       ]);
       expect(ctx.temp.db.prepare("SELECT role, status, max_cost_micros FROM usage_reservations").all()).toEqual([
         { role: "key_check_text", status: "settled", max_cost_micros: KEY_CHECK_TEXT_MAX_COST_MICROS },
@@ -91,11 +94,14 @@ describe("checking a provider key with gloss", () => {
   });
 
   it.each([
-    { fault: "invalid_key", expected: "That key did not work." },
-    { fault: "model_access", expected: "This key cannot access the model." },
-    { fault: "credit", expected: "This provider has no credit available." },
-    { fault: "network", expected: "This provider is unreachable right now." },
-  ])("shows one safe sentence and saves nothing for $fault", async ({ fault, expected }) => {
+    { fault: "invalid_key", expected: "That key did not work.", calls: 1 },
+    // Another model may be open to the key, so the three offered ones are tried.
+    { fault: "model_access", expected: "This key cannot access the model.", calls: 3 },
+    { fault: "credit", expected: "This provider has no credit available.", calls: 1 },
+    { fault: "rate_limit", expected: "This provider is getting too many requests from this key.", calls: 1 },
+    { fault: "http", expected: "This provider is unreachable right now.", calls: 1 },
+    { fault: "network", expected: "This provider is unreachable right now.", calls: 1 },
+  ])("shows one safe sentence and saves nothing for $fault", async ({ fault, expected, calls }) => {
     const ctx = setup();
     const providerCall = vi.spyOn(mockProvider, "mockProviderFetch");
     vi.stubEnv("GLOSSY_MODEL_MOCK", "true");
@@ -111,14 +117,14 @@ describe("checking a provider key with gloss", () => {
         providers: Array<{ id: string; keyAdded: boolean }>;
       };
       expect(view.providers.find((provider) => provider.id === "groq")?.keyAdded).toBe(false);
-      expect(providerCall).toHaveBeenCalledTimes(1);
+      expect(providerCall).toHaveBeenCalledTimes(calls);
     } finally {
       providerCall.mockRestore();
       ctx.temp.cleanup();
     }
   });
 
-  it("runs the same one-token check from the row-menu test and records it as usage", async () => {
+  it("runs the same real check from the row-menu test and records it as usage", async () => {
     const ctx = setup();
     const providerCall = vi.spyOn(mockProvider, "mockProviderFetch");
     vi.stubEnv("GLOSSY_MODEL_MOCK", "true");
@@ -130,18 +136,19 @@ describe("checking a provider key with gloss", () => {
       expect(providerCall).toHaveBeenCalledTimes(1);
       const request = JSON.parse(String(providerCall.mock.calls[0]?.[1]?.body)) as {
         model: string;
-        max_tokens: number;
+        max_completion_tokens: number;
+        response_format: { type: string };
       };
       expect(request.model).toBe("openai/gpt-oss-120b");
-      expect(request.max_tokens).toBe(1);
+      expect(request.max_completion_tokens).toBe(2048);
+      expect(request.response_format.type).toBe("json_schema");
       expect(ctx.temp.db.prepare("SELECT role, status FROM usage_reservations").all()).toEqual([
         { role: "key_check_text", status: "settled" },
         { role: "key_check_text", status: "settled" },
       ]);
       expect(readDailyModelUsage(ctx.learner.id, { db: ctx.temp.db })).toMatchObject([
-        { provider: "groq", task: "writing", requests: 2, outputTokens: 2 },
+        { provider: "groq", task: "writing", requests: 2, outputTokens: 128 },
       ]);
-      expect(KEY_CHECK_TEXT_ROLE.maxTokens).toBeGreaterThanOrEqual(2048);
       expect(KEY_CHECK_TEXT_MAX_COST_MICROS).toBeGreaterThan(0);
     } finally {
       providerCall.mockRestore();
@@ -149,66 +156,61 @@ describe("checking a provider key with gloss", () => {
     }
   });
 
-  it.each(["add", "test"] as const)("accepts the complete one-token answer when %s reaches its token limit", async (action) => {
+  // The answer of the check must be usable: a model that spends the whole limit
+  // on thinking would do the same with the person's text.
+  it("does not accept an answer that thinking cut off", async () => {
     const ctx = setup();
     vi.stubEnv("GLOSSY_MODEL_MOCK", "true");
     const providerCall = vi.spyOn(mockProvider, "mockProviderFetch").mockImplementation(async () => Response.json({
-      choices: [{ index: 0, finish_reason: "length", message: { role: "assistant", content: "1" } }],
-      usage: { prompt_tokens: 20, completion_tokens: 1 },
+      choices: [{ index: 0, finish_reason: "length", message: { role: "assistant", content: null } }],
+      usage: { prompt_tokens: 33, completion_tokens: 2048 },
     }));
     try {
-      if (action === "test") saveProviderKey(ctx.learner.id, "groq", KEY, {}, ctx.options);
-      const response = action === "add"
-        ? await handleAddKey(put({ key: KEY }), ctx.learner, "groq", ctx.options)
-        : await handleTestKey(ctx.learner, "groq", ctx.options);
-
-      expect(await response.json()).toEqual({ ok: true });
-      expect(providerCall).toHaveBeenCalledTimes(1);
-      expect(readProviderKey(ctx.learner.id, "groq", ctx.options)).toBe(KEY);
+      expect(await (await handleAddKey(put({ key: KEY }), ctx.learner, "deepseek", ctx.options)).json())
+        .toEqual({ ok: false, message: "This model does not answer in the format gloss needs." });
+      expect(readProviderKey(ctx.learner.id, "deepseek", ctx.options)).toBeNull();
     } finally {
       providerCall.mockRestore();
       ctx.temp.cleanup();
     }
   });
 
-  // Every text provider, because any of them may serve a model that thinks before it answers.
-  it.each(["groq", "meta", "gemini-compatible", "openai", "cerebras", "mistral", "deepseek"])(
-    "accepts a %s key when the model spends its one token on thinking", async (provider) => {
-      const ctx = setup();
-      vi.stubEnv("GLOSSY_MODEL_MOCK", "true");
-      const providerCall = vi.spyOn(mockProvider, "mockProviderFetch").mockImplementation(async () => Response.json({
-        choices: [{ index: 0, finish_reason: "length", message: { role: "assistant", content: null } }],
-        usage: { prompt_tokens: 33, completion_tokens: 1 },
-      }));
-      try {
-        expect(await (await handleAddKey(put({ key: KEY }), ctx.learner, provider, ctx.options)).json())
-          .toEqual({ ok: true });
-        expect(providerCall).toHaveBeenCalledTimes(1);
-        expect(readProviderKey(ctx.learner.id, provider, ctx.options)).toBe(KEY);
-      } finally {
-        providerCall.mockRestore();
-        ctx.temp.cleanup();
-      }
-    });
-
-  it.each([
-    { list: 200, expected: { ok: true } },
-    { list: 400, expected: { ok: false, message: "That key did not work." } },
-  ])("asks the model list when the provider turns down the short request ($list)", async ({ list, expected }) => {
+  it("adds a key that opens only the second offered model", async () => {
     const ctx = setup();
     vi.stubEnv("GLOSSY_MODEL_MOCK", "true");
-    const providerCall = vi.spyOn(mockProvider, "mockProviderFetch")
-      .mockImplementation(async () => Response.json({ error: { message: MOCK_RAW_ERROR_DETAIL } }, { status: 400 }));
-    const asked: string[] = [];
-    ctx.options.fetcher = async (url) => {
-      asked.push(url);
-      return Response.json({ data: [] }, { status: list });
-    };
+    const real = mockProvider.mockProviderFetch;
+    const models: string[] = [];
+    const providerCall = vi.spyOn(mockProvider, "mockProviderFetch").mockImplementation(async (url, init) => {
+      const model = (JSON.parse(String(init?.body)) as { model: string }).model;
+      models.push(model);
+      return models.length === 1 ? Response.json({ error: { code: "model_not_found" } }, { status: 404 }) : real(url, init);
+    });
     try {
-      const result = await (await handleAddKey(put({ key: KEY }), ctx.learner, "gemini-compatible", ctx.options)).json();
-      expect(result).toEqual(expected);
-      expect(asked).toEqual(["https://generativelanguage.googleapis.com/v1beta/openai/models"]);
+      expect(await (await handleAddKey(put({ key: KEY }), ctx.learner, "groq", ctx.options)).json()).toEqual({ ok: true });
+      expect(models).toHaveLength(2);
+      expect(new Set(models).size).toBe(2);
     } finally {
+      providerCall.mockRestore();
+      ctx.temp.cleanup();
+    }
+  });
+
+  it("writes the code of an unclear failure to the log, without the key or the provider's words", async () => {
+    const ctx = setup();
+    vi.stubEnv("GLOSSY_MODEL_MOCK", "true");
+    resetModelFailureLog();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const providerCall = vi.spyOn(mockProvider, "mockProviderFetch")
+      .mockImplementation(async () => Response.json({ error: { message: MOCK_RAW_ERROR_DETAIL } }, { status: 418 }));
+    try {
+      expect(await (await handleAddKey(put({ key: KEY }), ctx.learner, "groq", ctx.options)).json())
+        .toEqual({ ok: false, message: "The provider could not complete the check right now." });
+      const lines = warn.mock.calls.flat().join("\n");
+      expect(lines).toContain("task=key_check route=primary provider=groq status=418 code=http_418");
+      expect(lines).not.toContain(KEY);
+      expect(lines).not.toContain(MOCK_RAW_ERROR_DETAIL);
+    } finally {
+      warn.mockRestore();
       providerCall.mockRestore();
       ctx.temp.cleanup();
     }
@@ -286,8 +288,8 @@ describe("checking a provider key with gloss", () => {
   });
 });
 
-// OpenRouter documents a free key check at this endpoint, so the key check
-// must never spend a model token on it. The fake covers both seams the
+// OpenRouter documents a free key check at this endpoint. It comes first, so a
+// dead or empty key never reaches a model. The fake covers both seams the
 // handler may use: the injected fetcher and the global fetch.
 function installOpenRouterKeyEndpoint(status: number, body: unknown) {
   const calls: Array<{ url: string; init: RequestInit }> = [];
@@ -313,6 +315,19 @@ function expectNoModelSpend(ctx: ReturnType<typeof setup>) {
   expect(readDailyModelUsage(ctx.learner.id, { db: ctx.temp.db })).toEqual([]);
 }
 
+// The key alone does not say that a model answers: one short request does.
+function expectOneRealCheck(ctx: ReturnType<typeof setup>, providerCall: { mock: { calls: unknown[][] } }) {
+  expect(providerCall.mock.calls).toHaveLength(1);
+  const [url, init] = providerCall.mock.calls[0] as [string, RequestInit];
+  expect(url).toBe("https://openrouter.ai/api/v1/chat/completions");
+  expect(JSON.parse(String(init.body))).toMatchObject({
+    model: "openai/gpt-oss-120b", max_tokens: 2048, provider: { require_parameters: true },
+    response_format: { type: "json_schema" },
+  });
+  expect(ctx.temp.db.prepare("SELECT role, status FROM usage_reservations").all())
+    .toEqual([{ role: "key_check_text", status: "settled" }]);
+}
+
 function expectOpenRouterKeyCall(
   calls: Array<{ url: string; init: RequestInit }>,
   key: string,
@@ -323,7 +338,7 @@ function expectOpenRouterKeyCall(
   expect(new Headers(calls[0]!.init.headers).get("authorization")).toBe(`Bearer ${key}`);
 }
 
-describe("checking an OpenRouter key without spending a model token", () => {
+describe("checking an OpenRouter key", () => {
   it("accepts an OpenRouter key when the key endpoint reports remaining credit", async () => {
     const ctx = setup();
     const providerCall = vi.spyOn(mockProvider, "mockProviderFetch");
@@ -333,14 +348,13 @@ describe("checking an OpenRouter key without spending a model token", () => {
     });
     ctx.options.fetcher = endpoint.fetcher;
     try {
-      const result = await (await handleAddKey(put({ key: KEY }), ctx.learner, "openrouter", ctx.options))
+      const result = await (await handleAddKey(put({ key: OPENROUTER_KEY }), ctx.learner, "openrouter", ctx.options))
         .json();
 
       expect(result).toEqual({ ok: true });
-      expectOpenRouterKeyCall(endpoint.calls, KEY);
-      expect(providerCall).not.toHaveBeenCalled();
-      expect(readProviderKey(ctx.learner.id, "openrouter", ctx.options)).toBe(KEY);
-      expectNoModelSpend(ctx);
+      expectOpenRouterKeyCall(endpoint.calls, OPENROUTER_KEY);
+      expectOneRealCheck(ctx, providerCall);
+      expect(readProviderKey(ctx.learner.id, "openrouter", ctx.options)).toBe(OPENROUTER_KEY);
     } finally {
       providerCall.mockRestore();
       ctx.temp.cleanup();
@@ -354,14 +368,13 @@ describe("checking an OpenRouter key without spending a model token", () => {
     const endpoint = installOpenRouterKeyEndpoint(200, { data: { label: "key" } });
     ctx.options.fetcher = endpoint.fetcher;
     try {
-      const result = await (await handleAddKey(put({ key: KEY }), ctx.learner, "openrouter", ctx.options))
+      const result = await (await handleAddKey(put({ key: OPENROUTER_KEY }), ctx.learner, "openrouter", ctx.options))
         .json();
 
       expect(result).toEqual({ ok: true });
-      expectOpenRouterKeyCall(endpoint.calls, KEY);
-      expect(providerCall).not.toHaveBeenCalled();
-      expect(readProviderKey(ctx.learner.id, "openrouter", ctx.options)).toBe(KEY);
-      expectNoModelSpend(ctx);
+      expectOpenRouterKeyCall(endpoint.calls, OPENROUTER_KEY);
+      expectOneRealCheck(ctx, providerCall);
+      expect(readProviderKey(ctx.learner.id, "openrouter", ctx.options)).toBe(OPENROUTER_KEY);
     } finally {
       providerCall.mockRestore();
       ctx.temp.cleanup();
@@ -403,19 +416,19 @@ describe("checking an OpenRouter key without spending a model token", () => {
       label: "an HTTP 429",
       status: 429,
       body: { error: { message: MOCK_RAW_ERROR_DETAIL } },
-      expected: "The provider could not complete the check right now.",
+      expected: "This provider is getting too many requests from this key.",
     },
     {
       label: "an HTTP 500",
       status: 500,
       body: { error: { message: MOCK_RAW_ERROR_DETAIL } },
-      expected: "The provider could not complete the check right now.",
+      expected: "This provider is unreachable right now.",
     },
     {
       label: "an HTTP 503",
       status: 503,
       body: { error: { message: MOCK_RAW_ERROR_DETAIL } },
-      expected: "The provider could not complete the check right now.",
+      expected: "This provider is unreachable right now.",
     },
   ])("reports $label safely and saves nothing", async ({ status, body, expected }) => {
     const ctx = setup();
@@ -424,13 +437,13 @@ describe("checking an OpenRouter key without spending a model token", () => {
     const endpoint = installOpenRouterKeyEndpoint(status, body);
     ctx.options.fetcher = endpoint.fetcher;
     try {
-      const result = await (await handleAddKey(put({ key: KEY }), ctx.learner, "openrouter", ctx.options))
+      const result = await (await handleAddKey(put({ key: OPENROUTER_KEY }), ctx.learner, "openrouter", ctx.options))
         .json() as { ok: boolean; message?: string };
 
       expect(result).toEqual({ ok: false, message: expected });
       expect(result.message).not.toContain(MOCK_RAW_ERROR_DETAIL);
       expect(result.message?.split(/[.!?]+/).filter(Boolean)).toHaveLength(1);
-      expectOpenRouterKeyCall(endpoint.calls, KEY);
+      expectOpenRouterKeyCall(endpoint.calls, OPENROUTER_KEY);
       expect(providerCall).not.toHaveBeenCalled();
       expect(readProviderKey(ctx.learner.id, "openrouter", ctx.options)).toBeNull();
       const view = await (await handleGetSettings(ctx.learner, ctx.options)).json() as {
@@ -444,11 +457,11 @@ describe("checking an OpenRouter key without spending a model token", () => {
     }
   });
 
-  it("uses the same key endpoint from the row-menu test", async () => {
+  it("asks the key endpoint and the chosen model from the row-menu test", async () => {
     const ctx = setup();
     const providerCall = vi.spyOn(mockProvider, "mockProviderFetch");
     vi.stubEnv("GLOSSY_MODEL_MOCK", "true");
-    saveProviderKey(ctx.learner.id, "openrouter", KEY, {}, ctx.options);
+    saveProviderKey(ctx.learner.id, "openrouter", OPENROUTER_KEY, {}, ctx.options);
     const endpoint = installOpenRouterKeyEndpoint(200, {
       data: { limit: 5, usage: 1, limit_remaining: 4 },
     });
@@ -457,10 +470,9 @@ describe("checking an OpenRouter key without spending a model token", () => {
       const result = await (await handleTestKey(ctx.learner, "openrouter", ctx.options)).json();
 
       expect(result).toEqual({ ok: true });
-      expectOpenRouterKeyCall(endpoint.calls, KEY);
-      expect(providerCall).not.toHaveBeenCalled();
-      expect(readProviderKey(ctx.learner.id, "openrouter", ctx.options)).toBe(KEY);
-      expectNoModelSpend(ctx);
+      expectOpenRouterKeyCall(endpoint.calls, OPENROUTER_KEY);
+      expectOneRealCheck(ctx, providerCall);
+      expect(readProviderKey(ctx.learner.id, "openrouter", ctx.options)).toBe(OPENROUTER_KEY);
     } finally {
       providerCall.mockRestore();
       ctx.temp.cleanup();
@@ -471,7 +483,7 @@ describe("checking an OpenRouter key without spending a model token", () => {
     const ctx = setup();
     const providerCall = vi.spyOn(mockProvider, "mockProviderFetch");
     vi.stubEnv("GLOSSY_MODEL_MOCK", "true");
-    saveProviderKey(ctx.learner.id, "openrouter", KEY, {}, ctx.options);
+    saveProviderKey(ctx.learner.id, "openrouter", OPENROUTER_KEY, {}, ctx.options);
     const endpoint = installOpenRouterKeyEndpoint(401, { error: { message: MOCK_RAW_ERROR_DETAIL } });
     ctx.options.fetcher = endpoint.fetcher;
     try {
@@ -482,9 +494,9 @@ describe("checking an OpenRouter key without spending a model token", () => {
 
       expect(result).toEqual({ ok: false, message: "That key did not work." });
       expect(result.message).not.toContain(MOCK_RAW_ERROR_DETAIL);
-      expectOpenRouterKeyCall(endpoint.calls, KEY);
+      expectOpenRouterKeyCall(endpoint.calls, OPENROUTER_KEY);
       expect(providerCall).not.toHaveBeenCalled();
-      expect(readProviderKey(ctx.learner.id, "openrouter", ctx.options)).toBe(KEY);
+      expect(readProviderKey(ctx.learner.id, "openrouter", ctx.options)).toBe(OPENROUTER_KEY);
       expectNoModelSpend(ctx);
     } finally {
       providerCall.mockRestore();

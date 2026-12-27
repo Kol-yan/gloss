@@ -16,19 +16,20 @@ import { getConfig, isEmbeddedLocalModeActive } from "../config";
 import { newId } from "../ids";
 import { jsonError, jsonOk, requestBodyErrorResponse } from "../http";
 import { getDb } from "../db";
-import { transcribeWithRoute } from "./dispatch";
+import { logModelFailure, transcribeWithRoute } from "./dispatch";
 import { fundingSource, resolveByokTextRoute, type ByokProvider, type CustomProviderRoute } from "./access";
-import { getModelDescriptor, getProviderDescriptor, MODEL_CATALOG, type ProviderId } from "./catalog";
+import { getModelDescriptor, getProviderDescriptor, MODEL_CATALOG, ZERO_RETENTION } from "./catalog";
 import { keyFingerprint, MODEL_ID_PATTERN } from "./provider-model-list";
 import { ALL_MODEL_TASKS, choiceForTask, readModelPreferences } from "./settings";
 import { allowedLocalAddress, isLocalKey, LOCAL_TEST_MESSAGES, localModelsAllowed, localRoute, testLocalServer } from "./local-model";
 import { validateLocalAddress } from "./local-address";
-import { openSonioxRealtimeSession, SONIOX_REALTIME_MODEL } from "./soniox-realtime-asr";
-import { openVercelRealtimeSession, VERCEL_REALTIME_MODEL } from "./vercel-realtime-asr";
-import type {
-  SpeechStreamProviderConnection,
-  SpeechStreamProviderEvent,
-  SpeechStreamProviderSocketFactory,
+import { openSonioxRealtimeSession } from "./soniox-realtime-asr";
+import { openVercelRealtimeSession } from "./vercel-realtime-asr";
+import {
+  SPEECH_FAILURE_STATUS,
+  type SpeechStreamProviderConnection,
+  type SpeechStreamProviderEvent,
+  type SpeechStreamProviderSocketFactory,
 } from "./speech-stream-provider";
 import {
   KEY_BYOK_REQUIRED_MESSAGE, KEY_FAILED_MESSAGE, KEY_NO_MODEL_MESSAGE,
@@ -36,24 +37,20 @@ import {
 } from "./key-test";
 import { listStoredKeys, readProviderKey, removeProviderKey, saveProviderKey, type KeyStoreOptions } from "./key-store";
 import { openAiCompatibleChat } from "./openai-compatible";
-import { KEY_CHECK_SPEECH_ROLE_NAME, KEY_CHECK_TEXT_ROLE, KEY_CHECK_TEXT_ROLE_NAME, MODEL_CHECK_ROLE_NAME, MODEL_CHECK_SPEECH_ROLE_NAME } from "./roles";
+import { KEY_CHECK_SPEECH_ROLE_NAME, KEY_CHECK_TEXT_ROLE_NAME, MODEL_CHECK_ROLE, MODEL_CHECK_ROLE_NAME, MODEL_CHECK_SPEECH_ROLE_NAME } from "./roles";
 import {
   buildProviderSettingsModels, buildSettingsView, buildSettingsViewWithDiscovery, buildUsageView, CUSTOM_PROVIDER,
   InvalidChoiceError, saveTaskChoice, settleChoices,
 } from "./screen";
 import { clearCheckResults, rememberCheckResult } from "./check-results";
-import { areProviderOptions, clearProviderOptions, saveProviderOptions, wantsZeroRetention } from "./provider-options";
+import { areProviderOptions, clearProviderOptions, saveProviderOptions } from "./provider-options";
 import { SCREEN_MODELS } from "./screen-providers";
-import { sonioxTranscribe } from "./soniox-asr";
-import { elevenLabsTranscribe } from "./elevenlabs-asr";
 import { openElevenLabsRealtimeSession } from "./elevenlabs-realtime-asr";
-import { vercelTranscribe } from "./vercel-asr";
 import {
-  ModelHttpError, ModelNoPrivateServiceError, ModelOutputError, ModelTimeoutError,
+  ModelHttpError, ModelNoPrivateServiceError, ModelOutputError, ModelQuotaError, ModelTimeoutError,
 } from "./errors";
 import { LOCAL_PROBLEM_MESSAGES } from "@/shared/local-model-copy";
 import { LOCAL_MODEL_TIMEOUT_MS, localProblemOf } from "./local-model";
-import type { MetaTranscribeInput } from "./meta-asr";
 
 export interface HandlerOptions extends KeyStoreOptions {
   fetcher?: (url: string, init: RequestInit) => Promise<Response>;
@@ -153,98 +150,110 @@ export async function handleCheckModel(
   if (!matches || !isKnownProvider(body.provider)) {
     return jsonError("invalid_request", 400, "Probe the task's saved model.");
   }
-  const entry = getModelDescriptor(body.provider, body.model);
-  const catalogued = entry?.verified === true && entry.tasks.includes(body.task === "writing" ? "Writing" : body.task === "dictation" ? "Dictation" : "Practice");
   const key = readProviderKey(learner.id, body.provider, options);
   if (!key) return jsonError("not_found");
-  // Checked models of a connected provider are never probed again: no
-  // request leaves the server. Zero data retention is the exception, because
-  // it decides whether the model answers at all.
-  if (catalogued && !wantsZeroRetention(learner.id, body.provider, db)) return jsonOk({ ok: true, message: "Checked by gloss" });
-  const result = body.task === "dictation"
-    ? await probeUncheckedSpeech(learner.id, body.provider, body.model, key, { ...options, db })
-    : await probeUncheckedModel(learner.id, body.provider, body.model, key, { ...options, db });
+  // A model gloss knows is asked too: only an answer shows that this key, this
+  // balance and this address let the person work with it.
+  const answer = body.task === "dictation"
+    ? isLiveOnlyModel(body.provider, body.model)
+      ? await checkLiveSelectedModelWithStream(learner, body.provider as LiveKeyProvider, body.model, key, { ...options, db })
+      : await checkSpeechModel({ learnerId: learner.id, provider: body.provider, model: body.model, key,
+        role: MODEL_CHECK_SPEECH_ROLE_NAME, db, now: options.now })
+    : await checkTextModel({ learnerId: learner.id, provider: body.provider, model: body.model, key,
+      role: MODEL_CHECK_ROLE_NAME, db, now: options.now,
+      own: body.provider === LOCAL_PROVIDER ? localRoute(listStoredKeys(learner.id, { db }), getConfig())
+        : customRouteForProbe(learner.id, body.provider, body.model, { ...options, db }) });
+  const result = answer.ok ? { ok: true, message: "Works" } : { ok: false, message: answer.message };
   rememberCheckResult(learner.id, keyFingerprint(key), body.provider, body.model, result);
   return jsonOk(result);
 }
 
-async function probeUncheckedSpeech(
-  learnerId: string, provider: string, model: string, key: string,
-  options: HandlerOptions & { db: NonNullable<HandlerOptions["db"]> },
-): Promise<{ ok: boolean; message: string }> {
+type CheckAnswer = { ok: true } | { ok: false; message: string; error: unknown };
+
+interface ModelCheckInput {
+  learnerId: string;
+  provider: string;
+  model: string;
+  key: string;
+  role: string;
+  db: NonNullable<HandlerOptions["db"]>;
+  now?: Date;
+}
+
+// The log says which code the provider gave; the person reads the short reason.
+function failedCheck(provider: string, error: unknown): CheckAnswer {
+  logModelFailure("key_check", "primary", provider, error);
+  return { ok: false, message: keyCheckFailureMessage(error), error };
+}
+
+async function checkSpeechModel(input: ModelCheckInput): Promise<CheckAnswer> {
+  const { provider, model, key } = input;
   const config = getConfig();
-  const now = options.now ?? new Date();
-  const deps = { db: options.db, now, config };
+  const deps = { db: input.db, now: input.now ?? new Date(), config };
   let reservation: ReturnType<typeof reserve>;
   try {
-    reservation = reserve({ learnerId, kind: "asrSeconds", requestId: `model-check:${newId()}`,
-      units: 1, maxCostMicros: MODEL_CHECK_MAX_COST_MICROS, role: MODEL_CHECK_SPEECH_ROLE_NAME }, deps);
-  } catch (error) { return { ok: false, message: keyCheckFailureMessage(error) }; }
+    reservation = reserve({ learnerId: input.learnerId, kind: "asrSeconds", requestId: `model-check:${newId()}`,
+      units: 1, maxCostMicros: input.role === KEY_CHECK_SPEECH_ROLE_NAME ? KEY_CHECK_SPEECH_MAX_COST_MICROS
+        : MODEL_CHECK_MAX_COST_MICROS, role: input.role }, deps);
+  } catch (error) { return failedCheck(provider, error); }
   try {
+    const baseUrl = provider === "meta" ? getProviderDescriptor(provider)?.baseUrl : undefined;
     await transcribeWithRoute({ model, audio: silentWav() }, { provider, model, apiKey: key }, config,
-      { ...deps, reservation });
+      { ...deps, reservation }, baseUrl ? { baseUrl } : {});
     settle(reservation.id, 0, deps);
-    return { ok: true, message: "Works" };
+    return { ok: true };
   } catch (error) {
     closeFailedCall(reservation.id, error, deps);
-    if (error instanceof ModelNoPrivateServiceError) return { ok: false, message: error.reason };
-    return { ok: false, message: error instanceof ModelOutputError
-      ? "Did not answer in the format gloss needs"
-      : error instanceof ModelHttpError && [401, 403].includes(error.status)
-        ? "This key cannot access the model" : "The provider did not answer the check right now" };
+    return failedCheck(provider, error);
   }
 }
 
-async function probeUncheckedModel(
-  learnerId: string,
-  provider: string,
-  model: string,
-  key: string,
-  options: HandlerOptions & { db: NonNullable<HandlerOptions["db"]> },
-): Promise<{ ok: boolean; message: string }> {
-  const { db } = options;
-  const now = options.now ?? new Date();
+// One short answer through the same adapter, output limit, schema and reasoning
+// setting as a check of the person's text, so a pass means real work passes.
+const CHECK_SCHEMA = {
+  name: "model_check",
+  schema: {
+    type: "object",
+    properties: { answer: { type: "string", minLength: 1, maxLength: 20 } },
+    required: ["answer"],
+    additionalProperties: false,
+  },
+};
+
+async function checkTextModel(input: ModelCheckInput & {
+  // The address of a custom or local model.
+  own?: CustomProviderRoute;
+  // Models of an address that is not saved yet.
+  keyCheckModels?: string[];
+  // The privacy switch of a key that is not saved yet.
+  zeroRetention?: boolean;
+}): Promise<CheckAnswer> {
+  const { provider, model, key } = input;
   const config = getConfig();
+  const deps = { db: input.db, now: input.now ?? new Date(), config };
   let reservation: ReturnType<typeof reserve>;
   try {
-    reservation = reserve({
-      learnerId,
-      kind: "detect",
-      requestId: `model-check:${newId()}`,
-      units: 1,
-      maxCostMicros: MODEL_CHECK_MAX_COST_MICROS,
-      role: MODEL_CHECK_ROLE_NAME,
-    }, { db, now, config });
-  } catch (error) {
-    return { ok: false, message: keyCheckFailureMessage(error) };
-  }
-  const reservationDeps = { db, now, config, reservation };
+    reservation = reserve({ learnerId: input.learnerId, kind: "detect", requestId: `model-check:${newId()}`,
+      units: 1, maxCostMicros: input.role === KEY_CHECK_TEXT_ROLE_NAME ? KEY_CHECK_TEXT_MAX_COST_MICROS
+        : MODEL_CHECK_MAX_COST_MICROS, role: input.role }, deps);
+  } catch (error) { return failedCheck(provider, error); }
+  const reservationDeps = { ...deps, reservation };
   try {
     const route = {
-      ...resolveByokTextRoute(provider as ByokProvider, model, "fast", key, undefined, learnerId,
-        provider === LOCAL_PROVIDER ? localRoute(listStoredKeys(learnerId, { db }), config)
-          : customRouteForProbe(learnerId, provider, model, options)),
-      // The probe pins a single upstream so one answer proves the model;
+      ...resolveByokTextRoute(provider as ByokProvider, model, MODEL_CHECK_ROLE.tier, key, undefined, input.learnerId, input.own),
+      // The model check pins a single upstream so one answer proves the model;
       // normal requests never override the person's presets.
-      ...(provider === "openrouter" ? { singleUpstream: true } : {}),
+      ...(provider === "openrouter" && input.role === MODEL_CHECK_ROLE_NAME ? { singleUpstream: true } : {}),
     };
-    const input = {
+    const chat = {
       model,
       messages: [
         { role: "system" as const, content: "Reply with a JSON object with a single string field \"answer\"." },
         { role: "user" as const, content: "Reply with {\"answer\": \"yes\"}." },
       ],
-      jsonSchema: {
-        name: "model_check",
-        schema: {
-          type: "object",
-          properties: { answer: { type: "string" } },
-          required: ["answer"],
-          additionalProperties: false,
-        },
-      },
-      maxTokens: 2048,
-      temperature: 0,
+      jsonSchema: CHECK_SCHEMA,
+      maxTokens: MODEL_CHECK_ROLE.maxTokens,
+      temperature: MODEL_CHECK_ROLE.temperature,
       ...(provider === LOCAL_PROVIDER ? { timeoutMs: LOCAL_MODEL_TIMEOUT_MS } : {}),
     };
     const providerCall: ProviderCallPolicy = {
@@ -255,37 +264,29 @@ async function probeUncheckedModel(
       price: route.price,
       priceKnown: route.priceKnown,
       task: "writing",
-      jsonSchema: input.jsonSchema,
-      // Custom pins to the stored address: the transport checks it.
+      jsonSchema: chat.jsonSchema,
+      // An own address is pinned: the transport checks it.
       ...(route.baseUrl ? { baseUrl: route.baseUrl } : {}),
+      ...(input.keyCheckModels ? { keyCheckModels: input.keyCheckModels } : {}),
     };
-    const result = await withBudgetedCall(reservation.id, { ...reservationDeps, providerCall },
-      () => openAiCompatibleChat(input, route, config));
+    const result = await withBudgetedCall(reservation.id, {
+      ...reservationDeps, providerCall,
+      ...(input.zeroRetention === undefined ? {} : { zeroRetention: input.zeroRetention }),
+    }, () => openAiCompatibleChat(chat, route, config));
     settle(reservation.id, 0, reservationDeps);
-    // The answer must match the requested schema exactly: a single non-empty
-    // string field. Anything else is a format mismatch, never an access
-    // verdict, so adapter bugs cannot masquerade as key failures.
-    try {
-      const parsed: unknown = JSON.parse(result.content);
-      if (isProbeAnswer(parsed)) return { ok: true, message: "Works" };
-    } catch { /* Falls through to the format verdict below. */ }
-    if (provider === LOCAL_PROVIDER) return { ok: false, message: LOCAL_PROBLEM_MESSAGES.format };
-    return { ok: false, message: "Did not answer in the format gloss needs" };
+    // The answer must match the requested schema: anything else is a format
+    // mismatch, never an access verdict.
+    let parsed: unknown;
+    try { parsed = JSON.parse(result.content); } catch { parsed = null; }
+    if (isProbeAnswer(parsed)) return { ok: true };
+    const mismatch = new ModelOutputError("check_answer", result.usage, result.latencyMs, undefined, provider);
+    return provider === LOCAL_PROVIDER ? { ok: false, message: LOCAL_PROBLEM_MESSAGES.format, error: mismatch }
+      : failedCheck(provider, mismatch);
   } catch (error) {
     closeFailedCall(reservation.id, error, reservationDeps);
     const local = provider === LOCAL_PROVIDER ? localProblemOf(error) : null;
-    if (local) return { ok: false, message: LOCAL_PROBLEM_MESSAGES[local] };
-    if (error instanceof ModelNoPrivateServiceError) return { ok: false, message: error.reason };
-    // 400 from the provider means the shape was refused: a format mismatch,
-    // not an access verdict. Only explicit 401/403 blame the key.
-    if (error instanceof ModelOutputError ||
-      (error instanceof ModelHttpError && error.status === 400)) {
-      return { ok: false, message: "Did not answer in the format gloss needs" };
-    }
-    if (error instanceof ModelHttpError && (error.status === 401 || error.status === 403)) {
-      return { ok: false, message: "This key cannot access the model" };
-    }
-    return { ok: false, message: "The provider did not answer the check right now" };
+    const failure = failedCheck(provider, error);
+    return local ? { ok: false, message: LOCAL_PROBLEM_MESSAGES[local], error } : failure;
   }
 }
 
@@ -312,37 +313,30 @@ function customRouteForProbe(
   return { baseUrl, models: [model] };
 }
 
-type KeyCheckTarget =
-  | { operation: "chat"; model: string; task: "writing" | "practice"; customModels?: string[] }
-  | { operation: "asr"; provider: ProviderId; model: string; task: "dictation" };
+// The model a key is tested with: the one the person works with, then the ones
+// gloss offers first. A key may be closed to one model and open to the next.
+const MAX_KEY_CHECK_MODELS = 3;
 
-function recommendedModel(provider: string, task: "Writing" | "Practice" | "Dictation") {
-  const models = MODEL_CATALOG.filter((model) => model.provider === provider && model.verified &&
-    model.tasks.includes(task) && (task !== "Dictation" || !model.features.includes("live")));
-  const recommended = models.find((model) => model.recommended || SCREEN_MODELS.some((screen) =>
-    screen.provider === provider && screen.model === model.model && screen.task === task.toLowerCase() && screen.recommended));
-  return recommended ?? models[0];
+function chosenTextModels(learnerId: string, provider: string, db: NonNullable<HandlerOptions["db"]>): string[] {
+  const preferences = readModelPreferences(learnerId, db);
+  return (["writing", "answers", "practice"] as const)
+    .map((task) => choiceForTask(preferences, task))
+    .flatMap((choice) => [choice.primary, choice.fallback])
+    .flatMap((choice) => choice?.provider === provider ? [choice.model] : []);
 }
 
-function keyCheckTarget(provider: string, models: string[] = [], selectedModel?: string): KeyCheckTarget | null {
-  if (selectedModel) {
-    const model = MODEL_CATALOG.find((item) => item.provider === provider && item.model === selectedModel &&
-      item.verified && item.tasks.includes("Dictation"));
-    return model ? { operation: "asr", provider: model.provider, model: model.model, task: "dictation" } : null;
-  }
-  if (provider === CUSTOM_PROVIDER) return models[0]
-    ? { operation: "chat", model: models[0], task: "writing", customModels: models }
-    : null;
-  const descriptor = getProviderDescriptor(provider);
-  if (!descriptor?.enabled || !descriptor.verified) return null;
-  if (descriptor.protocol === "openai-compatible" || descriptor.protocol === "openrouter-compatible") {
-    const text = recommendedModel(provider, "Writing");
-    if (text) return { operation: "chat", model: text.model, task: "writing" };
-    const practice = recommendedModel(provider, "Practice");
-    if (practice) return { operation: "chat", model: practice.model, task: "practice" };
-  }
-  const speech = recommendedModel(provider, "Dictation");
-  return speech ? { operation: "asr", provider: provider as ProviderId, model: speech.model, task: "dictation" } : null;
+function offeredModels(provider: string, task: "Writing" | "Practice" | "Dictation"): string[] {
+  const models = MODEL_CATALOG.filter((model) => model.provider === provider && model.verified &&
+    model.tasks.includes(task) && !model.retiredFor?.includes(task) &&
+    (task !== "Dictation" || model.features.includes("after-stop")));
+  const recommended = (model: string) => SCREEN_MODELS.some((screen) => screen.provider === provider &&
+    screen.model === model && screen.task === task.toLowerCase() && screen.recommended);
+  return models.map((model) => model.model).sort((a, b) => Number(recommended(b)) - Number(recommended(a)));
+}
+
+function isSpeechModel(provider: string, model: string): boolean {
+  const entry = getModelDescriptor(provider, model);
+  return Boolean(entry?.verified && entry.tasks.includes("Dictation"));
 }
 
 function silentWav(): Buffer {
@@ -372,13 +366,15 @@ function isLiveOnlyModel(provider: string, model: string): boolean {
   return !!entry && entry.features.includes("live") && !entry.features.includes("after-stop");
 }
 
+type LiveKeyProvider = "soniox" | "vercel" | "elevenlabs";
+
 const LIVE_KEY_CHECK_TIMEOUT_MS = 10_000;
 
 function silentPcmFrame(): Uint8Array {
   // Raw 16 kHz PCM silence for the streaming adapters (no WAV header: the
-  // realtime sockets take audio frames, not files). 3 200 bytes fit in one
-  // reserved audio second for either adapter.
-  return new Uint8Array(Buffer.alloc(3200));
+  // realtime sockets take audio frames, not files). Half a second is
+  // long enough to transcribe and fits in the one reserved audio second.
+  return new Uint8Array(Buffer.alloc(16_000));
 }
 
 // A Live-only selected model has no batch endpoint, so its key check opens
@@ -387,11 +383,11 @@ function silentPcmFrame(): Uint8Array {
 // silent audio frame. The socket factory is the only seam tests replace.
 async function checkLiveSelectedModelWithStream(
   learner: Learner,
-  provider: "soniox" | "vercel" | "elevenlabs",
+  provider: LiveKeyProvider,
   model: string,
   key: string,
   options: HandlerOptions,
-): Promise<AiKeyResult> {
+): Promise<CheckAnswer> {
   const db = options.db ?? getDb();
   const now = options.now ?? new Date();
   const config = getConfig();
@@ -407,7 +403,7 @@ async function checkLiveSelectedModelWithStream(
       role: SPEECH_STREAM_ROLE,
     }, { db, now, config });
   } catch (error) {
-    return { ok: false, message: keyCheckFailureMessage(error) };
+    return failedCheck(provider, error);
   }
   const reservationDeps = { db, now, config, reservation };
   let connection: SpeechStreamProviderConnection | null = null;
@@ -419,7 +415,7 @@ async function checkLiveSelectedModelWithStream(
         learnerId: learner.id, provider, model, role: KEY_CHECK_SPEECH_ROLE_NAME, audioSeconds,
         connectedSeconds: (performance.now() - openedAt) / 1000,
         answered: error === undefined,
-        unbilled: error instanceof ModelHttpError && [401, 403].includes(error.status),
+        unbilled: error instanceof ModelHttpError && error.status < 500,
       }, { db, now });
     } catch { /* Counting never changes the verdict about the key. */ }
   };
@@ -448,23 +444,23 @@ async function checkLiveSelectedModelWithStream(
         ? await openElevenLabsRealtimeSession(openInput, socketOptions)
         : await openVercelRealtimeSession(openInput, socketOptions);
     await connection.sendAudio(silentPcmFrame());
-    audioSeconds = 0.1;
+    audioSeconds = 0.5;
     await connection.endStream();
     await waitForLiveKeyOutcome(events);
-    // Only an explicit key rejection blames the key. Any other stream failure
-    // (transport error, provider hiccup) is reported as the provider being
-    // unreachable, and its cost stays unknown.
-    const keyRejected = events.some((event) => event.type === "failure" &&
-      event.reason === "provider_key_rejected");
-    if (keyRejected) throw new ModelHttpError(401, 0);
-    if (events.some((event) => event.type === "failure")) throw new ModelHttpError(503, 0);
+    // The provider's own word decides the reason. A failure without one is the
+    // provider being unreachable, and its cost stays unknown.
+    const failures = events.flatMap((event) => event.type === "failure" ? [event] : []);
+    if (failures.length) {
+      const reason = failures.find((event) => event.reason)?.reason;
+      throw new ModelHttpError(reason ? SPEECH_FAILURE_STATUS[reason] : 503, 0, provider);
+    }
     settle(reservation.id, 0, reservationDeps);
     count();
     return { ok: true };
   } catch (error) {
     count(error);
     closeFailedCall(reservation.id, error, reservationDeps);
-    return { ok: false, message: keyCheckFailureMessage(error) };
+    return failedCheck(provider, error);
   } finally {
     connection?.close();
   }
@@ -493,122 +489,63 @@ async function checkProviderWithGloss(
   provider: string,
   key: string,
   options: HandlerOptions,
-  custom?: { address: string; models: string[] },
-  selectedModel?: string,
+  check: {
+    custom?: { address: string; models: string[] };
+    selectedModel?: string;
+    // The key is new: any model it opens is enough to save it.
+    adding?: boolean;
+    zeroRetention?: boolean;
+  } = {},
 ): Promise<AiKeyResult> {
   const db = options.db ?? getDb();
-  const now = options.now ?? new Date();
-  const config = getConfig();
   if (fundingSource(learner.id, db) !== "byok") {
     return { ok: false, message: KEY_BYOK_REQUIRED_MESSAGE };
   }
-  if (provider === "openrouter") {
-    // Mock mode never reaches the network; an injected fetcher still runs the real check.
-    if (getConfig().modelMock && !options.fetcher) return { ok: true };
+  const shared = { learnerId: learner.id, provider, key, db, now: options.now };
+  const verdict = (answer: CheckAnswer): AiKeyResult => answer.ok ? { ok: true } : { ok: false, message: answer.message };
+  const { custom, selectedModel } = check;
+  // OpenRouter tells for free whether the key is alive and has a limit left.
+  // Mock mode never reaches the network; an injected fetcher still asks.
+  if (provider === "openrouter" && !selectedModel && (!getConfig().modelMock || options.fetcher)) {
     const result = await testProviderKeyDetailed(provider, key, { fetcher: options.fetcher });
-    return result.ok ? { ok: true } : { ok: false, message: result.message ?? KEY_FAILED_MESSAGE };
+    if (!result.ok) return { ok: false, message: result.message ?? KEY_FAILED_MESSAGE };
   }
-  const target = keyCheckTarget(provider, custom?.models, selectedModel);
-  if (!target) return { ok: false, message: KEY_NO_MODEL_MESSAGE };
+  if (selectedModel) {
+    // A Live-only model has no batch endpoint: its realtime adapter is checked.
+    return verdict(isLiveOnlyModel(provider, selectedModel)
+      ? await checkLiveSelectedModelWithStream(learner, provider as LiveKeyProvider, selectedModel, key, options)
+      : await checkSpeechModel({ ...shared, model: selectedModel, role: KEY_CHECK_SPEECH_ROLE_NAME }));
+  }
+  const chosen = chosenTextModels(learner.id, provider, db);
+  const servesText = custom || getProviderDescriptor(provider)?.chat;
+  const offered = custom ? custom.models : [...offeredModels(provider, "Writing"), ...offeredModels(provider, "Practice")];
+  const texts = !servesText ? [] : [...new Set(!check.adding && chosen.length ? chosen.slice(0, 1) : [...chosen, ...offered])]
+    .slice(0, MAX_KEY_CHECK_MODELS);
+  if (!texts.length) {
+    const speech = custom ? undefined : offeredModels(provider, "Dictation")[0];
+    if (!speech) return { ok: false, message: KEY_NO_MODEL_MESSAGE };
+    return verdict(await checkSpeechModel({ ...shared, model: speech, role: KEY_CHECK_SPEECH_ROLE_NAME }));
+  }
+  let first: CheckAnswer | undefined;
+  for (const model of texts) {
+    const answer = await checkTextModel({
+      ...shared, model, role: KEY_CHECK_TEXT_ROLE_NAME,
+      ...(custom ? { own: { baseUrl: custom.address, models: custom.models }, keyCheckModels: texts } : {}),
+      ...(check.zeroRetention === undefined ? {} : { zeroRetention: check.zeroRetention }),
+    });
+    if (answer.ok) return { ok: true };
+    // The key works; the model's own row says that no private service runs it.
+    if (check.adding && answer.error instanceof ModelNoPrivateServiceError) return { ok: true };
+    first ??= answer;
+    if (!isAboutTheModel(answer.error)) return verdict(answer);
+  }
+  return verdict(first!);
+}
 
-  // A Live-only selected model is checked through its realtime streaming
-  // adapter, not a recorded-audio batch endpoint.
-  if (selectedModel && target.operation === "asr" && isLiveOnlyModel(target.provider, target.model) &&
-    (target.provider === "soniox" || target.provider === "vercel" || target.provider === "elevenlabs")) {
-    return checkLiveSelectedModelWithStream(learner, target.provider, target.model, key, options);
-  }
-
-  const text = target.operation === "chat";
-  let reservation: ReturnType<typeof reserve>;
-  try {
-    reservation = reserve({
-      learnerId: learner.id,
-      kind: text ? "detect" : "asrSeconds",
-      requestId: `key-check:${newId()}`,
-      units: 1,
-      maxCostMicros: text ? KEY_CHECK_TEXT_MAX_COST_MICROS : KEY_CHECK_SPEECH_MAX_COST_MICROS,
-      role: text ? KEY_CHECK_TEXT_ROLE_NAME : KEY_CHECK_SPEECH_ROLE_NAME,
-    }, { db, now, config });
-  } catch (error) {
-    return { ok: false, message: keyCheckFailureMessage(error) };
-  }
-
-  const reservationDeps = { db, now, config, reservation };
-  try {
-    if (target.operation === "chat") {
-      const byokProvider = provider as ByokProvider;
-      const customRoute: CustomProviderRoute | undefined = custom && provider === CUSTOM_PROVIDER
-        ? { baseUrl: custom.address, models: custom.models }
-        : undefined;
-      const route = resolveByokTextRoute(
-        byokProvider,
-        target.model,
-        KEY_CHECK_TEXT_ROLE.tier,
-        key,
-        undefined,
-        learner.id,
-        customRoute,
-      );
-      const input = {
-        model: target.model,
-        messages: [
-          { role: "system" as const, content: "gloss provider key check: reply with the single digit 1." },
-          { role: "user" as const, content: "Reply with 1." },
-        ],
-        jsonSchema: { name: "key_check", schema: { type: "string" } },
-        maxTokens: 1,
-        temperature: KEY_CHECK_TEXT_ROLE.temperature,
-      };
-      const providerCall: ProviderCallPolicy = {
-        provider: route.provider,
-        operation: "chat",
-        model: route.model,
-        apiKey: route.apiKey ?? key,
-        price: route.price,
-        priceKnown: route.priceKnown,
-        ...(route.provider === CUSTOM_PROVIDER ? { baseUrl: route.baseUrl, keyCheckModels: target.customModels } : {}),
-        task: target.task,
-        jsonSchema: input.jsonSchema,
-      };
-      await withBudgetedCall(reservation.id, { ...reservationDeps, providerCall },
-        () => openAiCompatibleChat(input, route, config));
-    } else {
-      const audio: MetaTranscribeInput = { model: target.model, audio: silentWav() };
-      const providerCall: ProviderCallPolicy = {
-        provider: target.provider,
-        operation: "asr",
-        model: target.model,
-        apiKey: key,
-        price: { kind: "asr", usdPerMinute: 0 },
-        priceKnown: false,
-        task: target.task,
-      };
-      if (selectedModel) {
-        const baseUrl = provider === "meta" ? getProviderDescriptor(provider)?.baseUrl : undefined;
-        await transcribeWithRoute(audio, { provider: target.provider, model: target.model, apiKey: key },
-          config, { ...reservationDeps, reservation }, { dispatchKind: "primary", ...(baseUrl ? { baseUrl } : {}) });
-      } else {
-        await withBudgetedCall(reservation.id, { ...reservationDeps, providerCall }, () => {
-          if (provider === "soniox") return sonioxTranscribe(audio, { apiKey: key, config });
-          if (provider === "elevenlabs") return elevenLabsTranscribe(audio, { apiKey: key, config });
-          if (provider === "vercel") return vercelTranscribe(audio, { apiKey: key, config });
-          throw new Error("No speech adapter is available for this provider");
-        });
-      }
-    }
-    settle(reservation.id, 0, reservationDeps);
-    return { ok: true };
-  } catch (error) {
-    closeFailedCall(reservation.id, error, reservationDeps);
-    // A provider that turns down the one-token request itself says nothing about
-    // the key, so its free model list decides.
-    if (text && !custom && error instanceof ModelHttpError && error.status === 400 &&
-      (!config.modelMock || options.fetcher)) {
-      const listed = await testProviderKeyDetailed(provider, key, { fetcher: options.fetcher });
-      return listed.ok ? { ok: true } : { ok: false, message: listed.message ?? KEY_FAILED_MESSAGE };
-    }
-    return { ok: false, message: keyCheckFailureMessage(error) };
-  }
+// The key was accepted, but not for this model or not in this format.
+function isAboutTheModel(error: unknown): boolean {
+  return error instanceof ModelOutputError ||
+    error instanceof ModelHttpError && !(error instanceof ModelQuotaError) && [400, 403, 404, 422].includes(error.status);
 }
 
 // Adding a key runs the same budgeted model adapter used by gloss before storing it.
@@ -648,8 +585,12 @@ export async function handleAddKey(
     }
     if (!models.length) return jsonOk<AiKeyResult>({ ok: false, message: KEY_NO_MODEL_MESSAGE });
   }
-  const result = await checkProviderWithGloss(learner, provider, key, options,
-    address && models ? { address, models } : undefined);
+  const result = await checkProviderWithGloss(learner, provider, key, options, {
+    adding: true,
+    ...(address && models ? { custom: { address, models } } : {}),
+    // Even the check of a new key keeps to the switch in its window.
+    ...(body.options && ZERO_RETENTION in body.options ? { zeroRetention: body.options[ZERO_RETENTION] } : {}),
+  });
   if (!result.ok) return jsonOk<AiKeyResult>({ ok: false, message: result.message ?? KEY_FAILED_MESSAGE });
   // Before the key: no request may leave with the new key and the old switches.
   if (body.options) saveProviderOptions(learner.id, provider, body.options, options.db);
@@ -724,7 +665,7 @@ export async function handleTestKey(
   learner: Learner, provider: string, options: HandlerOptions = {}, selectedModel?: string,
 ): Promise<Response> {
   if (!isKnownProvider(provider)) return jsonError("not_found");
-  if (selectedModel && !keyCheckTarget(provider, [], selectedModel)) {
+  if (selectedModel && !isSpeechModel(provider, selectedModel)) {
     return jsonOk<AiKeyResult>({ ok: false, message: "Choose a Dictation model from this provider." });
   }
   const key = readProviderKey(learner.id, provider, options);
@@ -736,15 +677,14 @@ export async function handleTestKey(
     const result = await testLocalServer(local.baseUrl, key, undefined, options);
     return jsonOk<AiKeyResult>(result.ok ? { ok: true } : { ok: false, message: result.message ?? LOCAL_TEST_MESSAGES.offline });
   }
-  // The key alone says nothing about a private service for this voice model.
-  if (selectedModel && wantsZeroRetention(learner.id, provider, options.db)) {
-    const verdict = await probeUncheckedSpeech(learner.id, provider, selectedModel, key, { ...options, db: options.db ?? getDb() });
-    rememberCheckResult(learner.id, keyFingerprint(key), provider, selectedModel, verdict);
-    return jsonOk(verdict);
-  }
   const address = stored?.address;
-  const result = await checkProviderWithGloss(learner, provider, key, options,
-    address ? { address, models: stored?.models ?? [] } : undefined, selectedModel);
+  const result = await checkProviderWithGloss(learner, provider, key, options, {
+    selectedModel, ...(address ? { custom: { address, models: stored?.models ?? [] } } : {}),
+  });
+  if (selectedModel) {
+    rememberCheckResult(learner.id, keyFingerprint(key), provider, selectedModel,
+      result.ok ? { ok: true, message: "Works" } : { ok: false, message: result.message ?? KEY_FAILED_MESSAGE });
+  }
   return jsonOk(result);
 }
 

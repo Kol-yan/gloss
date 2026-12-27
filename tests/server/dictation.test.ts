@@ -246,7 +246,7 @@ describe("final dictation cleanup routing", () => {
 
     expect(cleaned).toBe("Hello.");
     expect(sentBody().model).toBe("openai/gpt-oss-20b");
-    expect(sentBody().max_tokens).toBe(2048);
+    expect(sentBody().max_completion_tokens).toBe(2048);
     expect(fetchMock.mock.calls[0]?.[0]).toBe("https://api.groq.com/openai/v1/chat/completions");
     expect(
       db().prepare("SELECT role, max_cost_micros, status FROM usage_reservations WHERE learner_id = ?").get(learner.id),

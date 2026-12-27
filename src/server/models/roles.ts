@@ -53,25 +53,11 @@ export const DICTATION_CLEANUP_ROLE = {
   maxTokens: number;
   temperature: number;
 };
-// A provider key check asks the same writing adapter for one boolean token.
-// The role reserves the normal minimum output budget; its dispatch contract
-// permits the check itself to cap the response at one token.
-export const KEY_CHECK_TEXT_ROLE = {
-  tier: "fast",
-  maxTokens: 2048,
-  temperature: 0,
-} as const satisfies {
-  tier: ModelTier;
-  maxTokens: number;
-  temperature: number;
-};
-
 export const KEY_CHECK_TEXT_ROLE_NAME = "key_check_text";
 export const KEY_CHECK_SPEECH_ROLE_NAME = "key_check_speech";
-// A one-shot compatibility probe for a model gloss has not checked: one
-// short structured answer through the normal budgeted adapter, with the full
-// minimum output budget so reasoning models can answer. Never the key-check
-// role, which enforces a one-token sentinel the probe does not use.
+// The test of a key and the check of a chosen model: one short structured
+// answer through the normal budgeted adapter, with the full minimum output
+// budget so reasoning models can answer.
 export const MODEL_CHECK_ROLE_NAME = "model_check";
 export const MODEL_CHECK_SPEECH_ROLE_NAME = "model_check_speech";
 export const MODEL_CHECK_ROLE = {

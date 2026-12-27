@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createByokSession } from "@/server/auth/byok";
 import { reserve, settle } from "@/server/budget";
-import { documentedQuotaAnswer } from "@/server/budget/provider-request";
+import { documentedQuotaAnswer } from "@/server/models/provider-answers";
 import { chatWithRoute, transcribeWithAccess } from "@/server/budget/model-call";
 import { loadConfig } from "@/server/config";
 import { ApiError } from "@/shared/contracts";

@@ -140,7 +140,7 @@ describe("catalog text models on budgeted routes", () => {
       expect(mockCalls).toHaveBeenCalledTimes(1);
       expect(mockCalls.mock.calls[0]?.[0]).toBe(`${baseUrl}/chat/completions`);
       expect(JSON.parse(String(mockCalls.mock.calls[0]?.[1]?.body))).toMatchObject({
-        model, max_tokens: 1,
+        model, max_tokens: 2048,
       });
 
       const view = await handleGetSettings(learner, options).json() as {
@@ -213,7 +213,7 @@ describe("catalog text models on budgeted routes", () => {
       expect(mockCalls).toHaveBeenCalledTimes(1);
       expect(mockCalls.mock.calls[0]?.[0]).toBe(`${baseUrl}/chat/completions`);
       expect(JSON.parse(String(mockCalls.mock.calls[0]?.[1]?.body))).toMatchObject({
-        model, max_tokens: 1,
+        model, max_tokens: 2048,
       });
 
       const access = resolveProviderAccess(learner.id,

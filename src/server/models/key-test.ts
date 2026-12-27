@@ -10,8 +10,10 @@ import { isConnectionKey } from "@/shared/provider-key";
 import { getConfig } from "../config";
 import { AiDisabledError, BudgetExhaustedError, QuotaExceededError } from "../errors";
 import {
-  ModelHttpError, ModelNotConfiguredError, ModelQuotaError, ModelTimeoutError, ModelUnavailableError,
+  ModelHttpError, ModelNoPrivateServiceError, ModelNotConfiguredError, ModelOutputError, ModelProviderPausedError,
+  ModelQuotaError, ModelTimeoutError, ModelUnavailableError,
 } from "./errors";
+import { isRequestLimit } from "./provider-answers";
 import { getProviderDescriptor } from "./catalog";
 import { isNonPublicAddress } from "./local-address";
 import { screenProviderTestPath } from "./screen-providers";
@@ -21,6 +23,8 @@ export const KEY_UNCHECKED_MESSAGE = "The provider could not complete the check 
 export const KEY_MODEL_ACCESS_MESSAGE = "This key cannot access the model.";
 export const KEY_CREDIT_MESSAGE = "This provider has no credit available.";
 export const KEY_PROVIDER_UNREACHABLE_MESSAGE = "This provider is unreachable right now.";
+export const KEY_RATE_LIMIT_MESSAGE = "This provider is getting too many requests from this key.";
+export const KEY_FORMAT_MESSAGE = "This model does not answer in the format gloss needs.";
 export const KEY_NO_MODEL_MESSAGE = "This provider has no model gloss can test.";
 export const KEY_BYOK_REQUIRED_MESSAGE = "Switch to your provider keys to test this key.";
 export const KEY_BUDGET_MESSAGE = "The gloss model check is currently out of budget.";
@@ -138,18 +142,25 @@ export interface TestOutcome {
   models?: string[];
 }
 
-// Provider response bodies are intentionally absent from the UI. Stable HTTP
-// classes give the person a short reason without exposing upstream details.
+// Provider response bodies are intentionally absent from the UI. The status and
+// the documented code give the person one short true reason.
 export function keyCheckFailureMessage(error: unknown): string {
-  if (error instanceof ModelQuotaError || (error instanceof ModelHttpError && error.status === 402)) {
-    return KEY_CREDIT_MESSAGE;
+  if (error instanceof ModelNoPrivateServiceError) return error.reason;
+  if (error instanceof ModelProviderPausedError) return KEY_RATE_LIMIT_MESSAGE;
+  if (error instanceof ModelQuotaError) {
+    return isRequestLimit(error.status, error.answerCode) ? KEY_RATE_LIMIT_MESSAGE : KEY_CREDIT_MESSAGE;
   }
-  if (error instanceof ModelHttpError && error.status === 503) return KEY_PROVIDER_UNREACHABLE_MESSAGE;
-  if (error instanceof ModelHttpError && error.status === 401) return KEY_FAILED_MESSAGE;
-  if (error instanceof ModelHttpError && (error.status === 403 || error.status === 404)) {
-    return KEY_MODEL_ACCESS_MESSAGE;
+  if (error instanceof ModelUnavailableError && error.answerCode === "model_not_available") return KEY_MODEL_ACCESS_MESSAGE;
+  if (error instanceof ModelHttpError) {
+    if (error.status === 401) return KEY_FAILED_MESSAGE;
+    if (error.status === 402) return KEY_CREDIT_MESSAGE;
+    if (error.status === 403 || error.status === 404) return KEY_MODEL_ACCESS_MESSAGE;
+    if (error.status === 429) return KEY_RATE_LIMIT_MESSAGE;
+    if (error.status === 400 || error.status === 422) return KEY_FORMAT_MESSAGE;
+    if (error.status === 498 || error.status >= 500) return KEY_PROVIDER_UNREACHABLE_MESSAGE;
   }
-  if (error instanceof ModelUnavailableError || error instanceof ModelNotConfiguredError) return KEY_MODEL_ACCESS_MESSAGE;
+  if (error instanceof ModelOutputError) return KEY_FORMAT_MESSAGE;
+  if (error instanceof ModelNotConfiguredError) return KEY_MODEL_ACCESS_MESSAGE;
   if (error instanceof ModelTimeoutError) return KEY_PROVIDER_UNREACHABLE_MESSAGE;
   if (error instanceof AiDisabledError) return KEY_AI_DISABLED_MESSAGE;
   if (error instanceof BudgetExhaustedError || error instanceof QuotaExceededError) return KEY_BUDGET_MESSAGE;
@@ -216,9 +227,8 @@ export async function testProviderKeyDetailed(provider: string, key: string, opt
       return { ok: false, message: KEY_MODEL_ACCESS_MESSAGE };
     }
     if (response.status === 402) return { ok: false, message: KEY_CREDIT_MESSAGE };
-    if (provider === "openrouter" && (response.status === 429 || response.status >= 500)) {
-      return { ok: false, message: KEY_UNCHECKED_MESSAGE };
-    }
+    if (response.status === 429) return { ok: false, message: KEY_RATE_LIMIT_MESSAGE };
+    if (response.status >= 500) return { ok: false, message: KEY_PROVIDER_UNREACHABLE_MESSAGE };
     return { ok: false, message: KEY_UNCHECKED_MESSAGE };
   } catch {
     return { ok: false, message: KEY_PROVIDER_UNREACHABLE_MESSAGE };

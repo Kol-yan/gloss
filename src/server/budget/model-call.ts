@@ -354,14 +354,17 @@ function failureCode(error: unknown): string | null {
   return null;
 }
 
-function logModelFailure(
-  task: ModelTask,
+export function logModelFailure(
+  task: ModelTask | "key_check",
   route: "primary" | "fallback",
   provider: string,
   error: unknown,
   now = Date.now(),
 ): void {
-  const code = failureCode(error);
+  // A check says "could not complete" for a failure without a name; the log
+  // then holds the kind of error.
+  const code = failureCode(error) ?? (task === "key_check"
+    ? safeLabel((error instanceof Error ? error.name : "").toLowerCase(), "unknown") : null);
   if (code === null) return;
   // A remembered pause on the primary only repeats a failure logged when it began.
   if (error instanceof ModelProviderPausedError && error.status === undefined && route === "primary") return;
