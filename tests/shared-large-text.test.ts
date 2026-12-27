@@ -1,6 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { SentenceCheckSession } from "@/shared/writing/check-pipeline";
-import { changeFromInput, LARGE_TEXT_LIMIT, LargeTextHold } from "@/shared/writing/large-text";
+import { changeFromInput, LARGE_TEXT_LIMIT, LargeTextHold, spansTouching } from "@/shared/writing/large-text";
+import { splitSentences } from "@/shared/writing/text";
 import { prose } from "./helpers/large-text";
 
 /** One field of one surface: every version is reported, then AI is asked. */
@@ -233,5 +234,39 @@ describe("a large text that was not typed", () => {
   it("knows a paste and a drop by the browser's names", () => {
     expect(["insertFromPaste", "insertFromDrop"].map(changeFromInput)).toEqual(["pasted", "pasted"]);
     expect(["insertText", "historyUndo", undefined].map(changeFromInput)).toEqual([undefined, undefined, undefined]);
+  });
+});
+
+describe("reading only the lines around a change", () => {
+  it("finds the same sentences as reading the whole text", () => {
+    // A fixed sequence, so a failure can be repeated.
+    let seed = 7;
+    const next = (below: number) => (seed = (seed * 48_271) % 2_147_483_647) % below;
+    const pieces = ["I went home. ", "then we ate. ", "Was it good? ", "e.g. this", "\n", "\n\n", "  ", "\r\n", "Dr. Who said so.", "no end", " \n ", "Yes! "];
+    const all = (text: string) => {
+      const sentences = splitSentences(text);
+      return sentences.map((sentence, index) => ({
+        text: sentence.text, start: index === 0 ? 0 : sentence.start, end: sentences[index + 1]?.start ?? text.length,
+      }));
+    };
+    for (let round = 0; round < 3_000; round += 1) {
+      const text = Array.from({ length: next(9) }, () => pieces[next(pieces.length)]).join("");
+      const start = next(text.length + 1);
+      const end = start + next(text.length - start + 1);
+      expect(spansTouching(text, start, end), JSON.stringify({ text, start, end }))
+        .toEqual(all(text).filter((span) => span.start <= end && span.end >= start));
+    }
+  });
+
+  it("does not split a long text again for one letter", () => {
+    const text = Array.from({ length: 400 }, (_, index) => `Paragraph ${index} says one thing. It says another too.`).join("\n");
+    const hold = new LargeTextHold();
+    hold.observe("a", text, "page");
+    const segment = vi.spyOn(Intl.Segmenter.prototype, "segment");
+    hold.observe("a", text.replace("Paragraph 200 says", "Paragraph 200 sayss"));
+    const read = segment.mock.calls.reduce((sum, [part]) => sum + String(part).length, 0);
+    segment.mockRestore();
+    expect(read).toBeGreaterThan(0);
+    expect(read).toBeLessThan(1_000);
   });
 });

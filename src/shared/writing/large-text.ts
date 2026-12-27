@@ -47,6 +47,23 @@ function spans(text: string): Span[] {
   }));
 }
 
+/** The spans that touch a changed place. A line break always ends a sentence, so
+ * only the lines around the place are read: one letter in a long text stays cheap. */
+export function spansTouching(text: string, start: number, end: number): Span[] {
+  const before = text.slice(0, start).trimEnd().length;
+  const from = before === 0 ? 0 : text.lastIndexOf("\n", before - 1) + 1;
+  // Space before the very first sentence belongs to it, elsewhere to the one before.
+  const opening = !text.slice(0, from).trim();
+  const lineEnd = text.indexOf("\n", opening ? Math.max(end, text.search(/\S/u)) : end);
+  const next = lineEnd < 0 ? -1 : text.slice(lineEnd).search(/\S/u);
+  const to = next < 0 ? text.length : lineEnd + next;
+  const lines = text.slice(from, to);
+  const firstStart = opening ? 0 : from + lines.search(/\S/u);
+  return spans(lines)
+    .map((span, index) => ({ ...span, start: index === 0 ? firstStart : from + span.start, end: from + span.end }))
+    .filter((span) => touches(span, start, end));
+}
+
 /** The one changed part between two texts. */
 function changedRange(before: string, after: string): { start: number; oldEnd: number; newEnd: number } {
   const shorter = Math.min(before.length, after.length);
@@ -100,9 +117,8 @@ export class LargeTextHold {
     // Text the page brought is only remembered, so the next change is seen right.
     if (change === "page") return;
 
-    const after = spans(text);
-    const touched = after.filter((span) => touches(span, start, newEnd));
-    const sources = spans(before).filter((span) => touches(span, start, oldEnd));
+    const touched = spansTouching(text, start, newEnd);
+    const sources = spansTouching(before, start, oldEnd);
     const large = newEnd - start > TYPED_AT_ONCE;
     const spoken = typeof change === "object" && squash(change.spoken).includes(squash(text.slice(start, newEnd)));
     const pasted = change === "pasted" || (large && change !== "fix" && !spoken);
@@ -137,7 +153,7 @@ export class LargeTextHold {
       if (origin.some((source) => this.held.has(keyOf(source.text)))) this.held.add(key);
     });
     field.foreign = foreign;
-    if (added.length > 0) this.decide(after, foreign, added, asked);
+    if (added.length > 0) this.decide(spans(text), foreign, added, asked);
   }
 
   /** Whether AI may not see this sentence yet. */
