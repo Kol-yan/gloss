@@ -23,6 +23,13 @@ if (!(await exists(serverEntry))) {
   throw new Error("The Next.js standalone server is missing. Build the root app before staging the desktop engine.");
 }
 
+// One untraceable file path is enough for the build to copy the whole project, local files included.
+const expected = new Set([".next", "db", "node_modules", "package.json", "public", "server.js"]);
+const extra = (await readdir(standaloneDir)).filter((name) => !expected.has(name));
+if (extra.length > 0) {
+  throw new Error(`The standalone server contains files that must not ship: ${extra.join(", ")}. Look for the whole project tracing warning in the build output.`);
+}
+
 await rm(outputDir, { recursive: true, force: true });
 const runtimeDir = path.join(outputDir, "runtime");
 const stagedServerDir = path.join(outputDir, "server");
