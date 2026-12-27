@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 
 const POSTER = "/loop/gloss-hero-loop-poster.jpg";
-// On a phone the whole window would shrink to unreadable text, so it gets one frame, cropped to the card.
+// On a phone the loop would shrink to unreadable text, so it gets one still with a narrower window.
 const PHONE = "(max-width: 640px)";
 const PHONE_FRAME = "/loop/gloss-hero-phone.jpg";
 const LABEL = "gloss checks a sentence as it is typed, takes dictation and keeps a word you are learning";
@@ -41,8 +41,8 @@ export function HeroLoop() {
     <div className="landing-stage-wrap">
       <div className="landing-stage" role="img" aria-label={LABEL}>
         <picture>
-          <source media={PHONE} srcSet={PHONE_FRAME} width={1040} height={780} />
-          <img src={POSTER} alt="" width={1280} height={800} fetchPriority="high" decoding="async" />
+          <source media={PHONE} srcSet={PHONE_FRAME} width={1080} height={1140} />
+          <img src={POSTER} alt="" width={1320} height={880} fetchPriority="high" decoding="async" />
         </picture>
         {motion ? (
           <video ref={video} autoPlay muted loop playsInline preload="auto" poster={POSTER} aria-hidden="true">
