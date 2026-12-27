@@ -9,10 +9,11 @@ test("a large text waits for Check with AI, what is typed next does not", async 
     if (!body.memoryOnly) sent.push(...(body.sentences ?? [body.text ?? request.url()]));
   });
   await joinAsNewLearner(page);
+  await page.clock.install();
   const editor = new Editor(page);
   await editor.write(prose(2600));
   // Longer than the pause before a check, an unfinished sentence included.
-  await page.waitForTimeout(6_000);
+  await page.clock.fastForward(6_000);
   expect(sent).toEqual([]);
 
   await editor.text.press("ControlOrMeta+End");
@@ -29,6 +30,6 @@ test("a large text waits for Check with AI, what is typed next does not", async 
   const text = await editor.text.inputValue();
   await editor.write("");
   await editor.write(text);
-  await page.waitForTimeout(6_000);
+  await page.clock.fastForward(6_000);
   expect(sent).toHaveLength(once);
 });
