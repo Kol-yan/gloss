@@ -39,6 +39,12 @@ const EMPTY_PREFERENCES: LearnerModelPreferences = Object.freeze({
   },
 });
 
+// A model that a newer one of the same provider and kind has replaced. A saved
+// choice of the old one becomes the new one wherever it is read.
+const SUCCESSORS: Readonly<Record<string, string>> = {
+  "vercel:microsoft/mai-transcribe-2": "microsoft/mai-transcribe-2.5",
+};
+
 export function choiceForTask(preferences: LearnerModelPreferences, task: ModelTask): TaskModelChoice {
   return task === "answers" ? preferences.tasks.answers ?? preferences.tasks.practice : preferences.tasks[task];
 }
@@ -156,7 +162,7 @@ function parseChoice(value: unknown): ModelChoice {
     !/^[A-Za-z0-9@._:/-]{1,160}$/.test(value.model)) {
     throw new TypeError("Invalid model choice");
   }
-  return { provider: value.provider, model: value.model };
+  return { provider: value.provider, model: SUCCESSORS[`${value.provider}:${value.model}`] ?? value.model };
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

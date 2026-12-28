@@ -245,10 +245,10 @@ describe("model entries", () => {
       ["groq", "whisper-large-v3-turbo"],
       ["groq", "whisper-large-v3"],
       ["soniox", "stt-async-v6"],
-      ["vercel", "microsoft/mai-transcribe-2"],
     ]) {
       expect(modelFor(pair[0], pair[1]).verifiedAt).toBe("2026-11-20");
     }
+    expect(modelFor("vercel", "microsoft/mai-transcribe-2.5").verifiedAt).toBe("2026-12-28");
   });
 
   it("keeps each badge within four words and each tooltip to one sentence", () => {

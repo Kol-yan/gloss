@@ -28,7 +28,7 @@ const AFTER_STOP_CASES = [
   { provider: "groq", model: "whisper-large-v3", key: GROQ_KEY },
   { provider: "soniox", model: "stt-async-v6", key: SONIOX_KEY },
   { provider: "elevenlabs", model: "scribe_v3", key: ELEVENLABS_KEY },
-  { provider: "vercel", model: "microsoft/mai-transcribe-2", key: VERCEL_KEY },
+  { provider: "vercel", model: "microsoft/mai-transcribe-2.5", key: VERCEL_KEY },
 ] as const;
 
 const TRANSCRIPTION_URLS: Record<string, string> = {
@@ -246,7 +246,7 @@ describe("dictation after you stop with every listed provider", () => {
     ["groq", "whisper-large-v3", `${GROQ_KEY}-usage`, 309, "known"],
     ["soniox", "stt-async-v6", SONIOX_KEY, 56, "estimated"],
     ["elevenlabs", "scribe_v3", ELEVENLABS_KEY, 112, "known"],
-    ["vercel", "microsoft/mai-transcribe-2", VERCEL_KEY, 56, "known"],
+    ["vercel", "microsoft/mai-transcribe-2.5", VERCEL_KEY, 56, "known"],
   ] as const)("counts the seconds and price of %s %s in Usage", async (provider, model, key, costMicros, priceStatus) => {
     const { saveProviderKey } = await import("@/server/models/key-store");
     const learner = byokLearner();
@@ -256,6 +256,28 @@ describe("dictation after you stop with every listed provider", () => {
     expect(readDailyModelUsage(learner.id, { db: db() }).filter((row) => row.task === "dictation")).toMatchObject([{
       provider, requests: 1, audioSeconds: 2, costMicros, unpricedRequests: 0, priceStatus,
     }]);
+  });
+
+  it("moves a saved choice of MAI-Transcribe 2 to its successor, as main model and as fallback", async () => {
+    const { saveProviderKey } = await import("@/server/models/key-store");
+    const { readModelPreferences } = await import("@/server/models/settings");
+    const old = { provider: "vercel", model: "microsoft/mai-transcribe-2" };
+    const current = { provider: "vercel", model: "microsoft/mai-transcribe-2.5" };
+    const learner = byokLearner();
+    saveProviderKey(learner.id, "vercel", VERCEL_KEY);
+    saveDictationChoice(learner.id, current, current);
+    // The row as an earlier version of gloss wrote it.
+    db().prepare(`UPDATE learner_model_preferences SET preferences_json = replace(preferences_json,
+      'mai-transcribe-2.5', 'mai-transcribe-2') WHERE learner_id = ?`).run(learner.id);
+    expect(db().prepare("SELECT preferences_json AS json FROM learner_model_preferences WHERE learner_id = ?")
+      .get(learner.id)?.json).toContain(JSON.stringify(old));
+    expect(readModelPreferences(learner.id, db()).tasks.dictation).toEqual({ primary: current, fallback: current });
+    expect((await upload(makeWav({ seconds: 2 }))).status).toBe(200);
+    const [, init] = fetchMock.mock.calls.find(([url]) => String(url) === TRANSCRIPTION_URLS.vercel)!;
+    expect(new Headers((init as RequestInit).headers).get("ai-model-id")).toBe(current.model);
+    // The live model has no successor.
+    saveDictationChoice(learner.id, { provider: "vercel", model: "microsoft/mai-transcribe-2-streaming" });
+    expect(readModelPreferences(learner.id, db()).tasks.dictation.primary.model).toBe("microsoft/mai-transcribe-2-streaming");
   });
 
   it("counts a failed Soniox job and the fallback that answered, each on its own provider", async () => {
@@ -302,7 +324,7 @@ describe("dictation after you stop with every listed provider", () => {
     const { saveProviderKey } = await import("@/server/models/key-store");
     const learner = byokLearner();
     saveProviderKey(learner.id, "vercel", VERCEL_KEY);
-    saveDictationChoice(learner.id, { provider: "vercel", model: "microsoft/mai-transcribe-2" });
+    saveDictationChoice(learner.id, { provider: "vercel", model: "microsoft/mai-transcribe-2.5" });
     fetchMock.mockResolvedValueOnce(
       new Response(JSON.stringify({ text: "   " }), { status: 200 }),
     );

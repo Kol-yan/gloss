@@ -180,6 +180,9 @@ export const USAGE_PRICES: Readonly<Record<string, UsagePrice>> = Object.freeze(
   // "$0.54 per hour of audio" live, "$0.10 per hour of audio" after stopping.
   "vercel:microsoft/mai-transcribe-2-streaming": speechPrice("microsoft/mai-transcribe-2-streaming", 0.54,
     `${VERCEL_MODELS_URL}/microsoft/mai-transcribe-2-streaming`),
+  "vercel:microsoft/mai-transcribe-2.5": speechPrice("microsoft/mai-transcribe-2.5", 0.10,
+    `${VERCEL_MODELS_URL}/microsoft/mai-transcribe-2.5`),
+  // No longer offered; dictations made with it stay in the usage of past days.
   "vercel:microsoft/mai-transcribe-2": speechPrice("microsoft/mai-transcribe-2", 0.10,
     `${VERCEL_MODELS_URL}/microsoft/mai-transcribe-2`),
   // Soniox bills tokens and gives "about" an hourly price, so these are estimates.

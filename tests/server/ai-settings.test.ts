@@ -226,7 +226,7 @@ describe("models offered by the settings screen", () => {
         "groq:whisper-large-v3-turbo",
         "groq:whisper-large-v3",
         "soniox:stt-async-v6",
-        "vercel:microsoft/mai-transcribe-2",
+        "vercel:microsoft/mai-transcribe-2.5",
       ]));
       expect(models.filter((item) => item.mode === "After you stop")).toHaveLength(4);
     } finally { ctx.temp.cleanup(); }

@@ -1,6 +1,6 @@
 // Vercel documents a provider-specific JSON transcription endpoint (not
 // /audio/transcriptions): https://vercel.com/docs/ai-gateway/modalities/speech-to-text
-// and https://vercel.com/ai-gateway/models/microsoft/mai-transcribe-2 (read 2026-11-20).
+// and https://vercel.com/ai-gateway/models/microsoft/mai-transcribe-2.5 (read 2026-12-28).
 import { sendProviderRequest } from "../budget/provider-request";
 import type { AppConfig } from "../config";
 import { ModelNotConfiguredError, ModelOutputError } from "./errors";

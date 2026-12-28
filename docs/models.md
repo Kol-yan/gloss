@@ -22,7 +22,7 @@ Models**.
 | Editing dictation | Muse Ember 1.1 | 34 of 43 names right, level with Gemini 3.5 Flash-Lite at about a quarter of the price |
 | Practice and checking answers | Muse Ember 1.1 | 59 of 60 answers judged right, against 55 for Muse Spark 1.3, which also took up to 9 seconds |
 | Fallback for text | GPT-OSS 120B | Faster, with nearly the same quality |
-| Live speech | Soniox, or MAI-Transcribe 2 through Vercel | Words appear while you speak |
+| Live speech | Soniox, or MAI-Transcribe 2 Streaming through Vercel | Words appear while you speak |
 | Speech after you stop | Whisper Large v3 Turbo on Groq | The free Groq key covers it |
 
 The figures come from our tests on made-up texts in December 2026. Prices and free

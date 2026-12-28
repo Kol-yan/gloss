@@ -115,12 +115,12 @@ describe("the real settings screen", () => {
     expect(full.providers.find((p) => p.id === "groq" && p.group === "Text")).toMatchObject({ recommended: true });
     expect(full.tasks.dictation.models.map((m) => m.name)).toEqual([
       "Soniox Async", "Soniox Real-time", "Scribe v3", "Scribe v3 Live",
-      "MAI-Transcribe 2", "MAI-Transcribe 2 Streaming",
+      "MAI-Transcribe 2.5", "MAI-Transcribe 2 Streaming",
       "Whisper Large v3 Turbo", "Whisper Large v3",
       "Muse Voice Transcribe", "Muse Voice Transcribe",
     ]);
     expect(full.tasks.dictation.models.find((m) => m.provider === "vercel")).toMatchObject({
-      model: "microsoft/mai-transcribe-2", mode: "After you stop",
+      model: "microsoft/mai-transcribe-2.5", mode: "After you stop",
     });
     expect(full.tasks.dictation.models.find((m) => m.model === "stt-rt-v6")).toMatchObject({ mode: "Live" });
     expect(full.tasks.dictation.models.find((m) => m.model === "microsoft/mai-transcribe-2-streaming"))

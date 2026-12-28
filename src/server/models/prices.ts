@@ -49,7 +49,8 @@ const mutableModelPrices: Record<string, TextPrice | AsrPrice> = {
   // bounded hosted call; BYOK dispatches keep provider-reported cost separate.
   // Groq: https://console.groq.com/docs/model/whisper-large-v3-turbo and
   // https://console.groq.com/docs/model/whisper-large-v3. Soniox:
-  // https://soniox.com/pricing. Vercel: https://vercel.com/ai-gateway/models/microsoft/mai-transcribe-2.
+  // https://soniox.com/pricing. Vercel: https://vercel.com/ai-gateway/models/microsoft/mai-transcribe-2.5
+  // (checked 2026-12-28).
   // ElevenLabs: https://elevenlabs.io/pricing/api (Scribe v3 batch $0.20 per hour,
   // Scribe v3 Live realtime $0.22 per hour, billed per second).
   "scribe_v3": { kind: "asr", usdPerMinute: 0.20 / 60 },
@@ -57,7 +58,7 @@ const mutableModelPrices: Record<string, TextPrice | AsrPrice> = {
   "whisper-large-v3-turbo": { kind: "asr", usdPerMinute: 0.04 / 60 },
   "whisper-large-v3": { kind: "asr", usdPerMinute: 0.111 / 60 },
   "stt-async-v6": { kind: "asr", usdPerMinute: 0.10 / 60 },
-  "microsoft/mai-transcribe-2": { kind: "asr", usdPerMinute: 0.10 / 60 },
+  "microsoft/mai-transcribe-2.5": { kind: "asr", usdPerMinute: 0.10 / 60 },
   // All three OpenRouter upstreams (Azure, Google, Meta) list the same rate, checked 2026-12-24:
   // https://openrouter.ai/api/v1/models/meta/muse-ember-1.1/endpoints
   "meta/muse-ember-1.1": { kind: "text", inputUsdPerMTok: 0.07, outputUsdPerMTok: 0.35 },
