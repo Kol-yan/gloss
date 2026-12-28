@@ -71,18 +71,7 @@ but it is there for ordinary sites:
   `chrome.permissions.contains` confirms access to it.
 
 The store build therefore keeps the host permissions unchanged, and nothing
-localhost-specific needs to be removed from it. A narrower store build would
-need code changes (see "Possible narrowing" below).
-
-### Possible narrowing (not done)
-
-The background only needs host access to the configured server. A later
-version could request `https://gloss.li/*` as the only required host
-permission, make other servers optional host permissions requested from the
-settings page with `chrome.permissions.request`, and keep the all-sites content
-script. The install warning would stay the same ("Read and change all your
-data on all websites") because of the content script, so this would not
-shorten review; it would only reduce what the background can reach.
+localhost-specific needs to be removed from it.
 
 ## Remote code
 

@@ -45,8 +45,7 @@ Open source under the AGPL: https://github.com/Kol-yan/gloss
 ## Category
 
 **Productivity › Education.** gloss is a tool for learning to write in English
-(corrections with reasons, My words). If the review or the owner prefers to be listed next to
-other writing checkers, **Productivity › Tools** fits the checks just as well.
+(corrections with reasons, My words).
 
 ## Language
 
@@ -68,4 +67,4 @@ gloss helps people write better English on the web. It checks the English text a
 | Mature content | No |
 | Store icon | `extension/icons/icon-128.png` (128×128) |
 | Screenshots | See `screenshots.md` (five, 1280×800) |
-| Small promo tile | 440×280 PNG or JPEG, not made yet |
+| Small promo tile | 440×280 PNG or JPEG (see `screenshots.md`) |
