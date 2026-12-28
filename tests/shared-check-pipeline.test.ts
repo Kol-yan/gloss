@@ -10,6 +10,10 @@ import {
   mergeCheckSuggestions,
   MIN_MODEL_WORDS,
   SentenceCheckSession,
+  firstPause,
+  mayLeaveNow,
+  nextPause,
+  sentenceLeft,
   sentenceReady,
   UNFINISHED_PAUSE_MS,
   type CheckBatch,
@@ -296,6 +300,57 @@ describe("sentence check session", () => {
 
 describe("sentence readiness", () => {
   const positionOf = (text: string, index = 0) => splitSentences(text)[index];
+
+  it("knows when the person already writes past a sentence", () => {
+    const text = "She go home.  We was there";
+    const [first, second] = splitSentences(text);
+    expect(sentenceLeft(first!, text.length, text)).toBe(true);
+    expect(sentenceLeft(first!, first!.end, text)).toBe(false);
+    expect(sentenceLeft(first!, first!.end + 1, text)).toBe(false);
+    expect(sentenceLeft(first!, null, text)).toBe(false);
+    expect(sentenceLeft(second!, 0, text)).toBe(true);
+  });
+
+  it("lets finished sentences leave at once only while the next one is written", () => {
+    const ready = (text: string, caret: number | null, idle: number) =>
+      splitSentences(text).filter(mayLeaveNow(text, caret, idle)).map((sentence) => sentence.text);
+    const next = "She go home. We was";
+    expect(ready(next, next.length, 0)).toEqual(["She go home."]);
+    expect(ready("She go home. ", 13, 0)).toEqual([]);
+    expect(ready("She go home. ", 13, CHECK_PAUSE_MS)).toEqual(["She go home."]);
+    // An unknown caret keeps the short pause.
+    expect(ready(next, null, 0)).toEqual([]);
+    // A finished sentence that is being changed waits for the pause.
+    expect(ready("She go home. We was late.", 18, 0)).toEqual([]);
+    expect(firstPause(next, next.length)).toBe(0);
+    expect(firstPause(next, null)).toBe(CHECK_PAUSE_MS);
+    const long = "She go home. We was there";
+    const waiting = splitSentences(long);
+    expect(nextPause(long, long.length, 0, waiting)).toBe(UNFINISHED_PAUSE_MS);
+    expect(nextPause(long, long.length, UNFINISHED_PAUSE_MS, waiting)).toBeNull();
+  });
+
+  it("keeps a corrected sentence back while its original is read, and gives it that answer", () => {
+    const session = new SentenceCheckSession();
+    const before = "I has a cat. She go home.";
+    const after = "I have a cat. She go home.";
+    const edits = [{ start: 2, end: 5, replacement: "have" }];
+    const batch = session.take(before)!;
+    session.derive(before, after, edits);
+    expect(session.take(after)).toBeNull();
+    expect(session.pending(after)).toHaveLength(2);
+    session.complete(batch, []);
+    session.derive(before, after, edits);
+    expect(session.pending(after)).toEqual([]);
+  });
+
+  it("lets a corrected sentence go when its original got no answer", () => {
+    const session = new SentenceCheckSession();
+    const batch = session.take("I has a cat.")!;
+    session.derive("I has a cat.", "I have a cat.", [{ start: 2, end: 5, replacement: "have" }]);
+    session.fail(batch);
+    expect(session.take("I have a cat.")?.sentences).toEqual(["I have a cat."]);
+  });
 
   it("releases a finished sentence at the caret and an unfinished one only after the longer pause", () => {
     const finished = positionOf("She go to school.");

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { CHECK_PAUSE_MS, UNFINISHED_PAUSE_MS } from "../src/shared/writing/check-pipeline";
+import { UNFINISHED_PAUSE_MS } from "../src/shared/writing/check-pipeline";
 import { splitSentences } from "../src/shared/writing/text";
 import {
   LOCAL_CHECK_EVENT,
@@ -123,18 +123,16 @@ describe("epoch and authorization on the wire", () => {
 });
 
 describe("ambient sends at a positive epoch", () => {
-  it("sends the other sentence after the short pause and the caret sentence after the longer one", async () => {
+  it("sends the finished sentence at once and the caret sentence after the longer pause", async () => {
     const h = harness(readyEmpty);
     const unfinished = "She go home. We was there";
     const unfinishedSentences = splitSentences(unfinished).map((sentence) => sentence.text);
     h.emit(LOCAL_CHECK_EVENT, request({ text: unfinished, elapsedMs: 0, caret: unfinished.length }));
     await h.flush();
-    h.advance(CHECK_PAUSE_MS - 1);
-    expect(h.proofreads()).toHaveLength(0);
-    h.advance(1);
+    h.advance(0);
     await h.flush();
     expect(h.proofreads().map(({ args }) => args.sentences)).toEqual([[unfinishedSentences[0]]]);
-    h.advance(UNFINISHED_PAUSE_MS - CHECK_PAUSE_MS - 1);
+    h.advance(UNFINISHED_PAUSE_MS - 1);
     expect(h.proofreads()).toHaveLength(1);
     h.advance(1);
     await h.flush();

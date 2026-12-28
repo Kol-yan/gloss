@@ -9,12 +9,14 @@ import type { Suggestion } from "../../src/shared/contracts";
 import { AdviceCheck } from "../../src/shared/writing/advice-check";
 import {
   CHECK_BATCH_MAX_TEXT_LENGTH,
-  CHECK_PAUSE_MS,
-  UNFINISHED_PAUSE_MS,
+  MAX_CHECKS_IN_FLIGHT,
   SentenceCheckSession,
   buildCheckRows,
+  firstPause,
   fixAllCandidates,
+  mayLeaveNow,
   mergeCheckSuggestions,
+  nextPause,
   sentenceReady,
   sentencesGone,
   type CheckBatch,
@@ -660,6 +662,8 @@ type ModelRequestReason = "typing" | "focus" | "retry" | "resume";
 
 type LateWrite = LocalCheckApplied & { after: string };
 
+type Flight = { written: LateWrite[] };
+
 type Scope = {
   token: number;
   generation: number;
@@ -672,8 +676,10 @@ type Scope = {
   ticket: number;
   // False after a soft detach: no new model request, nothing published.
   attached: boolean;
-  busy: boolean;
-  askingModel: boolean;
+  // Paid requests of this field that are on their way. Each keeps the fixes
+  // written while it was out: its answer is moved through them, so a corrected
+  // sentence needs no request of its own.
+  flights: Set<Flight>;
   // Null when no paid model check is armed: focus and refocus never set it.
   dueAt: number | null;
   editedAt: number;
@@ -682,9 +688,6 @@ type Scope = {
   modelReason: ModelRequestReason;
   // Memory lookups on their way: nothing is known about the text until then.
   lookups: number;
-  // Fixes written while a model request was out. Its answer is moved through
-  // them, so the corrected sentence needs no request of its own.
-  written: LateWrite[];
   cacheCounted: boolean;
   // The server text epoch of the last local request (0 while unknown or
   // nothing forgotten), and the authorized occurrences for it: exact
@@ -733,6 +736,8 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): {
   const dismissedFixes = new Set<string>();
   let generation = -1;
   let pausedUntil = 0;
+  // Paid requests on their way, over all fields.
+  let flying = 0;
   let scope: Scope | null = null;
   let disposed = false;
   // The server said that AI is switched off, and has not answered since.
@@ -914,15 +919,13 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): {
       verified: new Set(),
       ticket: 0,
       attached: true,
-      busy: false,
-      askingModel: false,
+      flights: new Set(),
       dueAt: null,
       editedAt: 0,
       caret: null,
       timer: null,
       modelReason: "focus",
       lookups: 0,
-      written: [],
       cacheCounted: false,
       epoch: previous?.epoch ?? 0,
       authorized: new Map(),
@@ -944,7 +947,7 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): {
     const text = target.text;
     // Only sentences a paid model check can send count as waiting; focus
     // never marks rows checking.
-    const waitingModel = target.dueAt !== null || target.askingModel;
+    const waitingModel = target.dueAt !== null || target.flights.size > 0;
     const pendingEligible = (position: Sentence): boolean =>
       sentenceReady(position, null, 0);
     const unanswered = session.pending(text, pendingEligible);
@@ -1089,110 +1092,109 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): {
     if (scope) publish(scope);
   }
 
-  /** Whether a pending sentence is only waiting for the unfinished
-   * caret pause and will be ready at `UNFINISHED_PAUSE_MS`. */
-  function hasWaitingUnfinished(target: Scope, text: string, idle: number): boolean {
-    const pending = session.pending(text);
-    if (pending.length === 0) return false;
-    const waiting = new Set(pending.map((range) => `${range.start}:${range.end}`));
-    return splitSentences(text).some((position) =>
-      waiting.has(`${position.start}:${position.end}`)
-      && sentenceReady(position, target.caret, UNFINISHED_PAUSE_MS, text)
-      && !sentenceReady(position, target.caret, idle, text));
+  /** Sends what may leave, up to the shared number of requests at once. A
+   * request on its way does not hold back the next sentence. `dueAt` stays set
+   * while a request is out: its answer looks again for what is left to send. */
+  function drain(target: Scope): void {
+    while (scope === target && target.attached && target.text !== null && target.dueAt !== null && flying < MAX_CHECKS_IN_FLIGHT) {
+      const now = timers.now();
+      if (now < Math.max(target.dueAt, pausedUntil)) break;
+      const text = target.text;
+      // A batch that just answered must not inflate cache reuse in this capture.
+      const cache = target.cacheCounted ? null : session.cacheSummary(text);
+      const idle = now - target.editedAt;
+      const retry = target.modelReason === "retry";
+      const mayLeave = mayLeaveNow(text, target.caret, idle);
+      const batch = session.take(text, (_sentence, _occurrence, position) => retry || mayLeave(position));
+      if (!batch) {
+        const pause = retry ? null : nextPause(text, target.caret, idle, session.pending(text));
+        if (pause !== null) {
+          target.dueAt = target.editedAt + pause;
+          scheduleModel(target);
+        } else if (target.flights.size === 0) {
+          target.dueAt = null;
+        }
+        if (cache && cache.hits > 0 && cache.hits === cache.total) {
+          target.cacheCounted = true;
+          void call("note_auto_cache_hit", {
+            token: target.token, generation: target.generation, hits: cache.hits,
+          }).catch(() => undefined);
+        }
+        break;
+      }
+      target.cacheCounted = true;
+      void ask(target, text, batch, cache?.hits ?? 0);
+    }
+    if (scope) publish(scope);
   }
 
   // An answer may outlive the field it came from. Only an unchanged session
   // can keep it, and publish matches its sentence text against the current field.
-  async function drain(target: Scope): Promise<void> {
-    if (target.busy || target.dueAt === null) return;
-    target.busy = true;
-    try {
-      while (scope === target && target.attached && target.text !== null && target.dueAt !== null) {
-        if (timers.now() < Math.max(target.dueAt, pausedUntil)) break;
-        const now = timers.now();
-        const text = target.text;
-        // A batch that just answered must not inflate cache reuse in this capture.
-        const cache = target.cacheCounted ? null : session.cacheSummary(text);
-        const idle = now - target.editedAt;
-        const retry = target.modelReason === "retry";
-        const batch = session.take(text, (_sentence, _occurrence, position) =>
-          retry || sentenceReady(position, target.caret, idle, text));
-        if (!batch) {
-          // The only second send in one typing pause is the unfinished caret
-          // sentence reaching UNFINISHED_PAUSE_MS; otherwise the paid check
-          // is done and only rows a model can send stay pending.
-          if (!retry && idle < UNFINISHED_PAUSE_MS && hasWaitingUnfinished(target, text, idle)) {
-            target.dueAt = target.editedAt + UNFINISHED_PAUSE_MS;
-            scheduleModel(target);
-          } else {
-            target.dueAt = null;
-          }
-          if (cache && cache.hits > 0 && cache.hits === cache.total) {
-            target.cacheCounted = true;
-            void call("note_auto_cache_hit", {
-              token: target.token, generation: target.generation, hits: cache.hits,
-            }).catch(() => undefined);
-          }
-          return;
-        }
-        target.cacheCounted = true;
-        const sentEpoch = target.epoch;
-        target.askingModel = true;
-        const outcome = await askModel(target, text, batch, cache?.hits ?? 0);
-        target.askingModel = false;
-        const written = target.written;
-        target.written = [];
-        if (disposed || target.generation !== generation) return;
-        if (outcome.status === "ready") {
-          aiOff = false;
-          if (sentEpoch !== target.epoch || (sentEpoch > 0 && (scope !== target || !target.attached))) {
-            session.defer(batch);
-          } else {
-            noteRevisions(target, outcome);
-            // After a forget only sentences that are still in the field keep
-            // their answer. The person may have typed on after them.
-            session.complete(batch, outcome.suggestions, outcome.textHash,
-              sentEpoch > 0 ? sentencesGone(batch, target.text, ...written.map(({ before }) => before)) : []);
-            for (const { before, after, edits } of written) session.derive(before, after, edits);
-          }
-        } else if (outcome.status === "deferred") {
-          let mayRetry = false;
-          if (outcome.retryAtMs !== undefined) {
-            pausedUntil = Math.max(pausedUntil, outcome.retryAtMs);
-            mayRetry = session.deferForRetry(batch, outcome.retryAtMs, timers.now());
-          } else {
-            session.defer(batch);
-          }
-          // A limited resume waits for the provider's pause to end.
-          // A newer edit may still have different sentences to check.
-          if (scope && (mayRetry || scope !== target || scope.text !== text)) {
-            if (scope.dueAt !== null) {
-              scope.modelReason = "resume";
-              scheduleModel(scope);
-            }
-          } else if (target.dueAt !== null) {
-            // No retry hint or no attempts left: stop this timer.
-            target.dueAt = null;
-            stopTimer(target);
-          }
-          return;
-        } else {
-          // A 409 carries the new epoch: adopt it monotonically, drop every
-          // answer from the forgotten texts and wait for the next edit
-          // instead of retrying the interrupted batch.
-          if (outcome.epoch !== undefined && outcome.epoch > target.epoch) {
-            adoptEpoch(target, outcome.epoch);
-          }
-          target.authorized.clear();
-          aiOff = outcome.aiOff === true;
-          session.fail(batch);
-        }
-        if (scope && scope !== target) scheduleModel(scope);
+  async function ask(target: Scope, text: string, batch: CheckBatch, cacheHits: number): Promise<void> {
+    const flight: Flight = { written: [] };
+    const sentEpoch = target.epoch;
+    flying += 1;
+    target.flights.add(flight);
+    const outcome = await askModel(target, text, batch, cacheHits);
+    flying -= 1;
+    target.flights.delete(flight);
+    if (disposed) return;
+    const deferred = target.generation === generation && settle(target, text, batch, outcome, sentEpoch, flight.written);
+    // Another field may have waited for the free place.
+    if (scope && scope !== target) scheduleModel(scope);
+    // A deferred check has its own timer, or none when nothing is asked again.
+    if (scope === target && !deferred) drain(target);
+    else if (scope) publish(scope);
+  }
+
+  /** Takes in one answer. True when the check was put off instead of answered. */
+  function settle(
+    target: Scope, text: string, batch: CheckBatch, outcome: ProofreadOutcome, sentEpoch: number, written: readonly LateWrite[],
+  ): boolean {
+    if (outcome.status === "ready") {
+      aiOff = false;
+      if (sentEpoch !== target.epoch || (sentEpoch > 0 && (scope !== target || !target.attached))) {
+        session.defer(batch);
+        return false;
       }
-    } finally {
-      target.busy = false;
-      if (scope) publish(scope);
+      noteRevisions(target, outcome);
+      // After a forget only sentences that are still in the field keep
+      // their answer. The person may have typed on after them.
+      session.complete(batch, outcome.suggestions, outcome.textHash,
+        sentEpoch > 0 ? sentencesGone(batch, target.text ?? "", ...written.map(({ before }) => before)) : []);
+      for (const { before, after, edits } of written) session.derive(before, after, edits);
+      return false;
     }
+    if (outcome.status === "deferred") {
+      let mayRetry = false;
+      if (outcome.retryAtMs !== undefined) {
+        pausedUntil = Math.max(pausedUntil, outcome.retryAtMs);
+        mayRetry = session.deferForRetry(batch, outcome.retryAtMs, timers.now());
+      } else {
+        session.defer(batch);
+      }
+      // A limited resume waits for the provider's pause to end.
+      // A newer edit may still have different sentences to check.
+      if (scope && (mayRetry || scope !== target || scope.text !== text)) {
+        if (scope.dueAt !== null) {
+          scope.modelReason = "resume";
+          scheduleModel(scope);
+        }
+      } else if (target.dueAt !== null) {
+        // No retry hint or no attempts left: stop this timer.
+        target.dueAt = null;
+        stopTimer(target);
+      }
+      return true;
+    }
+    // A 409 carries the new epoch: adopt it monotonically, drop every
+    // answer from the forgotten texts and wait for the next edit
+    // instead of retrying the interrupted batch.
+    if (outcome.epoch !== undefined && outcome.epoch > target.epoch) adoptEpoch(target, outcome.epoch);
+    target.authorized.clear();
+    aiOff = outcome.aiOff === true;
+    session.fail(batch);
+    return false;
   }
 
   function scheduleModel(target: Scope): void {
@@ -1202,7 +1204,7 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): {
     target.timer = timers.setTimer(() => {
       target.timer = null;
       publish(target);
-      void drain(target);
+      drain(target);
     }, delay);
   }
 
@@ -1270,7 +1272,7 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): {
     // A typed text is still due when the person only came back to its field, or
     // when gloss wrote a fix into it: the pause goes on.
     const stillDue = focus && !isNewScope && target.dueAt !== null && (request.applied !== undefined || !textChanged);
-    if (request.applied && target.askingModel) target.written.push({ ...request.applied, after: request.text });
+    if (request.applied) for (const flight of target.flights) flight.written.push({ ...request.applied, after: request.text });
     if (focus && !stillDue) {
       target.modelReason = "focus";
       target.dueAt = null;
@@ -1297,7 +1299,7 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): {
     if (typing) {
       memoryLookups.delete(target.token);
       target.editedAt = timers.now() - request.elapsedMs;
-      target.dueAt = target.editedAt + CHECK_PAUSE_MS;
+      target.dueAt = target.editedAt + firstPause(request.text, target.caret);
       scheduleModel(target);
     } else if (stillDue) {
       scheduleModel(target);

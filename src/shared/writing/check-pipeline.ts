@@ -28,9 +28,13 @@ import { suggestionKind, type SuggestionKind } from "../suggestions/kinds";
 export const CHECK_PAUSE_MS = 400;
 /**
  * An unfinished sentence under the caret waits for this longer pause; finished
- * sentences and sentences the caret left go out at `CHECK_PAUSE_MS`.
+ * sentences and sentences the caret left go out at `CHECK_PAUSE_MS`, or at once
+ * when the person already writes the next one (see `mayLeaveNow`).
  */
 export const UNFINISHED_PAUSE_MS = 2000;
+/** Paid checks one surface may have on their way at once. The server refuses a
+ * third check on one provider connection (see claimReservation). */
+export const MAX_CHECKS_IN_FLIGHT = 2;
 /** Sentences shorter than this are never sent to the model; local checks still run. */
 export const MIN_MODEL_WORDS = 3;
 
@@ -51,6 +55,53 @@ export function sentenceReady(position: Sentence, caret: number | null, idleMs: 
   if (caret > position.end && !/^[^\S\r\n]+$/u.test(text.slice(position.end, caret))) return true;
   if (TERMINAL_PUNCTUATION.test(position.text)) return true;
   return idleMs >= UNFINISHED_PAUSE_MS;
+}
+
+/** Whether the caret is in another sentence. Behind the spaces after this one
+ * it is not there yet. False when the caret is unknown. */
+export function sentenceLeft(position: Sentence, caret: number | null, text: string): boolean {
+  if (caret === null) return false;
+  return caret < position.start || caret > position.end && /\S/u.test(text.slice(position.end, caret));
+}
+
+/** Whether the person is inside the next sentence, so finished ones leave
+ * without a pause. A sentence that ended just now waits for the short pause
+ * instead, and the ones before it share its request. */
+export function writesOn(positions: readonly Sentence[], caret: number | null, text: string): boolean {
+  if (caret === null) return false;
+  let left = false;
+  for (const position of positions) {
+    if (sentenceLeft(position, caret, text)) left = true;
+    else if (sentenceReady(position, caret, 0, text)) return false;
+  }
+  return left;
+}
+
+/** Which sentences of `text` may leave `idleMs` after the last edit. */
+export function mayLeaveNow(text: string, caret: number | null, idleMs: number): (position: Sentence) => boolean {
+  if (idleMs < CHECK_PAUSE_MS && !writesOn(splitSentences(text), caret, text)) return () => false;
+  return (position) => sentenceReady(position, caret, idleMs, text);
+}
+
+/** How long the first check waits after an edit that left `text` and `caret`. */
+export function firstPause(text: string, caret: number | null): number {
+  return writesOn(splitSentences(text), caret, text) ? 0 : CHECK_PAUSE_MS;
+}
+
+/** The next longer pause that lets one of `waiting` leave, or null. */
+export function nextPause(
+  text: string, caret: number | null, idleMs: number, waiting: readonly SentenceRange[],
+): number | null {
+  if (waiting.length === 0) return null;
+  const starts = new Set(waiting.map(({ start }) => start));
+  const positions = splitSentences(text).filter(({ start }) => starts.has(start));
+  const now = mayLeaveNow(text, caret, idleMs);
+  for (const pause of [CHECK_PAUSE_MS, UNFINISHED_PAUSE_MS]) {
+    if (idleMs >= pause) continue;
+    const later = mayLeaveNow(text, caret, pause);
+    if (positions.some((position) => later(position) && !now(position))) return pause;
+  }
+  return null;
 }
 
 // Same limits as MAX_DETECT_SENTENCES and MAX_DETECT_TOTAL_TEXT_LENGTH in
@@ -148,6 +199,10 @@ export class SentenceCheckSession {
   private readonly answers = new Map<string, SentenceAnswer>();
   private readonly inFlight = new Set<string>();
   private readonly reading = new Set<string>();
+  // A sentence corrected while the model still reads its original, by the
+  // originals. It waits for their answer, which `derive` then moves to it, so
+  // the correction costs no request of its own.
+  private readonly corrected = new Map<string, readonly string[]>();
   private readonly failed = new Set<string>();
   // Answered from before the last change of the check: shown, and sent once
   // more when a request with room leaves anyway.
@@ -440,6 +495,7 @@ export class SentenceCheckSession {
     this.answers.clear();
     this.inFlight.clear();
     this.reading.clear();
+    this.corrected.clear();
     this.failed.clear();
     this.deferredAttempts.clear();
     this.outdated.clear();
@@ -495,11 +551,16 @@ export class SentenceCheckSession {
       const fixes: CachedFix[] = [];
       let textHash: string | undefined;
       let sourced = false;
+      const unread: string[] = [];
       for (const source of beforeSentences) {
-        const answer = this.answers.get(sentenceKey(source.text));
-        if (!answer) continue;
+        const sourceKey = sentenceKey(source.text);
+        const answer = this.answers.get(sourceKey);
+        const originals = answer ? [] : this.originalsInFlight(sourceKey);
+        if (!answer && originals.length === 0) continue;
         const span = mappedSentenceSpan(source, edits);
         if (span.end <= target.start || span.start >= target.end) continue;
+        unread.push(...originals);
+        if (!answer) continue;
         sourced = true;
         textHash ??= answer.textHash;
         for (const fix of answer.fixes) {
@@ -508,7 +569,12 @@ export class SentenceCheckSession {
           if (rebased) fixes.push(rebased);
         }
       }
+      if (unread.length > 0 && !this.inFlight.has(targetKey)) {
+        this.corrected.set(targetKey, unread);
+        continue;
+      }
       if (!sourced) continue;
+      this.corrected.delete(targetKey);
       this.answers.set(targetKey, { fixes, textHash });
       this.failed.delete(targetKey);
       this.inFlight.delete(targetKey);
@@ -580,7 +646,13 @@ export class SentenceCheckSession {
   }
 
   private busyOrSettled(key: string): boolean {
-    return this.answers.has(key) || this.inFlight.has(key) || this.failed.has(key);
+    return this.answers.has(key) || this.failed.has(key) || this.originalsInFlight(key).length > 0;
+  }
+
+  /** The sentences the model reads now whose answer also serves `key`. */
+  private originalsInFlight(key: string): string[] {
+    if (this.inFlight.has(key)) return [key];
+    return (this.corrected.get(key) ?? []).filter((original) => this.inFlight.has(original));
   }
 
   private release(batch: CheckBatch, reason: "defer" | "retry" | "fail", wait?: { retryAtMs: number; nowMs: number }): boolean {

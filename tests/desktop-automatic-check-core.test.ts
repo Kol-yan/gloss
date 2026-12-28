@@ -190,7 +190,7 @@ function harness(proofread: (args: Record<string, unknown>) => unknown = () => (
   };
 }
 
-function localRequest(text: string, over: Partial<{ token: number; generation: number; elapsedMs: number; origin: "focus" | "typing"; caret: number }> = {}) {
+function localRequest(text: string, over: Partial<{ token: number; generation: number; elapsedMs: number; origin: "focus" | "typing"; caret: number; applied: { before: string; edits: { start: number; end: number; replacement: string }[] } }> = {}) {
   return { token: 5, generation: 1, text, elapsedMs: 900, origin: "typing", ...over };
 }
 
@@ -592,22 +592,77 @@ describe("wave 2 dispatch policy (Mac harness)", () => {
     h.stop.dispose();
   });
 
-  it("T5: typing the standard text sends exactly one model call with three sentences", async () => {
+  it("T5: each finished sentence leaves once, while the next one is being typed", async () => {
     const h = harness();
+    const sentAt: number[] = [];
     for (let i = 1; i <= STD.length; i += 1) {
       const text = STD.slice(0, i);
       h.emit(LOCAL_CHECK_EVENT, localRequest(text, { elapsedMs: 0, caret: text.length }));
       await h.flush();
+      h.advance(0); await h.flush();
+      if (h.modelProofreads().length > sentAt.length) sentAt.push(i);
       if (i < STD.length) {
         h.advance(200);
         await h.flush();
       }
     }
+    // The first letter of the next sentence sends the one before it.
+    const second = STD.indexOf(STD_SENTENCES[1]) + 1;
+    const third = STD.indexOf(STD_SENTENCES[2]) + 1;
+    expect(sentAt).toEqual([second, third]);
     h.advance(CHECK_PAUSE_MS - 1); await h.flush();
-    expect(h.modelProofreads()).toHaveLength(0);
+    expect(h.modelProofreads()).toHaveLength(2);
     h.advance(1); await h.flush();
-    expect(h.modelProofreads()).toHaveLength(1);
-    expect(h.modelProofreads()[0].args.sentences).toEqual(STD_SENTENCES);
+    expect(h.modelProofreads().map((c) => c.args.sentences)).toEqual(STD_SENTENCES.map((sentence) => [sentence]));
+    h.stop.dispose();
+  });
+
+  it("lines without a full stop leave at once too, and a list does not slow the next sentence", async () => {
+    const h = harness();
+    const text = "Things to buy today\nMilk and two breads\nWe goes at five. T";
+    h.emit(LOCAL_CHECK_EVENT, localRequest(text, { elapsedMs: 0, caret: text.length }));
+    await h.flush(); h.advance(0); await h.flush();
+    expect(h.modelProofreads().map((c) => c.args.sentences))
+      .toEqual([["Things to buy today", "Milk and two breads", "We goes at five."]]);
+    h.stop.dispose();
+  });
+
+  it("does not check a sentence corrected while its check is out, also when a place is free", async () => {
+    const release: (() => void)[] = [];
+    const h = harness(() => new Promise((resolve) => {
+      release.push(() => resolve({ status: "ready", suggestions: [], textHash: "h" }));
+    }));
+    const before = "I has a cat. She go";
+    const after = "I have a cat. She go";
+    h.emit(LOCAL_CHECK_EVENT, localRequest(before, { elapsedMs: 0, caret: before.length }));
+    await h.flush(); h.advance(0); await h.flush();
+    h.emit(LOCAL_CHECK_EVENT, localRequest(after, {
+      elapsedMs: 0, caret: after.length, applied: { before, edits: [{ start: 2, end: 5, replacement: "have" }] },
+    }));
+    await h.flush(); h.advance(0); await h.flush();
+    h.emit(LOCAL_CHECK_EVENT, localRequest(`${after} to`, { elapsedMs: 0, caret: after.length + 3 }));
+    await h.flush(); h.advance(CHECK_PAUSE_MS); await h.flush();
+    expect(h.modelProofreads().map((c) => c.args.sentences)).toEqual([["I has a cat."]]);
+    release[0]!(); await h.flush(); h.advance(UNFINISHED_PAUSE_MS); await h.flush();
+    expect(h.modelProofreads().flatMap((c) => c.args.sentences)).not.toContain("I have a cat.");
+    h.stop.dispose();
+  });
+
+  it("does not hold a finished sentence back while another check is out, and keeps to two at once", async () => {
+    const release: (() => void)[] = [];
+    const h = harness(() => new Promise((resolve) => {
+      release.push(() => resolve({ status: "ready", suggestions: [], textHash: "h" }));
+    }));
+    const parts = ["I has a cat.", "She go to school.", "We was very happy."];
+    // Each step ends on the first letter of the next sentence.
+    for (const next of ["I has a cat. S", "I has a cat. She go to school. W", "I has a cat. She go to school. We was very happy. T"]) {
+      h.emit(LOCAL_CHECK_EVENT, localRequest(next, { elapsedMs: 0, caret: next.length }));
+      await h.flush(); h.advance(0); await h.flush();
+      h.advance(100); await h.flush();
+    }
+    expect(h.modelProofreads().map((c) => c.args.sentences)).toEqual([[parts[0]], [parts[1]]]);
+    release[0]!(); await h.flush(); h.advance(0); await h.flush();
+    expect(h.modelProofreads().map((c) => c.args.sentences)).toEqual([[parts[0]], [parts[1]], [parts[2]]]);
     h.stop.dispose();
   });
 
