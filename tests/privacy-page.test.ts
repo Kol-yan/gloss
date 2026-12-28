@@ -19,7 +19,7 @@ describe("privacy page", () => {
     expect(html).toContain("kept in the macOS Keychain");
     expect(html).toContain("Audio is not written to disk");
     expect(html).toContain("erased after 24 hours");
-    expect(html).toContain("up to seven days");
+    expect(html.replace(/\s+/gu, " ")).toContain("kept encrypted until you choose Forget my texts");
     expect(html.replace(/\s+/gu, " ")).toContain("It excludes checked text, sentences you corrected, dictation transcripts and your keys.");
     expect(html.replace(/\s+/gu, " ")).toContain("original and inserted text and the editing level until you delete them");
     expect(html).toContain("whether it came from the website, the extension or the Mac app");

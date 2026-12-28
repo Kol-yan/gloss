@@ -6,7 +6,7 @@ gloss is one Next.js container with a SQLite database on a mounted folder. This 
 
 - A Linux host with Docker and Compose, about 1 GB of free memory.
 - HTTPS in front of the container (a reverse proxy or a tunnel). The session cookie is `Secure`, so browsers only keep it over HTTPS (or on `localhost`).
-- An OpenRouter API key (proofreading, sentence detection and all of practice: exercises, translations and the review of open answers) and, for speech-to-text, a Meta API key. Without a key the features that need it report that they are switched off, and the editor still runs its local Harper checks. Instead of using your keys, a person can paste their own OpenRouter key in **Settings**; see [visitor keys](docs/models.md#visitor-keys).
+- An OpenRouter API key (proofreading, sentence detection and all of practice: exercises, translations and the review of open answers) and, for speech-to-text, a Meta API key. Without a key the features that need it report that they are switched off; the editor still runs its local Harper checks, and short practice rounds with ready-made tasks work without a model. Instead of using your keys, a person can paste their own OpenRouter key in **Settings**; see [visitor keys](ARCHITECTURE.md#visitor-keys).
 - Cloudflare Turnstile keys when the instance should offer the free guest demo. Guest enrollment without both keys is refused by default. A separate opt-in is available only for single-user use on the operator's own computer; see the local setup below.
 
 ## 1. Configure
@@ -88,7 +88,6 @@ It prints `GLOSSY_PUBLIC_URL/join/<token>`. The token is shown once; only its ha
 | `guest` | 30 | 30 | 3 | 300 seconds |
 | `local` | 30 | 150 | 3 | 300 seconds |
 | `pilot` | 20 | 100 | 12 | 180 seconds |
-| `judge` | 30 | 30 | 30 | 300 seconds |
 | `owner` | 200 | 200 | 100 | 1800 seconds |
 
 The hosted daily profile counts `proofread` and dictation cleanup under
@@ -98,7 +97,7 @@ practice situation construction and answer evaluation under practice task and
 answer operations. Batch speech rounds each recording up to whole seconds;
 realtime dictation reserves audio in blocks of up to 10 seconds. The `local`
 row applies only to guest access explicitly enabled for a loopback-only server;
-invites use the `pilot`, `judge` or `owner` profiles.
+invites use the `pilot` or `owner` profiles.
 
 Opening an invite link only shows a page with a **Continue** button; the invite is used when the button is pressed, so link previews do not spend it. A browser that is already signed in keeps its session and receives the higher allowance without spending a second invite use.
 
@@ -119,7 +118,7 @@ daily/period spending ceiling. Their requests still use the global AI switch,
 request-size and role limits, with at most two active calls per learner and
 provider connection. gloss has no per-minute BYOK reservation cap, and unpriced
 BYOK models have no local per-call money bound. The extension does not support
-visitor BYOK. See [model routing and quotas](docs/models.md#reservations-quotas-and-settlement).
+visitor BYOK. See [model routing and quotas](ARCHITECTURE.md#models-quotas-and-cost-accounting).
 
 ## 5. Back up
 

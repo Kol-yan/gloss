@@ -5,9 +5,8 @@ Changes to the gloss desktop app.
 ## 0.1.0-alpha.1
 
 The first alpha, for Macs with Apple silicon (M1 or newer) and macOS 13.5 or
-later. There is no Intel build. The app is not signed with an Apple Developer ID
-yet, so macOS blocks the first launch; the
-[install page](https://gloss.li/install) shows how to open it.
+later. macOS blocks the first launch: allow it in **System Settings → Privacy &
+Security → Open Anyway**.
 
 ### Features
 
@@ -19,8 +18,12 @@ yet, so macOS blocks the first launch; the
 * **Languages to check.** Add French, German, Italian, Portuguese, Russian or
   Spanish in **Settings**; languages other than English are checked by AI only.
 * **Dictation.** Hold the right Command key and speak, or tap it to start and
-  stop. You can choose another key in **Shortcuts**. The cleaned-up text appears where you are typing, with your own words
-  kept. Audio is never saved to disk. Dictation needs a speech provider.
+  stop. You can choose another key in **Shortcuts**. The edited text appears
+  where you are typing. Audio is never saved to disk. Dictation needs a speech
+  provider.
+* **Dictation editing styles.** Choose **Clean up**, **Fix grammar**,
+  **Rephrase** or **Custom**, and change the prompt of each. The original text
+  is kept on your Mac while **Keep dictation history** is on.
 * **Practice and My words.** Open the editor, your words and practice in your
   browser from the menu bar. The menu also shows today's words.
 * **No account.** The app runs its own engine on your Mac and keeps your words

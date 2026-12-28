@@ -72,7 +72,7 @@ typing, underlines, a fix, pasting, undo and **Fix all**.
 | Lexical | 0.54 | Works |
 | Slate | 0.148 | Works |
 | Draft.js | 0.11 | Works |
-| A mail reply with a quoted letter | local copy of the layout | Works; real mail sites are not in the test |
+| A mail reply with a quoted letter | local copy of the layout | Works |
 | CodeMirror, Monaco, Ace, canvas editors | - | Not supported: no underlines, and gloss changes nothing there |
 
 ## Permissions
@@ -184,17 +184,11 @@ computer does not fail it. To see the time on your computer, run
 `npx tsx tests/extension-typing-cost.ts`; add `--memory` for ten minutes of
 typing on a virtual clock.
 
-## Known limits
+## Limits
 
-- **Firefox** was checked by hand in version 161 on macOS, without a window, with a mock
-  server: underlines, the card, the panel and turning a site off. Not checked: the link to
-  the Mac app, the context menu, Windows, Linux and Android.
-- **Other browsers:** automated tests run in Chromium only, on local pages. Edge and real
-  websites are not in them.
 - **Not supported:** closed shadow roots, Ace, Monaco, CodeMirror and canvas editors.
 - **Long fields:** above 6,000 characters, the part around the caret is checked. AI gets
   at most eight sentences per request.
 - Text that a page inserts without an input event counts as the page's text, not yours.
 - A key pasted in the web app does not work for the extension. Use the Mac app or a server
   with its own key.
-- Assistive technology has not been tested.

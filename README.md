@@ -17,7 +17,7 @@ without a key or an account. AI suggests clearer wording and can check six more
 languages. Code, logs, tables and quoted emails are left alone.
 
 **Takes dictation on the Mac.** Hold a key, speak, and clean text lands where you were
-typing.
+typing. Choose how it is edited: Clean up, Fix grammar, Rephrase or Custom.
 
 <img src="public/landing/tile-dictate.png" alt="The dictation bar: the words as you say them, the time and the sound level" width="380">
 
@@ -37,7 +37,7 @@ Get the Mac app and the Chrome extension on the [install page](https://gloss.li/
 | Part | Status |
 |---|---|
 | [Mac app](desktop/README.md) | Early alpha for Apple silicon, macOS 13.5 or later. |
-| [Browser extension](extension/README.md) | Early alpha for Chrome and other Chromium browsers. Firefox 140 or newer is an unsigned preview you build yourself. |
+| [Browser extension](extension/README.md) | Early alpha for Chrome and other Chromium browsers. Firefox 140 or newer is a preview you build yourself. |
 | Web app | Runs on your own computer or server; gloss.li does not host the editor. |
 
 ## Run it locally
@@ -54,29 +54,20 @@ GLOSS_LOCAL_GUEST_ACCESS=true GLOSSY_PUBLIC_URL=http://127.0.0.1:3000 npm run de
 Open <http://127.0.0.1:3000/editor>. This setup signs in anyone who can reach it:
 never put it behind a proxy or tunnel.
 
-### Try practice without a key
+### Which key to take
 
-Restart the server with simulated answers. Nothing is sent to a provider:
+Grammar checks need no key. For AI checks, dictation and practice made from your own words, take one:
 
-```bash
-GLOSSY_MODEL_MOCK=true GLOSSY_MODEL_MOCK_CLEAN=true META_API_KEY=simulated OPENROUTER_API_KEY="$(node -e 'console.log("sk-or-v1-" + "x".repeat(16))')" GLOSS_LOCAL_GUEST_ACCESS=true GLOSSY_PUBLIC_URL=http://127.0.0.1:3000 npm run dev -- --hostname 127.0.0.1 --port 3000
-```
+- **[Groq](https://console.groq.com/keys):** free, with daily limits. Covers text and
+  dictation after you stop speaking.
+- **[OpenRouter](https://openrouter.ai/settings/keys):** one key for everything, paid by use.
+- **[Soniox](https://console.soniox.com):** for live dictation, beside a text key.
 
-Then open <http://127.0.0.1:3000/practice>.
-
-### Use your own key
-
-AI checks, dictation and practice need a provider key. The provider charges you for
-use. Text checks and practice also work with [a local model](#use-a-local-model).
-
-- **Web app:** paste an [OpenRouter](https://openrouter.ai/settings/keys) key in
-  **Settings**. It stays in your browser and passes through your server with each
-  request.
-- **Mac app:** **Settings → Providers**. Keys are kept in the macOS Keychain.
-- **A server for several people:** set the key once in its environment, with a
-  daily spending limit. See [SELF_HOSTING.md](SELF_HOSTING.md).
-
-[docs/models.md](docs/models.md) says which model does which job.
+In the Mac app, add the key under **Settings → Providers**; it is kept in the macOS
+Keychain. In the web app, paste an OpenRouter key in **Settings**; it stays in your
+browser. For a shared server, see [SELF_HOSTING.md](SELF_HOSTING.md).
+[docs/models.md](docs/models.md) says which model does which job. To try the
+screens with simulated answers, see [development](docs/development.md#simulated-answers).
 
 ### Use a local model
 
@@ -89,8 +80,6 @@ your text leaves your computer.
    model** and press **Connect**. On your own server, start gloss with
    `GLOSS_LOCAL_MODEL_ADDRESSES=http://127.0.0.1:11434/v1` (LM Studio: port 1234),
    then open **Settings → More: use a local model**.
-
-We have not [measured](docs/models.md#local-models) how well local models do.
 
 ## Browser extension
 

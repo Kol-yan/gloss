@@ -37,6 +37,17 @@ is `Secure` in production only, so plain `http://localhost` works in
 development. `/dev/states` shows every UI state with sample data; it is not
 served in production.
 
+## Simulated answers
+
+To try the screens without keys, start with simulated model answers. Nothing is
+sent to a provider, and the placeholder keys only pass the server's key checks:
+
+```bash
+GLOSSY_MODEL_MOCK=true GLOSSY_MODEL_MOCK_CLEAN=true META_API_KEY=simulated OPENROUTER_API_KEY="$(node -e 'console.log("sk-or-v1-" + "x".repeat(16))')" GLOSS_LOCAL_GUEST_ACCESS=true GLOSSY_PUBLIC_URL=http://127.0.0.1:3000 npm run dev -- --hostname 127.0.0.1 --port 3000
+```
+
+Then open <http://127.0.0.1:3000/practice>.
+
 ## Configuration
 
 `.env.example` lists every variable. Never commit real values.

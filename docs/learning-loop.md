@@ -211,8 +211,8 @@ record independent-use evidence. The extension API sends the gloss session cooki
 learner binding; it does not include the page address, page title, or referrer.
 The extension does not store provider keys and does not support visitor BYOK.
 
-For provider routes, storage, and quotas, see [Models](models.md) and
-[Architecture](../ARCHITECTURE.md). For hosted setup, see
+For models see [Models](models.md); for provider routes, storage and quotas see
+[Architecture](../ARCHITECTURE.md#models-quotas-and-cost-accounting). For hosted setup, see
 [Self-hosting](../SELF_HOSTING.md).
 
 ## 8. Grammar mistakes, the editor Learning tab, and the starter set

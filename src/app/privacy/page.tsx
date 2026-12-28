@@ -64,9 +64,8 @@ export default function PrivacyPage() {
           <li>Each provider has its own rules for keeping text. The window where you add its key says what the provider
             states and links to its policy. For OpenRouter you can ask for services that do not store your text; some
             may still keep text flagged as unsafe.</li>
-          <li>A sentence that looks like it has an access key or a card number is not sent to an AI model. gloss knows
-            common formats and may miss some. It does not check dictated audio. The switch is <strong>Hide sensitive
-            data</strong> in Settings, General, Advanced; you can turn it off there.</li>
+          <li><strong>Hide sensitive data</strong> (Settings, General, Advanced) is on by default: a sentence with a key or
+            card number is not sent to AI. It can miss some, and dictation audio is not checked.</li>
           <li>Dictation records only while you hold the key or until you stop it. The audio stays in memory and goes to the
             speech provider you chose. Dictation editing can send the transcript and relevant dictionary spellings to your
             chosen text model. Audio is not written to disk.</li>
@@ -109,8 +108,8 @@ export default function PrivacyPage() {
         <List>
           <li>For each check: a hash and the length of the text, the model, the time and cost, whether it came from the
             website, the extension or the Mac app, and each suggestion with your choice.</li>
-          <li>The readable text of a suggestion is erased after 24 hours. An encrypted cache can reuse results for up to seven
-            days.</li>
+          <li>The readable text of a suggestion is erased after 24 hours. Results for checked sentences are kept encrypted until
+            you choose Forget my texts, so that they need not be sent again.</li>
           <li>With dictation history on, the Mac app keeps the original and inserted text and the editing level until you
             delete them.</li>
           <li>Your words, their meanings and your practice progress stay until you delete them.</li>
