@@ -72,8 +72,8 @@ import {
 
 const START_READY_COUNT = 1;
 // How many words of one round are prepared at the same time. A learner's own
-// provider connection takes two requests at once (see the budget dispatcher);
-// one stays free for checking the answer the learner has just sent.
+// provider connection takes three requests at once (see the budget transport);
+// the others stay free for the answer the learner has just sent and for writing.
 const PREPARATION_LANES = { hosted: 3, byok: 1 } as const;
 // How long the learner waits for a prepared task before a stand-in task built
 // without a model takes its place: from the start of a round, and later on.

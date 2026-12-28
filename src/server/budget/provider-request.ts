@@ -111,6 +111,11 @@ interface BudgetedCallContext {
 const calls = new AsyncLocalStorage<BudgetedCallContext>();
 const CHAT_MAX_TOKENS = 4096;
 const CHAT_MIN_TOKENS = 2048;
+// Requests one provider connection carries at once. Text checks go out while
+// the person types, so they leave a place for what the person waits for:
+// dictation, an answer in practice, a word.
+const MAX_CONNECTION_REQUESTS = 3;
+const MAX_CONNECTION_CHECKS = 2;
 const ALLOWED_EFFORTS: ReadonlySet<unknown> = new Set(REASONING_EFFORTS);
 const MAX_AUDIO_SECONDS = 60;
 const MAX_RETRY_AFTER_MS = 24 * 60 * 60 * 1000;
@@ -1012,17 +1017,16 @@ function claimReservation(context: BudgetedCallContext, outbound: InspectedReque
       .get(context.reservationId);
     if (row.funding_source === "byok") {
       const connection = providerConnectionIdentity(String(row.learner_id), providerCall);
-      const active = tx.prepare(`SELECT COUNT(*) AS n FROM budget_dispatches d
+      const active = tx.prepare(`SELECT COUNT(*) AS n, COALESCE(SUM(r.role = 'proofread'), 0) AS checks FROM budget_dispatches d
         JOIN usage_reservations r ON r.id = d.reservation_id
         WHERE (d.provider_connection = ? OR d.fallback_connection = ?)
           AND r.status = 'reserved' AND r.id <> ?`)
         .get(connection, connection, context.reservationId);
       // The previous row found below is this same reservation's own primary
       // dispatch, already finished before the fallback runs: it must not
-      // occupy a slot. One other active request on the connection still
-      // leaves room for the single fallback; a third concurrent request is
-      // denied.
-      if (Number(active?.n ?? 0) >= 2) throw new RateLimitedError();
+      // occupy a slot.
+      if (Number(active?.n ?? 0) >= MAX_CONNECTION_REQUESTS ||
+        row.role === "proofread" && Number(active?.checks ?? 0) >= MAX_CONNECTION_CHECKS) throw new RateLimitedError();
     }
     if (repeat || outbound.sonioxStep && outbound.sonioxStep !== "upload") {
       if (!previous) throw new ProviderRequestBlockedError();
