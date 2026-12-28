@@ -20,7 +20,8 @@ type View =
 const seconds = (ms: number) => `0:${String(Math.floor(ms / 1000)).padStart(2, "0")}`;
 
 // One button: press to start talking, press again to finish. The cleaned text
-// goes to `onText`; nothing is inserted when nothing was heard.
+// goes to `onText`, which returns what to say when not all of it was added;
+// nothing is inserted when nothing was heard.
 export function DictateButton({
   dictate,
   disabled = false,
@@ -30,7 +31,7 @@ export function DictateButton({
   dictate: Dictate;
   disabled?: boolean;
   keysOnServer?: boolean;
-  onText: (text: string, keepFocus?: boolean) => void;
+  onText: (text: string, keepFocus?: boolean) => string | void;
 }) {
   const [view, setView] = useState<View>({ kind: "idle" });
   const sessionRef = useRef<RecordingSession | null>(null);
@@ -113,8 +114,8 @@ export function DictateButton({
       const keepFocus = Boolean(focusOwner && !focusOwner.moved
         && (document.activeElement === focusOwner.source || document.activeElement === document.body));
       focusOwnerRef.current = null;
-      onText(result.text, keepFocus);
-      setView({ kind: "idle", message: "Dictated text added." });
+      const problem = onText(result.text, keepFocus);
+      setView({ kind: "idle", message: problem || "Dictated text added." });
     } catch {
       focusOwnerRef.current = null;
       if (!controller.signal.aborted) setView({ kind: "idle", message: "Could not turn your speech into text. Try again." });

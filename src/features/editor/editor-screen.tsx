@@ -673,7 +673,9 @@ export function EditorScreen({
   };
 
   // Dictated text goes in at the caret, or at the end, separated by spaces.
-  const insertDictation = (spoken: string, keepFocus = false) => {
+  // When the text is almost full only the words that still fit go in: what the
+  // person already wrote is never cut to make room.
+  const insertDictation = (spoken: string, keepFocus = false): string | void => {
     const source = keepFocus && document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const text = doc.text;
     const at = surfaceRef.current?.caret() ?? text.length;
@@ -681,15 +683,25 @@ export function EditorScreen({
     const after = text.slice(at);
     const formatted = normalizeText(spoken);
     const lead = before && !/\s$/.test(before) && !/^\s/.test(formatted) ? " " : "";
-    const trail = after && !/^\s/.test(after) && !/\s$/.test(formatted) ? " " : "";
-    const insert = lead + formatted + trail;
-    textChange.current = { spoken };
-    const next = (before + insert + after).slice(0, MAX_TEXT_LENGTH);
-    const caret = Math.min(before.length + insert.length - trail.length, next.length);
+    const trailOf = (words: string) => after && !/^\s/.test(after) && !/\s$/.test(words) ? " " : "";
+    const room = MAX_TEXT_LENGTH - text.length - lead.length;
+    let fitting = formatted;
+    let problem = "";
+    if (formatted.length + trailOf(formatted).length > room) {
+      fitting = formatted.slice(0, Math.max(0, room - trailOf("").length + 1)).replace(/\s*\S*$/u, "");
+      problem = `Not all dictated words fit: a text holds up to ${MAX_TEXT_LENGTH.toLocaleString("en-US")} characters.`;
+      if (!fitting.trim()) return problem;
+    }
+    const trail = trailOf(fitting);
+    const insert = lead + fitting + trail;
+    textChange.current = { spoken: fitting };
+    const next = before + insert + after;
+    const caret = before.length + insert.length - trail.length;
     pendingCaret.current = keepFocus ? { position: caret, source } : null;
     // Speaking credit comes from the server's raw transcript, even if this
     // edit introduced words that match the learner's writing targets.
     handleChange(next, false, { start: at + lead.length, end: caret });
+    return problem;
   };
 
   const apply = (id: string, replacement?: string) => {
