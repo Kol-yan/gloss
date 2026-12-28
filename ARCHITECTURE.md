@@ -15,7 +15,7 @@ Browser                                   Server (Next.js route handlers)
 This document records the invariants a contributor must not break:
 identity, text ranges, privacy/erasure, budget reservations and the learning
 rules. Operational procedures live in [SELF_HOSTING.md](SELF_HOSTING.md),
-model catalogue and routing detail in [docs/models.md](docs/models.md), and
+the models people choose in [docs/models.md](docs/models.md), and
 learning-loop product rules in [docs/learning-loop.md](docs/learning-loop.md);
 where those documents describe setup or mechanics, they are the owning
 source and this file keeps only the architectural guarantee.
@@ -90,7 +90,7 @@ changing call of the extension must be added to that list.
 - `GET /join/{token}` only shows a page with a Continue button, so link previews and scanners cannot spend an invite. The button posts to `/join/{token}/continue`, which redeems the invite, creates a learner and a session, sets a host-only session cookie (httpOnly, Secure in production, SameSite=Lax; development names include the port) and answers 303 to `/`. That POST must be same-origin (`Sec-Fetch-Site`, `Origin`), and an existing learner receives the upgraded allowance without losing history or changing BYOK funding.
 - Session and invite tokens are random 32-byte values; only their SHA-256 hashes are stored. Sessions renew for 365 days on use; `/api/me` refreshes the browser cookie.
 - Every learner-owned row has `learner_id`, and every query filters by the learner from the session.
-- `npm run invite -- --label <name> --uses <n> --profile <pilot|judge|owner>` prints an invite link.
+- `npm run invite -- --label <name> --uses <n> --profile <pilot|owner>` prints an invite link.
 
 ## Budget
 
@@ -100,7 +100,7 @@ speech), an instance-wide daily spend ceiling (`DAILY_BUDGET_USD`, UTC) and a
 persistent period ceiling (`PERIOD_BUDGET_USD`) that counts all hosted ledger
 history so a restart or UTC-day change cannot reset it. Profile limits, the
 role-to-kind mapping, funding expiry and defaults are owned by
-`src/server/config.ts` and [docs/models.md](docs/models.md#reservations-quotas-and-settlement);
+`src/server/config.ts` and [Daily quotas](#daily-quotas);
 operator setup is in [SELF_HOSTING.md](SELF_HOSTING.md#4-kill-switch-and-budget).
 The embedded desktop learner has no per-learner daily quota but remains subject
 to the instance ceilings and the AI switch.
@@ -212,16 +212,81 @@ Request and response schemas are in `src/shared/contracts.ts`. Errors use `{ err
 
 ## Models, quotas and cost accounting
 
-The model catalogue, per-task roles, defaults, provider facts, BYOK routing,
-reservations, quotas and settlement are owned by [docs/models.md](docs/models.md).
-Here only the architectural guarantees are kept:
+Which model a person should pick is in [docs/models.md](docs/models.md). Model
+IDs, prices and provider rules live in `src/server/models/catalog.ts` and
+`prices.ts`; nothing else talks to a provider.
 
-- A role fixes output/input caps and a time limit; the model proposes, deterministic code decides positions, diffs and validity (see Principles).
-- Hosted calls require a locally known price and a cost reservation made before the call, settled after it; a daily spend ceiling bounds hosted spend. BYOK calls use the same reservation path but need no pinned price — unpriced BYOK cost is labelled unknown, never invented.
-- Provider usage is normalized at one pure boundary (`src/server/usage/index.ts`) into disjoint input/output parts before accounting; provider-specific usage shapes never leak into billing logic.
-- Learner text goes to a model only for the task the learner invoked, and only the fields that task needs are sent (see docs/models.md, "Text sent for model work").
+- A role (`src/server/models/roles.ts`) fixes tier, `max_tokens`, sampling and time limit; speech roles fix duration and price bounds. The model proposes, deterministic code decides positions, diffs, verdicts and schedules.
+- Each role maps to a task (dictation, writing, practice, answers). A learner saves a main model and one optional fallback per task; Answers follows Practice until set. The fallback is tried once, when the main model hits a limit or stops answering.
+- Hosted text jobs use the operator's OpenRouter account (`OPENROUTER_FAST_MODEL`, a priced table entry or a `gpt-oss-120b` route); hosted speech uses the Meta API. A missing key switches the jobs off.
+- Hosted calls require a known price and a reservation made before the call and settled after it. BYOK calls use the same path without a pinned price (unpriced cost is shown as unknown), are bounded by the AI switch, request-size and role limits and two active calls per learner and connection, and skip hosted quotas and spending ceilings.
+- Provider usage is normalized in `src/server/usage/index.ts`. Every attempt is one request in Usage; a model without a published price never counts as zero.
+- Adapters do not retry ordinary failures. One exception: if a provider refuses a setting, the request is repeated once without it, in the same reservation and keeping the output limit and zero-retention fields.
+- Models with hidden reasoning are asked for `minimal` effort on light jobs and `low` on proofreading and answer review (`effort` in the catalog), so reasoning does not eat the output limit.
+- `npm run check:providers -- --dry-run` shows the live provider check; with keys in environment variables it sends one real request of each kind and stops before $0.045.
 
-Settings-screen routes and the key store follow the same rule: keys and per-learner task preferences stay server-side, never in learner text payloads.
+Learner text goes to a model only for the task the learner invoked, as delimited
+data, with only the fields that task needs. Models have no tools; every answer
+must match a strict schema and is parsed with Zod. Learner text is not logged and
+learners never see raw provider errors. A check sends the changed sentences;
+proofreading may add up to eight of the learner's words and meanings, the
+editor's Learning view up to 30. Answer review gets the task type, target, meaning
+and answer; choice and recall answers are checked in code. A practice translation
+gets the word, its meaning and the language. Extension requests use the same
+routes and never send the page address, title or referrer.
+
+### Daily quotas
+
+Daily limits per learner (`src/server/config.ts`). Proofreading and dictation
+editing count as `proofread`; sentence detection and saved-expression suggestions
+as `detect`; exercise generation, quality checks, translations and word meanings
+as `practice` (a round needs at most 56 units); answer evaluation as `evaluate`;
+audio as `asrSeconds`, rounded up to whole seconds.
+
+| Profile | `proofread` | `detect` | `practice` | `evaluate` | `asrSeconds` |
+|---|---:|---:|---:|---:|---:|
+| `guest` | 30 | 30 | 112 | 3 | 300 |
+| `local` | 30 | 150 | 280 | 40 | 300 |
+| `pilot` | 20 | 100 | 280 | 12 | 180 |
+| `owner` | 200 | 200 | 560 | 100 | 1800 |
+
+`local` applies only to guest access on a loopback server.
+
+### Visitor keys
+
+A visitor can start a BYOK workspace with an OpenRouter key
+(`POST /api/access/byok`). The key stays in the browser and arrives in
+`X-Gloss-Provider-Key` with each request; the server never stores or logs it. It
+counts only for a BYOK learner without keys saved in AI Settings, never in the Mac
+app's engine, and uses the default OpenRouter models. Keys saved in AI Settings are
+tested, then encrypted with AES-256-GCM per learner and provider; the secret is
+`GLOSSY_KEY_SECRET` or a generated file beside the database. A missing or failing
+visitor key never falls back to the operator's credentials.
+
+OpenRouter requests carry no data rule for text and `data_collection: "deny"` for
+speech. With **Zero data retention** on, every request carries `provider.zdr: true`
+and the deny rule, and `provider-request.ts` refuses one without them. A
+`@preset` model sends no `provider` block, so the preset's own rules apply.
+
+### Local models
+
+The server calls only addresses in `GLOSS_LOCAL_MODEL_ADDRESSES`; the Mac app
+allows this computer and the local network. Plain `http` is accepted only for
+private addresses, and link-local and cloud metadata addresses are refused. No
+`Authorization` header is sent without a key. Quotas and spend caps do not apply,
+`AI_ENABLED=false` still does. gloss waits up to 75 seconds; dictation editing
+keeps its short limit.
+
+### Practice answers
+
+Open answers go to `src/server/practice/output-evaluation.ts`; the model returns a
+checklist and code computes pass, almost or fail. The call is given up after 14
+seconds and the answer is shown as not checked. The answer is wrapped in
+`<answer>` tags and treated as data. A generated task that fails the quality check
+is not shown (log line `practice task not shown`, without learner text), and code
+finds every form of the practiced word. A task not ready within two seconds (six at
+round start) is replaced by a starter task. Prompt versions and hashes are pinned by
+`tests/server/proofread-prompt-version.test.ts`; see [`eval/README.md`](eval/README.md).
 
 ## Realtime dictation
 
@@ -243,6 +308,14 @@ routes remain available. Connected speech providers determine whether BYOK
 dictation can stream or transcribes after stopping. The transcript editor has
 its own Writing model selection, shared deadline and fallback to the raw text.
 
+Dictation is edited once, after the final transcript: **Clean up** keeps grammar
+and wording, **Fix grammar** and **Rephrase** change more, **Custom** follows the
+person's own instructions; each mode's prompt can be edited. One deadline covers
+the main model and fallback, the output token limit is 2,048, and if editing is off,
+late or refused by the output guard the transcript is inserted as spoken. Batch
+speech (`/api/speech/transcribe`, `/dictate`) takes one WAV of at most 60 seconds
+and 3 MB; audio stays in memory and is dropped.
+
 `GET /api/ai-settings/dictation-editing` returns the selected mode and the
 effective prompt of each mode. `PUT` can update one mode's prompt and the
 selection in one transaction. The learner settings hold the selected mode;
@@ -256,7 +329,7 @@ clamped to the learner's remaining daily `asrSeconds` quota (`src/server/config.
 and settles successful blocks at the reserved bound because the protocol does
 not report billable cost. The transcript cleanup role separately reserves its
 own output cap. Quotas and reservation limits are owned by
-[docs/models.md](docs/models.md#reservations-quotas-and-settlement).
+[Daily quotas](#daily-quotas).
 
 Sessions, event cursors and audio queues live in a process-global registry so
 all Next route bundles in one Node process share them. A multi-process deployment
@@ -338,9 +411,16 @@ suggestions.
 
 ## Keys and card numbers
 
-Sentences with a known key format or a card number stay out of model requests
-unless the learner turns that off (`src/shared/writing/secrets.ts`; see
-[Keys and card numbers](docs/models.md#keys-and-card-numbers)).
+**Hide sensitive data** (on by default) keeps a sentence with a known key format or
+a card number out of model requests (`src/shared/writing/secrets.ts`): keys of
+common services, PEM private keys, JWTs, a password in a link and Luhn-valid card
+numbers. It does not guess from words or random-looking text, so it can miss a
+secret. The website, extension and Mac app apply it before a request; the server
+applies it again, stores no finding in sentence memory or examples, and
+`provider-request.ts` refuses a text request with one. A dictation with a finding is
+inserted unedited; a practice answer with one is refused. Dictation audio is not
+checked. Stored in `learners.keep_secrets_from_ai`, changed at
+`/api/ai-settings/private-text`.
 
 ## Languages to check
 
