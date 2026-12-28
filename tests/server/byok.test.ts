@@ -266,7 +266,7 @@ describe("public BYOK access", () => {
     // person's own presets decide. The same block rides every tier.
     const options = { max_tokens: 4096 };
     const noRouting = { require_parameters: true };
-    expect(sentBody(0)).toMatchObject({ model: "openai/gpt-oss-120b", reasoning: { enabled: true },
+    expect(sentBody(0)).toMatchObject({ model: "openai/gpt-oss-120b", reasoning: { effort: "low" },
       ...options, provider: noRouting });
     expect(sentBody(0)).not.toHaveProperty("usage");
     const speechInit = fetchMock.mock.calls[1][1];

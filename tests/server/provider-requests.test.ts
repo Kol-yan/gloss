@@ -95,6 +95,23 @@ describe("a model gloss lists", () => {
   });
 });
 
+describe("the text check asks for a light think", () => {
+  // Hidden reasoning is most of the wait for an underline.
+  it.each([
+    ["meta", "muse-ember-1.1", { reasoning_effort: "minimal" }],
+    ["openrouter", "meta/muse-ember-1.1", { reasoning: { effort: "minimal" } }],
+    ["groq", "openai/gpt-oss-120b", { reasoning_effort: "low" }],
+    ["openrouter", "openai/gpt-oss-120b", { reasoning: { effort: "low" } }],
+  ])("%s %s", async (provider, model, effort) => {
+    const fake = install();
+    use(provider, model);
+    expect((await check()).suggestions.map((fix) => fix.replacement)).toContain("receive");
+    expect(fake.chats()).toHaveLength(1);
+    expect(fake.chats()[0]!.body).toMatchObject(effort);
+    expect(fake.chats()[0]!.body.max_tokens ?? fake.chats()[0]!.body.max_completion_tokens).toBe(4096);
+  });
+});
+
 describe("a model gloss does not know", () => {
   it.each(PROVIDERS)("%s: is repeated once without what it refuses, then sent right at once", async (provider) => {
     const fake = install();

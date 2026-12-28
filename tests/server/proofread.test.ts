@@ -400,7 +400,7 @@ describe("POST /api/proofread", () => {
     const sent = JSON.parse(init.body);
     expect(sent.model).toBe("openai/gpt-oss-120b");
     expect(sent.max_tokens).toBeGreaterThanOrEqual(2048);
-    expect(sent.reasoning).toEqual({ enabled: true });
+    expect(sent.reasoning).toEqual({ effort: "low" });
     expect(sent).not.toHaveProperty("usage");
     expect(sent.provider.require_parameters).toBe(true);
     expect(sent.response_format.type).toBe("json_schema");

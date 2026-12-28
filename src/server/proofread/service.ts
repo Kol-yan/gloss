@@ -254,7 +254,7 @@ async function memoryOnlyProofread(
 export interface CheckJob {
   purpose: "proofread" | "learning";
   quotaKind: "proofread" | "detect";
-  role: { tier: "fast"; maxTokens: number; temperature: number };
+  role: { tier: "fast"; maxTokens: number; reasoningEffort?: "low"; temperature: number };
   messages: { role: "system" | "user" | "assistant"; content: string }[];
   jsonSchema: { name: string; schema: Record<string, unknown> };
   // Sentences the model is asked to check. Defaults to the split of the text.
@@ -391,7 +391,7 @@ export async function runCheckJob(
     if (reservation) {
       result = await chatWithRoute({
         model: planned.model, messages, jsonSchema,
-        maxTokens: job.role.maxTokens, temperature: job.role.temperature,
+        maxTokens: job.role.maxTokens, temperature: job.role.temperature, reasoningEffort: job.role.reasoningEffort,
       }, route, config, { reservation, db, now, telemetry, textEpoch: epoch, textSelection: selection });
       settledCostMicros = settledTextCostMicros(planned.price, result.usage, maxCostMicros);
       requireTextEpoch(learner.id, epoch, db);

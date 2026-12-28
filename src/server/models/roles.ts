@@ -1,9 +1,12 @@
 // Roles keep their output contract; task selection supplies the model.
 import type { ModelTier } from "./access";
 
-export const PROOFREAD_ROLE = { tier: "fast", maxTokens: 4096, temperature: 0 } as const satisfies {
+// A person waits for this answer, and the model's hidden reasoning is most of
+// the wait: "low" gives a catalogued model its light effort.
+export const PROOFREAD_ROLE = { tier: "fast", maxTokens: 4096, reasoningEffort: "low", temperature: 0 } as const satisfies {
   tier: ModelTier;
   maxTokens: number;
+  reasoningEffort: string;
   temperature: number;
 };
 export const DETECT_ROLE = { tier: "fast", maxTokens: 2048, temperature: 0 } as const satisfies {

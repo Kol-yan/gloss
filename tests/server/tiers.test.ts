@@ -88,7 +88,7 @@ describe("routing of operator-funded jobs", () => {
 
   });
 
-  it("asks OpenRouter for strict structured output with reasoning enabled", async () => {
+  it("asks OpenRouter for strict structured output with light reasoning", async () => {
     start();
     const timeout = vi.spyOn(AbortSignal, "timeout");
     fetchMock.mockResolvedValueOnce(proofreadReply([]));
@@ -98,7 +98,7 @@ describe("routing of operator-funded jobs", () => {
       model: "openai/gpt-oss-120b",
       max_tokens: 4096,
       temperature: 0,
-      reasoning: { enabled: true },
+      reasoning: { effort: "low" },
       provider: {
         require_parameters: true,
       },
@@ -336,7 +336,7 @@ describe("routing of visitor-funded (BYOK) jobs", () => {
     expect(fetchMock.mock.calls.map(([url, init]) => [url, (init.headers as Headers).get("authorization")])).toEqual([
       [OPENROUTER_CHAT, `Bearer ${visitorKey}`],
     ]);
-    expect(sentBody(0)).toMatchObject({ model: "openai/gpt-oss-120b", reasoning: { enabled: true },
+    expect(sentBody(0)).toMatchObject({ model: "openai/gpt-oss-120b", reasoning: { effort: "low" },
       provider: { require_parameters: true } });
     expect(sentBody(0)).not.toHaveProperty("usage");
     expect(sentBody(0).provider).toEqual({ require_parameters: true });
