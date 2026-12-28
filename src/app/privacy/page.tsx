@@ -8,7 +8,7 @@ export const metadata: Metadata = {
   description: "What the gloss website, browser extension and desktop app send, keep and never do with your text.",
 };
 
-const UPDATED = "26 December 2026";
+const UPDATED = "27 December 2026";
 const ISSUES = "https://github.com/Kol-yan/gloss/issues";
 
 function Section({ id, title, children }: { id: string; title: string; children: ReactNode }) {
@@ -65,8 +65,8 @@ export default function PrivacyPage() {
             states and links to its policy. For OpenRouter you can ask for services that do not store your text; some
             may still keep text flagged as unsafe.</li>
           <li>A sentence that looks like it has an access key or a card number is not sent to an AI model. gloss knows
-            common formats and may miss some. It does not check dictated audio. You can turn this off in Settings, General,
-            Advanced.</li>
+            common formats and may miss some. It does not check dictated audio. The switch is <strong>Hide sensitive
+            data</strong> in Settings, General, Advanced; you can turn it off there.</li>
           <li>Dictation records only while you hold the key or until you stop it. The audio stays in memory and goes to the
             speech provider you chose. Dictation editing can send the transcript and relevant dictionary spellings to your
             chosen text model. Audio is not written to disk.</li>
@@ -124,8 +124,8 @@ export default function PrivacyPage() {
         <List>
           <li>Turn checks off for one site in the extension popup, or everywhere in the settings.</li>
           <li>Remove a provider key in the app&apos;s settings.</li>
-          <li>Use Forget my texts to delete saved check text and dictation history, or remove the app&apos;s data folder
-            to delete everything it holds.</li>
+          <li>Use Forget my texts to delete saved check text, the sentences behind your corrections and dictation
+            history, or remove the app&apos;s data folder to delete everything it holds.</li>
           <li>For anything else, or to have data on a gloss server we run deleted, open an issue at{" "}
             <a href={ISSUES} className="font-semibold text-accent-strong underline underline-offset-3">github.com/Kol-yan/gloss/issues</a>{" "}
             without posting any of your text.</li>

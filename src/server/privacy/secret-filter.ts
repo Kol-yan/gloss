@@ -1,4 +1,4 @@
-// The learner's "Keep keys and card numbers out of AI" switch. It is on until
+// The learner's "Hide sensitive data" switch. It is on until
 // they turn it off. The detector itself is src/shared/writing/secrets.ts: every
 // client applies it before a request leaves the device, each service here
 // applies it again, and the transport refuses what still holds a finding.

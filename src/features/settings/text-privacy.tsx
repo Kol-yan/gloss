@@ -73,7 +73,7 @@ function TextPrivacyControl({ learnerId }: { learnerId?: string }) {
     <dialog ref={confirm} aria-labelledby="forget-texts-title" aria-describedby="forget-texts-description"
       className="m-auto w-[calc(100%-2rem)] max-w-sm rounded-card border border-line bg-card p-5 text-ink shadow-card backdrop:bg-ink/30 sm:p-6">
       <h2 id="forget-texts-title" className="text-xl font-semibold">Forget my texts?</h2>
-      <p id="forget-texts-description" className="mt-2 text-sm text-ink-muted">This deletes stored writing checks and suggestions.</p>
+      <p id="forget-texts-description" className="mt-2 text-sm text-ink-muted">Deletes checks, suggestions and dictation history. Your words and progress stay.</p>
       <div className="mt-5 flex flex-wrap justify-end gap-2">
         <Button size="sm" onClick={() => confirm.current?.close()}>Cancel</Button>
         <Button size="sm" variant="primary" onClick={() => void submit()}>Forget my texts</Button>
