@@ -15,6 +15,7 @@ import {
 import { getProviderDescriptor, REASONING_EFFORTS } from "../models/catalog";
 import { DICTATION_CLEANUP_MAX_COST_MICROS, DICTATION_CLEANUP_ROLE } from "../models/roles";
 import { namesDataPolicy, outboundSchema, schemaInstruction } from "../models/chat-request";
+import { overOpenConnection } from "../models/connection";
 import { answeredStatus, documentedAvailabilityAnswer, documentedQuotaAnswer } from "../models/provider-answers";
 import type { BudgetDeps, Reservation } from "./index";
 import { getBudgetStatus, readFundedUntilMs, recordProviderReportedCost } from "./index";
@@ -243,7 +244,8 @@ export async function sendProviderRequest(
   const elapsed = () => Math.round(performance.now() - started);
   const send = context.deps.config.modelMock ? mockProviderFetch
     : context.deps.providerCall.provider === "custom" ? createPinnedCustomFetcher()
-      : context.deps.providerCall.provider === LOCAL_PROVIDER ? createLocalFetcher() : fetch;
+      : context.deps.providerCall.provider === LOCAL_PROVIDER ? createLocalFetcher()
+        : (address: string, init: RequestInit) => fetch(address, overOpenConnection(init));
 
   const dispatch = async (outgoing: RequestInit) => {
     try {

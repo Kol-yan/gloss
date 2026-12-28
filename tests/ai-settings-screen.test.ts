@@ -435,6 +435,7 @@ describe("provider catalog and custom transport", () => {
     vi.resetModules();
     let lookup: ((h: string, o: object, cb: (...a: unknown[]) => void) => void) | undefined;
     vi.doMock("node:https", () => ({
+      Agent: class {},
       request: (_u: unknown, opts: { lookup: typeof lookup }, cb: (r: unknown) => void) => {
         lookup = opts.lookup;
         const res = new EventEmitter() as EventEmitter & { statusCode: number };

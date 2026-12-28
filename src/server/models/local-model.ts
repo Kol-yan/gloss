@@ -6,6 +6,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import { LOCAL_NO_KEY, LOCAL_PROVIDER, type AiLocalAddress } from "@/shared/ai-settings";
 import { isEmbeddedLocalModeActive, type AppConfig } from "../config";
+import { guardedAgents } from "./connection";
 import { ModelHttpError, ModelOutputError, ModelTimeoutError } from "./errors";
 import type { LocalProblem } from "@/shared/local-model-copy";
 import { createPinnedFetcher, defaultResolver, type Fetcher, type HostResolver, type TestOutcome } from "./key-test";
@@ -65,8 +66,11 @@ export function isLocalKey(value: string): boolean {
   return /^[\x21-\x7e]{1,512}$/.test(value);
 }
 
+const localAgents = guardedAgents();
+
 export function createLocalFetcher(resolver: HostResolver = defaultResolver): Fetcher {
-  return createPinnedFetcher(resolver, ["http:", "https:"], isAllowedLocalIp);
+  return createPinnedFetcher(resolver, ["http:", "https:"], isAllowedLocalIp,
+    resolver === defaultResolver ? localAgents : guardedAgents());
 }
 
 export function isLocalTextModel(id: unknown): id is string {

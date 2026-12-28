@@ -13,6 +13,7 @@ import {
   ModelHttpError, ModelNoPrivateServiceError, ModelNotConfiguredError, ModelOutputError, ModelProviderPausedError,
   ModelQuotaError, ModelTimeoutError, ModelUnavailableError,
 } from "./errors";
+import { guardedAgents, type AgentPool } from "./connection";
 import { isRequestLimit } from "./provider-answers";
 import { getProviderDescriptor } from "./catalog";
 import { isNonPublicAddress } from "./local-address";
@@ -62,70 +63,85 @@ async function resolvesPublic(host: string, resolver: HostResolver): Promise<boo
   } catch { return false; }
 }
 
+const customAgents = guardedAgents();
+
 // The connection uses the address checked by this resolver, and rejects the
 // request if any current DNS answer is private or reserved.
 export function createPinnedCustomFetcher(resolver: HostResolver = defaultResolver): Fetcher {
-  return createPinnedFetcher(resolver, ["https:"], (address) => !isNonPublicAddress(address));
+  return createPinnedFetcher(resolver, ["https:"], (address) => !isNonPublicAddress(address),
+    resolver === defaultResolver ? customAgents : guardedAgents());
 }
 
 export function createPinnedFetcher(
   resolver: HostResolver,
   protocols: readonly string[],
   allowed: (address: string, protocol: string) => boolean,
+  agents: AgentPool,
 ): Fetcher {
-  return (url, init) => new Promise<Response>((resolve, reject) => {
+  return async (url, init) => {
     const target = new URL(url);
     if (!protocols.includes(target.protocol) || !["GET", "POST"].includes(init.method ?? "GET") ||
       (init.body !== undefined && init.body !== null && typeof init.body !== "string")) {
-      reject(new TypeError("Unsupported custom provider request"));
-      return;
+      throw new TypeError("Unsupported custom provider request");
     }
-    // Node resolves names only: an address written out is checked here.
+    const refuse = () => new Error("Address is not allowed");
+    // An open connection is used again without a lookup, so the address is
+    // checked here for every request, and a new connection goes to it.
     const literal = target.hostname.replace(/^\[|\]$/g, "");
-    if (isIP(literal) !== 0 && !allowed(literal, target.protocol)) {
-      reject(new Error("Address is not allowed"));
-      return;
-    }
-    const request = (target.protocol === "https:" ? httpsRequest : httpRequest)(target, {
-      method: init.method ?? "GET",
-      headers: Object.fromEntries(new Headers(init.headers).entries()),
-      signal: init.signal ?? undefined,
-      lookup: (host, lookupOptions, callback) => {
-        resolver(host).then((addresses) => {
-          const safe = addresses.filter((address) => allowed(address, target.protocol));
-          if (!safe.length || safe.length !== addresses.length) {
-            callback(new Error("Address is not allowed"), "", 4);
-            return;
-          }
+    const addresses = isIP(literal) !== 0 ? [literal] : await withSignal(resolver(target.hostname), init.signal);
+    if (!addresses.length || !addresses.every((address) => allowed(address, target.protocol))) throw refuse();
+    return new Promise<Response>((resolve, reject) => {
+      const request = (target.protocol === "https:" ? httpsRequest : httpRequest)(target, {
+        method: init.method ?? "GET",
+        headers: Object.fromEntries(new Headers(init.headers).entries()),
+        signal: init.signal ?? undefined,
+        agent: agents(target.protocol),
+        lookup: (_host, lookupOptions, callback) => {
           // Newer Node versions ask for every address (all: true).
           if ((lookupOptions as { all?: boolean }).all) {
             (callback as unknown as (e: Error | null, a: { address: string; family: number }[]) => void)(
-              null, safe.map((address) => ({ address, family: isIP(address) })));
+              null, addresses.map((address) => ({ address, family: isIP(address) })));
             return;
           }
-          callback(null, safe[0]!, isIP(safe[0]!));
-        }, (error: Error) => callback(error, "", 4));
-      },
-    }, (response) => {
-      const chunks: Buffer[] = [];
-      let size = 0;
-      response.on("data", (chunk: Buffer) => {
-        size += chunk.length;
-        if (size <= 256_000) chunks.push(chunk);
+          callback(null, addresses[0]!, isIP(addresses[0]!));
+        },
+      }, (response) => {
+        const chunks: Buffer[] = [];
+        let size = 0;
+        response.on("data", (chunk: Buffer) => {
+          size += chunk.length;
+          if (size <= 256_000) chunks.push(chunk);
+        });
+        response.on("end", () => {
+          const headers = new Headers();
+          for (const [name, value] of Object.entries(response.headers ?? {})) {
+            if (Array.isArray(value)) for (const item of value) headers.append(name, item);
+            else if (value !== undefined) headers.set(name, String(value));
+          }
+          resolve(new Response(Buffer.concat(chunks), { status: response.statusCode ?? 502, headers }));
+        });
+        response.on("error", reject);
       });
-      response.on("end", () => {
-        const headers = new Headers();
-        for (const [name, value] of Object.entries(response.headers ?? {})) {
-          if (Array.isArray(value)) for (const item of value) headers.append(name, item);
-          else if (value !== undefined) headers.set(name, String(value));
-        }
-        resolve(new Response(Buffer.concat(chunks), { status: response.statusCode ?? 502, headers }));
+      // The address an open connection was made to is checked again as well.
+      request.on("socket", (socket) => {
+        const address = socket.remoteAddress?.replace(/^::ffff:(?=\d+\.)/i, "");
+        if (address && !allowed(address, target.protocol)) request.destroy(refuse());
       });
-      response.on("error", reject);
+      request.on("error", reject);
+      if (typeof init.body === "string") request.write(init.body);
+      request.end();
     });
-    request.on("error", reject);
-    if (typeof init.body === "string") request.write(init.body);
-    request.end();
+  };
+}
+
+/** A lookup that hangs must not outlive the time limit of its request. */
+function withSignal<T>(work: Promise<T>, signal?: AbortSignal | null): Promise<T> {
+  if (!signal) return work;
+  return new Promise<T>((resolve, reject) => {
+    const stop = () => reject(signal.reason as Error);
+    if (signal.aborted) { work.catch(() => undefined); stop(); return; }
+    signal.addEventListener("abort", stop, { once: true });
+    work.then(resolve, reject).finally(() => signal.removeEventListener("abort", stop));
   });
 }
 
