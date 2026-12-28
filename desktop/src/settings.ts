@@ -111,14 +111,14 @@ forgetTextsConfirm.addEventListener("click", () => {
 async function forgetCheckedText(): Promise<void> {
   if (forgetTextsButton.disabled) return;
   forgetTextsButton.disabled = true;
-  learningJournalStatus.textContent = "Clearing writing checks…";
+  learningJournalStatus.textContent = "Deleting saved texts…";
   try {
     let result = await invoke<ForgetTextsResponse>("forget_texts");
     while (result.status === "pending") {
       await new Promise<void>((resolve) => window.setTimeout(resolve, FORGET_POLL_MS));
       result = await invoke<ForgetTextsResponse>("forget_texts", { operationId: result.operationId });
     }
-    learningJournalStatus.textContent = "Writing checks cleared.";
+    learningJournalStatus.textContent = "Saved texts deleted.";
   } catch {
     learningJournalStatus.textContent = "Couldn't confirm the deletion. Try again.";
   } finally {

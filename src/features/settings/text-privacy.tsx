@@ -60,8 +60,8 @@ function TextPrivacyControl({ learnerId }: { learnerId?: string }) {
     }
   }
 
-  const message = sending || pending ? "Clearing writing checks…"
-    : operation?.status === "done" ? "Writing checks cleared."
+  const message = sending || pending ? "Deleting saved texts…"
+    : operation?.status === "done" ? "Saved texts deleted."
     : failed ? "Couldn't confirm the deletion. Try again." : null;
 
   return <section aria-labelledby="text-privacy-title" className="mx-auto flex w-full max-w-xl flex-col items-start gap-3 rounded-card border border-line bg-card p-5 shadow-card sm:p-7">
