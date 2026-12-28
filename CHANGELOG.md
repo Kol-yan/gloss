@@ -20,6 +20,8 @@ Mac app; [gloss.li](https://gloss.li) has the downloads and install steps.
   Portuguese, Russian or Spanish in **Settings**; those are checked by AI only.
 * **Dictation in the editor.** Speak instead of typing. Punctuation is added
   and fillers are dropped, but your own words are kept.
+* **Dictation editing styles.** In the Mac app, choose **Clean up**, **Fix
+  grammar**, **Rephrase** or **Custom**; the original text is kept on the Mac while dictation history is on.
 * **My words.** Save words and phrases from your own writing. See what each
   one means, how it sounds, how well you know it and which come **Next up**.
 * **Practice.** Short rounds that move from recognizing a word to recalling it
@@ -39,7 +41,7 @@ Mac app; [gloss.li](https://gloss.li) has the downloads and install steps.
   checking text, preparing practice and checking answers. It needs no key and
   does not count towards spend caps. The server's owner lists the allowed
   addresses.
-* **Forget my texts.** Delete stored writing checks and suggestions in
-  **Settings**.
+* **Forget my texts.** Delete stored writing checks, suggestions and dictation
+  history in **Settings**.
 * **Self-hosting.** Build one Docker image with a SQLite database, daily and
   period spend caps, and optional Telegram alerts as spending nears the cap.
