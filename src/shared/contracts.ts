@@ -391,7 +391,8 @@ export type TranscribeResponse = z.infer<typeof TranscribeResponse>;
 
 // POST /api/speech/dictate — multipart form with field `audio` (same format
 // as above). `text` is ready to insert where the learner writes. When editing
-// is unavailable, `cleaned` is false and `text` equals `rawText`.
+// is unavailable, `cleaned` is false and `text` equals `rawText`. `unedited`
+// is set only when editing is switched on, so the person can be told.
 export const DictationWordUse = z.object({
   word: z.string().min(1).max(120),
   useCount: z.number().int().nonnegative(),
@@ -402,6 +403,7 @@ export const DictationResponse = z.object({
   text: z.string(),
   rawText: z.string(),
   cleaned: z.boolean(),
+  unedited: z.boolean().optional(),
   durationSeconds: z.number().nonnegative(),
   countedWords: z.array(DictationWordUse).default([]),
 });
@@ -497,6 +499,7 @@ export const SpeechStreamEvent = z.discriminatedUnion("type", [
     text: z.string(),
     rawText: z.string(),
     cleaned: z.boolean(),
+    unedited: z.boolean().optional(),
     durationSeconds: z.number().nonnegative(),
     countedWords: z.array(DictationWordUse).default([]),
   }),

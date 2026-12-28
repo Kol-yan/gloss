@@ -68,6 +68,9 @@ pub struct IslandState {
     pub error_detail: String,
     #[serde(default)]
     pub counted_words: Vec<DictationWordUse>,
+    /// The words went in as heard although editing is switched on.
+    #[serde(default)]
+    pub unedited: bool,
     /// Words of the day for the recording hint. `None` (absent) keeps older
     /// frontends untouched; the webview reads `todayWords` optionally.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -402,6 +405,7 @@ mod tests {
             mode: IslandMode::Stream,
             anchor: None,
             counted_words: Vec::new(),
+            unedited: false,
             today_words: None,
             error_detail: String::new(),
         }

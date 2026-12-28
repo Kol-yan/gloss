@@ -966,6 +966,12 @@ html:has(body.dictation-island) {
   display: block;
 }
 
+/* "Inserted without editing" is a note, not a success. */
+.island-own-uses[data-unedited]::first-line {
+  /* Colour only: a lighter first line makes the row measure too narrow. */
+  color: var(--ink-muted);
+}
+
 .island-recording-meta {
   min-width: 0;
   display: flex;

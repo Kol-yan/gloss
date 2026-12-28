@@ -51,7 +51,12 @@ pub(crate) trait StreamSink {
     fn audio_level(&mut self, level: f32, elapsed_ms: u64);
     fn partial(&mut self, text: &str);
     fn processing(&mut self);
-    fn deliver_final(&mut self, text: &str, counted_words: &[DictationWordUse]) -> DeliveryOutcome;
+    fn deliver_final(
+        &mut self,
+        text: &str,
+        counted_words: &[DictationWordUse],
+        unedited: bool,
+    ) -> DeliveryOutcome;
     fn error(&mut self, message: &str);
     fn cancelled(&mut self);
 }
@@ -430,7 +435,7 @@ fn handle_events(
                 trace.first_partial(text.chars().count());
                 sink.partial(text);
             }
-            SpeechStreamEvent::Final { text, counted_words, cleaned, .. } if stopped || cap_reached => {
+            SpeechStreamEvent::Final { text, counted_words, cleaned, unedited, .. } if stopped || cap_reached => {
                 if cancelled.load(Ordering::Acquire) {
                     trace.cancelled();
                     sink.cancelled();
@@ -443,7 +448,7 @@ fn handle_events(
                 }
                 let cleanup = if *cleaned { "applied" } else { "not applied" };
                 trace.result(&format!("final transcript, {} chars, cleanup {cleanup}", text.chars().count()));
-                return Some(match sink.deliver_final(text, counted_words) {
+                return Some(match sink.deliver_final(text, counted_words, *unedited) {
                     DeliveryOutcome::Inserted => RuntimeOutcome::Inserted,
                     DeliveryOutcome::Copied { .. } => RuntimeOutcome::Copied,
                     DeliveryOutcome::CopyFailed { .. } => RuntimeOutcome::Failed,
@@ -608,6 +613,7 @@ mod tests {
                         cleaned: false,
                         duration_seconds: 1.0,
                         counted_words: Vec::new(),
+                        unedited: false,
                     }],
                     after + 1,
                 ));
@@ -657,7 +663,12 @@ mod tests {
         fn processing(&mut self) {
             self.phase = "processing";
         }
-        fn deliver_final(&mut self, text: &str, _counted_words: &[DictationWordUse]) -> DeliveryOutcome {
+        fn deliver_final(
+            &mut self,
+            text: &str,
+            _counted_words: &[DictationWordUse],
+            _unedited: bool,
+        ) -> DeliveryOutcome {
             self.delivery_count += 1;
             self.text = text.into();
             self.phase = "copied";
@@ -709,6 +720,7 @@ mod tests {
                         cleaned: true,
                         duration_seconds: 1.0,
                         counted_words: Vec::new(),
+                        unedited: false,
                     },
                     SpeechStreamEvent::Final {
                         id: 6,
@@ -717,6 +729,7 @@ mod tests {
                         cleaned: false,
                         duration_seconds: 1.0,
                         counted_words: Vec::new(),
+                        unedited: false,
                     },
                 ],
                 6,
@@ -812,6 +825,7 @@ mod tests {
                     cleaned: false,
                     duration_seconds: 0.5,
                     counted_words: Vec::new(),
+                    unedited: false,
                 }],
                 1,
             )],
@@ -899,6 +913,7 @@ mod tests {
                 cleaned: true,
                 duration_seconds: 1.0,
                 counted_words: Vec::new(),
+                unedited: false,
             }],
             2,
         )

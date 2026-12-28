@@ -361,6 +361,7 @@ fn start(app: &AppHandle, generation: u64) {
         mode: IslandMode::Stream,
         anchor: None,
         counted_words: Vec::new(),
+        unedited: false,
         today_words: None,
         error_detail: String::new(),
     };
@@ -659,7 +660,7 @@ fn run_batch_recording(
                 }
                 Ok(result) => {
                     sink.trace.result(&format!("after-stop transcript, {} chars", result.text.chars().count()));
-                    sink.deliver_final(&result.text, &result.counted_words);
+                    sink.deliver_final(&result.text, &result.counted_words, result.unedited);
                 }
                 Err(error) => {
                     sink.trace.failed(&api_error_class(&error));
@@ -966,7 +967,12 @@ impl runtime::StreamSink for AppStreamSink {
         set_activity_for_generation(&self.app, self.generation, Activity::Transcribing, true);
     }
 
-    fn deliver_final(&mut self, text: &str, counted_words: &[api::DictationWordUse]) -> DeliveryOutcome {
+    fn deliver_final(
+        &mut self,
+        text: &str,
+        counted_words: &[api::DictationWordUse],
+        unedited: bool,
+    ) -> DeliveryOutcome {
         if self.cancellation.load(Ordering::Acquire) {
             return DeliveryOutcome::Suppressed { reason: selection::CopyReason::Cancelled };
         }
@@ -996,6 +1002,7 @@ impl runtime::StreamSink for AppStreamSink {
                 self.ui.phase = IslandPhase::Inserted;
                 self.ui.text = text.to_owned();
                 self.ui.counted_words = counted_words.to_vec();
+                self.ui.unedited = unedited;
                 self.ui.level = 0.0;
                 self.publish_current();
             }
@@ -1085,6 +1092,7 @@ mod tests {
             mode: IslandMode::Stream,
             anchor: None,
             counted_words: Vec::new(),
+            unedited: false,
             today_words: None,
             error_detail: String::new(),
         };
