@@ -1365,6 +1365,43 @@ describe("practice session API", () => {
       .toMatchObject({ answers: 5, correct_answers: 3, consecutive_errors: 0, next_at: null });
   });
 
+  it.each([
+    ["another answer", { answer: "To find an answer to a hard question.", usedHint: false }],
+    ["the same answer after a hint", { answer: "To find a solution to the problem.", usedHint: true }],
+    ["I don't know", { answer: "", usedHint: false, dontKnow: true }],
+  ])("lets the learner go on with %s after a check that was cut off", async (_name, next) => {
+    const { learner, sessionId, exercise } = await prepareOutputExercise();
+    // The server stopped while the model was reading the first answer.
+    expect(claimPracticeOutputEvaluation(learner.learner.id, sessionId, {
+      exerciseId: exercise.exerciseId, answer: "To find a solution to the problem.", usedHint: false,
+    }).kind).toBe("run");
+    const staleAt = new Date(Date.now() - 6 * 60 * 1000).toISOString();
+    db().prepare(`UPDATE practice_output_claims SET created_at = ?, updated_at = ?
+      WHERE learner_id = ? AND session_item_id = ?`).run(staleAt, staleAt, learner.learner.id, exercise.exerciseId);
+
+    const response = await answerRoute(post({ exerciseId: exercise.exerciseId, ...next }), params(sessionId));
+    expect(response.status).toBe(200);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(db().prepare("SELECT status FROM practice_session_items WHERE id = ?").get(exercise.exerciseId))
+      .toEqual({ status: "answered" });
+  });
+
+  it.each([
+    ["the same answer", "To find a solution to the problem."],
+    ["another answer", "To find an answer to a hard question."],
+  ])("lets the learner go on with %s at once after gloss was restarted", async (_name, answer) => {
+    const { learner, sessionId, exercise } = await prepareOutputExercise();
+    const first = { exerciseId: exercise.exerciseId, answer: "To find a solution to the problem.", usedHint: false };
+    expect(claimPracticeOutputEvaluation(learner.learner.id, sessionId, first).kind).toBe("run");
+    // While the check may still be running, no second answer gets past it.
+    expect((await answerRoute(post({ ...first, answer }), params(sessionId))).status).not.toBe(200);
+    const beforeStart = new Date(Date.now() - process.uptime() * 1000 - 1000).toISOString();
+    db().prepare(`UPDATE practice_output_claims SET created_at = ?, updated_at = ?
+      WHERE learner_id = ? AND session_item_id = ?`).run(beforeStart, beforeStart, learner.learner.id, exercise.exerciseId);
+    expect((await answerRoute(post({ ...first, answer }), params(sessionId))).status).toBe(200);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it("uses the engine's 3 activate, 3 learn, 2 keep mix", () => {
     const learner = login();
     const activate = ["focus", "steady", "careful"];

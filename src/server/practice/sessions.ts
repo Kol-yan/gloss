@@ -82,6 +82,8 @@ export const NEXT_TASK_WAIT_MS = 2_000;
 const NEXT_TASK_CHECK_MS = 150;
 const STALE_ITEM_LEASE_MS = 2 * 60 * 1000;
 const OUTPUT_CLAIM_RECOVERY_MS = 5 * 60 * 1000;
+// A check claimed before this process started died with the process before it.
+const PROCESS_STARTED_AT = Date.now() - process.uptime() * 1000;
 const ALLOWED_REACTIONS: PracticeReaction[] = ["already_know", "too_easy", "not_relevant", "too_hard"];
 
 export interface PracticeSessionDeps extends ServerDeps {
@@ -1102,10 +1104,19 @@ export function claimPracticeOutputEvaluation(
         request_hash: string; status: string; evaluation_json: string | null; created_at: string;
       } | undefined;
     if (existing) {
-      if (existing.request_hash !== requestHash) throw new ConflictError();
+      const claimedAt = Date.parse(existing.created_at);
+      const cutOff = !Number.isFinite(claimedAt) || claimedAt < PROCESS_STARTED_AT
+        || now.getTime() - claimedAt >= OUTPUT_CLAIM_RECOVERY_MS;
+      if (existing.request_hash !== requestHash) {
+        if (existing.status === "claimed" && !cutOff) throw new ConflictError();
+        // The check of an earlier answer was cut off, for example because gloss
+        // was closed, and the learner now sends another one, takes a hint or
+        // gives up. The task may not stay stuck on the first answer. It has used
+        // its one paid check, so another answer is stored without a verdict.
+        return dontKnow ? { kind: "skip" } : { kind: "saved", evaluation: unavailablePracticeOutput() };
+      }
       if (existing.status === "claimed") {
-        const claimedAt = Date.parse(existing.created_at);
-        if (!Number.isFinite(claimedAt) || now.getTime() - claimedAt >= OUTPUT_CLAIM_RECOVERY_MS) {
+        if (cutOff) {
           const unavailable = unavailablePracticeOutput();
           tx.prepare(`UPDATE practice_output_claims SET status = 'unavailable', evaluation_json = ?, updated_at = ?
             WHERE learner_id = ? AND session_item_id = ? AND status = 'claimed'`)
