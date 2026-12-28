@@ -360,6 +360,12 @@ fn expired_end_reason(elapsed: Duration, limit: Duration, last_voice: Duration) 
     }
 }
 
+/// The stream goes on after these: a late buffer (macOS reports one when the
+/// Mac is busy as the microphone opens), a new audio route, normal priority.
+fn ends_capture(kind: cpal::ErrorKind) -> bool {
+    !matches!(kind, cpal::ErrorKind::Xrun | cpal::ErrorKind::DeviceChanged | cpal::ErrorKind::RealtimeDenied)
+}
+
 #[expect(clippy::too_many_arguments, reason = "stream builder takes many device pieces")]
 fn build_stream<T>(
     device: &cpal::Device,
@@ -405,9 +411,11 @@ where
                 }
             }
         },
-        move |_| {
-            log::warn!("microphone stream reported a device error");
-            mark_stream_error(&error, &stop, 1);
+        move |problem: cpal::Error| {
+            log::warn!("microphone stream reported {:?}", problem.kind());
+            if ends_capture(problem.kind()) {
+                mark_stream_error(&error, &stop, 1);
+            }
         },
         None,
     );
@@ -507,6 +515,17 @@ mod stream_tests {
 
         let mut reader = reader(receiver, error, Arc::new(AtomicU8::new(1)));
         assert_eq!(reader.recv_timeout(Duration::ZERO), Err(AudioError::QueueOverflow));
+    }
+
+    #[test]
+    fn only_a_lost_microphone_ends_the_capture() {
+        use cpal::ErrorKind;
+        for kind in [ErrorKind::Xrun, ErrorKind::DeviceChanged, ErrorKind::RealtimeDenied] {
+            assert!(!ends_capture(kind), "{kind:?}");
+        }
+        for kind in [ErrorKind::DeviceNotAvailable, ErrorKind::StreamInvalidated, ErrorKind::BackendError] {
+            assert!(ends_capture(kind), "{kind:?}");
+        }
     }
 
     #[test]
