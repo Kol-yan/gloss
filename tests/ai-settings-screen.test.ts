@@ -125,8 +125,8 @@ describe("the real settings screen", () => {
     expect(full.tasks.dictation.models.find((m) => m.model === "stt-rt-v6")).toMatchObject({ mode: "Live" });
     expect(full.tasks.dictation.models.find((m) => m.model === "microsoft/mai-transcribe-2-streaming"))
       .toMatchObject({ mode: "Live" });
-    expect(full.tasks.dictation.models[0]).toMatchObject({ recommended: false, mode: "After you stop" });
-    expect(full.tasks.writing.models.map((m) => m.name).slice(0, 3)).toEqual(["GPT-OSS 120B", "GPT-OSS 20B", "Qwen 3.8 27B"]);
+    expect(full.tasks.dictation.models[0]).toMatchObject({ recommended: true, mode: "After you stop" });
+    expect(full.tasks.writing.models.map((m) => m.name).slice(0, 3)).toEqual(["GPT-OSS 120B", "Muse Ember 1.1", "Muse Ember 1.1"]);
     expect(full.tasks.writing.models.find((m) => m.name === "Qwen 3.8 27B")).toMatchObject({ preview: true });
   });
 

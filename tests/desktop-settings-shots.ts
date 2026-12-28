@@ -62,13 +62,13 @@ function buildFixtures(fix) {
     { provider, providerName, model, name, recommended: false, phrase: "", tooltip: "", preview: false, mode: null }, o || {});
   const providers = fix.noKeys ? [
     { id: "groq", name: "Groq", group: "Text", recommended: true, serves: "Text", phrase: "Fast", tooltip: "t", keyAdded: false, more: false },
-    { id: "openrouter", name: "OpenRouter", group: "Text", recommended: false, serves: "Text \u00b7 Dictation", phrase: "Many", tooltip: "t", keyAdded: false, more: false },
+    { id: "openrouter", name: "OpenRouter", group: "Text", recommended: true, serves: "Text \u00b7 Dictation", phrase: "Many", tooltip: "t", keyAdded: false, more: false },
   ] : fix.needsProvider ? [
     { id: "groq", name: "Groq", group: "Text", recommended: true, serves: "Text", phrase: "Fast and cheap", tooltip: "t", keyAdded: true, more: false },
-    { id: "openrouter", name: "OpenRouter", group: "Text", recommended: false, serves: "Text \u00b7 Dictation", phrase: "Many models, one key", tooltip: "t", keyAdded: false, more: false },
+    { id: "openrouter", name: "OpenRouter", group: "Text", recommended: true, serves: "Text \u00b7 Dictation", phrase: "One key for text and dictation", tooltip: "t", keyAdded: false, more: false },
   ] : [
     { id: "groq", name: "Groq", group: "Text", recommended: true, serves: "Text", phrase: "Fast and cheap", tooltip: "Example", keyAdded: true, more: false },
-    { id: "openrouter", name: "OpenRouter", group: "Text", recommended: false, serves: "Text \u00b7 Dictation", phrase: "Many models, one key", tooltip: "Example", keyAdded: true, more: false },
+    { id: "openrouter", name: "OpenRouter", group: "Text", recommended: true, serves: "Text \u00b7 Dictation", phrase: "One key for text and dictation", tooltip: "Example", keyAdded: true, more: false },
     { id: "vercel", name: "Vercel AI Gateway", group: "Text", recommended: false, serves: "Text \u00b7 Dictation", phrase: "Fast", tooltip: "Example", keyAdded: true, more: false },
     { id: "soniox", name: "Soniox", group: "Dictation", recommended: true, serves: "Dictation", phrase: "Live", tooltip: "Example", keyAdded: true, more: false },
     { id: "elevenlabs", name: "ElevenLabs", group: "Dictation", recommended: false, serves: "Dictation", phrase: "Live", tooltip: "Example", keyAdded: false, more: false },

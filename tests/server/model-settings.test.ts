@@ -40,10 +40,10 @@ describe("learner model preferences", () => {
     }
   });
 
-  it("starts Writing on GPT-OSS 120B and Practice on Muse Spark 1.3", () => {
+  it("starts Writing and Practice on Muse Ember 1.1", () => {
     const { writing, practice } = defaultModelPreferences().tasks;
-    expect(writing.primary).toEqual({ provider: "openrouter", model: "openai/gpt-oss-120b" });
-    expect(practice.primary).toEqual({ provider: "openrouter", model: "meta/muse-spark-1.3" });
+    expect(writing.primary).toEqual({ provider: "openrouter", model: "meta/muse-ember-1.1" });
+    expect(practice.primary).toEqual({ provider: "openrouter", model: "meta/muse-ember-1.1" });
   });
 
   it("keeps settings isolated by learner and supplies defaults when no row exists", () => {

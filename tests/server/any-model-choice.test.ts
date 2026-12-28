@@ -301,9 +301,11 @@ describe("any model of a connected provider", () => {
         const view = await buildSettingsViewWithDiscovery(ctx.learner.id, { ...ctx.options, fetcher });
         const writing = view.tasks.writing;
         for (const list of [writing.models, writing.allModels ?? [], writing.fallbackModels]) {
-          const ids = list.map((row) => row.model);
-          expect(ids).toContain(EMBER.model);
-          expect(ids).not.toContain(SPARK.model);
+          expect(list.map((row) => row.model)).not.toContain(SPARK.model);
+        }
+        // Ember is the model Writing starts on, so no fallback list repeats it.
+        for (const list of [writing.models, writing.allModels ?? []]) {
+          expect(list.map((row) => row.model)).toContain(EMBER.model);
         }
         expect(writing.models.find((row) => row.model === EMBER.model))
           .toMatchObject({ name: "Muse Ember 1.1", checked: true });
@@ -716,7 +718,7 @@ describe("any model of a connected provider", () => {
       // A catalogued model is asked as well: only an answer shows that this key reaches it.
       chatFetch.mockImplementationOnce(answer(JSON.stringify({ answer: "yes" })));
       const catalogued = await (await handleCheckModel(
-        put({ task: "practice", provider: "openrouter", model: "meta/muse-spark-1.3" }),
+        put({ task: "practice", provider: "openrouter", model: "meta/muse-ember-1.1" }),
         ctx.learner, ctx.options)).json() as { ok: boolean; message: string };
       expect(catalogued).toEqual({ ok: true, message: "Works" });
       expect(chatFetch).toHaveBeenCalledTimes(1);

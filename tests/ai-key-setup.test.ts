@@ -24,7 +24,7 @@ const provider = (over: Partial<AiSettingsView["providers"][number]>) => ({
 const view = (keyAdded = false): AiSettingsView => ({
   providers: [
     provider({ id: "groq", name: "Groq", recommended: true, phrase: "Fast and cheap", keyAdded }),
-    provider({ id: "openrouter", name: "OpenRouter", phrase: "Many models, one key" }),
+    provider({ id: "openrouter", name: "OpenRouter", phrase: "One key for text and dictation" }),
     provider({ id: "soniox", name: "Soniox", group: "Dictation", recommended: true, phrase: "Fast and cheap" }),
     provider({ id: "vercel", name: "Vercel AI Gateway", group: "Dictation", more: false }),
     provider({ id: "mistral", name: "Mistral AI", more: true, phrase: "Mistral models" }),

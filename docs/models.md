@@ -75,14 +75,14 @@ and suggested rewrite, and code computes the verdict.
   proofreading prompt version and SHA-256 hash. Editing that prompt fails
   its version check until a new corpus run is committed.
 
-## Muse Ember 1.1: available, not a default
+## Muse Ember 1.1: the default on your own key
 
 `muse-ember-1.1` is in the Meta catalog for Writing and Practice and in the
 reservation price table at $0.07 input / $0.35 output per 1M tokens (cached
 input $0.002), the same rate at any context length, with limits of 150 requests
 and 3,000,000 tokens per minute per team (Meta pricing page, checked December
-2026). No hosted or guest default was changed to it: choosing it over Ember
-1.0 for a task is the owner's decision. It is Standard mode only; there is no
+2026). No hosted or guest default was changed to it: those come from the
+server configuration. It is Standard mode only; there is no
 contributor-mode variant to retire, and no contributor-mode Spark ID
 (those variants are removed December 16, 2026) appears in code, eval or
 docs -- the standard IDs `muse-spark-1.3`
@@ -95,10 +95,11 @@ OpenRouter offers the same model as `meta/muse-ember-1.1` for Writing and
 Practice, at $0.07 input, $0.35 output and $0.002 cached input per 1M tokens.
 All three upstreams it lists (Azure, Google and Meta) charge that rate
 ([endpoint list](https://openrouter.ai/api/v1/models/meta/muse-ember-1.1/endpoints),
-checked 2026-12-24). The defaults did not change: Writing starts on GPT-OSS 120B
-and Practice on Muse Spark 1.3. Practice moves to Ember only after a bench run
-on the same day and data shows no false passes, at least as many right verdicts
-as Spark and answers that are no slower.
+checked 2026-12-24). With a person's own key, Writing, Practice and Answers
+start on it, with `openai/gpt-oss-120b` through OpenRouter as the fallback. The
+choice is saved with the first connection, and a choice already saved is never
+changed. No same-day bench of Ember against Muse Spark 1.3 for Practice
+verdicts is committed.
 
 Muse Spark 1.3 through OpenRouter is no longer offered for Writing, because Ember
 does that job at a small part of the price. A saved Spark choice keeps working
