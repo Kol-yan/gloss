@@ -4,6 +4,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
+import { CHECK_PAUSE_MS } from "../../src/shared/writing/check-pipeline";
 import { startHarness, type ApiRequest, type Harness } from "./harness";
 import { connectionAnswered, HANG_MS, stopExtensionClock, waitForWritingChecks } from "./settling";
 
@@ -11,7 +12,7 @@ const runFile = promisify(execFile);
 
 // Wave 109 task B timing scenarios at the extension boundary (D-plan T9 and
 // the T5 shape): a focus-only activation sends one memory-only lookup and
-// never a model check; a trusted edit arms the 1500 ms dispatch pause.
+// never a model check; a trusted edit arms the dispatch pause.
 // The test moves the extension's clock by hand, so a pause never ends because a
 // computer is slow.
 //
@@ -19,7 +20,6 @@ const runFile = promisify(execFile);
 // many seconds on a slow computer, and every answer to the page waits behind
 // it. These tests count requests, so they start with the checker running.
 
-const CHECK_PAUSE_MS = 1500;
 const TYPING_GAP_MS = 200;
 
 const FIXTURE = `<!doctype html>

@@ -61,7 +61,7 @@ enum Event {
         text: String,
         local_suggestions: Vec<Suggestion>,
         suggestions: Vec<Suggestion>,
-        projection: CheckProjection,
+        projection: Box<CheckProjection>,
     },
     CheckReset {
         generation: u64,
@@ -1907,7 +1907,7 @@ impl Reader {
                 suggestions,
                 projection,
             } => {
-                self.project_check(token, generation, sequence, &text, local_suggestions, suggestions, projection);
+                self.project_check(token, generation, sequence, &text, local_suggestions, suggestions, *projection);
             }
             Event::CheckReset { generation } => {
                 if lock(&MODEL).generation() == generation {
@@ -3154,6 +3154,7 @@ impl Reader {
             "failed": failed,
             "checking": self.still_checking(),
             "aiWaits": self.projection.as_ref().is_some_and(|projection| projection.ai_waits),
+            "notChecked": self.projection.as_ref().and_then(|projection| projection.not_checked.as_deref()),
             "heldBack": self.projection.as_ref().is_some_and(|projection| projection.held_back),
             "providerPauseUntil": self.provider_pause_until_ms,
             "providerPauseFallbackConfigured": self.provider_pause_fallback_configured,
@@ -5655,6 +5656,10 @@ pub async fn proofread_auto_check(
             } else {
                 log::info!("[gloss] as-you-type: model proofread unavailable");
                 crate::problem::note(&error);
+                // No problem to repair, but the window must not call the text good.
+                if matches!(&error, crate::api::ApiError::Server { code, .. } if code == "ai_disabled") {
+                    return serde_json::json!({ "status": "failed", "aiOff": true });
+                }
             }
             serde_json::json!({ "status": "failed" })
         }
@@ -5998,7 +6003,15 @@ pub fn complete_check_projection(
     suggestions: Vec<Suggestion>,
     projection: CheckProjection,
 ) {
-    send(Event::CheckProjection { token, generation, sequence, text, local_suggestions, suggestions, projection });
+    send(Event::CheckProjection {
+        token,
+        generation,
+        sequence,
+        text,
+        local_suggestions,
+        suggestions,
+        projection: Box::new(projection),
+    });
 }
 
 // Reading the same AX element again must preserve both the pending debounce
@@ -8994,7 +9007,7 @@ mod reader_key_window_tests {
             text: crate::text::normalize(&field.value),
             local_suggestions: Vec::new(),
             suggestions,
-            projection,
+            projection: Box::new(projection),
         });
     }
 
@@ -9035,12 +9048,32 @@ mod reader_key_window_tests {
             text: crate::text::normalize(&field.value),
             local_suggestions: Vec::new(),
             suggestions,
-            projection,
+            projection: Box::new(projection),
         });
     }
 
     fn badge(fix: &Fixture) -> (Option<usize>, bool) {
         (fix.reader.test_badge_fixes, fix.reader.test_badge_fixes.is_some() && fix.reader.test_badge_checking)
+    }
+
+    #[test]
+    fn the_window_hears_that_ai_still_works_and_what_was_left_alone() {
+        let mut fix = Fixture::session(false);
+        let field = clicked_field(&fix);
+        enter_field(&mut fix, &field, Duration::from_millis(300));
+        let window = |fix: &Fixture| -> serde_json::Value {
+            serde_json::from_str(&fix.reader.compact_model(None)).expect("the window model is JSON")
+        };
+        // Findings are there, the whole answer of AI is not.
+        answer_check(&mut fix, &field, 1, true, true);
+        assert!(!window(&fix)["items"].as_array().expect("rows").is_empty());
+        assert_eq!(window(&fix)["checking"], true);
+        assert!(badge(&fix).1, "the badge spins as well");
+        answer_check(&mut fix, &field, 2, true, false);
+        assert_eq!(window(&fix)["checking"], false);
+        assert_eq!(window(&fix)["notChecked"], serde_json::Value::Null);
+        fix.reader.projection.as_mut().expect("published").not_checked = Some("Left alone.".into());
+        assert_eq!(window(&fix)["notChecked"], "Left alone.");
     }
 
     #[test]

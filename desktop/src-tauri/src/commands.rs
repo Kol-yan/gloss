@@ -329,6 +329,7 @@ pub fn complete_auto_check(
     fixable_ids: Vec<String>,
     held_back: Option<bool>,
     ai_waits: Option<bool>,
+    not_checked: Option<String>,
     skipped: Option<Vec<(usize, usize)>>,
     pending: bool,
 ) {
@@ -336,6 +337,7 @@ pub fn complete_auto_check(
         crate::auto_check::check_projection::CheckProjection::new(rows, fixable_ids, pending, &suggestions);
     projection.held_back = held_back.unwrap_or(false);
     projection.ai_waits = ai_waits.unwrap_or(false);
+    projection.not_checked = not_checked;
     projection.skipped = skipped.unwrap_or_default();
     crate::auto_check::runtime::complete_check_projection(
         token,

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import fixture from "./fixtures/sentence-proofread-response.json";
 import { PYTHON_SCRIPT, RUSSIAN_ASK } from "./fixtures/checked-text/script";
 import { MAX_TEXT_LENGTH, type Suggestion } from "../src/shared/contracts";
+import { CHECK_PAUSE_MS, UNFINISHED_PAUSE_MS } from "../src/shared/writing/check-pipeline";
 import {
   CHECK_DETACH_EVENT,
   CHECK_RESET_EVENT,
@@ -507,7 +508,7 @@ describe("the Mac check on the owner sample with four trailing spaces", () => {
     const text = "I has a cat.";
     h.emit(LOCAL_CHECK_EVENT, localRequest(text, { elapsedMs: 0 }));
     await h.flush();
-    h.advance(1_499); await h.flush();
+    h.advance(CHECK_PAUSE_MS - 1); await h.flush();
     expect(h.modelProofreads()).toHaveLength(0);
     h.advance(1); await h.flush();
     expect(h.modelProofreads()).toHaveLength(1);
@@ -553,7 +554,7 @@ describe("wave 2 dispatch policy (Mac harness)", () => {
   const STD = "I has a cat. She go to school. We was happy.";
   const STD_SENTENCES = ["I has a cat.", "She go to school.", "We was happy."];
 
-  it("T1: typing s in a finished sentence sends only it at 1500 ms, nothing more by 5000 ms", async () => {
+  it("T1: typing s in a finished sentence sends only it after the pause, nothing more", async () => {
     const h = harness();
     h.emit(LOCAL_CHECK_EVENT, localRequest(STD, { elapsedMs: 0 }));
     await h.flush(); h.advance(1500); await h.flush();
@@ -561,7 +562,7 @@ describe("wave 2 dispatch policy (Mac harness)", () => {
     const changed = "I has a cat. She go to schools. We was happy.";
     const caret = changed.indexOf("schools") + "schools".length;
     h.emit(LOCAL_CHECK_EVENT, localRequest(changed, { elapsedMs: 0, caret }));
-    await h.flush(); h.advance(1499); await h.flush();
+    await h.flush(); h.advance(CHECK_PAUSE_MS - 1); await h.flush();
     expect(h.modelProofreads()).toHaveLength(1);
     h.advance(1); await h.flush();
     expect(h.modelProofreads()).toHaveLength(2);
@@ -602,7 +603,7 @@ describe("wave 2 dispatch policy (Mac harness)", () => {
         await h.flush();
       }
     }
-    h.advance(1499); await h.flush();
+    h.advance(CHECK_PAUSE_MS - 1); await h.flush();
     expect(h.modelProofreads()).toHaveLength(0);
     h.advance(1); await h.flush();
     expect(h.modelProofreads()).toHaveLength(1);
@@ -610,13 +611,13 @@ describe("wave 2 dispatch policy (Mac harness)", () => {
     h.stop.dispose();
   });
 
-  it("T6: unfinished caret sentence waits until 4000 ms with no edit", async () => {
+  it("T6: unfinished caret sentence waits for the longer pause", async () => {
     const h = harness();
     const text = "She go to school. My brother have two";
     h.emit(LOCAL_CHECK_EVENT, localRequest(text, { elapsedMs: 0, caret: text.length }));
-    await h.flush(); h.advance(1500); await h.flush();
+    await h.flush(); h.advance(CHECK_PAUSE_MS); await h.flush();
     expect(h.modelProofreads().map((c) => c.args.sentences)).toEqual([["She go to school."]]);
-    h.advance(2499); await h.flush();
+    h.advance(UNFINISHED_PAUSE_MS - CHECK_PAUSE_MS - 1); await h.flush();
     expect(h.modelProofreads()).toHaveLength(1);
     h.advance(1); await h.flush();
     expect(h.modelProofreads().map((c) => c.args.sentences)).toEqual([
@@ -626,19 +627,19 @@ describe("wave 2 dispatch policy (Mac harness)", () => {
     h.stop.dispose();
   });
 
-  it("T6b: typing cats. at 3000 ms moves the unfinished sentence to the next 1500 ms pause", async () => {
+  it("T6b: finishing the sentence moves it to the next short pause", async () => {
     const h = harness();
     const text = "She go to school. My brother have two";
     h.emit(LOCAL_CHECK_EVENT, localRequest(text, { elapsedMs: 0, caret: text.length }));
-    await h.flush(); h.advance(1500); await h.flush();
+    await h.flush(); h.advance(CHECK_PAUSE_MS); await h.flush();
     expect(h.modelProofreads().map((c) => c.args.sentences)).toEqual([["She go to school."]]);
-    h.advance(1500); await h.flush();
+    h.advance(UNFINISHED_PAUSE_MS - CHECK_PAUSE_MS - 1); await h.flush();
     expect(h.modelProofreads()).toHaveLength(1);
     const t6b = `${text} cats.`;
     h.emit(LOCAL_CHECK_EVENT, localRequest(t6b, { elapsedMs: 0, caret: t6b.length }));
-    await h.flush(); h.advance(1000); await h.flush();
+    await h.flush(); h.advance(CHECK_PAUSE_MS - 1); await h.flush();
     expect(h.modelProofreads()).toHaveLength(1);
-    h.advance(500); await h.flush();
+    h.advance(1); await h.flush();
     expect(h.modelProofreads().map((c) => c.args.sentences)).toEqual([
       ["She go to school."],
       ["My brother have two cats."],

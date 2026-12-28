@@ -167,15 +167,52 @@ describe("the window does not call unchecked text good", () => {
     expect((await windowAfter({ identity: null })).notChecked).toContain("sign in");
   });
 
-  it("calls checked text good, also when AI is switched off or a line is too short for AI", async () => {
-    for (const model of [
-      await windowAfter({}),
-      await windowAfter({ handler: failing("ai_disabled") }),
-      await windowAfter({}, "Thanks, Anna"),
-    ]) {
+  it("calls checked text good, also when a line is too short for AI", async () => {
+    for (const model of [await windowAfter({}), await windowAfter({}, "Thanks, Anna")]) {
       expect(model.notChecked).toBe("");
+      expect(model.aiWaits).toBe(false);
       expect(model.waiting).toBe(false);
     }
+  });
+
+  it("says what was left alone: AI is off, another language, nothing to read", async () => {
+    for (const [model, note] of [
+      [await windowAfter({ handler: failing("ai_disabled") }), "AI checking isn't available today. Checks on this device still work."],
+      [await windowAfter({}, "Hola amigo, muchas gracias por todo."), "Spanish isn't selected for checking."],
+      [await windowAfter({}, "Kubernetes ingress"), "No English sentences to check yet."],
+    ] as const) {
+      expect(model.notChecked).toBe(note);
+      expect(model.waiting).toBe(false);
+      expect(model.compactItems).toEqual([]);
+    }
+  });
+
+  it("says that it checks until the answer of AI is here, and shows the device fix meanwhile", async () => {
+    let answer: (message: Message) => void = () => undefined;
+    const h = harness({
+      localSuggestions: () => [{
+        id: "local", source: "local", category: "error", start: 4, end: 6, original: "go", replacement: "goes",
+        reason: "Agreement.", meaningChange: false, meaning: null,
+      }],
+      handler: (message) => message.type === "check" && !message.memoryOnly
+        ? new Promise((resolve) => { answer = resolve; }) : undefined,
+    });
+    const input = h.field("");
+    await h.flush();
+    h.change(input, "She go to school today.");
+    h.panel.openRail();
+    // The device answers after its own short pause; AI was not even asked.
+    await h.advance(350);
+    const window = () => h.panel.model as Message;
+    expect(window().compactItems.map((item: Message) => item.suggestion.replacement)).toEqual(["goes"]);
+    expect(window().waiting || window().scanning).toBe(true);
+    await h.advance(5000);
+    expect(window().compactItems.map((item: Message) => item.suggestion.replacement)).toEqual(["goes"]);
+    expect(window().waiting || window().scanning).toBe(true);
+    answer({ ok: true, identity, textHash: "hash", contextToken: "token", suggestions: [] });
+    await h.flush();
+    await h.advance(100);
+    expect(window().waiting || window().scanning).toBe(false);
   });
 
   it("still checks text typed before the first account answer, even when that answer failed", async () => {
@@ -221,7 +258,7 @@ describe("the window does not call unchecked text good", () => {
     const input = h.field("");
     await h.flush();
     h.change(input, "She go to school today.");
-    await h.advance(600);
+    await h.advance(300);
     expect(h.panel.model?.waiting).toBe(true);
     await h.advance(5000);
     expect(h.panel.model?.waiting).toBe(false);

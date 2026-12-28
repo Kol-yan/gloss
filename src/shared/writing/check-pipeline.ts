@@ -19,15 +19,18 @@ import { respectDictionary } from "./dictionary";
 import { effectiveEditKey, sortSuggestions } from "./editor-reducer";
 import { correctedText, diffSentenceWords, sameWordsIgnoringPunctuation, whitespaceActionLabel, type WordPart } from "../suggestions/sentence-groups";
 import type { SentenceRange } from "./types";
+import { uncheckedNote } from "./unchecked-note";
 import { suggestionKind, type SuggestionKind } from "../suggestions/kinds";
 
-/** The host waits this long after the last edit before it calls take(). */
-export const CHECK_PAUSE_MS = 1500;
+/** The host waits this long after the last edit before it calls take(). The
+ * pauses are chosen by replaying typed texts: tests/check-pause-replay.test.ts
+ * counts the requests they cost. */
+export const CHECK_PAUSE_MS = 400;
 /**
  * An unfinished sentence under the caret waits for this longer pause; finished
  * sentences and sentences the caret left go out at `CHECK_PAUSE_MS`.
  */
-export const UNFINISHED_PAUSE_MS = 4000;
+export const UNFINISHED_PAUSE_MS = 2000;
 /** Sentences shorter than this are never sent to the model; local checks still run. */
 export const MIN_MODEL_WORDS = 3;
 
@@ -38,11 +41,14 @@ const TERMINAL_PUNCTUATION = /[.!?]+["')\]]*$/u;
 /**
  * Whether a sentence may join the model dispatch at this pause. `position.text`
  * is the sentence as `splitSentences` returned it, `caret` is the caret offset
- * (null outside the field) and `idleMs` is the time since the last edit.
+ * (null outside the field), `idleMs` is the time since the last edit and `text`
+ * is the whole text. A caret behind the spaces after an unfinished sentence has
+ * not left it: the next word of that sentence goes there.
  */
-export function sentenceReady(position: Sentence, caret: number | null, idleMs: number): boolean {
+export function sentenceReady(position: Sentence, caret: number | null, idleMs: number, text = ""): boolean {
   if (wordTokens(position.text).length < MIN_MODEL_WORDS) return false;
-  if (caret === null || caret < position.start || caret > position.end) return true;
+  if (caret === null || caret < position.start) return true;
+  if (caret > position.end && !/^[^\S\r\n]+$/u.test(text.slice(position.end, caret))) return true;
   if (TERMINAL_PUNCTUATION.test(position.text)) return true;
   return idleMs >= UNFINISHED_PAUSE_MS;
 }
@@ -204,6 +210,19 @@ export class SentenceCheckSession {
   /** Whether `text` has a sentence that stays unchecked because of the settings. */
   leavesOut(text: string): boolean {
     return leftOutLanguages(text, this.languages).length > 0 || this.holdsBack(text);
+  }
+
+  /** Why a part of `text` was checked by nobody, in words for the person. */
+  uncheckedNote(text: string): string | null {
+    return uncheckedNote(text, this.languages);
+  }
+
+  /** Whether AI could not answer for a sentence of `text`. */
+  hasFailed(text: string): boolean {
+    const positions = splitSentences(text);
+    if (this.failed.size === 0 || !positions.some(({ text: sentence }) => this.failed.has(sentenceKey(sentence)))) return false;
+    const covered = this.covered(text, positions);
+    return positions.some(({ text: sentence, start }) => covered.has(start) && this.failed.has(sentenceKey(sentence)));
   }
 
   /** Start offsets of the sentences AI may see: prose in a chosen language
@@ -593,6 +612,12 @@ export class SentenceCheckSession {
     this.outstanding.delete(batch);
     return canRetry;
   }
+}
+
+/** Indices of the sentences of a batch that none of `texts` holds any more. */
+export function sentencesGone(batch: CheckBatch, ...texts: readonly string[]): number[] {
+  const present = new Set(texts.flatMap((text) => splitSentences(text).map((sentence) => sentenceKey(sentence.text))));
+  return batch.sentences.flatMap((sentence, index) => present.has(sentenceKey(sentence)) ? [] : [index]);
 }
 
 /**

@@ -1,0 +1,129 @@
+import { describe, expect, it } from "vitest";
+import type { Suggestion } from "../src/shared/contracts";
+import { CHECK_DETACH_EVENT, CHECK_RETRY_EVENT } from "../desktop/src/automatic-check";
+import { CHECK_PAUSE_MS } from "../src/shared/writing/check-pipeline";
+import { macCheck, type AskedCheck, type ShownCheck } from "./helpers/mac-check-harness";
+
+// What the Mac window is told at every moment of a check. "All good" is only
+// true when nothing is pending, nothing waits for the person and no note says
+// that a part of the text was left alone.
+
+const TEXT = "She go to school today.";
+const FIXED = "She goes to school today.";
+const EDIT = { start: 4, end: 6, replacement: "goes" };
+
+const fix = (text: string, source: Suggestion["source"], original: string, replacement: string): Suggestion[] => {
+  const start = text.indexOf(original);
+  return start < 0 ? [] : [{
+    id: `${source}-${original}`, source, category: "error", start, end: start + original.length, original, replacement,
+    reason: "Agreement.", meaningChange: false, meaning: null,
+  }];
+};
+const local = (text: string) => fix(text, "local", "go ", "goes ");
+const allGood = ({ pending, aiWaits, notChecked }: ShownCheck) => !pending && !aiWaits && notChecked === null;
+const ready = (suggestions: Suggestion[]) => ({ status: "ready", suggestions, textHash: "h" });
+
+describe("the state of a check on the Mac", () => {
+  it("shows the device fix at once and says it checks until a late AI answers", async () => {
+    const mac = macCheck({ local, answerMs: 9000, answer: ({ text }) => ready(fix(text, "ai", "today", "every day")) });
+    await mac.field(TEXT, { elapsedMs: 220 });
+    // Before AI was even asked.
+    expect(mac.paid()).toHaveLength(0);
+    expect(mac.last().suggestions.map(({ replacement }) => replacement)).toEqual(["goes "]);
+    expect(mac.last().pending).toBe(true);
+    await mac.advance(9000);
+    expect(mac.answered).toHaveLength(0);
+    expect(mac.shown.every(({ pending }) => pending)).toBe(true);
+    await mac.advance(1000);
+    expect(mac.last().suggestions.map(({ replacement }) => replacement)).toEqual(["goes ", "every day"]);
+    expect(allGood(mac.last())).toBe(true);
+    // The pause counts from the last key, not from the moment the app saw it.
+    expect(mac.paid()[0].at - mac.shown[0].at).toBe(CHECK_PAUSE_MS - 220);
+    mac.stop();
+  });
+
+  it("never calls a text good while a sentence of it has no answer", async () => {
+    const mac = macCheck();
+    for (const text of ["We was there.", "We was there. They likes", "We was there. They likes it."]) {
+      await mac.field(text);
+      await mac.advance(1100);
+    }
+    await mac.advance(10_000);
+    const answeredAt = mac.answered[mac.answered.length - 1];
+    expect(mac.shown.filter(({ at }) => at < answeredAt).some(allGood)).toBe(false);
+    expect(allGood(mac.last())).toBe(true);
+    mac.stop();
+  });
+
+  it("keeps the check of typed text when the person leaves the field for a moment", async () => {
+    const mac = macCheck();
+    await mac.field(TEXT);
+    await mac.emit(CHECK_DETACH_EVENT, 5);
+    await mac.advance(5000);
+    expect(mac.paid()).toHaveLength(0);
+    await mac.field(TEXT, { origin: "focus" });
+    expect(mac.last().pending).toBe(true);
+    await mac.advance(5000);
+    expect(mac.paid().map(({ sentences }) => sentences)).toEqual([[TEXT]]);
+    expect(allGood(mac.last())).toBe(true);
+    mac.stop();
+  });
+
+  it.each([["before AI is asked", 100, FIXED, 0], ["while AI answers", 1000, TEXT, 0], ["while AI answers, after a forget", 1000, TEXT, 1]] as const)(
+    "sends one request when a device fix is accepted %s", async (_name, wait, sent, textEpoch) => {
+      const mac = macCheck({ local, answer: ({ batchText }: AskedCheck & { batchText?: string }) =>
+        ready(fix(String(batchText), "ai", "today", "every day")) });
+      await mac.field(TEXT, { textEpoch });
+      await mac.advance(wait);
+      await mac.field(FIXED, { origin: "focus", textEpoch, applied: { before: TEXT, edits: [EDIT] } });
+      expect(mac.last().pending).toBe(true);
+      await mac.advance(10_000);
+      expect(mac.paid().map(({ sentences }) => sentences)).toEqual([[sent]]);
+      expect(mac.last().suggestions.map(({ start, replacement }) => [start, replacement])).toEqual([[FIXED.indexOf("today"), "every day"]]);
+      expect(allGood(mac.last())).toBe(true);
+      mac.stop();
+    });
+
+  it("offers Check with AI for a text AI was never asked about", async () => {
+    const mac = macCheck();
+    await mac.field(TEXT, { origin: "focus" });
+    // gloss may know the answer already: until it has looked, it checks.
+    expect(mac.last()).toMatchObject({ pending: true, aiWaits: false });
+    await mac.advance(100);
+    expect(mac.last()).toMatchObject({ pending: false, aiWaits: true, notChecked: null });
+    await mac.emit(CHECK_RETRY_EVENT, 5);
+    await mac.advance(5000);
+    expect(mac.paid()).toHaveLength(1);
+    expect(allGood(mac.last())).toBe(true);
+    mac.stop();
+  });
+
+  it("offers Check with AI again after a check that failed", async () => {
+    const mac = macCheck({ answer: ({ memoryOnly }) => memoryOnly ? undefined : { status: "failed" } });
+    await mac.field(TEXT);
+    await mac.advance(5000);
+    expect(mac.last()).toMatchObject({ pending: false, aiWaits: true });
+    mac.stop();
+  });
+
+  it.each([
+    ["AI is off", TEXT, "AI checking isn't available today. Checks on this device still work."],
+    ["another language", "Hola amigo, muchas gracias por todo.", "Spanish isn't selected for checking."],
+    ["English and another language", "We were there. Hola amigo, muchas gracias por todo.", "Spanish isn't selected for checking."],
+    ["nothing to read", "Kubernetes ingress", "No English sentences to check yet."],
+  ])("says plainly what was left alone: %s", async (name, text, note) => {
+    const mac = macCheck({ answer: ({ memoryOnly }) => name === "AI is off" && !memoryOnly ? { status: "failed", aiOff: true } : undefined });
+    await mac.field(text);
+    await mac.advance(5000);
+    expect(mac.last()).toMatchObject({ pending: false, aiWaits: false, notChecked: note });
+    mac.stop();
+  });
+
+  it.each(["", "Thanks again."])("keeps a text with nothing for AI to do good: %j", async (text) => {
+    const mac = macCheck();
+    await mac.field(text);
+    await mac.advance(5000);
+    expect(allGood(mac.last())).toBe(true);
+    mac.stop();
+  });
+});

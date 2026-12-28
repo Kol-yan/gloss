@@ -88,9 +88,9 @@ function take(session: SentenceCheckSession, text: string): CheckBatch {
 }
 
 describe("sentence check session", () => {
-  it("uses the wave-2 pauses and the three-word model minimum", () => {
-    expect(CHECK_PAUSE_MS).toBe(1500);
-    expect(UNFINISHED_PAUSE_MS).toBe(4000);
+  it("uses a short pause, a longer one for an unfinished sentence and the three-word model minimum", () => {
+    expect(CHECK_PAUSE_MS).toBe(400);
+    expect(UNFINISHED_PAUSE_MS).toBe(2000);
     expect(MIN_MODEL_WORDS).toBe(3);
     expect(CHECK_MEMORY_MAX_SENTENCES).toBe(MAX_MEMORY_ONLY_SENTENCES);
   });
@@ -310,6 +310,16 @@ describe("sentence readiness", () => {
     expect(sentenceReady(unfinished, unfinished.end + 1, 0)).toBe(true);
   });
 
+  it("does not take a space after an unfinished sentence for leaving it", () => {
+    const text = "I has read \nthe plan";
+    const [first] = splitSentences(text);
+    expect(first.text).toBe("I has read");
+    expect(sentenceReady(first, first.end + 1, 0, text)).toBe(false);
+    expect(sentenceReady(first, first.end + 1, UNFINISHED_PAUSE_MS, text)).toBe(true);
+    // The caret on the next line has left it.
+    expect(sentenceReady(first, first.end + 2, 0, text)).toBe(true);
+  });
+
   it("accepts terminal punctuation followed by quotes or brackets", () => {
     const quoted = positionOf('She said "we should leave now."');
     const bracketed = positionOf("He agreed (reluctantly.)");
@@ -469,7 +479,7 @@ describe("dispatch counts with fake timers", () => {
     expect(host.calls[0].sentences).toEqual(["I has a cat.", "She go to school.", "We was happy."]);
   });
 
-  it("T6: the finished sentence goes at the pause and the unfinished caret sentence at 4000 ms", () => {
+  it("T6: the finished sentence goes at the pause and the unfinished caret sentence after the longer one", () => {
     const session = new SentenceCheckSession();
     const host = typingHost(session);
     host.type("She go to school. My brother have two");
@@ -482,17 +492,17 @@ describe("dispatch counts with fake timers", () => {
     ]);
   });
 
-  it("T6b: typing at 3000 ms cancels the 4000 ms dispatch and sends the completed sentence after the new pause", () => {
+  it("T6b: typing on cancels the longer pause and sends the completed sentence after the new pause", () => {
     const session = new SentenceCheckSession();
     const host = typingHost(session);
     host.type("She go to school. My brother have two");
     host.advance(CHECK_PAUSE_MS);
     expect(host.calls).toHaveLength(1);
-    host.advance(3000 - CHECK_PAUSE_MS);
+    host.advance(UNFINISHED_PAUSE_MS - CHECK_PAUSE_MS - 1);
     host.type("She go to school. My brother have two cats.");
-    host.advance(1000);
+    host.advance(CHECK_PAUSE_MS - 1);
     expect(host.calls).toHaveLength(1);
-    host.advance(500);
+    host.advance(1);
     expect(host.calls.map((call) => call.sentences)).toEqual([
       ["She go to school."],
       ["My brother have two cats."],

@@ -300,6 +300,9 @@ describe("Accept and Dismiss keep the Mac rules", () => {
       expect(failed.host.textContent).toContain(says);
       expect(failed.host.queryAll(".gs-empty-note")[0].textContent.length).toBeGreaterThan(10);
     }
+    const left = mount(model({ items: [], total: 0, notChecked: "Spanish isn't selected for checking." }));
+    expect(left.host.queryAll(".gs-allgood")).toHaveLength(0);
+    expect(left.host.queryAll(".gs-empty-note")[0].textContent).toBe("Spanish isn't selected for checking.");
     const paused = mount(model({ items: [], total: 0, providerPauseUntil: Date.now() + 60_000 }));
     expect(paused.host.queryAll(".gs-allgood")).toHaveLength(0);
     expect(paused.host.textContent).toContain("AI paused");

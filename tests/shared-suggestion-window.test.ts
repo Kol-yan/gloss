@@ -609,6 +609,17 @@ describe("suggestion window empty state", () => {
     expect(buttons()).toHaveLength(0);
   });
 
+  it("says that AI still works on the text beside the fix of this device", () => {
+    for (const view of ["one", "list"] as const) {
+      const box = root();
+      drawWindow(box, { items: streamItems().slice(0, 2), index: 0, view, checking: true });
+      expect(box.queryAll(".gs-checking-more").map((line) => line.textContent)).toEqual(["Checking\u2026"]);
+      expect((box.queryAll(".gs-accept")[0] as unknown as HTMLButtonElement).disabled).toBe(false);
+      drawWindow(box, { items: streamItems().slice(0, 2), index: 0, view });
+      expect(box.queryAll(".gs-checking-more")).toHaveLength(0);
+    }
+  });
+
   it("says checking instead of all good while text is checked", () => {
     const box = root();
     drawWindow(box, { items: [], index: 0, checking: true });

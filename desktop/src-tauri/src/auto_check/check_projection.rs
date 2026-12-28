@@ -61,8 +61,10 @@ pub struct CheckProjection {
     pub pending: bool,
     /// A sentence stayed out of AI because it has a key or a card number.
     pub held_back: bool,
-    /// A large text that was not typed waits for "Check with AI".
+    /// AI has not looked at a part of the text: the window offers "Check with AI".
     pub ai_waits: bool,
+    /// Why a part of the text stays unchecked, in words for the person.
+    pub not_checked: Option<String>,
     /// UTF-16 ranges the shared core leaves alone: code, data, quoted words
     /// and other languages. A word typed there is no use of a learned word.
     pub skipped: Vec<(usize, usize)>,
@@ -93,7 +95,16 @@ impl ResolvedRow<'_> {
 impl CheckProjection {
     pub fn new(rows: Vec<CheckRow>, fixable_ids: Vec<String>, pending: bool, suggestions: &[Suggestion]) -> Self {
         let original_starts = suggestions.iter().map(|suggestion| (suggestion.id.clone(), suggestion.start)).collect();
-        Self { rows, fixable_ids, pending, held_back: false, ai_waits: false, skipped: Vec::new(), original_starts }
+        Self {
+            rows,
+            fixable_ids,
+            pending,
+            held_back: false,
+            ai_waits: false,
+            not_checked: None,
+            skipped: Vec::new(),
+            original_starts,
+        }
     }
 
     /// Keep already checked rows whose ranges still describe this field.

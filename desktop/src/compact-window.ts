@@ -203,7 +203,7 @@ export function createCompactWindow(env: CompactEnv): CompactWindow {
       status,
       checking: model.checking || items.some((item) => item.checking === true),
       failedId: model.failed ?? undefined,
-      notChecked: windowStatus(model)?.reason,
+      notChecked: windowStatus(model)?.reason ?? model.notChecked ?? undefined,
       heldBack: model.heldBack === true,
       aiWaits: model.aiWaits === true,
     }, undoable ? handlers : { ...handlers, onUndo: undefined });

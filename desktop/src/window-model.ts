@@ -23,8 +23,10 @@ export type MacCompactModel = ProblemView & {
   checking?: boolean;
   /** A sentence stays out of AI because it has a key or a card number. */
   heldBack?: boolean;
-  /** A large text that was not typed waits for "Check with AI". */
+  /** AI has not looked at a part of the text: the window offers "Check with AI". */
   aiWaits?: boolean;
+  /** Why a part of the text stays unchecked, in words for the person. */
+  notChecked?: string | null;
   index: number;
   total: number;
   counts?: { checks: number; ai: number; learning: number };
