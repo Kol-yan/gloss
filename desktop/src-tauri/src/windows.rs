@@ -1056,6 +1056,7 @@ pub(crate) fn show_card(
     let Some(window) = app.get_webview_window(CARD) else { return };
     let word = crate::auto_check::underlines::Rect { x: word.0, y: word.1, width: word.2, height: word.3 };
     let screen = crate::auto_check::underlines::Rect { x: screen.0, y: screen.1, width: screen.2, height: screen.3 };
+    let screen = usable_screen(word).unwrap_or(screen);
     // A refresh of the same word on the same screen while the card is up only
     // renews its content: the card keeps its size, side and place.
     let current = *crate::state::lock(&CARD_PLACEMENT);
@@ -1143,6 +1144,17 @@ type Rect = crate::auto_check::underlines::Rect;
 pub fn card_pointer_frame(word: Rect) -> Option<Rect> {
     let placed = (*crate::state::lock(&CARD_PLACEMENT))?;
     (placed.word == word).then_some(placed.frame)
+}
+
+/// The screen around `anchor` without its menu bar and Dock.
+#[cfg(target_os = "macos")]
+fn usable_screen(anchor: Rect) -> Option<Rect> {
+    crate::auto_check::place::usable_area(anchor, &crate::platform::text_geometry::usable_screens())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn usable_screen(_anchor: Rect) -> Option<Rect> {
+    None
 }
 
 #[cfg(target_os = "macos")]
@@ -1239,6 +1251,7 @@ pub fn show_compact(
     let rect =
         |t: (f64, f64, f64, f64)| crate::auto_check::underlines::Rect { x: t.0, y: t.1, width: t.2, height: t.3 };
     let (badge, caret, screen) = (rect(badge), rect(caret), rect(screen));
+    let screen = usable_screen(badge).unwrap_or(screen);
     *crate::state::lock(&COMPACT_ANCHOR) = Some((badge, caret, screen));
     let frame = crate::auto_check::place::compact_frame(badge, (COMPACT_WIDTH, PANEL_MIN_HEIGHT), caret, screen);
     let _ = window.set_size(LogicalSize::new(COMPACT_WIDTH, PANEL_MIN_HEIGHT));

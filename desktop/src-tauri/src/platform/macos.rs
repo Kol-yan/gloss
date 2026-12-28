@@ -1410,7 +1410,7 @@ pub(crate) mod text_geometry {
     use std::rc::Rc;
     use std::time::Instant;
 
-    use objc2_app_kit::NSRunningApplication;
+    use objc2_app_kit::{NSRunningApplication, NSScreen};
     use objc2_application_services::{
         AXCopyMultipleAttributeOptions, AXError, AXTextMarkerRange, AXUIElement, AXValue, AXValueType,
     };
@@ -1430,7 +1430,7 @@ pub(crate) mod text_geometry {
     use crate::auto_check::text_runs::{
         Budget, Node, Refusal, Runs, Tree, measured, same_text, still_answers, stopwatch, visual_lines, whole_text,
     };
-    use crate::auto_check::underlines::{Rect, intersect, split_by_lines};
+    use crate::auto_check::underlines::{Rect, intersect, split_by_lines, to_appkit};
     use crate::platform::TextField;
 
     /// Text up to this many UTF-16 units is read whole and marked.
@@ -2291,6 +2291,19 @@ pub(crate) mod text_geometry {
                 Rect { x: bounds.origin.x, y: bounds.origin.y, width: bounds.size.width, height: bounds.size.height }
             })
             .collect()
+    }
+
+    /// Every screen as `(whole, usable)`; the usable part leaves out the menu
+    /// bar and the Dock. Empty away from the main thread.
+    pub fn usable_screens() -> Vec<(Rect, Rect)> {
+        let Some(mtm) = objc2::MainThreadMarker::new() else { return Vec::new() };
+        let height = main_screen_height();
+        // The flip between the two coordinate systems is its own inverse.
+        let flipped = |frame: CGRect| {
+            let (origin, size) = (frame.origin, frame.size);
+            to_appkit(Rect { x: origin.x, y: origin.y, width: size.width, height: size.height }, height)
+        };
+        NSScreen::screens(mtm).iter().map(|screen| (flipped(screen.frame()), flipped(screen.visibleFrame()))).collect()
     }
 
     /// Height of the main screen (the one with the menu bar), which turns
