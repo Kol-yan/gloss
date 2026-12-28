@@ -472,6 +472,8 @@ for (const viewport of VIEWPORTS) {
       let firstCheckedWord = "";
       for (let i = 0; i < 24; i += 1) {
         const answer = i < 5 ? "I know it but don't use it" : "I use it";
+        // The saved answer comes back before the next word is on screen.
+        await expect(page.getByRole("progressbar", { name: "Word check progress" })).toHaveAttribute("aria-valuenow", String(i));
         if (i === 0) firstCheckedWord = (await page.locator(".check-word").innerText()).trim();
         if (i === 1) {
           const currentWord = (await page.locator(".check-word").innerText()).trim();
