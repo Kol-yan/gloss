@@ -82,6 +82,26 @@ const STRONG: Readonly<Record<string, ReadonlySet<string>>> = {
   de: words("danke guten bitte vielen"),
 };
 
+// Everyday words of other languages, some written in Latin letters by sound. A
+// few are one letter away from an English word ("grande", "bonne", "tres"), so a
+// phrase of two or three words with one of them must not read as misspelled
+// English. English words are not listed here.
+const FOREIGN_PHRASE_WORDS = words("casa amigo amiga amigos mucho mucha muchos muchas tres persona personas nuevo nueva nada luego vida mundo trabajo dinero noche noches tarde tardes dia dias blanca blanco perro gato comida libro buena feliz familia semana vamos bien "
+  + "bon bonne bonnes grande grandes maison petit petite nuit belle vie jour jours journee soiree femme homme enfants amis chambre ville monde voiture beaucoup "
+  + "alles klar gute guter gutes neue neuer neues kleine kleiner kleines grosse haus katze hund wohnung strasse abend nacht zeit arbeit leben freunde schone "
+  + "buona bella bello vita giorno notte mondo bom boa noite dobry dobra "
+  + "privet spasibo poka kak dela chto horosho khorosho ladno davai dobroe dobryi utro vecher ponyal pozhaluysta zdravstvuyte namaste arigato konnichiwa shukran merhaba");
+const PHRASE_MAX_WORDS = 3;
+
+/** A few words that only look like English: a phrase of another language, or
+ * a name such as "Visual Studio", where every word has a capital. */
+function looseByAccident(tokens: readonly string[], sentence: string): boolean {
+  if (tokens.length > PHRASE_MAX_WORDS) return false;
+  if (tokens.some((token) => FOREIGN_PHRASE_WORDS.has(token.toLowerCase()))) return true;
+  return tokens.length > 1 && /^[\p{L}\p{M}\p{N}'\u2019 -]+\.?$/u.test(sentence) && sentence !== sentence.toUpperCase()
+    && tokens.every((token) => /\p{Lu}/u.test(token));
+}
+
 /** What a sentence says about its language.
  * - `languages`: codes it reads as, several when it fits them equally well.
  * - `foreign`: enough words, and they are not English ones. Which language it
@@ -141,7 +161,7 @@ function readLatin(tokens: readonly string[], sentence: string): Reading {
   if (!enough() && accented === 0 && !/\d[-\p{L}]|[-\p{L}]\d/u.test(sentence)) {
     for (const word of words) if (englishWeight(word) === 0 && looksMisspelled(word)) share += MISSPELLED_WEIGHT;
   }
-  if (enough()) return { languages: ["en"], loose: english === 0 };
+  if (enough()) return english === 0 && looseByAccident(tokens, sentence) ? UNCLEAR : { languages: ["en"], loose: english === 0 };
   if (accented >= 2 && accented * 3 >= tokens.length) return FOREIGN;
   if (counted >= FOREIGN_MIN_WORDS) return FOREIGN;
   return UNCLEAR;

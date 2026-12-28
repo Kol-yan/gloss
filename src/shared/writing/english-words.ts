@@ -38,6 +38,7 @@ const EVERYDAY = words(`
   sold cheap expensive forgot forget forgotten remember bring brought catch caught teach taught fly flew swim swam sing sang dance
   yours ours theirs myself yourself himself herself itself ourselves themselves nobody somebody anybody everybody anyone anywhere
   somewhere nowhere everywhere whenever wherever whatever though although however therefore
+  edit edits edited editing spelling typo typos draft drafts comment comments
   cake cakes cookie cookies kg km euro euros dollar dollars eur usd pcs
   merry christmas easter hahaha haha tasty delicious lovely amazing perfect
   wat goed teh becouse becuse becaus wich thier recieve alot dosent wasent havent hasnt couldnt wouldnt shouldnt werent

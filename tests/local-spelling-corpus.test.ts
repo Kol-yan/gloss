@@ -220,6 +220,12 @@ describe("local spelling corpus: wave 14 acceptance cases", () => {
     expect(first / TYPO_CASES.length).toBeGreaterThanOrEqual(0.9);
   }, 30_000);
 
+  it.each([["Test. Wrng edits.", "Wrng", "Wrong"], ["Test. Speling edits.", "Speling", "Spelling"]])(
+    "fixes a short phrase on this device: %j", async (text, original, replacement) => {
+      const { suggestions } = await check(text);
+      expect(suggestions.map((found) => [found.original, found.replacement])).toEqual([[original, replacement]]);
+    });
+
   it("does not read a piece of a bare web address as a sentence start", async () => {
     const { suggestions } = await check("Visit gloss.li ok thanks.");
     expect(suggestions.filter((suggestion) => suggestion.original === "li")).toEqual([]);
