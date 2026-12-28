@@ -261,7 +261,6 @@ describe("ElevenLabs catalog, prices and key check", () => {
   it("lists ElevenLabs with both Scribe models and per-second prices", () => {
     expect(getProviderDescriptor("elevenlabs")).toMatchObject({
       name: "ElevenLabs",
-      group: "Dictation",
       baseUrl: "https://api.elevenlabs.io/v1",
       enabled: true,
       verified: true,

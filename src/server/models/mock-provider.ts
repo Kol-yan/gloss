@@ -157,6 +157,9 @@ export async function mockProviderFetch(url: string, init: RequestInit = {}): Pr
   const path = new URL(url).pathname;
   if (path.endsWith("/asr/transcribe")) return Response.json({ transcript: MOCK_TRANSCRIPT });
   if (path.endsWith("/audio/transcriptions")) return Response.json({ text: MOCK_TRANSCRIPT });
+  if (path.endsWith(":generateContent")) {
+    return Response.json({ candidates: [{ content: { role: "model", parts: [{ text: MOCK_TRANSCRIPT }] }, finishReason: "STOP" }] });
+  }
   if (path === "/v4/ai/transcription-model") {
     return Response.json({ text: MOCK_TRANSCRIPT, language: "en", durationInSeconds: 2, segments: [], warnings: [] });
   }

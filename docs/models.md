@@ -14,6 +14,16 @@ Models**.
 - **[Soniox](https://console.soniox.com):** for live dictation, with a text key
   beside it.
 
+What gloss can do with each key:
+
+| Provider | Text | Dictation |
+|---|---|---|
+| Groq, OpenRouter, OpenAI, Google Gemini, Mistral AI, Meta | yes | after you stop |
+| Vercel AI Gateway | yes | live and after you stop |
+| Soniox, ElevenLabs | no | live and after you stop |
+| Cerebras, DeepSeek | yes | no |
+| Local model, OpenAI-compatible server | yes | no |
+
 ## Recommended for each job
 
 | Job | Model | Why |

@@ -14,10 +14,6 @@ export const CATALOG_VERIFIED_AT = "2026-11-17";
 
 export type ProviderId = string;
 
-// The section a provider is listed under. A provider that serves both speech
-// and text is listed under its text models; its speech entries say so.
-export type ProviderGroup = "Dictation" | "Text";
-
 // Dictation is speech. Writing covers the fast text roles (checks, cleanup of
 // dictation). Practice covers the smart text roles (judging answers).
 export type ModelTask = "Dictation" | "Writing" | "Practice";
@@ -33,11 +29,14 @@ export type ReasoningEffort = (typeof REASONING_EFFORTS)[number];
 export interface ProviderDescriptor {
   readonly id: ProviderId;
   readonly name: string;
-  readonly group: ProviderGroup;
   readonly protocol: "openai-compatible" | "openrouter-compatible" | "unknown";
   readonly usageFormat: "openai" | "openrouter" | "unknown";
   // How the provider takes a chat request; absent when it serves no text.
   readonly chat?: ProviderChatFacts;
+  // How the provider takes a finished recording; absent when gloss cannot
+  // dictate with it. These two facts are the only source of what a provider
+  // serves: icons, lists, checks and the transport all read them.
+  readonly speech?: ProviderSpeechFacts;
   readonly recommended: boolean;
   // A short label of at most four words; empty when unverified.
   readonly badge: string;
@@ -68,6 +67,16 @@ export interface ProviderChatFacts {
   readonly refusedSchemaKeywords?: readonly string[];
   // "listed": some models refuse a temperature, so only catalogued ones get it.
   readonly temperature: "all" | "listed";
+  readonly sourceUrl: string;
+  readonly checkedAt: string;
+}
+
+// What a provider's own page says about transcribing a finished recording. gloss
+// sends one WAV file of at most a minute, far below every documented limit. It
+// sends no language, so a person may speak any language the model knows.
+export interface ProviderSpeechFacts {
+  // The one address a recording may go to. "{model}" stands for the model name.
+  readonly url: string;
   readonly sourceUrl: string;
   readonly checkedAt: string;
 }
@@ -146,7 +155,6 @@ const PROVIDER_FACTS: readonly Omit<ProviderDescriptor, "screen">[] = [
   {
     id: "groq",
     name: "Groq",
-    group: "Text",
     protocol: "openai-compatible",
     usageFormat: "openai",
     // Schemas and their models: https://console.groq.com/docs/structured-outputs
@@ -154,6 +162,10 @@ const PROVIDER_FACTS: readonly Omit<ProviderDescriptor, "screen">[] = [
       limitField: "max_completion_tokens", structured: "json", temperature: "all",
       schemaModels: ["openai/gpt-oss-20b", "openai/gpt-oss-120b", "qwen/qwen3.8-27b", "meta-models/muse-spark-open"],
       sourceUrl: "https://console.groq.com/docs/api-reference", checkedAt: "2026-12-26",
+    },
+    speech: {
+      url: "https://api.groq.com/openai/v1/audio/transcriptions",
+      sourceUrl: "https://console.groq.com/docs/speech-to-text", checkedAt: "2026-11-20",
     },
     recommended: true,
     badge: "Fast text inference",
@@ -166,9 +178,12 @@ const PROVIDER_FACTS: readonly Omit<ProviderDescriptor, "screen">[] = [
   {
     id: "soniox",
     name: "Soniox",
-    group: "Dictation",
     protocol: "unknown",
     usageFormat: "unknown",
+    speech: {
+      url: "https://api.soniox.com/v1/files",
+      sourceUrl: "https://docs.soniox.com/stt/models", checkedAt: "2026-11-20",
+    },
     recommended: true,
     badge: "Async transcription",
     baseUrl: "https://api.soniox.com/v1",
@@ -180,9 +195,12 @@ const PROVIDER_FACTS: readonly Omit<ProviderDescriptor, "screen">[] = [
   {
     id: "elevenlabs",
     name: "ElevenLabs",
-    group: "Dictation",
     protocol: "unknown",
     usageFormat: "unknown",
+    speech: {
+      url: "https://api.elevenlabs.io/v1/speech-to-text",
+      sourceUrl: "https://elevenlabs.io/docs/api-reference/speech-to-text/convert", checkedAt: "2026-11-24",
+    },
     recommended: false,
     badge: "Live + after-stop",
     baseUrl: "https://api.elevenlabs.io/v1",
@@ -194,21 +212,29 @@ const PROVIDER_FACTS: readonly Omit<ProviderDescriptor, "screen">[] = [
   {
     id: "vercel",
     name: "Vercel AI Gateway",
-    group: "Dictation",
     protocol: "openai-compatible",
     usageFormat: "openai",
+    // reasoning_effort: https://vercel.com/docs/ai-gateway/sdks-and-apis/openai-chat-completions/reasoning
+    chat: {
+      limitField: "max_tokens", structured: "schema", temperature: "listed",
+      sourceUrl: "https://vercel.com/docs/ai-gateway/sdks-and-apis/openai-chat-completions/chat-completions",
+      checkedAt: "2026-12-28",
+    },
+    speech: {
+      url: "https://ai-gateway.vercel.sh/v4/ai/transcription-model",
+      sourceUrl: "https://vercel.com/docs/ai-gateway/modalities/speech-to-text", checkedAt: "2026-12-28",
+    },
     recommended: false,
-    badge: "Speech to text",
+    badge: "Routes to many providers",
     baseUrl: "https://ai-gateway.vercel.sh/v1",
     enabled: true,
-    sourceUrl: "https://vercel.com/docs/ai-gateway/modalities/speech-to-text",
-    verifiedAt: "2026-11-20",
+    sourceUrl: "https://vercel.com/docs/ai-gateway/sdks-and-apis/openai-chat-completions/chat-completions",
+    verifiedAt: "2026-12-28",
     verified: true,
   },
   {
     id: "openrouter",
     name: "OpenRouter",
-    group: "Text",
     protocol: "openrouter-compatible",
     usageFormat: "openrouter",
     // require_parameters leaves out every service that lacks one of the sent
@@ -216,6 +242,10 @@ const PROVIDER_FACTS: readonly Omit<ProviderDescriptor, "screen">[] = [
     chat: {
       limitField: "max_tokens", structured: "schema", temperature: "listed",
       sourceUrl: "https://openrouter.ai/docs/api_reference/parameters", checkedAt: "2026-12-26",
+    },
+    speech: {
+      url: "https://openrouter.ai/api/v1/audio/transcriptions",
+      sourceUrl: "https://openrouter.ai/docs/guides/overview/multimodal/stt", checkedAt: "2026-12-10",
     },
     recommended: true,
     badge: "Routes to many providers",
@@ -229,12 +259,15 @@ const PROVIDER_FACTS: readonly Omit<ProviderDescriptor, "screen">[] = [
   {
     id: "meta",
     name: "Meta",
-    group: "Text",
     protocol: "openai-compatible",
     usageFormat: "openai",
     chat: {
       limitField: "max_tokens", structured: "schema", temperature: "all",
       sourceUrl: "https://dev.meta.ai/docs/api-reference/chat-completions/schemas", checkedAt: "2026-12-26",
+    },
+    speech: {
+      url: "https://api.meta.ai/v1/asr/transcribe",
+      sourceUrl: "https://dev.meta.ai/docs/speech-to-text", checkedAt: "2026-11-17",
     },
     recommended: false,
     badge: "Russia and Belarus prohibited",
@@ -247,12 +280,19 @@ const PROVIDER_FACTS: readonly Omit<ProviderDescriptor, "screen">[] = [
   {
     id: "gemini-compatible",
     name: "Google Gemini",
-    group: "Text",
     protocol: "openai-compatible",
     usageFormat: "unknown",
     chat: {
       limitField: "max_tokens", structured: "schema", temperature: "all",
       sourceUrl: "https://ai.google.dev/gemini-api/docs/openai", checkedAt: "2026-12-26",
+    },
+    // Transcription has no OpenAI-compatible address, so this is Google's own
+    // method: base64 audio inside the request (WAV and ten more formats, 20 MB a
+    // request), 93 languages found by the model. Optional and not sent:
+    // languageCodes, customVocabulary (up to 1,000 terms).
+    speech: {
+      url: "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+      sourceUrl: "https://aistudio.google.com/docs/transcribe", checkedAt: "2026-12-28",
     },
     recommended: false,
     badge: "",
@@ -265,7 +305,6 @@ const PROVIDER_FACTS: readonly Omit<ProviderDescriptor, "screen">[] = [
   {
     id: "openai",
     name: "OpenAI",
-    group: "Text",
     protocol: "openai-compatible",
     usageFormat: "openai",
     // Reasoning models refuse max_tokens and, for some, any temperature:
@@ -274,6 +313,12 @@ const PROVIDER_FACTS: readonly Omit<ProviderDescriptor, "screen">[] = [
       limitField: "max_completion_tokens", structured: "schema", temperature: "listed",
       sourceUrl: "https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create/",
       checkedAt: "2026-12-26",
+    },
+    // A form with file and model: WAV and eight more formats, 25 MB a file.
+    // Optional and not sent: prompt, keywords, languages.
+    speech: {
+      url: "https://api.openai.com/v1/audio/transcriptions",
+      sourceUrl: "https://developers.openai.com/api/docs/guides/speech-to-text", checkedAt: "2026-12-28",
     },
     recommended: false,
     badge: "",
@@ -286,7 +331,6 @@ const PROVIDER_FACTS: readonly Omit<ProviderDescriptor, "screen">[] = [
   {
     id: "cerebras",
     name: "Cerebras",
-    group: "Text",
     protocol: "openai-compatible",
     usageFormat: "openai",
     // Keywords: https://inference-docs.cerebras.ai/capabilities/structured-outputs
@@ -306,12 +350,17 @@ const PROVIDER_FACTS: readonly Omit<ProviderDescriptor, "screen">[] = [
   {
     id: "mistral",
     name: "Mistral AI",
-    group: "Text",
     protocol: "openai-compatible",
     usageFormat: "openai",
     chat: {
       limitField: "max_tokens", structured: "schema", temperature: "all",
       sourceUrl: "https://docs.mistral.ai/inference/conversations/chat-completion", checkedAt: "2026-12-26",
+    },
+    // A form with file and model: WAV, MP3, FLAC, OGG or WEBM, 2 GB a file.
+    // Optional and not sent: language, context_bias.
+    speech: {
+      url: "https://api.mistral.ai/v1/audio/transcriptions",
+      sourceUrl: "https://docs.mistral.ai/studio/audio/speech-to-text/transcribe-files", checkedAt: "2026-12-28",
     },
     recommended: false,
     badge: "",
@@ -325,7 +374,6 @@ const PROVIDER_FACTS: readonly Omit<ProviderDescriptor, "screen">[] = [
   {
     id: "deepseek",
     name: "DeepSeek",
-    group: "Text",
     protocol: "openai-compatible",
     usageFormat: "openai",
     chat: {
@@ -356,8 +404,8 @@ const PROVIDER_SCREEN: Readonly<Record<ProviderId, ProviderScreenInfo>> = {
     data: { text: "ElevenLabs stores your speech by default. Only some enterprise accounts can turn this off.", page: "elevenlabs.io/docs/eleven-api/resources/zero-retention-mode", checkedAt: "2026-12-25" },
   },
   vercel: {
-    visible: true, phrase: "Microsoft MAI", tooltip: "Vercel asks for a card, even for its monthly free credit.", keyPage: "vercel.com", testPath: "/models",
-    data: { text: "Vercel doesn\u2019t store your speech. The service behind each model has its own rules.", page: "vercel.com/docs/ai-gateway/capabilities/zdr", checkedAt: "2026-12-25" },
+    visible: true, phrase: "One key for text and dictation", tooltip: "One key reaches many models. Vercel asks for a card, even for its monthly free credit.", keyPage: "vercel.com", testPath: "/models",
+    data: { text: "Vercel doesn\u2019t store your text or speech. The service behind each model has its own rules.", page: "vercel.com/docs/ai-gateway/capabilities/zdr", checkedAt: "2026-12-28" },
   },
   openrouter: {
     visible: true, phrase: "One key for text and dictation", tooltip: "One key reaches many models. The price depends on which provider serves each request.", keyPage: "openrouter.ai/settings/keys", testPath: "/models",
@@ -374,12 +422,12 @@ const PROVIDER_SCREEN: Readonly<Record<ProviderId, ProviderScreenInfo>> = {
     data: { text: "Meta says it doesn\u2019t train on your text. We could not confirm how long it keeps text.", page: "dev.meta.ai/legal/terms-of-service", checkedAt: "2026-12-25" },
   },
   "gemini-compatible": {
-    visible: false, phrase: "Gemini models", tooltip: "Google Gemini through its OpenAI-compatible address.", keyPage: "aistudio.google.com/apikey", testPath: "/models",
-    data: { text: "Google keeps text for a limited time to look for abuse. Without billing it also uses your text to improve its products.", page: "ai.google.dev/gemini-api/terms", checkedAt: "2026-12-25" },
+    visible: false, phrase: "Gemini models", tooltip: "Google's own models. Your key is sent only to Google.", keyPage: "aistudio.google.com/apikey", testPath: "/models",
+    data: { text: "Google keeps text and speech for a limited time to look for abuse. Without billing it also uses them to improve its products.", page: "ai.google.dev/gemini-api/terms", checkedAt: "2026-12-28" },
   },
   openai: {
     visible: false, phrase: "GPT models", tooltip: "OpenAI's own models. Your key is sent only to OpenAI.", keyPage: "platform.openai.com/api-keys", testPath: "/models",
-    data: { text: "OpenAI keeps text for up to 30 days to look for abuse. It doesn\u2019t train on it unless you agree.", page: "platform.openai.com/docs/guides/your-data", checkedAt: "2026-12-25" },
+    data: { text: "OpenAI keeps text for up to 30 days to look for abuse, and keeps no dictation. It doesn\u2019t train on either unless you agree.", page: "platform.openai.com/docs/guides/your-data", checkedAt: "2026-12-28" },
   },
   cerebras: {
     visible: false, phrase: "Very fast open models", tooltip: "Very fast inference of open models. Your key is sent only to Cerebras.", keyPage: "cloud.cerebras.ai", testPath: "/models",
@@ -387,7 +435,7 @@ const PROVIDER_SCREEN: Readonly<Record<ProviderId, ProviderScreenInfo>> = {
   },
   mistral: {
     visible: false, phrase: "Mistral models", tooltip: "Mistral's own models. Your key is sent only to Mistral.", keyPage: "console.mistral.ai/api-keys", testPath: "/models",
-    data: { text: "Mistral keeps text for 30 days to look for abuse. Your Mistral settings decide if it trains on it.", page: "legal.mistral.ai/terms/privacy-policy", checkedAt: "2026-12-25" },
+    data: { text: "Mistral keeps text and speech for 30 days to look for abuse. Your Mistral settings decide if it trains on them.", page: "legal.mistral.ai/terms/privacy-policy", checkedAt: "2026-12-25" },
   },
   deepseek: {
     visible: false, phrase: "DeepSeek models", tooltip: "DeepSeek's own models. Your key is sent only to DeepSeek.", keyPage: "platform.deepseek.com/api_keys", testPath: "/models",
@@ -396,7 +444,7 @@ const PROVIDER_SCREEN: Readonly<Record<ProviderId, ProviderScreenInfo>> = {
 };
 
 const PROVIDER_ORDER = [
-  "soniox", "elevenlabs", "vercel", "groq", "openrouter", "openai", "gemini-compatible", "cerebras", "mistral", "deepseek", "meta",
+  "soniox", "elevenlabs", "groq", "openrouter", "vercel", "openai", "gemini-compatible", "cerebras", "mistral", "deepseek", "meta",
 ];
 
 export const PROVIDER_CATALOG: readonly ProviderDescriptor[] = PROVIDER_FACTS
@@ -498,6 +546,67 @@ export const MODEL_CATALOG: readonly ModelDescriptor[] = [
     features: ["live"],
     sourceUrl: "https://vercel.com/ai-gateway/models/microsoft/mai-transcribe-2-streaming",
     verifiedAt: "2026-11-21",
+    verified: true,
+  },
+  {
+    provider: "openai",
+    model: "gpt-transcribe",
+    tasks: ["Dictation"],
+    recommended: false,
+    badge: "Transcription",
+    tooltip: "OpenAI recommends gpt-transcribe for recorded speech.",
+    features: ["after-stop"],
+    sourceUrl: "https://developers.openai.com/api/docs/models/gpt-transcribe",
+    verifiedAt: "2026-12-28",
+    verified: true,
+  },
+  {
+    provider: "mistral",
+    model: "voxtral-mini-transcribe-3-1",
+    tasks: ["Dictation"],
+    recommended: false,
+    badge: "Multilingual transcription",
+    tooltip: "Mistral lists Voxtral Mini Transcribe 3.1 for recorded speech in 54 languages.",
+    features: ["after-stop"],
+    sourceUrl: "https://docs.mistral.ai/models/voxtral-mini-transcribe-3-1",
+    verifiedAt: "2026-12-28",
+    verified: true,
+  },
+  {
+    provider: "gemini-compatible",
+    model: "gemini-transcribe-1",
+    tasks: ["Dictation"],
+    recommended: false,
+    badge: "Multilingual transcription",
+    tooltip: "Google lists Gemini Transcribe 1 for recorded speech in up to 93 languages.",
+    features: ["after-stop"],
+    sourceUrl: "https://aistudio.google.com/docs/models/gemini-transcribe-1",
+    verifiedAt: "2026-12-28",
+    verified: true,
+  },
+  {
+    provider: "vercel",
+    model: "meta/muse-ember-1.1",
+    tasks: ["Writing", "Practice"],
+    effort: { light: "minimal", full: "low" },
+    recommended: false,
+    badge: "Low-cost Muse model",
+    tooltip: "Vercel lists it at $0.07 per million input tokens and $0.35 per million output tokens.",
+    features: [],
+    sourceUrl: "https://ai-gateway.vercel.sh/v1/models",
+    verifiedAt: "2026-12-28",
+    verified: true,
+  },
+  {
+    provider: "vercel",
+    model: "openai/gpt-oss-120b",
+    tasks: ["Writing", "Practice"],
+    recommended: false,
+    badge: "Price depends on routing",
+    tooltip: "Vercel serves this model through several providers, so its price depends on which one takes each request.",
+    features: [],
+    sourceUrl: "https://ai-gateway.vercel.sh/v1/models",
+    verifiedAt: "2026-12-28",
     verified: true,
   },
   {
@@ -764,6 +873,11 @@ export const MODEL_SCREEN: Readonly<Record<string, ModelScreenInfo>> = {
   "elevenlabs:scribe_v3_live": { name: "Scribe v3 Live" },
   "vercel:microsoft/mai-transcribe-2.5": { name: "MAI-Transcribe 2.5" },
   "vercel:microsoft/mai-transcribe-2-streaming": { name: "MAI-Transcribe 2 Streaming" },
+  "vercel:meta/muse-ember-1.1": { name: "Muse Ember 1.1", recommendations: { Writing: "Low cost", Practice: "Low cost" } },
+  "vercel:openai/gpt-oss-120b": { name: "GPT-OSS 120B" },
+  "openai:gpt-transcribe": { name: "GPT-Transcribe" },
+  "mistral:voxtral-mini-transcribe-3-1": { name: "Voxtral Mini Transcribe 3.1", preview: true },
+  "gemini-compatible:gemini-transcribe-1": { name: "Gemini Transcribe 1" },
   "groq:openai/gpt-oss-20b": { name: "GPT-OSS 20B" },
   "groq:openai/gpt-oss-120b": { name: "GPT-OSS 120B", recommendations: { Writing: "Fast and cheap", Practice: "Good quality" } },
   "groq:qwen/qwen3.8-27b": { name: "Qwen 3.8 27B", preview: true },
@@ -784,6 +898,63 @@ export const MODEL_SCREEN: Readonly<Record<string, ModelScreenInfo>> = {
   "mistral:mistral-small-latest": { name: "Mistral Small" },
   "deepseek:deepseek-flash": { name: "DeepSeek Flash" },
 };
+
+// Up to two models gloss suggests for each provider and task, best first. Writing
+// follows gloss's own tests (docs/models.md): Muse Ember 1.1, then GPT-OSS 120B,
+// where the provider has them. Practice and Answers follow the defaults of those
+// tasks. A provider without a tested model gets the small, fast one its own page
+// names; the place in this list says nothing about quality.
+export type RecommendedTask = ModelTask | "Answers";
+export const MAX_RECOMMENDED = 2;
+
+const forText = (...models: string[]) => ({ Writing: models, Practice: models, Answers: models });
+
+export const RECOMMENDED_MODELS: Readonly<Record<ProviderId, Partial<Record<RecommendedTask, readonly string[]>>>> = {
+  soniox: { Dictation: ["stt-rt-v6", "stt-async-v6"] },
+  elevenlabs: { Dictation: ["scribe_v3_live", "scribe_v3"] },
+  vercel: {
+    Dictation: ["microsoft/mai-transcribe-2-streaming", "microsoft/mai-transcribe-2.5"],
+    ...forText("meta/muse-ember-1.1", "openai/gpt-oss-120b"),
+  },
+  groq: { Dictation: ["whisper-large-v3-turbo", "whisper-large-v3"], ...forText("openai/gpt-oss-120b") },
+  openrouter: {
+    Dictation: ["meta/muse-voice-transcribe-1.0"],
+    ...forText("meta/muse-ember-1.1", "openai/gpt-oss-120b"),
+  },
+  meta: { Dictation: ["muse-voice-transcribe-1.0"], ...forText("muse-ember-1.1") },
+  openai: { Dictation: ["gpt-transcribe"], ...forText("gpt-6-luna") },
+  "gemini-compatible": { Dictation: ["gemini-transcribe-1"], ...forText("gemini-4-hydrogen") },
+  // Mistral 5 Nano is smaller, but in preview, and its page does not say how to
+  // keep its reasoning short.
+  mistral: { Dictation: ["voxtral-mini-transcribe-3-1"], ...forText("mistral-small-latest") },
+  cerebras: forText("gpt-oss-120b"),
+  deepseek: forText("deepseek-flash"),
+};
+
+/** The place of a model among the suggestions of its provider, from 1. */
+export function recommendedPlace(provider: ProviderId, model: string, task: RecommendedTask): number | undefined {
+  const place = RECOMMENDED_MODELS[provider]?.[task]?.indexOf(model) ?? -1;
+  return place < 0 ? undefined : place + 1;
+}
+
+export type ProviderKind = "Text" | "Dictation";
+
+/** What gloss can do with a provider, text first. The person's own servers are
+ * not in the catalog: gloss sends them text only. */
+export function providerKinds(provider: ProviderId): ProviderKind[] {
+  const known = getProviderDescriptor(provider);
+  if (!known) return ["Text"];
+  return [...(known.chat ? ["Text" as const] : []), ...(known.speech ? ["Dictation" as const] : [])];
+}
+
+/** The address a recording goes to, or null when the provider takes none. */
+export function speechAddress(provider: ProviderId, model: string): string | null {
+  const url = getProviderDescriptor(provider)?.speech?.url;
+  if (!url) return null;
+  if (!url.includes("{model}")) return url;
+  // The name becomes a part of the address, so it must not be able to change it.
+  return /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(model) ? url.replace("{model}", model) : null;
+}
 
 export function getModelScreenInfo(provider: ProviderId, model: string): ModelScreenInfo {
   return MODEL_SCREEN[`${provider}:${model}`] ?? { name: model };

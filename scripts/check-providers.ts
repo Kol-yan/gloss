@@ -48,12 +48,15 @@ const TEXT: Readonly<Record<string, { model: string; usdIn: number; usdOut: numb
   cerebras: { model: "gpt-oss-120b", usdIn: 0.35, usdOut: 0.75 },
   mistral: { model: "mistral-small-latest", usdIn: 0.15, usdOut: 0.6 },
   deepseek: { model: "deepseek-flash", usdIn: 0.3, usdOut: 1.2 },
+  // Vercel's dearest route for this model is not published: twice its list price.
+  vercel: { model: "meta/muse-ember-1.1", usdIn: 0.14, usdOut: 0.7 },
   meta: { model: "muse-ember-1.1", usdIn: 1.25, usdOut: 4.25 },
   "gemini-compatible": { model: "gemini-3.8-flash", usdIn: 1.5, usdOut: 7.5 },
 };
 // Half a second of sound. Ten seconds is the shortest time any provider bills,
-// and the dearest one asks $0.54 an hour.
-const SPEECH_REQUEST_USD = 0.0015;
+// and the dearest one asks $0.54 an hour for live speech and $0.27 for a recording.
+const LIVE_REQUEST_USD = 0.0015;
+const RECORDING_REQUEST_USD = 0.00075;
 
 type Kind = "key test" | "check" | "practice answer" | "dictation clean-up" | "recorded speech" | "live speech";
 interface Job { kind: Kind; model: string }
@@ -101,7 +104,7 @@ function meteredFetch(send: typeof fetch, capUsd: number) {
     const url = String(input instanceof Request ? input.url : input);
     if ((init?.method ?? "GET") !== "POST") return send(input, init);
     if (!url.endsWith("/chat/completions")) {
-      book(SPEECH_REQUEST_USD);
+      book(RECORDING_REQUEST_USD);
       return send(input, init);
     }
     const text = typeof init?.body === "string" ? init.body : "";
@@ -182,7 +185,7 @@ export async function checkProviders(options: CheckOptions): Promise<number> {
         const started = performance.now();
         let reason: string | null;
         try {
-          if (job.kind === "live speech") meter.book(SPEECH_REQUEST_USD);
+          if (job.kind === "live speech") meter.book(LIVE_REQUEST_USD);
           reason = await run(job, provider, keys[provider]!, learner, store, options.realtimeSocketFactory);
         } catch (error) {
           reason = error instanceof Error ? error.name : "unknown";

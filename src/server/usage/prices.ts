@@ -8,6 +8,10 @@ const ELEVENLABS_PRICING_URL = "https://elevenlabs.io/pricing/api";
 const VERCEL_MODELS_URL = "https://vercel.com/ai-gateway/models";
 const META_PRICING_URL = "https://dev.meta.ai/docs/pricing-rate-limits";
 const OPENROUTER_EMBER_URL = "https://openrouter.ai/api/v1/models/meta/muse-ember-1.1/endpoints";
+const VERCEL_LIST_URL = "https://ai-gateway.vercel.sh/v1/models";
+const OPENAI_TRANSCRIBE_URL = "https://developers.openai.com/api/docs/models/gpt-transcribe";
+const VOXTRAL_URL = "https://docs.mistral.ai/models/voxtral-mini-transcribe-3-1";
+const GEMINI_TRANSCRIBE_URL = "https://aistudio.google.com/docs/models/gemini-transcribe-1";
 const OPENROUTER_PRICING_URL = "https://openrouter.ai/openai/gpt-oss-120b/pricing";
 
 function tokenRate(
@@ -126,6 +130,20 @@ function groqTextPrice(model: string, input: number, cacheRead: number, output: 
   });
 }
 
+// List prices of the gateway. It may send a request to another service at another
+// price, so they are estimates.
+function vercelTextPrice(model: string, input: number, cacheRead: number, output: number): UsagePrice {
+  const rate = (micros: number | null) =>
+    tokenRate(micros, micros === null ? "unknown" : "estimated", VERCEL_LIST_URL, "2026-12-28");
+  return Object.freeze({
+    model,
+    unit: "micro-USD per million tokens",
+    rates: Object.freeze({
+      freshInput: rate(input), cacheRead: rate(cacheRead), cacheWrite: rate(null), output: rate(output), reasoning: rate(output),
+    }),
+  });
+}
+
 // Speech priced per hour of audio on the provider's own page.
 function speechPrice(
   model: string,
@@ -133,14 +151,15 @@ function speechPrice(
   sourceUrl: string,
   status: AudioPriceRate["status"] = "known",
   extra: Pick<AudioPriceRate, "minimumSeconds" | "billedTime"> = {},
+  checkedOn = SPEECH_CHECKED_ON,
 ): UsagePrice {
-  const none = tokenRate(null, "unknown", sourceUrl, SPEECH_CHECKED_ON);
+  const none = tokenRate(null, "unknown", sourceUrl, checkedOn);
   return Object.freeze({
     model,
     unit: "micro-USD per million tokens",
     rates: Object.freeze({ freshInput: none, cacheRead: none, cacheWrite: none, output: none, reasoning: none }),
     // Four decimals: a long binary fraction would round a whole cost up.
-    audio: audioRate(Math.round((usdPerHour * 1e10) / 3600) / 1e4, status, sourceUrl, "fractional", SPEECH_CHECKED_ON, extra),
+    audio: audioRate(Math.round((usdPerHour * 1e10) / 3600) / 1e4, status, sourceUrl, "fractional", checkedOn, extra),
   });
 }
 
@@ -192,6 +211,14 @@ export const USAGE_PRICES: Readonly<Record<string, UsagePrice>> = Object.freeze(
   // "$0.20 per hour" for a recording, "$0.22 per hour" live, per second with no minimum.
   "elevenlabs:scribe_v3": speechPrice("scribe_v3", 0.20, ELEVENLABS_PRICING_URL),
   "elevenlabs:scribe_v3_live": speechPrice("scribe_v3_live", 0.22, ELEVENLABS_PRICING_URL),
+  // "$0.0045 / minute"
+  "openai:gpt-transcribe": speechPrice("gpt-transcribe", 0.27, OPENAI_TRANSCRIBE_URL, "known", {}, "2026-12-28"),
+  // "$0.0035 / Min"
+  "mistral:voxtral-mini-transcribe-3-1": speechPrice("voxtral-mini-transcribe-3-1", 0.21, VOXTRAL_URL, "known", {}, "2026-12-28"),
+  // Google bills tokens and gives "approximately $0.0032 per min" for both sides.
+  "gemini-compatible:gemini-transcribe-1": speechPrice("gemini-transcribe-1", 0.192, GEMINI_TRANSCRIBE_URL, "estimated", {}, "2026-12-28"),
+  "vercel:meta/muse-ember-1.1": vercelTextPrice("meta/muse-ember-1.1", 70_000, 2_000, 350_000),
+  "vercel:openai/gpt-oss-120b": vercelTextPrice("openai/gpt-oss-120b", 100_000, 100_000, 500_000),
   "openrouter:meta/muse-ember-1.1": openRouterEmber11Price("meta/muse-ember-1.1"),
   "openrouter:openai/gpt-oss-20b": openRouterTextPrice("openai/gpt-oss-20b"),
   "openrouter:openai/gpt-oss-120b": openRouterTextPrice("openai/gpt-oss-120b"),

@@ -6,7 +6,7 @@ import { ownServerRetention, type AiProviderView, type AiSettingsView } from "@/
 
 function provider(id: string, keyAdded = false, on = false): AiProviderView {
   const entry = PROVIDER_CATALOG.find((item) => item.id === id)!;
-  return { id, name: entry.name, group: entry.group, recommended: false, serves: "Text", phrase: "", tooltip: entry.screen.tooltip,
+  return { id, name: entry.name, group: "Text", recommended: false, serves: "Text", phrase: "", tooltip: entry.screen.tooltip,
     keyAdded, more: false, keyPage: entry.screen.keyPage, data: entry.screen.data,
     ...(entry.screen.options ? { options: entry.screen.options.map((option) => ({ ...option, on })) } : {}) };
 }

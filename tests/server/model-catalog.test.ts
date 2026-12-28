@@ -16,7 +16,6 @@ import {
 const PROVIDER_FIELDS = [
   "badge",
   "enabled",
-  "group",
   "id",
   "name",
   "protocol",
@@ -65,7 +64,7 @@ function modelFor(provider: string, model: string): ModelDescriptor {
 describe("provider descriptors", () => {
   it("describes each provider with exactly the fields the catalog defines", () => {
     for (const provider of PROVIDER_CATALOG) {
-      const fields = Object.keys(provider).filter((key) => key !== "baseUrl" && key !== "keyTestUrl" && key !== "chat");
+      const fields = Object.keys(provider).filter((key) => key !== "baseUrl" && key !== "keyTestUrl" && key !== "chat" && key !== "speech");
       expect(fields.sort()).toEqual(PROVIDER_FIELDS);
     }
   });
@@ -94,15 +93,9 @@ describe("provider descriptors", () => {
     });
   });
 
-  it("groups providers that serve speech and text once under Text", () => {
-    expect(providerById("meta").group).toBe("Text");
-    expect(providerById("groq").group).toBe("Text");
-    expect(providerById("openrouter").group).toBe("Text");
-  });
-
   it("dates and sources every verified provider", () => {
     for (const provider of PROVIDER_CATALOG.filter((item) => item.verified)) {
-      expect(provider.verifiedAt).toMatch(/^2026-11-\d{2}$/);
+      expect(provider.verifiedAt).toMatch(/^2026-1[12]-\d{2}$/);
       expect(provider.sourceUrl).toMatch(/^https:\/\//);
     }
   });
@@ -142,7 +135,7 @@ describe("reasoning effort", () => {
     const pairs = MODEL_CATALOG.flatMap((model) => typeof model.effort === "object"
       ? [`${model.provider}:${model.model} ${model.effort.light}/${model.effort.full}`] : []);
     expect(pairs).toEqual([
-      "openrouter:meta/muse-ember-1.1 minimal/low", "openrouter:meta/muse-spark-1.3 minimal/low",
+      "vercel:meta/muse-ember-1.1 minimal/low", "openrouter:meta/muse-ember-1.1 minimal/low", "openrouter:meta/muse-spark-1.3 minimal/low",
       "meta:muse-spark-1.3 minimal/low", "meta:muse-ember-1.1 minimal/low", "meta:muse-ember-1.0 minimal/low",
       "gemini-compatible:gemini-3.8-flash low/low", "gemini-compatible:gemini-4-hydrogen low/low",
       "openai:gpt-6-luna low/low", "deepseek:deepseek-flash low/low",
@@ -194,8 +187,8 @@ describe("Gemini-compatible descriptor", () => {
 
   it("offers verified Gemini models for both text tasks and leaves quality recommendations empty", () => {
     expect(MODEL_CATALOG.filter((model) => model.provider === "gemini-compatible").map((model) => model.model))
-      .toEqual(["gemini-3.8-flash", "gemini-4-hydrogen"]);
-    for (const model of MODEL_CATALOG.filter((item) => item.provider === "gemini-compatible")) {
+      .toEqual(["gemini-transcribe-1", "gemini-3.8-flash", "gemini-4-hydrogen"]);
+    for (const model of MODEL_CATALOG.filter((item) => item.provider === "gemini-compatible" && !item.tasks.includes("Dictation"))) {
       expect(model.tasks).toEqual(["Writing", "Practice"]);
       expect(model.recommended).toBe(false);
       expect(model.badge).toBe("");
@@ -331,7 +324,7 @@ describe("model entries", () => {
 
   it("offers every verified GPT-OSS model for both Writing and Practice", () => {
     const ossModels = MODEL_CATALOG.filter((model) => model.model.startsWith("openai/gpt-oss-"));
-    expect(ossModels).toHaveLength(4);
+    expect(ossModels).toHaveLength(5);
     for (const model of ossModels) expect(model.tasks).toEqual(["Writing", "Practice"]);
   });
 });

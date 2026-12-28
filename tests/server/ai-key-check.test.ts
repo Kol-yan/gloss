@@ -66,26 +66,26 @@ describe("checking a provider key with gloss", () => {
     }
   });
 
-  it("uses one short Vercel transcription through the existing speech adapter", async () => {
+  it("uses one short ElevenLabs transcription through the existing speech adapter", async () => {
     const ctx = setup();
     const providerCall = vi.spyOn(mockProvider, "mockProviderFetch");
     vi.stubEnv("GLOSSY_MODEL_MOCK", "true");
     try {
-      expect(await (await handleAddKey(put({ key: KEY }), ctx.learner, "vercel", ctx.options)).json())
+      expect(await (await handleAddKey(put({ key: KEY }), ctx.learner, "elevenlabs", ctx.options)).json())
         .toEqual({ ok: true });
       expect(providerCall).toHaveBeenCalledTimes(1);
       const [url, init] = providerCall.mock.calls[0]!;
-      expect(url).toBe("https://ai-gateway.vercel.sh/v4/ai/transcription-model");
-      const request = JSON.parse(String(init?.body)) as { audio: string; mediaType: string };
-      const wav = Buffer.from(request.audio, "base64");
-      expect(request.mediaType).toBe("audio/wav");
+      expect(url).toBe("https://api.elevenlabs.io/v1/speech-to-text");
+      const file = (init?.body as FormData).get("file") as Blob;
+      const wav = Buffer.from(await file.arrayBuffer());
+      expect(file.type).toBe("audio/wav");
       expect(wav.subarray(0, 4).toString("ascii")).toBe("RIFF");
       expect(wav.length).toBe(16044);
       expect(ctx.temp.db.prepare("SELECT role, status, max_cost_micros FROM usage_reservations").all()).toEqual([
         { role: "key_check_speech", status: "settled", max_cost_micros: KEY_CHECK_SPEECH_MAX_COST_MICROS },
       ]);
       expect(readDailyModelUsage(ctx.learner.id, { db: ctx.temp.db })).toMatchObject([
-        { provider: "vercel", task: "dictation", requests: 1 },
+        { provider: "elevenlabs", task: "dictation", requests: 1 },
       ]);
     } finally {
       providerCall.mockRestore();

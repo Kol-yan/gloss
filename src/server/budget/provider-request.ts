@@ -12,7 +12,7 @@ import {
 import {
   ModelHttpError, ModelNoPrivateServiceError, ModelProviderPausedError, ModelQuotaError, ModelTimeoutError, ModelUnavailableError,
 } from "../models/errors";
-import { getProviderDescriptor, REASONING_EFFORTS } from "../models/catalog";
+import { getProviderDescriptor, REASONING_EFFORTS, speechAddress } from "../models/catalog";
 import { DICTATION_CLEANUP_MAX_COST_MICROS, DICTATION_CLEANUP_ROLE } from "../models/roles";
 import { namesDataPolicy, outboundSchema, schemaInstruction } from "../models/chat-request";
 import { overOpenConnection } from "../models/connection";
@@ -581,17 +581,18 @@ async function inspectRequest(
   }
   const headers = new Headers(init.headers);
   const elevenLabsAsr = policy.provider === "elevenlabs" && policy.operation === "asr";
-  if (elevenLabsAsr) {
-    if (headers.get("xi-api-key") !== policy.apiKey) throw new ProviderRequestBlockedError();
+  const geminiAsr = policy.provider === "gemini-compatible" && policy.operation === "asr";
+  if (elevenLabsAsr || geminiAsr) {
+    if (headers.get(geminiAsr ? "x-goog-api-key" : "xi-api-key") !== policy.apiKey) throw new ProviderRequestBlockedError();
   } else if (headers.get("authorization") !==
     (policy.provider === LOCAL_PROVIDER ? localAuthorization(policy.apiKey).Authorization ?? null : `Bearer ${policy.apiKey}`)) {
     throw new ProviderRequestBlockedError();
   }
   const openRouterCompatible = getProviderDescriptor(policy.provider)?.protocol === "openrouter-compatible";
   const groqAsr = policy.provider === "groq" && policy.operation === "asr";
-  const mistralAsr = policy.provider === "mistral" && policy.operation === "asr";
+  const plainFormAsr = (policy.provider === "mistral" || policy.provider === "openai") && policy.operation === "asr";
   const vercelAsr = policy.provider === "vercel" && policy.operation === "asr";
-  const allowedHeaders = new Set(elevenLabsAsr ? ["xi-api-key", "accept"] : groqAsr || mistralAsr ? ["authorization", "accept"] : vercelAsr
+  const allowedHeaders = new Set(elevenLabsAsr ? ["xi-api-key", "accept"] : geminiAsr ? ["x-goog-api-key", "content-type"] : groqAsr || plainFormAsr ? ["authorization", "accept"] : vercelAsr
     ? ["authorization", "content-type", "ai-gateway-protocol-version",
       "ai-transcription-model-specification-version", "ai-model-id"] : openRouterCompatible
     ? ["authorization", "accept", "content-type", "http-referer", "x-openrouter-title"]
@@ -603,7 +604,7 @@ async function inspectRequest(
     if (name === "http-referer" && value !== PRODUCT_SITE) throw new ProviderRequestBlockedError();
     if (name === "x-openrouter-title" && value !== "gloss") throw new ProviderRequestBlockedError();
   }
-  if (openRouterCompatible && policy.operation === "asr" &&
+  if ((openRouterCompatible || geminiAsr) && policy.operation === "asr" &&
     headers.get("content-type") !== "application/json") throw new ProviderRequestBlockedError();
   if (vercelAsr && (headers.get("content-type") !== "application/json" ||
     headers.get("ai-gateway-protocol-version") !== "0.0.1" ||
@@ -642,9 +643,10 @@ async function inspectRequest(
     ? await inspectOpenRouterAudio(init.body, policy, context.zeroRetention)
     : policy.provider === "meta" && init.body instanceof FormData ? await inspectMetaAudio(init.body, policy)
       : groqAsr && init.body instanceof FormData ? await inspectGroqAudio(init.body, policy)
-        : mistralAsr && init.body instanceof FormData ? await inspectMistralAudio(init.body, policy)
+        : plainFormAsr && init.body instanceof FormData ? await inspectPlainFormAudio(init.body, policy)
           : elevenLabsAsr && init.body instanceof FormData ? await inspectElevenLabsAudio(init.body, policy)
             : vercelAsr ? await inspectVercelAudio(init.body)
+              : geminiAsr ? await inspectGeminiAudio(init.body)
               : (() => { throw new ProviderRequestBlockedError(); })();
   context.audioSeconds = audio.seconds;
   const units = Math.ceil(audio.seconds);
@@ -668,10 +670,8 @@ async function inspectGroqAudio(body: FormData, policy: ProviderCallPolicy): Pro
   return readAudio(values.get("file"));
 }
 
-// Mistral documents only file and model for POST /v1/audio/transcriptions
-// (https://docs.mistral.ai/api/endpoint/audio/transcriptions, 2026-12-07):
-// sending response_format would be an undocumented field.
-async function inspectMistralAudio(body: FormData, policy: ProviderCallPolicy): Promise<AudioForm> {
+// OpenAI and Mistral get the two required fields and nothing else.
+async function inspectPlainFormAudio(body: FormData, policy: ProviderCallPolicy): Promise<AudioForm> {
   const entries = [...body.entries()];
   const values = new Map(entries.map(([key, value]) => [key, value]));
   if (entries.length !== 2 || new Set(entries.map(([key]) => key)).size !== 2 ||
@@ -693,15 +693,37 @@ async function inspectElevenLabsAudio(body: FormData, policy: ProviderCallPolicy
   return readAudio(values.get("file"));
 }
 
+// One WAV recording and nothing beside it: no prompt and no other text.
+async function inspectGeminiAudio(body: BodyInit | null | undefined): Promise<AudioForm> {
+  if (typeof body !== "string") throw new ProviderRequestBlockedError();
+  const audio = onlyValue(onlyItem(onlyValue(onlyItem(onlyValue(parseJsonRecord(body), "contents")), "parts")), "inlineData");
+  if (!isRecord(audio) || Object.keys(audio).length !== 2 || audio.mimeType !== "audio/wav") throw new ProviderRequestBlockedError();
+  return readBase64Audio(audio.data);
+}
+
+function onlyValue(value: unknown, key: string): unknown {
+  if (!isRecord(value) || Object.keys(value).length !== 1 || !Object.hasOwn(value, key)) throw new ProviderRequestBlockedError();
+  return value[key];
+}
+
+function onlyItem(value: unknown): unknown {
+  if (!Array.isArray(value) || value.length !== 1) throw new ProviderRequestBlockedError();
+  return value[0];
+}
+
+function readBase64Audio(encoded: unknown): AudioForm {
+  if (typeof encoded !== "string" || !encoded) throw new ProviderRequestBlockedError();
+  const bytes = Buffer.from(encoded, "base64");
+  if (bytes.toString("base64") !== encoded) throw new ProviderRequestBlockedError();
+  return readAudioBytes(new Uint8Array(bytes));
+}
+
 async function inspectVercelAudio(body: BodyInit | null | undefined): Promise<AudioForm> {
   if (typeof body !== "string") throw new ProviderRequestBlockedError();
   const payload = parseJsonRecord(body);
   if (Object.keys(payload).length !== 2 || Object.keys(payload).some((key) => key !== "audio" && key !== "mediaType") ||
-    payload.mediaType !== "audio/wav" || typeof payload.audio !== "string") throw new ProviderRequestBlockedError();
-  const encoded = payload.audio;
-  const bytes = Buffer.from(encoded, "base64");
-  if (!encoded || bytes.toString("base64") !== encoded) throw new ProviderRequestBlockedError();
-  return readAudioBytes(new Uint8Array(bytes));
+    payload.mediaType !== "audio/wav") throw new ProviderRequestBlockedError();
+  return readBase64Audio(payload.audio);
 }
 
 async function inspectSonioxRequest(
@@ -923,10 +945,7 @@ async function inspectOpenRouterAudio(
     Object.keys(payload.provider).length !== (zeroRetention ? 2 : 1) || (zeroRetention && payload.provider.zdr !== true)) {
     throw new ProviderRequestBlockedError();
   }
-  const encoded = payload.input_audio.data;
-  const bytes = Buffer.from(encoded, "base64");
-  if (!encoded || bytes.toString("base64") !== encoded) throw new ProviderRequestBlockedError();
-  return readAudioBytes(new Uint8Array(bytes));
+  return readBase64Audio(payload.input_audio.data);
 }
 
 async function readAudio(value: FormDataEntryValue | null | undefined): Promise<AudioForm> {
@@ -976,16 +995,10 @@ function expectedProviderUrl(policy: ProviderCallPolicy, config: AppConfig, fund
   }
   const baseUrl = getProviderDescriptor(policy.provider)?.baseUrl;
   if (!baseUrl || !getProviderDescriptor(policy.provider)?.enabled) throw new ProviderRequestBlockedError();
-  if (policy.provider === "vercel" && policy.operation === "asr") {
-    return "https://ai-gateway.vercel.sh/v4/ai/transcription-model";
-  }
-  if (policy.provider === "elevenlabs" && policy.operation === "asr") {
-    return "https://api.elevenlabs.io/v1/speech-to-text";
-  }
-  if (policy.provider === "mistral" && policy.operation === "asr") {
-    return "https://api.mistral.ai/v1/audio/transcriptions";
-  }
-  return `${baseUrl}${policy.operation === "chat" ? "/chat/completions" : "/audio/transcriptions"}`;
+  if (policy.operation === "chat") return `${baseUrl}/chat/completions`;
+  const address = speechAddress(policy.provider, policy.model);
+  if (!address) throw new ProviderRequestBlockedError();
+  return address;
 }
 
 // `repeat` is a repeat of a refused request: it needs the claim the first

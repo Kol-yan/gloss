@@ -12,7 +12,7 @@ export interface AiLocalAddress {
   name: string;
   address: string;
 }
-export type AiGroup = "Dictation" | "Text";
+export type AiProviderKind = "Text" | "Dictation";
 
 export interface AiChoice {
   provider: string;
@@ -73,11 +73,14 @@ export function isPresetModel(model: string): boolean {
 export interface AiProviderView {
   id: string;
   name: string;
-  group: AiGroup;
   recommended: boolean;
-  // What the provider's catalog models can do, e.g. "Text", "Dictation" or
-  // "Text · Dictation"; empty when the catalog lists no model for it.
+  // What gloss can do with this provider, text first. Read it through
+  // providerKinds: a server released before December 2026 sends only `serves`.
+  kinds?: AiProviderKind[];
+  // The same in words, "Text · Dictation", and the one section that Mac apps
+  // released before `kinds` list the provider under. Nothing else reads them.
   serves: string;
+  group: AiProviderKind;
   // A few words shown next to the name; empty when there is nothing to say.
   phrase: string;
   tooltip: string;
@@ -95,6 +98,11 @@ export interface AiProviderView {
   options?: AiProviderOption[];
 }
 
+export function providerKinds(provider: Pick<AiProviderView, "kinds" | "serves">): AiProviderKind[] {
+  const words = provider.serves.split(" \u00b7 ");
+  return provider.kinds ?? (["Text", "Dictation"] as const).filter((kind) => words.includes(kind));
+}
+
 export interface AiModelView {
   provider: string;
   providerName: string;
@@ -103,6 +111,9 @@ export interface AiModelView {
   recommended: boolean;
   phrase: string;
   tooltip: string;
+  // The place among the one or two models gloss suggests for this provider and
+  // task, from 1. Absent on every other model and on older servers.
+  recommendedPlace?: number;
   // Shown as a small "Preview" chip.
   preview: boolean;
   // Only dictation models carry a mode.

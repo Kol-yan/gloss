@@ -148,6 +148,16 @@ export const FAKE_TEXT_PROVIDERS: Readonly<Record<string, FakeTextProvider>> = {
     refuse: refuseEffort,
     unknownModel: () => openAiError(404, "model", "The model does not exist.", "model_not_found"),
   },
+  vercel: {
+    host: "ai-gateway.vercel.sh",
+    models: {
+      "meta/muse-ember-1.1": { efforts: MUSE, longThought: true }, "openai/gpt-oss-120b": { efforts: OSS },
+      "custom/gateway-plain": { temperature: false },
+    },
+    refuse: (body, model) => model.temperature === false && body.temperature !== undefined
+      ? openAiError(400, "temperature", "temperature is not supported with this model") : refuseEffort(body, model),
+    unknownModel: () => openAiError(404, "model", "Model not found", "model_not_found"),
+  },
   openrouter: {
     host: "openrouter.ai",
     models: {
@@ -173,7 +183,7 @@ export const FAKE_TEXT_PROVIDERS: Readonly<Record<string, FakeTextProvider>> = {
  * gloss sends by default. */
 export const UNKNOWN_MODELS: Readonly<Record<string, string>> = {
   groq: "custom/groq-plain", openai: "custom-openai-thinker", "gemini-compatible": "custom-gemini", cerebras: "custom-cerebras",
-  mistral: "custom-mistral", deepseek: "custom-deepseek", meta: "custom-muse", openrouter: "custom/plain",
+  mistral: "custom-mistral", deepseek: "custom-deepseek", meta: "custom-muse", openrouter: "custom/plain", vercel: "custom/gateway-plain",
 };
 
 /** A `fetch` that plays every provider, and the requests it saw. `answer` may
@@ -190,7 +200,7 @@ export function fakeProviders(options: { keys: ReadonlySet<string>; answer?: (ca
     const special = options.answer?.(call);
     if (special) return special;
     const headers = new Headers(init.headers);
-    const key = headers.get("xi-api-key") ?? headers.get("authorization")?.replace(/^Bearer /, "") ?? "";
+    const key = headers.get("xi-api-key") ?? headers.get("x-goog-api-key") ?? headers.get("authorization")?.replace(/^Bearer /, "") ?? "";
     if (!options.keys.has(key)) {
       return host === "generativelanguage.googleapis.com"
         ? json(400, [{ error: { code: 400, message: "API key not valid. Please pass a valid API key.", status: "INVALID_ARGUMENT" } }])

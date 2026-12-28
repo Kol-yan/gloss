@@ -1,6 +1,5 @@
 // Screen data is derived from the catalog so a model cannot appear here
 // without sharing the provider and model facts the engine routes.
-import type { AiGroup } from "@/shared/ai-settings";
 import {
   MODEL_CATALOG,
   PROVIDER_CATALOG,
@@ -13,7 +12,6 @@ import {
 export interface ScreenProvider {
   id: string;
   name: string;
-  group: AiGroup;
   visible: boolean;
   recommended: boolean;
   phrase: string;
@@ -42,7 +40,6 @@ const screenTask = (task: ModelTask): ScreenModel["task"] =>
 export const SCREEN_PROVIDERS: readonly ScreenProvider[] = PROVIDER_CATALOG.map((provider) => ({
   id: provider.id,
   name: provider.name,
-  group: provider.group,
   visible: provider.screen.visible,
   recommended: provider.recommended,
   phrase: provider.screen.phrase,

@@ -21,6 +21,9 @@ const GROQ_AVAILABILITY_KEY = "groq-availability-test-credential-123456789";
 const SONIOX_KEY = "soniox-test-credential-123456789";
 const ELEVENLABS_KEY = "elevenlabs-test-credential-123456789";
 const VERCEL_KEY = "vercel-test-credential-123456789";
+const OPENAI_KEY = "openai-test-credential-123456789";
+const MISTRAL_KEY = "mistral-test-credential-123456789";
+const GEMINI_KEY = "gemini-test-credential-123456789";
 const OPENROUTER_KEY = `sk-or-v1-${"a".repeat(64)}`;
 
 const AFTER_STOP_CASES = [
@@ -29,6 +32,9 @@ const AFTER_STOP_CASES = [
   { provider: "soniox", model: "stt-async-v6", key: SONIOX_KEY },
   { provider: "elevenlabs", model: "scribe_v3", key: ELEVENLABS_KEY },
   { provider: "vercel", model: "microsoft/mai-transcribe-2.5", key: VERCEL_KEY },
+  { provider: "openai", model: "gpt-transcribe", key: OPENAI_KEY },
+  { provider: "mistral", model: "voxtral-mini-transcribe-3-1", key: MISTRAL_KEY },
+  { provider: "gemini-compatible", model: "gemini-transcribe-1", key: GEMINI_KEY },
 ] as const;
 
 const TRANSCRIPTION_URLS: Record<string, string> = {
@@ -36,6 +42,9 @@ const TRANSCRIPTION_URLS: Record<string, string> = {
   soniox: "https://api.soniox.com/v1/files",
   elevenlabs: "https://api.elevenlabs.io/v1/speech-to-text",
   vercel: "https://ai-gateway.vercel.sh/v4/ai/transcription-model",
+  openai: "https://api.openai.com/v1/audio/transcriptions",
+  mistral: "https://api.mistral.ai/v1/audio/transcriptions",
+  "gemini-compatible": "https://generativelanguage.googleapis.com/v1beta/models/gemini-transcribe-1:generateContent",
 };
 
 async function upload(audio: Uint8Array) {
@@ -100,11 +109,21 @@ describe("dictation after you stop with every listed provider", () => {
       const [, init] = providerCall!;
       if (provider === "elevenlabs") {
         expect(new Headers(init.headers).get("xi-api-key")).toBe(key);
+      } else if (provider === "gemini-compatible") {
+        expect(new Headers(init.headers).get("x-goog-api-key")).toBe(key);
       } else {
         expect(new Headers(init.headers).get("authorization")).toBe(`Bearer ${key}`);
       }
       if (provider === "groq") {
         expect((init.body as FormData).get("model")).toBe(model);
+      } else if (provider === "openai" || provider === "mistral") {
+        // The documented form: these two fields and nothing about the person.
+        expect([...(init.body as FormData).keys()].sort()).toEqual(["file", "model"]);
+        expect((init.body as FormData).get("model")).toBe(model);
+      } else if (provider === "gemini-compatible") {
+        const { contents, ...rest } = JSON.parse(String(init.body));
+        expect(rest).toEqual({});
+        expect(contents).toEqual([{ parts: [{ inlineData: { mimeType: "audio/wav", data: expect.any(String) } }] }]);
       } else if (provider === "elevenlabs") {
         expect((init.body as FormData).get("model_id")).toBe(model);
       } else if (provider === "soniox") {
@@ -247,6 +266,9 @@ describe("dictation after you stop with every listed provider", () => {
     ["soniox", "stt-async-v6", SONIOX_KEY, 56, "estimated"],
     ["elevenlabs", "scribe_v3", ELEVENLABS_KEY, 112, "known"],
     ["vercel", "microsoft/mai-transcribe-2.5", VERCEL_KEY, 56, "known"],
+    ["openai", "gpt-transcribe", OPENAI_KEY, 150, "known"],
+    ["mistral", "voxtral-mini-transcribe-3-1", MISTRAL_KEY, 117, "known"],
+    ["gemini-compatible", "gemini-transcribe-1", GEMINI_KEY, 107, "estimated"],
   ] as const)("counts the seconds and price of %s %s in Usage", async (provider, model, key, costMicros, priceStatus) => {
     const { saveProviderKey } = await import("@/server/models/key-store");
     const learner = byokLearner();
@@ -340,6 +362,38 @@ describe("dictation after you stop with every listed provider", () => {
       countedWords: [],
     });
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("joins the parts of a Google answer, takes silence as no text, and never takes a refusal for silence", async () => {
+    const { saveProviderKey } = await import("@/server/models/key-store");
+    const learner = byokLearner();
+    saveProviderKey(learner.id, "gemini-compatible", GEMINI_KEY);
+    saveDictationChoice(learner.id, { provider: "gemini-compatible", model: "gemini-transcribe-1" });
+    const answer = (candidate: unknown) => fetchMock.mockResolvedValueOnce(Response.json({ candidates: [candidate] }));
+    answer({ content: { parts: [{ text: "Hello there." }, { text: "How are you?" }] }, finishReason: "STOP" });
+    expect((await (await upload(makeWav({ seconds: 1 }))).json()).rawText).toBe("Hello there. How are you?");
+    answer({ content: {}, finishReason: "STOP" });
+    expect((await (await upload(makeWav({ seconds: 1 }))).json()).text).toBe("");
+    answer({ finishReason: "SAFETY" });
+    expect((await upload(makeWav({ seconds: 1 }))).status).toBeGreaterThanOrEqual(400);
+  });
+
+  it.each([
+    ["openai", "gpt-transcribe", OPENAI_KEY, "https://api.openai.com/"],
+    ["mistral", "voxtral-mini-transcribe-3-1", MISTRAL_KEY, "https://api.mistral.ai/"],
+    ["gemini-compatible", "gemini-transcribe-1", GEMINI_KEY, "https://generativelanguage.googleapis.com/"],
+  ])("lets the fallback answer when %s has reached its limit", async (provider, model, key, host) => {
+    const { saveProviderKey } = await import("@/server/models/key-store");
+    const learner = byokLearner();
+    saveProviderKey(learner.id, provider, `${key}-limit`);
+    saveProviderKey(learner.id, "groq", `${GROQ_KEY}-${provider}`);
+    saveDictationChoice(learner.id, { provider, model }, { provider: "groq", model: "whisper-large-v3-turbo" });
+    fetchMock.mockImplementation((url: unknown, init?: RequestInit) => String(url).startsWith(host)
+      ? Promise.resolve(Response.json({ error: { code: 429, message: "limit" } }, { status: 429 }))
+      : mockProviderFetch(String(url), init));
+    const response = await upload(makeWav({ seconds: 2 }));
+    expect(response.status).toBe(200);
+    expect((await response.json()).rawText).toBe(MOCK_TRANSCRIPT);
   });
 
   it("asks for a key when the selected provider has none saved", async () => {

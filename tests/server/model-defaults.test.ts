@@ -18,7 +18,7 @@ describe("model defaults", () => {
       .map((model) => `${model.provider}:${model.model}`));
     expect([...recommended].sort()).toEqual([
       "groq:openai/gpt-oss-120b", "meta:muse-ember-1.1", "openrouter:meta/muse-ember-1.1",
-      "soniox:stt-async-v6", "soniox:stt-rt-v6",
+      "soniox:stt-async-v6", "soniox:stt-rt-v6", "vercel:meta/muse-ember-1.1",
     ]);
   });
 

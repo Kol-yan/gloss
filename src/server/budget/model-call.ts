@@ -11,6 +11,7 @@ import { openAiCompatibleChat } from "../models/openai-compatible";
 import { openAiCompatibleTranscribe } from "../models/openai-compatible-asr";
 import { sonioxTranscribe } from "../models/soniox-asr";
 import { elevenLabsTranscribe } from "../models/elevenlabs-asr";
+import { geminiTranscribe } from "../models/gemini-asr";
 import { vercelTranscribe } from "../models/vercel-asr";
 import { asrPrice } from "../models/prices";
 import {
@@ -444,21 +445,11 @@ export function transcribeWithRoute(
     })
     : route.provider === "openrouter"
       ? openRouterTranscribe({ ...input, model: route.model }, route.apiKey, config)
-      : route.provider === "groq"
-        ? openAiCompatibleTranscribe({ ...input, model: route.model }, {
-          apiKey: route.apiKey,
-          baseUrl: getProviderDescriptor("groq")!.baseUrl!,
-          config,
-        })
-        // Mistral uses its native STT address and the documented two-field form.
-        : route.provider === "mistral"
-          ? openAiCompatibleTranscribe({ ...input, model: route.model }, {
-            apiKey: route.apiKey,
-            baseUrl: "https://api.mistral.ai/v1",
-            config,
-            provider: "mistral",
-            responseFormat: null,
-          })
+      : route.provider === "groq" || route.provider === "openai" || route.provider === "mistral"
+        ? openAiCompatibleTranscribe({ ...input, model: route.model },
+          { apiKey: route.apiKey, provider: route.provider, config })
+        : route.provider === "gemini-compatible"
+          ? geminiTranscribe({ ...input, model: route.model }, { apiKey: route.apiKey, config })
         : route.provider === "soniox"
           ? sonioxTranscribe({ ...input, model: route.model }, { apiKey: route.apiKey, config })
           : route.provider === "elevenlabs"

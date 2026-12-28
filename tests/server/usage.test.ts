@@ -804,6 +804,7 @@ describe("usage price table", () => {
   it("records unit, source, checked date and explicit status for every model rate", () => {
     for (const [key, price] of Object.entries(USAGE_PRICES)) {
       const checkedOn = key === "openrouter:meta/muse-ember-1.1" ? "2026-12-24"
+        : /^(openai|mistral|gemini-compatible):|^vercel:(meta|openai)\//.test(key) ? "2026-12-28"
         : /^(groq|vercel|soniox|elevenlabs):/.test(key) ? "2026-12-25" : "2026-11-17";
       expect(price.unit).toBe("micro-USD per million tokens");
       for (const rate of Object.values(price.rates)) {

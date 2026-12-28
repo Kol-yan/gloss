@@ -7,7 +7,9 @@ import {
 } from "@/shared/ai-settings";
 import { getDb } from "../db";
 import { type DailyModelUsage, readDailyModelUsage, readMonthlyAnsweredFromMemory, readMonthlyRoleModelUsage } from "../usage/counter";
-import { getModelScreenInfo, isRetiredFor, MODEL_CATALOG, PROVIDER_CATALOG, type ProviderOption } from "./catalog";
+import {
+  getModelScreenInfo, isRetiredFor, MODEL_CATALOG, PROVIDER_CATALOG, providerKinds, recommendedPlace, type ProviderOption,
+} from "./catalog";
 import {
   KEY_CHECK_SPEECH_ROLE_NAME, KEY_CHECK_TEXT_ROLE_NAME, MODEL_CHECK_ROLE_NAME, MODEL_CHECK_SPEECH_ROLE_NAME,
 } from "./roles";
@@ -87,6 +89,7 @@ function modelsFor(task: AiTask, stored: readonly StoredKeyInfo[], saved?: TaskM
     .map((item): AiModelView => {
       const info = getModelScreenInfo(item.provider, item.model);
       const phrase = info.recommendations?.[catalogTask] ?? "";
+      const place = recommendedPlace(item.provider, item.model, task === "answers" ? "Answers" : catalogTask);
       return {
         provider: item.provider,
         providerName: providerName(item.provider),
@@ -97,6 +100,7 @@ function modelsFor(task: AiTask, stored: readonly StoredKeyInfo[], saved?: TaskM
         tooltip: item.tooltip,
         mode: task === "dictation" ? (item.features.includes("live") ? "Live" : "After you stop") : null,
         preview: info.preview ?? false,
+        ...(place === undefined ? {} : { recommendedPlace: place }),
         checked: true,
       };
     });
@@ -137,12 +141,9 @@ function cataloguedOrder(rows: AiModelView[]): AiModelView[] {
   });
 }
 
-// What a provider's catalog models can do, with text before speech because the
-// person reads the common case first. Empty when no catalog model names it.
-function providerServes(id: string): string {
-  const tasks = new Set(MODEL_CATALOG.filter((model) => model.provider === id).flatMap((model) => model.tasks));
-  const text = tasks.has("Writing") || tasks.has("Practice");
-  return [text ? "Text" : "", tasks.has("Dictation") ? "Dictation" : ""].filter(Boolean).join(" · ");
+function kindsView(id: string): Pick<AiProviderView, "kinds" | "serves" | "group"> {
+  const kinds = providerKinds(id);
+  return { kinds, serves: kinds.join(" \u00b7 "), group: kinds[0] ?? "Text" };
 }
 
 function providerViews(
@@ -153,9 +154,8 @@ function providerViews(
   const views = SCREEN_PROVIDERS.map((provider): AiProviderView => ({
     id: provider.id,
     name: provider.name,
-    group: provider.group,
     recommended: provider.recommended,
-    serves: providerServes(provider.id),
+    ...kindsView(provider.id),
     phrase: provider.phrase,
     tooltip: provider.tooltip,
     keyAdded: added.has(provider.id),
@@ -167,9 +167,8 @@ function providerViews(
   views.push({
     id: CUSTOM_PROVIDER,
     name: custom?.label || "OpenAI-compatible",
-    group: "Text",
     recommended: false,
-    serves: "Text",
+    ...kindsView(CUSTOM_PROVIDER),
     phrase: "Your own address",
     tooltip: "Your own address and its models.",
     keyAdded: Boolean(custom),
@@ -181,9 +180,8 @@ function providerViews(
     views.push({
       id: LOCAL_PROVIDER,
       name: LOCAL_NAME,
-      group: "Text",
       recommended: false,
-      serves: "Text",
+      ...kindsView(LOCAL_PROVIDER),
       phrase: "Ollama, LM Studio",
       tooltip: "A model server you run yourself. gloss needs no key for it.",
       keyAdded: Boolean(local),
@@ -284,7 +282,7 @@ export function saveTaskChoice(
       ? task !== "dictation" && hasStoredCustom(stored)
       : choice.provider === "openrouter"
         ? connected.has(choice.provider)
-        : MODEL_CATALOG.some((model) => model.provider === choice.provider && model.tasks.includes(CATALOG_TASK[task]));
+        : providerKinds(choice.provider).includes(task === "dictation" ? "Dictation" : "Text");
     return Boolean(apiKey && providerSupportsTask);
   };
   if (!offered(primary)) throw new InvalidChoiceError();

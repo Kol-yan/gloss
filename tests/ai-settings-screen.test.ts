@@ -8,6 +8,7 @@ import {
   handleAddKey, handleGetSettings, handleRemoveKey, handleSaveChoice, type HandlerOptions,
 } from "@/server/models/screen-handlers";
 import { createPinnedCustomFetcher, isNonPublicAddress, validateCustomAddress } from "@/server/models/key-test";
+import { providerKinds } from "@/server/models/catalog";
 import { SCREEN_PROVIDERS } from "@/server/models/screen-providers";
 import * as mockProvider from "@/server/models/mock-provider";
 import { readProviderKey } from "@/server/models/key-store";
@@ -106,8 +107,8 @@ describe("the real settings screen", () => {
     const { empty, full } = await realViews();
     const names = (group: string, more: boolean) => empty.providers
       .filter((p) => p.group === group && p.more === more).map((p) => p.name);
-    expect(names("Dictation", false)).toEqual(["Soniox", "ElevenLabs", "Vercel AI Gateway"]);
-    expect(names("Text", false)).toEqual(["Groq", "OpenRouter"]);
+    expect(names("Dictation", false)).toEqual(["Soniox", "ElevenLabs"]);
+    expect(names("Text", false)).toEqual(["Groq", "OpenRouter", "Vercel AI Gateway"]);
     expect(names("Text", true)).toEqual(["OpenAI", "Google Gemini", "Cerebras", "Mistral AI", "DeepSeek", "Meta", "OpenAI-compatible"]);
     expect(names("Dictation", true)).toEqual([]);
     expect(empty.providers.find((p) => p.name === "Soniox")).toMatchObject({ recommended: true, phrase: "Live + after-stop" });
@@ -115,9 +116,9 @@ describe("the real settings screen", () => {
     expect(full.providers.find((p) => p.id === "groq" && p.group === "Text")).toMatchObject({ recommended: true });
     expect(full.tasks.dictation.models.map((m) => m.name)).toEqual([
       "Soniox Async", "Soniox Real-time", "Scribe v3", "Scribe v3 Live",
+      "Whisper Large v3 Turbo", "Whisper Large v3", "Muse Voice Transcribe",
       "MAI-Transcribe 2.5", "MAI-Transcribe 2 Streaming",
-      "Whisper Large v3 Turbo", "Whisper Large v3",
-      "Muse Voice Transcribe", "Muse Voice Transcribe",
+      "GPT-Transcribe", "Gemini Transcribe 1", "Voxtral Mini Transcribe 3.1", "Muse Voice Transcribe",
     ]);
     expect(full.tasks.dictation.models.find((m) => m.provider === "vercel")).toMatchObject({
       model: "microsoft/mai-transcribe-2.5", mode: "After you stop",
@@ -285,23 +286,19 @@ describe("custom address", () => {
 });
 
 describe("provider catalog and custom transport", () => {
-  it("lets every listed provider be chosen with a backup in each task of its group, then removed", async () => {
+  it("lets every listed provider be chosen with a backup in each task it serves, then removed", async () => {
     const temp = createTempDb();
     try {
       const learner = createByokSession({ db: temp.db }).learner;
       const options: HandlerOptions = { db: temp.db, secret, fetcher: async () => new Response(MODELS_BODY) };
       // Groq serves every task, so it is the backup for each provider under test.
       await handleAddKey(put({ key: KEY }), learner, "groq", options);
-      // The engine catalog verifies Gemini for Practice only.
-      const onlyTasks: Record<string, string[]> = { "gemini-compatible": ["practice"] };
-      const groups = new Map<string, Set<string>>();
-      for (const p of SCREEN_PROVIDERS) groups.set(p.id, new Set([...(groups.get(p.id) ?? []), p.group]));
-      for (const [id, inGroups] of groups) {
+      for (const { id } of SCREEN_PROVIDERS) {
+        const kinds = providerKinds(id);
         if (id === "groq") continue;
         const added = await (await handleAddKey(put({ key: keyForProvider(id) }), learner, id, options)).json();
         expect(added, id).toMatchObject({ ok: true });
-        const tasks = onlyTasks[id] ??
-          [...(inGroups.has("Dictation") ? ["dictation"] : []), ...(inGroups.has("Text") ? ["writing", "practice"] : [])];
+        const tasks = [...(kinds.includes("Dictation") ? ["dictation"] : []), ...(kinds.includes("Text") ? ["writing", "practice"] : [])];
         for (const task of tasks) {
           const view = await handleGetSettings(learner, options).json() as AiSettingsView;
           const rows = view.tasks[task as keyof AiSettingsView["tasks"]]!.models;
