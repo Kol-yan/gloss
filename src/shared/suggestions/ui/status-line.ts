@@ -99,6 +99,7 @@ export const STATUS_DOT_COLORS: Record<StatusSeverity, string> = {
   warn: "#b7791f",
   error: "#a03a26",
   good: "#0a665f",
+  info: "transparent",
 };
 
 function wordCount(text: string): number {
