@@ -467,6 +467,31 @@ describe("active writing controller", () => {
     expect(h.messages.some((message) => ["detect", "analyze", "learning"].includes(message.type))).toBe(false);
   });
 
+  it("shows no mistakes made up by cutting a long text in the middle of a word", async () => {
+    // Everything the checker does not know as a word is a finding.
+    const known = new Set(["yesterday", "everybody", "discussed", "recommendations", "somthing"]);
+    const h = harness({ localSuggestions: (checked) => [...checked.matchAll(/[a-z]+/gu)]
+      .filter(([word]) => !known.has(word) || word === "somthing")
+      .map((match) => ({
+        id: `local-${match.index}`, category: "error", start: match.index, end: match.index + match[0].length,
+        original: match[0], replacement: "something", reason: "", meaningChange: false,
+      })) });
+    const line = "yesterday everybody discussed recommendations. ";
+    const before = line.repeat(100);
+    const input = h.field(`${before}everybody discussed somthing yesterday. ${line.repeat(100)}`);
+    input.selectionStart = before.length + 25;
+    await h.advance(280);
+    await h.flush();
+    const local = h.messages.find((message) => message.type === "local-check");
+    expect(local?.text).toHaveLength(6000);
+    expect(local?.text.startsWith("yesterday")).toBe(false);
+    h.panel.openRail();
+    await h.flush();
+    await h.advance(16);
+    const shown = h.panel.model?.compactItems as Message[];
+    expect(shown.map(({ suggestion }) => input.value.slice(suggestion.start, suggestion.end))).toEqual(["somthing"]);
+  });
+
   it("sends decomposed field text to the active local checker in NFC", async () => {
     const h = harness();
     const input = h.field("Cafe\u0301 is fine.");

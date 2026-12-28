@@ -1410,6 +1410,27 @@
     }
   }
 
+  // The part of a window over a long text that the checker saw whole. A window
+  // starts and ends in the middle of a word, and half a word or half a
+  // sentence reads as a mistake the person never made.
+  const LOCAL_EDGE_LENGTH = 1_000;
+
+  function wholePart(slice, total) {
+    const length = slice.text.length;
+    const sentences = G.splitSentences(slice.text);
+    let from = 0;
+    let to = length;
+    if (slice.start > 0) {
+      const next = sentences.find((sentence) => sentence.start > 0)?.start ?? length;
+      from = next <= LOCAL_EDGE_LENGTH ? next : Math.max(0, slice.text.search(/\s/u));
+    }
+    if (slice.start + length < total) {
+      const last = sentences.findLast((sentence) => sentence.end < length)?.end ?? 0;
+      to = last >= length - LOCAL_EDGE_LENGTH ? last : length - (/\S*$/u.exec(slice.text)?.[0].length ?? 0);
+    }
+    return { start: from, end: to };
+  }
+
   function localSlice(state, snapshot) {
     const text = snapshot.text;
     if (text.length <= MAX_LOCAL_LENGTH) return { start: 0, text };
@@ -1502,9 +1523,10 @@
       && Array.isArray(answer.suggestions)) {
       const origins = new Map();
       const remembered = new Set();
+      const whole = wholePart(slice, capturedText.length);
       const suggestions = answer.suggestions
         .filter((suggestion) => Number.isInteger(suggestion.start) && Number.isInteger(suggestion.end)
-          && suggestion.start >= 0 && suggestion.end >= suggestion.start && suggestion.end <= slice.text.length)
+          && suggestion.start >= whole.start && suggestion.end >= suggestion.start && suggestion.end <= whole.end)
         .map(({ dismissed, ...suggestion }) => {
           const completed = G.completeThirdPersonNegativePair(slice.text, suggestion);
           const key = G.suggestionKey(completed);
