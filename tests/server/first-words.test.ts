@@ -19,6 +19,7 @@ import { normalizeWord, pickSessionWords, recordPracticeResult, setWordStatus, u
 import { markWordKnown, newWordsHeldBack, previewNextRound, recordPracticeReaction } from "@/server/learning/priority/engine";
 import { KNOWN_CHECK_DAYS } from "@/server/learning/priority/settings";
 import { starterEntry, starterSet } from "@/server/learning/starter";
+import { PREVIOUS_DEFINITIONS } from "@/server/learning/starter/previous-definitions";
 import { wordsOfTheDay } from "@/server/learning/today";
 import { listWords } from "@/server/learning/words";
 import { createTempDb, insertLearner, type TempDb } from "./helpers/db";
@@ -378,5 +379,39 @@ describe("data from earlier versions", () => {
     expect(stored(copied)).toBe(expected);
     expect(stored(own)).toBe("learn a skill without lessons");
     expect(meanings().get("pick up")).toBe("learn a skill without lessons");
+  });
+
+  it("gives a learner who already has the words every corrected definition, with progress and own wording kept", () => {
+    temp = createTempDb();
+    const { db } = temp;
+    const learner = insertLearner(db);
+    const saved = Object.entries(PREVIOUS_DEFINITIONS).flatMap(([text, olds]) => olds.map((old) => ({ text, old })))
+      .filter(({ text }, at, all) => all.findIndex((other) => other.text === text) === at);
+    const copied = saved.map(({ text, old }) => ({ text, id: addSaved(db, learner, text, old) }));
+    const own = addSaved(db, learner, "of course not", "my own words");
+    const edited = "a small number of things, for me";
+    db.prepare("UPDATE expressions SET meaning = ? WHERE id = ?").run(edited, "saved-a few");
+    pickSessionWords(learner, 8, { db, now: NOW });
+    for (const { id } of copied.slice(0, 20)) answer(db, learner, id, true, NOW);
+    const progress = () => [
+      db.prepare("SELECT * FROM word_progress ORDER BY expression_id").all(),
+      db.prepare("SELECT * FROM word_practice_events ORDER BY id").all(),
+    ];
+    // The way the words lay in the database before the definitions changed.
+    for (const { text, old } of saved) {
+      if (text !== "a few") db.prepare("UPDATE expressions SET meaning = ? WHERE id = ?").run(old, `saved-${text}`);
+    }
+    const before = progress();
+    const shown = new Map(listWords(person(learner), { db, now: NOW }).words
+      .map((word) => [word.expression.text, word.expression.meaning]));
+    pickSessionWords(learner, 8, { db, now: NOW });
+    const stored = (id: string) => db.prepare("SELECT meaning FROM expressions WHERE id = ?").get(id)?.meaning;
+    for (const { text, id } of copied) {
+      const expected = text === "a few" ? edited : starterEntry(text)!.definition;
+      expect(stored(id), text).toBe(expected);
+      if (shown.has(text)) expect(shown.get(text), text).toBe(expected);
+    }
+    expect(stored(own)).toBe("my own words");
+    expect(progress()).toEqual(before);
   });
 });

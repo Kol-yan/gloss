@@ -4,7 +4,7 @@ import { gapHasContext, givesMeaningAway } from "@/server/practice/content-rules
 import { inspectBundle, practicePoolSchema } from "@/server/practice/exercise-pool";
 import { curatedExampleFor } from "@/server/practice/senses";
 import { standInTasks } from "@/server/practice/stand-in";
-import { containsPhrase, normalizeForMatch } from "@/server/practice/text";
+import { containsPhrase, containsPhraseForm, normalizeForMatch } from "@/server/practice/text";
 
 const SEND = "make something go to another place";
 
@@ -86,7 +86,7 @@ describe("tasks built without a model", () => {
         expect(new Set(options).size, entry.text).toBe(4);
         expect(options.filter((option) => option === normalizeForMatch(exercise.answer)), entry.text).toHaveLength(1);
         if (taskType === "definition_match") expect(containsPhrase(exercise.sentence, entry.text), entry.text).toBe(false);
-        else expect(containsPhrase(exercise.sentence, entry.text), entry.text).toBe(true);
+        else expect(containsPhraseForm(exercise.sentence, entry.text), entry.text).toBe(true);
       }
     }
     const withChoice = entries.filter((entry) => standInTasks({
@@ -94,6 +94,24 @@ describe("tasks built without a model", () => {
     })[0].exercise.options);
     // A word met for the first time never starts with a free answer.
     expect(withChoice.length).toBe(entries.length);
+  });
+
+  it("asks for the meaning also when the example uses another form of the word", () => {
+    const entry = starterEntry("look for")!;
+    expect(containsPhrase(entry.example, entry.text)).toBe(false);
+    for (const { text, definition } of entries) {
+      const kinds = standInTasks({ expressionId: "x", target: text, meaning: definition, taskType: "meaning_recognition" }).map((task) => task.taskType);
+      expect(kinds.slice(0, 2), text).toEqual(["meaning_recognition", "definition_match"]);
+    }
+  });
+
+  it("never offers a word whose meaning is as good as the right one", () => {
+    for (const entry of entries) {
+      const close = (entry.confusables ?? []).flatMap((text) => [text, starterEntry(text)!.definition]);
+      const options = standInTasks({ expressionId: "x", target: entry.text, meaning: entry.definition, taskType: "cloze" })
+        .flatMap((task) => task.exercise.options ?? []);
+      expect(options.filter((option) => close.includes(option)), entry.text).toEqual([]);
+    }
   });
 
   it("keeps a task in the learner's own words, and asks for one when there is no meaning yet", () => {

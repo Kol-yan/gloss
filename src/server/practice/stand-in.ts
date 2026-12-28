@@ -6,7 +6,7 @@ import { givesMeaningAway, meaningsOverlap } from "./content-rules";
 import type { PoolExercise } from "./exercise-pool";
 import type { PracticeTaskType } from "./pedagogy";
 import { curatedExampleFor } from "./senses";
-import { containsPhrase, containsPhraseForm, normalizeForMatch } from "./text";
+import { containsPhraseForm, normalizeForMatch } from "./text";
 
 // Tasks built without a model, for a word whose prepared task is late or could
 // not be made. They ask for the meaning the learner is studying and take the
@@ -100,7 +100,7 @@ export function standInTasks(input: {
       } });
     }
     const meanings = pickMeanings(others, meaning);
-    if (meanings.length === 3 && containsPhrase(example, target) && !givesMeaningAway(example, target, meaning)) {
+    if (meanings.length === 3 && containsPhraseForm(example, target) && !givesMeaningAway(example, target, meaning)) {
       const recognition: StandInTask = { taskType: "meaning_recognition", exercise: {
         ...base, rung: 1, sentence: example, prompt: "What does the highlighted expression mean?",
         options: [meaning, ...meanings], answer: meaning, example,

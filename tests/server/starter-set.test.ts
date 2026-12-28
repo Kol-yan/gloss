@@ -87,7 +87,7 @@ describe("starter set data", () => {
     const fingerprint = createHash("sha256")
       .update(loaded.entries.map((entry) => `${entry.text}|${entry.definition}`).sort().join("\n"))
       .digest("hex").slice(0, 16);
-    expect(fingerprint).toBe("b1a72989ea9e3b1a");
+    expect(fingerprint).toBe("4337240d4873c1eb");
   });
 
   it("keeps every definition within the word cap and outside the entry", () => {
@@ -143,6 +143,15 @@ describe("starter set data", () => {
         const key = normalizeEntryText(entry.text);
         expect(owners.get(key), `${entry.text} in batches ${owners.get(key)} and ${index}`).toBeUndefined();
         owners.set(key, index);
+      }
+    }
+  });
+
+  it("names only other entries as confusables, and in both directions", () => {
+    for (const entry of loaded.entries) {
+      for (const other of entry.confusables ?? []) {
+        expect(other, entry.text).not.toBe(entry.text);
+        expect(starterEntry(other)?.confusables, `${entry.text}: ${other}`).toContain(entry.text);
       }
     }
   });

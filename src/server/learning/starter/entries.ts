@@ -53,6 +53,8 @@ export interface StarterEntry {
   senses?: { id: string; gloss: string; example?: string }[];
   origin?: string;
   partOfSpeech?: string;
+  // Other entries so close in meaning that they could be a second right answer.
+  // A task built without a model never offers them next to this one.
   confusables?: string[];
   translation?: string;
 }
