@@ -143,15 +143,16 @@ describe("Check as I type versus macOS consent", () => {
     expect(handlers).not.toContain("open_practice_in_chrome");
     expect(readFileSync("desktop/src-tauri/src/tray.rs", "utf8")).toContain('PRACTICE_PATH: &str = "/practice"');
   });
-  it("keeps Copy sign-in link in Advanced, with each failure under its own row", () => {
+  it("puts Copy link beside Open Practice, with its failure in the same row", () => {
     const html = readFileSync("desktop/settings.html", "utf8");
-    const advanced = html.slice(html.indexOf('<details id="advanced"'), html.indexOf("</details>", html.indexOf('<details id="advanced"')));
-    expect(advanced).toContain('id="copy-signin-link"');
+    const main = html.slice(html.indexOf('id="general-main"'), html.indexOf('id="permissions"'));
+    expect(main).toContain('>Copy link</button>\n            <button id="open-practice"');
     expect(html.match(/id="copy-signin-link"/g)).toHaveLength(1);
-    expect(advanced).toContain('<p id="signin-link-error" class="row-error" role="alert"></p>');
+    expect(html).not.toContain("Practice in another browser");
     expect(html).toContain('<p id="practice-status" class="row-error" role="alert"></p>');
     const settings = readFileSync("desktop/src/settings.ts", "utf8");
-    expect(settings).toContain('"copy_practice_signin_link"');
+    expect(settings).toContain('runRowAction(copySigninLink, practiceStatus, "copy_practice_signin_link")');
+    expect(settings).toContain('copySigninLink.textContent = "Copied"');
     expect(settings).toContain("problem.textContent = errorMessage(failure)");
     const css = readFileSync("desktop/src/general.css", "utf8");
     expect(css).toMatch(/\.row-error:empty \{\s*display: none;/);
@@ -179,11 +180,11 @@ describe("General page markup", () => {
   const marks = [
     "A small gloss badge appears beside the field with the number of fixes.",
     "Off stops the dictation key only. Start dictation in the menu bar still works.",
-    "Deletes the checks and suggestions gloss keeps. Your words and progress stay.",
+    "Deletes checks, suggestions and dictation history. Your words and progress stay.",
     "Dictation needs it. macOS asks the first time you dictate.",
     "Paste it into the browser extension to connect it by hand.",
     "Your words, progress and practice, saved on this Mac.",
-    "Paste the link into that browser. It works once.",
+    "Opens in your default browser. Copy link is for another browser and works once.",
     "Once a day gloss asks GitHub for the newest version. Nothing you write is sent.",
     "They name the apps you use, never your text. Look before you share them.",
   ];
@@ -227,9 +228,10 @@ describe("General page markup", () => {
   });
 
   it("has no hint text and no application-data sentence, but keeps the Advanced editor button", () => {
+    expect(html).toContain('aria-label="Open editor">Open</button>');
+    expect(html).toContain(">Saved texts</span>");
     expect(general).not.toMatch(/class="[^"]*\bhint\b/);
     expect(html).toContain('id="open-editor"');
-    expect(html).toContain("Open the gloss editor");
     expect(html).not.toContain("application-data");
   });
 
@@ -266,8 +268,6 @@ describe("General copy limits", () => {
     const titles = [...general.matchAll(/class="setting-name"[^>]*>([^<]+)</g)].map((match) => match[1]!);
     expect(titles.length).toBeGreaterThan(0);
     for (const title of titles) {
-      // Fewer words would not say what stays out of what.
-      if (title === "Keep keys and card numbers out of AI") continue;
       expect(words(title)).toBeLessThanOrEqual(4);
     }
   });
@@ -276,8 +276,6 @@ describe("General copy limits", () => {
     const labels = [...general.matchAll(/<button[^>]*>([^<]+)<\/button>/g)].map((match) => match[1]!);
     expect(labels.length).toBeGreaterThan(0);
     for (const label of labels) {
-      // The Advanced editor entry is the one named route out of Settings.
-      if (label.trim() === "Open the gloss editor") continue;
       expect(words(label)).toBeLessThanOrEqual(3);
     }
   });

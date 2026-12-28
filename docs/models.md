@@ -501,7 +501,7 @@ visitor key never falls back to the operator's credentials.
 
 ## Keys and card numbers
 
-**Keep keys and card numbers out of AI** (General, Advanced in the Mac app) is on
+**Hide sensitive data** (General, Advanced in the Mac app) is on
 by default. A sentence with a finding is not sent to a model. Checks on the device
 still cover it, the other sentences are checked as usual, and the suggestions
 window says "Not sent to AI: looks like it has a key or card number."

@@ -108,7 +108,7 @@ describe("Help and Logs", () => {
     const cards = advanced.split('<section class="card"').slice(1);
     expect(cards).toHaveLength(3);
     expect(cards[0]).toContain('id="keep-secrets"');
-    for (const id of ["copy-signin-link", "learning-journal", "open-editor", "forget-texts"]) expect(cards[1]).toContain(`id="${id}"`);
+    for (const id of ["learning-journal", "open-editor", "forget-texts"]) expect(cards[1]).toContain(`id="${id}"`);
     for (const id of ["server", "show-logs"]) expect(cards[2]).toContain(`id="${id}"`);
   });
 
