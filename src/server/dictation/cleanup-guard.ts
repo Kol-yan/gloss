@@ -6,7 +6,7 @@ import { parseModelJson } from "../models/json";
 import type { ChatMessage } from "../models/meta";
 import { keepsMeaning } from "./edit-guard";
 
-export const DICTATION_CLEANUP_VERSION = "dictation-cleanup-v7";
+export const DICTATION_CLEANUP_VERSION = "dictation-cleanup-v8";
 
 const CLEANUP_INSTRUCTIONS = `Add punctuation and capitalization. Remove filler sounds, stutters, accidental repetitions and false starts. Keep the corrected wording when the speaker clearly corrects themself. Fix clear recognition mistakes and use the supplied spellings when the speaker refers to those names or terms.
 Keep every fact, number, negation and name. Keep the language and tone, including any switches mid-sentence. Never translate.
@@ -15,7 +15,7 @@ Keep short dictations in one paragraph. In longer dictations, break paragraphs o
 const DICTATION_LEVEL_INSTRUCTIONS: Record<FixedDictationEditingLevel, string> = {
   clean: `${CLEANUP_INSTRUCTIONS} Keep the speaker's own wording, order and grammar, including grammar mistakes.`,
   grammar: `${CLEANUP_INSTRUCTIONS} Correct grammar mistakes with the smallest change. Keep the speaker's phrasing and order wherever possible.`,
-  rephrase: `${CLEANUP_INSTRUCTIONS} You may reword awkward sentences for clarity. Keep the speaker's meaning and tone, and do not add or omit ideas.`,
+  rephrase: `${CLEANUP_INSTRUCTIONS} Correct every grammar mistake. You may reword awkward or wordy sentences so that they sound clear and natural. Keep the speaker's meaning and tone, and do not add or omit ideas.`,
 };
 
 export function resolveDictationMode(id: DictationEditingLevel, instructions?: string): DictationEditingMode {
