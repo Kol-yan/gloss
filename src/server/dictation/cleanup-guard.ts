@@ -4,8 +4,9 @@ import { hasSecret } from "@/shared/writing/secrets";
 import { editDistance } from "@/shared/writing/word-distance";
 import { parseModelJson } from "../models/json";
 import type { ChatMessage } from "../models/meta";
+import { keepsMeaning } from "./edit-guard";
 
-export const DICTATION_CLEANUP_VERSION = "dictation-cleanup-v6";
+export const DICTATION_CLEANUP_VERSION = "dictation-cleanup-v7";
 
 const CLEANUP_INSTRUCTIONS = `Add punctuation and capitalization. Remove filler sounds, stutters, accidental repetitions and false starts. Keep the corrected wording when the speaker clearly corrects themself. Fix clear recognition mistakes and use the supplied spellings when the speaker refers to those names or terms.
 Keep every fact, number, negation and name. Keep the language and tone, including any switches mid-sentence. Never translate.
@@ -196,9 +197,8 @@ function numericWords(tokens: WordToken[]): string[] {
   return tokens.filter((token) => NUMBER_WORDS.has(token.normalized)).map((token) => token.normalized);
 }
 
-function negationWords(tokens: WordToken[], strict: boolean): string[] {
-  return tokens.filter((token) => isNegation(token.normalized)).map(({ normalized }) =>
-    !strict && (normalized === "don't" || normalized === "doesn't") ? "do-not" : normalized);
+function negationWords(tokens: WordToken[]): string[] {
+  return tokens.filter((token) => isNegation(token.normalized)).map(({ normalized }) => normalized);
 }
 
 const MIN_PARAGRAPH_WORDS = 25;
@@ -226,8 +226,6 @@ function paragraphText(text: string, words: WordToken[], explicitBreaks: Readonl
 
 const QUESTION_OPENERS = new Set("who what when where why how is are was were can could should would do does did will have has \u0445\u0442\u043e \u0449\u043e \u0447\u043e\u043c\u0443 \u0434\u0435 \u044f\u043a \u0447\u0438 \u043a\u0442\u043e \u0447\u0442\u043e \u043f\u043e\u0447\u0435\u043c\u0443 \u0433\u0434\u0435 \u043a\u0430\u043a".split(" "));
 const SENTENCE_OPENERS = new Set("i you we they he she it the a an this that these those yesterday today tomorrow please here there now soon let yes no well um uh".split(" "));
-const MODALS = new Set("must should can could may might will would shall need always sometimes often only if before after until".split(" "));
-const FACT_MODIFIERS = new Set("must should need always sometimes often only before after until".split(" "));
 
 function askedQuestion(text: string, words: WordToken[]): boolean {
   if (text.includes("?")) return true;
@@ -256,14 +254,6 @@ function names(tokens: WordToken[], text: string, hints: ReadonlySet<string>, in
   }).map((word) => word.normalized);
 }
 
-function containsInOrder(after: WordToken[], required: string[]): boolean {
-  let index = 0;
-  for (const word of after) {
-    if (word.normalized === required[index]) index += 1;
-  }
-  return index === required.length;
-}
-
 function matchedWordCount(before: WordToken[], after: WordToken[]): number {
   const remaining = new Map<string, number>();
   for (const { normalized } of after) remaining.set(normalized, (remaining.get(normalized) ?? 0) + 1);
@@ -275,30 +265,6 @@ function matchedWordCount(before: WordToken[], after: WordToken[]): number {
     remaining.set(normalized, count - 1);
   }
   return matches;
-}
-
-function grammarDistance(before: WordToken[], after: WordToken[], limit: number): number {
-  const keys = new Map<string, string>();
-  const encode = (tokens: WordToken[]) => tokens.map(({ normalized }) => {
-    const key = keys.get(normalized) ?? String.fromCharCode(keys.size + 1);
-    keys.set(normalized, key);
-    return key;
-  }).join("");
-  // Grammar changes are small. Comparing the shared anchors first avoids
-  // building a large edit matrix for obvious rewrites.
-  if (before.length * after.length > 350_000) {
-    const a = before.map(({ normalized }) => normalized);
-    const b = after.map(({ normalized }) => normalized);
-    let start = 0;
-    while (a[start] === b[start] && start < Math.min(a.length, b.length)) start += 1;
-    let end = 0;
-    while (end < Math.min(a.length, b.length) - start && a[a.length - end - 1] === b[b.length - end - 1]) end += 1;
-    const changeBefore = before.slice(start, before.length - end);
-    const changeAfter = after.slice(start, after.length - end);
-    if (changeBefore.length * changeAfter.length > 350_000) return limit + 1;
-    return editDistance(encode(changeBefore), encode(changeAfter));
-  }
-  return editDistance(encode(before), encode(after));
 }
 
 function sameLanguages(before: WordToken[], after: WordToken[]): boolean {
@@ -323,25 +289,22 @@ function widerCleanup(
   const significant = spoken.filter(({ normalized }) => !SAFE_FILLERS.has(normalized));
   if (cleaned.length < Math.ceil(significant.length * 0.55) ||
     cleaned.length > Math.max(6, Math.ceil(significant.length * 1.55))) return null;
-  const outputWords = new Set(cleaned.map(({ normalized }) => normalized));
-  const beforeNames = names(spoken, transcript, hints).map((name) =>
-    outputWords.has(name) ? name : [...hints].find((hint) => outputWords.has(hint) && recognitionSlip(name, hint, hints)) ?? name);
-  if (!containsInOrder(cleaned, beforeNames)) return null;
-  const originalWords = new Set(spoken.map(({ normalized }) => normalized));
-  if (names(cleaned, text, hints, false).some((name) => !originalWords.has(name) && !hints.has(name))) return null;
   if (askedQuestion(transcript, spoken) && !/\?["'\u2019\u201d)\s]*$/u.test(text)) return null;
   if (hasEmbeddedQuestion(spoken) && !askedQuestion(text, cleaned) && !hasEmbeddedQuestion(cleaned)) {
     return null;
   }
-  const modifiers = level === "grammar" ? MODALS : FACT_MODIFIERS;
-  const anchored = (tokens: WordToken[]) =>
-    tokens.filter(({ normalized }) => modifiers.has(normalized)).map(({ normalized }) => normalized);
-  if (!sameSequence(anchored(spoken), anchored(cleaned)) || !sameLanguages(spoken, cleaned)) return null;
-  if (level === "grammar") {
-    const limit = Math.max(2, Math.ceil(significant.length / 6));
-    if (matchedWordCount(significant, cleaned) < significant.length - limit ||
-      grammarDistance(significant, cleaned, limit) > limit) return null;
-  }
+  if (!sameLanguages(spoken, cleaned)) return null;
+  const originalWords = new Set(spoken.map(({ normalized }) => normalized));
+  const droppable = repeatedSpanPositions([...spoken], transcript);
+  spoken.forEach(({ normalized }, index) => {
+    if (SAFE_FILLERS.has(normalized)) droppable.add(index);
+  });
+  if (!keepsMeaning({
+    level, transcript, text, spoken, cleaned, droppable, numbers: NUMBER_WORDS,
+    spokenNames: names(spoken, transcript, hints),
+    addedNames: names(cleaned, text, hints, false).filter((name) => !originalWords.has(name) && !hints.has(name)),
+    slip: (before, after) => recognitionSlip(before, after, hints),
+  })) return null;
   const explicitBreaks = new Map<number, string>();
   for (let index = 0; index < spoken.length; index += 1) {
     const command = LINE_COMMANDS.find(({ words }) => beginsWith(spoken, index, words));
@@ -372,15 +335,20 @@ export function parseCleanup(
 
   const spoken = tokenize(transcript);
   const cleaned = tokenize(text);
-  if (!cleaned.length || !sameSequence(numericSpans(transcript), numericSpans(text)) ||
-    !sameSequence(acronyms(spoken), acronyms(cleaned)) ||
-    !sameSequence(numericWords(spoken), numericWords(cleaned)) ||
-    !sameSequence(negationWords(spoken, level === "clean"), negationWords(cleaned, level === "clean"))) return null;
+  if (!cleaned.length || !sameSequence(numericSpans(transcript), numericSpans(text))) return null;
 
   const hints = new Set((options.spellings ?? []).flatMap((hint) => tokenize(hint).map((word) => word.normalized)));
   if (level !== "clean") {
+    // A correction may write "api" as "API", but never loses an acronym.
+    const written = acronyms(cleaned);
+    const said = new Set(spoken.map(({ normalized }) => normalized));
+    if (written.some((word) => !said.has(word.toLowerCase())) ||
+      acronyms(spoken).some((word) => !written.includes(word))) return null;
     return widerCleanup(transcript, text, spoken, cleaned, hints, level);
   }
+  if (!sameSequence(acronyms(spoken), acronyms(cleaned)) ||
+    !sameSequence(numericWords(spoken), numericWords(cleaned)) ||
+    !sameSequence(negationWords(spoken), negationWords(cleaned))) return null;
   const repeated = repeatedSpanPositions(spoken, transcript);
   const explicitBreaks = new Map<number, string>();
   let out = 0;
