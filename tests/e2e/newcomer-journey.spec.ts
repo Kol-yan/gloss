@@ -472,9 +472,6 @@ for (const viewport of VIEWPORTS) {
       let firstCheckedWord = "";
       for (let i = 0; i < 24; i += 1) {
         const answer = i < 5 ? "I know it but don't use it" : "I use it";
-        const response = page.waitForResponse(
-          (res) => res.url().endsWith("/api/onboarding/word-check") && res.request().method() === "POST",
-        );
         if (i === 0) firstCheckedWord = (await page.locator(".check-word").innerText()).trim();
         if (i === 1) {
           const currentWord = (await page.locator(".check-word").innerText()).trim();
@@ -497,6 +494,10 @@ for (const viewport of VIEWPORTS) {
           await shot(page, "wordcheck-reloaded");
         }
         if (i === 2) await shot(page, "wordcheck");
+        // Listen only now: reloads and pictures above must not use up the wait.
+        const response = page.waitForResponse(
+          (res) => res.url().endsWith("/api/onboarding/word-check") && res.request().method() === "POST",
+        );
         await tap(page.getByRole("radio", { name: answer, exact: true }));
         expect((await response).status()).toBe(200);
       }
