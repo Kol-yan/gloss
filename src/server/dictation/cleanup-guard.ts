@@ -4,7 +4,7 @@ import { hasSecret } from "@/shared/writing/secrets";
 import { editDistance } from "@/shared/writing/word-distance";
 import { parseModelJson } from "../models/json";
 import type { ChatMessage } from "../models/meta";
-import { keepsMeaning } from "./edit-guard";
+import { findHarm } from "./edit-guard";
 
 export const DICTATION_CLEANUP_VERSION = "dictation-cleanup-v8";
 
@@ -224,87 +224,8 @@ function paragraphText(text: string, words: WordToken[], explicitBreaks: Readonl
   return parts.join("") + text.slice(cursor);
 }
 
-const QUESTION_OPENERS = new Set("who what when where why how is are was were can could should would do does did will have has \u0445\u0442\u043e \u0449\u043e \u0447\u043e\u043c\u0443 \u0434\u0435 \u044f\u043a \u0447\u0438 \u043a\u0442\u043e \u0447\u0442\u043e \u043f\u043e\u0447\u0435\u043c\u0443 \u0433\u0434\u0435 \u043a\u0430\u043a".split(" "));
-const SENTENCE_OPENERS = new Set("i you we they he she it the a an this that these those yesterday today tomorrow please here there now soon let yes no well um uh".split(" "));
-
-function askedQuestion(text: string, words: WordToken[]): boolean {
-  if (text.includes("?")) return true;
-  const first = words.find((word) => !SAFE_FILLERS.has(word.normalized));
-  return Boolean(first && QUESTION_OPENERS.has(first.normalized));
-}
-
-function hasEmbeddedQuestion(words: WordToken[]): boolean {
-  return words.some(({ normalized }, index) => {
-    const asks = (normalized === "tell" || normalized === "show") && words[index + 1]?.normalized === "me";
-    const knows = normalized === "know" && words[index - 1]?.normalized === "to";
-    const questionWord = words[index + (asks ? 2 : 1)]?.normalized;
-    return (asks || knows) && Boolean(questionWord && QUESTION_OPENERS.has(questionWord)) ||
-      normalized === "ask" && ["if", "whether"].includes(words[index + 1]?.normalized ?? "");
-  });
-}
-
-function names(tokens: WordToken[], text: string, hints: ReadonlySet<string>, includeOpening = true): string[] {
-  return tokens.filter((word, index) => {
-    if (hints.has(word.normalized)) return true;
-    if (!/^\p{Lu}[\p{L}\p{M}'’]+$/u.test(word.value)) return false;
-    if (index > 0 && !/[.!?]\s*$/u.test(text.slice(tokens[index - 1].end, word.start))) return true;
-    // Uppercase alone is ambiguous at the beginning of a sentence.
-    return includeOpening && index === 0 && !SENTENCE_OPENERS.has(word.normalized) &&
-      !QUESTION_OPENERS.has(word.normalized) && !/^\p{Script=Cyrillic}/u.test(word.normalized);
-  }).map((word) => word.normalized);
-}
-
-function matchedWordCount(before: WordToken[], after: WordToken[]): number {
-  const remaining = new Map<string, number>();
-  for (const { normalized } of after) remaining.set(normalized, (remaining.get(normalized) ?? 0) + 1);
-  let matches = 0;
-  for (const { normalized } of before) {
-    const count = remaining.get(normalized) ?? 0;
-    if (count === 0) continue;
-    matches += 1;
-    remaining.set(normalized, count - 1);
-  }
-  return matches;
-}
-
-function sameLanguages(before: WordToken[], after: WordToken[]): boolean {
-  const originalText = before.map(({ normalized }) => normalized).join(" ");
-  const revisedText = after.map(({ normalized }) => normalized).join(" ");
-  const russian = /[\u044b\u044d\u044a\u0451]/u;
-  const ukrainian = /[\u0456\u0457\u0454\u0491]/u;
-  if (russian.test(originalText) && !ukrainian.test(originalText) && ukrainian.test(revisedText) ||
-    ukrainian.test(originalText) && !russian.test(originalText) && russian.test(revisedText)) return false;
-  return SCRIPTS.every((script) => {
-    const original = before.filter(({ normalized }) => script.test(normalized));
-    const revised = after.filter(({ normalized }) => script.test(normalized));
-    return original.length === 0 ? revised.length === 0
-      : matchedWordCount(original, revised) >= Math.max(1, Math.floor(original.length / 4));
-  });
-}
-
-function widerCleanup(
-  transcript: string, text: string, spoken: WordToken[], cleaned: WordToken[], hints: ReadonlySet<string>,
-  level: "grammar" | "rephrase",
-): string | null {
-  const significant = spoken.filter(({ normalized }) => !SAFE_FILLERS.has(normalized));
-  if (cleaned.length < Math.ceil(significant.length * 0.55) ||
-    cleaned.length > Math.max(6, Math.ceil(significant.length * 1.55))) return null;
-  if (askedQuestion(transcript, spoken) && !/\?["'\u2019\u201d)\s]*$/u.test(text)) return null;
-  if (hasEmbeddedQuestion(spoken) && !askedQuestion(text, cleaned) && !hasEmbeddedQuestion(cleaned)) {
-    return null;
-  }
-  if (!sameLanguages(spoken, cleaned)) return null;
-  const originalWords = new Set(spoken.map(({ normalized }) => normalized));
-  const droppable = repeatedSpanPositions([...spoken], transcript);
-  spoken.forEach(({ normalized }, index) => {
-    if (SAFE_FILLERS.has(normalized)) droppable.add(index);
-  });
-  if (!keepsMeaning({
-    level, transcript, text, spoken, cleaned, droppable, numbers: NUMBER_WORDS,
-    spokenNames: names(spoken, transcript, hints),
-    addedNames: names(cleaned, text, hints, false).filter((name) => !originalWords.has(name) && !hints.has(name)),
-    slip: (before, after) => recognitionSlip(before, after, hints),
-  })) return null;
+// Paragraphs are only kept where the speaker asked for them or changed the subject.
+function spokenBreaks(text: string, spoken: WordToken[], cleaned: WordToken[]): Map<number, string> {
   const explicitBreaks = new Map<number, string>();
   for (let index = 0; index < spoken.length; index += 1) {
     const command = LINE_COMMANDS.find(({ words }) => beginsWith(spoken, index, words));
@@ -314,7 +235,7 @@ function widerCleanup(
       text.slice(cleaned[out - 1].end, word.start).includes("\n"));
     if (at > 0) explicitBreaks.set(at, command.separator);
   }
-  return paragraphText(text, cleaned, explicitBreaks);
+  return explicitBreaks;
 }
 
 export function parseCleanup(
@@ -335,18 +256,14 @@ export function parseCleanup(
 
   const spoken = tokenize(transcript);
   const cleaned = tokenize(text);
-  if (!cleaned.length || !sameSequence(numericSpans(transcript), numericSpans(text))) return null;
+  if (!cleaned.length) return null;
 
   const hints = new Set((options.spellings ?? []).flatMap((hint) => tokenize(hint).map((word) => word.normalized)));
   if (level !== "clean") {
-    // A correction may write "api" as "API", but never loses an acronym.
-    const written = acronyms(cleaned);
-    const said = new Set(spoken.map(({ normalized }) => normalized));
-    if (written.some((word) => !said.has(word.toLowerCase())) ||
-      acronyms(spoken).some((word) => !written.includes(word))) return null;
-    return widerCleanup(transcript, text, spoken, cleaned, hints, level);
+    return findHarm(transcript, text, hints) ? null : paragraphText(text, cleaned, spokenBreaks(text, spoken, cleaned));
   }
-  if (!sameSequence(acronyms(spoken), acronyms(cleaned)) ||
+  if (!sameSequence(numericSpans(transcript), numericSpans(text)) ||
+    !sameSequence(acronyms(spoken), acronyms(cleaned)) ||
     !sameSequence(numericWords(spoken), numericWords(cleaned)) ||
     !sameSequence(negationWords(spoken), negationWords(cleaned))) return null;
   const repeated = repeatedSpanPositions(spoken, transcript);
