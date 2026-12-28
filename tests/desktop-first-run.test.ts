@@ -424,6 +424,8 @@ describe("The window's files", () => {
   it("exists only while it is needed", () => {
     const window = config.app.windows.find((entry: { label: string }) => entry.label === "first-run");
     expect(window).toMatchObject({ url: "first-run.html", create: false, visible: false });
+    // Tall enough for every step, so it does not scroll (desktop-first-run-shots.ts measures it).
+    expect(window.height).toBeGreaterThanOrEqual(580);
     expect(readFileSync("desktop/vite.config.js", "utf8")).toContain('"first-run": page("first-run")');
   });
 

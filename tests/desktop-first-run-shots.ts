@@ -79,6 +79,16 @@ const STATES: Record<string, State> = {
   },
   "step-3-other-key": { page: "first-run", data: { ...NEW_MAC, access: "granted", step: "dictation", dictationKey: "Control+Alt+D" } },
   finished: { page: "first-run", data: { ...NEW_MAC, access: "granted", step: null } },
+  // The tallest the steps get: every problem line at once.
+  "ready-all-problems": {
+    page: "first-run", data: { ...NEW_MAC, access: "granted", step: "otherApp", needsKey: true, textEditFails: true }, act: async (page) => {
+      await calm(page);
+      await page.locator("#login-toggle").click();
+      await page.locator("#login-problem .st-line").waitFor();
+      await page.locator("#ready-text-edit").click();
+      await page.locator("#text-edit-problem").waitFor({ state: "visible" });
+    },
+  },
   "ready-login-refused": {
     page: "first-run", data: { ...NEW_MAC, access: "granted" }, act: async (page) => {
       await underlined(page);
@@ -110,7 +120,8 @@ async function main(): Promise<void> {
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const base = `http://127.0.0.1:${(server.address() as import("node:net").AddressInfo).port}`;
   const profile = await fs.mkdtemp(path.join(os.tmpdir(), "gloss-first-run-shots-"));
-  const context = await chromium.launchPersistentContext(profile, { headless: true });
+  // With visible scroll bars, as macOS shows them with a mouse.
+  const context = await chromium.launchPersistentContext(profile, { headless: true, ignoreDefaultArgs: ["--hide-scrollbars"] });
   let failed = 0;
 
   async function shoot(name: string, state: State, scheme: "light" | "dark", width: number): Promise<void> {
@@ -122,7 +133,8 @@ async function main(): Promise<void> {
     try {
       await page.emulateMedia({ colorScheme: scheme });
       const panel = state.page === "panel";
-      await page.setViewportSize(panel ? { width: Math.min(width, 440), height: 150 } : { width, height: width < 480 ? 620 : 480 });
+      // The window's own size from the app's config: no step scrolls in it.
+      await page.setViewportSize(panel ? { width: Math.min(width, 440), height: 150 } : { width, height: config.app.windows.find((entry: { label: string }) => entry.label === "first-run").height });
       // As source text: tsx adds a helper to compiled functions that the page
       // does not have.
       await page.addInitScript({ content: `
@@ -143,9 +155,11 @@ async function main(): Promise<void> {
           const box = node.getBoundingClientRect();
           return box.width > 0 && (box.left < -0.5 || box.right > innerWidth + 0.5 || box.top < -0.5 || box.bottom > innerHeight + 0.5);
         }).map((node) => `${node.tagName}#${node.id}`);
-        return { cut, wide: document.documentElement.scrollWidth > innerWidth };
+        return { cut, wide: document.documentElement.scrollWidth > innerWidth,
+          tall: document.documentElement.scrollHeight - innerHeight };
       });
       if (layout.cut.length || layout.wide) problems.push(`outside the window: ${layout.cut.join(", ") || "scrolls sideways"}`);
+      if (!panel && layout.tall > 0) problems.push(`scrolls down by ${layout.tall}px`);
       await page.screenshot({ path: path.join(out!, `${arg("prefix") ?? "first-run-"}${name}-${scheme}-${width}.png`) });
     } catch (error) {
       problems.push(String(error).slice(0, 300));
