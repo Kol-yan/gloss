@@ -13,6 +13,7 @@
       <nav class="side" aria-label="Settings">
         <button type="button" class="nav" data-nav="general"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>General</button>
         <button type="button" class="nav" data-nav="shortcuts"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10"/></svg>Shortcuts</button>
+        <button type="button" class="nav" data-nav="dictation"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>Dictation</button>
         <button type="button" class="nav" data-nav="models"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z"/></svg>Models</button>
         <button type="button" class="nav" data-nav="providers"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="8" cy="15" r="4"/><path d="M10.8 12.2L20 3M17 6l3 3M15 8l2 2"/></svg>Providers</button>
         <button type="button" class="nav" data-nav="usage"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>Usage</button>
@@ -180,6 +181,23 @@
               </div>
             </div>
             <p id="keep-secrets-problem" class="row-problem" hidden></p>
+            <div class="setting-row">
+              <div class="setting-title">
+                <label class="setting-name" for="dictation-keep-history">Keep dictation history</label>
+                <span class="q" tabindex="0" role="note" aria-label="What you said and what was inserted stay on this Mac until deleted.">?<span class="tb" role="tooltip">What you said and what was inserted stay on this Mac until deleted.</span></span>
+              </div>
+              <div class="setting-side">
+                <label class="switch">
+                  <input id="dictation-keep-history" type="checkbox" role="switch" aria-label="Keep dictation history" checked disabled />
+                  <span class="track" aria-hidden="true"></span>
+                </label>
+              </div>
+            </div>
+            <div id="dictation-history-load-problem" class="dictation-load-problem" role="alert" hidden>
+              <span id="dictation-history-load-message">Could not load dictation settings. Try again.</span>
+              <button id="dictation-history-load-retry" type="button" class="link-button">Try again</button>
+            </div>
+            <p id="dictation-history-problem" class="row-error" role="alert"></p>
           </section>
           <section class="card">
             <div class="setting-row">
@@ -314,6 +332,76 @@
       </section>
 
       <div><button id="reset-shortcuts" type="button" class="link-button">Reset to defaults</button></div>
+    </main>
+    <main data-page="dictation" hidden>
+      <h2 class="title">Dictation</h2>
+      <section class="card dictation-card" aria-label="Dictation editing">
+        <div class="setting-row dictation-enabled-row">
+          <div class="setting-title">
+            <label class="setting-name" for="dictation-edit-enabled">Edit dictated text</label>
+            <span class="q" tabindex="0" role="note" aria-label="AI edits the text before it appears. If the model is slow, you get your words as you said them.">?<span class="tb" role="tooltip">AI edits the text before it appears. If the model is slow, you get your words as you said them.</span></span>
+          </div>
+          <div class="setting-side">
+            <label class="switch">
+              <input id="dictation-edit-enabled" type="checkbox" role="switch" aria-label="Edit dictated text" checked disabled />
+              <span class="track" aria-hidden="true"></span>
+            </label>
+          </div>
+        </div>
+        <p id="dictation-enabled-problem" class="row-error" role="alert"></p>
+        <div id="dictation-load-problem" class="dictation-load-problem" role="alert" hidden>
+          <span id="dictation-load-message">Could not load dictation settings. Try again.</span>
+          <button id="dictation-load-retry" type="button" class="link-button">Try again</button>
+        </div>
+        <div id="dictation-editing-details" hidden>
+          <div class="setting-row dictation-style-row">
+            <div class="setting-title">
+              <span class="setting-name" id="dictation-style-label">Editing style</span>
+              <span class="q" tabindex="0" role="note" aria-label="Choose how much gloss changes your dictated words.">?<span class="tb" role="tooltip">Choose how much gloss changes your dictated words.</span></span>
+            </div>
+            <span class="segmented dictation-levels" role="radiogroup" aria-labelledby="dictation-style-label">
+              <label><input type="radio" name="dictation-level" value="clean" checked disabled /><span>Clean up</span></label>
+              <label><input type="radio" name="dictation-level" value="grammar" disabled /><span>Fix grammar</span></label>
+              <label><input type="radio" name="dictation-level" value="rephrase" disabled /><span>Rephrase</span></label>
+              <label><input type="radio" name="dictation-level" value="custom" disabled /><span>Custom</span></label>
+            </span>
+          </div>
+          <p id="dictation-editing-problem" class="row-error" role="alert"></p>
+          <dl id="dictation-example" class="dictation-example">
+            <dt>You say</dt><dd class="dictation-said">um so yesterday I go to the the shop and uh I buy there some bread</dd>
+            <dt>You get</dt><dd id="dictation-example-result">So yesterday I go to the shop and I buy there some bread.</dd>
+          </dl>
+          <p id="dictation-prompt-preview" class="dictation-prompt-preview" hidden></p>
+          <div class="dictation-prompt-link">
+            <button id="dictation-edit-prompt" type="button" class="link-button" aria-haspopup="dialog" disabled>Edit prompt</button>
+          </div>
+        </div>
+      </section>
+      <div id="dictation-models" class="ai-page" hidden></div>
+      <dialog id="dictation-prompt-dialog" class="dictation-prompt-dialog" aria-labelledby="dictation-prompt-title">
+        <div class="dictation-prompt-head">
+          <h3 id="dictation-prompt-title">Clean up prompt</h3>
+          <button id="dictation-prompt-close" type="button" class="dictation-close" aria-label="Close prompt editor">×</button>
+        </div>
+        <label class="dictation-sr-only" for="dictation-prompt-text">Prompt instructions</label>
+        <textarea id="dictation-prompt-text" maxlength="2000" spellcheck="false" autofocus></textarea>
+        <p id="dictation-prompt-problem" class="dictation-prompt-problem" role="alert"></p>
+        <div class="dictation-prompt-footer">
+          <button id="dictation-prompt-reset" type="button" class="link-button">Reset to default</button>
+          <div class="dictation-prompt-actions">
+            <button id="dictation-prompt-cancel" type="button" class="dictation-secondary">Cancel</button>
+            <button id="dictation-prompt-save" type="button" class="dictation-primary">Save</button>
+          </div>
+        </div>
+        <div id="dictation-discard-confirm" class="dictation-discard-confirm" role="alertdialog" aria-modal="true" aria-labelledby="dictation-discard-title" aria-describedby="dictation-discard-copy" hidden>
+          <h4 id="dictation-discard-title">Discard unsaved changes?</h4>
+          <p id="dictation-discard-copy">Your prompt changes have not been saved.</p>
+          <div class="dictation-prompt-actions">
+            <button id="dictation-keep-editing" type="button" class="dictation-secondary">Keep editing</button>
+            <button id="dictation-discard" type="button" class="dictation-danger">Discard changes</button>
+          </div>
+        </div>
+      </dialog>
     </main>
     <main data-page="dictionary" hidden>
       <h2 class="title">Dictionary <span class="q below" tabindex="0" role="note" aria-label="gloss does not mark these words, on this Mac and in your browser.">?<span class="tb" role="tooltip">gloss does not mark these words, on this Mac and in your browser.</span></span></h2>

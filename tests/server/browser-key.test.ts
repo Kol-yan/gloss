@@ -145,30 +145,29 @@ describe("a provider key that stays in the browser", () => {
     expect(JSON.stringify(written)).not.toContain(KEY);
   });
 
-  it("keeps an open round usable when the key is gone, and asks for it when a model is needed", async () => {
+  it("resumes a round without the browser key and prepares later tasks after the key returns", async () => {
     await enroll();
     fetchMock.mockImplementation(async () => chatReply({}));
     const { sessionId } = await (await prepareRoute(request("/api/practice/sessions", { requestId: requestId(), size: 8 }))).json();
 
-    // Nothing is ready yet: only the key can move this round on.
-    for (const response of [
-      await activeRoute(request("/api/practice/sessions", undefined, null)),
-      await readinessRoute(request("/readiness", undefined, null), inSession(sessionId)),
-      await nextRoute(request("/next", undefined, null), inSession(sessionId)),
-    ]) expect((await errorOf(response)).code).toBe("provider_key_missing");
-
-    await runDeferred();
-    db().prepare("UPDATE practice_session_items SET status = 'pending' WHERE session_id = ? AND ordinal = 7").run(sessionId);
-    fetchMock.mockClear();
+    // The browser loses its key before the saved round has prepared any tasks.
+    deferred.tasks.length = 0;
     const active = await (await activeRoute(request("/api/practice/sessions", undefined, null))).json();
-    expect(active.session).toMatchObject({ sessionId, canStart: true });
-    expect((await readinessRoute(request("/readiness", undefined, null), inSession(sessionId))).status).toBe(200);
-    expect(deferred.tasks).toHaveLength(0);
+    expect(active.session).toMatchObject({ sessionId, canStart: false });
+    const readiness = await readinessRoute(request("/readiness", undefined, null), inSession(sessionId));
+    expect(await readiness.json()).toMatchObject({ sessionId, canStart: true });
 
     const { exercise } = await (await nextRoute(request("/next", undefined, null), inSession(sessionId))).json();
+    expect(exercise).toMatchObject({ isFallback: true, answerMode: "choice" });
     const answered = await answerRoute(request("/answers", { exerciseId: exercise.exerciseId, answer: "", usedHint: false, dontKnow: true }, null), inSession(sessionId));
     expect(answered.status).toBe(200);
+    expect(deferred.tasks).toHaveLength(0);
     expect(fetchMock).not.toHaveBeenCalled();
+
+    await readinessRoute(request("/readiness"), inSession(sessionId));
+    expect(deferred.tasks).toHaveLength(1);
+    await runDeferred();
+    expect(new Set(usedKeys())).toEqual(new Set([KEY]));
   });
 
   it("does not use up an open answer that needs the missing key", async () => {

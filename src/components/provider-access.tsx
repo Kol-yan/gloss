@@ -1,7 +1,7 @@
 "use client";
 
 import { PROVIDER_KEY_MESSAGE } from "@/shared/provider-key";
-import { BROWSER_KEY_MISSING, BROWSER_KEY_READY, BROWSER_KEY_REJECTED, KEY_FORM, SERVER_KEY_HINT, SERVER_HAS_NO_KEY, SERVER_KEY_LINK, SERVER_TASK_COPY } from "@/shared/provider-key-copy";
+import { AI_KEY_MISSING, BROWSER_KEY_READY, BROWSER_KEY_REJECTED, KEY_FORM, SERVER_KEY_HINT, SERVER_KEY_LINK, SERVER_TASK_COPY } from "@/shared/provider-key-copy";
 import { useId, useState, type FormEvent } from "react";
 import { enrollByok } from "@/features/api/client";
 import { forgetProviderKey, isProviderKey } from "@/features/api/access-store";
@@ -103,7 +103,7 @@ export function ServerKeysPanel({ aiTasks, localDesktop = false }: { aiTasks?: M
       <p className="text-sm leading-relaxed text-ink-muted">{SERVER_KEY_HINT}</p>
       {aiTasks ? (
         <ul className="flex flex-col gap-1 text-sm text-ink-muted" aria-label="AI readiness by task">
-          {([["Check with AI", aiTasks.writing], ["Practice", aiTasks.practice]] as const).map(([name, task]) => (
+          {([["Check with AI", aiTasks.writing], ["Practice with AI", aiTasks.practice]] as const).map(([name, task]) => (
             <li key={name}>
               <strong className="text-ink">{name}:</strong> {SERVER_TASK_COPY[task.ready ? "ready" : task.reason ?? "missing_key"]}
             </li>
@@ -134,8 +134,8 @@ export function SettingsPanel() {
       {access.session && !access.keyDoubt ? (
         <p className="text-sm text-ink-muted">
           {byok
-            ? !access.hasKey ? BROWSER_KEY_MISSING : access.keyRejected ? BROWSER_KEY_REJECTED : BROWSER_KEY_READY
-            : serverHasNoKey(access.session) ? SERVER_HAS_NO_KEY
+            ? !access.hasKey ? AI_KEY_MISSING : access.keyRejected ? BROWSER_KEY_REJECTED : BROWSER_KEY_READY
+            : serverHasNoKey(access.session) ? AI_KEY_MISSING
             : access.session.aiEnabled ? "The shared demo is active for this workspace." : "The shared demo is paused for this workspace."}
         </p>
       ) : null}

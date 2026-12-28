@@ -390,9 +390,8 @@ export const TranscribeResponse = z.object({
 export type TranscribeResponse = z.infer<typeof TranscribeResponse>;
 
 // POST /api/speech/dictate — multipart form with field `audio` (same format
-// as above). `text` is ready to insert where the learner writes: punctuation
-// fixed and fillers removed, the learner's words unchanged. When the clean-up
-// step is unavailable, `cleaned` is false and `text` equals `rawText`.
+// as above). `text` is ready to insert where the learner writes. When editing
+// is unavailable, `cleaned` is false and `text` equals `rawText`.
 export const DictationWordUse = z.object({
   word: z.string().min(1).max(120),
   useCount: z.number().int().nonnegative(),
@@ -407,6 +406,41 @@ export const DictationResponse = z.object({
   countedWords: z.array(DictationWordUse).default([]),
 });
 export type DictationResponse = z.infer<typeof DictationResponse>;
+
+export const DictationEditingLevel = z.enum(["clean", "grammar", "rephrase", "custom"]);
+export type DictationEditingLevel = z.infer<typeof DictationEditingLevel>;
+export type FixedDictationEditingLevel = Exclude<DictationEditingLevel, "custom">;
+const DictationEditingFields = z.object({
+  enabled: z.boolean(),
+  model: z.object({
+    provider: z.string().regex(/^[a-z][a-z0-9_-]{0,31}$/),
+    model: z.string().regex(/^[A-Za-z0-9@._:/-]{1,160}$/),
+  }).strict().nullable(),
+  level: DictationEditingLevel,
+  keepHistory: z.boolean(),
+}).strict();
+export const DictationEditingRequest = DictationEditingFields.extend({
+  prompt: z.object({ id: DictationEditingLevel, text: z.string().max(2000).trim() }).strict(),
+}).partial();
+export type DictationEditingRequest = z.infer<typeof DictationEditingRequest>;
+export const DictationEditingSettings = DictationEditingFields.strip().extend({
+  level: DictationEditingLevel.default("clean"),
+  keepHistory: z.boolean().default(true),
+});
+export type DictationEditingSettings = z.infer<typeof DictationEditingSettings>;
+export interface DictationEditingMode {
+  id: DictationEditingLevel;
+  text: string;
+  changed: boolean;
+  defaultText: string | null;
+}
+export type DictationEditingResponse = DictationEditingSettings & {
+  modes: DictationEditingMode[];
+  modelCheck?: {
+    choice: NonNullable<DictationEditingSettings["model"]>;
+    result: { ok: boolean; message: string };
+  };
+};
 
 export const SpeechStreamAudioEncoding = z.enum(["PCM_16KHZ", "PCM_24KHZ"]);
 export type SpeechStreamAudioEncoding = z.infer<typeof SpeechStreamAudioEncoding>;

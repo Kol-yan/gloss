@@ -2,9 +2,10 @@
 // function of the data it is given, so tests can render each state. The page
 // styles live in styles.css; nothing here sets a style or runs a script.
 import type {
-  AiProviderView, AiSettingsView, AiTask, AiUsageOperationRow, AiUsageRow, AiUsageView,
+  AiChoice, AiProviderView, AiSettingsView, AiTask, AiUsageOperationRow, AiUsageRow, AiUsageView,
 } from "../../src/shared/ai-settings";
 import { isPresetModel, LOCAL_PROVIDER, ownServerRetention } from "../../src/shared/ai-settings";
+import type { DictationEditingResponse } from "../../src/shared/contracts";
 import { PROBLEM_DOT_HTML, statusLineFor, statusRowHtml, type StatusProblem } from "../../src/shared/suggestions/ui/status-line";
 import { providerIcon } from "./ai-icons";
 import {
@@ -109,6 +110,7 @@ function modelProblem(key: string, place: ModelPlace, status: ModelStatus | null
 
 const MIC = `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>`;
 const SEARCH = `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>`;
+const SELECT_CHEVRON = `<svg class="select-chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="m3.5 6 4.5 4.5L12.5 6"/></svg>`;
 
 // A row of the short list: the same grid, type and spacing as a picker row,
 // with a radio instead of the check mark.
@@ -185,6 +187,45 @@ function hasFailure(view: AiSettingsView, task: AiTask, results: TestResults): b
  * not answer. */
 export function modelsHaveProblem(view: AiSettingsView, results: TestResults = NO_RESULTS): boolean {
   return TASKS.some((item) => hasFailure(view, item.id, results));
+}
+
+const SAME_AS_WRITING = "Same as Writing";
+
+export function renderDictationModel(
+  view: AiSettingsView, choice: AiChoice | null, status: ModelStatus | null, saving: boolean,
+  open: boolean, query: string, preset: PresetField, providerStates: PickerProviderState[], results: TestResults,
+  savedCheck?: DictationEditingResponse["modelCheck"],
+): string {
+  const writing = view.tasks.writing;
+  const selected = choice ?? writing.selected;
+  const key = selected ? pickerKey(selected) : "";
+  const models = fullList(writing);
+  const row = selected &&
+    ([...models, ...writing.models].find((model) => pickerKey(model) === key) ??
+      selectedBeyondList(writing, selected, (id) => view.providers.find((provider) => provider.id === id)?.name ?? id));
+  const inherited = choice === null;
+  const summary = row
+    ? `${logo(row.provider)}${modelText(row)}${inherited ? `<span class="dictation-model-inherited">${SAME_AS_WRITING}</span>` : ""}`
+    : `<span class="model-text"><span class="mname-text">${SAME_AS_WRITING}</span></span>`;
+  const tested = results.get(testResultKey("writing", key)) ??
+    (savedCheck && pickerKey(savedCheck.choice) === key
+      ? { ok: savedCheck.result.ok, reason: savedCheck.result.message } : undefined);
+  const failure = tested ? (!tested.ok ? tested.reason : null)
+    : row && row.checkResult?.ok === false ? row.checkResult.message : null;
+  const problem = status?.kind === "unsaved" ? modelProblem(status.key, "main", status, null)
+    : modelProblem(key, "main", status, failure);
+  const pickable = choice && row && !models.some((model) => pickerKey(model) === key) ? [...models, row] : models;
+  const presetField = view.providers.some((provider) => provider.id === "openrouter" && provider.keyAdded) ? preset : null;
+  return `<section class="fallback-section dictation-editing-model" id="ai-model-card" aria-labelledby="dictation-model-title">
+    <h3 class="fallback-title models-head" id="dictation-model-title">Model for editing${tip("Uses the Writing model unless you choose another. The Writing fallback also applies.")}</h3>
+    <div class="fallback-picker${saving || problem ? " has-problem" : ""}">
+      <button type="button" class="fallback-trigger" data-action="toggle-models" aria-haspopup="listbox" aria-expanded="${open}"
+        aria-labelledby="dictation-model-title dictation-model-value" ${saving ? 'aria-disabled="true"' : ""}>
+        <span id="dictation-model-value" class="dictation-model-value">${summary}</span>${SELECT_CHEVRON}</button>
+      ${saving ? '<span class="st-line is-row" role="status">Saving…</span>' : problem}
+      ${open ? `<div class="model-picker-wrap">${renderModelPicker(
+    pickable, inherited ? "" : key, query, "pick-model", "ai-model-picker", SAME_AS_WRITING, presetField, providerStates)}</div>` : ""}
+    </div></section>`;
 }
 
 export function renderModels(
@@ -268,7 +309,7 @@ export function renderModels(
     : `<span class="model-text"><span class="mname-text">No fallback</span></span>`;
   const fallbackSection = !data.selected
     ? `<section class="fallback-section is-disabled" id="ai-fallback-field" tabindex="-1" aria-labelledby="ai-fallback-title">${title}` +
-      `<button type="button" class="fallback-trigger" disabled>${triggerBody}<span class="chev" aria-hidden="true">⌄</span></button></section>`
+      `<button type="button" class="fallback-trigger" disabled>${triggerBody}${SELECT_CHEVRON}</button></section>`
     : !fallbackReady
     ? `<section class="fallback-section is-disabled" id="ai-fallback-field" tabindex="-1" aria-labelledby="ai-fallback-title">${title}` +
       fallbackEmptyNote +
@@ -277,7 +318,7 @@ export function renderModels(
       `<div class="fallback-picker${fallbackProblem ? " has-problem" : ""}">` +
         `<button type="button" id="ai-fallback" class="fallback-trigger" data-action="toggle-fallback"` +
           ` aria-haspopup="listbox" aria-expanded="${fallbackOpen}" title="${selectedFallback ? esc(modelTitle(selectedFallback)) : "No fallback"}">` +
-          `${triggerBody}<span class="chev" aria-hidden="true">⌄</span></button>` +
+          `${triggerBody}${SELECT_CHEVRON}</button>` +
         (fallbackOpen
           ? `<div class="model-picker-wrap">${renderModelPicker(
               fallbackBase, backupKey, query, "set-fallback", "ai-fallback-picker", true, presetField, providerStates, dictation)}</div>`

@@ -43,7 +43,7 @@ export async function GET(
         try {
           finalEvent.countedWords = recordDictationWordUses(learner, {
             ...evidence,
-            finalText: finalEvent.text,
+            finalText: evidence.rawText,
           });
         } catch {
           finalEvent.countedWords = [];
@@ -55,7 +55,7 @@ export async function GET(
           const current = await requireLearner();
           if (current.id !== learner.id) return;
           const evidence = takeSpeechEvidence(sessionId, current, fingerprint);
-          if (evidence) recordSpeechEvidence(current, { ...evidence, finalText: finalEvent.text });
+          if (evidence) recordSpeechEvidence(current, { ...evidence, finalText: evidence.rawText });
         } catch {
           // Evidence must never affect the delivered transcript.
         }

@@ -40,7 +40,7 @@ export default function PrivacyPage() {
       <Section id="short" title="In short">
         <List>
           <li>Spelling, grammar and punctuation checks run on your device.</li>
-          <li>Text goes to an AI provider only for the checks that need one, and only to the provider you chose.</li>
+          <li>When you use a feature that needs AI, the text it needs goes to the provider you chose.</li>
           <li>We do not sell your data or show ads.</li>
         </List>
       </Section>
@@ -68,11 +68,12 @@ export default function PrivacyPage() {
             common formats and may miss some. It does not check dictated audio. You can turn this off in Settings, General,
             Advanced.</li>
           <li>Dictation records only while you hold the key or until you stop it. The audio stays in memory and goes to the
-            speech provider you chose. It is not written to disk.</li>
+            speech provider you chose. Dictation editing can send the transcript and relevant dictionary spellings to your
+            chosen text model. Audio is not written to disk.</li>
           <li>Before an update changes how your data is stored, the app keeps a copy in the same folder, three at most. A
-            copy holds your words, progress and settings and the short phrases of your grammar rules, but not the text of
-            your checks, the sentences you corrected or your keys. A word you delete stays in the copies made before
-            that.</li>
+            copy holds your words, progress, settings and the short phrases of your grammar rules. It excludes checked
+            text, sentences you corrected, dictation transcripts and your keys. A word you delete stays in copies made
+            before that.</li>
           <li>Once a day the app asks GitHub if there is a newer version. GitHub sees your network address and nothing about
             your texts. You can turn this off in Settings, General.</li>
           <li>macOS asks you for two permissions: Accessibility, to read your text, paste the fix and notice the dictation
@@ -99,8 +100,7 @@ export default function PrivacyPage() {
             data-gloss, data-gramm or data-enable-grammarly opt-out.</li>
           <li>Stored on your device: the server address, whether checks are on, the sites where they are off, your dictionary
             and coded marks of dismissed suggestions, which do not contain your words. With gloss for Mac the dictionary is
-            one list with the app: the words go to gloss on the same Mac, and never to a website, another server or an AI
-            provider.</li>
+            one list with the app, and the words go to gloss on the same Mac.</li>
         </List>
       </Section>
 
@@ -111,6 +111,8 @@ export default function PrivacyPage() {
             website, the extension or the Mac app, and each suggestion with your choice.</li>
           <li>The readable text of a suggestion is erased after 24 hours. An encrypted cache can reuse results for up to seven
             days.</li>
+          <li>With dictation history on, the Mac app keeps the original and inserted text and the editing level until you
+            delete them.</li>
           <li>Your words, their meanings and your practice progress stay until you delete them.</li>
           <li>The apps also tell the server their version and system or browser. The server does not save that.</li>
           <li>A guest session lasts 365 days. To limit new ones, a server keeps a one-way hash of the visitor&apos;s network
@@ -122,8 +124,8 @@ export default function PrivacyPage() {
         <List>
           <li>Turn checks off for one site in the extension popup, or everywhere in the settings.</li>
           <li>Remove a provider key in the app&apos;s settings.</li>
-          <li>Delete the saved text of your checks with Forget my texts, or remove the app&apos;s data folder to delete
-            everything it holds.</li>
+          <li>Use Forget my texts to delete saved check text and dictation history, or remove the app&apos;s data folder
+            to delete everything it holds.</li>
           <li>For anything else, or to have data on a gloss server we run deleted, open an issue at{" "}
             <a href={ISSUES} className="font-semibold text-accent-strong underline underline-offset-3">github.com/Kol-yan/gloss/issues</a>{" "}
             without posting any of your text.</li>

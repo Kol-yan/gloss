@@ -1,8 +1,9 @@
 import { DatabaseSync } from "node:sqlite";
 
-// A copy of the database outlives "Forget my texts" and the 24-hour limit on
-// readable suggestions, so it never holds what those erase, nor a saved
-// provider key. The learner's sentences behind accepted corrections go too: the
+// A copy of the database outlives "Forget my texts" and checked-text retention,
+// so it never holds text those boundaries erase, nor a saved provider key.
+// Dictation history has no age limit on this computer, but backup copies erase it.
+// The learner's sentences behind accepted corrections go too: the
 // database drops them after 30 days, a copy would not. A grammar point keeps its
 // rule, short phrase and progress, and gets a new example with the next mistake.
 // Keep this list in step with forgetTexts in text-storage.ts and with any new
@@ -17,7 +18,7 @@ const BLANKED: Record<string, Record<string, string>> = {
 };
 const EMPTIED = [
   "sentence_results", "sentence_facts", "sentence_memory_legacy", "fix_decisions", "fix_decision_rate",
-  "mistake_events", "grammar_rewrite_tasks",
+  "mistake_events", "grammar_rewrite_tasks", "dictation_history",
 ];
 
 export function eraseCheckedTexts(copyPath: string): void {

@@ -54,10 +54,10 @@ const TOOLS = [
 // Nothing here needs a session: every link leads to the install page, the privacy page or the source code.
 export function Landing({ demo = false }: { demo?: boolean }) {
   return (
-    <div className="landing">
+    <div className="landing landing-wide">
       {demo ? <CaptureHandoff /> : null}
       <HashScroll />
-      <section className="landing-hero" aria-labelledby="landing-headline">
+      <section className="landing-hero landing-split" aria-labelledby="landing-headline">
         <div className="landing-inner">
           <Link href="/" className="landing-lockup" aria-label="gloss home">
             <BrandLockup />
@@ -101,8 +101,10 @@ export function Landing({ demo = false }: { demo?: boolean }) {
 
       <section aria-labelledby="landing-learn-title" className="landing-learn">
         <div className="landing-inner">
-          <h2 id="landing-learn-title">Turn the words you know into words you use.</h2>
-          <p className="landing-practice">Save a word from your writing. In short rounds in the Mac app it comes back until you use it yourself.</p>
+          <div className="landing-learn-copy">
+            <h2 id="landing-learn-title">Turn the words you know into words you use.</h2>
+            <p className="landing-practice">Save a word from your writing. In short rounds in the Mac app it comes back until you use it yourself.</p>
+          </div>
           <figure className="landing-example">
             <figcaption>One practice round</figcaption>
             <ol className="landing-example-steps">

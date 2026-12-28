@@ -108,3 +108,5 @@ export const ROLE_DEFAULT_TASK: Readonly<Record<string, ModelTask>> = Object.fre
 export function defaultTaskForRole(role: string): ModelTask {
   return ROLE_DEFAULT_TASK[role] ?? "writing";
 }
+
+export const DICTATION_CLEANUP_MAX_COST_MICROS = 20_000;

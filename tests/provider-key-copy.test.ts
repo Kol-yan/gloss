@@ -67,7 +67,7 @@ describe("what the website says about provider keys", () => {
       session: noKey, checked: true, hasKey: false, keyRejected: false, keyDoubt: null, storageNotice: null, sessionRevision: 0, learnerRevision: 0,
     });
     const settings = renderToStaticMarkup(createElement(SettingsPanel));
-    expect(settings).toContain(copy.SERVER_HAS_NO_KEY);
+    expect(settings).toContain(copy.AI_KEY_MISSING);
     expect(settings).not.toContain("demo");
   });
 

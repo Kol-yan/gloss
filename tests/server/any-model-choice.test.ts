@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createByokSession } from "@/server/auth/byok";
+import { saveDictationEditing } from "@/server/dictation/settings";
 import { chatWithRoute, transcribeWithRoute } from "@/server/budget/model-call";
 import { loadConfig } from "@/server/config";
 import { saveProviderKey } from "@/server/models/key-store";
@@ -748,6 +749,29 @@ describe("any model of a connected provider", () => {
       const down = await (await handleCheckModel(put(check), ctx.learner, ctx.options))
         .json() as { ok: boolean; message: string };
       expect(down).toEqual({ ok: false, message: "This provider is getting too many requests from this key." });
+    } finally { ctx.temp.cleanup(); }
+  });
+
+  it("probes the learner's saved dictation editing model independently of Writing", async () => {
+    const ctx = setup();
+    try {
+      const choice = { provider: "groq", model: "openai/gpt-oss-20b" };
+      const check = { task: "writing", ...choice, editing: true };
+      const fetchModel = vi.fn().mockImplementationOnce(answer(JSON.stringify({ answer: "yes" })));
+      vi.stubGlobal("fetch", fetchModel);
+      saveTaskChoice(ctx.learner.id, "writing", { provider: "groq", model: "openai/gpt-oss-120b" }, null, ctx.options);
+      expect((await handleCheckModel(put(check), ctx.learner, ctx.options)).status).toBe(400);
+      saveDictationEditing(ctx.learner.id, { model: choice }, ctx.temp.db);
+      expect((await handleCheckModel(put({ ...check, editing: false }), ctx.learner, ctx.options)).status).toBe(400);
+      expect((await handleCheckModel(put({ ...check, task: "dictation" }), ctx.learner, ctx.options)).status).toBe(400);
+      expect(fetchModel).not.toHaveBeenCalled();
+      const response = await handleCheckModel(put(check), ctx.learner, ctx.options);
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ ok: true, message: "Works" });
+      expect(fetchModel).toHaveBeenCalledTimes(1);
+      expect(readCheckResult(ctx.learner.id, keyFingerprint(GROQ_KEY), choice.provider, choice.model)).toEqual({
+        ok: true, message: "Works",
+      });
     } finally { ctx.temp.cleanup(); }
   });
 

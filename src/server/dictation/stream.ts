@@ -12,6 +12,7 @@ import {
 } from "../budget/speech-stream";
 import { getConfig, type AppConfig } from "../config";
 import { getDb } from "../db";
+import type { DictationEditingResponse } from "@/shared/contracts";
 import {
   AiDisabledError,
   BudgetExhaustedError,
@@ -23,8 +24,11 @@ import {
   UnauthorizedError,
 } from "../errors";
 import { newId } from "../ids";
-import { fundingSource, liveDictationSelection } from "../models/access";
+import { fundingSource, liveDictationSelection, providerAccessForLearner } from "../models/access";
 import { errorResponse } from "../http";
+import { cleanDictationFinal } from "./editing";
+import { saveDictationHistory } from "./history";
+import { readDictationEditing } from "./settings";
 import { isProviderKeyRejected } from "../models/speech-stream-provider";
 import {
   MAX_STREAM_TRANSCRIPT_BYTES,
@@ -44,6 +48,7 @@ import type {
 } from "../models/speech-stream-provider";
 import type { SpeechStreamProviderSocketFactory } from "../models/speech-stream-provider";
 import { asrCostMicros } from "../models/prices";
+import { textEpoch } from "../privacy/text-epoch";
 import {
   modelSetupErrorMessage,
   type SpeechStreamAudioEncoding,
@@ -97,6 +102,8 @@ interface StreamState {
   sessionId: string;
   recordingId: string;
   learnerId: string;
+  textEpoch: number;
+  cleanupAbort: AbortController | null;
   fundingSource: SpeechStreamFundingSource;
   provider: SpeechStreamProviderSelection["provider"];
   model: string;
@@ -132,6 +139,7 @@ interface StreamState {
   processingProviderEvents: boolean;
   providerDrainWaiters: Array<() => void>;
   closeQueued: boolean;
+  closedAfterFinal: boolean;
   finalReceived: boolean;
   pendingFinalText: string | null;
   // Raw transcript held only until the final response has been sent, then
@@ -231,6 +239,7 @@ export async function startSpeechStream(
   const db = getDb();
   const config = getConfig();
   const now = new Date();
+  const capturedTextEpoch = textEpoch(learner.id, db);
   const learnerFunding = fundingSource(learner.id, db);
   if (learnerFunding === "hosted" && !config.meta.apiKey && !config.modelMock) throw new AiDisabledError();
   const budget = getBudgetStatus({ db, now, config });
@@ -271,6 +280,8 @@ export async function startSpeechStream(
     sessionId,
     recordingId: input.recordingId,
     learnerId: learner.id,
+    textEpoch: capturedTextEpoch,
+    cleanupAbort: null,
     fundingSource: learnerFunding,
     provider: selection.provider,
     model: selection.model,
@@ -304,6 +315,7 @@ export async function startSpeechStream(
     processingProviderEvents: false,
     providerDrainWaiters: [],
     closeQueued: false,
+    closedAfterFinal: false,
     finalReceived: false,
     pendingFinalText: null,
     evidenceText: null,
@@ -510,6 +522,14 @@ export async function stopSpeechStream(
   state.status = "stopping";
   state.stopLastSequence = input.lastAudioSequence;
   state.lastActivityMono = getRegistry().monotonicNow();
+  if (state.closedAfterFinal) {
+    if (input.lastAudioSequence === lastAccepted && !state.inFlightAudio) {
+      void finishStream(state, true).catch(() => failStream(state, "provider_unavailable"));
+    } else {
+      await failStream(state, "audio_incomplete");
+    }
+    return { status: "stopping" };
+  }
   state.stopDrainTimer = setTimeout(() => {
     if (state.status === "stopping" && state.stopLastSequence !== null &&
       state.nextAudioSequence <= state.stopLastSequence) {
@@ -757,6 +777,12 @@ async function handleProviderEvent(state: StreamState, event: SpeechStreamProvid
   if (event.type === "closed") {
     // The text is out already, after a failure that came before this close.
     if (state.status === "final") return;
+    if (event.code === 1000 && state.finalReceived && state.status === "ready") {
+      // The close can win the race with the stop request. Keep the
+      // transcript, but edit only after stop names the last audio frame.
+      state.closedAfterFinal = true;
+      return;
+    }
     if (event.code === 1000 && state.finalReceived) await finishStream(state, true);
     else if (hasWholeText(state)) await finishStream(state, false);
     else await failStream(state, "provider_unavailable");
@@ -809,13 +835,32 @@ async function finishStream(state: StreamState, closedNormally: boolean): Promis
 async function emitFinalTranscript(state: StreamState): Promise<void> {
   if (state.pendingFinalText === null || state.status === "cancelled") return;
   const rawText = state.pendingFinalText;
-  let cleanedText: string | null = null;
-  if (rawText) {
+  let settings: DictationEditingResponse | undefined;
+  if (rawText && sessionStillActive(state)) {
     try {
-      const cleaner = await resolveFinalCleaner(state);
-      if (cleaner && canCleanFinal(state)) cleanedText = await cleaner(rawText);
+      settings = readDictationEditing(state.learnerId, state.db);
+    } catch {
+      console.info("[gloss] dictation editing fallback code=settings_unavailable");
+    }
+  }
+  let cleanedText: string | null = null;
+  if (rawText && settings && sessionStillActive(state)) {
+    const custom = getRegistry().cleanFinal;
+    const abort = new AbortController();
+    state.cleanupAbort = abort;
+    const deps = {
+      config: state.config, db: state.db, now: new Date(), client: state.client, signal: abort.signal,
+      textEpoch: state.textEpoch, settings,
+    };
+    try {
+      cleanedText = custom
+        ? await custom(state.learnerId, rawText, deps)
+        : await cleanDictationFinal(state.learnerId, rawText,
+          () => providerAccessForLearner({ id: state.learnerId }, { db: state.db }), deps);
     } catch {
       cleanedText = null;
+    } finally {
+      state.cleanupAbort = null;
     }
   }
   if (isCancelledOrErrored(state)) return;
@@ -833,6 +878,20 @@ async function emitFinalTranscript(state: StreamState): Promise<void> {
   if (state.status !== "stopping") return;
   if (cleanedText !== null && Buffer.byteLength(cleanedText, "utf8") > MAX_STREAM_TRANSCRIPT_BYTES) {
     cleanedText = null;
+  }
+  if (settings) {
+    try {
+      saveDictationHistory({
+        learnerId: state.learnerId,
+        recordingId: `live:${state.recordingId}`,
+        rawText,
+        finalText: cleanedText ?? rawText,
+        level: settings.level,
+        textEpoch: state.textEpoch,
+      }, { db: state.db, config: state.config });
+    } catch {
+      console.error("[gloss] dictation history write failed");
+    }
   }
   state.status = "final";
   const finalEvent: SpeechStreamEvent = {
@@ -853,44 +912,6 @@ async function emitFinalTranscript(state: StreamState): Promise<void> {
 
 function isCancelledOrErrored(state: StreamState): boolean {
   return state.status === "cancelled" || state.status === "error";
-}
-
-function canCleanFinal(state: StreamState): boolean {
-  try {
-    const status = getBudgetStatus({ db: state.db, now: new Date(), config: state.config });
-    return sessionStillActive(state) && isAiEnabled({ db: state.db, config: state.config }) && !status.expired &&
-      fundingSource(state.learnerId, state.db) === "hosted";
-  } catch {
-    return false;
-  }
-}
-
-async function resolveFinalCleaner(state: StreamState): Promise<((transcript: string) => Promise<string | null>) | null> {
-  const custom = getRegistry().cleanFinal;
-  if (custom) {
-    return (transcript) => custom(state.learnerId, transcript, {
-      config: state.config,
-      db: state.db,
-      now: new Date(),
-      client: state.client,
-    });
-  }
-  const dictationService = await import("./service") as unknown as {
-    cleanDictationFinal?: (
-      learnerId: string,
-      transcript: string,
-      access: { provider: "meta" },
-      deps: { config: AppConfig; db: DatabaseSync; now: Date; client?: ModelRequestClient },
-    ) => Promise<string | null>;
-  };
-  if (!dictationService.cleanDictationFinal) return null;
-  const client = state.client;
-  return (transcript) => dictationService.cleanDictationFinal!(state.learnerId, transcript, { provider: "meta" }, {
-      config: state.config,
-      db: state.db,
-      now: new Date(),
-      client,
-    });
 }
 
 async function failStream(
@@ -1048,6 +1069,7 @@ function sessionStillActive(state: StreamState): boolean {
 }
 
 function stopActiveTimers(state: StreamState): void {
+  state.cleanupAbort?.abort();
   clearTimeout(state.durationTimer ?? undefined);
   clearTimeout(state.idleTimer ?? undefined);
   clearTimeout(state.finalTimer ?? undefined);

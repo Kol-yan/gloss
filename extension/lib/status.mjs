@@ -41,11 +41,7 @@ export function accountLines(status, checksOn = true) {
   const who = macApp ? "Connected to gloss for Mac" : "Connected to gloss";
   const left = status.checks && !status.byok ? Math.max(0, status.checks.limit - status.checks.used) : null;
   const text = left === null ? who : `${who} · ${left} of ${status.checks.limit} checks left today`;
-  let note = "";
-  // Keys live in the Mac app now; the website key text is gone. Through the
-  // Mac app's own engine the keys are already there.
-  if (status.byok && !macApp) note = "AI needs gloss for Mac.";
-  else if (!status.aiEnabled) note = "Cloud checks are paused right now.";
+  const note = status.aiEnabled ? "" : "Cloud checks are paused right now.";
   return { text, note, openApp: false };
 }
 
@@ -102,8 +98,8 @@ export function checksLine(checks, editor = null) {
   if (!checks) return "";
   if (checks.isApp) return "The gloss editor checks your writing itself.";
   if (checks.globalOff) return "Writing checks are off in this browser.";
-  if (checks.offHere) return "gloss does not check text fields on this site.";
-  if (checks.pausedHere) return "Checks are paused on this site for a while. They turn back on by themselves.";
+  if (checks.offHere) return "Writing checks are off on this site in both the extension and the Mac app.";
+  if (checks.pausedHere) return "Writing checks are paused on this site in both the extension and the Mac app. They resume automatically.";
   if (["Ace", "Monaco", "CodeMirror"].includes(editor)) return "This kind of editor is not supported yet";
   return "Text fields are checked after you pause typing.";
 }

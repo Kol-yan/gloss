@@ -51,7 +51,9 @@ function secretFromExistingSources(options: KeyStoreOptions): Buffer | null {
     return createHash("sha256").update(fromEnv).digest();
   }
   const file = options.secretFilePath ?? keySecretPath();
-  return existsSync(file) ? createHash("sha256").update(readFileSync(file)).digest() : null;
+  // The path is only known at run time. Without the marks the build packs the whole source tree.
+  return existsSync(/*turbopackIgnore: true*/ file)
+    ? createHash("sha256").update(readFileSync(/*turbopackIgnore: true*/ file)).digest() : null;
 }
 
 function keyMetadata(

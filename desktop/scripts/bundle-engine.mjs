@@ -23,6 +23,13 @@ if (!(await exists(serverEntry))) {
   throw new Error("The Next.js standalone server is missing. Build the root app before staging the desktop engine.");
 }
 
+// One untraceable file path is enough for the build to copy the whole project, local files included.
+const expected = new Set([".next", "db", "node_modules", "package.json", "public", "server.js"]);
+const extra = (await readdir(standaloneDir)).filter((name) => !expected.has(name));
+if (extra.length > 0) {
+  throw new Error(`The standalone server contains files that must not ship: ${extra.join(", ")}. Look for the whole project tracing warning in the build output.`);
+}
+
 await rm(outputDir, { recursive: true, force: true });
 const runtimeDir = path.join(outputDir, "runtime");
 const stagedServerDir = path.join(outputDir, "server");
@@ -30,6 +37,9 @@ await mkdir(runtimeDir, { recursive: true });
 await cp(standaloneDir, stagedServerDir, { recursive: true });
 await cp(path.join(repoDir, ".next", "static"), path.join(stagedServerDir, ".next", "static"), { recursive: true });
 await cp(path.join(repoDir, "public"), path.join(stagedServerDir, "public"), { recursive: true });
+for (const notice of ["LICENSE", "THIRD_PARTY_NOTICES.md"]) {
+  await copyFile(path.join(repoDir, notice), path.join(outputDir, notice));
+}
 await stageNodeRuntime(runtimeDir, target);
 if (target.platform === "darwin") await signMacRuntime(runtimeDir, stagedServerDir);
 await writeFile(path.join(outputDir, "engine-version.txt"), `${nodeVersion}\n${await hashTree(stagedServerDir)}\n`, "utf8");

@@ -171,6 +171,15 @@ jobs:
           test "$short" = "${version%%-*}"
           test "$build" = "${GLOSS_BUILD:-$short}"
 
+      - name: Check the license files in the built app
+        env:
+          BUNDLE_DIR: src-tauri/target/${{ steps.target.outputs.rust_target }}/release/bundle
+        run: |
+          engine="$BUNDLE_DIR/macos/gloss.app/Contents/Resources/engine"
+          cmp ../LICENSE "$engine/LICENSE"
+          cmp ../THIRD_PARTY_NOTICES.md "$engine/THIRD_PARTY_NOTICES.md"
+          test -s "$engine/runtime/LICENSE"
+
       # A zip made with ditto keeps the bundle's permissions and signature.
       - name: Package the app
         working-directory: desktop/src-tauri/target/${{ steps.target.outputs.rust_target }}/release/bundle

@@ -8,10 +8,12 @@ describe("extension account lines", () => {
     expect(lines.note).toBe("");
   });
 
-  it("still points a remote own-key server to the Mac app", () => {
-    const lines = accountLines({ ok: true, byok: true, aiEnabled: true, origin: "https://gloss.li" });
+  it("does not point a remote own-key server to the Mac app", () => {
+    const status = { ok: true, byok: true, aiEnabled: true, origin: "https://gloss.example" };
+    const lines = accountLines(status);
     expect(lines.text).toBe("Connected to gloss");
-    expect(lines.note).toBe("AI needs gloss for Mac.");
+    expect(lines.note).toBe("");
+    expect(accountLines({ ...status, aiEnabled: false }).note).toBe("Cloud checks are paused right now.");
   });
 
   it("says what works without the Mac app and what needs it", () => {

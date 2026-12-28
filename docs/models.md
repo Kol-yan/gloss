@@ -192,25 +192,34 @@ The script reads keys from environment variables alone (`scripts/check-providers
 lists the names), sends one real request of each kind through gloss's own code,
 never prints a key and stops before a run could cost $0.045.
 
-## Fast tier: cleaning up dictation
+## Editing dictation
 
-The desktop **Dictate** action streams PCM audio through the server to the speech-to-text
-model. After a final transcript and normal provider close, the server calls
-`cleanDictationFinal` once and `openai/gpt-oss-120b` via OpenRouter tidies it.
-The web batch route `POST /api/speech/dictate` remains available:
+Live desktop dictation and `POST /api/speech/dictate` edit the finished transcript
+once. With your own keys, editing uses the Writing model and its fallback.
+An optional editing model replaces the Writing primary. Hosted dictation
+uses the configured fast tier.
 
-- It may add punctuation and capitals, remove fillers (*um*, *uh*, filler
-  *like*) and remove immediate repeats or restarts.
-- It must not change, add, reorder or translate words, even wrong ones. Later
-  checks have to see the learner's own English.
-- Code enforces this: `parseCleanup` rejects any output that contains a word
-  the speaker did not say, or says a word more often than it was spoken.
-- If the clean-up fails or is rejected, the raw transcript is inserted instead
-  (`cleaned: false`).
-- **Settings:** 2,048 output tokens, reasoning effort `minimal`, temperature 0.
-  It counts as one `proofread` operation.
-- Neither the audio nor the text is stored. Only the spending ledger records
-  the two calls.
+- **Clean** adds punctuation and capitals, removes speech disfluencies and
+  fixes clear recognition errors. It preserves the speaker's grammar and
+  wording. **Grammar** also corrects grammar. **Rephrase** can smooth awkward
+  wording while preserving meaning, facts and tone. **Custom** follows the
+  learner's own instructions and can translate, shorten or format the text.
+- `/api/ai-settings/dictation-editing` returns each mode's current instructions,
+  whether they were edited and its default where available. Each mode can be
+  edited or reset independently. Default instructions use the mode's text
+  checks. Edited instructions use the basic output checks and can translate,
+  shorten or format text. Custom needs instructions to be selected. One
+  request can save instructions and select a mode. Words relevant to the
+  transcript from the learner's Dictionary can guide spelling.
+- One deadline covers the primary and fallback. If editing is off, fails,
+  runs out of time or is rejected by the output guard, the transcript is
+  inserted as spoken.
+- The role reserves one `proofread` operation with a 2,048-token output limit,
+  temperature 0 and a hosted cost bound of $0.02.
+- With local dictation history on, the embedded engine keeps the original,
+  inserted text and editing level until the learner deletes them. Turning
+  history off stops new entries. Audio is discarded after transcription.
+  Hosted servers skip dictation history storage.
 
 ## Speech-to-text
 

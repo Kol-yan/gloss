@@ -16,6 +16,7 @@ import { getConfig, isEmbeddedLocalModeActive } from "../config";
 import { newId } from "../ids";
 import { jsonError, jsonOk, requestBodyErrorResponse } from "../http";
 import { getDb } from "../db";
+import { readDictationEditing } from "../dictation/settings";
 import { logModelFailure, transcribeWithRoute } from "./dispatch";
 import { fundingSource, resolveByokTextRoute, type ByokProvider, type CustomProviderRoute } from "./access";
 import { getModelDescriptor, getProviderDescriptor, MODEL_CATALOG, ZERO_RETENTION } from "./catalog";
@@ -70,6 +71,7 @@ const CheckRequest = z.object({
   task: z.enum(ALL_MODEL_TASKS),
   provider: z.string().max(32),
   model: z.string().max(160),
+  editing: z.boolean().optional(),
 }).strict();
 const KeyRequest = z.object({
   key: z.string().max(600),
@@ -128,9 +130,8 @@ export async function handleSaveChoice(request: Request, learner: Learner, optio
   return jsonOk(buildSettingsView(learner.id, options));
 }
 
-// One compatibility probe for the request's model, which must be the task's
-// saved primary or fallback: arbitrary provider/model pairs are refused, and
-// the new fallback gets checked the same way as the primary. It sends a
+// One compatibility probe for a saved primary, fallback, or dictation editing
+// model. The new fallback gets checked the same way as the primary. It sends a
 // single short structured-output request with the person's own key through
 // the existing budgeted adapter — full 2048-token output budget so reasoning
 // models can answer, no retry and no fallback. The choice is saved either
@@ -145,7 +146,10 @@ export async function handleCheckModel(
     return jsonOk<AiKeyResult>({ ok: false, message: KEY_BYOK_REQUIRED_MESSAGE });
   }
   const saved = choiceForTask(readModelPreferences(learner.id, db), body.task);
-  const matches = [saved.primary, saved.fallback].some((choice) =>
+  const choices = body.editing
+    ? body.task === "writing" ? [readDictationEditing(learner.id, db).model ?? saved.primary] : []
+    : [saved.primary, saved.fallback];
+  const matches = choices.some((choice) =>
     choice?.provider === body.provider && choice.model === body.model);
   if (!matches || !isKnownProvider(body.provider)) {
     return jsonError("invalid_request", 400, "Probe the task's saved model.");

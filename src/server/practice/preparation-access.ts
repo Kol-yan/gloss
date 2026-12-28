@@ -1,19 +1,24 @@
 import type { Learner } from "../auth/sessions";
-import { providerAccessForRequest, type ProviderAccess } from "../models/access";
+import { isAiEnabled } from "../budget";
+import { getConfig } from "../config";
+import { providerAccessForRequest, resolveTextRoute, type ProviderAccess } from "../models/access";
 import { ModelNotConfiguredError } from "../models/errors";
+import { PRACTICE_GENERATION_ROLE } from "../models/roles";
 import { logPracticeFailure } from "./log";
 
-// Preparation goes on after the response with the access this request brought.
-// A key that stays in the browser is not kept anywhere else: when the server
-// stops halfway, the unprepared words stay pending and the next poll, which
-// brings the key again, goes on with them. Without a key a round that can
-// already be played stays usable; only a round that cannot start fails.
-export function preparationAccess(learner: Learner, request: Request, playable: boolean): ProviderAccess | null {
+// Resolve only the access this request brings. A missing practice model lets
+// the round start with ready-made tasks and leaves later tasks unprepared.
+export function preparationAccess(learner: Learner, request: Request): ProviderAccess | null {
+  const config = getConfig();
+  if (!isAiEnabled({ config })) return null;
   try {
-    return providerAccessForRequest(learner, request);
+    const access = providerAccessForRequest(learner, request);
+    // Operator-funded access can exist on a server that has no provider key.
+    resolveTextRoute(access, config, PRACTICE_GENERATION_ROLE.tier);
+    return access;
   } catch (error) {
     logPracticeFailure("preparation_access", error);
-    if (playable && error instanceof ModelNotConfiguredError) return null;
+    if (error instanceof ModelNotConfiguredError) return null;
     throw error;
   }
 }

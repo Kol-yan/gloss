@@ -60,7 +60,7 @@ test("a key pasted on the website runs checks and practice, and is told apart fr
   await shot(page, "settings-key-not-working");
 
   await page.getByRole("button", { name: "Forget key" }).click();
-  await expect(page.getByText("Add your provider key to continue this workspace.")).toBeVisible();
+  await expect(page.getByText("Add a provider key for AI checks and feedback.")).toBeVisible();
   await shot(page, "settings-key-missing");
   await page.goto("/editor");
   await text.fill(SAMPLE_TEXT);
@@ -80,13 +80,15 @@ test("a key pasted on the website runs checks and practice, and is told apart fr
   }
 });
 
-test("practice asks for the key when a new round cannot start without it", async ({ page }) => {
+test("practice starts a ready-made round when the browser key is removed", async ({ page }) => {
   await page.goto("/settings");
   await page.getByLabel("Provider key").fill(KEY);
   await page.getByRole("button", { name: /my key|this key/ }).click();
   await page.getByRole("button", { name: "Forget key" }).click();
   await finishOnboardingSetup(page);
   await page.goto("/practice");
-  await expect(page.getByText("Practice needs your provider key.")).toBeVisible();
+  const session = page.getByRole("region", { name: "Practice session" });
+  await expect(session.getByRole("radiogroup", { name: "Choose one answer" })).toBeVisible();
+  await expect(page.getByText("Practice needs your provider key.")).toHaveCount(0);
   await shot(page, "practice-key-missing");
 });

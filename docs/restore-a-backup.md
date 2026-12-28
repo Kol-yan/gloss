@@ -28,9 +28,10 @@ the app data folder before the next successful open.
 The database copy keeps saved words, progress, practice history, dictionary
 entries and usage. A word deliberately saved before the copy can still be in
 that copy after the word is later deleted from the current database. The copy
-omits checked sentence text, checked and dismissed sentence memory, and the
-sentences used as examples for accepted corrections. A grammar rule and its
-progress remain; its example is regenerated after the next matching mistake.
+omits checked sentence text, checked and dismissed sentence memory, dictation
+transcripts and the sentences used as examples for accepted corrections.
+A grammar rule and its progress remain. Its example is regenerated after the
+next matching mistake.
 Before schema migration `0034`, provider-key records are removed from the copy
 because their encrypted value is required. In newer schemas the encrypted
 value is blanked. The provider keys themselves are in the macOS Keychain.

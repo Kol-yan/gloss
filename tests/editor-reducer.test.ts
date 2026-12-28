@@ -67,6 +67,18 @@ describe("rebaseSuggestions", () => {
 });
 
 describe("editorReducer", () => {
+  it("keeps dictated content out of independent writing without holding back following typing", () => {
+    const dictated = "We reached a compromise.";
+    const inserted = editorReducer(createDoc(), {
+      type: "edit", text: dictated, assisted: { start: 0, end: dictated.length },
+    });
+    const typed = editorReducer(inserted, { type: "edit", text: dictated + " I will confirm it." });
+    expect(typed.assisted).toEqual([{ start: 0, end: dictated.length }]);
+    const changed = editorReducer(typed, { type: "edit", text: typed.text.replace("reached", "found") });
+    expect(changed.assisted.map(({ start, end }) => changed.text.slice(start, end)))
+      .toEqual(["We found a compromise."]);
+  });
+
   it("drops suggestions that can no longer be applied when the text changes", () => {
     const doc = docWithBoth();
     const next = editorReducer(doc, { type: "edit", text: TEXT.replace("unfortunatelly", "sadly") });

@@ -1,13 +1,12 @@
-// The sidebar and the AI pages (Models, Providers, Usage) of the settings
-// window. General, Shortcuts and Block list are plain sections handled by
-// settings.ts.
+// The settings sidebar, AI pages, and model pickers.
 import { providersToLoad } from "./provider-load";
 import { aiApi, type AiProviderModelsView } from "./ai-api";
 import {
-  TASKS, failedAddKeyState, modelsHaveProblem, moreProviders, providerProblem, renderAddKey, renderModels, renderMore, renderOnboarding, renderOnboardingMore, renderProviders, renderUsage,
+  TASKS, esc, failedAddKeyState, modelsHaveProblem, moreProviders, providerProblem, renderAddKey, renderDictationModel, renderModels, renderMore, renderOnboarding, renderOnboardingMore, renderProviders, renderUsage,
   testResultKey, usageDetails, usesPreset, type AddKeyState, type ModelPlace, type ModelStatus, type ProviderProblem,
 } from "./ai-view";
 import { errorMessage, invoke, listen } from "./bridge";
+import { createDictationSettings } from "./dictation-settings";
 import { focusFallbackField } from "./fallback-field";
 import { versionDetails } from "./general-view";
 import { markSection } from "./section-dots";
@@ -16,14 +15,17 @@ import { dedupeModels, handlePickerKey, isPresetValue, nextBackupForPrimary, ord
   type PickerModel, type PickerPlacement, type PickerProviderState } from "./model-picker";
 import { fallbackTaskFromSettingsPage } from "../../src/shared/suggestions/ui/fallback-link";
 import { STATUS_GOOD_NEWS_MS } from "../../src/shared/suggestions/ui/status-line";
-import { isPresetModel, LOCAL_NO_KEY, LOCAL_PROVIDER, ownServerRetention, sameModelId, type AiSettingsView, type AiTask, type AiUsageView } from "../../src/shared/ai-settings";
+import { isPresetModel, LOCAL_NO_KEY, LOCAL_PROVIDER, ownServerRetention, sameModelId, type AiChoice, type AiSettingsView, type AiTask, type AiUsageView } from "../../src/shared/ai-settings";
+import type { DictationEditingResponse } from "../../src/shared/contracts";
 
-type Page = "general" | "shortcuts" | "dictionary" | "blocklist" | "models" | "providers" | "usage";
-const PAGES: readonly Page[] = ["general", "shortcuts", "dictionary", "blocklist", "models", "providers", "usage"];
+type Page = "general" | "shortcuts" | "dictation" | "dictionary" | "blocklist" | "models" | "providers" | "usage";
+const PAGES: readonly Page[] = ["general", "shortcuts", "dictation", "dictionary", "blocklist", "models", "providers", "usage"];
 const TEST_NOT_RUN = "The test could not run right now";
 const LOAD_FAILED = "Could not load your settings. Check that the server is running.";
 
-const root = document.getElementById("ai-root") as HTMLElement | null;
+const aiRoot = document.getElementById("ai-root");
+const dictationModels = document.getElementById("dictation-models");
+let root = aiRoot;
 const navButtons = Array.from(document.querySelectorAll<HTMLButtonElement>("[data-nav]"));
 const plainPages = Array.from(document.querySelectorAll<HTMLElement>("[data-page]"));
 
@@ -80,6 +82,21 @@ let settingsLoadRevision = 0;
 let dialog: { kind: "add"; state: AddKeyState } | { kind: "more"; group: "Dictation" | "Text" } | { kind: "more-all" } | null = null;
 let dialogReturn: { action: string; provider?: string; group?: string } | null = null;
 let loadError: string | null = null;
+let dictationEditing: Pick<DictationEditingResponse, "enabled" | "model" | "modelCheck"> | null = null;
+let editingModelSaving = false;
+let editingModelUnsaved: { choice: AiChoice | null } | null = null;
+const dictationSettings = dictationModels ? createDictationSettings({
+  onStateChange(state) {
+    dictationEditing = state;
+    if (page !== "dictation") return;
+    if (!state.enabled) closePickers();
+    render();
+  },
+}) : null;
+
+function modelTask(): AiTask {
+  return page === "dictation" ? "writing" : task;
+}
 
 // The first-launch keys step. Continue or finding an existing key records that
 // it has been seen; there is no previous desktop step to return to from here.
@@ -313,6 +330,7 @@ async function askForStep() {
     // A link that named a page came first: that page stays.
     if (linked) { render(); return; }
     onboarding = true;
+    root = aiRoot;
     document.body.classList.add("onboarding");
     for (const section of plainPages) section.hidden = true;
     render();
@@ -352,7 +370,7 @@ function hearOverview(overview: Overview) {
 
 // Reads the choices for the dots in the sidebar while another page is open.
 async function refreshSections() {
-  if (page === "models" || page === "providers" || onboarding) return;
+  if (page === "models" || page === "providers" || page === "dictation" || onboarding) return;
   const revision = ++settingsLoadRevision;
   try {
     const next = await aiApi.load();
@@ -365,7 +383,7 @@ async function refreshSections() {
 
 function recordTest(taskId: AiTask, key: string, place: ModelPlace, result: { ok: boolean; reason: string }) {
   testResults.set(testResultKey(taskId, key), result);
-  if (task !== taskId || modelStatus?.key !== key) return;
+  if (modelTask() !== taskId || modelStatus?.key !== key || modelStatus.kind !== "testing") return;
   modelStatus = result.ok ? { kind: "ok", key, place } : null;
   clearTimeout(worksTimer);
   if (result.ok) {
@@ -377,7 +395,8 @@ function recordTest(taskId: AiTask, key: string, place: ModelPlace, result: { ok
 
 // The same test again, from the row that said "Did not answer".
 async function retryModel(choice: { provider: string; model: string }, place: ModelPlace) {
-  const taskId = task;
+  const taskId = modelTask();
+  const sourcePage = page;
   const key = pickerKey(choice);
   // A voice model gloss knows is tested through its key, like the Test button.
   const viaKey = taskId === "dictation" && view?.tasks.dictation.models
@@ -387,12 +406,13 @@ async function retryModel(choice: { provider: string; model: string }, place: Mo
   let result: { ok: boolean; reason: string };
   try {
     const answer = await (viaKey ? aiApi.testKey(choice.provider, choice.model)
-      : aiApi.checkModel(taskId, choice.provider, choice.model));
+      : aiApi.checkModel(taskId, choice.provider, choice.model, sourcePage === "dictation"));
     result = { ok: answer.ok, reason: answer.ok ? "" : answer.message };
   } catch {
     result = { ok: false, reason: TEST_NOT_RUN };
   }
-  recordTest(taskId, key, place, result);
+  if (page === sourcePage) recordTest(taskId, key, place, result);
+  else testResults.set(testResultKey(taskId, key), result);
   render();
 }
 
@@ -400,7 +420,13 @@ function show(next: Page) {
   if (onboarding) return;
   if (next !== "models") ++settingsLoadRevision;
   if (next !== page) modelStatus = null;
+  if (next === "dictation" && page !== next) {
+    loadError = null;
+    closeDialog();
+    dialogReturn = null;
+  }
   page = next;
+  root = next === "dictation" ? dictationModels : aiRoot;
   menu = null;
   closePickers();
   for (const button of navButtons) {
@@ -409,9 +435,14 @@ function show(next: Page) {
     if (on) button.setAttribute("aria-current", "page"); else button.removeAttribute("aria-current");
   }
   for (const section of plainPages) section.hidden = section.dataset.page !== next;
-  if (root) root.hidden = plainPages.some((section) => section.dataset.page === next);
+  if (aiRoot) {
+    aiRoot.hidden = plainPages.some((section) => section.dataset.page === next);
+    if (next === "dictation") aiRoot.replaceChildren();
+  }
+  if (next !== "dictation") dictationModels?.replaceChildren();
   if (next === "usage") void refreshUsage();
-  if (next === "models" || next === "providers") void refresh();
+  if (next === "models" || next === "providers" || next === "dictation") void refresh();
+  if (next === "dictation" || next === "general") void dictationSettings?.load();
   render();
 }
 
@@ -469,7 +500,7 @@ async function refresh() {
   }
   render({ preserveDialogDraft: true });
   if (focusFallback) focusFallback = false;
-  if (nextView && page === "models") void loadProviderModelsForTask(nextView, task, revision);
+  if (nextView && (page === "models" || page === "dictation")) void loadProviderModelsForTask(nextView, modelTask(), revision);
 }
 
 function withProviderModels(base: AiSettingsView): AiSettingsView {
@@ -510,7 +541,7 @@ async function loadProviderModelsForTask(base: AiSettingsView, taskId: AiTask, r
       : result ? [] : [{ provider: provider.id, providerName: provider.name, state: "loading" as const }];
   });
   providerStatesByTask.set(taskId, states);
-  if (taskId === task) render();
+  if (taskId === modelTask()) render();
   await Promise.all(connected.filter((provider) => !results.has(provider.id)).map(async (provider) => {
     let result: AiProviderModelsView;
     try {
@@ -518,7 +549,7 @@ async function loadProviderModelsForTask(base: AiSettingsView, taskId: AiTask, r
     } catch {
       result = { status: "failed", models: [] };
     }
-    if (revision !== settingsLoadRevision || page !== "models" || task !== taskId) return;
+    if (revision !== settingsLoadRevision || (page !== "models" && page !== "dictation") || modelTask() !== taskId) return;
     results.set(provider.id, result);
     const remaining = connected.flatMap<PickerProviderState>((item) => {
       const current = results.get(item.id);
@@ -600,14 +631,24 @@ function render(options: { preserveDialogDraft?: boolean } = {}) {
   markSections();
   // The page then holds the reason itself; the line at the bottom of the
   // window would only repeat it.
-  document.body.classList.toggle("page-failed", loadError !== null && !root.hidden);
+  const modelRowVisible = page !== "dictation" || dictationEditing?.enabled === true;
+  document.body.classList.toggle("page-failed", loadError !== null && !root.hidden && modelRowVisible);
   if (onboarding) root.hidden = false;
   if (root.hidden) return;
   let html = "";
   if (onboarding && view) html = renderOnboarding(view, { menu, notes });
-  else if (loadError) html = `<p class="error" role="alert">${loadError}</p>`;
+  else if (loadError) html = `<p class="error" role="alert">${esc(loadError)}</p>`;
   else if (page === "usage") html = usage ? renderUsage(usage) : "";
   else if (!view) html = "";
+  else if (page === "dictation") {
+    if (dictationEditing) {
+      const status = editingModelUnsaved
+        ? { kind: "unsaved", key: "", place: "main", reason: "The editing model did not change." } as const : modelStatus;
+      html = renderDictationModel(view, dictationEditing.model, status, editingModelSaving, modelsOpen, pickerQuery,
+        { open: presetOpen, value: presetValue, error: presetError }, providerStatesByTask.get("writing") ?? [], testResults,
+        dictationEditing.modelCheck);
+    }
+  }
   else if (page === "models") {
     html = renderModels(view, task, modelStatus, fallbackOpen, modelsOpen, pickerQuery,
       presetOpen || presetValue || presetError ? { open: presetOpen, value: presetValue, error: presetError } : { open: false, value: "", error: null },
@@ -679,12 +720,42 @@ function submitPreset(kind: "main" | "fallback") {
   presetError = null;
   const choice = { provider: "openrouter", model: value };
   if (kind === "main") {
-    const backup = nextBackupForPrimary(view?.tasks[task]?.backup ?? null, choice);
-    void choose(choice, backup, '[data-action="toggle-models"]');
+    chooseMain(choice);
   } else {
     const primary = view?.tasks[task]?.selected;
     if (primary) void choose(primary, choice, "#ai-fallback");
   }
+}
+
+function chooseMain(choice: AiChoice | null) {
+  if (page === "dictation") {
+    void chooseEditingModel(choice);
+  } else if (choice) {
+    const backup = nextBackupForPrimary(view?.tasks[task]?.backup ?? null, choice);
+    void choose(choice, backup, '[data-action="toggle-models"]');
+  }
+}
+
+async function chooseEditingModel(choice: AiChoice | null) {
+  if (!dictationSettings || !dictationEditing || editingModelSaving) return;
+  const previous = dictationEditing.model;
+  const changed = (previous ? pickerKey(previous) : "") !== (choice ? pickerKey(choice) : "");
+  closePickers();
+  editingModelSaving = changed;
+  editingModelUnsaved = null;
+  modelStatus = null;
+  focusTrigger = '[data-action="toggle-models"]';
+  render();
+  if (!changed) return;
+
+  const saved = await dictationSettings.saveModel(choice);
+  editingModelSaving = false;
+  if (!saved) editingModelUnsaved = { choice };
+  if (page === "dictation") render();
+  if (!saved || !choice || page !== "dictation" || !dictationEditing.enabled) return;
+  const data = view?.tasks.writing;
+  const chosen = (data?.allModels ?? data?.models)?.find((model) => pickerKey(model) === pickerKey(choice));
+  if (!chosen || chosen.checked === false) void retryModel(choice, "main");
 }
 
 async function choose(primary: { provider: string; model: string },
@@ -915,6 +986,7 @@ function onClick(event: Event) {
       render();
       break;
     case "toggle-models":
+      if (page === "dictation" && editingModelSaving) break;
       fallbackOpen = false;
       modelsOpen = !modelsOpen;
       pickerQuery = "";
@@ -925,9 +997,7 @@ function onClick(event: Event) {
       render();
       break;
     case "pick-model": {
-      const primary = choiceFrom(target.dataset.choice);
-      const backup = nextBackupForPrimary(view?.tasks[task]?.backup ?? null, primary ?? { provider: "", model: "" });
-      if (primary) void choose(primary, backup, '[data-action="toggle-models"]');
+      chooseMain(choiceFrom(target.dataset.choice));
       break;
     }
     case "set-fallback": {
@@ -943,9 +1013,10 @@ function onClick(event: Event) {
       render();
       break;
     case "retry-provider": {
-      const results = providerModelsByTask.get(task);
+      const taskId = modelTask();
+      const results = providerModelsByTask.get(taskId);
       if (provider) results?.delete(provider);
-      if (modelBaseView) void loadProviderModelsForTask(modelBaseView, task, settingsLoadRevision);
+      if (modelBaseView) void loadProviderModelsForTask(modelBaseView, taskId, settingsLoadRevision);
       break;
     }
     case "toggle-preset": {
@@ -983,7 +1054,9 @@ function onClick(event: Event) {
       break;
     }
     case "retry-save":
-      if (unsavedChoice) void choose(unsavedChoice.primary, unsavedChoice.backup);
+      if (page === "dictation") {
+        if (editingModelUnsaved) void chooseEditingModel(editingModelUnsaved.choice);
+      } else if (unsavedChoice) void choose(unsavedChoice.primary, unsavedChoice.backup);
       break;
     case "copy-usage": void copyUsage(target); break;
     case "go": show(pageAttr as Page); break;
@@ -1076,13 +1149,14 @@ function onClick(event: Event) {
   }
 }
 
-if (root) {
-  root.addEventListener("click", onClick);
-  root.addEventListener("submit", (event) => {
+for (const host of [aiRoot, dictationModels]) {
+  if (!host) continue;
+  host.addEventListener("click", onClick);
+  host.addEventListener("submit", (event) => {
     event.preventDefault();
     void submitKey(event.target as HTMLFormElement);
   });
-  root.addEventListener("input", (event) => {
+  host.addEventListener("input", (event) => {
     const presetBox = (event.target as HTMLElement).closest<HTMLInputElement>(".preset-input");
     if (presetBox) {
       presetValue = presetBox.value;
@@ -1093,7 +1167,7 @@ if (root) {
       return;
     }
     if ((event.target as HTMLElement).id === "ai-address") {
-      const keeps = root.querySelector("#ai-keeps");
+      const keeps = host.querySelector("#ai-keeps");
       if (keeps) keeps.textContent = ownServerRetention((event.target as HTMLInputElement).value);
       return;
     }
@@ -1105,7 +1179,7 @@ if (root) {
     focusSearch = box.closest("#ai-fallback-picker") ? "fallback" : "main";
     render();
   });
-  root.addEventListener("keydown", (event) => {
+  host.addEventListener("keydown", (event) => {
     if (dialog && event.key === "Escape") {
       const visibleTip = document.querySelector<HTMLElement>(".q:hover .tb:not([hidden]), .q:focus .tb:not([hidden])");
       // Let the document tooltip handler hide its own content and preserve the
@@ -1124,7 +1198,7 @@ if (root) {
     }
     const taskTab = (event.target as HTMLElement).closest<HTMLButtonElement>('[role="tab"][data-action="task"]');
     if (taskTab && ["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) {
-      const taskTabs = Array.from(root.querySelectorAll<HTMLButtonElement>('[role="tab"][data-action="task"]'));
+      const taskTabs = Array.from(host.querySelectorAll<HTMLButtonElement>('[role="tab"][data-action="task"]'));
       const index = taskTabs.indexOf(taskTab);
       const next = event.key === "Home" ? 0 : event.key === "End" ? taskTabs.length - 1
         : (index + (event.key === "ArrowRight" ? 1 : taskTabs.length - 1)) % taskTabs.length;
@@ -1140,7 +1214,7 @@ if (root) {
       presetOpen = false;
       presetError = null;
       render();
-      root.querySelector<HTMLElement>('[data-action="toggle-preset"]')?.focus();
+      host.querySelector<HTMLElement>('[data-action="toggle-preset"]')?.focus();
       return;
     }
     // The pasted preset saves on Enter and closes on Escape; an invalid
@@ -1171,8 +1245,7 @@ if (root) {
         event.preventDefault();
         const picked = choiceFrom(options[action.active]);
         if (kind === "main") {
-          const backup = nextBackupForPrimary(view?.tasks[task]?.backup ?? null, picked ?? { provider: "", model: "" });
-          if (picked) void choose(picked, backup, '[data-action="toggle-models"]');
+          chooseMain(picked);
         } else {
           const primary = view?.tasks[task]?.selected;
           if (primary) void choose(primary, picked, "#ai-fallback");
@@ -1184,7 +1257,7 @@ if (root) {
         const wasMain = modelsOpen;
         closePickers();
         render();
-        root.querySelector<HTMLElement>(wasMain ? '[data-action="toggle-models"]' : "#ai-fallback")?.focus();
+        host.querySelector<HTMLElement>(wasMain ? '[data-action="toggle-models"]' : "#ai-fallback")?.focus();
         return;
       }
       if (event.key === "Enter") event.preventDefault();
@@ -1197,12 +1270,12 @@ if (root) {
       const wasMain = pickerOption.dataset.action === "pick-model";
       closePickers();
       render();
-      root.querySelector<HTMLElement>(wasMain ? '[data-action="toggle-models"]' : "#ai-fallback")?.focus();
+      host.querySelector<HTMLElement>(wasMain ? '[data-action="toggle-models"]' : "#ai-fallback")?.focus();
       return;
     }
     if (pickerOption && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
       event.preventDefault();
-      const choices = Array.from(root.querySelectorAll<HTMLElement>('[data-action="pick-model"], [data-action="set-fallback"]'));
+      const choices = Array.from(host.querySelectorAll<HTMLElement>('[data-action="pick-model"], [data-action="set-fallback"]'));
       const index = choices.indexOf(pickerOption);
       choices[(index + (event.key === "ArrowDown" ? 1 : choices.length - 1)) % choices.length]?.focus();
       return;
@@ -1211,7 +1284,7 @@ if (root) {
       const wasMain = modelsOpen;
       closePickers();
       render();
-      root.querySelector<HTMLElement>(wasMain ? '[data-action="toggle-models"]' : "#ai-fallback")?.focus();
+      host.querySelector<HTMLElement>(wasMain ? '[data-action="toggle-models"]' : "#ai-fallback")?.focus();
       return;
     }
     if (event.key === "Escape" && (event.target as HTMLElement).closest(".model-picker")) {
@@ -1219,7 +1292,7 @@ if (root) {
       const wasMain = modelsOpen;
       closePickers();
       render();
-      root.querySelector<HTMLElement>(wasMain ? '[data-action="toggle-models"]' : "#ai-fallback")?.focus();
+      host.querySelector<HTMLElement>(wasMain ? '[data-action="toggle-models"]' : "#ai-fallback")?.focus();
       return;
     }
     const menuWrap = menu ? (event.target as HTMLElement).closest<HTMLElement>(".menu-wrap") : null;
@@ -1228,7 +1301,7 @@ if (root) {
       const provider = menu;
       menu = null;
       render();
-      Array.from(root.querySelectorAll<HTMLElement>('[data-action="menu"]'))
+      Array.from(host.querySelectorAll<HTMLElement>('[data-action="menu"]'))
         .find((item) => item.dataset.provider === provider)?.focus();
       return;
     }
@@ -1243,7 +1316,7 @@ if (root) {
     const row = (event.target as HTMLElement).closest<HTMLElement>("[data-action=choose]");
     // The models are one Tab stop. Arrows only move focus: choosing one saves it.
     if (row && row === event.target && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
-      const rows = Array.from(root.querySelectorAll<HTMLElement>("#ai-model-card [data-action=choose]"));
+      const rows = Array.from(host.querySelectorAll<HTMLElement>("#ai-model-card [data-action=choose]"));
       const next = rows[(rows.indexOf(row) + (event.key === "ArrowDown" ? 1 : rows.length - 1)) % rows.length];
       event.preventDefault();
       for (const item of rows) item.tabIndex = item === next ? 0 : -1;
@@ -1288,7 +1361,9 @@ void invoke<Overview>("get_overview").then(hearOverview).catch(() => {});
 void listen<Overview>("overview", hearOverview).catch(() => {});
 // Coming back to the window shows what changed while it was behind.
 window.addEventListener("focus", () => {
-  void refreshSections();
+  if (page === "dictation" || page === "general") void dictationSettings?.load();
+  if (page === "dictation") void refresh();
+  else void refreshSections();
   void invoke<Overview>("get_overview").then(hearOverview).catch(() => {});
 });
 
@@ -1317,7 +1392,8 @@ void invoke<string | null>("take_pending_settings_page").then(openLinkedPage).ca
 // The window can be open before the server answers: load what is on screen.
 void listen<null>("engine-ready", () => {
   void startStep();
-  if (page === "models" || page === "providers") void refresh();
+  if (page === "dictation" || page === "general") void dictationSettings?.load();
+  if (page === "models" || page === "providers" || page === "dictation") void refresh();
   else {
     if (page === "usage") void refreshUsage();
     void refreshSections();
