@@ -1,5 +1,7 @@
 // After shots and geometry checks for the new settings screens.
-// Run: npx tsx tests/desktop-settings-shots.ts --out=<dir> [--prefix=S-after-] [--only=<state,...>] [--scheme=dark] [--width=920|390]
+// Run: npx tsx tests/desktop-settings-shots.ts --out=<dir> [--prefix=S-after-] [--only=<state,...>] [--scheme=dark] [--width=920|390] [--scrollbars] [--webkit]
+// --webkit is the engine of the Mac window; with --scrollbars it draws scroll
+// bars that take room, which is where a list can scroll sideways.
 import fs from "node:fs/promises";
 import http from "node:http";
 import os from "node:os";
@@ -8,16 +10,19 @@ import path from "node:path";
 import { createRequire } from "node:module";
 import { PROVIDER_CATALOG } from "../src/server/models/catalog";
 import { ownServerRetention } from "../src/shared/ai-settings";
+import { resolveDictationMode } from "../src/server/dictation/cleanup-guard";
 const require = createRequire(import.meta.url);
 const REPO = process.cwd();
 
-interface Args { out: string; prefix: string; only: Set<string> | null; scheme: "light" | "dark"; width: number | null }
+interface Args { out: string; prefix: string; only: Set<string> | null; scheme: "light" | "dark"; width: number | null; scrollbars: boolean; webkit: boolean }
 function parseArgs(): Args {
-  const out = { out: "", prefix: "S-after-", only: null as Set<string> | null, scheme: "light" as "light" | "dark", width: null as number | null };
+  const out = { out: "", prefix: "S-after-", only: null as Set<string> | null, scheme: "light" as "light" | "dark", width: null as number | null, scrollbars: false, webkit: false };
   for (const a of process.argv.slice(2)) {
     if (a.startsWith("--out=")) out.out = a.slice(6);
     else if (a.startsWith("--prefix=")) out.prefix = a.slice(9);
     else if (a === "--scheme=dark") out.scheme = "dark";
+    else if (a === "--scrollbars") out.scrollbars = true;
+    else if (a === "--webkit") out.webkit = true;
     else if (a.startsWith("--width=")) out.width = Number(a.slice(8));
     else if (a.startsWith("--only=")) out.only = new Set(a.slice(7).split(",").filter(Boolean));
   }
@@ -57,6 +62,7 @@ const FILL = ${JSON.stringify(FILL)};
 const FILLM = ${JSON.stringify(FILLM)};
 const POLICY = ${JSON.stringify(POLICY)};
 const OWN_SERVER = ${JSON.stringify(ownServerRetention(""))};
+const DICTATION_DEFAULTS = ${JSON.stringify(Object.fromEntries((["clean", "grammar", "rephrase"] as const).map((id) => [id, resolveDictationMode(id).defaultText])))};
 function buildFixtures(fix) {
   const mk = (provider, providerName, model, name, o) => Object.assign(
     { provider, providerName, model, name, recommended: false, phrase: "", tooltip: "", preview: false, mode: null }, o || {});
@@ -151,7 +157,8 @@ async function main(): Promise<void> {
   const args = parseArgs();
   await fs.mkdir(args.out, { recursive: true });
   const { build } = require(path.join(REPO, "node_modules/esbuild"));
-  const { chromium } = require(path.join(REPO, "node_modules/playwright"));
+  const playwright = require(path.join(REPO, "node_modules/playwright"));
+  const engine = args.webkit ? playwright.webkit : playwright.chromium;
   const temp = await fs.mkdtemp(path.join(os.tmpdir(), "gloss-settings-shots-"));
   const profile = await fs.mkdtemp(path.join(os.tmpdir(), "gloss-settings-shots-profile-"));
   let context: import("playwright").BrowserContext | undefined;
@@ -195,8 +202,8 @@ async function main(): Promise<void> {
       if (i === 19) throw new Error("no port above 3600 after 20 tries");
     }
     const base = "http://127.0.0.1:" + port + "/";
-    context = await chromium.launchPersistentContext(profile, {
-      headless: true, colorScheme: args.scheme, viewport: { width: 920, height: 680 }, deviceScaleFactor: 1,
+    context = await engine.launchPersistentContext(profile, {
+      headless: true, colorScheme: args.scheme, ignoreDefaultArgs: args.scrollbars && !args.webkit ? ["--hide-scrollbars"] : [], viewport: { width: 920, height: 680 }, deviceScaleFactor: 1,
     });
     await context!.route("**/*", (route) =>
       route.request().url().startsWith(base) ? route.continue() : route.abort());
@@ -308,6 +315,14 @@ async function main(): Promise<void> {
           } else {
             out.microphone = vis("#microphone-allowed") && !vis("#microphone-problem") && !vis("#microphone") ? "allowed" : "fail:allowed";
           }
+        }
+        // No list of models scrolls sideways.
+        out.noSideScroll = Array.from(document.querySelectorAll(".model-list, .model-picker, .content"))
+          .every((el) => el.scrollWidth <= el.clientWidth + 1) ? true : "fail";
+        // A default prompt shows whole when the window allows it.
+        if (/^dictation-prompt/.test(state) && window.innerHeight >= 680 && window.innerWidth >= 900) {
+          const field = document.querySelector("#dictation-prompt-text");
+          out.promptWhole = field.scrollHeight <= field.clientHeight + 1 ? true : "fail:" + field.scrollHeight + "/" + field.clientHeight;
         }
         // An open explanation shows all of its words; a problem never covers
         // the words beside it.
@@ -448,6 +463,12 @@ async function main(): Promise<void> {
         if (command === "ai_settings_request") {
           if (fix.newerData) throw fix.newerData;
           const method = a.method, reqPath = a.path, body = a.body ? JSON.parse(a.body) : null;
+          if (reqPath === "/api/ai-settings/dictation-editing") {
+            const modes = ["clean", "grammar", "rephrase"].map((id) => ({ id, text: DICTATION_DEFAULTS[id], changed: false, defaultText: DICTATION_DEFAULTS[id] }));
+            if (method === "PUT" && body.level) fix.level = body.level;
+            return JSON.stringify({ enabled: true, model: null, level: fix.level || "clean", keepHistory: true,
+              modes: modes.concat({ id: "custom", text: "", changed: false, defaultText: null }) });
+          }
           if (reqPath === "/api/ai-settings/check-languages") {
             if (method === "PUT") fix.languages = body.languages;
             return JSON.stringify({ languages: fix.languages || ["en"] });
@@ -504,8 +525,9 @@ async function main(): Promise<void> {
       "picker-open", "picker-scrolled", "picker-search", "picker-search-empty", "picker-long-name",
       "picker-loading", "picker-failed", "picker-preset-row", "picker-preset-field", "picker-preset-error",
       "picker-dictation", "fallback-set", "fallback-open", "fallback-tip", "fallback-needs-provider", "models-empty", "models-tab-keyboard-focus",
-      "general", "general-languages", "general-languages-all", "general-languages-tip", "general-language-focused", "general-accessibility-off", "general-access-some", "general-access-tip", "general-microphone-off", "general-microphone-not-asked", "general-advanced", "general-forget", "general-forget-confirm", "general-extension-reconnecting", "general-extension-none", "general-advanced-tip", "general-tip",
+      "general", "general-languages", "general-languages-all", "general-languages-tip", "general-language-focused", "general-advanced-bottom", "general-accessibility-off", "general-access-some", "general-access-tip", "general-microphone-off", "general-microphone-not-asked", "general-advanced", "general-forget", "general-forget-confirm", "general-extension-reconnecting", "general-extension-none", "general-advanced-tip", "general-tip",
       "general-newer-data", "models-newer-data",
+      "dictation-page", "dictation-editing-picker", "dictation-editing-picker-long", "dictation-prompt-clean", "dictation-prompt-grammar", "dictation-prompt-rephrase",
       "general-new-version", "general-updates-off", "general-updates-tip", "general-help-failed", "general-login-on", "general-login-blocked", "general-login-refused", "general-login-unavailable", "general-logs-tip",
       "usage", "usage-all-priced", "usage-no-price", "usage-empty", "usage-one-provider", "usage-own-server", "usage-large-sums",
       "usage-old-engine", "usage-copied", "providers",
@@ -574,6 +596,7 @@ async function main(): Promise<void> {
           await page.reload();
           // The sidebar foot (with #version) hides at narrow widths; attach is enough.
           await page.locator("#version").waitFor({ state: "attached", timeout: 15000 });
+          if (args.webkit && args.scrollbars) await page.addStyleTag({ content: "::-webkit-scrollbar{width:15px;height:15px}::-webkit-scrollbar-thumb{background:#888}" });
           await interact(page, state);
           await page.waitForTimeout(250);
           const checks = await page.evaluate((s) => (window as unknown as { __shotChecks: (st: string) => Record<string, unknown> }).__shotChecks(s), state);
@@ -622,6 +645,30 @@ async function interact(page: import("playwright").Page, state: string): Promise
       await page.locator('[data-nav="providers"]').click();
       await page.locator(".prow").first().waitFor();
       break;
+    case "dictation-page":
+      await page.locator('[data-nav="dictation"]').click();
+      await page.locator("#dictation-editing-details").waitFor();
+      await page.locator("#ai-model-card").waitFor();
+      break;
+    case "dictation-editing-picker":
+    case "dictation-editing-picker-long":
+      await page.locator('[data-nav="dictation"]').click();
+      await page.locator("#ai-model-card .fallback-trigger").click();
+      await page.locator("#ai-model-picker").waitFor();
+      if (state.endsWith("long")) await page.locator("#ai-model-picker .model-search").fill("qwen3");
+      await page.waitForTimeout(150);
+      break;
+    case "dictation-prompt-clean":
+    case "dictation-prompt-grammar":
+    case "dictation-prompt-rephrase": {
+      const level = state.split("-").at(-1)!;
+      await page.locator('[data-nav="dictation"]').click();
+      await page.locator("#dictation-editing-details").waitFor();
+      if (level !== "clean") await page.locator(`.dictation-levels label:has(input[value="${level}"])`).click();
+      await page.locator("#dictation-edit-prompt").click();
+      await page.locator("#dictation-prompt-text").waitFor();
+      break;
+    }
     case "providers-more-dialog-focus":
       await page.locator('[data-nav="providers"]').click();
       await page.locator('[data-action="more"][data-group="Text"]').click();
@@ -697,6 +744,11 @@ async function interact(page: import("playwright").Page, state: string): Promise
         const focused = await page.evaluate(() => document.activeElement?.getAttribute("aria-label"));
         if (focused !== "Remove Terminal") throw new Error(`expected next removal to keep focus, got ${focused}`);
       }
+      break;
+    case "general-advanced-bottom":
+      await page.locator('[data-nav="general"]').click();
+      await page.locator("#advanced summary").click();
+      await page.locator("#show-logs").scrollIntoViewIfNeeded();
       break;
     case "general-language-focused":
       await page.locator('[data-nav="general"]').click();

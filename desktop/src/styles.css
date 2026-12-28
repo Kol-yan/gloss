@@ -2127,7 +2127,10 @@ html:has(body.dictation-island) {
   position: relative;
   flex: 1 1 auto;
   min-height: 0;
-  overflow-y: auto;
+  /* Always a scroll box: with visible scroll bars, "auto" adds one after the
+     rows are laid out, and WebKit keeps them full width, which scrolls
+     sideways. */
+  overflow-y: scroll;
   border-top: 1px solid var(--line-soft);
 }
 

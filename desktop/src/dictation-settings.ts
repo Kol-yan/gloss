@@ -215,6 +215,12 @@ export function createDictationSettings(options: DictationSettingsOptions = {}):
     discardConfirmation.hidden = true;
   }
 
+  // The field is as tall as its text, up to the room the window has (CSS).
+  function fitPromptField() {
+    promptText.style.height = "auto";
+    promptText.style.height = `${promptText.scrollHeight + promptText.offsetHeight - promptText.clientHeight}px`;
+  }
+
   function focusPromptStart() {
     promptText.focus();
     promptText.setSelectionRange(0, 0);
@@ -256,12 +262,12 @@ export function createDictationSettings(options: DictationSettingsOptions = {}):
     promptReturnFocus = returnFocus;
     promptTitle.textContent = `${MODE_LABELS[id]} prompt`;
     promptText.value = text;
-    promptDialog.classList.toggle("has-long-prompt", text.length > 850);
     promptProblem.textContent = "";
     promptReset.hidden = promptDefault === null;
     hideDiscardConfirmation();
     syncPromptButtons();
     promptDialog.showModal();
+    fitPromptField();
     focusPromptStart();
   }
 
@@ -342,6 +348,7 @@ export function createDictationSettings(options: DictationSettingsOptions = {}):
   promptReset.addEventListener("click", () => {
     if (promptSaving || promptDefault === null) return;
     promptText.value = promptDefault;
+    fitPromptField();
     promptProblem.textContent = "";
     syncPromptButtons();
     focusPromptStart();

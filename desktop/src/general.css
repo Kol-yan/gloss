@@ -533,7 +533,7 @@
   box-sizing: border-box;
   width: 100%;
   min-height: 190px;
-  max-height: min(58vh, 640px);
+  max-height: min(62vh, 640px);
   resize: vertical;
   padding: 12px 14px;
   border: 1px solid var(--line);
@@ -548,10 +548,6 @@
 .settings #dictation-prompt-text:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
-}
-
-.settings .has-long-prompt #dictation-prompt-text {
-  height: 342px;
 }
 
 .settings .dictation-prompt-problem {
