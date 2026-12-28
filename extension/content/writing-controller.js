@@ -39,7 +39,7 @@
   // finding every sentence again after each letter would slow the letter.
   const LONG_TEXT = 6000;
   // Always present in the packaged platform: no legacy automatic fallback.
-  const { CHECK_PAUSE_MS, UNFINISHED_PAUSE_MS, sentenceReady } = G;
+  const { CHECK_PAUSE_MS, MAX_CHECKS_IN_FLIGHT, UNFINISHED_PAUSE_MS, sentenceReady } = G;
   const MAX_REMOTE_SENTENCES = 8;
   // How long the window offers one Undo after an Accept, a Dismiss or a whole
   // "Fix all".
@@ -524,7 +524,11 @@
 
   // Exact sentence answers last as long as the confirmed page identity.
   let checkPausedUntil = 0;
-  let checkingField = null;
+  // Checks on their way. Each keeps its field and the fixes written while it
+  // was out: its answer is moved through them, so a corrected sentence needs no
+  // request of its own.
+  const flights = new Set();
+  const beingChecked = (state) => [...flights].some((flight) => flight.state === state);
   let batchEpoch = 0;
   // Text epoch from /api/me (status answers) or a 409 texts_forgotten. Every
   // cloud request carries it as its intent epoch; an increase drops every
@@ -703,7 +707,7 @@
 
   function dropCheckSessions(preserveEdit = false, keepDismissals = preserveEdit) {
     checkPausedUntil = 0;
-    checkingField = null;
+    flights.clear();
     batchEpoch += 1;
     for (const state of fields.values()) {
       state.checkSession.reset({ keepDismissals });
@@ -732,15 +736,17 @@
     if (!state || state !== active || !fieldStillValid(state)) return;
     if (changed) {
       state.editedAt = Date.now();
+      // The caret and the sentences of a long text are looked up at rest only.
       state.checkDue = state.editedAt + CHECK_PAUSE_MS;
       if (typingInLongText(state)) {
         clearManagedTimeout(state.checkTimer);
         return;
       }
+      state.checkDue = state.editedAt + G.firstPause(state.text, F.selectionOffset(state.field, state.snapshot));
     }
     if (state.checkDue === undefined) return;
     clearManagedTimeout(state.checkTimer);
-    if (checkingField || !identityFresh || !identity || state.personalKey !== identityKey(identity)) return;
+    if (flights.size >= MAX_CHECKS_IN_FLIGHT || !identityFresh || !identity || state.personalKey !== identityKey(identity)) return;
     applySessionResults(state);
     if (!state.checkSession.pending(state.text, (sentence) => mayLeave(state, sentence)).length) {
       state.checkDue = undefined;
@@ -844,7 +850,7 @@
   }
 
   async function runAutoCheck(state) {
-    if (checkingField || state !== active || !identityFresh || !identity || !fieldStillValid(state)) return;
+    if (flights.size >= MAX_CHECKS_IN_FLIGHT || state !== active || !identityFresh || !identity || !fieldStillValid(state)) return;
     if (readCurrent(state, true)?.text !== state.text) return;
     const explicit = state.explicitCheck;
     const dueAtSend = state.checkDue;
@@ -852,29 +858,34 @@
     const now = Date.now();
     const idle = state.editedAt === null ? UNFINISHED_PAUSE_MS : now - state.editedAt;
     const permitted = (sentence) => mayLeave(state, sentence);
+    const ready = G.mayLeaveNow(state.text, caret, idle);
     const batch = state.checkSession.take(state.text, (_text, _occurrence, sentence) =>
-      permitted(sentence) && (explicit || sentenceReady(sentence, caret, idle, state.text)));
+      permitted(sentence) && (explicit || ready(sentence)));
     if (!batch) {
-      const pending = state.checkSession.pending(state.text, permitted);
-      if (!explicit && state.editedAt !== null && idle < UNFINISHED_PAUSE_MS && pending.length) {
-        state.checkDue = state.editedAt + UNFINISHED_PAUSE_MS;
+      const pause = explicit || state.editedAt === null ? null
+        : G.nextPause(state.text, caret, idle, state.checkSession.pending(state.text, permitted));
+      if (pause !== null) {
+        state.checkDue = state.editedAt + pause;
         scheduleAutoCheck(state);
         return;
       }
+      // The answer on its way looks again for what is left to send.
+      if (beingChecked(state)) return;
       state.checkDue = undefined;
       state.explicitCheck = false;
       return;
     }
     const intent = intentFor(explicit ? "explicit" : textEpoch > 0 ? "human-edit" : "automatic");
-    checkingField = state;
-    // Fixes written while this request is out: its answer is moved through
-    // them, so the corrected sentence needs no request of its own.
-    const written = state.writtenWhileChecking = [];
+    const flight = { state, written: [] };
+    const { written } = flight;
+    flights.add(flight);
     state.recheckOnConnect = false;
     const epoch = batchEpoch;
     const expected = { learnerId: identity.learnerId, origin: identity.origin };
     const currentSession = () => batchEpoch === epoch && sameIdentity(identity, expected);
     requestRender();
+    // Another sentence may leave beside this one, or after its own pause.
+    scheduleAutoCheck(state);
 
     let answer;
     try {
@@ -885,8 +896,8 @@
     } catch {
       answer = EMPTY();
     }
+    flights.delete(flight);
     if (!currentSession()) return;
-    checkingField = null;
     if (answer?.error === "texts_forgotten" || (Number.isSafeInteger(answer?.textEpoch) && answer.textEpoch > textEpoch)) {
       // The scope moved on: drop every cloud answer at once and adopt the epoch.
       observeTextEpoch(answer);
@@ -1915,7 +1926,7 @@
       dismissedSuggestions,
       dismissedAll,
       showDismissed: identityFresh && state.showDismissed,
-      scanning: state.localStatus === "pending" || (identityFresh && checkingField === state && state.checkSession.pending(state.text, (sentence) => mayLeave(state, sentence)).length > 0),
+      scanning: state.localStatus === "pending" || (identityFresh && beingChecked(state) && state.checkSession.pending(state.text, (sentence) => mayLeave(state, sentence)).length > 0),
       lastAction,
       waiting: unanswered === "waiting" && !statusLine,
       notChecked: statusLine?.reason ?? (unanswered === "signed_out" ? G.statusLineFor?.({ kind: "signed_out" })?.reason
@@ -1989,7 +2000,7 @@
     if (state.checkError === "ai_disabled") return null;
     const open = state.checkSession.pending(state.text, (sentence) => sentenceReady(sentence, null, 0));
     if (!open.length) return null;
-    if (state.checkDue !== undefined || checkingField === state) return "waiting";
+    if (state.checkDue !== undefined || beingChecked(state)) return "waiting";
     const own = (sentence) => state.editedSentences.has(sentence.text);
     return G.splitSentences(state.text).some(own) && !open.some((range) => own({ text: state.text.slice(range.start, range.end) }))
       ? "changes_only" : "untouched";
@@ -1998,7 +2009,7 @@
   // Sentences whose AI check is running right now: a dashed grey underline
   // and a card that says the sentence is being checked.
   function checkingSentences(state) {
-    if (!identityFresh || !identity || checkingField !== state || checkPausedUntil > Date.now()) return [];
+    if (!identityFresh || !identity || !beingChecked(state) || checkPausedUntil > Date.now()) return [];
     return state.checkSession.pending(state.text, (sentence) => mayLeave(state, sentence)).map(({ start, end }) => ({
       id: `checking:${start}:${end}`, checking: true, start, end, original: state.text.slice(start, end),
     }));
@@ -2465,7 +2476,7 @@
   // and authorized source sentences so the engine can derive the same answer.
   function deriveAndPostApplied(state, beforeText, afterText, edits, { post = "never", contextToken = null } = {}) {
     let derived = false;
-    if (checkingField === state) state.writtenWhileChecking?.push({ before: beforeText, after: afterText, edits });
+    for (const flight of flights) if (flight.state === state) flight.written.push({ before: beforeText, after: afterText, edits });
     try { derived = state.checkSession.derive?.(beforeText, afterText, edits) === true; } catch { derived = false; }
     if (derived) applySessionResults(state);
     if (post !== "never") postAppliedFixes(state, beforeText, edits, { requireKnown: post === "known", contextToken });

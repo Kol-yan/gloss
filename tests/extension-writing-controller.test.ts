@@ -270,17 +270,15 @@ describe("active writing controller", () => {
     expect(suggested.messages.some((message) => message.type === "own-use")).toBe(false);
   });
 
-  it("checks other sentences after the short pause and holds the unfinished caret sentence for the longer one", async () => {
+  it("checks finished sentences at once while the next is written, and holds the unfinished one for its pause", async () => {
     const h = harness();
     const input = h.field("");
     await h.flush();
     h.change(input, "First sentence here. Second sentence here. Third sentence here");
-    await h.advance(CHECK_PAUSE_MS - 1);
-    expect(h.messages.filter((message) => message.type === "check")).toHaveLength(0);
-    await h.advance(1);
+    await h.advance(0);
     const batches = () => h.messages.filter((message) => message.type === "check" && !message.memoryOnly).map((message) => message.sentences);
     expect(batches()).toEqual([["First sentence here.", "Second sentence here."]]);
-    await h.advance(UNFINISHED_PAUSE_MS - CHECK_PAUSE_MS - 1);
+    await h.advance(UNFINISHED_PAUSE_MS - 1);
     expect(batches()).toHaveLength(1);
     await h.advance(1);
     expect(batches()).toEqual([["First sentence here.", "Second sentence here."], ["Third sentence here"]]);
@@ -289,6 +287,63 @@ describe("active writing controller", () => {
     await h.advance(1500);
     expect(batches()).toEqual([["First sentence here.", "Second sentence here."], ["Third sentence here"], ["Second sentence changed now."]]);
     expect(h.messages.some((message) => message.type === "analyze")).toBe(false);
+  });
+
+  it("keeps two checks out at once, and the third sentence waits for an answer", async () => {
+    const answers: Deferred<Message>[] = [];
+    const h = harness({ handler: (message) => {
+      if (message.type !== "check" || message.memoryOnly) return undefined;
+      answers.push(new Deferred<Message>());
+      return answers.at(-1)!.promise;
+    } });
+    const input = h.field("");
+    await h.flush();
+    const sent = () => h.messages.filter((message) => message.type === "check" && !message.memoryOnly).map((message) => message.sentences);
+    const parts = ["I has a cat.", "She go to school.", "We was very happy."];
+    for (const text of [`${parts[0]} S`, `${parts[0]} ${parts[1]} W`, `${parts.join(" ")} T`]) {
+      h.change(input, text);
+      await h.advance(100);
+    }
+    expect(sent()).toEqual([[parts[0]], [parts[1]]]);
+    // The later one answers first.
+    answers[1]!.resolve({ ok: true, identity: { learnerId: "learner-a", origin: "https://gloss.test" }, suggestions: [] });
+    await h.flush();
+    await h.advance(16);
+    expect(sent()).toEqual([[parts[0]], [parts[1]], [parts[2]]]);
+  });
+
+  it("does not check a sentence corrected while its check is out, also when a place is free", async () => {
+    const answer = new Deferred<Message>();
+    const h = harness({
+      geometryRects: true,
+      localSuggestions: (checked: string) => {
+        const start = checked.indexOf("goed");
+        return start < 0 ? [] : [{
+          id: "local-goed", category: "error", start, end: start + 4,
+          original: "goed", replacement: "went", reason: "", meaningChange: false,
+        }];
+      },
+      handler: (message) => message.type === "check" && !message.memoryOnly ? answer.promise : undefined,
+    });
+    const input = h.field("");
+    await h.flush();
+    const sent = () => h.messages.filter((message) => message.type === "check" && !message.memoryOnly).flatMap((message) => message.sentences);
+    h.change(input, "She goed to school. We");
+    await h.advance(400);
+    await h.flush();
+    expect(sent()).toEqual(["She goed to school."]);
+    h.panel.openRail();
+    await h.advance(16);
+    h.panel.handlers.onApply("local-goed");
+    await h.flush();
+    expect(input.value).toBe("She went to school. We");
+    h.change(input, "She went to school. We ar");
+    await h.advance(4000);
+    expect(sent()).toEqual(["She goed to school."]);
+    answer.resolve({ ok: true, identity: { learnerId: "learner-a", origin: "https://gloss.test" }, suggestions: [], textHash: "h" });
+    await h.flush();
+    await h.advance(4000);
+    expect(sent()).not.toContain("She went to school.");
   });
 
   it("holds an unseen large field after a conflict, including panel refresh and a new controller", async () => {
