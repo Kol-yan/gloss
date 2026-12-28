@@ -868,8 +868,39 @@ pub fn move_first_run_aside<R: Runtime>(app: &AppHandle<R>) {
         return;
     };
     let area = monitor.work_area();
-    let x = right_edge(area.position.x, area.size.width, size.width, 16.0 * monitor.scale_factor());
+    let scale = monitor.scale_factor();
+    let height = f64::from(size.height) / scale;
+    let width = aside_width(f64::from(area.size.width) / scale);
+    let _ = window.set_size(LogicalSize::new(width, height));
+    let x = right_edge(area.position.x, area.size.width, (width * scale).round() as u32, ASIDE_GAP * scale);
     let _ = window.set_position(PhysicalPosition::new(x, place.y));
+}
+
+/// Room between the steps and the right screen edge.
+const ASIDE_GAP: f64 = 12.0;
+const STEPS_WIDTH: f64 = 480.0;
+const STEPS_MIN_WIDTH: f64 = 360.0;
+/// Half the width of the sheet System Settings shows in the middle of the screen.
+const SETTINGS_SHEET_HALF: f64 = 270.0;
+
+/// On a small screen the steps get narrower, so they do not cover the buttons
+/// of the sheet they talk about.
+fn aside_width(screen: f64) -> f64 {
+    (screen / 2.0 - SETTINGS_SHEET_HALF - ASIDE_GAP).clamp(STEPS_MIN_WIDTH, STEPS_WIDTH)
+}
+
+fn restore_steps_width<R: Runtime>(window: &tauri::WebviewWindow<R>) {
+    let (Ok(scale), Ok(size), Ok(place)) = (window.scale_factor(), window.outer_size(), window.outer_position()) else {
+        return;
+    };
+    let width = f64::from(size.width) / scale;
+    if width >= STEPS_WIDTH {
+        return;
+    }
+    let _ = window.set_size(LogicalSize::new(STEPS_WIDTH, f64::from(size.height) / scale));
+    // It stands at the right edge, so it grows to the left.
+    let grown = ((STEPS_WIDTH - width) * scale).round() as i32;
+    let _ = window.set_position(PhysicalPosition::new(place.x - grown, place.y));
 }
 
 /// The left edge of a window that stands `gap` before the right screen edge.
@@ -891,6 +922,7 @@ pub fn first_run_access_changed(app: &AppHandle, state: crate::accessibility::Pe
         && let Some(window) = app.get_webview_window(FIRST_RUN)
     {
         let _ = window.set_always_on_top(false);
+        restore_steps_width(&window);
         let _ = window.set_focus();
     }
 }
@@ -1989,6 +2021,9 @@ fn position_near_pointer(app: &AppHandle) -> Option<PhysicalPosition<i32>> {
 mod first_run_tests {
     #[test]
     fn the_steps_stand_at_the_right_edge_and_never_leave_the_screen() {
+        assert_eq!(super::aside_width(1280.0), 360.0);
+        assert_eq!(super::aside_width(1470.0), 453.0);
+        assert_eq!(super::aside_width(1920.0), 480.0);
         assert_eq!(super::right_edge(0, 1440, 480, 16.0), 944);
         assert_eq!(super::right_edge(-1920, 1920, 960, 32.0), -992);
         assert_eq!(super::right_edge(100, 400, 480, 16.0), 100);

@@ -26,7 +26,7 @@ describe("install page", () => {
     const mac = html.slice(html.indexOf('id="mac"'), html.indexOf('id="extension"'));
     expect(mac).toContain('href="/download/mac"');
     expect(mac).toContain(`macOS ${MACOS_MINIMUM} or later, Apple silicon`);
-    expect(mac).toContain("System Settings \u2192 Privacy &amp; Security \u2192 <strong class=\"whitespace-nowrap\">Open Anyway</strong>");
+    expect(mac).toContain("System Settings \u2192 Privacy &amp; Security and choose <strong class=\"whitespace-nowrap\">Open Anyway</strong> at the bottom");
   });
 
   it("gives the extension in three steps", () => {

@@ -36,6 +36,12 @@ impl Kind {
         }
     }
 
+    /// AI without a key is a choice, and the checks on this Mac go on, so it is
+    /// said in the window only.
+    fn needs_dot(self) -> bool {
+        self != Kind::KeyMissing
+    }
+
     /// Which side is too old, for the shared "update" status line.
     fn target(self) -> Option<&'static str> {
         match self {
@@ -138,6 +144,11 @@ pub fn clear() -> bool {
 
 pub fn active() -> bool {
     lock().is_some() || local_failed()
+}
+
+/// Whether the badge and the menu bar icon carry the dot.
+pub fn needs_dot() -> bool {
+    lock().as_ref().is_some_and(|problem| problem.kind.needs_dot()) || local_failed()
 }
 
 fn local_failed() -> bool {
@@ -246,6 +257,14 @@ mod tests {
         assert!(active());
         assert!(set_local_failed(false));
         assert!(!local_failed());
+    }
+
+    #[test]
+    fn only_a_missing_key_has_no_dot() {
+        assert!(!Kind::KeyMissing.needs_dot());
+        for kind in [Kind::KeyRejected, Kind::NoModel, Kind::Quota, Kind::Offline, Kind::CheckFailed, Kind::UpdateApp] {
+            assert!(kind.needs_dot(), "{kind:?}");
+        }
     }
 
     #[test]

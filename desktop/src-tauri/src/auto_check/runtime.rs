@@ -4349,7 +4349,7 @@ impl Reader {
                         self.local_wait = Some(Instant::now() + LOCAL_RESULT_LIMIT);
                     }
                 }
-                if crate::problem::active() != crate::problem::dot() {
+                if crate::problem::needs_dot() != crate::problem::dot() {
                     self.refresh_pause_notices();
                 }
             }
@@ -4693,7 +4693,7 @@ impl Reader {
     /// Shows or hides the problem dot on the badge and the menu bar icon.
     /// It stays while a pause or a lasting problem lasts and goes with it.
     fn sync_problem_dot(&self) {
-        let on = crate::problem::active() || self.provider_pause_deadline.is_some();
+        let on = crate::problem::needs_dot() || self.provider_pause_deadline.is_some();
         let changed = crate::problem::set_dot(on);
         let Some(app) = self.app() else { return };
         if changed || on {
