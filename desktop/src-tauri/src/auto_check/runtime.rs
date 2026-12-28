@@ -37,6 +37,7 @@ use super::cardview::{group_dismissal_indices, group_tab, group_tab_counts, sent
 use super::check_projection::ModelFence as ModelSchedule;
 use super::check_projection::{CheckProjection, CheckRow, ResolvedRow};
 use super::compact_policy::{self, ActivationKind, CompactHideReason, CompactSnapshot, NoticeKind};
+use super::follow::{Follow, Glance, Step};
 use super::hover::{Effect as HoverEffect, Hover};
 use super::lines::{LineAction, Lines};
 use super::positions::PositionMap;
@@ -107,6 +108,8 @@ enum Event {
     SourcePressed {
         pid: Option<i32>,
         at: Instant,
+        /// A mouse press, not a key: it can open a panel that moves the field.
+        pointer: bool,
     },
     /// The main thread answered a draw request: `shown` is false when the
     /// native gate refused it and the window stayed off screen. Fenced by
@@ -641,7 +644,7 @@ pub fn start(app: &AppHandle) {
                         .try_state::<AppState>()
                         .and_then(|state| state.platform.focused_app())
                         .map(|frontmost| frontmost.pid);
-                    let _ = pressed.send(Event::SourcePressed { pid, at });
+                    let _ = pressed.send(Event::SourcePressed { pid, at, pointer: true });
                 },
                 move || {
                     if lock(&LAST_FIELD).is_none() {
@@ -652,7 +655,7 @@ pub fn start(app: &AppHandle) {
                         .try_state::<AppState>()
                         .and_then(|state| state.platform.focused_app())
                         .map(|frontmost| frontmost.pid);
-                    let _ = typed.send(Event::SourcePressed { pid, at });
+                    let _ = typed.send(Event::SourcePressed { pid, at, pointer: false });
                 },
             ),
         );
@@ -1294,6 +1297,10 @@ struct Reader {
     source_window: Option<windows::windows_source::SourceWindow>,
     /// Next recheck of the source window while something is drawn for it.
     source_watch_at: Option<Instant>,
+    /// Where the field was at the last look, and when to look again.
+    follow: Follow,
+    /// The badge is off screen only because its place is not known now.
+    badge_waits_for_place: bool,
     /// The badge of a field whose window could not be verified yet: shown as
     /// soon as a bounded recheck verifies it.
     source_retry: Option<SourceRetry>,
@@ -1396,6 +1403,16 @@ struct Reader {
     test_measurement: Option<(Rect, Vec<overlay::Line>)>,
     #[cfg(test)]
     test_card_frame: Option<Rect>,
+    /// Scripted place of the field: `Some(None)` when the app does not say.
+    /// Without a script the field stays where its text was read.
+    #[cfg(test)]
+    test_place: Option<Option<Glance>>,
+    #[cfg(test)]
+    test_glances: usize,
+    #[cfg(test)]
+    test_now: Option<Instant>,
+    #[cfg(test)]
+    test_compact_moves: Vec<(f64, f64, f64, f64)>,
 }
 
 /// Native placement inputs for the compact window: the badge anchor, the
@@ -1452,6 +1469,8 @@ impl Reader {
             field_pid: None,
             source_window: None,
             source_watch_at: None,
+            follow: Follow::default(),
+            badge_waits_for_place: false,
             source_retry: None,
             source_retry_attempts: 0,
             focus_retry: None,
@@ -1506,6 +1525,14 @@ impl Reader {
             test_measurement: None,
             #[cfg(test)]
             test_card_frame: None,
+            #[cfg(test)]
+            test_place: None,
+            #[cfg(test)]
+            test_glances: 0,
+            #[cfg(test)]
+            test_now: None,
+            #[cfg(test)]
+            test_compact_moves: Vec::new(),
         }
     }
 
@@ -1574,6 +1601,7 @@ impl Reader {
             self.provider_pause_deadline,
             self.test_model_deadline(),
             self.source_watch_at,
+            self.follow.due_at(),
             self.source_retry.map(|retry| retry.at),
             self.focus_retry.map(|retry| retry.at),
             self.observe_retry.map(|retry| retry.at),
@@ -1888,7 +1916,12 @@ impl Reader {
                     }
                 }
             }
-            Event::SourcePressed { pid, at } => self.source_pressed(pid, at),
+            Event::SourcePressed { pid, at, pointer } => {
+                if pointer {
+                    self.follow.expect_move(now);
+                }
+                self.source_pressed(pid, at);
+            }
             Event::BrowserOwnershipChanged { pid } => self.on_browser_ownership_changed(pid),
             Event::OverlayDrawn { token, revision, shown } => self.overlay_drawn(token, revision, shown, now),
             Event::PanelDismiss => self.close_compact(CompactHideReason::PanelDismiss),
@@ -1967,6 +2000,7 @@ impl Reader {
         // The source recheck follows what is drawn; it is armed or disarmed
         // before the due check below, so a drawn field always has its deadline.
         self.sync_source_watch(now);
+        self.sync_follow(now);
         // Expire the service-only pause before the privacy gate. It carries no
         // learner text, so clearing it is safe on a denied surface and keeps
         // a past pause deadline from becoming a zero-timeout loop.
@@ -2004,7 +2038,12 @@ impl Reader {
                 self.denied_clear();
             }
         }
-        if self.source_watch_at.is_some_and(|at| now >= at) {
+        let window_is_due = self.source_watch_at.is_some_and(|at| now >= at);
+        if window_is_due || self.follow.due_at().is_some_and(|at| now >= at) {
+            self.look_at_place(now);
+        }
+        // A look that found the window on its way leaves nothing to check yet.
+        if window_is_due && self.source_watch_at.is_some() {
             self.check_source_window(now);
         }
         if self.source_retry.is_some_and(|retry| now >= retry.at) {
@@ -3410,6 +3449,126 @@ impl Reader {
         }
     }
 
+    /// Follows the field while something is drawn for it, or while its badge
+    /// waits for a known place.
+    fn sync_follow(&mut self, now: Instant) {
+        let Some((token, frame)) = self.field.as_ref().map(|field| (field.token, field.frame)) else {
+            self.badge_waits_for_place = false;
+            self.follow.stop();
+            return;
+        };
+        if self.source_watch_at.is_none() && !self.badge_waits_for_place {
+            self.follow.stop();
+            return;
+        }
+        let frame = frame.map(|(x, y, width, height)| Rect { x, y, width, height });
+        self.follow.field(token, frame, now);
+        if self.badge_waits_for_place {
+            self.follow.keep_looking(now);
+        }
+    }
+
+    fn glance(&mut self, field: &TextField) -> Option<Glance> {
+        #[cfg(test)]
+        if self.app.is_none() {
+            self.test_glances += 1;
+            let read = field.frame.map(|(x, y, width, height)| Rect { x, y, width, height });
+            return self.test_place.unwrap_or(read.map(|frame| Glance { frame, top: None }));
+        }
+        geometry::glance(field)
+    }
+
+    /// Looks where the field is and brings everything drawn for it along.
+    fn look_at_place(&mut self, now: Instant) {
+        // A badge in the person's hand stays there; the look comes after it.
+        if badge_dragging() {
+            self.follow.expect_move(now);
+            return;
+        }
+        let Some(field) = self.field.clone() else { return };
+        let seen = self.glance(&field);
+        match self.follow.look(seen, now) {
+            Step::Same if !self.badge_waits_for_place => return,
+            Step::Same => {}
+            Step::Scrolled => {
+                let actions = self.lines.scrolled(now);
+                self.apply(actions, "source-scrolled");
+                return;
+            }
+            Step::Moved => self.leave_old_place(now),
+            Step::Lost => {
+                self.leave_old_place(now);
+                self.hide_badge_until_placed();
+                return;
+            }
+        }
+        // The whole window moves: its field is read again once it is still.
+        // Until then no place is right for long.
+        if self.source_check() == Some(false) {
+            self.hide_badge_until_placed();
+            if self.badge_waits_for_place && !self.follow.is_moving() {
+                self.clear_drawn(CompactHideReason::SourceMoved);
+                if !self.own_key_now() {
+                    self.refresh();
+                }
+            }
+            return;
+        }
+        if self.badge_waits_for_place {
+            if self.place_badge() {
+                self.show_badge_state("field-placed");
+            }
+        } else if lock(&BADGE_FRAME).is_some() {
+            if !self.place_badge() {
+                self.wait_for_place();
+            } else if let Some(app) = self.app() {
+                windows::move_badge(&app);
+            }
+        }
+        self.move_compact();
+    }
+
+    /// The field left the place its lines and its hover card were drawn for.
+    fn leave_old_place(&mut self, now: Instant) {
+        let fx = self.hover.typed();
+        self.apply_hover_with_reason(&fx, "field-moved");
+        let actions = self.lines.moved(now);
+        self.apply(actions, "field-moved");
+    }
+
+    /// Better no badge than one on the text. The looks go on and bring it back.
+    fn hide_badge_until_placed(&mut self) {
+        if lock(&BADGE_FRAME).is_some() {
+            self.wait_for_place();
+        }
+    }
+
+    fn wait_for_place(&mut self) {
+        self.set_badge(None, "place-unknown");
+        self.badge_waits_for_place = true;
+        // Armed again on the next turn if anything else is still drawn.
+        self.source_watch_at = None;
+    }
+
+    /// The open window with the suggestions stays at its badge.
+    fn move_compact(&mut self) {
+        let Some(frame) = *lock(&BADGE_FRAME) else { return };
+        if !self.compact_open {
+            return;
+        }
+        #[cfg(test)]
+        if self.app.is_none() {
+            self.test_compact_moves.push(frame);
+            return;
+        }
+        let placed = self.compact_placement(frame);
+        let app = self.app();
+        self.run_on_main(move || {
+            let Some(app) = app else { return };
+            windows::move_compact(&app, placed.badge, placed.caret, placed.screen);
+        });
+    }
+
     /// The timer's source check. A hidden, minimized, moved or gone source
     /// clears everything drawn for the field; a valid one re-arms the check.
     /// Without a snapshot there is nothing to recheck.
@@ -4499,9 +4658,18 @@ impl Reader {
         }
     }
 
+    /// The present moment; tests move it by hand.
+    fn clock(&self) -> Instant {
+        #[cfg(test)]
+        if let Some(now) = self.test_now {
+            return now;
+        }
+        Instant::now()
+    }
+
     /// Asks the app where the marked words are and draws the lines.
     fn measure(&mut self) {
-        let now = Instant::now();
+        let now = self.clock();
         let Some(field) = self.field.clone() else {
             self.hide_lines("no-field");
             return;
@@ -4522,6 +4690,7 @@ impl Reader {
         if self.app.is_none() {
             if let Some((frame, lines)) = self.test_measurement.clone() {
                 let count = lines.len();
+                self.frame_key = self.geometry_of(&field).map(|current| frame_key(&field, &current));
                 self.show_overlay(frame, Vec::new(), lines);
                 self.lines.drawn(count, now);
             } else {
@@ -4566,12 +4735,7 @@ impl Reader {
                 .collect(),
             _ => Vec::new(),
         };
-        self.frame_key = Some(FrameKey {
-            field_token: field.token,
-            visible: current.visible.map(|rect| (rect.x, rect.y, rect.width, rect.height)),
-            visible_range: current.visible_range,
-            text_hash: underlines::text_hash(&field.value),
-        });
+        self.frame_key = Some(frame_key(&field, &current));
         let count = lines.len();
         match (count, current.visible) {
             (0, _) | (_, None) => self.hide_lines("nothing-visible"),
@@ -4603,13 +4767,13 @@ impl Reader {
     /// The once-a-second safety check: two cheap attributes, compared with
     /// the last measurement.
     fn check(&mut self) {
-        let now = Instant::now();
+        let now = self.clock();
         let Some(field) = self.field.clone() else {
             let actions = self.lines.checked(false, now);
             self.apply(actions, "geometry-changed");
             return;
         };
-        let Some(current) = geometry::geometry(&field) else {
+        let Some(current) = self.geometry_of(&field) else {
             // The field no longer answers: nothing may stay drawn over it.
             self.hide_lines("no-geometry");
             let actions = self.lines.checked(false, now);
@@ -4623,13 +4787,7 @@ impl Reader {
             self.refresh();
             return;
         }
-        let key = FrameKey {
-            field_token: field.token,
-            visible: current.visible.map(|rect| (rect.x, rect.y, rect.width, rect.height)),
-            visible_range: current.visible_range,
-            text_hash: underlines::text_hash(&field.value),
-        };
-        let changed = self.frame_key != Some(key);
+        let changed = self.frame_key != Some(frame_key(&field, &current));
         let actions = self.lines.checked(changed, now);
         self.apply(actions, "geometry-changed");
     }
@@ -4751,6 +4909,11 @@ impl Reader {
             None => self.source_retry = None,
         }
         let fixes = fixes.filter(|_| verified);
+        // A field that is out of sight has no place for a badge.
+        let placed = fixes.is_none() || self.place_badge();
+        self.badge_waits_for_place = !placed;
+        let reason = if placed { reason } else { "place-unknown" };
+        let fixes = fixes.filter(|_| placed);
         #[cfg(test)]
         {
             self.test_badge_fixes = fixes;
@@ -4781,7 +4944,6 @@ impl Reader {
         self.emit_badge_checking();
         #[cfg(test)]
         if self.app.is_none() && fixes.is_some() {
-            self.place_badge();
             badge_on_screen();
         }
         let Some(app) = self.app() else { return };
@@ -4789,7 +4951,6 @@ impl Reader {
             Some(fixes) => {
                 let _ = app.emit_to("badge", "badge-problem", self.badge_problem(crate::problem::dot()));
                 let _ = app.emit_to("badge", "badge", self.badge_counts(fixes));
-                self.place_badge();
                 windows::show_badge(&app, fixes, self.window_show(reason));
             }
             None => windows::hide_badge_with(&app, self.hide_context.reason(reason)),
@@ -4949,15 +5110,19 @@ impl Reader {
     }
 
     /// The badge goes beside the visible part of the field. Its window, the
-    /// extent of its text and the app's place key are recorded with it.
-    fn place_badge(&self) {
-        let current = self.field.as_ref().and_then(geometry::geometry);
-        let frame = current
-            .and_then(|current| current.visible)
-            .map(|rect| (rect.x, rect.y, rect.width, rect.height))
-            .or_else(|| self.field.as_ref().and_then(|field| field.frame));
+    /// extent of its text and the app's place key are recorded with it. False
+    /// when the field is out of sight, or its place is still not known.
+    fn place_badge(&self) -> bool {
+        let current = self.field.as_ref().and_then(|field| self.geometry_of(field));
+        let unknown = current.is_none() && self.badge_waits_for_place;
+        let frame = match current {
+            Some(current) => current.visible.map(|rect| (rect.x, rect.y, rect.width, rect.height)),
+            None if unknown => None,
+            // No answer just now: the place it had when its text was read.
+            None => self.field.as_ref().and_then(|field| field.frame),
+        };
         *lock(&BADGE_FRAME) = frame;
-        let Some(frame) = frame else { return };
+        let Some(frame) = frame else { return current.is_none() && !unknown };
         let field_rect = Rect { x: frame.0, y: frame.1, width: frame.2, height: frame.3 };
         let text = self.field.as_ref().and_then(|field| {
             let range = super::badge_anchor::text_range(
@@ -4969,6 +5134,18 @@ impl Reader {
             super::badge_anchor::text_extent(bounds, range.is_some(), field_rect)
         });
         self.note_badge_surroundings(frame, text);
+        true
+    }
+
+    fn geometry_of(&self, field: &TextField) -> Option<geometry::FieldGeometry> {
+        #[cfg(test)]
+        if self.app.is_none() {
+            let seen = self.test_place.flatten()?;
+            // The scripted screen ends at 900 points.
+            let visible = Some(seen.frame).filter(|frame| frame.y < 900.0);
+            return Some(geometry::FieldGeometry { visible, visible_range: None });
+        }
+        geometry::geometry(field)
     }
 
     /// Records what surrounds the badge drawn at `frame`.
@@ -5397,6 +5574,16 @@ fn visible_fixes(marks: &[Fix], offset: usize, visible_range: Option<(usize, usi
         .map(|fix| Fix { start: fix.start + offset, end: fix.end + offset, ..*fix })
         .filter(|fix| fix.end > from && fix.start < to)
         .collect()
+}
+
+/// What the lines are drawn for: this text at this place.
+fn frame_key(field: &TextField, current: &geometry::FieldGeometry) -> FrameKey {
+    FrameKey {
+        field_token: field.token,
+        visible: current.visible.map(|rect| (rect.x, rect.y, rect.width, rect.height)),
+        visible_range: current.visible_range,
+        text_hash: underlines::text_hash(&field.value),
+    }
 }
 
 /// Whether a slice read at `start` still holds the text on screen.
@@ -7542,6 +7729,8 @@ mod reader_key_window_tests {
                 field_pid: Some(100),
                 source_window: None,
                 source_watch_at: None,
+                follow: Follow::default(),
+                badge_waits_for_place: false,
                 source_retry: None,
                 source_retry_attempts: 0,
                 focus_retry: None,
@@ -7589,6 +7778,10 @@ mod reader_key_window_tests {
                 test_suggestion_window: None,
                 test_measurement: None,
                 test_card_frame: None,
+                test_place: None,
+                test_glances: 0,
+                test_now: None,
+                test_compact_moves: Vec::new(),
             };
             let field = TextField {
                 value: "She go to school.".into(),
@@ -8221,7 +8414,7 @@ mod reader_key_window_tests {
             fix.reader.verdict.reset();
             fix.reader.handle(Event::Notice(100, Notice::SelectionChanged, None));
             fix.reader.verdict.reset();
-            fix.reader.handle(Event::SourcePressed { pid: Some(100), at: Instant::now() });
+            fix.reader.handle(Event::SourcePressed { pid: Some(100), at: Instant::now(), pointer: true });
             fix.reader.verdict.reset();
             fix.reader.run_due(Instant::now());
         }
@@ -10602,6 +10795,180 @@ mod reader_key_window_tests {
 
     /// With nothing drawn the recheck disarms: a hidden badge does not keep
     /// the source window polled.
+    const AT_REST: Rect = Rect { x: 10.0, y: 10.0, width: 400.0, height: 40.0 };
+
+    fn put(fix: &mut Fixture, frame: Rect) {
+        fix.reader.test_place = Some(Some(Glance { frame, top: Some(0) }));
+    }
+
+    fn badge_at() -> Option<Rect> {
+        lock(&BADGE_FRAME).map(|(x, y, width, height)| Rect { x, y, width, height })
+    }
+
+    /// Runs the reader's timers as its loop does, up to this moment.
+    fn run_until(fix: &mut Fixture, end: Instant) {
+        for _ in 0..1_000 {
+            let Some(at) = fix.reader.next_deadline().filter(|at| *at <= end) else { return };
+            fix.reader.test_now = Some(at);
+            fix.reader.verdict.reset();
+            fix.reader.run_due(at);
+        }
+        panic!("the timers never rest");
+    }
+
+    /// A field with its badge and lines on screen, looked at once.
+    fn followed() -> (Fixture, Instant) {
+        let mut fix = Fixture::session(false);
+        for effect in fix.reader.cards.closed() {
+            let _ = effect;
+        }
+        put(&mut fix, AT_REST);
+        let line = overlay::Line { rect: AT_REST, tone: Tone::Error };
+        fix.reader.test_measurement = Some((AT_REST, vec![line]));
+        fix.reader.marks = marks_for("She go to school.", &fix.reader.suggestions);
+        fix.reader.lines.focused();
+        let actions = fix.reader.lines.counted(true);
+        fix.reader.apply(actions, "test");
+        assert!(fix.reader.overlay_shown);
+        fix.reader.set_badge(Some(1), "test");
+        let t0 = Instant::now();
+        fix.reader.test_now = Some(t0);
+        fix.reader.run_due(t0);
+        (fix, t0)
+    }
+
+    fn ms(value: u64) -> Duration {
+        Duration::from_millis(value)
+    }
+
+    #[test]
+    fn the_badge_follows_a_field_that_a_side_panel_makes_narrower() {
+        let (mut fix, t0) = followed();
+        fix.reader.handle(Event::SourcePressed { pid: Some(100), at: t0, pointer: true });
+        fix.reader.overlay_log.clear();
+        // The panel slides in for a fifth of a second.
+        let mut frame = AT_REST;
+        for step in 1..=12 {
+            frame = Rect { x: 10.0 + f64::from(step), width: 400.0 - 15.0 * f64::from(step), ..AT_REST };
+            put(&mut fix, frame);
+            let now = t0 + ms(100 + 17 * step as u64);
+            run_until(&mut fix, now);
+            let behind = badge_at().expect("the badge stays on screen").width - frame.width;
+            assert!((0.0..=45.0).contains(&behind), "never more than two frames behind: {behind}");
+            assert!(!fix.reader.overlay_shown || step < 3, "no line under the wrong words");
+        }
+        run_until(&mut fix, t0 + ms(100 + 17 * 12 + 40));
+        assert_eq!(badge_at(), Some(frame));
+        run_until(&mut fix, t0 + ms(1_000));
+        assert!(fix.reader.overlay_shown, "the lines come back at the new place");
+        assert_eq!(fix.reader.overlay_log, ["hide", "show"]);
+        assert_eq!(fix.reader.test_badge_fixes, Some(1));
+    }
+
+    #[test]
+    fn the_badge_follows_without_a_click_too() {
+        // A sidebar closed from the keyboard, a scrolled page, a line more.
+        for moved in [
+            Rect { x: -90.0, width: 500.0, ..AT_REST },
+            Rect { y: 310.0, ..AT_REST },
+            Rect { y: -10.0, height: 60.0, ..AT_REST },
+        ] {
+            let (mut fix, t0) = followed();
+            put(&mut fix, moved);
+            run_until(&mut fix, t0 + SOURCE_RECHECK);
+            assert_eq!(badge_at(), Some(moved));
+        }
+    }
+
+    #[test]
+    fn a_field_out_of_sight_has_no_badge_until_it_is_back() {
+        let (mut fix, t0) = followed();
+        put(&mut fix, Rect { y: 1_200.0, ..AT_REST });
+        run_until(&mut fix, t0 + SOURCE_RECHECK);
+        assert_eq!((badge_at(), fix.reader.test_badge_fixes), (None, None));
+        // A check that answers meanwhile does not put it back on the text.
+        fix.reader.set_badge(Some(1), "check-result");
+        run_until(&mut fix, t0 + ms(3_000));
+        assert_eq!((badge_at(), fix.reader.test_badge_fixes), (None, None));
+        put(&mut fix, AT_REST);
+        run_until(&mut fix, t0 + ms(3_300));
+        assert_eq!((badge_at(), fix.reader.test_badge_fixes), (Some(AT_REST), Some(1)));
+    }
+
+    #[test]
+    fn the_badge_waits_while_the_app_does_not_say_where_the_field_is() {
+        let (mut fix, t0) = followed();
+        fix.reader.test_place = Some(None);
+        run_until(&mut fix, t0 + ms(300));
+        assert_eq!((badge_at(), fix.reader.test_badge_fixes), (None, None));
+        fix.reader.set_badge(Some(1), "check-result");
+        assert_eq!(badge_at(), None, "the place of the last read may be text by now");
+        let moved = Rect { width: 250.0, ..AT_REST };
+        put(&mut fix, moved);
+        run_until(&mut fix, t0 + ms(600));
+        assert_eq!((badge_at(), fix.reader.test_badge_fixes), (Some(moved), Some(1)));
+    }
+
+    #[test]
+    fn a_dragged_window_shows_nothing_until_it_rests() {
+        let (mut fix, t0) = followed();
+        let field = fix.reader.field.clone().expect("the session has a field");
+        fix.reader.test_source_window_valid = Some(false);
+        let mut frame = AT_REST;
+        for step in 1..=40_u64 {
+            frame.x += 5.0;
+            put(&mut fix, frame);
+            // Reading the field at every step would fail: nothing is scripted.
+            run_until(&mut fix, t0 + ms(250 + 17 * step));
+            assert_eq!(badge_at(), None, "at step {step}");
+            assert!(!fix.reader.overlay_shown);
+        }
+        // One read for the field, more for its check and its new window.
+        const READS: usize = 8;
+        fix.reader.test_focus_queue.extend((0..READS).map(|_| Focus::Field(field.clone())));
+        let mut now = t0 + ms(250 + 17 * 40);
+        while fix.reader.test_focus_queue.len() == READS {
+            now += ms(10);
+            assert!(now < t0 + ms(250 + 17 * 40 + 300), "read again soon after it rests");
+            run_until(&mut fix, now);
+        }
+        // The window is verified at its new place.
+        fix.reader.test_source_window_valid = Some(true);
+        fix.reader.set_badge(Some(1), "check-result");
+        assert_eq!(badge_at(), Some(frame));
+    }
+
+    #[test]
+    fn the_open_window_with_suggestions_moves_with_its_badge() {
+        let mut fix = Fixture::open_compact_session();
+        put(&mut fix, AT_REST);
+        let t0 = Instant::now();
+        fix.reader.run_due(t0);
+        run_until(&mut fix, t0 + ms(1_000));
+        assert!(fix.reader.test_compact_moves.is_empty());
+        put(&mut fix, Rect { width: 200.0, ..AT_REST });
+        run_until(&mut fix, t0 + ms(1_300));
+        assert_eq!(fix.reader.test_compact_moves, [(10.0, 10.0, 200.0, 40.0)]);
+        assert!(fix.reader.compact_open);
+    }
+
+    #[test]
+    fn typing_in_a_field_that_stays_costs_a_few_looks_a_second() {
+        let (mut fix, t0) = followed();
+        fix.reader.test_glances = 0;
+        fix.reader.overlay_log.clear();
+        // Ten letters a second for three seconds.
+        for letter in 1..=30_u64 {
+            let at = t0 + ms(100 * letter);
+            fix.reader.verdict.reset();
+            fix.reader.handle(Event::SourcePressed { pid: Some(100), at, pointer: false });
+            run_until(&mut fix, at);
+        }
+        assert!(fix.reader.test_glances <= 13, "{} looks", fix.reader.test_glances);
+        assert!(fix.reader.overlay_log.is_empty(), "nothing blinks");
+        assert_eq!(badge_at(), Some(AT_REST));
+    }
+
     #[test]
     fn the_recheck_disarms_once_the_badge_is_hidden() {
         let mut fix = Fixture::session(false);

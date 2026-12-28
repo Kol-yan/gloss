@@ -1293,6 +1293,32 @@ pub fn show_compact(
     show_floating_without_activation(app, PANEL);
 }
 
+/// The field of the open compact window moved: the window keeps its size and
+/// goes to the badge again, unless the person has put it elsewhere.
+#[cfg(target_os = "macos")]
+pub fn move_compact(
+    app: &AppHandle,
+    badge: (f64, f64, f64, f64),
+    caret: (f64, f64, f64, f64),
+    screen: (f64, f64, f64, f64),
+) {
+    let Some(window) = app.get_webview_window(PANEL) else { return };
+    let rect =
+        |t: (f64, f64, f64, f64)| crate::auto_check::underlines::Rect { x: t.0, y: t.1, width: t.2, height: t.3 };
+    let (badge, caret, screen) = (rect(badge), rect(caret), rect(screen));
+    let screen = usable_screen(badge).unwrap_or(screen);
+    let dragged = moved_by_person(*crate::state::lock(&COMPACT_PLACED), logical_position(&window));
+    *crate::state::lock(&COMPACT_ANCHOR) = Some((badge, caret, screen));
+    if dragged {
+        return;
+    }
+    let (Ok(scale), Ok(size)) = (window.scale_factor(), window.outer_size()) else { return };
+    let height = size.to_logical::<f64>(scale).height;
+    let frame = crate::auto_check::place::compact_frame(badge, (COMPACT_WIDTH, height), caret, screen);
+    place_window_at_logical(&window, frame.x, frame.y);
+    *crate::state::lock(&COMPACT_PLACED) = logical_position(&window);
+}
+
 pub fn hide_card(app: &AppHandle, reason: impl Into<HideReason>) {
     *crate::state::lock(&CARD_PLACEMENT) = None;
     #[cfg(target_os = "macos")]
@@ -1954,6 +1980,15 @@ pub(crate) fn show_badge(app: &AppHandle, fixes: usize, show: WindowShow) {
         return;
     }
     show_floating_without_activation_logged(app, BADGE, Some((show, Some(fixes))));
+}
+
+/// Brings a badge that is on screen to where its field is now.
+#[cfg(target_os = "macos")]
+pub(crate) fn move_badge(app: &AppHandle) {
+    let Some(window) = app.get_webview_window(BADGE) else { return };
+    if window.is_visible().unwrap_or(false) && !place_badge(app, &window) {
+        hide_badge_with(app, "placement-unavailable");
+    }
 }
 
 /// Shows the gray badge of a field whose text gloss cannot read; it says

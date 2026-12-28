@@ -21,6 +21,7 @@ pub mod cardview;
 #[cfg(target_os = "macos")]
 pub mod check_projection;
 pub mod compact_policy;
+pub mod follow;
 #[cfg(all(target_os = "macos", debug_assertions))]
 pub mod harness;
 pub mod hover;

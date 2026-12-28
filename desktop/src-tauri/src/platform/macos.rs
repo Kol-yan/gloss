@@ -1427,6 +1427,7 @@ pub(crate) mod text_geometry {
         is_foreign_pid, is_plain_text_role, is_true, live_meta, node_is_secure, node_is_terminal, read_if_text,
         register, root_is_self, text_access_allowed_now, writing_fallback, writing_target_allowed_now,
     };
+    use crate::auto_check::follow::Glance;
     use crate::auto_check::text_runs::{
         Budget, Node, Refusal, Runs, Tree, measured, same_text, still_answers, stopwatch, visual_lines, whole_text,
     };
@@ -1865,6 +1866,21 @@ pub(crate) mod text_geometry {
             return None;
         }
         String::from_utf16(&units[from..to]).ok().map(|text| (text, from))
+    }
+
+    /// Where the field is now, from three attributes: cheap enough to ask
+    /// while something is drawn for it. Never reads text. The timer that asks
+    /// has just passed the full privacy gate, so its walks are not repeated.
+    pub fn glance(field: &TextField) -> Option<Glance> {
+        if super::extension_owns_pid(super::field_pid_for(field.token)) {
+            return None;
+        }
+        let element = element_for(field.token)?;
+        // SAFETY: attribute reads on the retained element of this field.
+        unsafe {
+            let _ = element.set_messaging_timeout(MESSAGING_TIMEOUT);
+            Some(Glance { frame: frame_of(&element)?, top: visible_range_of(&element).map(|(start, _)| start) })
+        }
     }
 
     /// Visible part and visible text range of the field.
