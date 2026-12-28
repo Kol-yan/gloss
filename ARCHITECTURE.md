@@ -673,8 +673,9 @@ hours. A running server sweeps at startup, on writes and every 15 minutes.
 Local dictation history has no expiry and stays until the learner deletes it.
 The server keeps usage counts and deliberately saved practice expressions.
 **Forget my texts** clears the learner's writing fragments, full answers
-(including derived answers), checked marks and dismissals, and advances an
-epoch. Earlier requests cannot dispatch, return cached
+(including derived answers), checked marks and dismissals, dictation history
+and the sentences kept behind grammar corrections (a grammar point keeps its
+rule, short phrase and progress), and advances an epoch. Earlier requests cannot dispatch, return cached
 suggestions or add writing results under the new epoch. Already admitted
 provider calls still settle. A positive epoch requires a fresh edit with
 known provenance or an explicit check before a client can send editor text.

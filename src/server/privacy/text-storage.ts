@@ -137,6 +137,16 @@ export function forgetTexts(
       "UPDATE detect_runs SET fingerprint = ?, response_json = ? WHERE learner_id = ? AND status = 'ok'",
     ).run("", ERASED_RESPONSE_JSON, learnerId);
     db.prepare("DELETE FROM dictation_history WHERE learner_id = ?").run(learnerId);
+    // The learner's sentences behind accepted corrections go too, as in the
+    // database copies (erase-copy.ts). A grammar point keeps its rule, short
+    // phrase and progress, and gets a new example with the next mistake.
+    db.prepare(
+      "UPDATE mistake_events SET original = '', replacement = '', reason = '', context = NULL, span_start = NULL WHERE learner_id = ?",
+    ).run(learnerId);
+    db.prepare(
+      "UPDATE grammar_points SET example_wrong = NULL, example_right = NULL, example_start = NULL WHERE learner_id = ?",
+    ).run(learnerId);
+    db.prepare("DELETE FROM grammar_rewrite_tasks WHERE learner_id = ?").run(learnerId);
     clearLearnerSentenceResults(learnerId, db);
     clearLearnerFixDecisions(learnerId, db);
     const opId = nextOp(db, "forget", at);

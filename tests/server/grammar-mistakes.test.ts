@@ -8,6 +8,7 @@ import { GET as grammarRoute } from "@/app/api/grammar/route";
 import { POST as hideRoute } from "@/app/api/grammar/[pointId]/hide/route";
 import { forgetMistake, hideGrammarPoint, listGrammarPoints, recordMistake } from "@/server/grammar/mistakes";
 import { mistakePattern } from "@/server/grammar/pattern";
+import { forgetTexts } from "@/server/privacy/text-storage";
 import { db, installApp, login } from "./helpers/app";
 
 installApp();
@@ -145,6 +146,20 @@ describe("routes", () => {
     }
     const row = db().prepare("SELECT example_wrong FROM grammar_points WHERE learner_id = ?").get(learner.learner.id) as { example_wrong: string | null };
     expect(row.example_wrong).toBeNull();
+  });
+
+  it("drops the learner's sentences on Forget my texts, but keeps the point and its progress", () => {
+    const learner = login("pilot");
+    for (const n of [0, 1, 2]) recordMistake(learner.learner, input(n), { now: T0 });
+    const id = learner.learner.id;
+    expect(listGrammarPoints(learner.learner)).toHaveLength(1);
+    forgetTexts(id);
+    const events = db().prepare("SELECT original, replacement, reason, context, span_start FROM mistake_events WHERE learner_id = ?").all(id);
+    expect(events).toHaveLength(3);
+    for (const event of events) expect(event).toMatchObject({ original: "", replacement: "", reason: "", context: null, span_start: null });
+    expect(db().prepare("SELECT example_wrong, example_right, example_start, wrong_phrase FROM grammar_points WHERE learner_id = ?").get(id))
+      .toMatchObject({ example_wrong: null, example_right: null, example_start: null, wrong_phrase: expect.any(String) });
+    expect(listGrammarPoints(learner.learner)).toHaveLength(1);
   });
 
   it("clears the stored sentence after 30 days", () => {
