@@ -103,7 +103,7 @@ const SETTING_NAMES: Readonly<Record<ChatSetting, RegExp>> = {
   limit_name: /\bmax_(?:completion_)?tokens\b/i,
 };
 
-/** What to leave out of the one repeat after a refusal, or null when a repeat
+/** What to leave out of the next repeat after a refusal, or null when a repeat
  * would not help. A catalogued model is repeated only without a setting that the
  * provider named: an unclear refusal says nothing against a request gloss knows. */
 export function settingsToDrop(
@@ -122,6 +122,9 @@ export function settingsToDrop(
   const named = CHAT_SETTINGS.filter((setting) => !without.has(setting) && SETTING_NAMES[setting].test(text));
   if (named.length) return new Set([...without, ...named]);
   if (known || namesAnotherReason(text)) return null;
+  // The person's own server: most know everything but the effort, and strict
+  // answers are worth keeping, so the effort goes first and alone.
+  if (provider === "custom" && !without.has("effort")) return new Set([...without, "effort"]);
   const rest = (["effort", "temperature", "schema"] as const).filter((setting) => !without.has(setting));
   return rest.length ? new Set([...without, ...rest]) : null;
 }

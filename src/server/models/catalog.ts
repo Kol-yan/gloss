@@ -812,7 +812,10 @@ const SMALL_OUTPUT_LIMIT = 2048;
 export function reasoningEffortFor(
   provider: ProviderId, model: string, maxTokens: number, requested?: ReasoningEffort,
 ): ReasoningEffort | undefined {
-  // A model at the person's own address: nothing is known about its settings.
+  // A server at the person's own address picks its own effort when none is
+  // named, and a long think makes a dictation miss its time.
+  if (provider === "custom") return "low";
+  // A program on the person's computer: nothing is known about its settings.
   if (!getProviderDescriptor(provider)?.chat) return undefined;
   const known = getModelDescriptor(provider, model);
   // A preset of the person decides for itself.

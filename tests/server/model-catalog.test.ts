@@ -171,8 +171,10 @@ describe("reasoning effort", () => {
     // A model gloss does not know may think at length, so it is asked for little.
     expect(reasoningEffortFor("openrouter", "someone/unlisted", 2048)).toBe("low");
     expect(reasoningEffortFor("openrouter", "someone/unlisted", 4096, "medium")).toBe("low");
+    // The person's own server is asked to think little, whatever the role says.
+    expect(reasoningEffortFor("custom", "muse-ember-1.1", 2048)).toBe("low");
     // The same name on another provider is another model.
-    expect(reasoningEffortFor("custom", "muse-ember-1.1", 2048)).toBeUndefined();
+    expect(reasoningEffortFor("local", "muse-ember-1.1", 2048)).toBeUndefined();
   });
 });
 

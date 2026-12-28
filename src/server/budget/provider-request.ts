@@ -111,6 +111,9 @@ interface BudgetedCallContext {
 const calls = new AsyncLocalStorage<BudgetedCallContext>();
 const CHAT_MAX_TOKENS = 4096;
 const CHAT_MIN_TOKENS = 2048;
+// A refused request does no work and costs nothing. The second repeat is for
+// the person's own server, whose refusals gloss has to guess.
+const MAX_REPEATS = 2;
 // Requests one provider connection carries at once. Text checks go out while
 // the person types, so they leave a place for what the person waits for:
 // dictation, an answer in practice, a word.
@@ -201,8 +204,8 @@ export async function sendProviderRequest(
   init: RequestInit,
   options: {
     timeoutMs: number; signal?: AbortSignal; config: AppConfig; recordUsage?: boolean;
-    // Asked once, after the provider refused the request: the same request
-    // without the settings it does not take, or null to accept the refusal.
+    // Asked after each refusal by the provider: the same request without the
+    // settings it does not take, or null to accept the refusal.
     repeatWith?: (status: number, errorText: string) => { body: string; without: readonly string[] } | null;
   },
 ): Promise<{ bodyText: string; latencyMs: number }> {
@@ -275,8 +278,9 @@ export async function sendProviderRequest(
 
   let response = await dispatch(request);
   let errorText = response.ok ? "" : await readRefusal(response);
-  const repeat = response.ok || options.signal?.aborted ? null : options.repeatWith?.(response.status, errorText) ?? null;
-  if (repeat) {
+  for (let repeats = 0; repeats < MAX_REPEATS && !response.ok && !options.signal?.aborted; repeats += 1) {
+    const repeat = options.repeatWith?.(response.status, errorText) ?? null;
+    if (!repeat) break;
     // A refused request did no work, so this is still the one paid request of
     // the reservation: the same checks, the same deadline, no second claim.
     const repeated = { ...request, body: repeat.body };
@@ -984,7 +988,7 @@ function expectedProviderUrl(policy: ProviderCallPolicy, config: AppConfig, fund
   return `${baseUrl}${policy.operation === "chat" ? "/chat/completions" : "/audio/transcriptions"}`;
 }
 
-// `repeat` is the one repeat of a refused request: it needs the claim the first
+// `repeat` is a repeat of a refused request: it needs the claim the first
 // request made and takes no new one.
 function claimReservation(context: BudgetedCallContext, outbound: InspectedRequest, repeat = false): void {
   const { db, config, reservation, providerCall } = context.deps;

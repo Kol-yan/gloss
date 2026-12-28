@@ -115,7 +115,7 @@ Every hosted-funded cloud call reserves its worst-case cost before it is sent (f
 
 Visitors who supply an OpenRouter key have no gloss daily quota or hosted
 daily/period spending ceiling. Their requests still use the global AI switch,
-request-size and role limits, with at most two active calls per learner and
+request-size and role limits, with at most three active calls per learner and
 provider connection. gloss has no per-minute BYOK reservation cap, and unpriced
 BYOK models have no local per-call money bound. The extension does not support
 visitor BYOK. See [model routing and quotas](ARCHITECTURE.md#models-quotas-and-cost-accounting).

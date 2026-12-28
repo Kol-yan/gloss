@@ -75,8 +75,10 @@ export async function openAiCompatibleChat(
   }, {
     timeoutMs: input.timeoutMs ?? DEFAULT_TIMEOUT_MS, signal: input.signal, config,
     // One repeat, in the same reservation, without the setting the model refused.
+    // The person's own server gets a second one: it may refuse without a name.
     repeatWith: (status, errorText) => {
-      repeated = settingsToDrop(route.provider, input.model, status, errorText, refused);
+      if (repeated && !custom) return null;
+      repeated = settingsToDrop(route.provider, input.model, status, errorText, repeated ?? refused);
       return repeated && { body: bodyWithout(repeated), without: [...repeated] };
     },
   });
