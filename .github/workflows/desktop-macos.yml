@@ -148,11 +148,14 @@ jobs:
         run: npm run tauri -- build --ci --target "${{ steps.target.outputs.rust_target }}" --bundles app,dmg --config "$RUNNER_TEMP/bundle-version.json"
         env:
           APPLE_SIGNING_IDENTITY: "-"
+          # Without this the disk image opens as a bare window with no layout.
+          TAURI_BUNDLER_DMG_IGNORE_CI: "true"
 
       - name: Build the bundle (Developer ID, notarized)
         if: env.APPLE_CERTIFICATE != ''
         run: npm run tauri -- build --ci --target "${{ steps.target.outputs.rust_target }}" --bundles app,dmg --config "$RUNNER_TEMP/bundle-version.json"
         env:
+          TAURI_BUNDLER_DMG_IGNORE_CI: "true"
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
           APPLE_ID: ${{ secrets.APPLE_ID }}

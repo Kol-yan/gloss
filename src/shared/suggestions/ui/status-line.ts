@@ -4,7 +4,8 @@
 // holds the reason in one sentence. Hosts map their own problems to a
 // `StatusProblem`; the look and the wording live only here.
 
-export type StatusSeverity = "warn" | "error" | "good";
+/** "info" is a choice, not a trouble: it is said when asked, with no dot on the icon. */
+export type StatusSeverity = "warn" | "error" | "good" | "info";
 
 export type StatusActionId = "fallback" | "update-key" | "retry" | "open-microphone" | "open-models" | "open-gloss"
   | "copy-fix" | "open-accessibility" | "change-shortcut" | "open-update" | "open-login-items";
@@ -98,6 +99,7 @@ export const STATUS_DOT_COLORS: Record<StatusSeverity, string> = {
   warn: "#b7791f",
   error: "#a03a26",
   good: "#0a665f",
+  info: "transparent",
 };
 
 function wordCount(text: string): number {
@@ -158,10 +160,11 @@ export function statusLineFor(problem: StatusProblem, nowMs: number = Date.now()
     case "key_missing": {
       const name = providerLabel(problem.provider);
       return {
-        severity: "warn",
-        text: name ? `${name} key missing` : "Key missing",
+        // Without any key gloss still checks spelling and grammar: nothing is broken.
+        severity: name ? "warn" : "info",
+        text: name ? `${name} key missing` : "AI is off",
         action: { id: "update-key", label: "Add key" },
-        reason: "AI checks need a provider key. Add it in Settings.",
+        reason: "Spelling and grammar checks work without a key. AI needs one; add it in Settings.",
         autoHideMs: null,
       };
     }
@@ -393,7 +396,7 @@ export function statusLineIsShort(model: StatusLineModel): boolean {
 /** Whether a problem keeps the dot on the menu bar or toolbar icon: only
  * problems that last do, never good news. */
 export function statusKeepsIconDot(model: StatusLineModel | null): boolean {
-  return model !== null && model.severity !== "good" && model.autoHideMs === null;
+  return model !== null && model.severity !== "good" && model.severity !== "info" && model.autoHideMs === null;
 }
 
 export const STATUS_LINE_CSS = [
@@ -410,6 +413,7 @@ export const STATUS_LINE_CSS = [
   ".st-dot { display: inline-block; width: 8px; height: 8px; flex: none; border-radius: 50%; background: var(--st-warn, #b7791f); }",
   ".st-dot.is-error, .st-line[data-severity=\"error\"] .st-dot { background: var(--st-error, #a03a26); }",
   ".st-line[data-severity=\"good\"] .st-dot { background: var(--st-good, #0a665f); }",
+  ".st-line[data-severity=\"info\"] .st-dot { display: none; }",
   ".st-text { min-width: 0; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }",
   ".st-action { display: inline-flex; align-items: center; flex: none; min-height: 24px; box-sizing: border-box; border: 0;",
   "  padding: 2px 0; background: transparent; color: var(--st-action, #0a665f); font: inherit; font-size: 13px; font-weight: 600;",

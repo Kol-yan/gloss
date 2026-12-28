@@ -1063,7 +1063,7 @@ describe("active writing controller", () => {
 
   it("shows the same actionable setup sentence in the AI tab and drops provider text", async () => {
     const cases = [
-      ["provider_key_missing", "Key missing"],
+      ["provider_key_missing", "AI is off"],
       ["model_not_selected", "No model chosen"],
       ["provider_key_rejected", "Key not working"],
     ];
@@ -1088,7 +1088,7 @@ describe("active writing controller", () => {
 
   it("keeps setup causes from the batch in the AI tab without displaying provider text", async () => {
     for (const [error, message] of [
-      ["provider_key_missing", "Key missing"],
+      ["provider_key_missing", "AI is off"],
       ["model_not_selected", "No model chosen"],
       ["provider_key_rejected", "Key not working"],
     ]) {

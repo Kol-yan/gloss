@@ -15,7 +15,7 @@ import {
 } from "../extension/lib/open-settings.mjs";
 import { createRouter } from "../extension/lib/router.mjs";
 import { readSettings } from "../extension/lib/settings.mjs";
-import { statusLineFor } from "../src/shared/suggestions/ui/status-line";
+import { statusKeepsIconDot, statusLineFor } from "../src/shared/suggestions/ui/status-line";
 
 const provider = (over: Partial<AiSettingsView["providers"][number]>) => ({
   id: "x", name: "X", group: "Text" as const, recommended: false, serves: "", phrase: "", tooltip: "Tip.",
@@ -214,8 +214,10 @@ describe("AI tab without a key", () => {
 
   it("offers the same Settings action for a missing key on either surface", () => {
     expect(statusLineFor({ kind: "key_missing" })).toMatchObject({
-      text: "Key missing", action: { id: "update-key", label: "Add key" },
+      severity: "info", text: "AI is off", action: { id: "update-key", label: "Add key" },
     });
+    expect(statusKeepsIconDot(statusLineFor({ kind: "key_missing" }))).toBe(false);
+    expect(statusKeepsIconDot(statusLineFor({ kind: "key_missing", provider: "Groq" }))).toBe(true);
     const controller = readFileSync("extension/content/writing-controller.js", "utf8");
     expect(controller).toContain('problemLine({ kind: "key_missing" }, null, "settings")');
   });

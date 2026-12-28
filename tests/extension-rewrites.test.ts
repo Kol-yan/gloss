@@ -118,7 +118,7 @@ describe("when AI cannot answer", () => {
   const RETRY_AT = 1_800_000_000_000 + 3_600_000;
   const failures: [string, Message, string][] = [
     ["the daily limit is used up", { ok: false, error: "rate_limited", task: "writing", retryAt: RETRY_AT, fallbackConfigured: false }, "AI paused"],
-    ["there is no key", { ok: false, error: "provider_key_missing" }, "Key missing"],
+    ["there is no key", { ok: false, error: "provider_key_missing" }, "AI is off"],
     ["no model is chosen", { ok: false, error: "model_not_selected" }, "No model chosen"],
     ["the check fails", { ok: false, error: "check_failed" }, "Check didn't finish"],
   ];

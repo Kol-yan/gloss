@@ -196,6 +196,7 @@ button.gs-fix:disabled { cursor: default; opacity: .65; }
 .st-dot { display: inline-block; width: 8px; height: 8px; flex: none; border-radius: 50%; background: var(--st-warn, #b7791f); }
 .st-dot.is-error, .st-line[data-severity="error"] .st-dot { background: var(--st-error, #a03a26); }
 .st-line[data-severity="good"] .st-dot { background: var(--st-good, #0a665f); }
+.st-line[data-severity="info"] .st-dot { display: none; }
 .st-text { min-width: 0; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .st-action { display: inline-flex; align-items: center; flex: none; min-height: 24px; box-sizing: border-box; border: 0;
   padding: 2px 0; background: transparent; color: var(--st-action, #0a665f); font: inherit; font-size: 13px; font-weight: 600;
