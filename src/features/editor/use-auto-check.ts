@@ -4,8 +4,10 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   SentenceCheckSession,
   CHECK_PAUSE_MS,
+  MAX_CHECKS_IN_FLIGHT,
   UNFINISHED_PAUSE_MS,
-  sentenceReady,
+  firstPause,
+  mayLeaveNow,
   type CheckBatch,
 } from "@/shared/writing/check-pipeline";
 import type { TextChange } from "@/shared/writing/large-text";
@@ -108,18 +110,19 @@ type Pending = { idleMs: number; force: boolean; range: CheckRange };
 /**
  * Sends changed sentences to the cloud checker after a typing pause, keeping
  * each sentence's answer in a session cache so an unchanged sentence is never
- * sent twice. `arm` is called on every text change; the two pauses let finished
- * sentences go out sooner than an unfinished sentence under the caret.
+ * sent twice. `arm` is called on every text change: a finished sentence goes out
+ * as soon as the person writes the next one, any other after its own pause.
  */
 export function useAutoCheck(options: AutoCheckOptions): AutoCheck {
   const optionsRef = useRef(options);
   const [session] = useState(() => new SentenceCheckSession());
   const timersRef = useRef<ReturnType<typeof setTimeout>[]>([]);
-  const runningRef = useRef(false);
+  // Runs of `dispatch` under way. Each has one request out at a time.
+  const runningRef = useRef(0);
   const pendingRef = useRef<Pending | null>(null);
-  // Fixes written while a request is out: its answer is moved through them, so
-  // the corrected sentence needs no request of its own.
-  const writtenRef = useRef<AppliedFix[]>([]);
+  // Requests that are out, each with the fixes written meanwhile: its answer is
+  // moved through them, so the corrected sentence needs no request of its own.
+  const flightsRef = useRef(new Set<AppliedFix[]>());
   const lastInputAtRef = useRef(0);
   const epochRef = useRef(0);
   const decisionsRevisionRef = useRef<number | null>(null);
@@ -293,11 +296,12 @@ export function useAutoCheck(options: AutoCheckOptions): AutoCheck {
     const current = optionsRef.current;
     if (!current.enabled) return false;
     if (!current.getText()) return false;
-    if (runningRef.current) {
-      pendingRef.current = { idleMs, force, range };
+    if (runningRef.current >= MAX_CHECKS_IN_FLIGHT) {
+      // What the person asked for is not replaced by a typing pause.
+      if (force || !pendingRef.current?.force) pendingRef.current = { idleMs, force, range };
       return false;
     }
-    runningRef.current = true;
+    runningRef.current += 1;
     setChecking(true);
     let anySent = false;
     try {
@@ -308,40 +312,33 @@ export function useAutoCheck(options: AutoCheckOptions): AutoCheck {
         const epoch = epochRef.current;
         const opts = optionsRef.current;
         if (!opts.enabled) break;
-        let nowText = opts.getText();
+        const nowText = opts.getText();
         if (!nowText) break;
-        if (!nextForce && nextIdleMs > 0) {
-          for (;;) {
-            const waitMs = nextIdleMs - (Date.now() - lastInputAtRef.current);
-            if (waitMs <= 0) break;
-            await new Promise((resolve) => setTimeout(resolve, waitMs));
-            if (!optionsRef.current.enabled) break;
-            const fresh = optionsRef.current.getText();
-            if (fresh !== nowText) { nowText = fresh; if (!nowText) break; continue; }
-            break;
-          }
-          if (!optionsRef.current.enabled || !nowText || epochRef.current !== epoch) break;
-        }
+        // The person typed on: the timers of the newer text ask again.
+        if (!nextForce && Date.now() - lastInputAtRef.current < nextIdleMs) break;
         const allowed = opts.resolveAllowed ? await opts.resolveAllowed(nowText) : null;
         if (epochRef.current !== epoch) break;
         if (opts.getText() !== nowText) continue;
         const within = nextRange;
+        const mayLeave = mayLeaveNow(nowText, opts.getCaret(), nextIdleMs);
         const predicate = (_sentence: string, _occurrence: number, position: Sentence) => {
           if (allowed && !allowed.has(`${position.start}:${position.end}`)) return false;
           if (within && (position.start < within.start || position.end > within.end)) return false;
           if (within && position.text.trim().split(/\s+/).filter(Boolean).length < 3) return false;
-          if (nextForce) return true;
-          return sentenceReady(position, opts.getCaret(), nextIdleMs, nowText);
+          return nextForce || mayLeave(position);
         };
         let batch = session.take(nowText, predicate);
         while (batch) {
           anySent = true;
-          const written: AppliedFix[] = writtenRef.current = [];
+          const written: AppliedFix[] = [];
+          flightsRef.current.add(written);
           let outcome: AutoSendOutcome;
           try {
             outcome = await opts.send(batch);
           } catch {
             outcome = { ok: false, reason: "failed" };
+          } finally {
+            flightsRef.current.delete(written);
           }
           if (outcome.ok) {
             noteAnswer(outcome);
@@ -374,8 +371,8 @@ export function useAutoCheck(options: AutoCheckOptions): AutoCheck {
         break;
       }
     } finally {
-      runningRef.current = false;
-      setChecking(false);
+      runningRef.current -= 1;
+      setChecking(runningRef.current > 0);
       if (pendingRef.current) {
         const pending = pendingRef.current;
         pendingRef.current = null;
@@ -394,6 +391,7 @@ export function useAutoCheck(options: AutoCheckOptions): AutoCheck {
     const opts = optionsRef.current;
     if (!opts.enabled || !opts.getText()) return;
     timersRef.current = [
+      ...(firstPause(opts.getText(), opts.getCaret()) === 0 ? [setTimeout(() => { void dispatchRef.current(0); }, 0)] : []),
       setTimeout(() => { void dispatchRef.current(CHECK_PAUSE_MS); }, CHECK_PAUSE_MS),
       setTimeout(() => { void dispatchRef.current(UNFINISHED_PAUSE_MS); }, UNFINISHED_PAUSE_MS),
     ];
@@ -443,7 +441,7 @@ export function useAutoCheck(options: AutoCheckOptions): AutoCheck {
     edits: Array<{ start: number; end: number; replacement: string }>,
   ): boolean => {
     if (!before || !after || edits.length === 0) return false;
-    if (runningRef.current) writtenRef.current.push({ before, after, edits });
+    for (const written of flightsRef.current) written.push({ before, after, edits });
     session.observe(EDITOR_FIELD, after, "fix");
     const hooks = optionsRef.current.checkMemory;
     const checkedBefore = new Map<string, string>();

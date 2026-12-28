@@ -100,16 +100,51 @@ describe("useAutoCheck", () => {
     vi.useFakeTimers();
   });
 
-  it("W1: typing pause sends all three finished sentences once", async () => {
+  it("W1: a finished sentence leaves while the next is typed, the rest after the pause, each once", async () => {
     const h = useHarness();
     h.type(FULL.slice(0, 10));
     await vi.advanceTimersByTimeAsync(200);
     h.type(FULL.slice(0, 28));
     await vi.advanceTimersByTimeAsync(200);
     h.type(FULL);
-    await vi.advanceTimersByTimeAsync(1500);
-    expect(h.batches).toHaveLength(1);
-    expect(h.batches[0].sentences).toHaveLength(3);
+    await vi.advanceTimersByTimeAsync(CHECK_PAUSE_MS - 1);
+    expect(h.batches.map(({ sentences }) => sentences)).toEqual([["I has a cat."]]);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(h.batches.map(({ sentences }) => sentences)).toEqual([["I has a cat."], ["She go to school.", "We was happy."]]);
+  });
+
+  it("keeps two requests out at once, and a third sentence waits for an answer", async () => {
+    const answers: (() => void)[] = [];
+    const h = useHarness(() => new Promise<void>((resolve) => { answers.push(resolve); }));
+    const sent = () => h.batches.map(({ sentences }) => sentences);
+    for (const text of ["I has a cat. S", "I has a cat. She go to school. W", `${FULL} T`]) {
+      h.type(text);
+      await vi.advanceTimersByTimeAsync(100);
+    }
+    expect(sent()).toEqual([["I has a cat."], ["She go to school."]]);
+    answers[1]!();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sent()).toEqual([["I has a cat."], ["She go to school."], ["We was happy."]]);
+    for (const answer of answers) answer();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(sent()).toHaveLength(3);
+  });
+
+  it("does not send a sentence corrected while its check is out, also when a place is free", async () => {
+    const answers: (() => void)[] = [];
+    const h = useHarness(() => new Promise<void>((resolve) => { answers.push(resolve); }));
+    const before = "I has a cat. She go";
+    h.type(before);
+    await vi.advanceTimersByTimeAsync(0);
+    const after = "I have a cat. She go";
+    h.setText(after);
+    h.auto.recordApplied(before, after, [{ start: 2, end: 5, replacement: "have" }]);
+    h.type(`${after} to`);
+    await vi.advanceTimersByTimeAsync(CHECK_PAUSE_MS);
+    expect(h.batches.map(({ sentences }) => sentences)).toEqual([["I has a cat."]]);
+    answers[0]!();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(h.batches.flatMap(({ sentences }) => sentences)).not.toContain("I have a cat.");
   });
 
   it("W2: editing one sentence resends only that sentence", async () => {
@@ -207,16 +242,16 @@ describe("useAutoCheck", () => {
   });
 
   it("selection: a sentence typed outside it while its check runs is checked too", async () => {
-    let answer: (() => void) | undefined;
-    const h = useHarness(() => new Promise<void>((resolve) => { answer = resolve; }));
+    const answers: (() => void)[] = [];
+    const h = useHarness(() => new Promise<void>((resolve) => { answers.push(resolve); }));
     const text = "She go to school. We was late again.";
     h.setText(text);
     const selected = h.auto.checkSelection(0, text.indexOf(".") + 1);
     h.type(`${text} He do not know it.`);
     await vi.advanceTimersByTimeAsync(5000);
-    answer?.();
+    for (const answer of answers) answer();
     await vi.advanceTimersByTimeAsync(5000);
-    answer?.();
+    for (const answer of answers) answer();
     await selected;
     expect(h.batches.flatMap((batch) => batch.sentences)).toContain("He do not know it.");
   });
