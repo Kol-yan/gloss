@@ -717,7 +717,9 @@ export function EditorScreen({
       const derived = autoCheckRef.current?.recordApplied(doc.text, fixed, [
         { start: suggestion.start, end: suggestion.end, replacement: suggestion.replacement },
       ]);
-      if (!derived) {
+      // Only a fix from the AI means that the AI has read the sentence. A device
+      // fix accepted before the answer leaves the sentence waiting for one.
+      if (!derived && suggestion.source === "ai") {
         autoCheckRef.current?.recordChecked(fixed, sentencesTouchedBy(fixed, [{ start: suggestion.start, end: suggestion.start + suggestion.replacement.length }]));
       }
       lastAppliedRef.current = {
@@ -782,7 +784,8 @@ export function EditorScreen({
       const touched: Array<{ start: number; end: number }> = [];
       let shift = 0;
       for (const fix of [...plan].sort((a, b) => a.start - b.start)) {
-        touched.push({ start: fix.start + shift, end: fix.start + shift + fix.replacement.length });
+        // As for one fix: a device fix alone does not count as an AI check.
+        if (fix.source === "ai") touched.push({ start: fix.start + shift, end: fix.start + shift + fix.replacement.length });
         shift += fix.replacement.length - (fix.end - fix.start);
       }
       for (const fix of [...plan].sort((a, b) => b.start - a.start)) {
@@ -797,7 +800,7 @@ export function EditorScreen({
         return inverse;
       });
       const derived = autoCheckRef.current?.recordApplied(doc.text, fixed, edits);
-      if (!derived) {
+      if (!derived && touched.length > 0) {
         autoCheckRef.current?.recordChecked(fixed, sentencesTouchedBy(fixed, touched));
       }
       lastAppliedRef.current = { before: doc.text, after: fixed, edits, inverseEdits };

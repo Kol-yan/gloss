@@ -100,6 +100,7 @@ export type AutoCheck = {
 const EDITOR_FIELD = "editor";
 
 type Dispatch = (idleMs: number, force?: boolean) => Promise<boolean>;
+type AppliedFix = { before: string; after: string; edits: Array<{ start: number; end: number; replacement: string }> };
 type Pending = { idleMs: number; force: boolean; range: { start: number; end: number } | null };
 
 /**
@@ -114,6 +115,9 @@ export function useAutoCheck(options: AutoCheckOptions): AutoCheck {
   const timersRef = useRef<ReturnType<typeof setTimeout>[]>([]);
   const runningRef = useRef(false);
   const pendingRef = useRef<Pending | null>(null);
+  // Fixes written while a request is out: its answer is moved through them, so
+  // the corrected sentence needs no request of its own.
+  const writtenRef = useRef<AppliedFix[]>([]);
   const lastInputAtRef = useRef(0);
   const rangeRef = useRef<{ start: number; end: number } | null>(null);
   const epochRef = useRef(0);
@@ -330,6 +334,7 @@ export function useAutoCheck(options: AutoCheckOptions): AutoCheck {
         let batch = session.take(nowText, predicate);
         while (batch) {
           anySent = true;
+          const written: AppliedFix[] = writtenRef.current = [];
           let outcome: AutoSendOutcome;
           try {
             outcome = await opts.send(batch);
@@ -339,6 +344,7 @@ export function useAutoCheck(options: AutoCheckOptions): AutoCheck {
           if (outcome.ok) {
             noteAnswer(outcome);
             session.complete(batch, outcome.suggestions, undefined, outcome.unknown ?? []);
+            for (const { before, after, edits } of written) session.derive(before, after, edits);
             opts.onChecksLeft?.(outcome.checksLeft);
             const latestText = opts.getText();
             const results = session.results(latestText);
@@ -442,6 +448,7 @@ export function useAutoCheck(options: AutoCheckOptions): AutoCheck {
     edits: Array<{ start: number; end: number; replacement: string }>,
   ): boolean => {
     if (!before || !after || edits.length === 0) return false;
+    if (runningRef.current) writtenRef.current.push({ before, after, edits });
     session.observe(EDITOR_FIELD, after, "fix");
     const hooks = optionsRef.current.checkMemory;
     const checkedBefore = new Map<string, string>();
