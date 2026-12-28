@@ -84,6 +84,25 @@ describe("the state of a check on the Mac", () => {
       mac.stop();
     });
 
+  it("still asks AI about an unfinished sentence after two device fixes in it", async () => {
+    const mac = macCheck({ local });
+    const first = "She go to school and they likes it";
+    const second = "She goes to school and they likes it";
+    const third = "She goes to school and they like it";
+    await mac.field(first);
+    await mac.advance(300);
+    await mac.field(second, { origin: "focus", applied: { before: first, edits: [EDIT] } });
+    await mac.advance(300);
+    const start = second.indexOf("likes");
+    await mac.field(third, { origin: "focus", applied: { before: second, edits: [{ start, end: start + 5, replacement: "like" }] } });
+    // The app reports the same text once more after its own write.
+    await mac.field(third, { origin: "focus" });
+    await mac.advance(10_000);
+    expect(mac.paid().map(({ sentences }) => sentences)).toEqual([[third]]);
+    expect(allGood(mac.last())).toBe(true);
+    mac.stop();
+  });
+
   it("offers Check with AI for a text AI was never asked about", async () => {
     const mac = macCheck();
     await mac.field(TEXT, { origin: "focus" });

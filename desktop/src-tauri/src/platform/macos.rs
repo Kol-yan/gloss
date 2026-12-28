@@ -1437,6 +1437,9 @@ pub(crate) mod text_geometry {
     pub const READ_LIMIT: usize = 20_000;
     /// Longer text is read around its visible part, this much on each side.
     pub const SLICE_MARGIN: usize = 2_000;
+    /// How far into a cut edge a whole sentence is looked for. It stays inside
+    /// the margin, so the text on screen is never given up for it.
+    pub const EDGE_LENGTH: usize = 1_000;
     /// One app gets this long to answer before gloss moves on, so a hung app
     /// cannot hang the reader.
     const MESSAGING_TIMEOUT: f32 = 0.25;
@@ -1771,6 +1774,7 @@ pub(crate) mod text_geometry {
             {
                 let (from, to) = slice_bounds(start, length, count);
                 if let Some(text) = string_for_range(element, from, to - from) {
+                    let (text, from) = whole_part(&text, from, to < count, to.saturating_sub(start + length));
                     return Some((text, Some(from)));
                 }
             }
@@ -1785,8 +1789,56 @@ pub(crate) mod text_geometry {
             let (start, length) = visible_range_of(element).unwrap_or((0, 0));
             let (from, to) = slice_bounds(start, length, units);
             let (text, from) = utf16_slice(&value, from, to)?;
+            let (text, from) = whole_part(&text, from, to < units, to.saturating_sub(start + length));
             Some((text, Some(from)))
         }
+    }
+
+    /// The part of a slice that holds whole sentences, and where it starts. A
+    /// slice is cut at any character, and half a word or half a sentence reads
+    /// as a mistake the person never made. Without a sentence edge nearby the
+    /// slice loses only its cut word. `spare_end` is how much of its end is
+    /// not on screen.
+    pub fn whole_part(slice: &str, from: usize, cut_end: bool, spare_end: usize) -> (String, usize) {
+        let ends_sentence = |character: char| matches!(character, '.' | '!' | '?' | '\u{2026}');
+        let closes = |character: char| matches!(character, '"' | '\'' | ')' | ']' | '\u{2019}' | '\u{201D}');
+        // Byte offsets just after a sentence, and the first word after it.
+        let sentence_ends = || {
+            let mut ended = false;
+            slice.char_indices().filter_map(move |(at, character)| {
+                let edge = character == '\n' || (ended && character.is_whitespace());
+                ended = ends_sentence(character) || (ended && closes(character));
+                edge.then_some(at)
+            })
+        };
+        let word_after = |at: usize| {
+            let rest = &slice[at..];
+            slice.len() - rest.trim_start().len()
+        };
+        let units = |text: &str| text.encode_utf16().count();
+
+        let mut start = 0;
+        if from > 0 {
+            let cut_word = || slice.find(char::is_whitespace);
+            start = sentence_ends()
+                .next()
+                .filter(|&at| units(&slice[..at]) <= EDGE_LENGTH)
+                .or_else(cut_word)
+                .map_or(0, word_after);
+        }
+        let mut end = slice.len();
+        if cut_end {
+            let spare = spare_end.min(EDGE_LENGTH);
+            // Walked from the start: an edge is known by what came before it.
+            end = sentence_ends()
+                .fold(None, |_, at| Some(at))
+                .filter(|&at| at > start && units(&slice[at..]) <= spare)
+                .or_else(|| slice.rfind(char::is_whitespace))
+                .filter(|&at| at > start)
+                .unwrap_or(slice.len());
+        }
+        let start = start.min(end);
+        (slice[start..end].to_owned(), from + units(&slice[..start]))
     }
 
     /// The UTF-16 bounds read around a visible range of a long text.
@@ -2601,6 +2653,40 @@ mod tests {
         assert_eq!(utf16_slice(text, 2, 5), Some(("b".to_owned(), 3)));
         assert_eq!(utf16_slice(text, 0, 3), Some(("a\u{1F600}".to_owned(), 0)));
         assert_eq!(utf16_slice(text, 3, 7), Some(("b\u{1F600}c".to_owned(), 3)));
+    }
+
+    #[test]
+    fn a_long_text_is_read_in_whole_sentences() {
+        use text_geometry::{EDGE_LENGTH, SLICE_MARGIN, slice_bounds, utf16_slice, whole_part};
+        let line = "Yesterday everybody discussed \u{1F600} recommendations. ";
+        let text = line.repeat(600);
+        let total = text.encode_utf16().count();
+        // Every place of the screen in the text cuts the slice elsewhere.
+        for shift in 0..line.encode_utf16().count() {
+            let (start, length) = (12_000 + shift, 3_000);
+            let (from, to) = slice_bounds(start, length, total);
+            let (cut, cut_from) = utf16_slice(&text, from, to).expect("slice");
+            let (part, at) = whole_part(&cut, cut_from, true, to - start - length);
+            assert!(part.starts_with("Yesterday") && part.ends_with("recommendations."), "cut at {from}: {part:.20}");
+            let end = at + part.encode_utf16().count();
+            assert!(at <= start && end >= start + length, "the text on screen stays");
+            assert_eq!(utf16_slice(&text, at, end), Some((part, at)), "and the offset is right");
+        }
+        const { assert!(EDGE_LENGTH < SLICE_MARGIN) };
+    }
+
+    #[test]
+    fn a_slice_without_sentences_loses_only_its_cut_words() {
+        use text_geometry::whole_part;
+        let words = "word ".repeat(600);
+        let cut = format!("rd {words}wo");
+        assert_eq!(whole_part(&cut, 100, true, 1_000), (words.trim_end().to_owned(), 103));
+        assert_eq!(whole_part(&cut, 0, false, 0), (cut.clone(), 0), "the ends of the text are never cut");
+        // What is on screen up to the cut is kept, only its half word goes.
+        assert_eq!(whole_part("One. Two thr", 0, true, 0), ("One. Two".to_owned(), 0));
+        // One endless word has no edge to look for.
+        assert_eq!(whole_part("aaaa", 5, true, 9), ("aaaa".to_owned(), 5));
+        assert_eq!(whole_part("a\nNew line. He sa", 7, true, 9), ("New line.".to_owned(), 9));
     }
 
     /// The source of one top-level function in this file, for the
