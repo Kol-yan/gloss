@@ -8,7 +8,7 @@ import os from "node:os";
 import path from "node:path";
 
 import { createRequire } from "node:module";
-import { PROVIDER_CATALOG } from "../src/server/models/catalog";
+import { PROVIDER_CATALOG, providerKinds } from "../src/server/models/catalog";
 import { ownServerRetention } from "../src/shared/ai-settings";
 import { resolveDictationMode } from "../src/server/dictation/cleanup-guard";
 const require = createRequire(import.meta.url);
@@ -55,12 +55,15 @@ const FILLM = ["Mini", "Base", "Chat", "Instruct", "Pro", "Lite", "Turbo", "Reas
 const POLICY = Object.fromEntries(PROVIDER_CATALOG.map(({ id, screen }) =>
   [id, { data: screen.data, options: screen.options, tooltip: screen.tooltip, keyPage: screen.keyPage }]));
 
+const KINDS = Object.fromEntries(PROVIDER_CATALOG.map(({ id }) => [id, providerKinds(id)]));
+
 // The fixture script is injected into the page; it builds the same data.
 const FIXTURE_SCRIPT = `
 const OR_VENDORS = ${JSON.stringify(OR_VENDORS)};
 const FILL = ${JSON.stringify(FILL)};
 const FILLM = ${JSON.stringify(FILLM)};
 const POLICY = ${JSON.stringify(POLICY)};
+const KINDS = ${JSON.stringify(KINDS)};
 const OWN_SERVER = ${JSON.stringify(ownServerRetention(""))};
 const DICTATION_DEFAULTS = ${JSON.stringify(Object.fromEntries((["clean", "grammar", "rephrase"] as const).map((id) => [id, resolveDictationMode(id).defaultText])))};
 function buildFixtures(fix) {
@@ -80,6 +83,7 @@ function buildFixtures(fix) {
     { id: "elevenlabs", name: "ElevenLabs", group: "Dictation", recommended: false, serves: "Dictation", phrase: "Live", tooltip: "Example", keyAdded: false, more: false },
     { id: "meta", name: "Meta", group: "Text", recommended: false, serves: "Text \u00b7 Dictation", phrase: "Muse models", tooltip: "Example", keyAdded: false, more: true },
   ];
+  for (const item of providers) item.kinds = KINDS[item.id];
   if (fix.policy) {
     for (const item of providers) {
       const { options, ...facts } = POLICY[item.id];

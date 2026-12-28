@@ -18,15 +18,15 @@ import { readSettings } from "../extension/lib/settings.mjs";
 import { statusKeepsIconDot, statusLineFor } from "../src/shared/suggestions/ui/status-line";
 
 const provider = (over: Partial<AiSettingsView["providers"][number]>) => ({
-  id: "x", name: "X", group: "Text" as const, recommended: false, serves: "", phrase: "", tooltip: "Tip.",
+  id: "x", name: "X", group: "Text" as const, recommended: false, serves: "Text", phrase: "", tooltip: "Tip.",
   keyAdded: false, more: false, keyPage: "example.test/keys", ...over,
 });
 const view = (keyAdded = false): AiSettingsView => ({
   providers: [
     provider({ id: "groq", name: "Groq", recommended: true, phrase: "Fast and cheap", keyAdded }),
     provider({ id: "openrouter", name: "OpenRouter", phrase: "One key for text and dictation" }),
-    provider({ id: "soniox", name: "Soniox", group: "Dictation", recommended: true, phrase: "Fast and cheap" }),
-    provider({ id: "vercel", name: "Vercel AI Gateway", group: "Dictation", more: false }),
+    provider({ id: "soniox", name: "Soniox", serves: "Dictation", recommended: true, phrase: "Fast and cheap" }),
+    provider({ id: "vercel", name: "Vercel AI Gateway", serves: "Text \u00b7 Dictation", more: false }),
     provider({ id: "mistral", name: "Mistral AI", more: true, phrase: "Mistral models" }),
     provider({ id: "custom", name: "OpenAI-compatible", more: true, phrase: "Your own address" }),
   ],

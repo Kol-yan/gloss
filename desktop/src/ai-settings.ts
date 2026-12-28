@@ -525,13 +525,8 @@ function withProviderModels(base: AiSettingsView): AiSettingsView {
   return { ...base, tasks };
 }
 
-function providerGroupForTask(taskId: AiTask): "Dictation" | "Text" {
-  return taskId === "dictation" ? "Dictation" : "Text";
-}
-
 async function loadProviderModelsForTask(base: AiSettingsView, taskId: AiTask, revision: number) {
-  const group = providerGroupForTask(taskId);
-  const connected = providersToLoad(base.providers, group, taskId);
+  const connected = providersToLoad(base.providers, taskId);
   const results = providerModelsByTask.get(taskId) ?? new Map<string, AiProviderModelsView>();
   providerModelsByTask.set(taskId, results);
   const states = connected.flatMap<PickerProviderState>((provider) => {

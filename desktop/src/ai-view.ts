@@ -4,7 +4,7 @@
 import type {
   AiChoice, AiProviderView, AiSettingsView, AiTask, AiUsageOperationRow, AiUsageRow, AiUsageView,
 } from "../../src/shared/ai-settings";
-import { isPresetModel, LOCAL_PROVIDER, ownServerRetention } from "../../src/shared/ai-settings";
+import { isPresetModel, LOCAL_PROVIDER, ownServerRetention, providerKinds } from "../../src/shared/ai-settings";
 import type { DictationEditingResponse } from "../../src/shared/contracts";
 import { PROBLEM_DOT_HTML, statusLineFor, statusRowHtml, type StatusProblem } from "../../src/shared/suggestions/ui/status-line";
 import { providerIcon } from "./ai-icons";
@@ -360,7 +360,8 @@ export function providerRow(provider: AiProviderView, menuOpen: boolean, note: s
           <button type="button" role="menuitem" data-action="replace-key" data-provider="${esc(provider.id)}">${local || provider.options?.length ? "Edit" : "Replace key"}</button>
           <button type="button" role="menuitem" data-action="remove-key" data-provider="${esc(provider.id)}">Remove</button></div>` : ""}</div>`
     : `<div class="act"><button type="button" class="btn" data-action="add-key" data-provider="${esc(provider.id)}">${local ? "Set up" : "Add key"}</button></div><div></div>`;
-  const serves = provider.serves ? `<span class="d">${esc(provider.serves)}</span>` : "";
+  const kinds = providerKinds(provider);
+  const serves = kinds.length ? `<span class="d">${kinds.join(" \u00b7 ")}</span>` : "";
   return `<div class="row prow${failing ? " has-problem" : ""}"><div class="mi">${logo(provider.id)}<div class="mname"><span class="pname">${esc(provider.name)}${label}${failing ? "" : providerTip(provider)}</span>${serves}</div></div>${right}</div>`;
 }
 
@@ -370,14 +371,20 @@ export interface ProvidersState {
   problems?: Record<string, ProviderProblem>;
 }
 
+// Each provider stands once on the page, under its text models when it has both.
+function sectionOf(provider: AiProviderView): "Dictation" | "Text" {
+  const kinds = providerKinds(provider);
+  return kinds.includes("Text") || !kinds.length ? "Text" : "Dictation";
+}
+
 // A provider that is listed under "More" still appears on the page once its
 // key is added, so that its key can be tested, replaced or removed.
 export function pageProviders(view: AiSettingsView, group: "Dictation" | "Text"): AiProviderView[] {
-  return view.providers.filter((provider) => provider.group === group && (!provider.more || provider.keyAdded));
+  return view.providers.filter((provider) => sectionOf(provider) === group && (!provider.more || provider.keyAdded));
 }
 
 export function moreProviders(view: AiSettingsView, group: "Dictation" | "Text"): AiProviderView[] {
-  return view.providers.filter((provider) => provider.group === group && provider.more && !provider.keyAdded);
+  return view.providers.filter((provider) => sectionOf(provider) === group && provider.more && !provider.keyAdded);
 }
 
 export function renderProviders(view: AiSettingsView, state: ProvidersState): string {
@@ -503,7 +510,7 @@ export function renderMore(view: AiSettingsView, group: "Dictation" | "Text"): s
 // A provider row of the first-launch step: the recommended providers of a
 // group, plus any provider whose key is already added.
 export function onboardingProviders(view: AiSettingsView, group: "Dictation" | "Text"): AiProviderView[] {
-  return view.providers.filter((provider) => provider.group === group && (provider.recommended || provider.keyAdded));
+  return view.providers.filter((provider) => sectionOf(provider) === group && (provider.recommended || provider.keyAdded));
 }
 
 // Every provider the first-launch step does not list, for its More link.

@@ -65,8 +65,8 @@ describe("a local model in the Mac app", () => {
   });
 
   it("never offers a local model for dictation", () => {
-    expect(providersToLoad(view(true).providers, "Dictation", "dictation")).toEqual([]);
-    expect(providersToLoad(view(true).providers, "Text", "answers").map((item) => item.id)).toEqual(["local"]);
+    expect(providersToLoad(view(true).providers, "dictation")).toEqual([]);
+    expect(providersToLoad(view(true).providers, "answers").map((item) => item.id)).toEqual(["local"]);
   });
 
   it("can keep every listed provider in the Keychain", () => {
