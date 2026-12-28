@@ -9,10 +9,12 @@ export async function GET() {
   try {
     const learner = await requireLearner();
     const journal = exportLearningJournal(getDb(), learner.id);
+    // The day where the engine runs: on a Mac, the person's own.
+    const day = new Date(journal.exportedAt).toLocaleDateString("en-CA");
     return new Response(`${JSON.stringify(journal, null, 2)}\n`, {
       headers: {
         "Cache-Control": "no-store",
-        "Content-Disposition": `attachment; filename="gloss-learning-${journal.exportedAt.slice(0, 10)}.json"`,
+        "Content-Disposition": `attachment; filename="gloss-learning-${day}.json"`,
         "Content-Type": "application/json; charset=utf-8",
       },
     });

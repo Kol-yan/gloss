@@ -327,7 +327,8 @@ describe("General behavior and styles", () => {
 
   it("keeps every settings card at 580 px and the sidebar footer at the logo size", () => {
     const css = readFileSync("desktop/src/general.css", "utf8");
-    expect(css).toMatch(/\.settings \.content main \{\s*max-width: calc\(580px \+ 64px\);/);
+    expect(readFileSync("desktop/src/styles.css", "utf8"))
+      .toMatch(/\.settings \.content main \{[^}]*max-width: 644px;\s*padding: 26px 32px 32px;/);
     expect(css).toMatch(/\.settings \.side-foot \.brand-tile \{\s*width: 20px;\s*height: 20px;/);
     expect(css).toMatch(/@media \(max-width: 760px\) \{\s*\.settings \.side-foot \{\s*display: none;/);
   });
