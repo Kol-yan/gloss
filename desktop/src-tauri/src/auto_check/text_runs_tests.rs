@@ -4,7 +4,7 @@
 use serde::Deserialize;
 
 use super::*;
-use crate::auto_check::underlines;
+use crate::auto_check::{probe, underlines};
 
 #[derive(Deserialize, Clone)]
 struct Recorded {
@@ -20,6 +20,9 @@ struct Recorded {
 #[derive(Deserialize)]
 struct Page {
     value: String,
+    /// The part of the field on screen, when the page scrolls it.
+    #[serde(default)]
+    visible: Option<[f64; 4]>,
     children: Vec<Recorded>,
 }
 
@@ -72,6 +75,10 @@ fn page(json: &str) -> Page {
 
 fn wrapped() -> Page {
     page(include_str!("../../tests/fixtures/text-runs/wrapped.json"))
+}
+
+fn chat() -> Page {
+    page(include_str!("../../tests/fixtures/text-runs/chat.json"))
 }
 
 fn long() -> Page {
@@ -339,9 +346,70 @@ fn table_cells_on_one_line_are_not_joined() {
         lines: vec![[0.0, 4.0, x, 10.0, 40.0, 18.0]],
         children: Vec::new(),
     };
-    let page = Page { value: "cell\ncell".into(), children: vec![cell(10.0), cell(300.0)] };
+    let page = Page { value: "cell\ncell".into(), visible: None, children: vec![cell(10.0), cell(300.0)] };
     let (mut tree, runs) = runs(&page);
     let runs = runs.unwrap();
     assert_eq!(runs.lines(&mut tree, 0, 9).map(|lines| lines.len()), Some(2));
     assert_eq!(runs.extent(&mut tree, 0, 9).map(|rect| rect.width), Some(330.0));
+}
+
+/// The questions the reader asks a field before it draws, answered by the
+/// recorded page: the letter at the caret, a word, then the level.
+fn level_of(page: &Page, caret: usize) -> (probe::Reading, probe::Verdict) {
+    let [x, y, width, height] = page.visible.expect("a scrolled field");
+    let units = page.value.encode_utf16().count();
+    let (mut tree, runs) = runs(page);
+    let runs = runs.expect("the tree is readable");
+    let mut ask = |range: Option<(usize, usize)>| match range {
+        None => probe::Asked::NotAsked,
+        Some((start, end)) => runs.extent(&mut tree, start, end).map_or(probe::Asked::Missing, probe::Asked::Got),
+    };
+    let reading = probe::Reading {
+        text_role: true,
+        text_units: Some(units),
+        visible: Some(Rect { x, y, width, height }),
+        caret: ask(probe::caret_probe_range(&page.value, caret)),
+        word: ask(probe::probe_word(&page.value, Some(caret), 0, units)),
+        screens: vec![Rect { x: 0.0, y: 0.0, width: 900.0, height: 700.0 }],
+    };
+    (reading.clone(), probe::judge(&reading))
+}
+
+#[test]
+fn a_chat_field_has_lines_wherever_the_caret_is() {
+    let page = chat();
+    let units = page.value.encode_utf16().count();
+    assert!(page.value.ends_with(' '), "a space was typed last");
+    for caret in 0..=units {
+        let (reading, verdict) = level_of(&page, caret);
+        assert_ne!(verdict, probe::Verdict::Level(probe::Level::B), "caret {caret}: {reading:?}");
+    }
+    assert_eq!(level_of(&page, units).1, probe::Verdict::Level(probe::Level::A));
+}
+
+#[test]
+fn a_chat_field_is_underlined_under_the_right_words_only() {
+    let page = chat();
+    let [x, y, width, height] = page.visible.expect("a scrolled field");
+    let visible = Rect { x, y, width, height };
+    let phrases = ["Old line 0 have", "I has", "question about the plan and she have", "it are"];
+    let fixes: Vec<_> = phrases
+        .iter()
+        .map(|phrase| find(&page.value, phrase))
+        .map(|(start, end)| underlines::Fix::new(start, end).expect("a range"))
+        .collect();
+    let (mut tree, runs) = runs(&page);
+    let runs = runs.expect("the tree is readable");
+    let mut boxes = Vec::new();
+    let drawn = underlines::layout(&fixes, page.value.encode_utf16().count(), Some(visible), |fix| {
+        let lines = runs.lines(&mut tree, fix.start, fix.end).expect("every phrase has a place");
+        boxes.push(lines.clone());
+        lines
+    });
+    for (phrase, lines) in phrases.iter().zip(&boxes) {
+        assert_eq!(letters_above(&page, lines), no_blanks(phrase));
+    }
+    let drawn_for = |fix: usize| drawn.lines.iter().filter(|line| line.fix == fix).count();
+    assert_eq!([0, 1, 2, 3].map(drawn_for), [0, 1, 2, 1], "the scrolled line has none, the wrapped one two");
+    assert_eq!(drawn.rejected, 0, "a scrolled line is no wrong answer of the app");
 }

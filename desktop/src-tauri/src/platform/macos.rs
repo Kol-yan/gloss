@@ -1483,6 +1483,24 @@ pub(crate) mod text_geometry {
         index_for_marker(&start_marker)
     }
 
+    thread_local! {
+        static FAILED_STEP: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
+    }
+
+    /// Keeps the name of the step that had no answer, for the log.
+    fn step<T>(name: &'static str, answer: Option<T>) -> Option<T> {
+        if answer.is_none() {
+            FAILED_STEP.set(Some(name));
+        }
+        answer
+    }
+
+    /// The last step of measuring that had no answer since the last call. A
+    /// fixed name, never text.
+    pub fn take_failed_step() -> Option<&'static str> {
+        FAILED_STEP.take()
+    }
+
     /// What has keyboard focus in the frontmost app.
     pub enum Focus {
         Field(TextField),
@@ -1883,6 +1901,11 @@ pub(crate) mod text_geometry {
             self.refusal.is_none() && self.budget.take(0, self.started.elapsed())
         }
 
+        /// Whether this text was refused as a whole; that is logged already.
+        pub fn is_refused(&self) -> bool {
+            self.refusal.is_some()
+        }
+
         /// The boxes of a range, one per visual line. Empty when there is any
         /// doubt about the place of a part of it.
         pub fn lines(&mut self, start: usize, end: usize) -> Vec<Rect> {
@@ -1905,7 +1928,12 @@ pub(crate) mod text_geometry {
             }
             let Some(runs) = self.runs.clone() else { return Vec::new() };
             let mut tree = Counted { tree: AxTree, budget: &mut self.budget, started: self.started };
-            runs.lines(&mut tree, start, end).unwrap_or_default()
+            FAILED_STEP.set(None);
+            let lines = runs.lines(&mut tree, start, end);
+            if lines.is_none() && FAILED_STEP.get().is_none() {
+                FAILED_STEP.set(Some("lines-unclear"));
+            }
+            lines.unwrap_or_default()
         }
 
         /// The field's own answer, one box per visual line.
@@ -1944,7 +1972,7 @@ pub(crate) mod text_geometry {
             let (field, budget, started) = (self.field, &mut self.budget, self.started);
             visual_lines(&measured(&field.value, from, to), |at, length| {
                 if !budget.take(MARKER_REQUESTS, started.elapsed()) {
-                    return None;
+                    return step("pass-limit", None);
                 }
                 // SAFETY: the element is retained for the synchronous calls.
                 unsafe { marker_bounds_for_element(field, element, at + offset, length) }
@@ -1990,7 +2018,7 @@ pub(crate) mod text_geometry {
         }
 
         fn bounds(&mut self, id: &Self::Id, start: usize, length: usize) -> Option<Rect> {
-            native_bounds(id, start, length)
+            step("text-run-bounds", native_bounds(id, start, length))
         }
     }
 
@@ -2003,7 +2031,7 @@ pub(crate) mod text_geometry {
 
         fn bounds(&mut self, id: &Self::Id, start: usize, length: usize) -> Option<Rect> {
             if !self.budget.take(1, self.started.elapsed()) {
-                return None;
+                return step("pass-limit", None);
             }
             self.tree.bounds(id, start, length)
         }
@@ -2147,11 +2175,12 @@ pub(crate) mod text_geometry {
         // SAFETY: the retained element is valid for the synchronous metadata
         // and marker calls below.
         let _ = unsafe { element.set_messaging_timeout(MESSAGING_TIMEOUT) };
-        let document = unsafe { text_document_root(element) }?;
+        let document = step("marker-document", unsafe { text_document_root(element) })?;
         // Chromium's AXStartTextMarker is rooted at the document even when
         // read from a descendant. Ask this editable element for its own range.
-        let field_marker_range = unsafe { parameterized(element, "AXTextMarkerRangeForUIElement", element) }?;
-        let document_offset = field_start_offset(
+        let field_marker_range =
+            step("marker-field-range", unsafe { parameterized(element, "AXTextMarkerRangeForUIElement", element) })?;
+        let field_start = field_start_offset(
             &field_marker_range,
             |range| {
                 let range = range.downcast_ref::<AXTextMarkerRange>()?;
@@ -2163,11 +2192,13 @@ pub(crate) mod text_geometry {
                 let value = unsafe { parameterized(&document, "AXIndexForTextMarker", marker) }?;
                 value.downcast::<CFNumber>().ok()?.as_i64().and_then(|index| usize::try_from(index).ok())
             },
-        )?;
+        );
+        let document_offset = step("marker-field-start", field_start)?;
         // SAFETY: this retained AX element remains valid for the synchronous
         // attribute calls below.
         let _ = unsafe { document.set_messaging_timeout(MESSAGING_TIMEOUT) };
-        marker_bounds_for_range(
+        FAILED_STEP.set(None);
+        let found = marker_bounds_for_range(
             document_offset,
             start,
             length,
@@ -2176,24 +2207,29 @@ pub(crate) mod text_geometry {
                 let index = i32::try_from(index).ok()?;
                 let index = CFNumber::new_i32(index);
                 // SAFETY: the number is retained until the synchronous AX call returns.
-                unsafe { parameterized(&document, "AXTextMarkerForIndex", index.as_ref()) }
+                step("marker-for-index", unsafe { parameterized(&document, "AXTextMarkerForIndex", index.as_ref()) })
             },
             |marker| {
                 // SAFETY: the marker is retained for the synchronous AX call.
                 let value = unsafe { parameterized(&document, "AXIndexForTextMarker", marker) }?;
                 value.downcast::<CFNumber>().ok()?.as_i64().and_then(|index| usize::try_from(index).ok())
             },
-            |start_marker, end_marker| unsafe { unordered_text_marker_range(&document, start_marker, end_marker) },
+            |start_marker, end_marker| {
+                // SAFETY: both markers are retained for the synchronous AX call.
+                step("marker-range", unsafe { unordered_text_marker_range(&document, start_marker, end_marker) })
+            },
             |range| {
                 // SAFETY: the range object is retained through every call.
                 let found = unsafe { parameterized(&document, "AXStringForTextMarkerRange", &range) }?;
                 if !same_text(&found.downcast::<CFString>().ok()?.to_string(), &expected) {
-                    return None;
+                    return step("marker-text-differs", None);
                 }
-                let value = unsafe { parameterized(&document, "AXBoundsForTextMarkerRange", &range) }?;
-                rect_from_ax_value(value)
+                let value = unsafe { parameterized(&document, "AXBoundsForTextMarkerRange", &range) };
+                step("marker-bounds", value.and_then(rect_from_ax_value))
             },
-        )
+        );
+        // Every other step has named itself by now.
+        if found.is_none() && FAILED_STEP.get().is_none() { step("marker-index-differs", None) } else { found }
     }
 
     /// Finds the nearest document root with a bounded metadata-only parent

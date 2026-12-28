@@ -186,9 +186,10 @@ pub fn layout(
             let width = rect.width.max(MIN_WIDTH);
             let line = Rect { x: rect.x, y: rect.y + rect.height - THICKNESS, width, height: THICKNESS };
             // Only the part inside the visible frame is drawn; a line box
-            // entirely outside it is scrolled away or a wrong answer.
+            // entirely outside it is scrolled away or a wrong answer; only
+            // the wrong answer counts against the app.
             let Some(clipped) = intersect(line, visible) else {
-                if intersect(rect, visible).is_none() {
+                if intersect(rect, visible).is_none() && !scrolled_away(rect, visible) {
                     rejected += 1;
                 }
                 continue;
@@ -209,6 +210,27 @@ pub fn layout(
     }
     let bounds = bounding_box(&lines);
     Layout { lines, bounds, rejected }
+}
+
+/// A line box smaller than this is not a plausible piece of text.
+pub const MIN_LINE_HEIGHT: f64 = 4.0;
+/// Larger boxes are multi-line unions, not a single character or word.
+pub const MAX_LINE_HEIGHT: f64 = 200.0;
+/// Slack for edges that land just outside the field or screen.
+pub const EDGE_TOLERANCE: f64 = 2.0;
+
+/// Whether a rectangle looks like a line of this field that is scrolled out
+/// of sight: the size of text, in the column of the field, above or below its
+/// visible part. The left edge of the screen is where wrong answers land.
+pub fn scrolled_away(rect: Rect, visible: Rect) -> bool {
+    let slack = EDGE_TOLERANCE;
+    [rect.x, rect.y, rect.width, rect.height].iter().all(|value| value.is_finite())
+        && rect.x != 0.0
+        && (MIN_LINE_HEIGHT..=MAX_LINE_HEIGHT).contains(&rect.height)
+        && rect.width > 0.0
+        && rect.x >= visible.x - slack
+        && rect.x + rect.width <= visible.x + visible.width + slack
+        && (rect.y + rect.height <= visible.y + slack || rect.y >= visible.y + visible.height - slack)
 }
 
 /// The overlap of two rectangles, if they overlap by more than half a point.
