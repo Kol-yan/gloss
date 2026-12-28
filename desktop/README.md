@@ -1,6 +1,6 @@
 # gloss desktop
 
-Status: alpha for Macs with Apple silicon (M1 or newer). Windows and Linux are not released.
+Status: early alpha, released for Macs with Apple silicon (M1 or newer).
 
 A menu-bar app (tray icon on Windows and Linux) that brings gloss to every app
 on your computer:
@@ -14,9 +14,11 @@ on your computer:
 - **Appearance.** System, Light or Dark for every window, and for Practice in
   the browser (**Settings → General**).
 - **Push-to-talk dictation.** Hold the **right Command** key (`⌘` on the right
-  of the keyboard), speak, and let go. The cleaned-up text (punctuation added,
-  fillers removed, your words unchanged) is pasted where you are typing. A
-  quick tap starts hands-free recording; tap again to stop. Recordings end at
+  of the keyboard), speak, and let go. The edited text is pasted where you are
+  typing: **Clean up** adds punctuation and drops fillers, **Fix grammar** also
+  corrects grammar, **Rephrase** smooths the wording and **Custom** follows your
+  instructions (**Settings → Dictation**). A quick tap starts hands-free
+  recording; tap again to stop. Recordings end at
   15 minutes by default; choose 5, 15 or 30 minutes under
   **Settings → Shortcuts**. On Windows and Linux, hold **Ctrl+Alt+D** instead.
 - **Check as you type.** While you type in another app, gloss checks after a
@@ -126,11 +128,10 @@ builds for Apple silicon and can be started by hand.
 Download `gloss-macos-arm64` from the run, unzip it
 and move `gloss.app` to **Applications**.
 
-Without signing secrets the app is only ad-hoc signed, so macOS blocks the first
-launch: see [macOS does not open the app](../docs/help.md#macos-does-not-open-the-app).
-
-GitHub's unsigned artifact is ad-hoc signed; after installing a new build,
-give gloss access to your apps again (**General → Access to your apps**). Without
+Without signing secrets the build is ad-hoc signed: see
+[macOS does not open the app](../docs/help.md#macos-does-not-open-the-app), and
+after installing a new build give gloss access to your apps again (**General →
+Access to your apps**). Without
 `APPLE_SIGNING_IDENTITY`, a local build looks for a certificate named
 `Gloss Local Signing`; create one in Keychain Access to keep the Accessibility
 permission between builds. To sign and
@@ -184,7 +185,7 @@ extension that it must be updated. It gives no access.
 [Remove gloss](#remove-gloss) says how to delete these files.
 
 The local engine accepts only loopback traffic. Provider keys are not bundled
-or inherited, and the desktop app does not yet send browser-held keys.
+or inherited.
 
 ## Remove gloss
 
@@ -212,6 +213,8 @@ A browser file that stays behind does nothing: there is no program to start.
   text is marked so clipboard history tools skip it.
 - Audio is recorded only while dictation runs, kept in memory, sent to your
   server as a WAV file (16 kHz mono) and never written to disk.
+- With **Keep dictation history** on, the original and the inserted text stay on
+  this Mac; **Forget my texts** deletes them.
 - Once a day, while **Check for updates** is on, the Mac app asks GitHub for the
   public list of gloss releases. The request carries no version, account or
   text; like every website, GitHub sees your network address.
@@ -280,7 +283,7 @@ desktop/
   AI** in the suggestion window.
 - **Dictation.** The default microphone is recorded at its own rate, mixed
   to mono, resampled to 16 kHz and sent to `POST /api/speech/dictate`, the
-  route that adds the word-preserving clean-up. (`/api/speech/transcribe` is
+  route that edits the transcript in the chosen style. (`/api/speech/transcribe` is
   the practice route: it needs a practice attempt and returns the raw
   transcript.) Silence is caught before upload; macOS delivers silence while
   microphone access is denied.
