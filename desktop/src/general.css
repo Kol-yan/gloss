@@ -2,10 +2,6 @@
    same card and width; the permission rows, Advanced and the sidebar footer. Colors come from the tokens in styles.css only. */
 
 .settings .content main {
-  max-width: calc(580px + 64px);
-}
-
-.settings .content main {
   gap: 14px;
 }
 

@@ -1272,7 +1272,8 @@ html:has(body.dictation-island) {
 
 .settings .content main {
   margin: 0;
-  max-width: 34rem;
+  /* The 580px cards and the padding. */
+  max-width: 644px;
   padding: 26px 32px 32px;
 }
 
