@@ -10,7 +10,8 @@ import { promisify } from "node:util";
 import { startHarness } from "./harness";
 import { connectionAnswered, passFrames, stopExtensionClock, waitForWritingChecks } from "./settling";
 import {
-  countingPackage, EDITOR_PARAGRAPHS, enterField, extensionWorld, HEAVY_PAGE_NAMES, HEAVY_PAGES, learnerAnswer, linesDrawn, typeLetters, workDuring,
+  countingPackage, EDITOR_PARAGRAPHS, enterField, extensionWorld, HEAVY_PAGE_NAMES, HEAVY_PAGES, learnerAnswer, linesDrawn, typeLetters, typingWorkEnded,
+  workDuring,
   type HeavyPage, type Work,
 } from "./typing-cost";
 
@@ -54,8 +55,8 @@ function tooMuch(name: HeavyPage, work: { letter: Work; scroll: Work }): string[
 }
 
 /** The work for one letter and for one scroll step, on average. */
-async function workOn(name: HeavyPage, slowdown?: Slowdown): Promise<{ letter: Work; scroll: Work }> {
-  const extensionPath = await countingPackage(built, path.join(parent, `counting-${copies += 1}`), slowdown);
+async function workOn(name: HeavyPage, slowdown?: Slowdown, lateAnswerMs = 0): Promise<{ letter: Work; scroll: Work }> {
+  const extensionPath = await countingPackage(built, path.join(parent, `counting-${copies += 1}`), slowdown, lateAnswerMs);
   const harness = await startHarness({
     extensionPath, checkerReady: true, fixtureHtml: HEAVY_PAGES[name], onApiRequest: learnerAnswer, viewport: { width: 1280, height: 720 },
   });
@@ -79,6 +80,9 @@ async function workOn(name: HeavyPage, slowdown?: Slowdown): Promise<{ letter: W
     // the counters see the extension at work.
     const rest = await workDuring(world, async () => { await runFor(3_000); await passFrames(page); });
     expect(rest.messages).toBeGreaterThan(0);
+    // The answer splits the text into sentences again. That belongs to the
+    // last letter and may not land in the scroll steps.
+    await typingWorkEnded(page, world, runFor);
     await page.mouse.move(900, 300);
     const scroll = each(await workDuring(world, async () => {
       for (let step = 0; step < SCROLL_STEPS; step += 1) {
@@ -98,6 +102,11 @@ for (const name of HEAVY_PAGE_NAMES) {
     expect(tooMuch(name, work), JSON.stringify(work)).toEqual([]);
   });
 }
+
+test("an answer that comes late is not counted as scrolling", async () => {
+  const work = await workOn("long rich editor", undefined, 600);
+  expect(tooMuch("long rich editor", work), JSON.stringify(work)).toEqual([]);
+});
 
 // The check itself is checked: with one of the savings taken out it must fail.
 const SLOWDOWNS: { what: string; page: HeavyPage; expected: string[]; change: Slowdown }[] = [

@@ -96,9 +96,13 @@ export type Work = {
   observers: number;
 };
 
-const COUNTERS = `(() => {
+/** `lateAnswerMs` holds back the answers of the check on this device, as a
+ * slow computer does. */
+const counters = (lateAnswerMs: number) => `(() => {
+  const later = globalThis.setTimeout.bind(globalThis);
   const work = { splitUnits: 0, searchedUnits: 0, styles: 0, boxes: 0, nodesWalked: 0, messages: 0, observers: 0 };
   globalThis.__glossWork = work;
+  globalThis.__glossUnanswered = 0;
   const segment = Intl.Segmenter.prototype.segment;
   Intl.Segmenter.prototype.segment = function (text) { work.splitUnits += String(text).length; return segment.call(this, text); };
   const matchAll = String.prototype.matchAll;
@@ -112,7 +116,18 @@ const COUNTERS = `(() => {
   const children = Object.getOwnPropertyDescriptor(Node.prototype, "childNodes");
   Object.defineProperty(Node.prototype, "childNodes", { ...children, get() { work.nodesWalked += 1; return children.get.call(this); } });
   const send = chrome.runtime.sendMessage.bind(chrome.runtime);
-  try { chrome.runtime.sendMessage = (...args) => { work.messages += 1; return send(...args); }; } catch { /* Counted as none. */ }
+  const counted = (...args) => {
+    work.messages += 1;
+    const sent = send(...args);
+    if (typeof sent?.then !== "function") return sent;
+    globalThis.__glossUnanswered += 1;
+    const answer = ${lateAnswerMs} && args[0]?.type === "local-check"
+      ? sent.then((value) => new Promise((resolve) => later(() => resolve(value), ${lateAnswerMs}))) : sent;
+    const answered = () => { globalThis.__glossUnanswered -= 1; };
+    answer.then(answered, answered);
+    return answer;
+  };
+  try { chrome.runtime.sendMessage = counted; } catch { /* Counted as none. */ }
   for (const name of ["MutationObserver", "ResizeObserver"]) {
     const observe = globalThis[name].prototype.observe;
     globalThis[name].prototype.observe = function (...args) { work.observers += 1; return observe.apply(this, args); };
@@ -121,11 +136,13 @@ const COUNTERS = `(() => {
 
 /** A copy of a built package whose content scripts count their work. `change`
  * rewrites one content script, to prove that the check sees a slowdown. */
-export async function countingPackage(source: string, output: string, change?: { file: string; from: string; to: string }): Promise<string> {
+export async function countingPackage(
+  source: string, output: string, change?: { file: string; from: string; to: string }, lateAnswerMs = 0,
+): Promise<string> {
   await cp(source, output, { recursive: true });
   const manifestPath = path.join(output, "manifest.json");
   const manifest = JSON.parse(await readFile(manifestPath, "utf8")) as { content_scripts: { js: string[] }[] };
-  await writeFile(path.join(output, "work-counters.js"), COUNTERS);
+  await writeFile(path.join(output, "work-counters.js"), counters(lateAnswerMs));
   manifest.content_scripts[0].js.unshift("work-counters.js");
   await writeFile(manifestPath, JSON.stringify(manifest));
   if (change) {
@@ -162,6 +179,30 @@ export async function workDuring(world: (expression: string) => Promise<unknown>
   await action();
   const after = await read();
   return Object.fromEntries(Object.entries(after).map(([key, value]) => [key, value - before[key as keyof Work]])) as Work;
+}
+
+/** Returns once the work that typing started has ended: every question the
+ * extension asked is answered, and its next pauses ask nothing more. */
+export async function typingWorkEnded(
+  target: Page, world: (expression: string) => Promise<unknown>, runFor: (ms: number) => Promise<unknown>,
+): Promise<void> {
+  const asked = async () => await world("[globalThis.__glossUnanswered, globalThis.__glossWork.messages]") as [number, number];
+  const deadline = Date.now() + HANG_MS;
+  while (Date.now() < deadline) {
+    const [unanswered, before] = await asked();
+    if (unanswered > 0) {
+      // Only real time brings an answer. The clock of the extension waits, or
+      // it would give up on the answer and ask again.
+      await nextFrame(target);
+      continue;
+    }
+    await passFrames(target);
+    await runFor(1_000);
+    await passFrames(target);
+    const [open, messages] = await asked();
+    if (open === 0 && messages === before) return;
+  }
+  throw new Error("The extension did not finish the work of the typed letters");
 }
 
 /** One letter at a time, each drawn before the next. */
