@@ -123,8 +123,8 @@ export default function PrivacyPage() {
         <List>
           <li>Turn checks off for one site in the extension popup, or everywhere in the settings.</li>
           <li>Remove a provider key in the app&apos;s settings.</li>
-          <li>Use Forget my texts to delete saved check text and dictation history, or remove the app&apos;s data folder
-            to delete everything it holds.</li>
+          <li>Use Forget my texts to delete saved check text, the sentences behind your corrections and dictation
+            history, or remove the app&apos;s data folder to delete everything it holds.</li>
           <li>For anything else, or to have data on a gloss server we run deleted, open an issue at{" "}
             <a href={ISSUES} className="font-semibold text-accent-strong underline underline-offset-3">github.com/Kol-yan/gloss/issues</a>{" "}
             without posting any of your text.</li>

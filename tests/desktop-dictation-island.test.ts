@@ -432,6 +432,25 @@ describe("dictation island states", () => {
     expect(windows).toContain("island_logical_size((1600, 1000), 2.0), (440.0, 152.0)");
   });
 
+  it("says quietly that the words went in without editing", async () => {
+    const island = await createIslandHarness();
+    island.receive(islandState(11, "inserted", { unedited: true }));
+    const note = island.elements.get("island-own-uses");
+    expect(note?.hidden).toBe(false);
+    expect(note?.textContent).toBe("Inserted without editing");
+    expect(note?.getAttribute("data-unedited")).toBe("");
+    expect(island.timers.at(-1)?.delay).toBe(3000);
+    expect(island.calls).not.toContainEqual({ command: "dismiss_dictation_island", args: { recordingId: 11 } });
+
+    // The note comes first and the row keeps to two lines.
+    island.receive(islandState(12, "inserted", {
+      unedited: true, countedWords: [{ word: "thorough", useCount: 1 }, { word: "bottleneck", useCount: 2 }],
+    }));
+    expect(note?.textContent).toBe("Inserted without editing\n✓ thorough · your own use, 1 of 2");
+    island.receive(islandState(13, "inserted", { countedWords: [{ word: "vivid", useCount: 1 }] }));
+    expect(note?.getAttribute("data-unedited")).toBeNull();
+  });
+
   it("keeps the short own-use confirmation for inserted words", async () => {
     const island = await createIslandHarness();
     island.receive(islandState(10, "inserted", {

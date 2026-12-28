@@ -321,7 +321,7 @@ function expectOneRealCheck(ctx: ReturnType<typeof setup>, providerCall: { mock:
   const [url, init] = providerCall.mock.calls[0] as [string, RequestInit];
   expect(url).toBe("https://openrouter.ai/api/v1/chat/completions");
   expect(JSON.parse(String(init.body))).toMatchObject({
-    model: "openai/gpt-oss-120b", max_tokens: 2048, provider: { require_parameters: true },
+    model: "meta/muse-ember-1.1", max_tokens: 2048, provider: { require_parameters: true },
     response_format: { type: "json_schema" },
   });
   expect(ctx.temp.db.prepare("SELECT role, status FROM usage_reservations").all())

@@ -35,6 +35,8 @@ export interface IslandState {
   /** Plain one-line error note; the spoken words stay in `text`. */
   errorDetail?: string;
   countedWords?: DictationWordUse[];
+  /** Editing is switched on, but the words went in as heard. */
+  unedited?: boolean;
 }
 
 const PHASE_RANK: Record<IslandPhase, number> = {
@@ -59,6 +61,8 @@ export function reduceIslandState(current: IslandState | null, next: IslandState
   if (PHASE_RANK[next.phase] < PHASE_RANK[current.phase]) return current;
   return next;
 }
+
+export const UNEDITED_NOTE = "Inserted without editing";
 
 export function formatDuration(milliseconds: number): string {
   const seconds = Math.max(0, Math.floor(milliseconds / 1000));

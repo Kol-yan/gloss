@@ -373,7 +373,7 @@ async function syncCheckLanguages(next?: string[]) {
 showCheckLanguages();
 window.addEventListener("focus", () => void syncCheckLanguages());
 
-// "Keep keys and card numbers out of AI". The server keeps it, like the
+// "Hide sensitive data". The server keeps it, like the
 // languages; until it answers, the switch shows the default and is not active.
 const keepSecrets = byId<HTMLInputElement>("keep-secrets");
 const keepSecretsProblem = byId<HTMLElement>("keep-secrets-problem");
@@ -482,7 +482,6 @@ onProblemAction(durationProblem, () => refusedChange?.retry ? refusedChange.retr
 openEditor.addEventListener("click", () => void invoke("open_editor"));
 const copySigninLink = byId<HTMLButtonElement>("copy-signin-link");
 const practiceStatus = byId<HTMLElement>("practice-status");
-const signinLinkError = byId<HTMLElement>("signin-link-error");
 let linkCopiedTimer = 0;
 // Success needs no line: the browser window shows itself, and the copy button
 // says "Copied". Only a failure is written under its row.
@@ -507,11 +506,11 @@ for (const [id, problem, link] of [
   button.addEventListener("click", () => void runRowAction(button, byId<HTMLElement>(problem), "open_app_link", { link }));
 }
 copySigninLink.addEventListener("click", async () => {
-  if (!(await runRowAction(copySigninLink, signinLinkError, "copy_practice_signin_link"))) return;
+  if (!(await runRowAction(copySigninLink, practiceStatus, "copy_practice_signin_link"))) return;
   copySigninLink.textContent = "Copied";
   window.clearTimeout(linkCopiedTimer);
   linkCopiedTimer = window.setTimeout(() => {
-    copySigninLink.textContent = "Copy sign-in link";
+    copySigninLink.textContent = "Copy link";
   }, 1500);
 });
 

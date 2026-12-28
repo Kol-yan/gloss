@@ -136,7 +136,8 @@ The engine retains the 50,000 most recently used full answers per learner,
 including answers checked under earlier model settings. Older answers become
 keyed marks that remember the check without storing its fixes. Marks and
 dismissals have no time or count limit. **Forget my texts** clears full and
-derived answers, checked marks, dismissals and writing fragments in the
+derived answers, checked marks, dismissals, writing fragments, dictation history
+and the sentences kept behind grammar corrections in the
 running database and its journal after the server reports completion. Older
 backups and provider copies need their own retention policy.
 

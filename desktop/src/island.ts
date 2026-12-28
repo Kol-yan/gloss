@@ -1,5 +1,5 @@
 import { byId } from "./bridge";
-import { PILL, formatDuration, pillActionKind, pillCopiedStatus, pillRect, pillSize, pillStatus, reduceIslandState, todayWordsLine, withHoverRoom, type IslandState, type PillActionKind, type PillSize, type StatusLineModel } from "./island-state";
+import { PILL, formatDuration, pillActionKind, pillCopiedStatus, pillRect, pillSize, pillStatus, reduceIslandState, todayWordsLine, UNEDITED_NOTE, withHoverRoom, type IslandState, type PillActionKind, type PillSize, type StatusLineModel } from "./island-state";
 
 interface TauriWindowEvent<T> {
   payload: T;
@@ -97,6 +97,11 @@ function setOwnUses(state: IslandState) {
       return [`✓ ${safeWord} · your own use, ${Math.max(1, Math.min(2, Math.floor(useCount)))} of 2`];
     })
     : [];
+  // One quiet line, first, when the edit was refused or came too late.
+  const unedited = state.phase === "inserted" && state.unedited === true;
+  // The row has room for two lines.
+  if (unedited) lines.splice(0, lines.length, UNEDITED_NOTE, ...lines.slice(0, 1));
+  ownUses.toggleAttribute("data-unedited", unedited);
   setText(ownUses, lines.join("\n"));
   ownUses.hidden = lines.length === 0;
 }
@@ -333,8 +338,8 @@ function render(state: IslandState) {
       dismissNow(state);
       return;
     case "inserted":
-      // The words are in the app; the pill goes away at once unless the
-      // person used one of their learning words.
+      // The words are in the app; the pill goes away at once unless there is
+      // something to say: a learning word they used, or an edit left out.
       setOwnUses(state);
       if (ownUses.hidden) {
         clearHiddenText();
@@ -343,7 +348,7 @@ function render(state: IslandState) {
       }
       status.textContent = "";
       status.hidden = true;
-      delay = 2000;
+      delay = state.unedited ? 3000 : 2000;
       break;
   }
 

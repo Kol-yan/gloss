@@ -185,6 +185,9 @@ pub struct DictationResponse {
     /// Punctuated, fillers removed, the learner's words unchanged; equal to
     /// the raw transcript when the clean-up step was unavailable.
     pub text: String,
+    /// Editing is switched on, but the text is as it was heard.
+    #[serde(default)]
+    pub unedited: bool,
     #[serde(default)]
     pub counted_words: Vec<DictationWordUse>,
 }
@@ -356,6 +359,8 @@ pub enum SpeechStreamEvent {
         #[serde(rename = "rawText")]
         raw_text: String,
         cleaned: bool,
+        #[serde(default)]
+        unedited: bool,
         #[serde(rename = "durationSeconds")]
         duration_seconds: f64,
         #[serde(default, rename = "countedWords")]
@@ -2578,10 +2583,11 @@ mod tests {
                 matches!(second.events[0], SpeechStreamEvent::Partial { id: 3, ref text } if text == "hello world")
             );
             match &second.events[1] {
-                SpeechStreamEvent::Final { id: 4, text, raw_text, cleaned, duration_seconds, counted_words } => {
+                SpeechStreamEvent::Final { id: 4, text, raw_text, cleaned, unedited, duration_seconds, counted_words } => {
                     assert_eq!(text, "Hello, world.");
                     assert_eq!(raw_text, "hello world");
                     assert!(*cleaned);
+                    assert!(!*unedited);
                     assert_eq!(*duration_seconds, 1.2);
                     assert_eq!(counted_words, &[DictationWordUse { word: "thorough".into(), use_count: 1 }]);
                 }

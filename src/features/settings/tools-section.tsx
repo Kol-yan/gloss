@@ -23,12 +23,15 @@ type ToolCard = {
 // The invitation lives here after onboarding, so people can install the
 // companion apps whenever they are ready. Both links point to the public
 // install notes, the same addresses onboarding uses. A tool that a reliable
-// signal shows is already in use (the embedded Mac engine serves this
-// session, or the extension has recorded a check for this learner) gets a
-// status line instead of a download prompt; with no signal the download
-// link stays, without asserting the tool is missing.
+// signal shows is already in use (the extension has recorded a check for this
+// learner) gets a status line instead of a download prompt; with no signal the
+// download link stays, without asserting the tool is missing. Inside the Mac
+// app the whole block is left out.
 export function ToolsSection() {
   const { session } = useAccess();
+  // Inside the Mac app nobody is sent to install it. The page leaves the block
+  // out on the server; this covers a session that says so later.
+  if (session?.localDesktop) return null;
   const tools: ToolCard[] = [
     {
       title: "Browser extension",
@@ -46,7 +49,7 @@ export function ToolsSection() {
       points: ["Checks in every app", "Dictation, tidied up"],
       href: DESKTOP_APP_URL,
       action: "Download for Mac",
-      inUseNote: session?.localDesktop ? "You are using the Mac app right now." : null,
+      inUseNote: null,
     },
   ];
   return (

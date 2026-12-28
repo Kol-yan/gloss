@@ -30,7 +30,7 @@
         "url": "first-run.html",
         "create": false,
         "width": 480,
-        "height": 480,
+        "height": 580,
         "minWidth": 360,
         "minHeight": 420,
         "center": true,

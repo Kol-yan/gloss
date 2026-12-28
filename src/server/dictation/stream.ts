@@ -900,6 +900,7 @@ async function emitFinalTranscript(state: StreamState): Promise<void> {
     text: cleanedText ?? rawText,
     rawText,
     cleaned: cleanedText !== null,
+    ...(rawText && settings?.enabled && cleanedText === null ? { unedited: true } : {}),
     durationSeconds: Math.min(state.maxDurationSeconds, state.audioBytes / bytesPerSecond(state.audioEncoding)),
     countedWords: [],
   };

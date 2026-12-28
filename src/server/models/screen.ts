@@ -310,9 +310,10 @@ export function settleChoices(learnerId: string, options: KeyStoreOptions = {}, 
   const db = options.db ?? getDb();
   const saved = usableKeys(learnerId, db);
   const stored = adding ? [...saved.filter((key) => key.provider !== adding.provider), adding] : saved;
-  const prefs: LearnerModelPreferences = hasSavedModelPreferences(learnerId, db)
-    ? readModelPreferences(learnerId, db) : defaultModelPreferences();
-  let changed = false;
+  const unsaved = !hasSavedModelPreferences(learnerId, db);
+  const prefs: LearnerModelPreferences = unsaved ? defaultModelPreferences() : readModelPreferences(learnerId, db);
+  // Saved with the first connection, so the models shown are the models used.
+  let changed = unsaved && stored.length > 0;
   for (const task of ALL_MODEL_TASKS) {
     const models = modelsFor(task, stored);
     const connected = new Set(stored.map((key) => key.provider));

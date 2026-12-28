@@ -284,16 +284,15 @@ describe("model entries", () => {
     expect(modelFor("meta", "muse-voice-transcribe-1.0").features).toEqual(["live", "after-stop"]);
   });
 
-  it("marks no model recommended until the owner decides after measuring quality", () => {
-    for (const model of MODEL_CATALOG) {
-      expect(model.recommended).toBe(false);
-    }
+  it("recommends only the models the owner chose", () => {
+    expect(MODEL_CATALOG.filter((model) => model.recommended).map((model) => `${model.provider}:${model.model}`))
+      .toEqual(["soniox:stt-async-v6", "soniox:stt-rt-v6", "openrouter:meta/muse-ember-1.1", "meta:muse-ember-1.1"]);
   });
 
   it("offers Meta Muse Ember 1.1 for text tasks and carries no contributor-mode model id", () => {
     const ember = modelFor("meta", "muse-ember-1.1");
     expect(ember.tasks).toEqual(["Writing", "Practice"]);
-    expect(ember.recommended).toBe(false);
+    expect(ember.recommended).toBe(true);
     expect(ember.sourceUrl).toBe("https://dev.meta.ai/docs/pricing-rate-limits");
     expect(ember.tooltip).toContain("150 requests");
     expect(getModelScreenInfo("meta", "muse-ember-1.1").name).toBe("Muse Ember 1.1");

@@ -25,11 +25,17 @@ export interface LearnerModelPreferences {
   roleOverride?: { role: string; task: ModelTask };
 }
 
+// Writing and Practice start on the same pair; Answers follows Practice.
+const TEXT_DEFAULT: TaskModelChoice = {
+  primary: { provider: "openrouter", model: "meta/muse-ember-1.1" },
+  fallback: { provider: "openrouter", model: "openai/gpt-oss-120b" },
+};
+
 const EMPTY_PREFERENCES: LearnerModelPreferences = Object.freeze({
   tasks: {
     dictation: { primary: { provider: "openrouter", model: "meta/muse-voice-transcribe-1.0" } },
-    writing: { primary: { provider: "openrouter", model: "openai/gpt-oss-120b" } },
-    practice: { primary: { provider: "openrouter", model: "meta/muse-spark-1.3" } },
+    writing: TEXT_DEFAULT,
+    practice: TEXT_DEFAULT,
   },
 });
 

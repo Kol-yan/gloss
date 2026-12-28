@@ -1,4 +1,4 @@
-// "Keep keys and card numbers out of AI", from the routes to the provider. The
+// "Hide sensitive data", from the routes to the provider. The
 // provider is a stub. Every way learner text can reach a model is tried with an
 // invented key and a card number, and then nothing may be left of them in the
 // requests, the database or the log.

@@ -5,6 +5,7 @@ vi.mock("next/headers", async () => (await import("./helpers/app")).nextHeadersM
 
 import { POST as dictateRoute } from "@/app/api/speech/dictate/route";
 import { createByokSession } from "@/server/auth/byok";
+import { saveDictationEditing } from "@/server/dictation/settings";
 import { loadConfig } from "@/server/config";
 import { cleanDictationFinal, parseCleanup } from "@/server/dictation/service";
 import { DICTATION_CLEANUP_ROLE, PROOFREAD_ROLE } from "@/server/models/roles";
@@ -80,7 +81,18 @@ describe("POST /api/speech/dictate", () => {
 
     const body = DictationResponse.parse(await (await upload(makeWav({ seconds: 2 }))).json());
 
-    expect(body).toMatchObject({ text: spoken, rawText: spoken, cleaned: false });
+    expect(body).toMatchObject({ text: spoken, rawText: spoken, cleaned: false, unedited: true });
+  });
+
+  it("says nothing about editing when editing is switched off", async () => {
+    const { learner } = login();
+    saveDictationEditing(learner.id, { enabled: false }, db());
+    fetchMock.mockResolvedValueOnce(asrReply(spoken));
+
+    const body = DictationResponse.parse(await (await upload(makeWav({ seconds: 2 }))).json());
+
+    expect(body).toMatchObject({ text: spoken, cleaned: false });
+    expect(body.unedited).toBeUndefined();
   });
 
   it("returns the raw transcript when the text model fails", async () => {

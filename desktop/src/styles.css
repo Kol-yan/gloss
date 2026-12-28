@@ -966,6 +966,12 @@ html:has(body.dictation-island) {
   display: block;
 }
 
+/* "Inserted without editing" is a note, not a success. */
+.island-own-uses[data-unedited]::first-line {
+  /* Colour only: a lighter first line makes the row measure too narrow. */
+  color: var(--ink-muted);
+}
+
 .island-recording-meta {
   min-width: 0;
   display: flex;
@@ -2121,7 +2127,10 @@ html:has(body.dictation-island) {
   position: relative;
   flex: 1 1 auto;
   min-height: 0;
-  overflow-y: auto;
+  /* Always a scroll box: with visible scroll bars, "auto" adds one after the
+     rows are laid out, and WebKit keeps them full width, which scrolls
+     sideways. */
+  overflow-y: scroll;
   border-top: 1px solid var(--line-soft);
 }
 

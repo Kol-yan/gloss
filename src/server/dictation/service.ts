@@ -126,5 +126,6 @@ export async function dictate(
       console.error("[gloss] dictation history write failed");
     }
   }
-  return { text: finalText, rawText, cleaned: text !== null, durationSeconds, countedWords: [], evidence: { rawText, documentId } };
+  return { text: finalText, rawText, cleaned: text !== null,
+    ...(settings?.enabled && text === null ? { unedited: true } : {}), durationSeconds, countedWords: [], evidence: { rawText, documentId } };
 }

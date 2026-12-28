@@ -33,7 +33,7 @@ export function LocalDesktopPanel() {
       <div>
         <h1 className="text-xl font-semibold">Open this page from the gloss app</h1>
         <p className="mt-2 text-sm leading-relaxed text-ink-muted">
-          In the gloss app, go to General → Advanced and choose “Copy sign-in link”, then paste
+          In the gloss app, go to General and choose “Copy link” beside Open Practice, then paste
           the link in this browser. It works once and expires soon. No provider key is needed
           here.
         </p>

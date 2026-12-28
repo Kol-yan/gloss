@@ -35,9 +35,10 @@
         <div class="setting-row">
           <div class="setting-title">
             <span class="setting-name">Practice</span>
-            <span class="q" tabindex="0" role="note" aria-label="Opens your default browser and signs it in.">?<span class="tb" role="tooltip">Opens your default browser and signs it in.</span></span>
+            <span class="q" tabindex="0" role="note" aria-label="Opens in your default browser. Copy link is for another browser and works once.">?<span class="tb" role="tooltip">Opens in your default browser. Copy link is for another browser and works once.</span></span>
           </div>
           <div class="setting-side">
+            <button id="copy-signin-link" type="button" class="link-button">Copy link</button>
             <button id="open-practice" type="button" class="link-button">Open Practice</button>
           </div>
         </div>
@@ -170,12 +171,12 @@
           <section class="card">
             <div class="setting-row">
               <div class="setting-title">
-                <span class="setting-name">Keep keys and card numbers out of AI</span>
-                <span class="q" tabindex="0" role="note" aria-label="Sentences with a known key format or card number are not sent to AI. It can miss some, and dictation audio is not checked.">?<span class="tb" role="tooltip">Sentences with a known key format or card number are not sent to AI. It can miss some, and dictation audio is not checked.</span></span>
+                <span class="setting-name">Hide sensitive data</span>
+                <span class="q" tabindex="0" role="note" aria-label="Sentences with a key or card number are not sent to AI. It can miss some. Dictation audio is not checked.">?<span class="tb" role="tooltip">Sentences with a key or card number are not sent to AI. It can miss some. Dictation audio is not checked.</span></span>
               </div>
               <div class="setting-side">
                 <label class="switch">
-                  <input id="keep-secrets" type="checkbox" role="switch" aria-label="Keep keys and card numbers out of AI" checked disabled />
+                  <input id="keep-secrets" type="checkbox" role="switch" aria-label="Hide sensitive data" checked disabled />
                   <span class="track" aria-hidden="true"></span>
                 </label>
               </div>
@@ -200,16 +201,6 @@
             <p id="dictation-history-problem" class="row-error" role="alert"></p>
           </section>
           <section class="card">
-            <div class="setting-row">
-              <div class="setting-title">
-                <span class="setting-name">Practice in another browser</span>
-                <span class="q" tabindex="0" role="note" aria-label="Paste the link into that browser. It works once.">?<span class="tb" role="tooltip">Paste the link into that browser. It works once.</span></span>
-              </div>
-              <div class="setting-side">
-                <button id="copy-signin-link" type="button" class="link-button">Copy sign-in link</button>
-              </div>
-            </div>
-            <p id="signin-link-error" class="row-error" role="alert"></p>
             <div id="learning-journal" class="setting-row">
               <div class="setting-title">
                 <span class="setting-name">Learning history</span>
@@ -225,13 +216,13 @@
                 <span class="setting-name">Editor</span>
               </div>
               <div class="setting-side">
-                <button id="open-editor" type="button" class="link-button">Open the gloss editor</button>
+                <button id="open-editor" type="button" class="link-button" aria-label="Open editor">Open</button>
               </div>
             </div>
             <div class="setting-row">
               <div class="setting-title">
-                <span class="setting-name">Checked texts</span>
-                <span class="q" tabindex="0" role="note" aria-label="Deletes the checks and suggestions gloss keeps. Your words and progress stay.">?<span class="tb" role="tooltip">Deletes the checks and suggestions gloss keeps. Your words and progress stay.</span></span>
+                <span class="setting-name">Saved texts</span>
+                <span class="q" tabindex="0" role="note" aria-label="Deletes checks, suggestions and dictation history. Your words and progress stay.">?<span class="tb" role="tooltip">Deletes checks, suggestions and dictation history. Your words and progress stay.</span></span>
               </div>
               <div class="setting-side">
                 <button id="forget-texts" type="button" class="link-button danger" aria-haspopup="dialog">Forget my texts…</button>
@@ -275,7 +266,7 @@
       </dialog>
       <dialog id="forget-texts-confirmation" class="learning-dialog" aria-labelledby="forget-texts-title" aria-describedby="forget-texts-summary">
         <h2 id="forget-texts-title">Forget my texts?</h2>
-        <p id="forget-texts-summary">This deletes stored writing checks and suggestions. Your words and progress stay.</p>
+        <p id="forget-texts-summary">Deletes checks, suggestions and dictation history. Your words and progress stay.</p>
         <div class="learning-dialog-actions">
           <button id="forget-texts-cancel" type="button" class="secondary" autofocus>Cancel</button>
           <button id="forget-texts-confirm" type="button" class="danger-fill">Forget my texts</button>

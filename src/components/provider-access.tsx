@@ -89,7 +89,7 @@ export function ServerKeysPanel({ aiTasks, localDesktop = false }: { aiTasks?: M
     return (
       <section aria-labelledby="settings-title" className="mx-auto flex w-full max-w-xl flex-col gap-1 rounded-card border border-line bg-card p-5 shadow-card sm:p-7">
         <p className="eyebrow">Settings</p>
-        <h1 id="settings-title" className="text-2xl font-semibold tracking-tight">AI access</h1>
+        <h1 id="settings-title" className="text-2xl font-semibold tracking-tight">AI</h1>
         <p className="mt-2 text-sm leading-relaxed text-ink-muted">You are using a local model.</p>
       </section>
     );
@@ -98,7 +98,7 @@ export function ServerKeysPanel({ aiTasks, localDesktop = false }: { aiTasks?: M
     <section aria-labelledby="settings-title" className="mx-auto flex w-full max-w-xl flex-col gap-4 rounded-card border border-line bg-card p-5 shadow-card sm:p-7">
       <div>
         <p className="eyebrow">Settings</p>
-        <h1 id="settings-title" className="mt-1 text-2xl font-semibold tracking-tight">Cloud access</h1>
+        <h1 id="settings-title" className="mt-1 text-2xl font-semibold tracking-tight">AI</h1>
       </div>
       <p className="text-sm leading-relaxed text-ink-muted">{SERVER_KEY_HINT}</p>
       {aiTasks ? (
@@ -129,7 +129,7 @@ export function SettingsPanel() {
     <section aria-labelledby="settings-title" className="mx-auto flex w-full max-w-xl flex-col gap-4 rounded-card border border-line bg-card p-5 shadow-card sm:p-7">
       <div>
         <p className="eyebrow">Settings</p>
-        <h1 id="settings-title" className="mt-1 text-2xl font-semibold tracking-tight">Cloud access</h1>
+        <h1 id="settings-title" className="mt-1 text-2xl font-semibold tracking-tight">AI</h1>
       </div>
       {access.session && !access.keyDoubt ? (
         <p className="text-sm text-ink-muted">

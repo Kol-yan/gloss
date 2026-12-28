@@ -21,11 +21,8 @@ const render = (session: MeResponse | null) => {
 };
 
 describe("Settings tools invitation", () => {
-  it("does not offer the Mac download inside the Mac app (localDesktop signal)", () => {
-    const html = render({ ...base, localDesktop: true });
-    expect(html).toContain("You are using the Mac app right now.");
-    expect(html).not.toContain("Download for Mac");
-    expect(html).toContain("Add to Chrome");
+  it("leaves the whole block out inside the Mac app (localDesktop signal)", () => {
+    expect(render({ ...base, localDesktop: true })).toBe("");
   });
 
   it("does not offer the extension again after it has recorded a check", () => {

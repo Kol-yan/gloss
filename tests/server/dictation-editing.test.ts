@@ -198,6 +198,27 @@ describe("dictation uses the selected Writing model", () => {
     },
   );
 
+  it("marks the live transcript as unedited when the edit is refused", async () => {
+    const byok = createByokSession({ db: db() });
+    session.cookie = byok.sessionToken;
+    const { saveProviderKey } = await import("@/server/models/key-store");
+    saveProviderKey(byok.learner.id, "soniox", "soniox-live-test-key", {}, { db: db() });
+    saveProviderKey(byok.learner.id, "openrouter", OPENROUTER_KEY, {}, { db: db() });
+    const preferences = defaultModelPreferences();
+    preferences.tasks.dictation.primary = { provider: "soniox", model: "stt-rt-v6" };
+    saveModelPreferences(byok.learner.id, preferences, { db: db() });
+    fetchMock.mockResolvedValueOnce(chatReply({ text: "Something else entirely was said here." }));
+
+    const { sessionId } = await (await start()).json();
+    await sendAudio(sessionId);
+    await stop(sessionId);
+    const events = await (await poll(sessionId)).json();
+
+    expect(events.events.at(-1)).toMatchObject({
+      type: "Final", text: rawText, rawText, cleaned: false, unedited: true,
+    });
+  });
+
   it("uses the saved Writing fallback after the primary provider fails", async () => {
     const byok = createByokSession({ db: db() });
     session.cookie = byok.sessionToken;
