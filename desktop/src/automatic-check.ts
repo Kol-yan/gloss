@@ -820,7 +820,7 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): {
 
   function showsModelFixes(target: Scope): boolean {
     if (target.text === null) return false;
-    return session.results(target.text, eligibleFor(target, target.text) ?? (() => true))
+    return session.results(target.text)
       .some(({ suggestion }) => suggestion.source === "ai");
   }
 
@@ -924,19 +924,16 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): {
   function publish(target: Scope): void {
     if (scope !== target || !target.attached || target.text === null || target.locals === null) return;
     const text = target.text;
-    // At a positive epoch unauthorized sentences wait for an explicit
-    // check: they must not read as "checking" meanwhile. Only sentences a
-    // paid model check can send count as waiting; focus never marks rows
-    // checking.
-    const eligible = eligibleFor(target, text);
+    // Only sentences a paid model check can send count as waiting; focus
+    // never marks rows checking.
     const waitingModel = target.dueAt !== null || target.askingModel;
     const pendingEligible = (position: Sentence): boolean =>
-      sentenceReady(position, null, 0) && (!eligible || eligible(position));
+      sentenceReady(position, null, 0);
     const pendingRanges = !waitingModel || pausedUntil > timers.now()
       ? []
       : session.pending(text, pendingEligible);
     const model = advice.review(
-      text, session.results(text, eligible ?? (() => true)).map((result) => result.suggestion), dictionary,
+      text, session.results(text).map((result) => result.suggestion), dictionary,
     );
     const dismissed = dismissedFixes.size === 0 ? undefined
       : (fix: Suggestion) => dismissedFixes.has(dismissedFixKey(text, fix) ?? "");
@@ -1003,33 +1000,6 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): {
     }
   }
 
-  /** How many identical sentences come before this position: the occurrence
-   * index Rust authorizes on. Counts every split sentence, like the reader. */
-  function occurrenceIndex(text: string, sentence: string, beforeStart: number): number {
-    let occurrence = 0;
-    for (const position of splitSentences(text)) {
-      if (position.start >= beforeStart) break;
-      if (position.text === sentence) occurrence += 1;
-    }
-    return occurrence;
-  }
-
-  /** The occurrences this scope may send on an ambient trigger: everything
-   * at epoch zero; past a forget, only exact occurrences a fresh action
-   * authorized. An unapproved twin in the same field stays home. */
-  function allowedFor(target: Scope): ((sentence: string, occurrence: number) => boolean) | undefined {
-    if (target.epoch <= 0) return undefined;
-    return (sentence, occurrence) => target.authorized.get(sentence)?.has(occurrence) ?? false;
-  }
-
-  /** Eligibility for the shared core's position-based filters: same rule,
-   * with the occurrence mapped from the position. */
-  function eligibleFor(target: Scope, text: string): ((position: { text: string; start: number }) => boolean) | undefined {
-    const allowed = allowedFor(target);
-    if (!allowed) return undefined;
-    return (position) => allowed(position.text, occurrenceIndex(text, position.text, position.start));
-  }
-
   /** Adopts a newer text epoch monotonically, dropping every answer from
    * the forgotten texts and any focus lookup already made. */
   function adoptEpoch(target: Scope, epoch: number): void {
@@ -1058,7 +1028,7 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): {
     if (disposed || target.text !== text) return;
     if (memoryLookups.get(target.token) === text) return;
     const cache = target.cacheCounted ? null : session.cacheSummary(text);
-    const batch = session.takeMemory(text, allowedFor(target));
+    const batch = session.takeMemory(text);
     if (!batch) {
       if (cache && cache.hits > 0 && cache.hits === cache.total) {
         target.cacheCounted = true;
@@ -1092,10 +1062,10 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): {
     if (scope) publish(scope);
   }
 
-  /** Whether an allowed pending sentence is only waiting for the unfinished
+  /** Whether a pending sentence is only waiting for the unfinished
    * caret pause and will be ready at `UNFINISHED_PAUSE_MS`. */
   function hasWaitingUnfinished(target: Scope, text: string, idle: number): boolean {
-    const pending = session.pending(text, eligibleFor(target, text));
+    const pending = session.pending(text);
     if (pending.length === 0) return false;
     const waiting = new Set(pending.map((range) => `${range.start}:${range.end}`));
     return splitSentences(text).some((position) =>
@@ -1116,12 +1086,10 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): {
         const text = target.text;
         // A batch that just answered must not inflate cache reuse in this capture.
         const cache = target.cacheCounted ? null : session.cacheSummary(text);
-        const allowed = allowedFor(target);
         const idle = now - target.editedAt;
         const retry = target.modelReason === "retry";
-        const batch = session.take(text, (sentence, occurrence, position) =>
-          (!allowed || allowed(sentence, occurrence)) &&
-          (retry || sentenceReady(position, target.caret, idle)));
+        const batch = session.take(text, (_sentence, _occurrence, position) =>
+          retry || sentenceReady(position, target.caret, idle));
         if (!batch) {
           // The only second send in one typing pause is the unfinished caret
           // sentence reaching UNFINISHED_PAUSE_MS; otherwise the paid check
@@ -1176,8 +1144,8 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): {
           return;
         } else {
           // A 409 carries the new epoch: adopt it monotonically, drop every
-          // answer from the forgotten texts and wait for a fresh qualifying
-          // action instead of retrying the interrupted batch.
+          // answer from the forgotten texts and wait for the next edit
+          // instead of retrying the interrupted batch.
           if (outcome.epoch !== undefined && outcome.epoch > target.epoch) {
             adoptEpoch(target, outcome.epoch);
           }

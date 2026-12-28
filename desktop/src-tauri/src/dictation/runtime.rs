@@ -51,12 +51,7 @@ pub(crate) trait StreamSink {
     fn audio_level(&mut self, level: f32, elapsed_ms: u64);
     fn partial(&mut self, text: &str);
     fn processing(&mut self);
-    fn deliver_final(
-        &mut self,
-        text: &str,
-        counted_words: &[DictationWordUse],
-        unedited: bool,
-    ) -> DeliveryOutcome;
+    fn deliver_final(&mut self, text: &str, counted_words: &[DictationWordUse], unedited: bool) -> DeliveryOutcome;
     fn error(&mut self, message: &str);
     fn cancelled(&mut self);
 }

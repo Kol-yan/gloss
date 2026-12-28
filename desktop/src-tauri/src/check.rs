@@ -544,9 +544,7 @@ async fn proofread_with_session_mode(
         return Err(proofread_writing_paused());
     }
     // Sync the text epoch through `/api/me` (one HTTP call per session;
-    // later 409s and forgets keep it fresh). At a positive epoch ambient
-    // sends need every occurrence of the batch authorized for this field,
-    // session and epoch; a deliberate check authorizes its exact scope.
+    // later 409s and forgets keep it fresh) and name it in the request.
     // Unknown epoch or a stranger session holds ambient sends, while an
     // explicit check still goes out fenced by the server.
     let Some(epoch) = crate::text_epoch::sync_epoch(state, &session).await else {
@@ -569,7 +567,7 @@ async fn proofread_with_session_mode(
         if let Some(indexed) = crate::text_epoch::occurrence_indices(&full_norm, &scope) {
             crate::text_epoch::authorize_occurrences(state, &session, field_token, &indexed);
         }
-    } else if !crate::text_epoch::ambient_batch_allowed(state, &session, field_token, &full_norm, &scope) {
+    } else if !crate::text_epoch::ambient_batch_allowed(state, &session, &full_norm, &scope) {
         log::info!("[gloss] check: ambient send held at text epoch {epoch}");
         return Err(proofread_writing_paused());
     }
@@ -589,7 +587,7 @@ async fn proofread_with_session_mode(
     )
     .await
     {
-        Err(error) if error.is_unauthorized() && epoch == 0 => {
+        Err(error) if error.is_unauthorized() => {
             log::info!("[gloss] proofread refused the session; starting a new local session and retrying once");
             state.credentials.delete(&state.origin());
             let Some(fresh_session) = state::working_session(state).await else { return Err(error) };
@@ -598,7 +596,7 @@ async fn proofread_with_session_mode(
                 log::info!("[gloss] check: writing paused before the retry dispatch");
                 return Err(proofread_writing_paused());
             }
-            if crate::text_epoch::sync_epoch(state, &fresh_session).await != Some(0)
+            if crate::text_epoch::sync_epoch(state, &fresh_session).await != Some(epoch)
                 || !target_allowed()
                 || !crate::text_epoch::session_is_current(state, &fresh_session)
             {
@@ -608,8 +606,7 @@ async fn proofread_with_session_mode(
                 if let Some(indexed) = crate::text_epoch::occurrence_indices(&full_norm, &scope) {
                     crate::text_epoch::authorize_occurrences(state, &fresh_session, field_token, &indexed);
                 }
-            } else if !crate::text_epoch::ambient_batch_allowed(state, &fresh_session, field_token, &full_norm, &scope)
-            {
+            } else if !crate::text_epoch::ambient_batch_allowed(state, &fresh_session, &full_norm, &scope) {
                 return Err(proofread_writing_paused());
             }
             // The retry is a second real attempt: it gets its own line.

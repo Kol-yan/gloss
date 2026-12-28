@@ -5745,7 +5745,7 @@ fn spawn_check_memory_posts(
         if lock(&MODEL).generation() != bound.generation {
             return;
         }
-        let Some((epoch, authorized, revision)) =
+        let Some((epoch, _authorized, revision)) =
             crate::text_epoch::bound_view(&state, &bound.session, bound.field_token)
         else {
             return;
@@ -5754,11 +5754,7 @@ fn spawn_check_memory_posts(
             return;
         }
         let mut derived = 0u32;
-        for (before, occurrence, edits) in &applied {
-            if epoch > 0 && !authorized.iter().any(|entry| entry.sentence == *before && entry.occurrence == *occurrence)
-            {
-                continue;
-            }
+        for (before, _occurrence, edits) in &applied {
             if tauri::async_runtime::block_on(state.client.post_check_memory_applied(
                 &bound.session,
                 epoch,

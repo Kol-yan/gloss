@@ -2583,7 +2583,15 @@ mod tests {
                 matches!(second.events[0], SpeechStreamEvent::Partial { id: 3, ref text } if text == "hello world")
             );
             match &second.events[1] {
-                SpeechStreamEvent::Final { id: 4, text, raw_text, cleaned, unedited, duration_seconds, counted_words } => {
+                SpeechStreamEvent::Final {
+                    id: 4,
+                    text,
+                    raw_text,
+                    cleaned,
+                    unedited,
+                    duration_seconds,
+                    counted_words,
+                } => {
                     assert_eq!(text, "Hello, world.");
                     assert_eq!(raw_text, "hello world");
                     assert!(*cleaned);

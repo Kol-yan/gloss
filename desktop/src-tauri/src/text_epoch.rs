@@ -1,11 +1,10 @@
 //! The server's text epoch as the Mac client sees it.
 //!
 //! "Forget my texts" bumps the epoch on the server and erases the stored
-//! sentences. From that moment ambient sends must stop until a fresh
-//! qualifying action authorizes an exact scope: either an explicit check of
-//! that scope, or a verified human edit that produced those exact sentences
-//! in the live field. The epoch is synced through `/api/me` (one HTTP call
-//! per session); a `409 texts_forgotten` carries the new epoch in
+//! sentences. A request that still names the old epoch is refused, so nothing
+//! from before the erase is stored again; checking then goes on under the new
+//! epoch. The epoch is synced through `/api/me` (one HTTP call per session);
+//! a `409 texts_forgotten` carries the new epoch in
 //! `error.textEpoch` and also advances this store. A later response never
 //! rolls the epoch back, and nothing here survives a session, learner or
 //! origin change: every entry is bound to the stored session's origin and
@@ -194,8 +193,7 @@ fn nonempty(value: String) -> Option<String> {
 
 /// Learn a newer epoch from a `409 texts_forgotten` for the session that
 /// sent the request. A stranger session learns nothing: the conflict is
-/// dropped. Only advances, never rolls back; new-epoch authorizations start
-/// empty, so every ambient send waits for a fresh qualifying action.
+/// dropped. Only advances, never rolls back.
 pub fn note_forgotten(state: &AppState, session: &Session, epoch: u64) {
     let mut gate = lock(&state.text_epoch);
     if !bound(&gate, session) || gate.forgetting {
@@ -329,34 +327,19 @@ pub fn bound_view(
     Some((epoch, authorized, gate.revision))
 }
 
-/// Whether this exact batch may go out on an ambient trigger: the epoch is
-/// zero (nothing forgotten), or every occurrence of every batch sentence in
-/// the field is authorized for this session and epoch. Unknown epoch, a
-/// stranger session, an unmapped batch and partial coverage all hold.
-pub fn ambient_batch_allowed(
-    state: &AppState,
-    session: &Session,
-    field_token: u64,
-    full_text_norm: &str,
-    batch: &[String],
-) -> bool {
+/// Whether this exact batch may go out on an ambient trigger. Forgetting
+/// deletes what was stored; it does not turn checking off, so text is checked
+/// again under the new epoch. An erase in progress, an unknown epoch, a
+/// stranger session and an unmapped batch hold.
+pub fn ambient_batch_allowed(state: &AppState, session: &Session, full_text_norm: &str, batch: &[String]) -> bool {
     let gate = lock(&state.text_epoch);
     if !bound(&gate, session) || gate.forgetting {
         return false;
     }
     match gate.epoch {
         None => false,
-        Some(0) => true,
-        Some(_) => match occurrence_indices(full_text_norm, batch) {
-            None => false,
-            Some(indexed) => indexed.iter().all(|(sentence, occurrence)| {
-                gate.authorized.contains(&AuthOcc {
-                    token: field_token,
-                    sentence: sentence.clone(),
-                    occurrence: *occurrence,
-                })
-            }),
-        },
+        // The batch must still describe this field.
+        Some(_) => occurrence_indices(full_text_norm, batch).is_some(),
     }
 }
 

@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { splitSentences } from "../src/shared/writing/text";
 import {
-  CHECK_RETRY_EVENT,
   LOCAL_CHECK_EVENT,
   parseLocalCheckRequest,
   parseProofreadOutcome,
@@ -142,28 +141,6 @@ describe("ambient sends at a positive epoch", () => {
     h.stop.dispose();
   });
 
-  it("holds a 501-sentence field at a restored epoch and checks only the authorized occurrence", async () => {
-    const h = harness(readyEmpty);
-    const sentences = Array.from({ length: 501 }, (_, index) => `W${index.toString().padStart(3, "0")} I go.`);
-    const hidden = sentences.join(" ");
-    expect(hidden.length).toBeLessThan(6000);
-    // The last sentence is typed; the rest was there and waits for the person.
-    h.emit(LOCAL_CHECK_EVENT, request({ text: sentences.slice(0, 500).join(" "), textEpoch: 1 }));
-    await h.flush();
-    h.runTimers();
-    await h.flush();
-    expect(h.proofreads()).toEqual([]);
-    h.emit(LOCAL_CHECK_EVENT, request({
-      text: hidden, textEpoch: 1, authorized: [{ sentence: sentences[500], occurrence: 0 }],
-    }));
-    await h.flush();
-    h.runTimers();
-    await h.flush();
-    expect(h.proofreads()).toMatchObject([{ args: { batchText: sentences[500], sentences: [sentences[500]], knownEpoch: 1 } }]);
-    h.stop.dispose();
-    // About 2 s alone, but over 5 s while other builds share the machine.
-  }, 30_000);
-
   it("sends unchanged text once, then reuses the answers", async () => {
     const h = harness(readyEmpty);
     h.emit(LOCAL_CHECK_EVENT, request());
@@ -182,80 +159,19 @@ describe("ambient sends at a positive epoch", () => {
     h.stop.dispose();
   });
 
-  it("holds every ambient batch past a forget until an exact scope is authorized", async () => {
+  it("goes on checking after a forget, under the new epoch", async () => {
     const h = harness(readyEmpty);
     h.emit(LOCAL_CHECK_EVENT, request({ textEpoch: 1, authorized: [] }));
     await h.flush();
     h.runTimers();
     await h.flush();
-    expect(h.proofreads()).toHaveLength(0);
-
-    // Only the authorized occurrence goes out, with its epoch and no fresh flag.
-    h.emit(LOCAL_CHECK_EVENT, request({ textEpoch: 1, authorized: [{ sentence: SENTENCES[0], occurrence: 0 }] }));
-    await h.flush();
-    h.runTimers();
-    await h.flush();
     expect(h.proofreads()).toHaveLength(1);
-    expect(h.proofreads()[0].args).toMatchObject({
-      knownEpoch: 1,
-      sentences: [SENTENCES[0]],
-      batchText: SENTENCES[0],
-    });
+    expect(h.proofreads()[0].args).toMatchObject({ knownEpoch: 1, sentences: SENTENCES });
     expect(h.proofreads()[0].args).not.toHaveProperty("fresh");
     h.stop.dispose();
   });
 
-  it("a deliberate retry re-authorizes its exact scope without fresh (T11)", async () => {
-    const h = harness(readyEmpty);
-    h.emit(LOCAL_CHECK_EVENT, request({ textEpoch: 1, authorized: [] }));
-    await h.flush();
-    h.runTimers();
-    await h.flush();
-    expect(h.proofreads()).toHaveLength(0);
-
-    h.emit(CHECK_RETRY_EVENT, 5);
-    await h.flush();
-    h.runTimers();
-    await h.flush();
-    expect(h.proofreads()).toHaveLength(1);
-    expect(h.proofreads()[0].args).toMatchObject({ knownEpoch: 1, sentences: SENTENCES, reason: "retry" });
-    expect(h.proofreads()[0].args).not.toHaveProperty("fresh");
-    expect(h.proofreads()[0].args).not.toHaveProperty("memoryOnly");
-    h.stop.dispose();
-  });
-
-  it("an unapproved twin in the same field never receives the fix", async () => {
-    const twin = "She go home. She go home.";
-    const twinSentences = splitSentences(twin).map((sentence) => sentence.text);
-    expect(twinSentences).toEqual([twinSentences[0], twinSentences[0]]);
-    const answers = (args: Record<string, unknown>) => args.sentences !== undefined
-      ? {
-        status: "ready",
-        suggestions: [{
-          id: "m1", source: "ai", category: "error", start: 4, end: 6,
-          original: "go", replacement: "went", reason: "Past.", meaningChange: false, meaning: null,
-        }],
-        textHash: "twin",
-      }
-      : readyEmpty();
-    const h2 = harness(answers);
-    h2.emit(LOCAL_CHECK_EVENT, request({ text: twin, textEpoch: 1, authorized: [{ sentence: twinSentences[0], occurrence: 0 }] }));
-    await h2.flush();
-    h2.runTimers();
-    await h2.flush();
-    const sent = h2.proofreads();
-    expect(sent).toHaveLength(1);
-    expect(sent[0].args.sentences).toEqual([twinSentences[0]]);
-    // The batch carries the sentence once; the published rows fix only the
-    // approved occurrence, never the twin.
-    const published = h2.calls.filter((call) => call.command === "complete_auto_check");
-    const last = published[published.length - 1].args as { suggestions: Array<{ start: number; end: number }> };
-    expect(last.suggestions).toHaveLength(1);
-    expect(last.suggestions[0]).toMatchObject({ start: 4, end: 6 });
-    h2.stop.dispose();
-  });
-
-  it("a 409 drops the forgotten answers and equal text in unapproved occurrences stays home", async () => {
+  it("drops the answers from before a forget and does not repeat the interrupted request", async () => {
     let first = true;
     const h = harness(() => {
       if (first) {
@@ -270,20 +186,14 @@ describe("ambient sends at a positive epoch", () => {
     await h.flush();
     expect(h.proofreads()).toHaveLength(1);
 
-    // The epoch advanced: the failed answers are gone, ambient sends hold.
-    h.emit(LOCAL_CHECK_EVENT, request({ textEpoch: 2, authorized: [] }));
-    await h.flush();
-    h.runTimers();
-    await h.flush();
-    expect(h.proofreads()).toHaveLength(1);
-
-    // Only the one authorized occurrence is sent; its twin stays out of the payload.
-    h.emit(LOCAL_CHECK_EVENT, request({ textEpoch: 2, authorized: [{ sentence: SENTENCES[1], occurrence: 0 }] }));
+    // The next edit sends every sentence again, under the new epoch.
+    const edited = `${SENTENCES.join(" ")} I am here.`;
+    h.emit(LOCAL_CHECK_EVENT, request({ text: edited, textEpoch: 2, authorized: [] }));
     await h.flush();
     h.runTimers();
     await h.flush();
     expect(h.proofreads()).toHaveLength(2);
-    expect(h.proofreads()[1].args).toMatchObject({ knownEpoch: 2, sentences: [SENTENCES[1]] });
+    expect(h.proofreads()[1].args).toMatchObject({ knownEpoch: 2, sentences: [...SENTENCES, "I am here."] });
     h.stop.dispose();
   });
 });

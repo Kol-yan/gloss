@@ -449,120 +449,38 @@ fn proofread_reports_known_epoch_and_fresh_only_for_deliberate_checks() {
 }
 
 #[test]
-fn ambient_waits_for_authorization_at_a_positive_epoch_while_explicit_goes_out() {
+fn ambient_checks_go_on_after_a_forget_under_the_new_epoch() {
     let _send_serial = crate::state::lock(&crate::check::AUTOMATIC_SEND_SERIAL);
     crate::check::reset_automatic_sends_for_tests();
     let api = MockApi::new();
-    // The server reports epoch 3, so the first ambient attempt syncs it
-    // through `/api/me` and binds the gate to this session. A conflict
-    // notice for a session the gate is not bound to is ignored by design.
     *api.me_epoch.lock().unwrap() = Some(3);
     let state = api.state(Arc::new(TestPlatform::allowed()));
     state.engine_ready.store(true, Ordering::Release);
     let session = state.session().expect("stored session");
-    // Ambient without authorization: held, zero HTTP attempts.
-    let held = tauri::async_runtime::block_on(proofread_sentences_with_recovery(
-        &state,
-        "She go home.",
-        &["She go home.".into()],
-        || true,
-        5,
-        "She go home.",
-    ));
-    assert!(matches!(held, Err(crate::api::ApiError::Server { code, .. }) if code == "writing_paused"));
-    assert_eq!(api.calls.load(Ordering::SeqCst), 0, "a held ambient send makes no attempt");
-    // An unrelated sentence is not authorized by the forgotten one.
-    crate::text_epoch::authorize_occurrences(&state, &session, 5, &[("We was there.".into(), 0)]);
-    let still_held = tauri::async_runtime::block_on(proofread_sentences_with_recovery(
-        &state,
-        "She go home.",
-        &["She go home.".into()],
-        || true,
-        5,
-        "She go home.",
-    ));
-    assert!(matches!(still_held, Err(crate::api::ApiError::Server { .. })));
-    assert_eq!(api.calls.load(Ordering::SeqCst), 0);
-    // The deliberate check authorizes its exact scope and reports it.
-    let explicit = tauri::async_runtime::block_on(proofread_with_session(
-        &state,
-        "She go home.",
-        None,
-        || true,
-        "panel",
-        0,
-        0,
-        true,
-        5,
-        "She go home.",
-    ));
-    assert!(explicit.is_ok(), "explicit proofread failed: {:?}", explicit.err());
+    let ambient = || {
+        tauri::async_runtime::block_on(proofread_sentences_with_recovery(
+            &state,
+            "She go home.",
+            &["She go home.".into()],
+            || true,
+            5,
+            "She go home.",
+        ))
+    };
+    assert!(ambient().is_ok());
     assert_eq!(last_body(&api)["knownEpoch"], serde_json::json!(3));
-    assert_eq!(last_body(&api)["fresh"], serde_json::json!(true));
-}
-
-#[test]
-fn unknown_epoch_holds_ambient_until_fresh_reconciliation() {
-    let _send_serial = crate::state::lock(&crate::check::AUTOMATIC_SEND_SERIAL);
-    crate::check::reset_automatic_sends_for_tests();
-    let api = MockApi::new();
+    // While the erase runs nothing leaves the Mac.
+    assert!(crate::text_epoch::begin_forget(&state, &session));
+    assert!(ambient().is_err());
+    assert_eq!(api.calls.load(Ordering::SeqCst), 1, "a held send makes no attempt");
     *api.me_epoch.lock().unwrap() = Some(4);
-    let state = api.state(Arc::new(TestPlatform::allowed()));
-    state.engine_ready.store(true, Ordering::Release);
-    let session = state.session().expect("stored session");
-    // The first ambient attempt reconciles through `/api/me`, learns 4 and
-    // holds: no authorization yet, zero proofread attempts.
-    let held = tauri::async_runtime::block_on(proofread_sentences_with_recovery(
-        &state,
-        "She go home.",
-        &["She go home.".into()],
-        || true,
-        5,
-        "She go home.",
-    ));
-    assert!(matches!(held, Err(crate::api::ApiError::Server { .. })));
-    assert_eq!(api.calls.load(Ordering::SeqCst), 0);
-    assert_eq!(crate::text_epoch::known_epoch(&state, &session), 4);
-    // A local forget returns to unknown: the pause survives, explicit checks
-    // still go out (reconciling again), ambient waits for authorization.
-    crate::text_epoch::reset_unknown(&state, &state.origin());
-    let held_again = tauri::async_runtime::block_on(proofread_sentences_with_recovery(
-        &state,
-        "She go home.",
-        &["She go home.".into()],
-        || true,
-        5,
-        "She go home.",
-    ));
-    assert!(matches!(held_again, Err(crate::api::ApiError::Server { .. })));
-    assert_eq!(api.calls.load(Ordering::SeqCst), 0);
-    let explicit = tauri::async_runtime::block_on(proofread_with_session(
-        &state,
-        "She go home.",
-        None,
-        || true,
-        "panel",
-        0,
-        0,
-        true,
-        7,
-        "She go home.",
-    ));
-    assert!(explicit.is_ok(), "explicit proofread failed: {:?}", explicit.err());
+    crate::text_epoch::finish_forget(&state, &session, Some(4));
+    assert!(ambient().is_ok());
     assert_eq!(last_body(&api)["knownEpoch"], serde_json::json!(4));
-    // A verified edit authorizes occurrence 0 for its field: ambient resumes
-    // for exactly that occurrence.
-    crate::text_epoch::authorize_occurrences(&state, &session, 5, &[("She go home.".into(), 0)]);
-    let resumed = tauri::async_runtime::block_on(proofread_sentences_with_recovery(
-        &state,
-        "She go home.",
-        &["She go home.".into()],
-        || true,
-        5,
-        "She go home.",
-    ));
-    assert!(resumed.is_ok(), "authorized ambient failed: {:?}", resumed.err());
-    assert_eq!(api.calls.load(Ordering::SeqCst), 2);
+    // Unknown again: the next send asks the server for the epoch first.
+    crate::text_epoch::reset_unknown(&state, &state.origin());
+    assert!(ambient().is_ok());
+    assert_eq!(crate::text_epoch::known_epoch(&state, &session), 4);
 }
 
 #[test]
@@ -586,17 +504,6 @@ fn conflict_advances_the_epoch_and_never_retries_the_interrupted_request() {
     assert_eq!(api.calls.load(Ordering::SeqCst), 1, "the interrupted request goes out once");
     let session = state.session().expect("stored session");
     assert_eq!(crate::text_epoch::known_epoch(&state, &session), 7, "the 409 teaches the new epoch");
-    // The next ambient send waits for a fresh qualifying action: no retry.
-    let held = tauri::async_runtime::block_on(proofread_sentences_with_recovery(
-        &state,
-        "She go home.",
-        &["She go home.".into()],
-        || true,
-        5,
-        "She go home.",
-    ));
-    assert!(matches!(held, Err(crate::api::ApiError::Server { .. })));
-    assert_eq!(api.calls.load(Ordering::SeqCst), 1, "no automatic retry after a 409");
 }
 
 #[test]
