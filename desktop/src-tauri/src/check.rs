@@ -667,7 +667,7 @@ async fn send_proofread_request(
     epoch: u64,
     memory_only: bool,
 ) -> crate::api::ApiResult<ProofreadResponse> {
-    // At most six automatic sends per sliding minute, shared by every field:
+    // At most twelve automatic sends per sliding minute, shared by every field:
     // a caret sentence held for 2.5s still counts once, when it goes out.
     // Deliberate checks (manual, panel, Check again) are exempt: the person
     // asked for exactly that scope. Over the limit the caller waits for the
@@ -707,19 +707,24 @@ async fn send_proofread_request(
     }
 }
 
-/// Automatic sends share one sliding window of a minute: six go out, the
+/// Automatic sends that may leave in one sliding minute. Someone who writes
+/// without stops finishes seven to ten sentences a minute; with six places the
+/// next sentence waited for the oldest one to be a minute old.
+/// `MAX_CHECKS_PER_MINUTE` in extension/lib/router.mjs is the same number.
+pub(crate) const AUTOMATIC_SENDS_PER_MINUTE: usize = 12;
+
+/// Automatic sends share one sliding window of a minute: twelve go out, the
 /// rest wait. Returns how long the caller must wait, recording this attempt.
 /// Only callers that passed every earlier gate reach here, so a wait here
 /// means a real attempt was deferred, and recording means one goes out.
 fn automatic_send_wait() -> Duration {
     const WINDOW: Duration = Duration::from_secs(60);
-    const LIMIT: usize = 6;
     let mut sends = lock(&SENDS);
     let now = Instant::now();
     while sends.front().is_some_and(|first| now.duration_since(*first) >= WINDOW) {
         sends.pop_front();
     }
-    if sends.len() >= LIMIT {
+    if sends.len() >= AUTOMATIC_SENDS_PER_MINUTE {
         let oldest = sends.front().copied().unwrap_or(now);
         return WINDOW.saturating_sub(now.duration_since(oldest));
     }
@@ -1382,8 +1387,8 @@ mod tests {
     fn automatic_sends_share_a_sliding_minute_window() {
         let _serial = lock(&super::AUTOMATIC_SEND_SERIAL);
         super::reset_automatic_sends_for_tests();
-        // Six go out and the seventh waits for the oldest send to leave the window.
-        for _ in 0..6 {
+        // The one over the limit waits for the oldest send to leave the window.
+        for _ in 0..super::AUTOMATIC_SENDS_PER_MINUTE {
             assert_eq!(super::automatic_send_wait(), std::time::Duration::ZERO);
         }
         let wait = super::automatic_send_wait();

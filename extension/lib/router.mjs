@@ -21,7 +21,7 @@ const MAX_ASSISTED_RANGES = 500;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 // Automatic checks spend the learner's daily proofreading quota, so the
 // background caps them however many tabs or fields are busy.
-export const MAX_CHECKS_PER_MINUTE = 6;
+export const MAX_CHECKS_PER_MINUTE = 12;
 // After one of these errors no check is sent for a while: the answer would
 // be the same, and each attempt may cost quota.
 const PAUSE_MS = {
