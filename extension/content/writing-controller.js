@@ -1299,6 +1299,17 @@
     return touched.filter((piece) => own.some((range) => rangesOverlap(range, piece)));
   }
 
+  // A fix the person accepted leaves their sentence theirs. Without this the
+  // new wording would count as the page's text, and a fix accepted before the
+  // AI answered would keep the sentence from ever being checked.
+  function keepOwnAfterFix(state, before, after, fix) {
+    const sources = G.splitSentences(before).filter((sentence) => rangesOverlap(fix, sentence));
+    if (!sources.length || !sources.every((sentence) => state.editedSentences.has(sentence.text))) return;
+    const change = diff(before, after);
+    rememberOwnSentences(state, sentencesTouched(before, after, change)
+      .map(({ start, end }) => ({ text: after.slice(start, end) })));
+  }
+
   function rememberEdit(state, snapshot, trusted, authorized = null, modelEdit = trusted, inputType = undefined) {
     const before = state.text;
     const after = snapshot.text;
@@ -2142,6 +2153,7 @@
         if (after.text.slice(moved.start, moved.end) === moved.original) rebased.push(moved);
       }
     }
+    keepOwnAfterFix(state, before.text, after.text, { start: grouped.sentenceStart, end: grouped.sentenceEnd });
     state.doc = { ...next, suggestions: rebased, text: after.text };
     state.text = after.text;
     state.checkSession.observe(state.fieldId, after.text, "fix");
@@ -2690,6 +2702,7 @@
     state.cloudRanges = pendingApply.identityGeneration === identityGeneration
       ? pendingApply.cloudRanges
       : [];
+    keepOwnAfterFix(state, before.text, after.text, suggestion);
     state.doc = next;
     shiftDismissedSuggestionsAfterApply(state, suggestion, before.text, after.text);
     state.pendingApply = null;

@@ -3371,9 +3371,62 @@ describe("check memory guarantees T13-T18", () => {
     await h.flush();
     expect(input.value).toBe("She good to school.");
     expect(h.messages.some((m) => m.type === "check-memory.applied")).toBe(false);
-    await h.advance(300);
+    // The check that the typing itself asked for still comes after its pause (T15c).
+    await h.advance(CHECK_PAUSE_MS - 320);
     await h.flush();
     expect(modelChecks(h)).toHaveLength(modelBefore);
+  });
+
+  it("T15c: a local fix accepted before the check began leaves the corrected sentence to the same check", async () => {
+    const h = harness({
+      geometryRects: true,
+      localSuggestions: (checked: string) => {
+        const start = checked.indexOf("goed");
+        return start < 0 ? [] : [{
+          id: "local-goed", category: "error", start, end: start + 4,
+          original: "goed", replacement: "went", reason: "", meaningChange: false,
+        }];
+      },
+    });
+    const input = h.field("");
+    // Without a full stop the sentence waits for the longer pause.
+    h.change(input, "She goed to school yesterday");
+    await h.advance(400);
+    await h.flush();
+    h.panel.openRail();
+    await h.advance(16);
+    expect(modelChecks(h)).toHaveLength(0);
+    h.panel.handlers.onApply("local-goed");
+    await h.flush();
+    expect(input.value).toBe("She went to school yesterday");
+    await h.advance(4000);
+    await h.flush();
+    expect(modelChecks(h).map((message) => message.sentences)).toEqual([["She went to school yesterday"]]);
+  });
+
+  it("T15d: a local fix in a sentence the page wrote does not send that sentence", async () => {
+    const h = harness({
+      geometryRects: true,
+      localSuggestions: (checked: string) => {
+        const start = checked.indexOf("goed");
+        return start < 0 ? [] : [{
+          id: "local-goed", category: "error", start, end: start + 4,
+          original: "goed", replacement: "went", reason: "", meaningChange: false,
+        }];
+      },
+    });
+    const input = h.field("She goed to school yesterday.");
+    await h.advance(400);
+    await h.flush();
+    h.panel.openRail();
+    await h.advance(16);
+    h.panel.handlers.onApply("local-goed");
+    await h.flush();
+    expect(input.value).toBe("She went to school yesterday.");
+    h.change(input, `${input.value} He is home.`);
+    await h.advance(4000);
+    await h.flush();
+    expect(modelChecks(h).map((message) => message.sentences)).toEqual([["He is home."]]);
   });
 
   it("T16: undoing an applied model fix brings it back with no model call", async () => {
