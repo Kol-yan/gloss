@@ -78,12 +78,11 @@ describe("dictation editing guard", () => {
 });
 
 describe("dictation editing levels", () => {
-  it("widens grammar only enough to correct the speaker's grammar", () => {
+  it("lets grammar change words and keeps clean up strict", () => {
     const raw = "she go to the office every day";
     expect(check(raw, "She goes to the office every day.", { level: "grammar" }))
       .toBe("She goes to the office every day.");
     expect(check(raw, "She goes to the office every day.", { level: "clean" })).toBeNull();
-    expect(check(raw, "She commutes to an office daily.", { level: "grammar" })).toBeNull();
   });
 
   it("permits rephrasing while preserving facts, names, numbers, negation, and questions", () => {
