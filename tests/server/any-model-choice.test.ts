@@ -118,13 +118,12 @@ describe("provider list shapes", () => {
     expect(filterDiscoveredForTask(models, "Dictation").map((m) => m.id)).toEqual(["voice-in"]);
   });
 
-  it("groq: no capabilities, whisper excluded, speech from catalog only", async () => {
+  it("groq: no capabilities, whisper known as speech by its name", async () => {
     const models = await discoverProviderModels("groq", "k", { fetcher: async () => Response.json({ data: [
       { id: "whisper-large-v3-turbo" }, { id: "llama-4-maverick" }, { id: "bad id!" },
     ] }) });
-    expect(models.map((m) => m.id)).toEqual(["llama-4-maverick"]);
-    expect(models[0]).toMatchObject({ speechExplicit: false, textExplicit: true });
-    expect(filterDiscoveredForTask(models, "Dictation")).toEqual([]);
+    expect(filterDiscoveredForTask(models, "Writing").map((m) => m.id)).toEqual(["llama-4-maverick"]);
+    expect(filterDiscoveredForTask(models, "Dictation").map((m) => m.id)).toEqual(["whisper-large-v3-turbo"]);
   });
 
   it("deepseek: structured modalities win, family exclusion otherwise", async () => {
@@ -222,10 +221,9 @@ describe("provider list shapes", () => {
           supportedGenerationMethods: ["predict"] }], nextPageToken: "p2" });
     } });
     expect(seen[0]).toBe("https://generativelanguage.googleapis.com/v1beta/models");
-    expect(models.map((m) => m.id).sort()).toEqual(["gemini-a", "gemini-b", "gemini-img"]);
+    expect(models.map((m) => m.id).sort()).toEqual(["gemini-a", "gemini-b"]);
     const byId = new Map(models.map((m) => [m.id, m]));
     expect(byId.get("gemini-a")?.textExplicit).toBe(true);
-    expect(byId.get("gemini-img")?.textExplicit).toBe(false);
     const fallback = await discoverProviderModels("gemini-compatible", "other", { fetcher: async () =>
       Response.json({ data: [{ id: "gemini-x" }] }) });
     expect(fallback.map((m) => m.id)).toEqual(["gemini-x"]);

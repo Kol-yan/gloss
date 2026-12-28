@@ -14,25 +14,31 @@
 //   pricing, endpoints: string[] }] }. output_modalities ["transcription"]
 //   marks speech-to-text; Never infers STT from audio input + text output.
 // - Groq / Meta / OpenAI / Cerebras: OpenAI-style { data: [{ id }] }, no
-//   capabilities. Non-chat families are excluded by id, never guessed in.
+//   capabilities. Non-chat families are excluded by id, never guessed in, and
+//   speech models are known by the names on the provider's own page
+//   (SPEECH_NAMES below).
 // - DeepSeek https://api-docs.deepseek.com/api/list-models: data entries
 //   carry input_modalities/output_modalities when present.
 // - Gemini native https://ai.google.dev/gemini-api/docs/models: { models:
 //   [{ name, displayName, supportedGenerationMethods }], nextPageToken };
+//   speech and picture models share generateContent, so names tell them apart;
 //   the OpenAI-compat address returns { data: [{ id }] } instead and is
 //   handled as a fallback shape.
 // - Mistral https://docs.mistral.ai/api/endpoint/models: { data | [...] :
 //   [{ id, capabilities: { completion_chat, audio_transcription,
-//   audio_transcription_realtime } }] } at the key-test address
-//   https://api.mistral.ai/v1/models.
+//   audio_transcription_realtime }, audio_transcription_capabilities:
+//   { modes: offline|realtime } }] } at the key-test address
+//   https://api.mistral.ai/v1/models (read 2026-12-28).
 // - Soniox https://docs.soniox.com/api-reference/stt/get_models:
 //   { models: [{ id, name, transcription_mode: offline|realtime,
 //   languages }] }. Only offline (async) entries are offered: gloss's
 //   adapter transcribes recorded audio by id.
 // - Vercel AI Gateway: entries carry type language|transcription|realtime
 //   plus a modalities object. Audio alone is never speech-to-text: only the
-//   explicit type counts, and realtime counts only with explicit
-//   transcription endpoints or a catalog-known live id.
+//   explicit type counts. Models that only stream carry the same type as the
+//   ones that take a recording, and refuse a recording with 400, so they are
+//   left out by name (https://vercel.com/docs/ai-gateway/modalities/speech-to-text,
+//   read 2026-12-28); a catalog-known live id stays.
 // - ElevenLabs /v1/models: a bare array with can_do_text_to_speech style
 //   flags and NO documented speech-to-text flag, so speech stays on the
 //   catalog list (documented limitation).
@@ -40,7 +46,7 @@
 //   the embedding models both programs mix in.
 // - Custom: the saved public address's own { data: [{ id }] } list.
 import { createHash } from "node:crypto";
-import { getProviderDescriptor, type ModelTask } from "./catalog";
+import { getModelDescriptor, getProviderDescriptor, type ModelTask } from "./catalog";
 import { getConfig } from "../config";
 import { createPinnedCustomFetcher, validateCustomAddress } from "./key-test";
 import { allowedLocalAddress, createLocalFetcher, isLocalTextModel, LOCAL_PROVIDER, localAuthorization } from "./local-model";
@@ -88,8 +94,29 @@ export const MODEL_ID_PATTERN = /^[A-Za-z0-9@._:/-]{1,160}$/;
 // Non-chat families in providers' OpenAI-style lists without capabilities:
 // excluded by id, never offered as text.
 const NONCHAT_FAMILY = /^(?:whisper(?:-|$)|(?:text-)?embedding(?:s)?(?:-|$)|text-embedding-|tts(?:-|$)|dall-e(?:-|$)|(?:omni-)?moderation(?:-|$)|sora(?:-|$)|gpt-image(?:-|$)|muse-voice-|stt-|scribe(?:_|-)|gpt-realtime(?:-|$))/i;
+// The same by a word inside the name: gpt-4o-transcribe, gpt-audio-1.5,
+// gemini-3.8-flash-tts, gemini-4-live.
+const NONCHAT_WORD = /(?:^|-)(?:transcribe|transcription|whisper|tts|audio|live|realtime|translate|embedding|image)(?:-|$)/i;
+// Google's families with other jobs, all listed with generateContent.
+const GEMINI_NONCHAT = /nano-banana|robotics|computer-use|omni|lyria|veo|imagen|genie|deep-research|antigravity|gemini-decision/i;
 
-const KNOWN_LIVE_IDS = new Set(["microsoft/mai-transcribe-2-streaming"]);
+// Models that take a finished recording, where the list itself does not say so.
+// https://console.groq.com/docs/speech-to-text
+// https://dev.meta.ai/docs/speech-to-text
+// https://developers.openai.com/api/docs/guides/speech-to-text: whisper-1 and
+//   the gpt-4o ones shut down on February 26, 2027, so they are not offered.
+// https://aistudio.google.com/docs/transcribe
+const SPEECH_NAMES: Readonly<Record<string, RegExp>> = {
+  groq: /^whisper-/i,
+  meta: /^muse-voice-transcribe-/i,
+  openai: /^gpt-transcribe(?:-|$)/i,
+  "gemini-compatible": /^gemini-(?:[\d.]+-)?transcribe(?:-|$)/i,
+};
+const STREAM_ONLY = /(?:^|[/-])(?:realtime|live|streaming|flux)(?:-|$)/i;
+
+function takesRecording(provider: string, id: string): boolean {
+  return Boolean(SPEECH_NAMES[provider]?.test(id)) && !STREAM_ONLY.test(id);
+}
 
 interface CacheEntry {
   at: number;
@@ -152,7 +179,8 @@ function boundedName(id: string, name: unknown): string {
 }
 
 function hasNonchatFamily(id: string): boolean {
-  return NONCHAT_FAMILY.test(id.split("/").pop() ?? id);
+  const name = id.split("/").pop() ?? id;
+  return NONCHAT_FAMILY.test(name) || NONCHAT_WORD.test(name);
 }
 
 function nonTextFamily(modality: string, out: readonly string[]): boolean {
@@ -172,7 +200,10 @@ function readOpenRouterEntry(raw: unknown): DiscoveredModel | null {
   const arch = isRecord(raw.architecture) ? raw.architecture : {};
   const modality = typeof arch.modality === "string" ? arch.modality.toLowerCase() : "";
   const out = stringList(arch.output_modalities);
-  const speechExplicit = out.includes("transcription") || stringList(raw.endpoints).includes("/api/v1/audio/transcriptions");
+  const endpoints = stringList(raw.endpoints);
+  // The half-price twins ("...:batch") answer hours later at another address.
+  if (endpoints.length > 0 && endpoints.every((endpoint) => endpoint === "/api/v1/batches")) return null;
+  const speechExplicit = out.includes("transcription") || endpoints.includes("/api/v1/audio/transcriptions");
   return {
     ...entry,
     speechExplicit,
@@ -182,12 +213,14 @@ function readOpenRouterEntry(raw: unknown): DiscoveredModel | null {
 }
 
 // Providers with OpenAI-style { data: [{ id }] } lists and no capabilities
-// (Groq, Meta, OpenAI, Cerebras): non-chat families excluded by id.
-function readGenericEntry(raw: unknown): DiscoveredModel | null {
+// (Groq, Meta, OpenAI, Cerebras): sorted by the names their pages give.
+function readNamedEntry(provider: string, raw: unknown): DiscoveredModel | null {
   if (!isRecord(raw)) return null;
-  const id = validId(raw.id);
-  if (!id || hasNonchatFamily(id)) return null;
-  return { id, name: boundedName(id, raw.name), speechExplicit: false, textExplicit: true };
+  const id = validId(raw.id)?.replace(/^models\//, "");
+  if (!id) return null;
+  const speech = takesRecording(provider, id);
+  if (!speech && (hasNonchatFamily(id) || provider === "gemini-compatible" && GEMINI_NONCHAT.test(id))) return null;
+  return { id, name: boundedName(id, raw.name), speechExplicit: speech, textExplicit: !speech };
 }
 
 // DeepSeek: structured modalities when present, family exclusion otherwise.
@@ -208,20 +241,18 @@ function readDeepSeekEntry(raw: unknown): DiscoveredModel | null {
   return { ...entry, speechExplicit: false, textExplicit: true };
 }
 
-// Vercel AI Gateway: only the explicit type counts. Realtime counts only
-// with explicit transcription endpoints or a catalog-known live id.
+// Vercel AI Gateway: only the explicit type counts, without the models that
+// only stream, unless gloss knows how to stream to them.
 function readVercelEntry(raw: unknown): DiscoveredModel | null {
   if (!isRecord(raw)) return null;
   const id = validId(raw.id ?? raw.name);
   if (!id) return null;
   const type = typeof raw.type === "string" ? raw.type.toLowerCase() : "";
   const entry = { id, name: boundedName(id, raw.name) };
+  const known = getModelDescriptor("vercel", id)?.tasks.includes("Dictation") ?? false;
+  if (type === "realtime" || type === "live") return { ...entry, speechExplicit: known, textExplicit: false };
   if (type === "transcription" || type === "speech-to-text") {
-    return { ...entry, speechExplicit: true, textExplicit: false };
-  }
-  if (type === "realtime" || type === "live") {
-    const explicit = KNOWN_LIVE_IDS.has(id);
-    return { ...entry, speechExplicit: explicit, textExplicit: false };
+    return { ...entry, speechExplicit: known || !STREAM_ONLY.test(id), textExplicit: false };
   }
   if (type === "language" || type === "text" || type === "chat") {
     return { ...entry, speechExplicit: false, textExplicit: true };
@@ -254,7 +285,9 @@ function readMistralEntry(raw: unknown): DiscoveredModel | null {
   // completion_chat marks chat. Only explicit audio_transcription marks
   // speech: realtime-only entries have no supported adapter path.
   const completion = caps ? caps.completion_chat === true : true;
-  const speech = caps ? caps.audio_transcription === true : false;
+  const transcription = isRecord(raw.audio_transcription_capabilities) ? raw.audio_transcription_capabilities : {};
+  const modes = stringList(transcription.modes);
+  const speech = caps?.audio_transcription === true && (modes.length === 0 || modes.includes("offline"));
   if (!completion && !speech) return null;
   return { id, name: boundedName(id, raw.name), speechExplicit: speech, textExplicit: completion };
 }
@@ -268,17 +301,8 @@ function readGeminiNativeEntry(raw: unknown): DiscoveredModel | null {
   if (!name) return null;
   const id = name.replace(/^models\//, "");
   if (!MODEL_ID_PATTERN.test(id)) return null;
-  const methods = stringList(raw.supportedGenerationMethods);
-  return {
-    id,
-    name: boundedName(id, raw.displayName),
-    speechExplicit: false,
-    textExplicit: methods.includes("generatecontent"),
-  };
-}
-
-function readGeminiFallbackEntry(raw: unknown): DiscoveredModel | null {
-  return readGenericEntry(raw);
+  if (!stringList(raw.supportedGenerationMethods).includes("generatecontent")) return null;
+  return readNamedEntry("gemini-compatible", { id, name: raw.displayName });
 }
 
 // Soniox: { models: [{ id, name, transcription_mode, languages }] }.
@@ -314,10 +338,6 @@ function readLocalEntry(raw: unknown): DiscoveredModel | null {
 
 const READERS: Readonly<Record<string, (raw: unknown) => DiscoveredModel | null>> = {
   openrouter: readOpenRouterEntry,
-  groq: readGenericEntry,
-  meta: readGenericEntry,
-  openai: readGenericEntry,
-  cerebras: readGenericEntry,
   deepseek: readDeepSeekEntry,
   vercel: readVercelEntry,
   elevenlabs: readElevenLabsEntry,
@@ -329,11 +349,12 @@ const READERS: Readonly<Record<string, (raw: unknown) => DiscoveredModel | null>
 };
 
 function readEntry(provider: string, raw: unknown): DiscoveredModel | null {
-  return (READERS[provider] ?? readGenericEntry)(raw);
+  const reader = READERS[provider];
+  return reader ? reader(raw) : readNamedEntry(provider, raw);
 }
 
 function readFallbackEntry(provider: string, raw: unknown): DiscoveredModel | null {
-  if (provider === "gemini-compatible") return readGeminiFallbackEntry(raw);
+  if (provider === "gemini-compatible") return readNamedEntry(provider, raw);
   return readEntry(provider, raw);
 }
 
