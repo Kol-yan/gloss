@@ -60,13 +60,14 @@ type Harness = {
   type(text: string, caret?: number): void;
 };
 
-function useHarness(): Harness {
+function useHarness(wait: () => Promise<void> = async () => undefined): Harness {
   (ReactMock as unknown as { __resetReactMock(): void }).__resetReactMock();
   (ReactMock as unknown as { __beginRender(): void }).__beginRender();
   const state = { text: "", caret: 0 };
   const batches: CheckBatch[] = [];
   const send = async (batch: CheckBatch) => {
     batches.push({ text: batch.text, sentences: [...batch.sentences] });
+    await wait();
     return { ok: true as const, suggestions: [] };
   };
   const auto = useAutoCheck({
@@ -187,6 +188,37 @@ describe("useAutoCheck", () => {
     const first = FULL.indexOf(".") + 1;
     await h.auto.checkSelection(0, first);
     expect(h.batches).toHaveLength(1);
+  });
+
+  it("selection: checked while another check runs, the rest of the text is still checked afterwards", async () => {
+    let answer: (() => void) | undefined;
+    const h = useHarness(() => new Promise<void>((resolve) => { answer = resolve; }));
+    const typed = "She go to school. We was late again.";
+    h.type(typed);
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(h.batches).toHaveLength(1);
+    // The person selects the first sentence and presses Check with AI meanwhile.
+    await h.auto.checkSelection(0, typed.indexOf(".") + 1);
+    answer?.();
+    await vi.advanceTimersByTimeAsync(0);
+    h.type(`${typed} He do not know it.`);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(h.batches.slice(1).flatMap((batch) => batch.sentences)).toEqual(["He do not know it."]);
+  });
+
+  it("selection: a sentence typed outside it while its check runs is checked too", async () => {
+    let answer: (() => void) | undefined;
+    const h = useHarness(() => new Promise<void>((resolve) => { answer = resolve; }));
+    const text = "She go to school. We was late again.";
+    h.setText(text);
+    const selected = h.auto.checkSelection(0, text.indexOf(".") + 1);
+    h.type(`${text} He do not know it.`);
+    await vi.advanceTimersByTimeAsync(5000);
+    answer?.();
+    await vi.advanceTimersByTimeAsync(5000);
+    answer?.();
+    await selected;
+    expect(h.batches.flatMap((batch) => batch.sentences)).toContain("He do not know it.");
   });
 
   it("selection: a range under three words is never sent", async () => {

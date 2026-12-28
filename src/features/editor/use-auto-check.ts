@@ -99,9 +99,11 @@ export type AutoCheck = {
 // The editor has one text field.
 const EDITOR_FIELD = "editor";
 
-type Dispatch = (idleMs: number, force?: boolean) => Promise<boolean>;
+/** The selected part a check is limited to; null means the whole text. */
+type CheckRange = { start: number; end: number } | null;
+type Dispatch = (idleMs: number, force?: boolean, range?: CheckRange) => Promise<boolean>;
 type AppliedFix = { before: string; after: string; edits: Array<{ start: number; end: number; replacement: string }> };
-type Pending = { idleMs: number; force: boolean; range: { start: number; end: number } | null };
+type Pending = { idleMs: number; force: boolean; range: CheckRange };
 
 /**
  * Sends changed sentences to the cloud checker after a typing pause, keeping
@@ -119,7 +121,6 @@ export function useAutoCheck(options: AutoCheckOptions): AutoCheck {
   // the corrected sentence needs no request of its own.
   const writtenRef = useRef<AppliedFix[]>([]);
   const lastInputAtRef = useRef(0);
-  const rangeRef = useRef<{ start: number; end: number } | null>(null);
   const epochRef = useRef(0);
   const decisionsRevisionRef = useRef<number | null>(null);
   const seenDecisionsRevisionRef = useRef<number | null>(null);
@@ -288,12 +289,12 @@ export function useAutoCheck(options: AutoCheckOptions): AutoCheck {
     }, delay);
   }, [pollState, showsModelFixes, stopPolling]);
 
-  const dispatch: Dispatch = async (idleMs, force = false) => {
+  const dispatch: Dispatch = async (idleMs, force = false, range = null) => {
     const current = optionsRef.current;
     if (!current.enabled) return false;
     if (!current.getText()) return false;
     if (runningRef.current) {
-      pendingRef.current = { idleMs, force, range: rangeRef.current };
+      pendingRef.current = { idleMs, force, range };
       return false;
     }
     runningRef.current = true;
@@ -302,6 +303,7 @@ export function useAutoCheck(options: AutoCheckOptions): AutoCheck {
     try {
       let nextIdleMs = idleMs;
       let nextForce = force;
+      let nextRange = range;
       for (;;) {
         const epoch = epochRef.current;
         const opts = optionsRef.current;
@@ -323,11 +325,11 @@ export function useAutoCheck(options: AutoCheckOptions): AutoCheck {
         const allowed = opts.resolveAllowed ? await opts.resolveAllowed(nowText) : null;
         if (epochRef.current !== epoch) break;
         if (opts.getText() !== nowText) continue;
+        const within = nextRange;
         const predicate = (_sentence: string, _occurrence: number, position: Sentence) => {
           if (allowed && !allowed.has(`${position.start}:${position.end}`)) return false;
-          const range = rangeRef.current;
-          if (range && (position.start < range.start || position.end > range.end)) return false;
-          if (range && position.text.trim().split(/\s+/).filter(Boolean).length < 3) return false;
+          if (within && (position.start < within.start || position.end > within.end)) return false;
+          if (within && position.text.trim().split(/\s+/).filter(Boolean).length < 3) return false;
           if (nextForce) return true;
           return sentenceReady(position, opts.getCaret(), nextIdleMs, nowText);
         };
@@ -366,7 +368,7 @@ export function useAutoCheck(options: AutoCheckOptions): AutoCheck {
           pendingRef.current = null;
           nextIdleMs = pending.idleMs;
           nextForce = pending.force;
-          rangeRef.current = pending.range;
+          nextRange = pending.range;
           continue;
         }
         break;
@@ -377,8 +379,7 @@ export function useAutoCheck(options: AutoCheckOptions): AutoCheck {
       if (pendingRef.current) {
         const pending = pendingRef.current;
         pendingRef.current = null;
-        rangeRef.current = pending.range;
-        void dispatchRef.current(pending.idleMs, pending.force);
+        void dispatchRef.current(pending.idleMs, pending.force, pending.range);
       }
     }
     return anySent;
@@ -407,21 +408,15 @@ export function useAutoCheck(options: AutoCheckOptions): AutoCheck {
 
   const checkSelection = useCallback(async (start: number, end: number): Promise<boolean> => {
     clearTimers();
-    rangeRef.current = { start, end };
-    try {
-      session.retryFailed(optionsRef.current.getText());
-      session.letThrough(optionsRef.current.getText(), (sentence) => sentence.start >= start && sentence.end <= end);
-      return await dispatchRef.current(0, true);
-    } finally {
-      if (!pendingRef.current) rangeRef.current = null;
-    }
+    session.retryFailed(optionsRef.current.getText());
+    session.letThrough(optionsRef.current.getText(), (sentence) => sentence.start >= start && sentence.end <= end);
+    return dispatchRef.current(0, true, { start, end });
   }, [clearTimers, session]);
 
   const disarm = useCallback(() => {
     clearTimers();
     epochRef.current += 1;
     pendingRef.current = null;
-    rangeRef.current = null;
   }, [clearTimers]);
 
   // Stores an empty answer for sentences produced by an accepted fix, so a
