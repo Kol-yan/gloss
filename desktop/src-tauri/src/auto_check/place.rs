@@ -90,6 +90,15 @@ pub fn badge_window_frame(
     Some(Rect { x: left, y: top, width, height })
 }
 
+/// The part of a screen a window may use, without the menu bar and the Dock.
+/// `screens` holds each screen as `(whole, usable)`; the one under the middle
+/// of `anchor` counts, else the first.
+pub fn usable_area(anchor: Rect, screens: &[(Rect, Rect)]) -> Option<Rect> {
+    let (x, y) = (anchor.x + anchor.width / 2.0, anchor.y + anchor.height / 2.0);
+    let holds = |whole: &Rect| x >= whole.x && x < whole.x + whole.width && y >= whole.y && y < whole.y + whole.height;
+    screens.iter().find(|(whole, _)| holds(whole)).or_else(|| screens.first()).map(|(_, usable)| *usable)
+}
+
 fn overlaps(left: f64, top: f64, width: f64, height: f64, avoid: Rect) -> bool {
     left < avoid.x + avoid.width && left + width > avoid.x && top < avoid.y + avoid.height && top + height > avoid.y
 }
@@ -242,6 +251,31 @@ mod tests {
         let word = Rect { x: 2.0, y: 100.0, width: 30.0, height: 16.0 };
         let frame = card_frame(word, (260.0, 150.0), screen());
         assert_eq!(frame.x, MARGIN);
+    }
+
+    /// A word in a chat field at the bottom of the screen shows its whole card.
+    #[test]
+    fn windows_stay_above_the_dock_and_below_the_menu_bar() {
+        let whole = Rect { x: 0.0, y: 0.0, width: 1728.0, height: 1117.0 };
+        let usable = Rect { x: 0.0, y: 38.0, width: 1728.0, height: 999.0 };
+        let side = Rect { x: 1728.0, y: 0.0, width: 1920.0, height: 1080.0 };
+        let screens = [(whole, usable), (side, side)];
+        let caret = Rect { x: 922.0, y: 985.0, width: 654.0, height: 21.0 };
+        for y in [40.0, 500.0, 760.0, 985.0, 1030.0, 1084.0] {
+            let word = Rect { x: 940.0, y, width: 50.0, height: 21.0 };
+            let area = usable_area(word, &screens).expect("a screen");
+            assert_eq!(area, usable);
+            for height in [100.0, 320.0, 560.0] {
+                let card = card_frame_on_side(word, (320.0, height), card_side(word, 320.0, area), area);
+                let compact = compact_frame(word, (320.0, height), caret, area);
+                for frame in [card, compact] {
+                    assert!(fits(frame.x, frame.y, frame.width, frame.height, usable), "{y} {height}: {frame:?}");
+                }
+            }
+        }
+        assert_eq!(usable_area(Rect { x: 2000.0, y: 900.0, width: 40.0, height: 16.0 }, &screens), Some(side));
+        assert_eq!(usable_area(Rect { x: -900.0, y: 0.0, width: 40.0, height: 16.0 }, &screens), Some(usable));
+        assert_eq!(usable_area(caret, &[]), None);
     }
 
     #[test]

@@ -61,7 +61,7 @@ enum Event {
         text: String,
         local_suggestions: Vec<Suggestion>,
         suggestions: Vec<Suggestion>,
-        projection: CheckProjection,
+        projection: Box<CheckProjection>,
     },
     CheckReset {
         generation: u64,
@@ -1271,6 +1271,10 @@ struct Reader {
     /// Electron processes already asked to build their accessibility tree.
     manual: HashSet<i32>,
     second_probe: Option<SecondProbe>,
+    /// When the app in front was last asked for positions.
+    probed_at: Option<Instant>,
+    /// The last missing-lines step written to the log, with its field.
+    lines_missing: Option<(u64, &'static str)>,
     field: Option<TextField>,
     /// Marked ranges of `field.value` (raw UTF-16, before the slice offset).
     marks: Vec<Fix>,
@@ -1437,6 +1441,8 @@ impl Reader {
             front: None,
             manual: HashSet::new(),
             second_probe: None,
+            probed_at: None,
+            lines_missing: None,
             field: None,
             marks: Vec::new(),
             lines: Lines::default(),
@@ -1901,7 +1907,7 @@ impl Reader {
                 suggestions,
                 projection,
             } => {
-                self.project_check(token, generation, sequence, &text, local_suggestions, suggestions, projection);
+                self.project_check(token, generation, sequence, &text, local_suggestions, suggestions, *projection);
             }
             Event::CheckReset { generation } => {
                 if lock(&MODEL).generation() == generation {
@@ -2167,6 +2173,7 @@ impl Reader {
         let started = Instant::now();
         let focus = self.read_focus();
         let read_time = started.elapsed();
+        let had_lines = self.level() == Some(Level::A);
         self.maybe_probe(&focus, read_time, activated);
         // The focus may have settled between the read and the subscription, and
         // then no notice follows. An app without an observer is read again with
@@ -2176,6 +2183,9 @@ impl Reader {
             && self.field.is_none()
             && self.observed_pid() == Some(frontmost.pid);
         self.take_focus(focus, &app_name);
+        if !had_lines {
+            self.draw_known_marks();
+        }
         if look_again && self.focus_retry.is_none() {
             self.arm_focus_retry(frontmost.pid, 0, Instant::now());
         }
@@ -2541,6 +2551,7 @@ impl Reader {
         // Another attempt for the same app keeps its running warmup.
         if !same_app {
             self.second_probe = None;
+            self.probed_at = None;
         }
         self.front = Some(FrontApp { pid, identity, key });
     }
@@ -2608,11 +2619,18 @@ impl Reader {
             || match stored {
                 None => true,
                 Some(Level::C) => matches!(focus, Focus::Field(_)),
-                Some(_) => false,
+                // Asked again now and then: the field that had no positions
+                // is often not the one in use now.
+                Some(Level::B) => {
+                    matches!(focus, Focus::Field(_))
+                        && self.probed_at.is_none_or(|at| at.elapsed() >= probe::NO_LINES_RECHECK)
+                }
+                Some(Level::A) => false,
             };
         if !due || self.second_probe.as_ref().is_some_and(|pending| pending.pid == front.pid) {
             return;
         }
+        self.probed_at = Some(Instant::now());
         let (verdict, timings) = probe_focus(focus, read_time);
         // A saved A seeds the activation series: the seeded first verdict
         // keeps the store at A through every later combine, so an early
@@ -2622,7 +2640,10 @@ impl Reader {
         // inherently activation-scoped.
         let recorded = probe::warmup_verdict(probe::warmup_floor(stored), verdict);
         self.record(recorded, &timings);
-        if probe::warmup_needs_retry(verdict, front.identity.electron, true, 0) {
+        // A blank text of a built field is no delay: the first letter brings
+        // the next read.
+        let only_blank = !activated && matches!(focus, Focus::Field(field) if is_blank_editor(&field.value));
+        if !only_blank && probe::warmup_needs_retry(verdict, front.identity.electron, true, 0) {
             self.second_probe = Some(SecondProbe {
                 at: Instant::now() + probe::warmup_retry_delay(0).expect("first warmup delay"),
                 pid: front.pid,
@@ -2666,6 +2687,11 @@ impl Reader {
         if self.field.as_ref().is_some_and(|field| field.value.trim().is_empty()) {
             self.show_badge_state("probe-level");
         }
+        self.draw_known_marks();
+    }
+
+    /// Draws the marks that were found while the app had no lines yet.
+    fn draw_known_marks(&mut self) {
         if self.level() == Some(Level::A) && !self.marks.is_empty() && !self.lines.has_marks() {
             let actions = self.lines.counted(true);
             self.apply(actions, "probe-level");
@@ -3128,6 +3154,7 @@ impl Reader {
             "failed": failed,
             "checking": self.still_checking(),
             "aiWaits": self.projection.as_ref().is_some_and(|projection| projection.ai_waits),
+            "notChecked": self.projection.as_ref().and_then(|projection| projection.not_checked.as_deref()),
             "heldBack": self.projection.as_ref().is_some_and(|projection| projection.held_back),
             "providerPauseUntil": self.provider_pause_until_ms,
             "providerPauseFallbackConfigured": self.provider_pause_fallback_configured,
@@ -4512,6 +4539,7 @@ impl Reader {
         let units = offset + field.value.encode_utf16().count();
         let mut fixes = visible_fixes(&self.marks, offset, current.visible_range, units);
         fixes.truncate(underlines::MAX_FIXES);
+        let _ = geometry::take_failed_step();
         let mut pass = geometry::Pass::new(&field);
         let layout = underlines::layout(&fixes, units, current.visible, |fix| {
             let rects = pass.lines(fix.start, fix.end);
@@ -4519,6 +4547,13 @@ impl Reader {
             if rects.is_empty() { vec![Rect { x: 0.0, y: 0.0, width: 0.0, height: 0.0 }] } else { rects }
         });
         let requests = pass.asked();
+        let step = geometry::take_failed_step();
+        if layout.lines.is_empty() && layout.rejected > 0 && !pass.is_refused() {
+            let missing = (field.token, step.unwrap_or("rectangle-out-of-place"));
+            if self.lines_missing.replace(missing) != Some(missing) {
+                log::info!("[gloss] lines-missing step={} mode=badge-only", missing.1);
+            }
+        }
         if pass.is_conclusive() {
             self.judge_answers(&layout);
         }
@@ -4632,7 +4667,8 @@ impl Reader {
             // reports a full field as empty as well.
             return BADGE_IN_EMPTY_FIELD
                 && self.second_probe.is_none()
-                && matches!(self.level(), Some(Level::A | Level::B))
+                && (matches!(self.level(), Some(Level::A | Level::B))
+                    || (self.level().is_none() && is_blank_editor(&field.value)))
                 && field
                     .frame
                     .is_some_and(|(_, _, width, height)| width >= EMPTY_FIELD_MIN.0 && height >= EMPTY_FIELD_MIN.1);
@@ -5242,6 +5278,7 @@ fn drop_on_main(app: &AppHandle, observation: observer::Observation) {
 /// character at the caret and of the first visible word, with timings.
 fn probe_focus(focus: &Focus, read_time: Duration) -> (Verdict, Vec<(&'static str, Duration)>) {
     let mut timings = vec![("text", read_time)];
+    let _ = geometry::take_failed_step();
     let reading = match focus {
         Focus::Nothing => Reading {
             text_role: false,
@@ -5284,7 +5321,8 @@ fn probe_focus(focus: &Focus, read_time: Duration) -> (Verdict, Vec<(&'static st
                 .filter(|caret| visible_range.is_none() || (*caret >= from && *caret <= to))
                 .and_then(|caret| probe::caret_probe_range(&field.value, caret));
             let caret = ask("caret", caret_range);
-            let word = ask("word", probe::first_word(&field.value, from, to));
+            let near = field.selection.and_then(|(caret, _)| caret.checked_sub(offset)).filter(|caret| *caret <= to);
+            let word = ask("word", probe::probe_word(&field.value, near, from, to));
             Reading {
                 text_role: true,
                 text_units: Some(units),
@@ -5295,6 +5333,7 @@ fn probe_focus(focus: &Focus, read_time: Duration) -> (Verdict, Vec<(&'static st
             }
         }
     };
+    let step = geometry::take_failed_step();
     let verdict = probe::judge(&reading);
     if verdict == Verdict::Level(Level::B)
         && let Focus::Field(field) = focus
@@ -5304,7 +5343,7 @@ fn probe_focus(focus: &Focus, read_time: Duration) -> (Verdict, Vec<(&'static st
         return (Verdict::Retry, timings);
     }
     if let Some(code) = probe::reason_for(&reading) {
-        log::info!("[gloss] probe-reading {code}");
+        log::info!("[gloss] probe-reading {code} step={}", step.unwrap_or("rectangle-out-of-place"));
         if let Focus::Field(field) = focus {
             let already_reported = lock(&PARAMETERIZED_ATTRIBUTE_FIELDS).contains(&field.token);
             if !already_reported && let Some(names) = geometry::parameterized_attribute_names(field) {
@@ -5363,6 +5402,12 @@ fn visible_fixes(marks: &[Fix], offset: usize, visible_range: Option<(usize, usi
 /// Whether a slice read at `start` still holds the text on screen.
 fn slice_covers(start: usize, length: usize, visible_range: Option<(usize, usize)>) -> bool {
     visible_range.is_none_or(|(location, visible)| location >= start && location + visible <= start + length)
+}
+
+/// An empty rich editor: its text is there and holds nothing but the line
+/// break of the empty paragraph.
+fn is_blank_editor(text: &str) -> bool {
+    !text.is_empty() && text.trim().is_empty()
 }
 
 fn keep_field(field: &TextField) {
@@ -5611,6 +5656,10 @@ pub async fn proofread_auto_check(
             } else {
                 log::info!("[gloss] as-you-type: model proofread unavailable");
                 crate::problem::note(&error);
+                // No problem to repair, but the window must not call the text good.
+                if matches!(&error, crate::api::ApiError::Server { code, .. } if code == "ai_disabled") {
+                    return serde_json::json!({ "status": "failed", "aiOff": true });
+                }
             }
             serde_json::json!({ "status": "failed" })
         }
@@ -5954,7 +6003,15 @@ pub fn complete_check_projection(
     suggestions: Vec<Suggestion>,
     projection: CheckProjection,
 ) {
-    send(Event::CheckProjection { token, generation, sequence, text, local_suggestions, suggestions, projection });
+    send(Event::CheckProjection {
+        token,
+        generation,
+        sequence,
+        text,
+        local_suggestions,
+        suggestions,
+        projection: Box::new(projection),
+    });
 }
 
 // Reading the same AX element again must preserve both the pending debounce
@@ -7473,6 +7530,8 @@ mod reader_key_window_tests {
                 }),
                 manual: HashSet::new(),
                 second_probe: None,
+                probed_at: None,
+                lines_missing: None,
                 hide_context: HideContext::default(),
                 field: None,
                 marks: Vec::new(),
@@ -8345,6 +8404,42 @@ mod reader_key_window_tests {
         assert!(fix.reader.compact_open);
     }
 
+    /// An empty rich editor holds one line break. It must not switch the lines
+    /// of the whole app off, and it keeps its calm badge while the app is new.
+    #[test]
+    fn an_empty_rich_editor_does_not_decide_for_the_app() {
+        let mut fix = Fixture::open_compact_session();
+        fix.reader.front.as_mut().unwrap().identity.electron = true;
+        let new_app = AppKey { bundle: "com.example.chat".into(), version: "1".into() };
+        fix.reader.front.as_mut().unwrap().key = new_app.clone();
+        let mut field = fix.reader.field.clone().expect("a field");
+        field.value = "\n".into();
+        field.selection = Some((0, 0));
+        field.editable = true;
+        field.frame = Some((900.0, 1000.0, 654.0, 21.0));
+        fix.reader.maybe_probe(&Focus::Field(field.clone()), Duration::from_millis(1), false);
+        assert_eq!(lock(&LEVELS).get(&new_app), None, "nothing was measured");
+        assert!(fix.reader.second_probe.is_none(), "the next letter brings the next read");
+        fix.reader.field = Some(field);
+        assert!(fix.reader.quiet_badge_should_show());
+    }
+
+    /// One field without positions is not the last word on its app.
+    #[test]
+    fn an_app_without_lines_is_asked_again_after_a_while() {
+        let mut fix = Fixture::open_compact_session();
+        lock(&LEVELS).record(fix.key.clone(), Level::B);
+        let focus = Focus::Field(fix.reader.field.clone().expect("a field"));
+        let just_now = Instant::now();
+        fix.reader.probed_at = Some(just_now);
+        fix.reader.maybe_probe(&focus, Duration::from_millis(1), false);
+        assert_eq!(fix.reader.probed_at, Some(just_now), "not at every letter");
+        let long_ago = just_now.checked_sub(probe::NO_LINES_RECHECK);
+        fix.reader.probed_at = long_ago;
+        fix.reader.maybe_probe(&focus, Duration::from_millis(1), false);
+        assert_ne!(fix.reader.probed_at, long_ago);
+    }
+
     fn sentence_frame() -> Rect {
         Rect { x: 10.0, y: 10.0, width: 400.0, height: 40.0 }
     }
@@ -8912,7 +9007,7 @@ mod reader_key_window_tests {
             text: crate::text::normalize(&field.value),
             local_suggestions: Vec::new(),
             suggestions,
-            projection,
+            projection: Box::new(projection),
         });
     }
 
@@ -8953,12 +9048,32 @@ mod reader_key_window_tests {
             text: crate::text::normalize(&field.value),
             local_suggestions: Vec::new(),
             suggestions,
-            projection,
+            projection: Box::new(projection),
         });
     }
 
     fn badge(fix: &Fixture) -> (Option<usize>, bool) {
         (fix.reader.test_badge_fixes, fix.reader.test_badge_fixes.is_some() && fix.reader.test_badge_checking)
+    }
+
+    #[test]
+    fn the_window_hears_that_ai_still_works_and_what_was_left_alone() {
+        let mut fix = Fixture::session(false);
+        let field = clicked_field(&fix);
+        enter_field(&mut fix, &field, Duration::from_millis(300));
+        let window = |fix: &Fixture| -> serde_json::Value {
+            serde_json::from_str(&fix.reader.compact_model(None)).expect("the window model is JSON")
+        };
+        // Findings are there, the whole answer of AI is not.
+        answer_check(&mut fix, &field, 1, true, true);
+        assert!(!window(&fix)["items"].as_array().expect("rows").is_empty());
+        assert_eq!(window(&fix)["checking"], true);
+        assert!(badge(&fix).1, "the badge spins as well");
+        answer_check(&mut fix, &field, 2, true, false);
+        assert_eq!(window(&fix)["checking"], false);
+        assert_eq!(window(&fix)["notChecked"], serde_json::Value::Null);
+        fix.reader.projection.as_mut().expect("published").not_checked = Some("Left alone.".into());
+        assert_eq!(window(&fix)["notChecked"], "Left alone.");
     }
 
     #[test]

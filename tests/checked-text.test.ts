@@ -112,6 +112,27 @@ describe("a script and the words around it", () => {
     "import/export business is hard", "At 10:30:00 the train leave", "I paid $20,then he gave me $5 back;it was strange.", "I like it :) :D <3",
   ])("checks %j", (text) => expect(checkedIn(text).join("\n")).toBe(text));
 
+  it.each([
+    "Test. Wrng edits.", "Test. Speling edits.", "Speling edits", "Bad grammer.", "Helo world", "Good Mornig", "Merry christmas",
+  ])("checks the short phrase %j", (text) => expect(checkedIn(text).at(-1)).toBe(text.replace(/^Test\. /u, "")));
+
+  it.each([
+    // Spanish, French, German, and Russian and Japanese in Latin letters.
+    "Casa grande.", "Mucho gusto.", "Tres personas.", "Hola amigo.", "Muy bien.", "Test. Casa blanca.",
+    "Tres bien.", "Bonne nuit.", "Grande maison", "Merci beaucoup.", "Test. Bonne chance.",
+    "Alles klar.", "Gute Nacht.", "Guten Tag.", "Neue Wohnung", "Test. Kleine Katze.",
+    "Privet drug.", "Spasibo bolshoe.", "Kak dela.", "Test. Privet mir.", "Arigato gozaimasu.",
+    // Products and people.
+    "Visual Studio", "Final Cut", "Photoshop Express", "Figma Slides", "iPhone Pro", "Google Docs", "Test. Notion Calendar.",
+    "Anna Petrova", "Maria Garcia, John Smith", "Sergey, Olga, Ivan",
+    // Files and commands.
+    "package.json", "Test. package.json", "notes_final.txt", "report-v2.docx", "index.tsx styles.css", "Makefile Dockerfile",
+    "git status", "npm install", "docker compose up", "cd projects", "ls -la", "kubectl get pods", "Test.\ngit status",
+  ])("leaves the short phrase %j alone", (text) => {
+    expect(checkedIn(text)).toEqual([]);
+    expect(new SentenceCheckSession().take(text)).toBeNull();
+  });
+
   it("asks a sentence of its own for a sign of English", () => {
     expect(checkedIn("Kubernetes ingress")).toEqual([]);
     expect(checkedIn("We changed it today. Kubernetes ingress")).toHaveLength(2);

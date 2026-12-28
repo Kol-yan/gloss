@@ -46,8 +46,8 @@ export type WindowModel = {
   view?: "one" | "list";
   /** The line after the last Accept or Dismiss, with Undo. */
   status?: WindowStatus | null;
-  /** Something is still being checked: the empty window says so instead of
-   * claiming all is good. */
+  /** Something is still being checked: the window says so, and an empty one
+   * does not claim that all is good. */
   checking?: boolean;
   /** The text was not fully checked: one sentence that says why. The empty
    * window shows it and never claims that all is good. */
@@ -227,6 +227,16 @@ function appendRefusedWrite(root: Element, item: WindowItem | undefined, model: 
   root.append(line);
 }
 
+/** AI still works on the text while the window shows what this device found.
+ * A row that waits itself says so in its own place. */
+function checkingLine(model: WindowModel, item: WindowItem | undefined): Element[] {
+  if (!model.checking || item?.checking === true) return [];
+  const line = el("p", "gs-status gs-checking-more");
+  line.setAttribute("role", "status");
+  line.append(uiIcon("ring", "gs-ic gs-spin"), el("span", "", "Checking\u2026"));
+  return [line];
+}
+
 function heldBackLine(model: WindowModel): Element[] {
   return model.heldBack && !model.notChecked ? [el("p", "gs-status gs-held", HELD_BACK_MESSAGE)] : [];
 }
@@ -364,7 +374,7 @@ export function renderSuggestionWindow(root: Element, model: WindowModel, handle
       }
     });
     if (items.length) root.append(list);
-    root.append(...heldBackLine(model), ...checkAiButton(model, handlers));
+    root.append(...checkingLine(model, items[index]), ...heldBackLine(model), ...checkAiButton(model, handlers));
     if (typeof handlers.renderExtras === "function") handlers.renderExtras(root);
     appendRefusedWrite(root, items[index], model, handlers);
     handlers.onPreview?.(items[index]?.id ?? null);
@@ -393,7 +403,7 @@ export function renderSuggestionWindow(root: Element, model: WindowModel, handle
   root.append(actions, ...dictionaryLink(item, handlers));
   const counters = renderKindCounters(items, index, select);
   if (counters) root.append(counters);
-  root.append(...heldBackLine(model), ...checkAiButton(model, handlers));
+  root.append(...checkingLine(model, item), ...heldBackLine(model), ...checkAiButton(model, handlers));
   appendRefusedWrite(root, item, model, handlers);
   handlers.onPreview?.(item.id);
 }

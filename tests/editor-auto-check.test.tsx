@@ -50,7 +50,7 @@ vi.mock("react", () => {
 
 import * as ReactMock from "react";
 import { sentencesTouchedBy, useAutoCheck, type AutoCheck } from "@/features/editor/use-auto-check";
-import type { CheckBatch } from "@/shared/writing/check-pipeline";
+import { CHECK_PAUSE_MS, type CheckBatch } from "@/shared/writing/check-pipeline";
 import { prose } from "./helpers/large-text";
 
 type Harness = {
@@ -376,7 +376,7 @@ describe("check memory in the editor (T33c, dismiss, applied derive)", () => {
   it("T33c: one state read and one dismissed read hide the remote dismissal, with no proofread or detect traffic", async () => {
     const h = useMemoryHarness();
     h.type(FULL);
-    await vi.advanceTimersByTimeAsync(1500);
+    await vi.advanceTimersByTimeAsync(CHECK_PAUSE_MS);
     expect(h.batches).toHaveLength(1);
     expect(h.suggested.at(-1)?.replacements).toContain("have");
 

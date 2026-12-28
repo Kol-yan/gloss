@@ -287,7 +287,8 @@ fn place<N>(text: &str, found: Vec<(String, bool, N)>) -> Option<Vec<Run<N>>> {
             }
         };
         let Some(taken) = taken else {
-            if marker {
+            // A line break of the page may have no character in the text.
+            if marker || run.chars().all(blank) {
                 continue;
             }
             return None;
@@ -315,7 +316,7 @@ fn prefix(text: &str, run: &str) -> Option<usize> {
 
 /// The visible characters of `[from, to)` as UTF-16 `(start, length)`. Marks
 /// that join the character before them have no box of their own.
-fn letters(text: &str, from: usize, to: usize) -> Vec<(usize, usize)> {
+pub fn letters(text: &str, from: usize, to: usize) -> Vec<(usize, usize)> {
     let mut letters: Vec<(usize, usize)> = Vec::new();
     let mut at = 0;
     let mut joined = false;

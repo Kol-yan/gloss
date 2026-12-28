@@ -8,6 +8,7 @@
 import type { Suggestion } from "../../src/shared/contracts";
 import { AdviceCheck } from "../../src/shared/writing/advice-check";
 import {
+  CHECK_BATCH_MAX_TEXT_LENGTH,
   CHECK_PAUSE_MS,
   UNFINISHED_PAUSE_MS,
   SentenceCheckSession,
@@ -15,6 +16,7 @@ import {
   fixAllCandidates,
   mergeCheckSuggestions,
   sentenceReady,
+  sentencesGone,
   type CheckBatch,
   type CheckRow,
   type CheckSuggestion,
@@ -23,6 +25,7 @@ import { respectDictionary } from "../../src/shared/writing/dictionary";
 import type { SentenceRange } from "../../src/shared/writing/types";
 import { notOwnUse } from "../../src/shared/writing/checked-text";
 import { splitSentences, type Sentence } from "../../src/shared/writing/text";
+import { AI_OFF_NOTE } from "../../src/shared/writing/unchecked-note";
 import { completeThirdPersonNegativePair, verifyLocalFix } from "../../src/shared/writing/local-fixes";
 
 export const LOCAL_CHECK_EVENT = "automatic-local-check";
@@ -455,7 +458,7 @@ export type ProofreadOutcome =
       textEpoch?: number; decisionsRevision?: number; settingsRevision?: string;
     }
   | { status: "deferred"; retryAtMs?: number }
-  | { status: "failed"; epoch?: number };
+  | { status: "failed"; epoch?: number; aiOff?: true };
 
 /** Reads the answer of `proofread_auto_check`. Anything that is not one of
  * the three shapes counts as a failure. A failure may carry the server text
@@ -495,6 +498,7 @@ export function parseProofreadOutcome(value: unknown): ProofreadOutcome {
       : { status: "deferred" };
   }
   const epoch = (answer as { epoch?: unknown }).epoch;
+  if (answer.status === "failed" && answer.aiOff === true) return { status: "failed", aiOff: true };
   return epoch === undefined || (typeof epoch === "number" && Number.isSafeInteger(epoch) && epoch >= 0)
     ? { status: "failed", ...(epoch === undefined ? {} : { epoch }) }
     : { status: "failed" };
@@ -611,8 +615,11 @@ export type CompleteAutoCheckArgs = {
   fixableIds: string[];
   /** A sentence stays out of AI because it has a key or a card number. */
   heldBack: boolean;
-  /** A large text that was not typed waits for "Check with AI". */
+  /** AI has not looked at a part of the text and will not by itself: the
+   * window offers "Check with AI" instead of saying that all is good. */
   aiWaits: boolean;
+  /** Why a part of the text stays unchecked, or null. */
+  notChecked: string | null;
   /** [start, end] of every part where a learned word does not count: code, quoted words, other languages. */
   skipped: Array<[number, number]>;
   pending: boolean;
@@ -651,6 +658,8 @@ const browserTimers: CheckTimers = {
 
 type ModelRequestReason = "typing" | "focus" | "retry" | "resume";
 
+type LateWrite = LocalCheckApplied & { after: string };
+
 type Scope = {
   token: number;
   generation: number;
@@ -671,6 +680,11 @@ type Scope = {
   caret: number | null;
   timer: unknown;
   modelReason: ModelRequestReason;
+  // Memory lookups on their way: nothing is known about the text until then.
+  lookups: number;
+  // Fixes written while a model request was out. Its answer is moved through
+  // them, so the corrected sentence needs no request of its own.
+  written: LateWrite[];
   cacheCounted: boolean;
   // The server text epoch of the last local request (0 while unknown or
   // nothing forgotten), and the authorized occurrences for it: exact
@@ -721,6 +735,8 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): {
   let pausedUntil = 0;
   let scope: Scope | null = null;
   let disposed = false;
+  // The server said that AI is switched off, and has not answered since.
+  let aiOff = false;
   let settingsReadAt: number | null = null;
   let settingsReading = false;
   let dictionary: readonly string[] = [];
@@ -905,6 +921,8 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): {
       caret: null,
       timer: null,
       modelReason: "focus",
+      lookups: 0,
+      written: [],
       cacheCounted: false,
       epoch: previous?.epoch ?? 0,
       authorized: new Map(),
@@ -929,9 +947,14 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): {
     const waitingModel = target.dueAt !== null || target.askingModel;
     const pendingEligible = (position: Sentence): boolean =>
       sentenceReady(position, null, 0);
-    const pendingRanges = !waitingModel || pausedUntil > timers.now()
-      ? []
-      : session.pending(text, pendingEligible);
+    const unanswered = session.pending(text, pendingEligible);
+    const pendingRanges = !waitingModel || pausedUntil > timers.now() ? [] : unanswered;
+    const looking = target.lookups > 0 && unanswered.length > 0;
+    // Nothing is on its way for these sentences, so nobody can call them good.
+    const unasked = !waitingModel && !looking
+      && (unanswered.some(({ start, end }) => end - start <= CHECK_BATCH_MAX_TEXT_LENGTH) || session.hasFailed(text));
+    const heldBack = session.holdsBack(text);
+    const aiWaits = session.waitsForPerson(text) || (unasked && !aiOff);
     const model = advice.review(
       text, session.results(text).map((result) => result.suggestion), dictionary,
     );
@@ -946,12 +969,14 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): {
       suggestions: projection.suggestions,
       rows: projection.rows,
       fixableIds: projection.fixableIds.filter((id) => target.verified.has(id)),
-      heldBack: session.holdsBack(text),
-      aiWaits: session.waitsForPerson(text),
+      heldBack,
+      aiWaits,
+      // What the person can act on, or what they chose, is said first.
+      notChecked: heldBack || aiWaits ? null : session.uncheckedNote(text) ?? (unasked && aiOff ? AI_OFF_NOTE : null),
       skipped: notOwnUse(text).map(({ start, end }) => [start, end]),
       pendingRanges,
     }, nextPublishSequence());
-    void call("complete_auto_check", { ...args }).catch(() => undefined);
+    void call("complete_auto_check", { ...args, pending: args.pending || looking }).catch(() => undefined);
     updateDecisionsPolling(target);
   }
 
@@ -1041,7 +1066,9 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): {
     memoryLookups.set(target.token, text);
     target.cacheCounted = true;
     const sentEpoch = target.epoch;
+    target.lookups += 1;
     const outcome = await askMemory(target, text, batch, sentEpoch);
+    target.lookups -= 1;
     if (disposed || target.generation !== generation) return;
     if (outcome.status === "ready") {
       if (sentEpoch !== target.epoch
@@ -1070,8 +1097,8 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): {
     const waiting = new Set(pending.map((range) => `${range.start}:${range.end}`));
     return splitSentences(text).some((position) =>
       waiting.has(`${position.start}:${position.end}`)
-      && sentenceReady(position, target.caret, UNFINISHED_PAUSE_MS)
-      && !sentenceReady(position, target.caret, idle));
+      && sentenceReady(position, target.caret, UNFINISHED_PAUSE_MS, text)
+      && !sentenceReady(position, target.caret, idle, text));
   }
 
   // An answer may outlive the field it came from. Only an unchanged session
@@ -1089,7 +1116,7 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): {
         const idle = now - target.editedAt;
         const retry = target.modelReason === "retry";
         const batch = session.take(text, (_sentence, _occurrence, position) =>
-          retry || sentenceReady(position, target.caret, idle));
+          retry || sentenceReady(position, target.caret, idle, text));
         if (!batch) {
           // The only second send in one typing pause is the unfinished caret
           // sentence reaching UNFINISHED_PAUSE_MS; otherwise the paid check
@@ -1113,13 +1140,20 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): {
         target.askingModel = true;
         const outcome = await askModel(target, text, batch, cache?.hits ?? 0);
         target.askingModel = false;
+        const written = target.written;
+        target.written = [];
         if (disposed || target.generation !== generation) return;
         if (outcome.status === "ready") {
-          if (sentEpoch !== target.epoch || (sentEpoch > 0 && (scope !== target || !target.attached || target.text !== text))) {
+          aiOff = false;
+          if (sentEpoch !== target.epoch || (sentEpoch > 0 && (scope !== target || !target.attached))) {
             session.defer(batch);
           } else {
             noteRevisions(target, outcome);
-            session.complete(batch, outcome.suggestions, outcome.textHash);
+            // After a forget only sentences that are still in the field keep
+            // their answer. The person may have typed on after them.
+            session.complete(batch, outcome.suggestions, outcome.textHash,
+              sentEpoch > 0 ? sentencesGone(batch, target.text, ...written.map(({ before }) => before)) : []);
+            for (const { before, after, edits } of written) session.derive(before, after, edits);
           }
         } else if (outcome.status === "deferred") {
           let mayRetry = false;
@@ -1150,6 +1184,7 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): {
             adoptEpoch(target, outcome.epoch);
           }
           target.authorized.clear();
+          aiOff = outcome.aiOff === true;
           session.fail(batch);
         }
         if (scope && scope !== target) scheduleModel(scope);
@@ -1232,7 +1267,11 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): {
     if (request.applied && epoch === target.epoch) session.derive(request.applied.before, request.text, request.applied.edits);
     const typing = !request.applied && (request.origin === "typing" ? textChanged || newGrant : request.origin === undefined && !focused && textChanged);
     const focus = !typing && (request.applied !== undefined || request.origin === "focus" || (request.origin === undefined && focused));
-    if (focus) {
+    // A typed text is still due when the person only came back to its field, or
+    // when gloss wrote a fix into it: the pause goes on.
+    const stillDue = focus && !isNewScope && target.dueAt !== null && (request.applied !== undefined || !textChanged);
+    if (request.applied && target.askingModel) target.written.push({ ...request.applied, after: request.text });
+    if (focus && !stillDue) {
       target.modelReason = "focus";
       target.dueAt = null;
       stopTimer(target);
@@ -1260,10 +1299,12 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): {
       target.editedAt = timers.now() - request.elapsedMs;
       target.dueAt = target.editedAt + CHECK_PAUSE_MS;
       scheduleModel(target);
+    } else if (stillDue) {
+      scheduleModel(target);
     } else if (focus) {
       stopTimer(target);
     }
-    if (focus) void lookupMemory(target, request.text).catch(() => undefined);
+    if (focus && !stillDue) void lookupMemory(target, request.text).catch(() => undefined);
     void readSettings(target).catch(() => undefined);
     void readDictionary().catch(() => undefined);
     if (target.locals === null || target.localFailed) {

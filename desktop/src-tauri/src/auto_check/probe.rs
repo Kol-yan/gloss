@@ -12,7 +12,8 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::time::Duration;
 
-use super::underlines::Rect;
+use super::text_runs::letters;
+use super::underlines::{EDGE_TOLERANCE, MAX_LINE_HEIGHT, MIN_LINE_HEIGHT, Rect, scrolled_away};
 
 /// How well Accessibility works for one app version. Ordered C < B < A so
 /// `max` picks the better reading.
@@ -70,12 +71,6 @@ pub enum Verdict {
     Retry,
 }
 
-/// A line box smaller than this is not a plausible piece of text.
-pub const MIN_LINE_HEIGHT: f64 = 4.0;
-/// Larger boxes are multi-line unions, not a single character or word.
-pub const MAX_LINE_HEIGHT: f64 = 200.0;
-/// Slack for edges that land just outside the field or screen.
-pub const EDGE_TOLERANCE: f64 = 2.0;
 /// Bounded warmup retries on app activation for delayed Electron trees:
 /// a Chromium tree may need time after `AXManualAccessibility` is accepted
 /// (see Electron docs `docs/tutorial/accessibility.md`), so an early read
@@ -134,6 +129,9 @@ pub fn warmup_verdict(floor: Option<Level>, current: Verdict) -> Verdict {
 pub fn empty_focus_has_no_target(electron: bool, attempt: usize) -> bool {
     electron && attempt >= WARMUP_RETRY_MAX
 }
+/// An app without lines is asked again this long after the last question: one
+/// field without positions must not decide for the app until it restarts.
+pub const NO_LINES_RECHECK: Duration = Duration::from_secs(10);
 /// Unusable redraws in a row before a good app is demoted to B.
 pub const GARBAGE_STRIKES: u32 = 3;
 
@@ -142,19 +140,22 @@ pub fn judge(reading: &Reading) -> Verdict {
     let Some(text_units) = reading.text_units else {
         return if reading.text_role { Verdict::Level(Level::C) } else { Verdict::Retry };
     };
-    // An empty field has nothing to measure.
-    if text_units == 0 {
+    // An empty field has nothing to measure. A rich web editor reports its
+    // empty paragraph as one line break, so the length alone does not tell.
+    if text_units == 0 || (reading.caret == Asked::NotAsked && reading.word == Asked::NotAsked) {
         return Verdict::Retry;
     }
     let Some(visible) = reading.visible else {
         return Verdict::Level(Level::B);
     };
-    let mut any_got = false;
+    let mut measured = false;
     for asked in [reading.caret, reading.word] {
         match asked {
             Asked::Missing => return Verdict::Level(Level::B),
+            // A place above or below the visible part proves nothing.
+            Asked::Got(rect) if scrolled_away(rect, visible) => {}
             Asked::Got(rect) => {
-                any_got = true;
+                measured = true;
                 if !is_sane(rect, visible, &reading.screens) {
                     return Verdict::Level(Level::B);
                 }
@@ -162,7 +163,7 @@ pub fn judge(reading: &Reading) -> Verdict {
             Asked::NotAsked => {}
         }
     }
-    if any_got { Verdict::Level(Level::A) } else { Verdict::Level(Level::B) }
+    if measured { Verdict::Level(Level::A) } else { Verdict::Retry }
 }
 
 /// Static diagnostic for a level-B reading that must stay badge-only.
@@ -291,35 +292,23 @@ pub fn first_word(text: &str, from: usize, to: usize) -> Option<(usize, usize)> 
     None
 }
 
-/// UTF-16 range of the one character next to the caret: the character before
-/// it, else the character after it. Line breaks and lone surrogates give None.
+/// UTF-16 range of the one visible character next to the caret: the one before
+/// it, else the one after it. A space, a line break or half of an emoji has no
+/// box of its own, so none of them is asked for.
 pub fn caret_probe_range(text: &str, caret: usize) -> Option<(usize, usize)> {
-    let mut chars = Vec::new();
-    let mut unit = 0;
-    for ch in text.chars() {
-        let next = unit + ch.len_utf16();
-        chars.push((ch, unit, next));
-        unit = next;
-    }
-    if caret > unit {
-        return None;
-    }
-    // A caret inside a surrogate pair is invalid.
-    let boundary = caret == 0 || chars.iter().any(|(_, _, end)| *end == caret);
-    if !boundary {
-        return None;
-    }
-    if caret > 0 {
-        let before = chars.iter().find(|(ch, _, end)| *end == caret && *ch != '\n' && *ch != '\r');
-        if let Some((_, start, _)) = before {
-            return Some((*start, caret));
-        }
-    }
-    let after = chars.iter().find(|(ch, start, _)| *start == caret && *ch != '\n' && *ch != '\r');
-    if let Some((_, start, end)) = after {
-        return Some((*start, *end));
-    }
-    None
+    let before = letters(text, 0, caret).last().copied().filter(|(start, length)| start + length == caret);
+    let after = || letters(text, caret, usize::MAX).first().copied().filter(|(start, _)| *start == caret);
+    before.or_else(after).map(|(start, length)| (start, start + length))
+}
+
+/// How far before the caret the measured word may start, in UTF-16 units.
+const WORD_NEAR_CARET: usize = 60;
+
+/// The word to measure in `[from, to)`. The first word of a long message may
+/// be scrolled away, the caret is where the person looks.
+pub fn probe_word(text: &str, caret: Option<usize>, from: usize, to: usize) -> Option<(usize, usize)> {
+    let near = caret.map_or(from, |caret| caret.saturating_sub(WORD_NEAR_CARET).max(from));
+    first_word(text, near, to).or_else(|| first_word(text, from, to))
 }
 
 /// The better of two verdicts; a level beats a retry.
@@ -486,6 +475,39 @@ mod tests {
         assert_eq!(judge(&reading), Verdict::Level(Level::B));
     }
 
+    /// An empty rich editor answers its text with one line break: nothing can
+    /// be measured there, and that says nothing about the app.
+    #[test]
+    fn a_field_with_nothing_to_measure_is_retry() {
+        assert_eq!((caret_probe_range("\n", 0), probe_word("\n", Some(0), 0, 1)), (None, None));
+        let mut blank = reading();
+        blank.text_units = Some(1);
+        (blank.caret, blank.word) = (Asked::NotAsked, Asked::NotAsked);
+        assert_eq!(judge(&blank), Verdict::Retry);
+        assert_eq!(reason_for(&blank), None);
+    }
+
+    #[test]
+    fn a_word_scrolled_out_of_sight_does_not_judge_the_app() {
+        let mut reading = reading();
+        reading.word = Asked::Got(rect(110.0, -340.0, 30.0, 18.0));
+        assert_eq!(judge(&reading), Verdict::Level(Level::A), "the caret is on screen");
+        reading.caret = Asked::Got(rect(110.0, 640.0, 8.0, 18.0));
+        assert_eq!(judge(&reading), Verdict::Retry);
+        assert!(!scrolled_away(rect(0.0, 1117.0, 40.0, 18.0), rect(0.0, 200.0, 400.0, 80.0)), "a known wrong answer");
+        assert!(!scrolled_away(rect(110.0, 1117.0, 0.0, 0.0), visible()));
+    }
+
+    #[test]
+    fn a_long_text_is_measured_near_the_caret() {
+        let text = "word ".repeat(100);
+        assert_eq!(probe_word(&text, Some(500), 0, 500), Some((440, 444)));
+        assert_eq!(probe_word(&text, None, 0, 500), Some((0, 4)));
+        assert_eq!(probe_word("word .......", Some(12), 0, 12), Some((0, 4)));
+        let dots = format!("word {}", ".".repeat(80));
+        assert_eq!(probe_word(&dots, Some(85), 0, 85), Some((0, 4)), "no word near the caret");
+    }
+
     #[test]
     fn a_tall_multi_line_union_is_not_sane() {
         let tall = rect(110.0, 220.0, 200.0, 400.0);
@@ -533,6 +555,15 @@ mod tests {
         assert_eq!(caret_probe_range(text, 1), Some((0, 1)));
         assert_eq!(caret_probe_range(text, 3), Some((1, 3)));
         assert_eq!(caret_probe_range(text, 2), None, "inside the surrogate pair");
+        let waving = "a\u{1F44B}\u{1F3FD}";
+        assert_eq!(caret_probe_range(waving, 5), Some((1, 5)), "a skin tone belongs to its emoji");
+    }
+
+    #[test]
+    fn caret_probe_range_never_asks_for_a_space() {
+        assert_eq!(caret_probe_range("ab ", 3), None);
+        assert_eq!(caret_probe_range("ab cd", 3), Some((3, 4)));
+        assert_eq!(caret_probe_range("ab  cd", 3), None);
     }
 
     #[test]

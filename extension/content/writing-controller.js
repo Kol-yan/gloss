@@ -846,7 +846,6 @@
   async function runAutoCheck(state) {
     if (checkingField || state !== active || !identityFresh || !identity || !fieldStillValid(state)) return;
     if (readCurrent(state, true)?.text !== state.text) return;
-    const textAtSend = state.text;
     const explicit = state.explicitCheck;
     const dueAtSend = state.checkDue;
     const caret = F.selectionOffset(state.field, state.snapshot);
@@ -854,7 +853,7 @@
     const idle = state.editedAt === null ? UNFINISHED_PAUSE_MS : now - state.editedAt;
     const permitted = (sentence) => mayLeave(state, sentence);
     const batch = state.checkSession.take(state.text, (_text, _occurrence, sentence) =>
-      permitted(sentence) && (explicit || sentenceReady(sentence, caret, idle)));
+      permitted(sentence) && (explicit || sentenceReady(sentence, caret, idle, state.text)));
     if (!batch) {
       const pending = state.checkSession.pending(state.text, permitted);
       if (!explicit && state.editedAt !== null && idle < UNFINISHED_PAUSE_MS && pending.length) {
@@ -868,6 +867,9 @@
     }
     const intent = intentFor(explicit ? "explicit" : textEpoch > 0 ? "human-edit" : "automatic");
     checkingField = state;
+    // Fixes written while this request is out: its answer is moved through
+    // them, so the corrected sentence needs no request of its own.
+    const written = state.writtenWhileChecking = [];
     state.recheckOnConnect = false;
     const epoch = batchEpoch;
     const expected = { learnerId: identity.learnerId, origin: identity.origin };
@@ -891,13 +893,17 @@
       if (!Number.isInteger(answer?.textEpoch) || answer.textEpoch === textEpoch) dropCloudWork();
       return;
     }
-    if (textEpoch > 0 && (active !== state || state.text !== textAtSend)) {
+    if (textEpoch > 0 && active !== state) {
       state.checkSession.defer(batch);
       scheduleAutoCheck(active);
       return;
     }
     if (answer?.ok && responseIdentityMatches(answer, expected) && Array.isArray(answer.suggestions)) {
-      state.checkSession.complete(batch, answer.suggestions, answer.textHash);
+      // After a forget only sentences that are still in the field keep their
+      // answer. The person may have typed on after them.
+      state.checkSession.complete(batch, answer.suggestions, answer.textHash,
+        textEpoch > 0 ? G.sentencesGone(batch, state.text, ...written.map(({ before }) => before)) : []);
+      for (const { before, after, edits } of written) state.checkSession.derive(before, after, edits);
       if (answer.contextToken) for (const text of batch.sentences) state.checkSentenceTokens.set(text, answer.contextToken);
       for (const suggestion of answer.suggestions) {
         state.checkAnswerMeta.set(suggestion.id, { fieldId: state.fieldId, textHash: answer.textHash, contextToken: answer.contextToken });
@@ -1858,8 +1864,14 @@
       : state.dismissUndo ? { kind: "dismissed", count: state.dismissUndo.count } : null;
     const checksNotice = "";
     const unanswered = unansweredByAi(state);
-    const aiWaits = identityFresh && Boolean(identity) && !statusLine && unanswered !== "waiting"
-      && state.checkSession.waitsForPerson(state.text, (sentence) => state.editedSentences.has(sentence.text));
+    const settled = identityFresh && Boolean(identity) && !statusLine && unanswered !== "waiting";
+    // A sentence AI could not answer for stays unchecked after the problem is over.
+    const unchecked = settled && state.checkSession.hasFailed?.(state.text) === true;
+    const aiOff = state.checkError === "ai_disabled";
+    const aiWaits = settled && ((unchecked && !aiOff)
+      || state.checkSession.waitsForPerson(state.text, (sentence) => state.editedSentences.has(sentence.text)));
+    const heldBack = identityFresh && Boolean(identity) && state.checkSession.holdsBack?.(state.text) === true;
+    const leftAlone = heldBack || !settled ? "" : state.checkSession.uncheckedNote?.(state.text) ?? "";
     const canCheckAll = !statusLine && !aiWaits && (unanswered === "untouched" || unanswered === "changes_only");
     panel.render({
       tab,
@@ -1874,8 +1886,9 @@
       lastAction,
       waiting: unanswered === "waiting" && !statusLine,
       notChecked: statusLine?.reason ?? (unanswered === "signed_out" ? G.statusLineFor?.({ kind: "signed_out" })?.reason
-        : aiWaits ? "" : unanswered === "untouched" ? UNTOUCHED_NOTE : unanswered === "changes_only" ? CHANGES_ONLY_NOTE : ""),
-      heldBack: identityFresh && Boolean(identity) && state.checkSession.holdsBack?.(state.text) === true,
+        : aiWaits ? "" : unanswered === "untouched" ? UNTOUCHED_NOTE : unanswered === "changes_only" ? CHANGES_ONLY_NOTE
+          : unchecked ? G.AI_OFF_NOTE : leftAlone),
+      heldBack,
       canCheckAll,
       aiWaits,
       checksNotice,
@@ -2418,6 +2431,7 @@
   // and authorized source sentences so the engine can derive the same answer.
   function deriveAndPostApplied(state, beforeText, afterText, edits, { post = "never", contextToken = null } = {}) {
     let derived = false;
+    if (checkingField === state) state.writtenWhileChecking?.push({ before: beforeText, after: afterText, edits });
     try { derived = state.checkSession.derive?.(beforeText, afterText, edits) === true; } catch { derived = false; }
     if (derived) applySessionResults(state);
     if (post !== "never") postAppliedFixes(state, beforeText, edits, { requireKnown: post === "known", contextToken });

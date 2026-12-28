@@ -5,6 +5,7 @@ import * as checkPipeline from "@/shared/writing/check-pipeline";
 import * as checkLanguages from "@/shared/writing/check-languages";
 import * as largeText from "@/shared/writing/large-text";
 import * as checkedText from "@/shared/writing/checked-text";
+import * as uncheckedNotes from "@/shared/writing/unchecked-note";
 import * as secrets from "@/shared/writing/secrets";
 import * as localLint from "@/shared/writing/local-lint";
 import * as localFixes from "@/shared/writing/local-fixes";
@@ -36,6 +37,7 @@ const api = Object.freeze({
   ...checkLanguages,
   ...largeText,
   ...checkedText,
+  ...uncheckedNotes,
   ...secrets,
   ...localLint,
   ...localFixes,

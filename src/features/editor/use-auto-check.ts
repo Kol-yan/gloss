@@ -325,7 +325,7 @@ export function useAutoCheck(options: AutoCheckOptions): AutoCheck {
           if (range && (position.start < range.start || position.end > range.end)) return false;
           if (range && position.text.trim().split(/\s+/).filter(Boolean).length < 3) return false;
           if (nextForce) return true;
-          return sentenceReady(position, opts.getCaret(), nextIdleMs);
+          return sentenceReady(position, opts.getCaret(), nextIdleMs, nowText);
         };
         let batch = session.take(nowText, predicate);
         while (batch) {

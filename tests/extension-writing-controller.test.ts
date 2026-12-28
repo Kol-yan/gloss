@@ -7,6 +7,7 @@ import {
   type CheckWorker,
 } from "../desktop/src/automatic-check";
 import type { Suggestion } from "../src/shared/contracts";
+import { CHECK_PAUSE_MS, UNFINISHED_PAUSE_MS } from "../src/shared/writing/check-pipeline";
 import sample from "./fixtures/sentence-proofread-response.json";
 import { Deferred, FakeElement, harness, type Message } from "./helpers/writing-controller-harness";
 
@@ -269,17 +270,17 @@ describe("active writing controller", () => {
     expect(suggested.messages.some((message) => message.type === "own-use")).toBe(false);
   });
 
-  it("checks other sentences after the 1500 ms pause and holds the unfinished caret sentence until 4000 ms", async () => {
+  it("checks other sentences after the short pause and holds the unfinished caret sentence for the longer one", async () => {
     const h = harness();
     const input = h.field("");
     await h.flush();
     h.change(input, "First sentence here. Second sentence here. Third sentence here");
-    await h.advance(1499);
+    await h.advance(CHECK_PAUSE_MS - 1);
     expect(h.messages.filter((message) => message.type === "check")).toHaveLength(0);
     await h.advance(1);
     const batches = () => h.messages.filter((message) => message.type === "check" && !message.memoryOnly).map((message) => message.sentences);
     expect(batches()).toEqual([["First sentence here.", "Second sentence here."]]);
-    await h.advance(2499);
+    await h.advance(UNFINISHED_PAUSE_MS - CHECK_PAUSE_MS - 1);
     expect(batches()).toHaveLength(1);
     await h.advance(1);
     expect(batches()).toEqual([["First sentence here.", "Second sentence here."], ["Third sentence here"]]);
@@ -3071,13 +3072,13 @@ describe("wave 2 memory lookup and pauses", () => {
     expect(modelChecks(h)).toHaveLength(0);
   });
 
-  it("T1: the first edit of a filled-in field sends the changed sentence once at 1500 ms and nothing more by 5000 ms", async () => {
+  it("T1: the first edit of a filled-in field sends the changed sentence once after the pause and nothing more", async () => {
     const h = harness();
     const input = h.field("She go to school. My brother have two cats.");
     await h.flush();
     expect(memoryChecks(h)).toHaveLength(0);
     h.change(input, "She go to schools. My brother have two cats.");
-    await h.advance(1499);
+    await h.advance(CHECK_PAUSE_MS - 1);
     expect(modelChecks(h)).toHaveLength(0);
     await h.advance(1);
     await h.flush();
@@ -3139,16 +3140,16 @@ describe("wave 2 memory lookup and pauses", () => {
     ]);
   });
 
-  it("T6: a finished sentence goes at 1500 ms and the unfinished caret sentence at 4000 ms", async () => {
+  it("T6: a finished sentence goes after the short pause and the unfinished caret sentence after the longer one", async () => {
     const h = harness();
     const input = h.field("");
     await h.flush();
     h.change(input, "She go to school. My brother have two");
-    await h.advance(1500);
+    await h.advance(CHECK_PAUSE_MS);
     await h.flush();
     expect(modelChecks(h)).toHaveLength(1);
     expect(modelChecks(h)[0].sentences).toEqual(["She go to school."]);
-    await h.advance(2499);
+    await h.advance(UNFINISHED_PAUSE_MS - CHECK_PAUSE_MS - 1);
     expect(modelChecks(h)).toHaveLength(1);
     await h.advance(1);
     await h.flush();
@@ -3156,19 +3157,19 @@ describe("wave 2 memory lookup and pauses", () => {
     expect(modelChecks(h)[1].sentences).toEqual(["My brother have two"]);
   });
 
-  it("T6b: finishing the second sentence at 3000 ms sends it once after the next pause, never at 4000 ms", async () => {
+  it("T6b: finishing the second sentence sends it once after the next short pause", async () => {
     const h = harness();
     const input = h.field("");
     await h.flush();
     h.change(input, "She go to school. My brother have two");
-    await h.advance(1500);
+    await h.advance(CHECK_PAUSE_MS);
     await h.flush();
     expect(modelChecks(h)).toHaveLength(1);
-    await h.advance(1500);
+    await h.advance(UNFINISHED_PAUSE_MS - CHECK_PAUSE_MS - 1);
     h.change(input, "She go to school. My brother have two cats.");
-    await h.advance(1000);
+    await h.advance(CHECK_PAUSE_MS - 1);
     expect(modelChecks(h)).toHaveLength(1);
-    await h.advance(500);
+    await h.advance(1);
     await h.flush();
     expect(modelChecks(h)).toHaveLength(2);
     expect(modelChecks(h)[1].sentences).toEqual(["My brother have two cats."]);
