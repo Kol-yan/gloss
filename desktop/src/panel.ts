@@ -291,12 +291,17 @@ const compact = createCompactWindow({
   onSettings: () => void invoke("panel_action", { action: "openSettings" }).catch(() => undefined),
 });
 
+// The largest window Rust allows (PANEL_MAX_HEIGHT in windows.rs).
+const COMPACT_MAX_HEIGHT = 560;
+
 // Sizes the compact window to its content; Rust keeps the compact width and
 // places it again off the caret line.
 function fitCompact() {
+  compactHost.classList.remove("is-tall");
   compactHost.classList.add("measure");
   const height = Math.ceil(compactHost.getBoundingClientRect().height);
   compactHost.classList.remove("measure");
+  compactHost.classList.toggle("is-tall", height > COMPACT_MAX_HEIGHT);
   void invoke("compact_fit", { height }).catch(() => undefined);
 }
 

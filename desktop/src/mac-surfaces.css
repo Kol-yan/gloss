@@ -52,3 +52,9 @@ body.compact-mode .gs-window { width: 100vw; max-height: 100vh; overflow-y: auto
 body.compact-mode .gs-window.is-list { overflow: hidden; }
 body.compact-mode .gs-window.is-list > :not(.gs-list) { flex-shrink: 0; }
 body.compact-mode .gs-window.measure { max-height: none; }
+/* With scroll bars always on, a bar takes width while the window still grows, the
+ * title wraps, and the content never fits again. Only content taller than the
+ * largest window (panel.ts, is-tall) shows a bar. */
+body.compact-mode .gs-window:not(.is-tall), body.compact-mode .gs-window:not(.is-tall) .gs-list { scrollbar-width: none; }
+body.compact-mode .gs-window:not(.is-tall)::-webkit-scrollbar,
+body.compact-mode .gs-window:not(.is-tall) .gs-list::-webkit-scrollbar { display: none; }
