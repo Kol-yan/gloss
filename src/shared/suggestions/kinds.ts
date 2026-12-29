@@ -7,7 +7,7 @@
 
 export const SUGGESTION_KINDS = ["correction", "ai", "learning"] as const;
 export type SuggestionKind = (typeof SUGGESTION_KINDS)[number];
-export const CLARITY_REWRITE_LABEL = "Rewrite for clarity";
+export const STYLE_LABEL = "Style";
 
 export type KindSource = {
   origin?: string | null;

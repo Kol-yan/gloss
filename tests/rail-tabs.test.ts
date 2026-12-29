@@ -53,7 +53,7 @@ describe("rail tabs", () => {
     for (const activeTab of ["checks", "ai"] as const) {
       const html = rail({ text, suggestions, activeTab });
       expect([...html.matchAll(/data-suggestion-id="([^"]+)"/g)].map((match) => match[1])).toEqual(["local", "clarity"]);
-      expect(html).toContain("Rewrite for clarity");
+      expect(html).toContain("Style");
       expect(html).toContain(rewrite.replacement);
       expect(html).toContain(rewrite.reason);
       expect(html).toContain('data-tab-indicator="ai"');

@@ -12,7 +12,7 @@ import {
   SparkIcon,
 } from "@/components/ui/icons";
 import type { Suggestion, SuggestionCategory, SuggestionSource } from "@/shared/contracts";
-import { CLARITY_REWRITE_LABEL } from "@/shared/suggestions/kinds";
+import { STYLE_LABEL } from "@/shared/suggestions/kinds";
 import { describeChange, splitSpaces, spoken, type ChangeView } from "./change-view";
 
 // Each category differs in icon, label and colour, so Style and Expression never read as errors.
@@ -144,7 +144,7 @@ export function SuggestionCard({
         {compact ? (
           <span className="inline-flex items-center gap-2 text-xs font-semibold text-ink-muted">
             <span aria-hidden="true" className={`h-2 w-2 rounded-full ${clarityRewrite ? "bg-info" : category === "error" ? "bg-error" : category === "style" ? "bg-caution" : "bg-accent"}`} />
-            {clarityRewrite ? CLARITY_REWRITE_LABEL : CATEGORY[category].label}
+            {clarityRewrite ? STYLE_LABEL : CATEGORY[category].label}
           </span>
         ) : <CategoryBadge category={category} />}
         {!compact ? <SourceLabel source={suggestion.source} /> : null}

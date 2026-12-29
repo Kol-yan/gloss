@@ -7,7 +7,7 @@
 
 import { appendDiffParts, kindOf, sentenceOriginalText, sentencePreviewParts, shorten } from "./card";
 import { uiIcon, type IconName } from "./icons";
-import { CLARITY_REWRITE_LABEL, KIND_SOURCE_LABELS, suggestionKind, type SuggestionKind } from "../kinds";
+import { STYLE_LABEL, KIND_SOURCE_LABELS, suggestionKind, type SuggestionKind } from "../kinds";
 import {
   diffPhraseWhitespace,
   diffSentenceWords,
@@ -106,7 +106,7 @@ export function viewKind(view: SuggestionView): SuggestionKind {
 
 /** "What to do" after the source word in the category line. */
 export function suggestionActionLabel(view: SuggestionView): string {
-  if (view.clarityRewrite) return CLARITY_REWRITE_LABEL;
+  if (view.clarityRewrite) return STYLE_LABEL;
   const kind = viewKind(view);
   if (kind === "learning") return "A word you are learning";
   const spacing = spacingLabel(view);
