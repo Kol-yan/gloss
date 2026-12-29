@@ -30,7 +30,7 @@ import { PROVIDER_KEY_HEADER } from "@/server/models/access";
 import { saveProviderKey } from "@/server/models/key-store";
 import { defaultModelPreferences, saveModelPreferences } from "@/server/models/settings";
 import { hashText } from "@/shared/writing/text";
-import { chatReply, db, fetchMock, installApp, login, makeWav, OWNER_OPENROUTER_KEY, proofreadReply, requestId, seedExpression, seedTask, session, withKeyAccepted } from "./helpers/app";
+import { chatReply, db, fetchMock, installApp, login, makeWav, OWNER_OPENROUTER_KEY, proofreadReply, requestId, seedExpression, seedSpokenTask, session, withKeyAccepted } from "./helpers/app";
 
 installApp();
 
@@ -110,7 +110,7 @@ describe("a provider key that stays in the browser", () => {
 
     fetchMock.mockResolvedValueOnce(Response.json({ text: "", duration: 1 }));
     expect((await dictateRoute(await upload("/api/speech/dictate"))).status).toBe(200);
-    const { attemptId } = seedTask(me.learner.id, expressionId, { kind: "voice" });
+    const attemptId = seedSpokenTask(me.learner.id, expressionId);
     fetchMock.mockResolvedValueOnce(Response.json({ text: "A clear answer.", duration: 1 }));
     expect((await transcribeRoute(await upload("/api/speech/transcribe", { attemptId }))).status).toBe(200);
 

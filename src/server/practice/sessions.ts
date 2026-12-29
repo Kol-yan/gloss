@@ -2572,23 +2572,11 @@ function countItems(db: DatabaseSync, learnerId: string, sessionId: string, cond
 
 function hasRecentReveal(db: DatabaseSync, learnerId: string, expressionId: string, now: Date): boolean {
   const cutoff = new Date(now.getTime() - HIDDEN_CUE_AFTER_MS).toISOString();
-  const sessionReveal = db.prepare(
+  return Boolean(db.prepare(
     `SELECT 1 FROM practice_session_items WHERE learner_id = ? AND expression_id = ?
        AND ((status = 'answered' AND answered_at >= ?)
          OR (CASE WHEN json_valid(exercise_json) THEN CAST(json_extract(exercise_json, '$.rung') AS INTEGER) END BETWEEN 1 AND 3 AND issued_at >= ?)) LIMIT 1`,
-  ).get(learnerId, expressionId, cutoff, cutoff);
-  if (sessionReveal) return true;
-  const shownTask = db.prepare(
-    `SELECT 1 FROM practice_tasks WHERE learner_id = ? AND expression_id = ?
-       AND cue = 'shown' AND created_at >= ? LIMIT 1`,
-  ).get(learnerId, expressionId, cutoff);
-  if (shownTask) return true;
-  return Boolean(db.prepare(
-    `SELECT 1 FROM attempts a JOIN practice_tasks t
-       ON t.id = a.task_id AND t.learner_id = a.learner_id
-     WHERE a.learner_id = ? AND t.expression_id = ? AND a.status = 'evaluated'
-       AND COALESCE(a.evaluated_at, a.created_at) >= ? LIMIT 1`,
-  ).get(learnerId, expressionId, cutoff));
+  ).get(learnerId, expressionId, cutoff, cutoff));
 }
 
 // The promised return is a calendar promise, so it is computed from calendar

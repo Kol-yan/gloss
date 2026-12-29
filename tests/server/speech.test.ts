@@ -12,7 +12,7 @@ import {
   login,
   makeWav,
   seedExpression,
-  seedTask,
+  seedSpokenTask,
 } from "./helpers/app";
 
 installApp();
@@ -83,16 +83,16 @@ function withSecondDataChunk(wav: Uint8Array): Uint8Array {
 function voiceAttempt(profile: "pilot" | "judge" | "owner" = "judge") {
   const { learner } = login(profile);
   const { expressionId } = seedExpression(learner.id);
-  return { learner, ...seedTask(learner.id, expressionId, { kind: "voice" }) };
+  return { learner, attemptId: seedSpokenTask(learner.id, expressionId) };
 }
 
-const attemptRow = (id: string) =>
-  db().prepare("SELECT * FROM attempts WHERE id = ?").get(id) as Record<string, unknown>;
+const taskRow = (id: string) =>
+  db().prepare("SELECT * FROM practice_session_items WHERE id = ?").get(id) as Record<string, unknown>;
 const reservations = (learnerId: string) =>
   db().prepare("SELECT * FROM usage_reservations WHERE learner_id = ? AND kind = 'asrSeconds'").all(learnerId);
 
 describe("POST /api/speech/transcribe", () => {
-  it("sends the documented multipart request and stores only the transcript", async () => {
+  it("sends the documented multipart request and stores neither audio nor transcript", async () => {
     const { learner, attemptId } = voiceAttempt();
     fetchMock.mockResolvedValueOnce(asrReply());
     const audio = makeWav({ seconds: 2.4 });
@@ -125,18 +125,13 @@ describe("POST /api/speech/transcribe", () => {
     expect(sent.name).toBe("audio.wav");
     expect(sent.size).toBe(audio.byteLength);
 
-    expect(attemptRow(attemptId)).toMatchObject({
-      status: "transcribed",
-      raw_transcript: "hello there",
-      audio_seconds: 2.4,
-      answer: null,
-    });
+    // The learner still has to send the answer; the transcript is only returned.
+    expect(taskRow(attemptId)).toMatchObject({ status: "issued", submitted_answer: null });
+    expect(JSON.stringify(taskRow(attemptId))).not.toMatch(/hello there|RIFF/);
     // 3 seconds reserved (2.4 rounded up) and settled at that reservation: 3 s * $0.003/min with the 1.25 safety margin.
     expect(reservations(learner.id)).toEqual([
       expect.objectContaining({ units: 3, status: "settled", actual_cost_micros: 188 }),
     ]);
-    // Nothing in the database holds the audio bytes.
-    expect(JSON.stringify(db().prepare("SELECT * FROM attempts WHERE id = ?").all(attemptId))).not.toMatch(/RIFF/);
   });
 
   it("accepts 24 kHz audio and an empty transcript", async () => {
@@ -145,17 +140,16 @@ describe("POST /api/speech/transcribe", () => {
     const response = await upload(attemptId, makeWav({ seconds: 1.5, sampleRate: 24_000 }));
     expect(response.status).toBe(200);
     expect(TranscribeResponse.parse(await response.json()).text).toBe("");
-    expect(attemptRow(attemptId)).toMatchObject({ status: "transcribed", raw_transcript: "" });
   });
 
-  it("allows recording again and keeps the latest transcript", async () => {
+  it("allows recording again, each time with its own reservation", async () => {
     const { learner, attemptId } = voiceAttempt();
     fetchMock
       .mockResolvedValueOnce(asrReply({ transcript: "first take", audioDurationMs: 1000 }))
       .mockResolvedValueOnce(asrReply({ transcript: "second take", audioDurationMs: 1000 }));
     await upload(attemptId, makeWav({ seconds: 1 }));
-    await upload(attemptId, makeWav({ seconds: 1 }));
-    expect(attemptRow(attemptId).raw_transcript).toBe("second take");
+    const again = await upload(attemptId, makeWav({ seconds: 1 }));
+    expect(TranscribeResponse.parse(await again.json()).text).toBe("second take");
     expect(reservations(learner.id)).toHaveLength(2);
   });
 
@@ -226,7 +220,7 @@ describe("POST /api/speech/transcribe", () => {
         expect(ApiError.parse(await response.json()).error.code).toBe("invalid_request");
         expect(fetchMock).not.toHaveBeenCalled();
         expect(reservations(learner.id)).toHaveLength(0);
-        expect(attemptRow(attemptId).status).toBe("issued");
+        expect(taskRow(attemptId).status).toBe("issued");
       });
     }
   });
@@ -240,7 +234,7 @@ describe("POST /api/speech/transcribe", () => {
       expect(ApiError.parse(await response.json()).error.code).toBe("invalid_request");
       expect(state.pulls).toBe(0);
       expect(fetchMock).not.toHaveBeenCalled();
-      expect(attemptRow(attemptId).status).toBe("issued");
+      expect(taskRow(attemptId).status).toBe("issued");
     });
 
     it("rejects a declared length over the cap without reading anything", async () => {
@@ -298,17 +292,16 @@ describe("POST /api/speech/transcribe", () => {
     expect(reservations(learner.id)).toHaveLength(0);
   });
 
-  it("only accepts audio for a voice task in a fresh state", async () => {
+  it("only accepts audio for the last own-sentence task while it waits for an answer", async () => {
     const { learner } = login();
     const { expressionId } = seedExpression(learner.id);
-    const written = seedTask(learner.id, expressionId, { kind: "written" });
-    const writtenResponse = await upload(written.attemptId, makeWav());
-    expect(writtenResponse.status).toBe(400);
+    for (const other of [
+      seedSpokenTask(learner.id, expressionId, { taskType: "cloze" }),
+      seedSpokenTask(learner.id, expressionId, { total: 2 }),
+    ]) expect((await upload(other, makeWav())).status).toBe(400);
 
-    const voice = seedTask(learner.id, expressionId, { kind: "voice" });
-    for (const status of ["evaluating", "evaluated", "failed"]) {
-      db().prepare("UPDATE attempts SET status = ? WHERE id = ?").run(status, voice.attemptId);
-      const response = await upload(voice.attemptId, makeWav());
+    for (const status of ["ready", "answered", "failed"]) {
+      const response = await upload(seedSpokenTask(learner.id, expressionId, { status }), makeWav());
       expect(response.status).toBe(409);
       expect(ApiError.parse(await response.json()).error.code).toBe("conflict");
     }
@@ -326,7 +319,7 @@ describe("POST /api/speech/transcribe", () => {
     expect(response.status).toBe(429);
     expect(ApiError.parse(await response.json()).error.code).toBe("quota_exceeded");
     expect(fetchMock).not.toHaveBeenCalled();
-    expect(attemptRow(attemptId).status).toBe("issued");
+    expect(taskRow(attemptId).status).toBe("issued");
   });
 
   it("charges nothing for a provider refusal and leaves the attempt ready", async () => {
@@ -336,7 +329,7 @@ describe("POST /api/speech/transcribe", () => {
     expect(response.status).toBe(503);
     expect(ApiError.parse(await response.json()).error.code).toBe("model_unavailable");
     expect(reservations(learner.id)).toEqual([expect.objectContaining({ status: "settled", actual_cost_micros: 0 })]);
-    expect(attemptRow(attemptId)).toMatchObject({ status: "issued", raw_transcript: null });
+    expect(taskRow(attemptId).status).toBe("issued");
   });
 
   it("keeps an unknown outcome counted when the call times out", async () => {
@@ -348,7 +341,7 @@ describe("POST /api/speech/transcribe", () => {
     const [reservation] = reservations(learner.id) as { status: string; max_cost_micros: number }[];
     expect(reservation.status).toBe("unknown");
     expect(getBudgetStatus().spentMicros).toBe(before + reservation.max_cost_micros);
-    expect(attemptRow(attemptId).status).toBe("issued");
+    expect(taskRow(attemptId).status).toBe("issued");
   });
 
   it("settles at the full reservation when the answer has no transcript", async () => {

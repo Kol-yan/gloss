@@ -192,38 +192,32 @@ export function seedExpression(
   return { expressionId, suggestionId };
 }
 
-export interface SeededTask {
-  taskId: string;
-  attemptId: string;
-}
-
-export function seedTask(
+// A ready practice session whose last task, the learner's own sentence, waits
+// for an answer. Returns that task's id.
+export function seedSpokenTask(
   learnerId: string,
   expressionId: string,
-  over: { kind?: "written" | "voice"; cue?: "shown" | "hidden"; situation?: string } = {},
-): SeededTask {
-  const taskId = newId();
-  const attemptId = newId();
+  over: { taskType?: string; status?: string; total?: number } = {},
+): string {
+  const sessionId = newId();
+  const exerciseId = newId();
   const now = new Date().toISOString();
   const d = getDb();
   d.prepare(
-    `INSERT INTO practice_tasks
-       (id, learner_id, expression_id, kind, cue, situation, hint, request_id, model, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, 'hint', ?, 'muse-spark-1.3', ?)`,
-  ).run(
-    taskId,
-    learnerId,
-    expressionId,
-    over.kind ?? "written",
-    over.cue ?? "shown",
-    over.situation ?? "A colleague asks whether the launch will slip. Reply in a sentence or two.",
-    newId(),
-    now,
-  );
+    `INSERT OR IGNORE INTO word_progress
+       (expression_id, learner_id, text, normalized, source, status, created_at, updated_at)
+     SELECT id, learner_id, text, lower(text), 'saved', 'ready', ?, ? FROM expressions WHERE id = ?`,
+  ).run(now, now, expressionId);
   d.prepare(
-    "INSERT INTO attempts (id, learner_id, task_id, status, created_at) VALUES (?, ?, ?, 'issued', ?)",
-  ).run(attemptId, learnerId, taskId, now);
-  return { taskId, attemptId };
+    `INSERT INTO practice_sessions (id, learner_id, request_id, status, requested_size, total, created_at)
+     VALUES (?, ?, ?, 'ready', 8, ?, ?)`,
+  ).run(sessionId, learnerId, newId(), over.total ?? 1, now);
+  d.prepare(
+    `INSERT INTO practice_session_items (id, learner_id, session_id, ordinal, expression_id, word_text, meaning,
+       slot, word_status, start_rung, frequency, why, status, issued_at, task_type)
+     VALUES (?, ?, ?, 0, ?, 'unlikely', 'not likely', 'activate', 'ready', 5, 'common', 'w', ?, ?, ?)`,
+  ).run(exerciseId, learnerId, sessionId, expressionId, over.status ?? "issued", now, over.taskType ?? "use_in_sentence");
+  return exerciseId;
 }
 
 // A mono 16-bit PCM WAV of silence, or a deliberately broken variant.

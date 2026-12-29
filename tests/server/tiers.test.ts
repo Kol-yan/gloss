@@ -25,7 +25,7 @@ import {
   proofreadReply,
   requestId,
   seedExpression,
-  seedTask,
+  seedSpokenTask,
   sentBody,
   session,
 } from "./helpers/app";
@@ -76,9 +76,9 @@ describe("routing of operator-funded jobs", () => {
     fetchMock.mockResolvedValueOnce(proofreadReply([]));
     expect((await check()).status).toBe(200);
 
-    const voice = seedTask(learner.id, expressionId, { kind: "voice" });
+    const attemptId = seedSpokenTask(learner.id, expressionId);
     fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ transcript: "hello", audioDurationMs: 2000 })));
-    expect(TranscribeResponse.parse(await (await upload(voice.attemptId)).json()).text).toBe("hello");
+    expect(TranscribeResponse.parse(await (await upload(attemptId)).json()).text).toBe("hello");
 
     const calls = fetchMock.mock.calls.map(([url, init]) => [url, (init.headers as Headers).get("authorization")]);
     expect(calls).toEqual([

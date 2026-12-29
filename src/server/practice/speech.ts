@@ -1,15 +1,13 @@
-// Speech-to-text for a voice attempt or the final own-sentence task in a
-// practice session. The audio is validated, paid for in advance (asrSeconds),
+// Speech-to-text for the final own-sentence task of a practice session. The
+// transcript goes back to the learner, who can edit it before answering. The audio is validated, paid for in advance (asrSeconds),
 // sent to the provider from memory and dropped.
-import type { DatabaseSync } from "node:sqlite";
 import type { TranscribeResponse } from "@/shared/contracts";
 import type { Learner } from "../auth/sessions";
 import { closeFailedCall, reserve, settle } from "../budget";
 import { getConfig, type AppConfig } from "../config";
-import { getDb, immediate, learnerScope } from "../db";
+import { getDb, immediate } from "../db";
 import type { ServerDeps } from "../deps";
 import { ConflictError, InvalidRequestError, NotFoundError } from "../errors";
-import { mustHoldBack } from "../privacy/secret-filter";
 import { newId } from "../ids";
 import {
   ModelHttpError,
@@ -26,6 +24,7 @@ export interface SpeechDeps extends ServerDeps {
   config?: AppConfig;
 }
 
+// `attemptId` is the exercise the recording answers.
 export async function transcribeAttempt(
   learner: Learner,
   attemptId: string,
@@ -35,36 +34,20 @@ export async function transcribeAttempt(
   const config = deps.config ?? getConfig();
   const db = deps.db ?? getDb();
   const now = deps.now ?? new Date();
-  const scope = learnerScope(learner.id, db);
 
   // Ownership and state come first; nothing is paid for or sent before they pass.
-  const attempt = scope.selectOne("attempts", { where: "id = :id", params: { id: attemptId } });
-  let sessionExercise = false;
-  if (attempt) {
-    const task = scope.selectOne("practice_tasks", {
-      where: "id = :id",
-      params: { id: String(attempt.task_id) },
-    });
-    if (!task) throw new NotFoundError();
-    if (task.kind !== "voice") throw new InvalidRequestError("Not a voice task");
-    if (attempt.status !== "issued" && attempt.status !== "transcribed") throw new ConflictError();
-  } else {
-    const item = db.prepare(`SELECT i.session_id, i.ordinal, i.status, i.task_type,
-        s.total, s.status AS session_status
-      FROM practice_session_items AS i
-      JOIN practice_sessions AS s ON s.id = i.session_id AND s.learner_id = i.learner_id
-      WHERE i.id = ? AND i.learner_id = ?`)
-      .get(attemptId, learner.id) as {
-        session_id: string; ordinal: number; status: string; task_type: string;
-        total: number; session_status: string;
-      } | undefined;
-    if (!item) throw new NotFoundError();
-    if (item.task_type !== "use_in_sentence" || Number(item.ordinal) !== Number(item.total) - 1) {
-      throw new InvalidRequestError("Not the final own-sentence task");
-    }
-    if (item.status !== "issued" || item.session_status !== "ready") throw new ConflictError();
-    sessionExercise = true;
+  const item = db.prepare(`SELECT i.ordinal, i.status, i.task_type, s.total, s.status AS session_status
+    FROM practice_session_items AS i
+    JOIN practice_sessions AS s ON s.id = i.session_id AND s.learner_id = i.learner_id
+    WHERE i.id = ? AND i.learner_id = ?`)
+    .get(attemptId, learner.id) as {
+      ordinal: number; status: string; task_type: string; total: number; session_status: string;
+    } | undefined;
+  if (!item) throw new NotFoundError();
+  if (item.task_type !== "use_in_sentence" || Number(item.ordinal) !== Number(item.total) - 1) {
+    throw new InvalidRequestError("Not the final own-sentence task");
   }
+  if (item.status !== "issued" || item.session_status !== "ready") throw new ConflictError();
 
   let info;
   try {
@@ -117,23 +100,7 @@ export async function transcribeAttempt(
       `[gloss] speech-to-text reported ${result.durationMs} ms for ${units} reserved seconds`,
     );
   }
-  immediate((tx) => {
-    if (!sessionExercise && !mustHoldBack(learner.id, [result.text], tx)) store(tx, learner.id, attemptId, result.text, info.seconds);
-    settle(reservation.id, maxCostMicros, { db: tx, now });
-  }, db);
+  settle(reservation.id, maxCostMicros, { db, now });
 
   return { attemptId, text: result.text, durationSeconds: info.seconds };
-}
-
-function store(
-  db: DatabaseSync,
-  learnerId: string,
-  attemptId: string,
-  text: string,
-  seconds: number,
-): void {
-  db.prepare(
-    `UPDATE attempts SET raw_transcript = ?, audio_seconds = ?, status = 'transcribed'
-     WHERE id = ? AND learner_id = ? AND status IN ('issued', 'transcribed')`,
-  ).run(text, seconds, attemptId, learnerId);
 }

@@ -9,7 +9,7 @@ import { normalizeWord } from "@/server/learning/priority/intake";
 import { stem } from "@/server/learning/priority/next-up";
 import { readOwnStems, readOwnTexts } from "@/server/learning/priority/own-text";
 import { newId } from "@/server/ids";
-import { db, installApp, login, seedExpression, seedTask } from "./helpers/app";
+import { db, installApp, login, seedExpression, seedSpokenTask } from "./helpers/app";
 
 installApp();
 
@@ -129,9 +129,9 @@ describe("GET /api/words: next up", () => {
     db().prepare("UPDATE expressions SET source_sentence = ? WHERE learner_id = ?")
       .run("Our road trip ended in gridlock again.", learner);
     seedCheck(learner, "capture of bottleneck", Date.now() - DAY_MS, "capture");
-    const { attemptId } = seedTask(learner, seeded.expressionId);
-    db().prepare("UPDATE attempts SET status = 'evaluated', answer = ?, created_at = ? WHERE id = ?")
-      .run("Budgets are tight.", new Date().toISOString(), attemptId);
+    const exerciseId = seedSpokenTask(learner, seeded.expressionId, { status: "answered" });
+    db().prepare("UPDATE practice_session_items SET submitted_answer = ?, answered_at = ? WHERE id = ?")
+      .run("Budgets are tight.", new Date().toISOString(), exerciseId);
     const stems = readOwnStems(db(), learner, new Date());
     expect([...stems].some((s) => /gridlock|bottleneck|budget/.test(s))).toBe(false);
     const body = WordsResponse.parse(await (await get()).json());

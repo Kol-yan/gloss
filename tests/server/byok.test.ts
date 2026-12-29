@@ -28,7 +28,7 @@ import { RateLimitedError } from "@/server/errors";
 import { PROVIDER_KEY_HEADER, resolveProviderAccess } from "@/server/models/access";
 import { saveProviderKey } from "@/server/models/key-store";
 import { defaultModelPreferences, saveModelPreferences } from "@/server/models/settings";
-import { db, fetchMock, installApp, login, makeWav, OWNER_OPENROUTER_KEY, proofreadReply, requestId, sentBody, seedExpression, seedTask, session, withKeyAccepted } from "./helpers/app";
+import { db, fetchMock, installApp, login, makeWav, OWNER_OPENROUTER_KEY, proofreadReply, requestId, sentBody, seedExpression, seedSpokenTask, session, withKeyAccepted } from "./helpers/app";
 
 installApp();
 
@@ -254,9 +254,9 @@ describe("public BYOK access", () => {
     expect(ProofreadResponse.parse(await checked.json()).suggestions).toEqual([]);
 
     const { expressionId } = seedExpression(body.learner.id);
-    const voice = seedTask(body.learner.id, expressionId, { kind: "voice" });
+    const attemptId = seedSpokenTask(body.learner.id, expressionId);
     fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ text: "That is unlikely to happen.", duration: 2 })));
-    expect(TranscribeResponse.parse(await (await upload(voice.attemptId, OWNER_OPENROUTER_KEY)).json()).text).toBe("That is unlikely to happen.");
+    expect(TranscribeResponse.parse(await (await upload(attemptId, OWNER_OPENROUTER_KEY)).json()).text).toBe("That is unlikely to happen.");
     expect(fetchMock).toHaveBeenCalledTimes(2);
     for (const [url, init] of fetchMock.mock.calls) {
       expect(url).toMatch(/^https:\/\/openrouter\.ai\/api\/v1\//);
@@ -310,10 +310,10 @@ describe("public BYOK access", () => {
     preferences.tasks.dictation.primary = { provider: "meta", model: "muse-voice-transcribe-1.0" };
     saveModelPreferences(body.learner.id, preferences, { db: db() });
     const { expressionId } = seedExpression(body.learner.id);
-    const voice = seedTask(body.learner.id, expressionId, { kind: "voice" });
+    const attemptId = seedSpokenTask(body.learner.id, expressionId);
     fetchMock.mockResolvedValueOnce(Response.json({ transcript: "A clear answer.", audioDurationMs: 1000 }));
 
-    const response = await upload(voice.attemptId, OWNER_OPENROUTER_KEY);
+    const response = await upload(attemptId, OWNER_OPENROUTER_KEY);
 
     expect(TranscribeResponse.parse(await response.json()).text).toBe("A clear answer.");
     expect(fetchMock).toHaveBeenCalledOnce();

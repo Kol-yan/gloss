@@ -23,7 +23,7 @@ import { fillSavedWordMeaning } from "@/server/learning/word-meaning";
 import { providerAccessForLearner, resolveTextRoute } from "@/server/models/access";
 import { HELD_BACK_MESSAGE, keepsSecretsFromRevision } from "@/shared/writing/secrets";
 import { hashText } from "@/shared/writing/text";
-import { chatReply, db, fetchMock, installApp, login, makeWav, postJson, requestId, seedExpression, seedTask } from "./helpers/app";
+import { chatReply, db, fetchMock, installApp, login, makeWav, postJson, requestId, seedExpression, seedSpokenTask } from "./helpers/app";
 
 vi.mock("next/headers", async () => (await import("./helpers/app")).nextHeadersMock);
 installApp();
@@ -190,9 +190,9 @@ describe("other ways to a model", () => {
     expect(logged.join("\n")).not.toContain(CARD);
   });
 
-  it("do not store a transcript of a voice task", async () => {
+  it("do not store a transcript of a spoken answer", async () => {
     const { expressionId } = seedExpression(learnerId);
-    const { attemptId } = seedTask(learnerId, expressionId, { kind: "voice" });
+    const attemptId = seedSpokenTask(learnerId, expressionId);
     const reply = await (await upload(transcribeRoute, attemptId)).json();
     expect(reply.text).toContain(CARD);
     expect(everythingStored()).not.toContain(CARD);
