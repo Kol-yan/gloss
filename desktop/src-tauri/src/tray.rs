@@ -313,6 +313,17 @@ fn signed_in_text(name: Option<&str>) -> String {
     }
 }
 
+fn checking_status(secure_input: bool, signed_in: bool, name: Option<&str>, starting: bool) -> String {
+    if secure_input {
+        return "Checking is paused: another app is protecting password entry".into();
+    }
+    match (signed_in, starting) {
+        (true, _) => signed_in_text(name),
+        (false, true) => "Starting\u{2026}".into(),
+        (false, false) => "Not signed in".into(),
+    }
+}
+
 fn menu_content(app: &AppHandle) -> MenuContent {
     let state = app.state::<AppState>();
     let stored = state.settings();
@@ -322,11 +333,12 @@ fn menu_content(app: &AppHandle) -> MenuContent {
 
     let words = crate::daily_words::current_snapshot(app);
     let starting = *lock(&state.engine_problem) == Some(crate::engine::STARTING_NOTICE);
-    let status_text = match (account.signed_in, account.display_name.clone()) {
-        (true, name) => signed_in_text(name.as_deref()),
-        (false, _) if starting => "Starting\u{2026}".to_string(),
-        (false, _) => "Not signed in".to_string(),
-    };
+    let status_text = checking_status(
+        crate::platform::secure_input_enabled(),
+        account.signed_in,
+        account.display_name.as_deref(),
+        starting,
+    );
     let dictate_text = dictate_text(recording, &stored.dictation_shortcut);
     let app_menu = front_app_menu(front.as_deref(), &stored);
     MenuContent {
@@ -745,6 +757,20 @@ mod tests {
             check_shortcut: "Cmd+Shift+K".into(),
             new_version: None,
         }
+    }
+
+    #[test]
+    fn secure_input_updates_the_quiet_status_and_clears_on_release() {
+        let status = |secure| checking_status(secure, true, Some("You"), false);
+        let ready = MenuContent { status: status(false), ..content(&[]) };
+        let paused = MenuContent { status: status(true), ..ready.clone() };
+        assert_eq!(paused.status, "Checking is paused: another app is protecting password entry");
+        let mut gate = MenuGate::default();
+        gate.record(ready.clone());
+        assert!(gate.needs_rebuild(&paused));
+        gate.record(paused);
+        assert!(gate.needs_rebuild(&ready));
+        assert_eq!(ready.status, "gloss is ready");
     }
 
     #[test]

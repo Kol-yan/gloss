@@ -283,10 +283,16 @@ fn start_accessibility_monitor(app: &AppHandle) {
     let handle = app.clone();
     let monitor_for_thread = monitor.clone();
     thread::spawn(move || {
+        let mut secure_input = crate::platform::secure_input_enabled();
         loop {
             thread::sleep(Duration::from_secs(2));
             if handle.try_state::<AppState>().is_none() {
                 return;
+            }
+            let current_secure_input = crate::platform::secure_input_enabled();
+            if current_secure_input != secure_input {
+                secure_input = current_secure_input;
+                tray::refresh(&handle);
             }
             let monitor = monitor_for_thread.clone();
             if let Err(error) = handle.run_on_main_thread(move || {

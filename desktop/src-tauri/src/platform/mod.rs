@@ -6,6 +6,14 @@
 pub mod events;
 #[cfg(target_os = "macos")]
 mod macos;
+
+/// True while the system blocks keyboard event interception for secure entry.
+pub fn secure_input_enabled() -> bool {
+    #[cfg(target_os = "macos")]
+    return macos::secure_input_enabled();
+    #[cfg(not(target_os = "macos"))]
+    false
+}
 #[cfg(target_os = "macos")]
 pub mod observer;
 #[cfg(target_os = "macos")]

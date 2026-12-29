@@ -96,6 +96,15 @@ describe("tray menu stays attached through dictation refreshes", () => {
     expect(start["when_ready"]).not.toContain("Starting");
   });
 
+  it("updates the existing menu for secure input and restores the usual status", () => {
+    const menu = facts(binary, "secure_input");
+    const message = "Checking is paused: another app is protecting password entry";
+    expect(menu["paused"]?.split(message)).toHaveLength(2);
+    expect(menu["released"]).not.toContain(message);
+    expect(menu["released"]).toContain("Signed in");
+    expect(menu["root_same"]).toBe("1");
+  });
+
   it("offers a new version, Settings and Help together, above Quit", { timeout: 180_000 }, () => {
     const menu = facts(binary, "new_version");
     expect(menu["without"]).toMatch(/My words\|---\|Settings\u2026\|Help>gloss Help,Report a problem\u2026\|---\|Quit gloss$/);

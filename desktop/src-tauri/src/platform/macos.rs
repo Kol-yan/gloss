@@ -109,8 +109,12 @@ fn microphone_from_status(status: isize) -> MicrophoneAccess {
 /// Whether macOS secure keyboard input is on system-wide. Password fields in
 /// native apps, browsers and Terminal turn it on, so this one global rule
 /// covers them before any Accessibility call.
-fn secure_input_enabled() -> bool {
-    // SAFETY: a Carbon query without arguments; it only reads the flag.
+pub(super) fn secure_input_enabled() -> bool {
+    // Carbon marks this query as not thread-safe. The field reader and the
+    // menu must not call it concurrently.
+    static SECURE_INPUT_QUERY: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _query = crate::state::lock(&SECURE_INPUT_QUERY);
+    // SAFETY: a serialized Carbon query without arguments.
     unsafe { IsSecureEventInputEnabled() != 0 }
 }
 

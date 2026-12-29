@@ -21,6 +21,16 @@ use std::sync::atomic::Ordering;
 
 use tauri::Manager;
 
+mod platform {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    pub static SECURE_INPUT: AtomicBool = AtomicBool::new(false);
+
+    pub fn secure_input_enabled() -> bool {
+        SECURE_INPUT.load(Ordering::SeqCst)
+    }
+}
+
 fn app() -> tauri::AppHandle {
     tauri::AppHandle
 }
@@ -72,6 +82,20 @@ fn scenario_starting() {
     state::lock(&app_state.account).signed_in = true;
     tray::refresh(&app);
     println!("when_ready={}", tauri::fake::backing_signature());
+}
+
+fn scenario_secure_input() {
+    let app = app();
+    state::lock(&app.state::<state::AppState>().account).signed_in = true;
+    tray::build(&app).expect("tray build");
+    let root = tauri::fake::backing_id();
+    platform::SECURE_INPUT.store(true, Ordering::SeqCst);
+    tray::refresh(&app);
+    println!("paused={}", tauri::fake::backing_signature());
+    platform::SECURE_INPUT.store(false, Ordering::SeqCst);
+    tray::refresh(&app);
+    println!("released={}", tauri::fake::backing_signature());
+    println!("root_same={}", (tauri::fake::backing_id() == root) as u8);
 }
 
 /// macOS keeps gloss out of the app in front, then the person allows it.
@@ -379,6 +403,7 @@ fn main() {
     match std::env::args().nth(1).unwrap_or_default().as_str() {
         "initial" => scenario_initial(),
         "starting" => scenario_starting(),
+        "secure_input" => scenario_secure_input(),
         "blocked_app" => scenario_blocked_app(),
         "new_version" => scenario_new_version(),
         "click_during_refresh" => scenario_click_during_refresh(),
