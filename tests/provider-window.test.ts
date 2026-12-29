@@ -22,12 +22,12 @@ describe("what a provider keeps", () => {
   });
 
   it("stands in the Add key window, also once the key is there", () => {
-    expect(form(provider("groq"))).toContain("Groq normally doesn\u2019t store your text.");
+    expect(form(provider("groq"))).toContain("Groq doesn\u2019t train on your text and normally doesn\u2019t store it.");
     expect(form(provider("groq"))).toContain('data-page="console.groq.com/docs/your-data"');
     expect(providerRow(provider("groq"), false, null)).not.toContain("Data policy");
     // The row no longer carries it: the same window, reopened, still does.
     expect(providerRow(provider("groq", true), false, null)).not.toContain("Data policy");
-    expect(form(provider("groq", true))).toContain("Groq normally doesn\u2019t store your text.");
+    expect(form(provider("groq", true))).toContain("Groq doesn\u2019t train on your text and normally doesn\u2019t store it.");
     expect(form(provider("groq", true))).toContain('data-page="console.groq.com/docs/your-data"');
   });
 

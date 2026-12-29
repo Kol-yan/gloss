@@ -408,23 +408,23 @@ const PROVIDER_FACTS: readonly Omit<ProviderDescriptor, "screen">[] = [
 const PROVIDER_SCREEN: Readonly<Record<ProviderId, ProviderScreenInfo>> = {
   groq: {
     visible: true, phrase: "Fast and cheap", tooltip: "Free plan without a card. Daily limits apply.", keyPage: "console.groq.com/keys", testPath: "/models",
-    data: { text: "Groq normally doesn\u2019t store your text. It may keep some for up to 30 days to look into errors or abuse.", page: "console.groq.com/docs/your-data", checkedAt: "2026-12-25" },
+    data: { text: "Groq doesn\u2019t train on your text and normally doesn\u2019t store it. It may keep some for up to 30 days to look into errors or abuse.", page: "console.groq.com/docs/your-data", checkedAt: "2026-12-29" },
   },
   soniox: {
     visible: true, phrase: "Live + after-stop", tooltip: "Choose live dictation or transcribe after you stop speaking.", keyPage: "console.soniox.com", testPath: "/models",
-    data: { text: "Soniox doesn\u2019t store live speech. It keeps recordings for up to 30 days unless they are deleted; gloss deletes yours right after use.", page: "soniox.com/docs/security-and-privacy", checkedAt: "2026-12-25" },
+    data: { text: "Soniox doesn\u2019t train on your speech or store live speech. It keeps recordings for up to 30 days unless they are deleted; gloss deletes yours right after use.", page: "soniox.com/docs/security-and-privacy", checkedAt: "2026-12-29" },
   },
   elevenlabs: {
     visible: true, phrase: "Live + after-stop", tooltip: "ElevenLabs Scribe: live text while you speak, or transcribe after you stop. Usage is billed per second by ElevenLabs.", keyPage: "elevenlabs.io/app/settings/api-keys", testPath: "/models",
-    data: { text: "ElevenLabs stores your speech by default. Only some enterprise accounts can turn this off.", page: "elevenlabs.io/docs/eleven-api/resources/zero-retention-mode", checkedAt: "2026-12-25" },
+    data: { text: "ElevenLabs stores your speech, and trains on it unless you turn that off in your account. Only some enterprise accounts can turn off storage.", page: "elevenlabs.io/docs/eleven-api/resources/zero-retention-mode", checkedAt: "2026-12-29" },
   },
   vercel: {
     visible: true, phrase: "One key for text and dictation", tooltip: "One key reaches many models. Vercel asks for a card, even for its monthly free credit.", keyPage: "vercel.com", testPath: "/models",
-    data: { text: "Vercel doesn\u2019t store your text or speech. The service behind each model has its own rules.", page: "vercel.com/docs/ai-gateway/capabilities/zdr", checkedAt: "2026-12-28" },
+    data: { text: "Vercel doesn\u2019t store your text or speech or train on it. The service behind each model has its own rules.", page: "vercel.com/docs/ai-gateway/capabilities/zdr", checkedAt: "2026-12-29" },
   },
   openrouter: {
     visible: true, phrase: "One key for text and dictation", tooltip: "One key reaches many models. The price depends on which provider serves each request.", keyPage: "openrouter.ai/settings/keys", testPath: "/models",
-    data: { text: "OpenRouter passes your text to other services. Some of them may store it.", page: "openrouter.ai/docs/guides/features/zdr", checkedAt: "2026-12-25" },
+    data: { text: "OpenRouter passes your text to other services. Some of them may store it.", page: "openrouter.ai/docs/guides/features/zdr", checkedAt: "2026-12-29" },
     options: [{
       id: ZERO_RETENTION,
       label: "Zero data retention",
@@ -434,27 +434,27 @@ const PROVIDER_SCREEN: Readonly<Record<ProviderId, ProviderScreenInfo>> = {
   },
   meta: {
     visible: true, phrase: "Muse models", tooltip: "Meta's usage policy prohibits use in Russia and Belarus.", keyPage: "dev.meta.ai", testPath: "/models",
-    data: { text: "Meta says it doesn\u2019t train on your text. We could not confirm how long it keeps text.", page: "dev.meta.ai/legal/terms-of-service", checkedAt: "2026-12-25" },
+    data: { text: "Meta says it doesn\u2019t train on your text. We could not confirm how long it keeps text.", page: "dev.meta.ai/legal/terms-of-service", checkedAt: "2026-12-29" },
   },
   "gemini-compatible": {
     visible: false, phrase: "Gemini models", tooltip: "Google's own models. Your key is sent only to Google.", keyPage: "aistudio.google.com/apikey", testPath: "/models",
-    data: { text: "Google keeps text and speech for a limited time to look for abuse. Without billing it also uses them to improve its products.", page: "ai.google.dev/gemini-api/terms", checkedAt: "2026-12-28" },
+    data: { text: "Google keeps text and speech for a limited time to look for abuse. Without billing it also uses them to improve its products, and people may read them.", page: "ai.google.dev/gemini-api/terms", checkedAt: "2026-12-29" },
   },
   openai: {
     visible: false, phrase: "GPT models", tooltip: "OpenAI's own models. Your key is sent only to OpenAI.", keyPage: "platform.openai.com/api-keys", testPath: "/models",
-    data: { text: "OpenAI keeps text for up to 30 days to look for abuse, and keeps no dictation. It doesn\u2019t train on either unless you agree.", page: "platform.openai.com/docs/guides/your-data", checkedAt: "2026-12-28" },
+    data: { text: "OpenAI keeps text for up to 30 days to look for abuse, and keeps no dictation. It doesn\u2019t train on either unless you agree.", page: "platform.openai.com/docs/guides/your-data", checkedAt: "2026-12-29" },
   },
   cerebras: {
     visible: false, phrase: "Very fast open models", tooltip: "Very fast inference of open models. Your key is sent only to Cerebras.", keyPage: "cloud.cerebras.ai", testPath: "/models",
-    data: { text: "Cerebras says it doesn\u2019t store your text.", page: "www.cerebras.ai/privacy-policy", checkedAt: "2026-12-25" },
+    data: { text: "Cerebras says it doesn\u2019t store your text or train on it.", page: "www.cerebras.ai/privacy-policy", checkedAt: "2026-12-29" },
   },
   mistral: {
     visible: false, phrase: "Mistral models", tooltip: "Mistral's own models. Your key is sent only to Mistral.", keyPage: "console.mistral.ai/api-keys", testPath: "/models",
-    data: { text: "Mistral keeps text and speech for 30 days to look for abuse. Your Mistral settings decide if it trains on them.", page: "legal.mistral.ai/terms/privacy-policy", checkedAt: "2026-12-25" },
+    data: { text: "Mistral keeps text and speech for 30 days to look for abuse. Your Mistral settings decide if it trains on them.", page: "legal.mistral.ai/terms/privacy-policy", checkedAt: "2026-12-29" },
   },
   deepseek: {
     visible: false, phrase: "DeepSeek models", tooltip: "DeepSeek's own models. Your key is sent only to DeepSeek.", keyPage: "platform.deepseek.com/api_keys", testPath: "/models",
-    data: { text: "DeepSeek may use your text to improve its services unless you opt out. We could not confirm how long it keeps text.", page: "cdn.deepseek.com/policies/en-US/deepseek-privacy-policy.html", checkedAt: "2026-12-25" },
+    data: { text: "DeepSeek may use your text to improve its services unless you opt out. We could not confirm how long it keeps text.", page: "cdn.deepseek.com/policies/en-US/deepseek-privacy-policy.html", checkedAt: "2026-12-29" },
   },
 };
 
