@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -146,6 +147,17 @@ async function json(response: Response) {
 // --- tests ---------------------------------------------------------------
 
 describe("POST /api/proofread", () => {
+  it("sends the original hosted proofreading request byte for byte", async () => {
+    login();
+    fetchMock.mockResolvedValueOnce(modelReply([]));
+    const response = await post({ requestId: requestId(), text: "She go to school every day." });
+    expect(response.status).toBe(200);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const body = fetchMock.mock.calls[0]?.[1]?.body;
+    expect(typeof body).toBe("string");
+    expect(createHash("sha256").update(body).digest("hex")).toBe("d7ee20994b5fb978a1c6856113b899dcd8dd58e1137824be3b01e5889e1baab1");
+  });
+
   it("returns a safe capped retry deadline for a BYOK provider pause and settles at zero", async () => {
     const now = new Date();
     const learner = createByokSession({ db: db_(), now }).learner;
