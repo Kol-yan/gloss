@@ -21,6 +21,8 @@ export async function joinAsNewLearner(page: Page): Promise<void> {
   await page.goto("/editor");
   await expect(page.getByRole("textbox", { name: "Your text" })).toBeEditable();
   expect((await session).status()).toBe(200);
+  // The answer has to reach the page too: text typed before that is not checked by itself.
+  await expect(page.getByRole("button", { name: "Dictate" })).toBeEnabled();
 }
 
 // A server-rendered onboarding button can be visible before React attaches its
