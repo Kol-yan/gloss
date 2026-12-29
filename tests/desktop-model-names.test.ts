@@ -1,4 +1,4 @@
-// Wave 120 task N: human model names, explainable missing fallback,
+// Human model names, explainable missing fallback,
 // Usage period/denominator labels, and the build channel badge.
 import { describe, expect, it } from "vitest";
 import type { AiSettingsView } from "@/shared/ai-settings";

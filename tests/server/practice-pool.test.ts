@@ -307,7 +307,7 @@ describe("practice exercise pool", () => {
     } finally { state.cleanup(); }
   });
 
-  it("rejects the wave 5 heat blank because break down also fits", async () => {
+  it("rejects the heat blank because break down also fits", async () => {
     const state = setup();
     const config = { ...state.config, modelMock: true };
     const target = "go up";
@@ -337,9 +337,9 @@ describe("practice exercise pool", () => {
     } finally { state.cleanup(); }
   });
 
-  // Wave 5 acceptance fixtures: free-response gaps where more than one word
+  // Free-response gaps where more than one word
   // fits, so the uniqueness check must reject them. The marker simulates the
-  // checker spotting the ambiguity; the sentences quote the report.
+  // checker spotting the ambiguity.
   it("rejects the venture gap that also fits joint venture", async () => {
     const state = setup();
     const config = { ...state.config, modelMock: true };

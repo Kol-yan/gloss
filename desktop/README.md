@@ -194,8 +194,7 @@ A browser file that stays behind does nothing: there is no program to start.
 
 - The local session token is stored in `guest-sessions.json` in the
   app config directory, atomically replaced with Unix permissions `0600`.
-  macOS attempts one silent migration of each old Keychain session, skipping
-  anything that requires a prompt. Provider keys are stored separately in Keychain.
+  Provider keys are stored separately in Keychain.
   If the file cannot be saved, the workspace lasts only until the app quits.
 - The gloss extension gets the address and session of the local engine only
   through the browser, over the [link above](#browser-extension), and keeps them in

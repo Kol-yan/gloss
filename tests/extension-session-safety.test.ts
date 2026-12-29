@@ -288,7 +288,7 @@ describe("extension session and context safety", () => {
     expect(thirdList).toEqual(secondList);
   });
 
-  it("shares identical text across fields (T23) with per-field tokens and rejects decisions from another document or learner", async () => {
+  it("shares identical text across fields with per-field tokens and rejects decisions from another document or learner", async () => {
     const { router, api, setLearner } = setup();
     const first = await router.handle({ type: "analyze", expectedIdentity: { learnerId: "learner-a", origin: ORIGIN }, text: "Same text.", fieldId: "field-a" }, makeSender());
     const second = await router.handle({ type: "analyze", expectedIdentity: { learnerId: "learner-a", origin: ORIGIN }, text: "Same text.", fieldId: "field-b" }, makeSender());

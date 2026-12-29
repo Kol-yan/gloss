@@ -1,6 +1,5 @@
-// Content-side check-memory watchdog (D-plan 5.7 G4, wave 4 step 5).
-// Loaded before writing-controller.js once the integrator lists it in the
-// manifest. Writing-controller wiring (later step) uses exactly this surface:
+// Watches the check memory from the page. Loaded before writing-controller.js,
+// which uses exactly this surface:
 //   const watch = glossCheckMemoryWatch.createWatch({ send, onResult, onContextGone, isActive });
 //   watch.setActive(true/false)  -- active field shows a model fix and tab visible
 //   ext.runtime.onMessage -> if (msg.type === "check-memory.result") watch.handleResult(msg)

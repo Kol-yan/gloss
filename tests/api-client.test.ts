@@ -234,7 +234,7 @@ describe("api client", () => {
     expect(JSON.stringify(result)).not.toContain(VISITOR_KEY);
   });
 
-  it("allows key enrollment when no guest session exists yet", async () => {
+  it("allows key enrollment when no session exists yet", async () => {
     setCurrentSession(null);
     const fetchMock = vi.fn().mockResolvedValue(respond(200, { ...ME, accessMode: "byok", keySource: "browser" }));
     vi.stubGlobal("fetch", fetchMock);

@@ -801,7 +801,7 @@ describe("extension message router", () => {
     type: "decide", id: "s1", decision, textHash: HASH, fieldId, contextToken: token,
   });
 
-  it("T23: reuses one paid answer across fields and pages with a distinct token per binding", async () => {
+  it("reuses one paid answer across fields and pages with a distinct token per binding", async () => {
     const { router, api, advance } = setup();
     const text = "Thsi is it.";
     const a = await router.handle(analyze("field-a", text), me) as { contextToken: string; suggestions: { id: string }[] };
@@ -816,7 +816,7 @@ describe("extension message router", () => {
     expect(api.check).toHaveBeenCalledOnce();
   });
 
-  it("T23: coalesces identical concurrent paid checks across fields, minting each its own token", async () => {
+  it("coalesces identical concurrent paid checks across fields, minting each its own token", async () => {
     const { router, api } = setup();
     let release!: () => void;
     const gate = new Promise<void>((resolve) => { release = resolve; });
@@ -886,7 +886,7 @@ describe("extension message router", () => {
     expect(retry.api.decide).toHaveBeenCalledTimes(2);
   });
 
-  it("T28: a dismissal from another field rides the separate dismissed POST path once", async () => {
+  it("a dismissal from another field rides the separate dismissed POST path once", async () => {
     const { router, api } = setup();
     const dismissed = vi.fn(async () => ({ ok: true }));
     (api as unknown as Record<string, unknown>).checkMemoryDismissed = dismissed;
@@ -1048,7 +1048,7 @@ describe("extension message router", () => {
     expect(api.check).toHaveBeenCalledTimes(2);
   });
 
-  it("T35: a new settingsRevision from /api/me drops the answer cache and old tokens", async () => {
+  it("a new settingsRevision from /api/me drops the answer cache and old tokens", async () => {
     const { router, api } = setup();
     let revision = "rev-1";
     api.me.mockImplementation(async (context?: { origin?: string }) => ({
@@ -1063,7 +1063,7 @@ describe("extension message router", () => {
     expect(await router.handle(decideMsg(before.contextToken, "field-a"), me)).toEqual({ ok: false, error: "invalid" });
   });
 
-  it("T36: an epoch increase from /api/me drops answers and tokens, and intent is checked before any hit", async () => {
+  it("an epoch increase from /api/me drops answers and tokens, and intent is checked before any hit", async () => {
     const { router, api } = setup();
     let epoch = 0;
     api.me.mockImplementation(async (context?: { origin?: string }) => ({

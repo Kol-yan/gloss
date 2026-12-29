@@ -3036,7 +3036,7 @@ describe("stale sentence replies", () => {
   });
 });
 
-describe("wave 2 memory lookup and pauses", () => {
+describe("memory lookup and pauses", () => {
   const identity = { learnerId: "learner-a", origin: "https://gloss.test" };
   const modelChecks = (h: ReturnType<typeof harness>) => h.messages.filter((message) => message.type === "check" && !message.memoryOnly);
   // Lookups that reach the server; a cache-only question stays in the browser.
@@ -3158,7 +3158,7 @@ describe("wave 2 memory lookup and pauses", () => {
     expect(modelChecks(h)).toHaveLength(0);
   });
 
-  it("T24: a fresh controller sends nothing for a field it finds filled in and says how to check it", async () => {
+  it("a fresh controller sends nothing for a field it finds filled in and says how to check it", async () => {
     const h = harness();
     h.field("First sentence here. Second sentence here. Third sentence here.");
     await h.advance(10_000);
@@ -3190,7 +3190,7 @@ describe("wave 2 memory lookup and pauses", () => {
     expect(modelChecks(h)).toHaveLength(0);
   });
 
-  it("T1: the first edit of a filled-in field sends the changed sentence once after the pause and nothing more", async () => {
+  it("the first edit of a filled-in field sends the changed sentence once after the pause and nothing more", async () => {
     const h = harness();
     const input = h.field("She go to school. My brother have two cats.");
     await h.flush();
@@ -3209,7 +3209,7 @@ describe("wave 2 memory lookup and pauses", () => {
     expect(modelChecks(h)[1].sentences).toEqual(["She go to school now."]);
   });
 
-  it("T3: moving the caret only sends no model check and no extra proofread HTTP", async () => {
+  it("moving the caret only sends no model check and no extra proofread HTTP", async () => {
     const h = harness({ handler: (message) => message.type === "check" && message.memoryOnly ? unknownAll(message) : undefined });
     const input = h.field("First sentence here. Second sentence here.");
     await h.flush();
@@ -3226,7 +3226,7 @@ describe("wave 2 memory lookup and pauses", () => {
     expect(memoryChecks(h)).toHaveLength(0);
   });
 
-  it("T4: hiding and showing the tab without an edit sends no model check and no extra proofread HTTP", async () => {
+  it("hiding and showing the tab without an edit sends no model check and no extra proofread HTTP", async () => {
     const h = harness({ handler: (message) => message.type === "check" && message.memoryOnly ? unknownAll(message) : undefined });
     h.field("First sentence here. Second sentence here.");
     await h.flush();
@@ -3241,7 +3241,7 @@ describe("wave 2 memory lookup and pauses", () => {
     expect(memoryChecks(h)).toHaveLength(0);
   });
 
-  it("T5: typing three sentences with 200 ms between keys sends exactly one model call with all three", async () => {
+  it("typing three sentences with 200 ms between keys sends exactly one model call with all three", async () => {
     const h = harness();
     const input = h.field("");
     await h.flush();
@@ -3258,7 +3258,7 @@ describe("wave 2 memory lookup and pauses", () => {
     ]);
   });
 
-  it("T6: a finished sentence goes after the short pause and the unfinished caret sentence after the longer one", async () => {
+  it("a finished sentence goes after the short pause and the unfinished caret sentence after the longer one", async () => {
     const h = harness();
     const input = h.field("");
     await h.flush();
@@ -3275,7 +3275,7 @@ describe("wave 2 memory lookup and pauses", () => {
     expect(modelChecks(h)[1].sentences).toEqual(["My brother have two"]);
   });
 
-  it("T6b: finishing the second sentence sends it once after the next short pause", async () => {
+  it("finishing the second sentence sends it once after the next short pause", async () => {
     const h = harness();
     const input = h.field("");
     await h.flush();
@@ -3293,7 +3293,7 @@ describe("wave 2 memory lookup and pauses", () => {
     expect(modelChecks(h)[1].sentences).toEqual(["My brother have two cats."]);
   });
 
-  it("T8: pasting 41 sentences sends six paid batches of 8, 8, 8, 8, 8 and 1 sentences", async () => {
+  it("pasting 41 sentences sends six paid batches of 8, 8, 8, 8, 8 and 1 sentences", async () => {
     const h = harness();
     const input = h.field("");
     await h.flush();
@@ -3308,7 +3308,7 @@ describe("wave 2 memory lookup and pauses", () => {
     expect(modelChecks(h).flatMap((message) => message.sentences).join(" ")).toBe(pasted);
   });
 
-  it("T12: the same text in a second field is answered from memory with no paid call", async () => {
+  it("the same text in a second field is answered from memory with no paid call", async () => {
     const engineMemory = new Set<string>();
     const providerCalls: string[][] = [];
     const h = harness({ handler: (message) => {
@@ -3340,7 +3340,7 @@ describe("wave 2 memory lookup and pauses", () => {
   });
 });
 
-describe("check memory guarantees T13-T18", () => {
+describe("check memory guarantees", () => {
   const identity = { learnerId: "learner-a", origin: "https://gloss.test" };
   type FixSpec = { sentence: string; find: string; replacement: string; key: string; id: string };
   const aiHandler = (fixes: FixSpec[]) => (message: Message) => {
@@ -3386,7 +3386,7 @@ describe("check memory guarantees T13-T18", () => {
     return { h, input };
   }
 
-  it("T13: a dismissed fix stays hidden; typing in sentence 2 checks only sentence 2", async () => {
+  it("a dismissed fix stays hidden; typing in sentence 2 checks only sentence 2", async () => {
     const { h, input } = await checkedThree();
     const first = byKey(h, "k1");
     expect(first?.id).toBeTruthy();
@@ -3407,7 +3407,7 @@ describe("check memory guarantees T13-T18", () => {
     expect(byKey(h, "k1")).toBeUndefined();
   });
 
-  it("T14: applying a model fix sends no model check and keeps the other fixes shifted", async () => {
+  it("applying a model fix sends no model check and keeps the other fixes shifted", async () => {
     const { h, input } = await checkedThree();
     const second = byKey(h, "k2");
     expect(second?.id).toBeTruthy();
@@ -3428,7 +3428,7 @@ describe("check memory guarantees T13-T18", () => {
     expect(input.value.slice(Number(third!.start), Number(third!.end))).toBe("go");
   });
 
-  it("T15: applying a local fix in a model-checked sentence posts the applied fix and sends no model check", async () => {
+  it("applying a local fix in a model-checked sentence posts the applied fix and sends no model check", async () => {
     const text = "She goed to school. He go home.";
     const h = harness({
       geometryRects: true,
@@ -3465,7 +3465,7 @@ describe("check memory guarantees T13-T18", () => {
     }));
   });
 
-  it("T15b: a local fix whose source sentence the session does not know sends no text and no model check from the apply", async () => {
+  it("a local fix whose source sentence the session does not know sends no text and no model check from the apply", async () => {
     const text = "She goed to school.";
     const h = harness({
       geometryRects: true,
@@ -3495,7 +3495,7 @@ describe("check memory guarantees T13-T18", () => {
     expect(modelChecks(h)).toHaveLength(modelBefore);
   });
 
-  it("T15c: a local fix accepted before the check began leaves the corrected sentence to the same check", async () => {
+  it("a local fix accepted before the check began leaves the corrected sentence to the same check", async () => {
     const h = harness({
       geometryRects: true,
       localSuggestions: (checked: string) => {
@@ -3522,7 +3522,7 @@ describe("check memory guarantees T13-T18", () => {
     expect(modelChecks(h).map((message) => message.sentences)).toEqual([["She went to school yesterday"]]);
   });
 
-  it("T15d: a local fix in a sentence the page wrote does not send that sentence", async () => {
+  it("a local fix in a sentence the page wrote does not send that sentence", async () => {
     const h = harness({
       geometryRects: true,
       localSuggestions: (checked: string) => {
@@ -3547,7 +3547,7 @@ describe("check memory guarantees T13-T18", () => {
     expect(modelChecks(h).map((message) => message.sentences)).toEqual([["He is home."]]);
   });
 
-  it("T16: undoing an applied model fix brings it back with no model call", async () => {
+  it("undoing an applied model fix brings it back with no model call", async () => {
     const { h, input } = await checkedThree();
     const first = byKey(h, "k1");
     h.panel.handlers.onApply(first!.id);
@@ -3565,7 +3565,7 @@ describe("check memory guarantees T13-T18", () => {
     expect(byKey(h, "k1")).toBeTruthy();
   });
 
-  it("T17: dismissing in the extension posts the key the engine then withholds everywhere", async () => {
+  it("dismissing in the extension posts the key the engine then withholds everywhere", async () => {
     const { h } = await checkedThree();
     const first = byKey(h, "k1");
     h.panel.handlers.onDismiss(first!.id);
@@ -3587,7 +3587,7 @@ describe("check memory guarantees T13-T18", () => {
     expect(byKey(other, "k2")).toBeTruthy();
   });
 
-  it("T18: after a restart the dismissed fix stays hidden when the engine answers the first edit", async () => {
+  it("after a restart the dismissed fix stays hidden when the engine answers the first edit", async () => {
     const h = harness({
       geometryRects: true,
       handler: (message: Message) => {

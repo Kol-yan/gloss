@@ -94,7 +94,7 @@ describe("practice handoff from the word map", () => {
     expect(open).not.toHaveBeenCalled();
   });
 
-  it("an expired guest session is reported as a lost session, not as a retry", async () => {
+  it("an expired session is reported as a lost session, not as a retry", async () => {
     const { handoff, open, last } = harness(async () => ({ ok: false, code: "unauthorized", message: "Your session expired." }));
     handoff.start({ autoOpen: true });
     handoff.morphEnded();

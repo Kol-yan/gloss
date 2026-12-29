@@ -4167,7 +4167,7 @@ impl Reader {
                             current.value = text;
                         }
                         *lock(&LAST_FIELD) = self.field.clone();
-                        // Undo derives like an apply (T16): the restored
+                        // Undo derives like an apply: the restored
                         // sentence answer is already known, so no dispatch
                         // goes to the model for it and no applied post goes
                         // to the server (its source is already known there).
@@ -10710,7 +10710,7 @@ mod reader_key_window_tests {
     }
 
     /// A real clear of a drawn badge still writes its one line with the
-    /// reason code, as wave 67 requires.
+    /// reason code.
     #[test]
     fn real_clear_of_a_drawn_badge_logs_one_line_with_its_reason() {
         const NAME: &str =

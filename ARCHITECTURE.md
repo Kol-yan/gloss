@@ -55,14 +55,20 @@ The Mac app runs the engine on `127.0.0.1` with
 `GLOSSY_EMBEDDED_LOCAL_MODE=true`. SQLite then holds one stable learner per
 app-data database, created by the local session route. That learner pays with the
 provider keys saved in the app: the engine starts with a clean environment and
-has no key of its own. Daily quotas and spending ceilings do not apply. Another
-computer has another database and learner. The database is in the operating
+has no key of its own. Another computer has another database and learner. The database is in the operating
 system's application-data directory, never in the signed app bundle. The app
 waits for the health route before it creates a session or opens a page.
 
 Session tokens are random 32-byte values; only their SHA-256 hashes are stored.
 Sessions renew for 365 days on use. The browser cookie is host-only and
 httpOnly, with SameSite=Lax, and Secure in production.
+
+A copy run from source signs a browser in without a key when
+`GLOSS_LOCAL_GUEST_ACCESS` is on (`npm run dev` turns it on), and only when both its
+own address and the address the browser used are on this computer. Everywhere else
+gloss is the public site: `servesApp` in `src/server/config.ts` is false, every page
+of the app leads to the landing page, and the API answers only `/api/health` and
+`/api/meta`.
 
 `src/proxy.ts` checks who sends every request that changes something, before any
 route runs (`isAllowedSender` in `src/server/auth/origin.ts`). It lets in this
@@ -92,22 +98,14 @@ added in AI Settings are sealed with AES-256-GCM and bound to the learner and
 provider. The settings page can also keep an OpenRouter key in the browser and send it
 with each request; the server does not store that one. A key is read only by server code for a request to that provider; it is
 never returned by an API or written to logs. A key goes to no other provider, and a
-missing key is never replaced by another one. Unexpected exceptions are logged
+missing key is never replaced by another one. A copy run from source can also
+pay with the keys in its `.env.local`, until the learner adds one. Unexpected exceptions are logged
 without their message or stack, which could contain sensitive data.
-
-## Shared access
-
-The code still has guest sessions, invites, a bot check, daily quotas and spending
-ceilings for a server that several people share and one person pays for. Neither the
-Mac app nor gloss.li uses them. A run from source meets a part of them: it signs you in
-as a guest, and calls paid with a key from `.env.local` count towards the quotas in
-`src/server/config.ts`, `DAILY_BUDGET_USD` and `PERIOD_BUDGET_USD`.
 
 ## Data model (stage 1)
 
 ```text
-learners            id, display_name, quota_profile, created_at, deleted_at
-invites             token_hash, label, quota_profile, max_uses, uses, expires_at, created_at
+learners            id, display_name, funding_source, created_at, deleted_at
 sessions            token_hash, learner_id, created_at, expires_at
 settings            key, value                      -- e.g. ai_enabled
 check_runs          id, learner_id, request_id UNIQUE(learner_id, request_id), text_hash,
@@ -119,7 +117,12 @@ usage_reservations  id, learner_id, kind, request_id UNIQUE(learner_id, kind, re
                     units, max_cost_micros, actual_cost_micros, status, created_at, settled_at
 ```
 
-Money is stored in micro-dollars (integers). Dates are UTC ISO strings; "today" for quotas and the ceiling is the UTC day. The learning day starts at the person's own midnight (`src/server/learning/day.ts`).
+Money is stored in micro-dollars (integers). Dates are UTC ISO strings. The learning day starts at the person's own midnight (`src/server/learning/day.ts`).
+
+Tables and columns of features that are gone stay in the database, because they may
+hold what a person did: `practice_tasks`, `attempts`, `evaluations`, `detect_runs`,
+`invites`, `invite_redemptions`, `guest_enrollments` and `learners.quota_profile`. Nothing
+reads them except export and erasure.
 
 ## API (stage 1)
 

@@ -2,7 +2,7 @@
 //! `src/shared/contracts.ts` this app uses; a response that does not parse is
 //! treated as a bad response, never guessed.
 //!
-//! There is no guest sign-in. On first launch the app creates one stable
+//! On first launch the app creates one stable
 //! local learner through `POST /api/access/local/desktop`; the app keeps its
 //! cookie and the extension receives the session through the browser link.
 

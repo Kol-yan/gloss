@@ -15,11 +15,6 @@ COPY . .
 # `public/` may be empty, and git does not keep empty directories.
 RUN mkdir -p public
 RUN npm run build
-# The kill-switch CLI is TypeScript with path aliases and tsx is a dev
-# dependency, so ship it as a plain bundled Node script.
-RUN npx esbuild scripts/ai-switch.ts \
-      --bundle --platform=node --format=esm --target=node26 \
-      --outdir=.runtime-scripts --out-extension:.js=.mjs --log-level=warning
 
 # --- runtime -----------------------------------------------------------------
 FROM node:26-bookworm-slim AS runtime
@@ -37,7 +32,6 @@ COPY --from=build --chown=node:node /app/LICENSE /app/THIRD_PARTY_NOTICES.md ./
 COPY --from=build --chown=node:node /app/licenses/sharp-libvips ./licenses/sharp-libvips
 # Read from the working directory at run time by the migration runner.
 COPY --from=build --chown=node:node /app/db ./db
-COPY --from=build --chown=node:node /app/.runtime-scripts ./scripts
 
 # The database lives here; mount a volume owned by uid 1000 over it.
 RUN mkdir -p /app/data && chown node:node /app/data

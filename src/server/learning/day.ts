@@ -1,7 +1,7 @@
 // The learning day: a calendar day that starts at the person's own midnight.
 //
-// The server runs on the person's computer, so its time zone is theirs. A
-// self-hosted server uses its own zone, or the one set in TZ.
+// The server runs on the person's computer, so its time zone is theirs.
+// TZ can name another one.
 import { readlinkSync } from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
 

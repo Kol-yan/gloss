@@ -633,7 +633,7 @@ test("persists the local server address and applies a server AI suggestion with 
       await page.locator(field.selector).focus();
       await expect(page.locator("gloss-writing-panel")).toBeAttached({ timeout: 15_000 });
       await typeFixtureText(page, field.selector, field.text);
-      // Wave 2: focus alone may send a memory-only lookup (sentences, no
+      // Focus alone may send a memory-only lookup (sentences, no
       // text, no model). The paid check this test applies a suggestion from
       // is the non-memory request carrying the typed field text.
       const fieldPageProofreads = () => appRequests.filter((request) =>

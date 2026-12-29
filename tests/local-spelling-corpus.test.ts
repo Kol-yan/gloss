@@ -12,7 +12,7 @@ type Pattern = "missing" | "extra" | "transposed" | "doubled";
 
 type TypoCase = { typo: string; correction: string; pattern: Pattern };
 
-// Owner's sample text from the wave 4 feedback: all five must be caught.
+// Typos of one real text: all five must be caught.
 const REQUIRED_TYPOS: TypoCase[] = [
   { typo: "somthing", correction: "something", pattern: "missing" },
   { typo: "wrtten", correction: "written", pattern: "doubled" },
@@ -190,7 +190,7 @@ describe("local spelling corpus: correct words", () => {
   });
 });
 
-describe("local spelling corpus: wave 14 acceptance cases", () => {
+describe("local spelling corpus: everyday typos", () => {
   it("offers the right word for a misspelling the grammar engine reads as a word choice", async () => {
     const { suggestions } = await check("We waited untill noon.");
     const offered = suggestions.find((suggestion) => suggestion.original === "untill");

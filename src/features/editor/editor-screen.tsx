@@ -410,7 +410,7 @@ export function EditorScreen({
     const stored = lastAppliedRef.current;
     dispatch({ type: "undo" });
     // Deriving back keeps the restored sentence known: its fix shows again
-    // with no dispatch for it (T16). Falls back to the reducer's restore.
+    // with no dispatch for it. Falls back to the reducer's restore.
     if (stored && docRef.current.text === stored.after) {
       autoCheckRef.current?.recordApplied(stored.after, stored.before, stored.inverseEdits);
       lastAppliedRef.current = null;

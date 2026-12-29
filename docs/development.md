@@ -24,8 +24,9 @@ Fill in `.env.local`, then start the app:
 npm run dev
 ```
 
-The first visit signs you in automatically. Calls paid with a key from `.env.local`
-have daily limits (`src/server/config.ts`); a key added in **Settings** has none.
+The first visit signs you in automatically. AI calls are paid with the keys in
+`.env.local`; a key added in **Settings** is used instead of them. gloss sets no
+spending limit, so set one at your provider.
 
 Migrations are applied when the database is first opened. The session cookie
 is `Secure` in production only, so plain `http://localhost` works in
@@ -78,10 +79,9 @@ tunnel. The command stops when it uses more than 4 GiB of memory.
 | `OPENROUTER_FAST_MODEL` | Optional text model from the local price table, or the supported `openai/gpt-oss-120b:floor` and `openai/gpt-oss-120b:nitro` routes; unknown IDs and unpriced presets are refused. |
 | `OPENROUTER_FAST_PRICE_IN_PER_M`, `OPENROUTER_FAST_PRICE_OUT_PER_M` | Optional USD-per-million price overrides. Listed-model prices apply when omitted; each override must be at least its local table price and does not enable an unknown model. |
 | `AI_ENABLED` | Kill switch for every cloud model call. |
-| `DAILY_BUDGET_USD`, `PERIOD_BUDGET_USD` | Spending caps, per UTC day and in total, for calls paid with a key from `.env.local`. |
 | `GLOSSY_DATABASE_PATH` | SQLite file, `./data/glossy.db` by default. |
 | `GLOSSY_PUBLIC_URL` | Address of this copy. Sign-in without a key needs a loopback address here. |
-| `GLOSS_LOCAL_GUEST_ACCESS` | Sign in without a key on this computer only. |
+| `GLOSS_LOCAL_GUEST_ACCESS` | Sign in without a key on this computer only. On in `npm run dev`; a production build without it serves only the public site. |
 | `GLOSS_LOCAL_MODEL_ADDRESSES` | Addresses of [local models](#local-models) this copy may call. |
 
 What works without keys:
@@ -114,8 +114,8 @@ Check documentation links and shell commands with:
 npm run check:docs
 ```
 
-- `npm test` runs the Vitest suite in `tests/`. It covers routes, sessions and
-  invites, the budget, provider adapters, the proofreading diff, evaluation
+- `npm test` runs the Vitest suite in `tests/`. It covers routes, sessions,
+  call reservations, provider adapters, the proofreading diff, evaluation
   rules, practice scheduling, the editor reducer and UI states, and the
   extension's capture contract. Provider calls are stubbed, so no key is
   needed.
@@ -186,9 +186,8 @@ folder, `GLOSS_SCREENSHOTS_PORT` changes the port (3741).
 | `eval/run-languagetool-bakeoff.ts` | LanguageTool and Harper against earlier cloud proofreading results on the same corpus |
 
 The runners refuse to make network calls unless you pass `--live`. Paid runs
-are held to a spend cap: `--cap-usd` (with a default) for proofreading and
-evaluation, and a fixed cap for the detect bench. The bake-off makes no model
-calls. For example:
+are held to a spend cap, `--cap-usd` (with a default). The bake-off makes no
+model calls. For example:
 
 ```bash
 node --import tsx eval/run-evaluation.ts --live --cap-usd 0.25
@@ -199,7 +198,7 @@ node --import tsx eval/run-evaluation.ts --live --cap-usd 0.25
 ```text
 src/app          Pages and API route handlers
 src/features     Client features: editor, practice, speech, expressions, capture
-src/server       Server only: auth, budget, db, models, proofread, detect, practice, dictation
+src/server       Server only: auth, budget, db, models, proofread, practice, dictation
 src/shared       Request and response contracts (Zod), used by client and server
 src/lib          Shared helpers: text normalization, pronunciation
 db/migrations    SQLite schema

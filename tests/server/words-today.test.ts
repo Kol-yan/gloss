@@ -27,7 +27,7 @@ describe("GET and POST /api/words/today", () => {
     expect((await POST(ownUseRequest(crypto.randomUUID(), ["word"]))).status).toBe(401);
   });
 
-  it("uses the guest level in the real words-of-the-day path", () => {
+  it("uses the chosen level in the real words-of-the-day path", () => {
     const { learner } = login();
     db().prepare("UPDATE learners SET level = 'B2' WHERE id = ?").run(learner.id);
     const atLevel = starterSet().entries.find((entry) => entry.level === "B2");

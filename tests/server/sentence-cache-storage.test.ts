@@ -163,7 +163,7 @@ describe("sentence cache storage", () => {
     expect(reread.misses).toEqual(["Late."]);
   });
 
-  it("keeps full answers past any age (T29) and compacts the least recently used past the cap (T30)", () => {
+  it("keeps full answers past any age and compacts the least recently used past the cap", () => {
     temp = createTempDb();
     const learnerId = insertLearner(temp.db);
     const twoYearsAgo = new Date(Date.now() - 2 * 365 * 24 * 60 * 60 * 1000);

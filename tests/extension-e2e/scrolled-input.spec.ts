@@ -232,7 +232,7 @@ function isMissingChromeDistribution(error: unknown): boolean {
 function proofreadMock(request: ApiRequest): ApiResponse | undefined {
   if (request.path !== "/api/proofread") return undefined;
   const body = request.body as { text?: unknown; sentences?: unknown; memoryOnly?: unknown } | null;
-  // Wave 2 activation sends one memory-only lookup carrying sentences and no
+  // Activation sends one memory-only lookup carrying sentences and no
   // text. The engine does not know them, so every index comes back unknown
   // and the sentences stay pending for the first real edit.
   if (body?.memoryOnly === true) {
@@ -276,7 +276,7 @@ async function runCase(
     if (entry === "fill") {
       await instance.page.locator(field.selector).fill(SCROLLED_INPUT_SENTENCE);
       await instance.page.locator(field.selector).focus();
-      // A programmatic fill is not an edit, so wave 2 sends only the
+      // A programmatic fill is not an edit, so gloss sends only the
       // memory-only lookup for it. One trusted typed character and its
       // deletion restore the exact sentence and arm the model check the
       // geometry assertions need.

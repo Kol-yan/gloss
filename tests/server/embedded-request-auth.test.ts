@@ -85,10 +85,10 @@ describe("embedded session header", () => {
       GLOSSY_PUBLIC_URL: "https://gloss.example",
       GLOSSY_EMBEDDED_LOCAL_SECRET: "test-only-launch-secret",
     }, async () => {
-      const guest = createLocalSession();
+      const other = createLocalSession();
       requestHeaders.values = new Headers({
         host: "localhost:3000",
-        "x-gloss-session": guest.sessionToken,
+        "x-gloss-session": other.sessionToken,
       });
 
       await expect(requireLearner()).rejects.toBeInstanceOf(UnauthorizedError);

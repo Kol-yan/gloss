@@ -115,7 +115,7 @@ export function createRouter({
   const wordsPending = new Map();
   let todayWordsCache = null;
   const todayWordsPending = new Map();
-  // One answer cache across pages and fields (D-plan 5.8): an entry is the
+  // One answer cache across pages and fields: an entry is the
   // checked answer itself; action authority lives in per-binding context
   // tokens minted from it. Paid and memory-only in-flight requests stay in
   // separate maps so a memory-only miss can never serve a paid check.

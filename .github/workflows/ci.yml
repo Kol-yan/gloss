@@ -40,9 +40,9 @@ jobs:
   # build with mock providers (tests/e2e/env.ts supplies every server env
   # value, so no secrets are needed). The Playwright webServer builds and
   # starts the app itself, so there is no separate build step. The newcomer
-  # preparation-fault and preparation-budget tests need their own mock fault
-  # and budget, so they run in dedicated steps with those env values set;
-  # the main step excludes them with --grep-invert so that a skipped test in
+  # preparation-fault test needs its own mock fault, so it runs in a
+  # dedicated step with that env value set;
+  # the main step excludes it with --grep-invert so that a skipped test in
   # CI always shows up as a failure somewhere instead of passing silently.
   web-e2e:
     name: Web E2E (practice, entry and editor)

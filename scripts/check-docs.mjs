@@ -112,14 +112,7 @@ function checkReferences(file, commands) {
   const localScript = /\b(?:node|tsx)\s+(?:(?:--[^\s]+|-[a-zA-Z])\s+)*((?:\.{0,2}\/)?[\w./-]+\.(?:mjs|cjs|js|ts))(?=\s|$)/g;
   for (const match of commands.matchAll(localScript)) {
     const target = path.resolve(root, match[1]);
-    if (existsSync(target)) continue;
-    const relativeTarget = path.relative(root, target);
-    const dockerfile = readFileSync(path.join(root, "Dockerfile"), "utf8");
-    const generatedByDocker = relativeTarget.startsWith("scripts/")
-      && relativeTarget.endsWith(".mjs")
-      && dockerfile.includes(`${path.basename(relativeTarget, ".mjs")}.ts`)
-      && dockerfile.includes("/app/.runtime-scripts ./scripts");
-    if (!generatedByDocker) errors.push(`${file}: command target is missing: ${match[1]}`);
+    if (!existsSync(target)) errors.push(`${file}: command target is missing: ${match[1]}`);
   }
 }
 

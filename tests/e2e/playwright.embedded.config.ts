@@ -3,7 +3,7 @@ import path from "node:path";
 import { defineConfig, devices } from "@playwright/test";
 import { EMBEDDED_URL, ROOT, embeddedServerEnv } from "./env";
 
-// W117 embedded scenario only: production build, embedded local (Mac app)
+// The embedded scenario only: production build, embedded local (Mac app)
 // engine, mock provider behind server-synced Groq configuration.
 export default defineConfig({
   testDir: ".",

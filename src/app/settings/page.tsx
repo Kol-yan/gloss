@@ -13,7 +13,7 @@ import { UsageSettings } from "@/features/settings/usage-section";
 
 export const metadata: Metadata = { title: "Settings" };
 
-// Inside the Mac app (the embedded engine) the tools block, which only invites
+// Inside the Mac app (the embedded engine) the tools block, which only asks
 // people to install the app and the extension, is not shown.
 async function ConfiguredTools() {
   await connection();

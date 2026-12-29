@@ -8,9 +8,9 @@ import {
   type CheckWorker,
 } from "../desktop/src/automatic-check";
 
-// D-plan wave 4 step 4 on the production JS path (the same entry Rust drives):
-// a dismissal made elsewhere hides here within one poll interval (T33), a
-// settings change drops session answers into a memory-only lookup (T34), and
+// The check memory on the production JS path (the same entry Rust drives):
+// a dismissal made elsewhere hides here within one poll interval, a
+// settings change drops session answers into a memory-only lookup, and
 // a verified write-back derives instead of arming a model dispatch. No
 // network, no model, no Tauri: the invoke seam is scripted.
 
@@ -151,7 +151,7 @@ function request(over: Record<string, unknown> = {}) {
   return { token: 7, generation: 1, text: STANDARD, elapsedMs: 0, origin: "typing", ...over };
 }
 
-describe("check-memory polling (T33)", () => {
+describe("check-memory polling", () => {
   it("A: hides a remotely dismissed fix within one poll and keeps polling while fixes remain", async () => {
     const h = harness({ fixes: (text) => modelFixes(text).filter(({ replacement }) => replacement !== "schools") });
     h.emit(LOCAL_CHECK_EVENT, request());
@@ -269,7 +269,7 @@ describe("check-memory polling (T33)", () => {
   });
 });
 
-describe("settings change and write-back derive (T34)", () => {
+describe("settings change and write-back derive", () => {
   it("a new settings revision drops session answers into a memory-only lookup, never the model", async () => {
     const h = harness();
     h.emit(LOCAL_CHECK_EVENT, request());
@@ -288,7 +288,7 @@ describe("settings change and write-back derive (T34)", () => {
     h.stop.dispose();
   });
 
-  it("T34: A to B sends all three on the first typing pause, B to A reads only memory", async () => {
+  it("A to B sends all three on the first typing pause, B to A reads only memory", async () => {
     const changed = STANDARD.replace("school.", "schools.");
     const h = harness({ memory(settings, sentences) {
       if (settings === "settings-b") return { suggestions: [], unknown: [0, 1, 2] };

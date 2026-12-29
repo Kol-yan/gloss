@@ -29,7 +29,7 @@ start again at 1, and browsers would treat new builds as old ones.
 
 | Channel | Version | For | On GitHub |
 |---|---|---|---|
-| alpha | `0.1.0-alpha.1` | invited testers; the Mac app may be unsigned | pre-release |
+| alpha | `0.1.0-alpha.1` | early testers; the Mac app may be unsigned | pre-release |
 | beta | `0.2.0-beta.1` | open testing; needs Apple signing and automatic updates | pre-release |
 | stable | `1.0.0` | everyone | release |
 

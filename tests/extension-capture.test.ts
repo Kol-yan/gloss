@@ -311,7 +311,7 @@ describe("extension background wiring", () => {
   });
 
   it("reports a missing session without other details", async () => {
-    fetchMock.mockResolvedValue(json({ error: { code: "unauthorized", message: "Please open your invite link to sign in." } }, 401));
+    fetchMock.mockResolvedValue(json({ error: { code: "unauthorized", message: "Please sign in again." } }, 401));
     clicked({ menuItemId: ADD_MENU_ID, selectionText: "word" }, tab);
     await vi.waitFor(() => expect(sendToTab).toHaveBeenCalledTimes(2));
     expect(sendToTab.mock.calls[1][1].toast).toEqual({

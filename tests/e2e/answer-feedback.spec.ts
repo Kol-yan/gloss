@@ -1,8 +1,8 @@
-import { activeExercise, appUrl, createStandaloneWordPractice, expect, savedPracticeItem, screenshot, test, VIEWPORTS } from "./g3/fixtures";
+import { activeExercise, appUrl, createStandaloneWordPractice, expect, savedPracticeItem, screenshot, test, VIEWPORTS } from "./fresh-profile";
 
-test.describe("G3 practice answer mock trace", () => {
+test.describe("practice answer mock trace", () => {
   for (const viewport of VIEWPORTS) {
-    test(`a generated distractor reveals the saved target (${viewport.name})`, async ({ g3Page: page }, testInfo) => {
+    test(`a generated distractor reveals the saved target (${viewport.name})`, async ({ freshPage: page }, testInfo) => {
       await page.setViewportSize({ width: viewport.width, height: viewport.height });
       await createStandaloneWordPractice(page, "how many", "asking about a count", "new");
       const current = await activeExercise(page);
@@ -24,7 +24,7 @@ test.describe("G3 practice answer mock trace", () => {
       const session = page.getByRole("region", { name: "Practice session" });
       await expect(session.getByRole("heading", { name: "how many", exact: true })).toBeVisible();
       await expect(session).toContainText("asking about a count");
-      await screenshot(page, testInfo, `G3-2-mock-answer-trace-${viewport.name}.png`);
+      await screenshot(page, testInfo, `mock-answer-trace-${viewport.name}.png`);
     });
   }
 });

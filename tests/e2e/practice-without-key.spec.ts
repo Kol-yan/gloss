@@ -1,8 +1,8 @@
-import { addAndForgetKey, answerWordCheck, appUrl, expect, screenshot, test, VIEWPORTS } from "./g3/fixtures";
+import { addAndForgetKey, answerWordCheck, appUrl, expect, screenshot, test, VIEWPORTS } from "./fresh-profile";
 
-test.describe("G3 onboarding without a provider key", () => {
+test.describe("onboarding without a provider key", () => {
   for (const viewport of VIEWPORTS) {
-    test(`opens a ready-made first practice (${viewport.name})`, async ({ g3Page: page }, testInfo) => {
+    test(`opens a ready-made first practice (${viewport.name})`, async ({ freshPage: page }, testInfo) => {
       await page.setViewportSize({ width: viewport.width, height: viewport.height });
       // Straight from Settings, before the workspace has any words.
       await addAndForgetKey(page);
@@ -18,7 +18,7 @@ test.describe("G3 onboarding without a provider key", () => {
       const session = page.getByRole("region", { name: "Practice session" });
       await expect(session.getByRole("radiogroup", { name: "Choose one answer" })).toBeVisible();
       await expect(page.getByText("Practice needs your provider key.")).toHaveCount(0);
-      await screenshot(page, testInfo, `G3-1-keyless-practice-${viewport.name}.png`);
+      await screenshot(page, testInfo, `keyless-practice-${viewport.name}.png`);
     });
   }
 });

@@ -8,6 +8,9 @@ describe("loadConfig", () => {
     expect(config.databasePath).toBe("./data/glossy.db");
     expect(config.publicUrl).toBe("http://localhost:3000");
     expect(config.localSignIn).toBe(false);
+    expect(loadConfig({ NODE_ENV: "development" }).localSignIn).toBe(true);
+    expect(loadConfig({ NODE_ENV: "development", GLOSS_LOCAL_GUEST_ACCESS: "false" }).localSignIn).toBe(false);
+    expect(loadConfig({ NODE_ENV: "production" }).localSignIn).toBe(false);
     expect(config.embeddedLocalMode).toBe(false);
     expect(config.meta.apiKey).toBeUndefined();
     expect(config.modelMaxInputChars).toBe(100_000);

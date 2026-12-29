@@ -3,14 +3,14 @@ import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { chromium, type BrowserContext, type Page } from "@playwright/test";
-import { expect, joinAsNewLearner, test as baseTest } from "../fixtures";
-import { BASE_URL } from "../env";
+import { expect, joinAsNewLearner, test as baseTest } from "./fixtures";
+import { BASE_URL } from "./env";
 
 export { expect, joinAsNewLearner };
 
-export const test = baseTest.extend<{ g3Page: Page }>({
-  g3Page: async ({}, use) => {
-    const profileDir = await mkdtemp(path.join(os.tmpdir(), "gloss-g3-profile-"));
+export const test = baseTest.extend<{ freshPage: Page }>({
+  freshPage: async ({}, use) => {
+    const profileDir = await mkdtemp(path.join(os.tmpdir(), "gloss-fresh-profile-"));
     let context: BrowserContext | undefined;
     try {
       context = await chromium.launchPersistentContext(profileDir, {
@@ -44,7 +44,7 @@ export function appUrl(route: string): string {
 }
 
 export async function screenshot(page: Page, testInfo: { outputPath: (name: string) => string }, name: string) {
-  const shotsDir = process.env.GLOSS_G3_SHOTS_DIR;
+  const shotsDir = process.env.GLOSS_E2E_SHOTS_DIR;
   const target = shotsDir
     ? path.join(shotsDir, name)
     : testInfo.outputPath(name);

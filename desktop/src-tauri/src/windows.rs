@@ -371,8 +371,8 @@ pub(crate) async fn copy_practice_signin_link(app: &AppHandle) -> Result<(), Str
 /// embedded engine's learner lives behind its session cookie, which the
 /// browser does not have, so with the launch secret the app mints a
 /// one-time handoff code and opens that instead: the browser lands signed
-/// in as the same local learner. Without an embedded secret (public or
-/// self-hosted server) the plain page URL is unchanged.
+/// in as the same local learner. Without an embedded secret (a server run
+/// from source) the plain page URL is unchanged.
 pub fn open_local_page(app: &AppHandle, path: &str) {
     use tauri_plugin_opener::OpenerExt;
 

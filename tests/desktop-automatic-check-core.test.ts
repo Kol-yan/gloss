@@ -550,11 +550,11 @@ describe("the Mac check on the owner sample with four trailing spaces", () => {
 });
 
 
-describe("wave 2 dispatch policy (Mac harness)", () => {
+describe("dispatch policy (Mac harness)", () => {
   const STD = "I has a cat. She go to school. We was happy.";
   const STD_SENTENCES = ["I has a cat.", "She go to school.", "We was happy."];
 
-  it("T1: typing s in a finished sentence sends only it after the pause, nothing more", async () => {
+  it("typing s in a finished sentence sends only it after the pause, nothing more", async () => {
     const h = harness();
     h.emit(LOCAL_CHECK_EVENT, localRequest(STD, { elapsedMs: 0 }));
     await h.flush(); h.advance(1500); await h.flush();
@@ -592,7 +592,7 @@ describe("wave 2 dispatch policy (Mac harness)", () => {
     h.stop.dispose();
   });
 
-  it("T5: each finished sentence leaves once, while the next one is being typed", async () => {
+  it("each finished sentence leaves once, while the next one is being typed", async () => {
     const h = harness();
     const sentAt: number[] = [];
     for (let i = 1; i <= STD.length; i += 1) {
@@ -666,7 +666,7 @@ describe("wave 2 dispatch policy (Mac harness)", () => {
     h.stop.dispose();
   });
 
-  it("T6: unfinished caret sentence waits for the longer pause", async () => {
+  it("unfinished caret sentence waits for the longer pause", async () => {
     const h = harness();
     const text = "She go to school. My brother have two";
     h.emit(LOCAL_CHECK_EVENT, localRequest(text, { elapsedMs: 0, caret: text.length }));
@@ -682,7 +682,7 @@ describe("wave 2 dispatch policy (Mac harness)", () => {
     h.stop.dispose();
   });
 
-  it("T6b: finishing the sentence moves it to the next short pause", async () => {
+  it("finishing the sentence moves it to the next short pause", async () => {
     const h = harness();
     const text = "She go to school. My brother have two";
     h.emit(LOCAL_CHECK_EVENT, localRequest(text, { elapsedMs: 0, caret: text.length }));
@@ -702,7 +702,7 @@ describe("wave 2 dispatch policy (Mac harness)", () => {
     h.stop.dispose();
   });
 
-  it("T7: a two-word sentence is never sent to the model", async () => {
+  it("a two-word sentence is never sent to the model", async () => {
     const h = harness();
     h.emit(LOCAL_CHECK_EVENT, localRequest("Thanks again.", { elapsedMs: 0 }));
     await h.flush(); h.advance(5000); await h.flush();
@@ -711,7 +711,7 @@ describe("wave 2 dispatch policy (Mac harness)", () => {
     h.stop.dispose();
   });
 
-  it("T8: pasting 41 sentences sends six 8-sentence batches (8,8,8,8,8,1) at the kept batch gate", async () => {
+  it("pasting 41 sentences sends six 8-sentence batches (8,8,8,8,8,1) at the kept batch gate", async () => {
     const h = harness();
     const sentences = Array.from({ length: 41 }, (_, i) => `Sentence number ${i} has four.`);
     const text = sentences.join(" ");
@@ -721,7 +721,7 @@ describe("wave 2 dispatch policy (Mac harness)", () => {
     h.stop.dispose();
   });
 
-  it("T9: focus on 12 unknown sentences sends one memory-only HTTP and no model; typing then sends 8+4", async () => {
+  it("focus on 12 unknown sentences sends one memory-only HTTP and no model; typing then sends 8+4", async () => {
     const h = harness((args) => args.memoryOnly === true
       ? { status: "ready", suggestions: [], textHash: "h", unknown: (args.sentences as unknown[]).map((_, i) => i) }
       : { status: "ready", suggestions: [], textHash: "h" });
@@ -740,7 +740,7 @@ describe("wave 2 dispatch policy (Mac harness)", () => {
     h.stop.dispose();
   });
 
-  it("T11: deliberate retry resends only the failed sentences, without fresh", async () => {
+  it("deliberate retry resends only the failed sentences, without fresh", async () => {
     let call = 0;
     const h = harness(() => {
       call += 1;
@@ -765,7 +765,7 @@ describe("wave 2 dispatch policy (Mac harness)", () => {
     h.stop.dispose();
   });
 
-  it("T12 (Mac): the same text in a second field of the same session sends nothing", async () => {
+  it("Mac: the same text in a second field of the same session sends nothing", async () => {
     const h = harness();
     h.emit(LOCAL_CHECK_EVENT, localRequest(STD, { elapsedMs: 0 }));
     await h.flush(); h.advance(1500); await h.flush();
@@ -780,7 +780,7 @@ describe("wave 2 dispatch policy (Mac harness)", () => {
     h.stop.dispose();
   });
 
-  it("T26: after a restart, focus sends exactly one memory-only HTTP and shows the fixes", async () => {
+  it("after a restart, focus sends exactly one memory-only HTTP and shows the fixes", async () => {
     const h = harness((args) => args.memoryOnly === true
       ? { status: "ready", suggestions: modelAnswers(), textHash: "fixture-hash", unknown: [] }
       : { status: "ready", suggestions: [], textHash: "h" });

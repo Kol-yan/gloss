@@ -21,7 +21,7 @@ function embeddedConfig(overrides: Record<string, string> = {}): AppConfig {
 }
 
 describe("embedded local learner", () => {
-  it("keeps one learner per app database and enrolls no guest", () => {
+  it("keeps one learner per app database", () => {
     const config = embeddedConfig();
     expect(isEmbeddedLocalModeActive(config)).toBe(true);
     const first = createEmbeddedLocalSession({ db: temp.db, config, now });
@@ -33,7 +33,6 @@ describe("embedded local learner", () => {
     expect(temp.db.prepare("SELECT funding_source FROM learners").get()).toEqual({ funding_source: "byok" });
     expect(first.sessionToken).not.toBe(second.sessionToken);
     expect(Number(temp.db.prepare("SELECT COUNT(*) AS n FROM learners").get()?.n)).toBe(1);
-    expect(Number(temp.db.prepare("SELECT COUNT(*) AS n FROM guest_enrollments").get()?.n)).toBe(0);
     expect(Number(temp.db.prepare("SELECT COUNT(*) AS n FROM sessions").get()?.n)).toBe(2);
   });
 

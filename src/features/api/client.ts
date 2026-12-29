@@ -304,7 +304,7 @@ export function changeDictionary(change: DictionaryRequest) {
   return call("/api/ai-settings/dictionary", postJson(change), DictionaryResponse);
 }
 
-// Check-memory endpoints (wave 4): revisions and dismissal keys travel
+// Check-memory endpoints: revisions and dismissal keys travel
 // without any text except the applied post, whose `before` is one sentence
 // the learner's own applied fix touched. Every call is learner-gated the
 // same way as proofread: the epoch fence travels, and the caller re-checks

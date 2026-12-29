@@ -65,7 +65,7 @@ function runSends(learnerId: string): number[] {
     .all(learnerId).map((row) => Number(row.sent_sentences));
 }
 
-it("T22: dismisses and derives through routes, restarts on disk, and sends only one unseen sentence", async () => {
+it("dismisses and derives through routes, restarts on disk, and sends only one unseen sentence", async () => {
   const { learner } = login();
   fetchMock.mockResolvedValueOnce(proofreadReply(outputs));
   const first = await check({ text: standard }, "extension");
@@ -134,7 +134,7 @@ it("T17–T20: replays, new sessions and learners respect dismissals and Forget"
   expect(fetchMock).toHaveBeenCalledTimes(3);
 });
 
-it("T29: answers used yesterday or last written two years ago survive the sweep", async () => {
+it("answers used yesterday or last written two years ago survive the sweep", async () => {
   const { learner } = login();
   fetchMock.mockResolvedValueOnce(proofreadReply(outputs.slice(0, 2)));
   await check({ sentences: sentences.slice(0, 2) });
@@ -149,7 +149,7 @@ it("T29: answers used yesterday or last written two years ago survive the sweep"
   expect(runSends(learner.id)).toEqual([2, 0]);
 });
 
-it("T30: compacted answers stay checked after 60,000 more writes and a five-year sweep", { timeout: 30_000 }, async () => {
+it("compacted answers stay checked after 60,000 more writes and a five-year sweep", { timeout: 30_000 }, async () => {
   const { learner } = login();
   fetchMock.mockResolvedValueOnce(proofreadReply(outputs.slice(0, 2)));
   await check({ sentences: sentences.slice(0, 2) });
@@ -197,7 +197,7 @@ it("T30: compacted answers stay checked after 60,000 more writes and a five-year
   expect(fetchMock).toHaveBeenCalledTimes(2);
 });
 
-it("T32: filters a freshly generated fix under different Writing settings", async () => {
+it("filters a freshly generated fix under different Writing settings", async () => {
   login();
   fetchMock.mockResolvedValueOnce(proofreadReply([outputs[0]]));
   const first = await check({ text: sentences[0] });
@@ -213,7 +213,7 @@ it("T32: filters a freshly generated fix under different Writing settings", asyn
   expect(fetchMock).toHaveBeenCalledTimes(2);
 });
 
-it("T32b: the oldest of 25,000 decisions still hides a new answer and no decision is evicted", async () => {
+it("the oldest of 25,000 decisions still hides a new answer and no decision is evicted", async () => {
   const { learner } = login();
   const tx = db();
   const fixes = filterDismissedFixes(tx, learner.id, splitSentences(sentences[0]), [{
@@ -286,7 +286,7 @@ it("migrates a 6d4e26b-shaped database without losing a version 2 answer", async
   }
 });
 
-it("T21: concurrent desktop and extension requests for the same new sentence share one model call", async () => {
+it("concurrent desktop and extension requests for the same new sentence share one model call", async () => {
   login();
   const pending = Promise.withResolvers<Response>();
   const entered = Promise.withResolvers<void>();
@@ -301,7 +301,7 @@ it("T21: concurrent desktop and extension requests for the same new sentence sha
   expect(replies[0].suggestions[0].decisionKey).toBe(replies[1].suggestions[0].decisionKey);
 });
 
-it("T14: engine derives surviving fixes at their shifted offsets and preserves the original answer", async () => {
+it("engine derives surviving fixes at their shifted offsets and preserves the original answer", async () => {
   login();
   const original = "She go to school and we was late.";
   const edited = original.replace("go", "goes");

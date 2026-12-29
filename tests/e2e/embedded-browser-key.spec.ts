@@ -28,7 +28,7 @@ function savedPracticeItem(sessionId: string, exerciseId: string): {
   }
 }
 
-// W117: the REAL embedded (Mac app) path in a fresh browser profile.
+// The real embedded (Mac app) path in a fresh browser profile.
 // Setup (outside the browser, like the Mac app): launch-secret session,
 // Groq + OpenRouter credentials synced through the embedded provider-key
 // channel, and Groq GPT-OSS 120B chosen for writing + practice. The server

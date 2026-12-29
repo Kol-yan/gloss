@@ -1,4 +1,4 @@
-// Shared timing for the check-memory watch (D-plan 5.7 G4): the router owns
+// Shared timing for the check-memory watch: the router owns
 // the only read cycle, tabs heartbeat as a watchdog locked to that schedule.
 export const EXTENSION_DECISIONS_READ_MS = 8_000;
 export const DECISIONS_WATCH_GRACE_MS = 500;

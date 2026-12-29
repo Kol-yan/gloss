@@ -205,7 +205,7 @@ record independent-use evidence. The extension API sends the gloss session cooki
 learner binding; it does not include the page address, page title, or referrer.
 The extension does not store provider keys.
 
-For models see [Models](models.md); for provider routes, storage and quotas see
+For models see [Models](models.md); for provider routes and storage see
 [Architecture](../ARCHITECTURE.md#models-and-cost-accounting).
 
 ## 8. Grammar mistakes, the editor Learning tab, and the starter set
@@ -221,7 +221,7 @@ taught. Undoing an accepted correction (`DELETE`) no longer counts it.
 Opening the editor's Learning tab sends qualifying current text for expression
 suggestions (`src/features/editor/editor-screen.tsx`); results are cached per
 exact text in memory, a stale response never overwrites newer text, and the
-tab reports idle/pending/ready/failed/quota/unavailable without blocking
+tab reports idle/pending/ready/failed/unavailable without blocking
 Checks or AI. Saving a suggestion is the learner's choice; it is not evidence
 of independent use (see §1, §3).
 

@@ -24,7 +24,7 @@ const READY_TASKS = { writing: READY_TASK, practice: READY_TASK };
 
 const ME_HOSTED_BYOK: MeResponse = {
   ...ME_EMBEDDED,
-  learner: { id: "hosted-learner", displayName: "Guest" },
+  learner: { id: "hosted-learner", displayName: "You" },
   localDesktop: undefined,
   keySource: "browser",
 };
@@ -76,7 +76,7 @@ describe("embedded (Mac app) local mode never asks the browser for a key", () =>
     expect(voice).toContain('href="/settings"');
   });
 
-  it("provider readiness survives /me parsing and drives embedded availability (W117 regression)", () => {
+  it("provider readiness survives /me parsing and drives embedded availability", () => {
     // Server computes aiReady (status.ts); the shared schema must not drop it.
     const ready = MeResponse.parse({ ...ME_EMBEDDED, aiReady: true });
     expect(ready.aiReady).toBe(true);

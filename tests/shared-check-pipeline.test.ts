@@ -509,7 +509,7 @@ describe("dispatch counts with fake timers", () => {
     vi.useRealTimers();
   });
 
-  it("T1: one call at the pause for the changed sentence the caret left", () => {
+  it("one call at the pause for the changed sentence the caret left", () => {
     const session = new SentenceCheckSession();
     session.complete(take(session, STANDARD), [], "h");
     const host = typingHost(session);
@@ -523,7 +523,7 @@ describe("dispatch counts with fake timers", () => {
     expect(host.calls).toHaveLength(1);
   });
 
-  it("T5: typing the three standard sentences sends one call with all three", () => {
+  it("typing the three standard sentences sends one call with all three", () => {
     const session = new SentenceCheckSession();
     const host = typingHost(session);
     for (let i = 1; i <= STANDARD.length; i += 1) {
@@ -534,7 +534,7 @@ describe("dispatch counts with fake timers", () => {
     expect(host.calls[0].sentences).toEqual(["I has a cat.", "She go to school.", "We was happy."]);
   });
 
-  it("T6: the finished sentence goes at the pause and the unfinished caret sentence after the longer one", () => {
+  it("the finished sentence goes at the pause and the unfinished caret sentence after the longer one", () => {
     const session = new SentenceCheckSession();
     const host = typingHost(session);
     host.type("She go to school. My brother have two");
@@ -547,7 +547,7 @@ describe("dispatch counts with fake timers", () => {
     ]);
   });
 
-  it("T6b: typing on cancels the longer pause and sends the completed sentence after the new pause", () => {
+  it("typing on cancels the longer pause and sends the completed sentence after the new pause", () => {
     const session = new SentenceCheckSession();
     const host = typingHost(session);
     host.type("She go to school. My brother have two");
@@ -564,7 +564,7 @@ describe("dispatch counts with fake timers", () => {
     ]);
   });
 
-  it("T7: a two-word sentence sends nothing however long the pause", () => {
+  it("a two-word sentence sends nothing however long the pause", () => {
     const session = new SentenceCheckSession();
     const host = typingHost(session);
     host.type("Thanks again.");
@@ -572,7 +572,7 @@ describe("dispatch counts with fake timers", () => {
     expect(host.calls).toHaveLength(0);
   });
 
-  it("T8: a paste of 41 sentences goes out in six batches of eight", () => {
+  it("a paste of 41 sentences goes out in six batches of eight", () => {
     const session = new SentenceCheckSession();
     const host = typingHost(session);
     const pasted = Array.from({ length: 41 }, (_, i) => `Sentence number ${i + 1} has four words.`).join(" ");
@@ -586,7 +586,7 @@ describe("dispatch counts with fake timers", () => {
   });
 });
 
-describe("check memory: dismissals and derive (T13-T16)", () => {
+describe("check memory: dismissals and derive", () => {
   const STANDARD = "I has a cat. She go to school. We was happy.";
   const key = (n: number) => n.toString(16).padStart(64, "0");
   const at = (text: string, word: string) => text.indexOf(word);
@@ -612,7 +612,7 @@ describe("check memory: dismissals and derive (T13-T16)", () => {
     return sent;
   }
 
-  it("T13 precise: one dispatch with only sentence 2, sentence 1 fix hidden, late answers filtered", () => {
+  it("one dispatch with only sentence 2, sentence 1 fix hidden, late answers filtered", () => {
     const session = new SentenceCheckSession();
     completeStandard(session);
     session.dismiss(key(1));
@@ -635,7 +635,7 @@ describe("check memory: dismissals and derive (T13-T16)", () => {
     expect(session2.results(edited)).toEqual([]);
   });
 
-  it("T14: applying a model fix derives with zero dispatches and the other fixes shifted", () => {
+  it("applying a model fix derives with zero dispatches and the other fixes shifted", () => {
     const session = new SentenceCheckSession();
     completeStandard(session);
     const after = STANDARD.replace("She go ", "She goes ");
@@ -654,7 +654,7 @@ describe("check memory: dismissals and derive (T13-T16)", () => {
     expect(was.suggestion.start).toBe(at(after, "was"));
   });
 
-  it("T15: applying a local fix in a model-checked sentence derives with zero dispatches", () => {
+  it("applying a local fix in a model-checked sentence derives with zero dispatches", () => {
     const session = new SentenceCheckSession();
     completeStandard(session);
     const after = STANDARD.replace("We was ", "We were ");
@@ -666,7 +666,7 @@ describe("check memory: dismissals and derive (T13-T16)", () => {
     expect(replacements.filter((r) => r === "were")).toHaveLength(0); // the model was->were fix was consumed by the local apply
   });
 
-  it("T16: undoing an applied fix derives back with zero dispatches and the fix shows again", () => {
+  it("undoing an applied fix derives back with zero dispatches and the fix shows again", () => {
     const session = new SentenceCheckSession();
     completeStandard(session);
     const after = STANDARD.replace("She go ", "She goes ");

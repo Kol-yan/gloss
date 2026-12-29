@@ -1246,7 +1246,7 @@ test("shows one plain message on Learning when cloud checks are switched off", a
   expectNoExternalRequests(instance);
 });
 
-// Wave 37 task E regression coverage: the card keeps the way to the other
+// The card keeps the way to the other
 // suggestions, dismiss is separate from closing, the g button carries a count
 // badge while suggestions are open, and a dismissed suggestion can be restored.
 

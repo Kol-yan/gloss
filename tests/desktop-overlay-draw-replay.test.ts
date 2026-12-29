@@ -290,7 +290,7 @@ fn main() {
 }
 
 it.runIf(HAS_RUSTC)("denied native draw reconciles reader visibility", () => {
-  const dir = mkdtempSync(join(tmpdir(), "gloss-wave80-F-draw-"));
+  const dir = mkdtempSync(join(tmpdir(), "gloss-draw-"));
   try {
     const source = shellRuntime();
     const replay = join(dir, "replay.rs");

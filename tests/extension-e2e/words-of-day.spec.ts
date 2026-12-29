@@ -37,7 +37,7 @@ let screenshotDirectory = "";
 let instance: Harness | null = null;
 
 async function buildDiagnosticPackage(): Promise<{ parent: string; diagnostic: string }> {
-  const parent = await mkdtemp(path.join(tmpdir(), "gloss-wave12-words-package-"));
+  const parent = await mkdtemp(path.join(tmpdir(), "gloss-words-package-"));
   const production = path.join(parent, "production");
   const diagnostic = path.join(parent, "diagnostic-open-roots");
   try {
@@ -160,7 +160,7 @@ test.beforeAll(async () => {
   diagnosticPackage = built.diagnostic;
   screenshotDirectory = process.env.GLOSS_WAVE12_SHOTS?.trim()
     ? path.resolve(process.env.GLOSS_WAVE12_SHOTS)
-    : await mkdtemp(path.join(tmpdir(), "gloss-wave12-words-shots-"));
+    : await mkdtemp(path.join(tmpdir(), "gloss-words-shots-"));
   await mkdir(screenshotDirectory, { recursive: true });
 });
 
@@ -415,7 +415,7 @@ test("keeps the own-use checkmark clear of the next letter without changing the 
 test("measures actual keyboard input time with the feature and a baseline control", async () => {
   const samples: Record<string, number[]> = { with: [], without: [] };
   const baselinePath = process.env.GLOSS_WAVE12_BASELINE_EXTENSION?.trim();
-  const emptyExtension = baselinePath ? "" : await mkdtemp(path.join(tmpdir(), "gloss-wave12-empty-extension-"));
+  const emptyExtension = baselinePath ? "" : await mkdtemp(path.join(tmpdir(), "gloss-empty-extension-"));
   const extensionPath = baselinePath ? path.resolve(baselinePath) : path.join(emptyExtension, "extension");
   if (!baselinePath) {
     await mkdir(extensionPath, { recursive: true });

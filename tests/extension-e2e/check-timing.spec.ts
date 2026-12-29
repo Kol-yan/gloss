@@ -10,8 +10,7 @@ import { connectionAnswered, HANG_MS, stopExtensionClock, waitForWritingChecks }
 
 const runFile = promisify(execFile);
 
-// Wave 109 task B timing scenarios at the extension boundary (D-plan T9 and
-// the T5 shape): a focus-only activation sends one memory-only lookup and
+// Timing at the extension boundary: a focus-only activation sends one memory-only lookup and
 // never a model check; a trusted edit arms the dispatch pause.
 // The test moves the extension's clock by hand, so a pause never ends because a
 // computer is slow.
@@ -79,7 +78,7 @@ test.describe("extension check timing on the virtual clock", () => {
     instance = null;
   });
 
-  test("T9: cold focus sends nothing from a filled-in field, and an edit sends only the changed sentence, once", async () => {
+  test("cold focus sends nothing from a filled-in field, and an edit sends only the changed sentence, once", async () => {
     test.setTimeout(HANG_MS * 2);
     const words = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"];
     const sentences = words.map((word) => `We saw ${word} birds near the lake.`);
@@ -149,7 +148,7 @@ test.describe("extension check timing on the virtual clock", () => {
     expect(modelRequests(instance!).length).toBe(1);
   });
 
-  test("T23: the same text typed in a second field and a second tab sends no further proofread HTTP", async () => {
+  test("the same text typed in a second field and a second tab sends no further proofread HTTP", async () => {
     test.setTimeout(HANG_MS * 2);
     const standard = "The aquarium opens tomorrow. We can book seats online.";
     const source = "tomorrow";

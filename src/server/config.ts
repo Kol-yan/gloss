@@ -58,7 +58,7 @@ const EnvSchema = z.object({
     z.url({ protocol: /^https?$/ }).default("http://localhost:3000"),
   ),
   GLOSSY_MODEL_MOCK: z.preprocess(blankAsUndefined, z.stringbool().default(false)),
-  GLOSS_LOCAL_GUEST_ACCESS: z.preprocess(blankAsUndefined, z.stringbool().default(false)),
+  GLOSS_LOCAL_GUEST_ACCESS: z.preprocess(blankAsUndefined, z.stringbool().optional()),
   // Addresses of model servers this server may call for its learners, separated
   // by commas. Empty means none: no visitor can reach the inner network.
   GLOSS_LOCAL_MODEL_ADDRESSES: z.preprocess(blankAsUndefined, z.string().optional().transform((value, context) => {
@@ -92,8 +92,8 @@ export interface AppConfig {
   databasePath: string;
   // Base URL without a trailing slash.
   publicUrl: string;
-  // Explicit opt-in to sign in without a key on a loopback public URL, for a
-  // copy run from source.
+  // Sign in without a key on a loopback public URL, for a copy run from source.
+  // On in `npm run dev`; a production build has to ask for it.
   localSignIn: boolean;
   // The desktop app's private, single-computer server mode. It has one stable
   // learner, and only the app signs a browser in.
@@ -174,7 +174,7 @@ export function loadConfig(env: Record<string, string | undefined>): AppConfig {
     practiceOutputMaxCostMicros: v.PRACTICE_OUTPUT_MAX_COST_MICROS,
     databasePath: v.GLOSSY_DATABASE_PATH,
     publicUrl: v.GLOSSY_PUBLIC_URL.replace(/\/+$/, ""),
-    localSignIn: v.GLOSS_LOCAL_GUEST_ACCESS,
+    localSignIn: v.GLOSS_LOCAL_GUEST_ACCESS ?? env.NODE_ENV === "development",
     embeddedLocalMode: v.GLOSSY_EMBEDDED_LOCAL_MODE,
     localModelAddresses: v.GLOSS_LOCAL_MODEL_ADDRESSES,
     modelMock: v.GLOSSY_MODEL_MOCK,

@@ -413,7 +413,7 @@ fn start_worker(app: &AppHandle, generation: u64, cancellation: Arc<AtomicBool>,
         return;
     }
 
-    // Capture the target before guest/session validation or any stream request.
+    // Capture the target before session validation or any stream request.
     let source_app = state.platform.focused_app();
     // The first launch has a field of gloss's own; it takes the words itself.
     let into_first_run = crate::first_run::takes_dictation(app);

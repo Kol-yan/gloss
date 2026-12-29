@@ -1,10 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { checkLocalText } from "../desktop/src/local-checker";
 
-// Diagnostic scenario for the Duet phrase "Yesterday I go to the store and
-// buy some milk." (the first sentence of the editor flow fixture): a
-// reproducible, runnable breakdown of what each engine does with it, so the
-// gap is measured instead of filtered by a one-off phrase rule.
+// What the check on the device does with "Yesterday I go to the store and buy
+// some milk.", so the gap is measured instead of filtered by a one-off phrase
+// rule.
 //
 // Offline (Harper via desktop/src/local-checker.ts), measured 2026-12-21:
 //   "Yesterday I go to the store and buy some milk." -> no suggestions.
@@ -13,9 +12,7 @@ import { checkLocalText } from "../desktop/src/local-checker";
 //   special-case filter for the phrase.
 //
 // AI ("Check with AI" / proofread): the expected category is "error" for
-// "go"/"buy" (past tense after "yesterday") — the dev-gallery fake in
-// src/features/editor/fixtures.ts (FLOW_FIXES flow-1a/flow-1b) encodes
-// exactly that expectation. A live provider run is not part of this test:
+// "go"/"buy" (past tense after "yesterday"). A live provider run is not part of this test:
 // it needs a configured key and network, and no percentage of caught errors
 // is promised from this single sentence.
 //
@@ -26,8 +23,8 @@ import { checkLocalText } from "../desktop/src/local-checker";
 //                          local checker does not offer)
 const PHRASE = "Yesterday I go to the store and buy some milk.";
 
-describe("W120 diagnostic: Yesterday I go...", () => {
-  it("offline engine finds nothing in the Duet phrase (documented gap, no phrase filter)", async () => {
+describe("What the device check finds in \"Yesterday I go...\"", () => {
+  it("offline engine finds nothing in the phrase (a known gap, no phrase filter)", async () => {
     const suggestions = await checkLocalText(PHRASE);
     expect(suggestions).toEqual([]);
   }, 60000);

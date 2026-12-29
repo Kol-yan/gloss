@@ -154,7 +154,7 @@ function viWaitForCalls(count: number) {
 // --- settings saves and the upgrade from build b7af8d8 -----------
 
 const SITE = "http://localhost:3000";
-const KEY_SECRET = "wave109 legacy fixture secret 0001";
+const KEY_SECRET = "legacy fixture secret 00000000001";
 const SENTENCE = "She go to school.";
 const MIGRATED_PROOFREAD = "[gloss] sentence memory migrated=3 role=proofread client=desktop";
 const goesFix = {
@@ -333,7 +333,7 @@ describe("model settings saves keep sentence answers", () => {
   useFixtureEnvironment();
 
   // T31: saves with identical values change nothing; a real change sends its check once.
-  it("T31: identical saves keep the answer and a real change makes exactly one call", async () => {
+  it("identical saves keep the answer and a real change makes exactly one call", async () => {
     const { learner, sessionToken } = createByokSession({ db: db() });
     sessionCookie = sessionToken;
     storeLegacyProviderKey(db(), learner.id);
@@ -393,8 +393,8 @@ describe("b7af8d8 sentence memory upgrade", () => {
     expect(memoryLines()).toEqual([MIGRATED_PROOFREAD]);
   }
 
-  // T37 base: the full replay from the step table in D-plan section 7, wave 1.
-  it("T37: a b7af8d8 database answers the standard text after the upgrade and keeps them through saves", async () => {
+  // The full replay.
+  it("a b7af8d8 database answers the standard text after the upgrade and keeps them through saves", async () => {
     const legacy = seedSettingsA(0);
     // (0) before the upgrade: the fixture carries the golden ids and context of build b7af8d8.
     expect(legacy.lastMigration).toBe("0039_sentence_results.sql");
@@ -435,7 +435,7 @@ describe("b7af8d8 sentence memory upgrade", () => {
     expect(sentenceRowCount(legacy.learnerId)).toBe(6);
   });
 
-  it("T37 a: a cache revision of 3 in the earlier row is upgraded the same way", async () => {
+  it("a cache revision of 3 in the earlier row is upgraded the same way", async () => {
     const legacy = seedLegacy({
       preferences: { json: LEGACY_PREFERENCES_A, cacheRevision: 3 },
       ctx: legacyProofreadContext("openrouter", "test/model-a", legacySettingsSnapshot(LEGACY_PREFERENCES_A, 3)),
@@ -444,7 +444,7 @@ describe("b7af8d8 sentence memory upgrade", () => {
     await expectReplayFromLegacyAnswers(legacy);
   });
 
-  it("T37 b: a hosted learner without a key upgrades its answers", async () => {
+  it("a hosted learner without a key upgrades its answers", async () => {
     const legacy = seedLegacy({
       funding: "hosted",
       storeKey: false,
@@ -455,7 +455,7 @@ describe("b7af8d8 sentence memory upgrade", () => {
     await expectReplayFromLegacyAnswers(legacy);
   });
 
-  it("T37 c: a BYOK learner without a preferences row upgrades its answers", async () => {
+  it("a BYOK learner without a preferences row upgrades its answers", async () => {
     const legacy = seedLegacy({
       ctx: legacyProofreadContext("openrouter", ENV.OPENROUTER_FAST_MODEL, ""),
       items: legacyStandardRows(),
@@ -465,7 +465,7 @@ describe("b7af8d8 sentence memory upgrade", () => {
   });
 
   // Variant e: the snapshot is frozen at the upgrade, so later saves do not hide the earlier answers.
-  it("T37 e: saves after the upgrade do not hide the answers frozen at the upgrade", async () => {
+  it("saves after the upgrade do not hide the answers frozen at the upgrade", async () => {
     const legacy = seedSettingsA(0);
     await restartEngine(legacy);
     await saveSettings(SETTINGS.B);
@@ -478,7 +478,7 @@ describe("b7af8d8 sentence memory upgrade", () => {
   });
 
   // Variant f: only the fallback differs, so the earlier answers stay for A and F sends its own check.
-  it("T37 f: a fallback-only change sends the check once and A still finds its answers", async () => {
+  it("a fallback-only change sends the check once and A still finds its answers", async () => {
     const legacy = seedSettingsA(0);
     await restartEngine(legacy);
     const frozen = db().prepare("SELECT * FROM sentence_memory_legacy WHERE learner_id = ?");
@@ -511,7 +511,7 @@ describe("b7af8d8 sentence memory upgrade", () => {
   });
 
   // Variant g: only dictation changes, and writing keeps its context, so the earlier answers apply.
-  it("T37 g: a change to another task keeps the writing answers", async () => {
+  it("a change to another task keeps the writing answers", async () => {
     const legacy = seedSettingsA(0);
     await restartEngine(legacy);
     await saveSettings(SETTINGS.D);
