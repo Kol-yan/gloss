@@ -294,9 +294,18 @@ const compact = createCompactWindow({
 // Sizes the compact window to its content; Rust keeps the compact width and
 // places it again off the caret line.
 function fitCompact() {
+  compactHost.classList.add("measure");
   const height = Math.ceil(compactHost.getBoundingClientRect().height);
+  compactHost.classList.remove("measure");
   void invoke("compact_fit", { height }).catch(() => undefined);
 }
+
+let measuredWidth = window.innerWidth;
+window.addEventListener("resize", () => {
+  if (window.innerWidth === measuredWidth) return;
+  measuredWidth = window.innerWidth;
+  requestAnimationFrame(fitWindow);
+});
 
 function leaveCompact() {
   compact.hide();

@@ -21,7 +21,6 @@
        button itself, or the browser drops the click when its target goes. */
     .widget > * { pointer-events: none; }
     .rail { position: fixed; z-index: 2147483647; max-height: calc(100vh - 24px); overflow: hidden auto; overscroll-behavior: contain; pointer-events: auto; }
-    .rail.is-list .gs-list { overflow: visible; }
   ` + (globalThis.GlossWriting?.SUGGESTION_UI_CSS ?? "");
 
   let host = null;
@@ -381,9 +380,13 @@
       widget.style.top = `${top}px`;
     }
     if (rail?.isConnected) {
-      rail.style.maxHeight = "";
-      const bounds = rail.getBoundingClientRect();
       const margin = 8;
+      const viewportMaxHeight = Math.max(0, Math.floor(window.innerHeight - margin * 2));
+      // The shared window's list rule inherits its maximum height. Set this
+      // host-owned limit before measuring so the side-of-field placement is
+      // bounded just like the above/below placements.
+      rail.style.maxHeight = `${viewportMaxHeight}px`;
+      const bounds = rail.getBoundingClientRect();
       const fieldBox = activeField.getBoundingClientRect();
       const gap = 8;
       // The badge stays visible while the window is open: the window keeps
@@ -406,7 +409,7 @@
       // screen).
       let left = fieldBox.right - bounds.width;
       let top;
-      let maxHeight = "";
+      let maxHeight = `${viewportMaxHeight}px`;
       const fitsBelow = roomBelow >= bounds.height;
       const fitsAbove = roomAbove >= bounds.height;
       if (fitsBelow || (!fitsAbove && roomBelow >= roomAbove && roomBelow >= minHeight)) {
@@ -424,7 +427,7 @@
       }
       left = Math.max(margin, Math.min(left, window.innerWidth - bounds.width - margin));
       rail.style.maxHeight = maxHeight;
-      top = Math.max(margin, Math.min(top, window.innerHeight - Math.min(bounds.height, maxHeight ? parseInt(maxHeight, 10) : bounds.height) - margin));
+      top = Math.max(margin, Math.min(top, window.innerHeight - Math.min(bounds.height, parseInt(maxHeight, 10)) - margin));
       rail.style.left = `${left}px`;
       rail.style.top = `${top}px`;
     }

@@ -419,9 +419,9 @@ describe("one look, no letter g in a square", () => {
       app: { windows: Array<Record<string, unknown>> };
     };
     const panel = config.app.windows.find((window) => window.label === "panel");
-    expect(panel).toMatchObject({ decorations: false, transparent: true, width: 440, minWidth: 360, minHeight: 150 });
+    expect(panel).toMatchObject({ decorations: false, transparent: true, width: 440, minWidth: 300, minHeight: 150 });
     expect(read("desktop/src/mac-surfaces.css")).toMatch(/body\.compact-mode \.head \{ display: none; \}/);
-    expect(read("desktop/src/mac-surfaces.css")).toMatch(/\.gs-window \{[^}]*max-height: 560px/);
+    expect(read("desktop/src/mac-surfaces.css")).toMatch(/\.gs-window \{[^}]*max-height: 100vh/);
     expect(read("desktop/src/mac-surfaces.css")).toMatch(/\.gs-card \{[^}]*max-height: 320px/);
   });
 });

@@ -195,8 +195,15 @@ fn same_rect(a: Rect, b: Rect) -> bool {
 /// caret line, the same fallbacks as the extension's `place` are tried in
 /// order: right of the caret line, left of it, below it, above it.
 pub fn compact_frame(badge: Rect, window_size: (f64, f64), caret: Rect, screen: Rect) -> Rect {
-    let (width, height) = window_size;
-    let mut frame = card_frame(badge, window_size, screen);
+    let (width, height) = bounded_size(window_size, screen);
+    let room_above = badge.y - GAP - (screen.y + MARGIN);
+    let room_below = screen.y + screen.height - MARGIN - (badge.y + badge.height + GAP);
+    // If the expanded list cannot fit on either side, keep its nearest
+    // edge at the badge and give the rest of the height to the scroll body.
+    // Very small gaps cannot hold the controls, so use the whole work area.
+    let room = room_above.max(room_below);
+    let height = if room >= 150.0 { height.min(room) } else { height };
+    let mut frame = card_frame(badge, (width, height), screen);
     if !overlaps(frame.x, frame.y, width, height, caret) {
         return frame;
     }
@@ -216,6 +223,22 @@ pub fn compact_frame(badge: Rect, window_size: (f64, f64), caret: Rect, screen: 
     frame.y = clamp(frame.y, screen.y + MARGIN, screen.y + screen.height - height - MARGIN);
     frame.x = clamp(frame.x, screen.x + MARGIN, screen.x + screen.width - width - MARGIN);
     frame
+}
+
+fn bounded_size((width, height): (f64, f64), screen: Rect) -> (f64, f64) {
+    (width.min((screen.width - MARGIN * 2.0).max(1.0)), height.min((screen.height - MARGIN * 2.0).max(1.0)))
+}
+
+/// Keep a floating panel's chosen top-left corner whenever its size permits.
+/// This also handles a drag toward a side Dock or to a smaller screen.
+pub fn floating_frame(origin: (f64, f64), size: (f64, f64), screen: Rect) -> Rect {
+    let (width, height) = bounded_size(size, screen);
+    Rect {
+        x: clamp(origin.0, screen.x + MARGIN, screen.x + screen.width - MARGIN - width),
+        y: clamp(origin.1, screen.y + MARGIN, screen.y + screen.height - MARGIN - height),
+        width,
+        height,
+    }
 }
 
 #[cfg(test)]
@@ -297,6 +320,38 @@ mod tests {
         let caret = Rect { x: 200.0, y: 700.0, width: 300.0, height: 18.0 };
         let plain = card_frame(badge, (260.0, 150.0), screen());
         assert_eq!(compact_frame(badge, (260.0, 150.0), caret, screen()), plain);
+    }
+
+    #[test]
+    fn long_list_uses_the_available_side_of_the_badge_on_a_small_screen() {
+        let usable = Rect { x: -492.0, y: 25.0, width: 470.0, height: 380.0 };
+        let badge = Rect { x: -58.0, y: 320.0, width: 28.0, height: 28.0 };
+        let collapsed = compact_frame(badge, (300.0, 40.0), badge, usable);
+        let expanded = compact_frame(badge, (300.0, 560.0), badge, usable);
+
+        assert_eq!(collapsed.y, badge.y + badge.height + GAP);
+        assert!(fits(expanded.x, expanded.y, expanded.width, expanded.height, usable));
+        assert_eq!(expanded.y + expanded.height + GAP, badge.y);
+        assert_eq!(compact_frame(badge, (300.0, 40.0), badge, usable), collapsed);
+    }
+
+    #[test]
+    fn a_dragged_list_keeps_its_chosen_corner_and_recovers_it_on_collapse() {
+        for usable in [
+            Rect { x: 0.0, y: 24.0, width: 1000.0, height: 620.0 },
+            Rect { x: 82.0, y: 24.0, width: 918.0, height: 676.0 },
+            Rect { x: 0.0, y: 24.0, width: 918.0, height: 676.0 },
+            Rect { x: 0.0, y: 24.0, width: 1000.0, height: 676.0 },
+        ] {
+            let origin = (usable.x + 16.0, usable.y + usable.height - 180.0);
+            let expanded = floating_frame(origin, (300.0, 560.0), usable);
+            assert_eq!(expanded.x, origin.0);
+            assert_eq!(expanded.y + expanded.height + MARGIN, usable.y + usable.height);
+            let collapsed = floating_frame(origin, (300.0, 150.0), usable);
+            assert_eq!((collapsed.x, collapsed.y), origin);
+            assert!(fits(expanded.x, expanded.y, expanded.width, expanded.height, usable));
+            assert!(fits(collapsed.x, collapsed.y, collapsed.width, collapsed.height, usable));
+        }
     }
 
     #[test]

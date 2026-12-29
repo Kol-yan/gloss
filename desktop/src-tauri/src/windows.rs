@@ -454,6 +454,7 @@ pub enum PanelFocus {
 /// then focus; no activation policy or settings change rides along.
 pub fn show_panel(app: &AppHandle, focus: PanelFocus) {
     let Some(window) = app.get_webview_window(PANEL) else { return };
+    *crate::state::lock(&COMPACT_PLACEMENT) = None;
     if !window.is_visible().unwrap_or(false)
         && let Some(position) = position_near_pointer(app)
     {
@@ -508,22 +509,23 @@ fn order_panel_with_focus(window: &tauri::WebviewWindow, browser_notice: Option<
 /// Resizes the panel to the height its content needs (in logical pixels) and
 /// keeps it on screen.
 pub fn fit_panel(app: &AppHandle, height: f64) {
-    let Some(window) = app.get_webview_window(PANEL) else { return };
-    let height = height.clamp(PANEL_MIN_HEIGHT, PANEL_MAX_HEIGHT);
-    if window.set_size(LogicalSize::new(PANEL_WIDTH, height)).is_err() {
-        return;
-    }
-    let (Ok(position), Ok(size), Ok(Some(monitor))) =
-        (window.outer_position(), window.outer_size(), window.current_monitor())
-    else {
-        return;
-    };
-    let area = monitor.work_area();
-    let bottom = area.position.y + area.size.height as i32;
-    if position.y + size.height as i32 > bottom {
-        let y = (bottom - size.height as i32).max(area.position.y);
-        let _ = window.set_position(PhysicalPosition::new(position.x, y));
-    }
+    let owner = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if crate::state::lock(&COMPACT_PLACEMENT).is_some() {
+            return;
+        }
+        let Some(window) = owner.get_webview_window(PANEL) else { return };
+        let Some(current) = window_frame(&window) else { return };
+        let Some(area) = panel_work_area(&window, current) else { return };
+        let frame = crate::auto_check::place::floating_frame(
+            (current.x, current.y),
+            (PANEL_WIDTH, compact_height(height)),
+            area,
+        );
+        if frame != current {
+            set_window_frame(&window, frame);
+        }
+    });
 }
 
 /// Shows the dictation island on the source field's monitor. Pointer position
@@ -996,6 +998,7 @@ pub(crate) fn log_window_show(was_visible: bool, visible: bool, surface: &str, s
 }
 
 pub fn hide_panel<R: Runtime>(app: &AppHandle<R>, reason: impl Into<HideReason>) {
+    *crate::state::lock(&COMPACT_PLACEMENT) = None;
     if let Some(window) = app.get_webview_window(PANEL) {
         log_window_hide(window.is_visible().unwrap_or(false), "panel", reason);
         let _ = window.hide();
@@ -1104,7 +1107,7 @@ pub(crate) fn show_card(
     // screen and the card's largest height; later fits keep that side.
     let side = crate::auto_check::place::card_side(word, CARD_MAX_HEIGHT, screen);
     let frame = crate::auto_check::place::card_frame_on_side(word, (CARD_WIDTH, CARD_MIN_HEIGHT), side, screen);
-    let Some(frame) = set_card_frame(&window, frame) else { return };
+    let Some(frame) = set_window_frame(&window, frame) else { return };
     *crate::state::lock(&CARD_PLACEMENT) = Some(CardPlacement { word, screen, side, frame });
     let _ = app.emit_to(CARD, "card-view", view_json.to_owned());
     show_floating_without_activation_logged(app, CARD, Some((show, None)));
@@ -1131,23 +1134,33 @@ pub fn badge_dot_at(left: f64, top: f64) -> (f64, f64, f64, f64) {
     (left + (BADGE_SIZE.0 - BADGE_DOT) / 2.0, top + (BADGE_SIZE.1 - BADGE_DOT) / 2.0, BADGE_DOT, BADGE_DOT)
 }
 
-/// Where the compact window was last anchored, so a window that grows to fit
-/// its content is placed again by the same rule (the compact window keeps off
-/// the caret line).
-static COMPACT_ANCHOR: std::sync::Mutex<Option<(Rect, Rect, Rect)>> = std::sync::Mutex::new(None);
-/// Where gloss last put the compact window. A window found elsewhere was
-/// dragged by the person and stays there until it opens again.
-static COMPACT_PLACED: std::sync::Mutex<Option<(f64, f64)>> = std::sync::Mutex::new(None);
+#[derive(Clone, Copy)]
+struct CompactPlacement {
+    badge: Rect,
+    caret: Rect,
+    screen: Rect,
+    content_height: f64,
+    frame: Rect,
+    /// Remember the user's corner even when the list temporarily pushes it up.
+    dragged: Option<Rect>,
+}
+
+static COMPACT_PLACEMENT: std::sync::Mutex<Option<CompactPlacement>> = std::sync::Mutex::new(None);
 
 fn moved_by_person(placed: Option<(f64, f64)>, now: Option<(f64, f64)>) -> bool {
     const SLACK: f64 = 2.0;
     matches!((placed, now), (Some(a), Some(b)) if (a.0 - b.0).abs() > SLACK || (a.1 - b.1).abs() > SLACK)
 }
 
-fn logical_position(window: &tauri::WebviewWindow) -> Option<(f64, f64)> {
-    let scale = window.scale_factor().ok()?;
-    let at = window.outer_position().ok()?.to_logical::<f64>(scale);
-    Some((at.x, at.y))
+fn panel_work_area(window: &tauri::WebviewWindow, anchor: Rect) -> Option<Rect> {
+    usable_screen(anchor).or_else(|| {
+        let monitor = window.current_monitor().ok()??;
+        let scale = monitor.scale_factor();
+        let area = monitor.work_area();
+        let origin = area.position.to_logical::<f64>(scale);
+        let size = area.size.to_logical::<f64>(scale);
+        Some(Rect { x: origin.x, y: origin.y, width: size.width, height: size.height })
+    })
 }
 
 /// The hover card's placement while it is up: its anchor word and screen,
@@ -1190,7 +1203,30 @@ fn usable_screen(_anchor: Rect) -> Option<Rect> {
 }
 
 #[cfg(target_os = "macos")]
-fn set_card_frame(window: &tauri::WebviewWindow, frame: Rect) -> Option<Rect> {
+fn window_frame(window: &tauri::WebviewWindow) -> Option<Rect> {
+    objc2::MainThreadMarker::new()?;
+    let ptr = window.ns_window().ok()?;
+    // SAFETY: Tauri owns the live window and this runs on the main thread.
+    let native = unsafe { &*ptr.cast::<objc2_app_kit::NSWindow>() };
+    let actual = native.frame();
+    Some(Rect {
+        x: actual.origin.x,
+        y: crate::platform::text_geometry::main_screen_height() - actual.origin.y - actual.size.height,
+        width: actual.size.width,
+        height: actual.size.height,
+    })
+}
+
+#[cfg(not(target_os = "macos"))]
+fn window_frame(window: &tauri::WebviewWindow) -> Option<Rect> {
+    let scale = window.scale_factor().ok()?;
+    let at = window.outer_position().ok()?.to_logical::<f64>(scale);
+    let size = window.outer_size().ok()?.to_logical::<f64>(scale);
+    Some(Rect { x: at.x, y: at.y, width: size.width, height: size.height })
+}
+
+#[cfg(target_os = "macos")]
+fn set_window_frame(window: &tauri::WebviewWindow, frame: Rect) -> Option<Rect> {
     objc2::MainThreadMarker::new()?;
     let ptr = window.ns_window().ok()?;
     let height = crate::platform::text_geometry::main_screen_height();
@@ -1200,19 +1236,12 @@ fn set_card_frame(window: &tauri::WebviewWindow, frame: Rect) -> Option<Rect> {
         objc2_foundation::NSSize::new(rect.width, rect.height),
     );
     // SAFETY: Tauri owns the live window and this runs on the main thread.
-    let window = unsafe { &*ptr.cast::<objc2_app_kit::NSWindow>() };
-    window.setFrame_display(native, true);
-    let actual = window.frame();
-    Some(Rect {
-        x: actual.origin.x,
-        y: height - actual.origin.y - actual.size.height,
-        width: actual.size.width,
-        height: actual.size.height,
-    })
+    unsafe { &*ptr.cast::<objc2_app_kit::NSWindow>() }.setFrame_display(native, true);
+    window_frame(window)
 }
 
 #[cfg(not(target_os = "macos"))]
-fn set_card_frame(window: &tauri::WebviewWindow, frame: Rect) -> Option<Rect> {
+fn set_window_frame(window: &tauri::WebviewWindow, frame: Rect) -> Option<Rect> {
     window.set_size(LogicalSize::new(frame.width, frame.height)).ok()?;
     place_window_at_logical(window, frame.x, frame.y);
     Some(frame)
@@ -1244,7 +1273,7 @@ fn fit_card_on_main(app: &AppHandle, content: f64) {
     if height == current.frame.height {
         return;
     }
-    if let Some(frame) = set_card_frame(&window, frame) {
+    if let Some(frame) = set_window_frame(&window, frame) {
         *crate::state::lock(&CARD_PLACEMENT) = Some(CardPlacement { frame, ..current });
     }
 }
@@ -1252,16 +1281,41 @@ fn fit_card_on_main(app: &AppHandle, content: f64) {
 /// Resizes the compact window (or the full list it grew into) to its
 /// content, at the compact width, and places it again off the caret line.
 pub fn fit_compact(app: &AppHandle, content: f64) {
+    let owner = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let Some(mut placed) = *crate::state::lock(&COMPACT_PLACEMENT) else { return };
+        placed.content_height = compact_height(content);
+        update_compact_frame(&owner, placed);
+    });
+}
+
+fn update_compact_frame(app: &AppHandle, mut placed: CompactPlacement) {
+    use crate::auto_check::place::{compact_frame, floating_frame};
     let Some(window) = app.get_webview_window(PANEL) else { return };
-    let height = compact_height(content);
-    let dragged = moved_by_person(*crate::state::lock(&COMPACT_PLACED), logical_position(&window));
-    let _ = window.set_size(LogicalSize::new(COMPACT_WIDTH, height));
-    if let Some((badge, caret, screen)) = *crate::state::lock(&COMPACT_ANCHOR) {
-        let frame = crate::auto_check::place::compact_frame(badge, (COMPACT_WIDTH, height), caret, screen);
-        if !dragged {
-            place_window_at_logical(&window, frame.x, frame.y);
-            *crate::state::lock(&COMPACT_PLACED) = logical_position(&window);
+    let Some(current) = window_frame(&window) else { return };
+    if moved_by_person(Some((placed.frame.x, placed.frame.y)), Some((current.x, current.y))) {
+        placed.dragged = Some(current);
+    }
+    let size = (COMPACT_WIDTH, placed.content_height);
+    let frame = match placed.dragged {
+        Some(anchor) => {
+            let screen = panel_work_area(&window, anchor).unwrap_or(placed.screen);
+            floating_frame((anchor.x, anchor.y), size, screen)
         }
+        None => {
+            let screen = usable_screen(placed.badge).unwrap_or(placed.screen);
+            compact_frame(placed.badge, size, placed.caret, screen)
+        }
+    };
+    if frame != current {
+        let Some(actual) = set_window_frame(&window, frame) else { return };
+        placed.frame = actual;
+    } else {
+        placed.frame = current;
+    }
+    let mut active = crate::state::lock(&COMPACT_PLACEMENT);
+    if active.is_some() {
+        *active = Some(placed);
     }
 }
 
@@ -1282,13 +1336,12 @@ pub fn show_compact(
     let Some(window) = app.get_webview_window(PANEL) else { return };
     let rect =
         |t: (f64, f64, f64, f64)| crate::auto_check::underlines::Rect { x: t.0, y: t.1, width: t.2, height: t.3 };
-    let (badge, caret, screen) = (rect(badge), rect(caret), rect(screen));
+    let (badge, caret, screen) = (native_badge(app).unwrap_or_else(|| rect(badge)), rect(caret), rect(screen));
     let screen = usable_screen(badge).unwrap_or(screen);
-    *crate::state::lock(&COMPACT_ANCHOR) = Some((badge, caret, screen));
     let frame = crate::auto_check::place::compact_frame(badge, (COMPACT_WIDTH, PANEL_MIN_HEIGHT), caret, screen);
-    let _ = window.set_size(LogicalSize::new(COMPACT_WIDTH, PANEL_MIN_HEIGHT));
-    place_window_at_logical(&window, frame.x, frame.y);
-    *crate::state::lock(&COMPACT_PLACED) = logical_position(&window);
+    let Some(frame) = set_window_frame(&window, frame) else { return };
+    *crate::state::lock(&COMPACT_PLACEMENT) =
+        Some(CompactPlacement { badge, caret, screen, content_height: PANEL_MIN_HEIGHT, frame, dragged: None });
     let _ = app.emit_to(PANEL, "compact-view", view_json.to_owned());
     show_floating_without_activation(app, PANEL);
 }
@@ -1302,21 +1355,17 @@ pub fn move_compact(
     caret: (f64, f64, f64, f64),
     screen: (f64, f64, f64, f64),
 ) {
-    let Some(window) = app.get_webview_window(PANEL) else { return };
+    let Some(placed) = *crate::state::lock(&COMPACT_PLACEMENT) else { return };
     let rect =
         |t: (f64, f64, f64, f64)| crate::auto_check::underlines::Rect { x: t.0, y: t.1, width: t.2, height: t.3 };
-    let (badge, caret, screen) = (rect(badge), rect(caret), rect(screen));
-    let screen = usable_screen(badge).unwrap_or(screen);
-    let dragged = moved_by_person(*crate::state::lock(&COMPACT_PLACED), logical_position(&window));
-    *crate::state::lock(&COMPACT_ANCHOR) = Some((badge, caret, screen));
-    if dragged {
-        return;
-    }
-    let (Ok(scale), Ok(size)) = (window.scale_factor(), window.outer_size()) else { return };
-    let height = size.to_logical::<f64>(scale).height;
-    let frame = crate::auto_check::place::compact_frame(badge, (COMPACT_WIDTH, height), caret, screen);
-    place_window_at_logical(&window, frame.x, frame.y);
-    *crate::state::lock(&COMPACT_PLACED) = logical_position(&window);
+    let (badge, caret, screen) = (native_badge(app).unwrap_or_else(|| rect(badge)), rect(caret), rect(screen));
+    update_compact_frame(app, CompactPlacement { badge, caret, screen, ..placed });
+}
+
+fn native_badge(app: &AppHandle) -> Option<Rect> {
+    let frame = window_frame(&app.get_webview_window(BADGE)?)?;
+    let (x, y, width, height) = badge_dot_at(frame.x, frame.y);
+    Some(Rect { x, y, width, height })
 }
 
 pub fn hide_card(app: &AppHandle, reason: impl Into<HideReason>) {
@@ -1362,6 +1411,7 @@ pub fn set_badge_tip(app: &AppHandle, show: bool) {
     let _ = window.set_position(Position::Logical(LogicalPosition::new(left, top)));
 }
 
+#[cfg(not(target_os = "macos"))]
 fn place_window_at_logical(window: &tauri::WebviewWindow, x: f64, y: f64) {
     // Position is in logical pixels; Tauri converts using the monitor scale.
     let _ = window.set_position(Position::Logical(LogicalPosition::new(x, y)));
@@ -1583,7 +1633,7 @@ fn browser_allows_window_order(window: &tauri::WebviewWindow, label: &str) -> bo
     if label == PANEL && crate::check::panel_source_owned(&state) {
         return false;
     }
-    let automatic = label != PANEL || crate::state::lock(&COMPACT_ANCHOR).is_some();
+    let automatic = label != PANEL || crate::state::lock(&COMPACT_PLACEMENT).is_some();
     !automatic
         || (!state.platform.focused_app().is_some_and(|app| state.platform.writing_app_owned(app))
             && !crate::auto_check::runtime::last_field_app_owned(state.platform.as_ref()))

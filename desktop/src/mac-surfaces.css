@@ -48,4 +48,7 @@ body.compact-mode .frame { background: transparent; border: 0; }
 body.compact-mode .content { padding: 0; gap: 0; overflow: visible; }
 body.compact-mode .actions { display: none; }
 body.compact-mode .gs-head { cursor: grab; user-select: none; -webkit-user-select: none; }
-body.compact-mode .gs-window { width: 100vw; max-height: 560px; overflow-y: auto; box-shadow: none; }
+body.compact-mode .gs-window { width: 100vw; max-height: 100vh; overflow-y: auto; box-shadow: none; }
+body.compact-mode .gs-window.is-list { overflow: hidden; }
+body.compact-mode .gs-window.is-list > :not(.gs-list) { flex-shrink: 0; }
+body.compact-mode .gs-window.measure { max-height: none; }
