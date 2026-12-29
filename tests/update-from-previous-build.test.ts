@@ -3,16 +3,22 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { createEmbeddedLocalSession } from "@/server/auth/embedded-local-session";
 import type { Learner } from "@/server/auth/sessions";
+import { getConfig } from "@/server/config";
 import { closeDb, defaultMigrationsDir, getDb } from "@/server/db";
 import { listGrammarPoints } from "@/server/grammar/mistakes";
 import { hasCompletedOnboarding } from "@/server/learning/onboarding/completion";
 import { learnerLevel } from "@/server/learning/onboarding/word-check";
 import { listWords } from "@/server/learning/words";
-import { listStoredKeys } from "@/server/models/key-store";
-import { readModelPreferences } from "@/server/models/settings";
+import { providerAccessForRequest } from "@/server/models/access";
+import { listStoredKeys, saveProviderKey } from "@/server/models/key-store";
+import { readModelPreferences, saveModelPreferences } from "@/server/models/settings";
 import { readCheckLanguages } from "@/server/proofread/check-languages";
+import { proofread } from "@/server/proofread/service";
 import { SERVER_VERSION } from "@/server/version";
+import { proofreadReply } from "./server/helpers/app";
+import { TEST_BYOK_KEY } from "./server/helpers/budgeted-model-call";
 
 // A database written by the previous build itself (see previous-build/record.ts),
 // updated the way the Mac app does it: this build opens the file.
@@ -36,6 +42,7 @@ beforeEach(() => {
 afterEach(() => {
   closeDb();
   vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
   rmSync(dir, { recursive: true, force: true });
 });
 
@@ -56,6 +63,13 @@ const HISTORY: [string, string][] = [
   ["learners", "id, display_name, level, translation_language, check_languages, onboarding_completed_at"],
   ["fix_decisions", "decision_key, revision, created_at"],
   ["sessions", "token_hash, learner_id, expires_at"],
+  // Features that are gone. What a person did with them stays.
+  ["practice_tasks", "id, expression_id, kind, situation"],
+  ["attempts", "id, task_id, status, answer, raw_transcript, audio_seconds"],
+  ["evaluations", "attempt_id, verdict, message"],
+  ["detect_runs", "id, status, created_at"],
+  ["invites", "token_hash, label, quota_profile, uses"],
+  ["invite_redemptions", "token_hash, learner_id"],
 ];
 
 it("keeps settings, words, practice history and keys when this build opens the previous build's data", () => {
@@ -84,11 +98,31 @@ it("keeps settings, words, practice history and keys when this build opens the p
   const words = listWords(learner, { now: NOW }).words;
   expect(Object.fromEntries(words.map((word) => [word.expression.text, [word.expression.meaning, word.status]]))).toEqual({
     "break the ice": ["start a friendly talk", "learning"],
-    // "I use it" in practice counts since migration 0046.
     "by and large": ["in general", "ready"],
   });
   expect(listWords(learner, { now: NOW }, { search: "", sort: "recent", status: "hidden" }).words.map((word) => word.expression.text)).toEqual(["touch base"]);
   expect(listGrammarPoints(learner)).toHaveLength(1);
+});
+
+it("goes on working with the previous build's data: same learner, a check, and its use counted", async () => {
+  const db = getDb();
+  const before = String(db.prepare("SELECT id FROM learners").get()?.id);
+  const { learner } = createEmbeddedLocalSession({ config: getConfig() });
+  expect(learner.id).toBe(before);
+  expect(db.prepare("SELECT COUNT(*) AS n FROM learners").get()).toEqual({ n: 1 });
+
+  // The Mac app hands over the keys at every start.
+  saveProviderKey(learner.id, "openrouter", TEST_BYOK_KEY, {}, { db, embeddedLocalMode: true });
+  const models = readModelPreferences(learner.id);
+  models.tasks.writing = { primary: { provider: "openrouter", model: "openai/gpt-oss-120b" } };
+  saveModelPreferences(learner.id, models, { db });
+  const fetchMock = vi.fn(async () => proofreadReply([{ sentence_index: 0, corrected: "She went home yesterday.", changes: [] }]));
+  vi.stubGlobal("fetch", fetchMock);
+  const answer = await proofread(learner, { requestId: crypto.randomUUID(), text: "She go home yesterday." },
+    { providerAccess: providerAccessForRequest(learner, new Request("http://127.0.0.1:43180/api/proofread")) });
+  expect(answer.suggestions).toMatchObject([{ original: "go", replacement: "went" }]);
+  expect(fetchMock).toHaveBeenCalledOnce();
+  expect(db.prepare("SELECT status FROM usage_reservations").all()).toEqual([{ status: "settled" }]);
 });
 
 it("copies the data before the update, and the copy opens as it was", () => {

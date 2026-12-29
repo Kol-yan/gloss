@@ -4,51 +4,60 @@ CREATE TABLE schema_migrations (
        name       TEXT PRIMARY KEY,
        applied_at TEXT NOT NULL
      ) STRICT;
-INSERT INTO schema_migrations VALUES('0001_init.sql','2026-12-24T08:34:17.921Z');
-INSERT INTO schema_migrations VALUES('0002_practice.sql','2026-12-24T08:34:17.922Z');
-INSERT INTO schema_migrations VALUES('0003_stale_work.sql','2026-12-24T08:34:17.922Z');
-INSERT INTO schema_migrations VALUES('0004_task_generation_claims.sql','2026-12-24T08:34:17.922Z');
-INSERT INTO schema_migrations VALUES('0005_byok_funding.sql','2026-12-24T08:34:17.922Z');
-INSERT INTO schema_migrations VALUES('0006_word_pronunciation.sql','2026-12-24T08:34:17.923Z');
-INSERT INTO schema_migrations VALUES('0007_check_run_routing.sql','2026-12-24T08:34:17.923Z');
-INSERT INTO schema_migrations VALUES('0008_sentence_detection.sql','2026-12-24T08:34:17.924Z');
-INSERT INTO schema_migrations VALUES('0009_writing_evidence.sql','2026-12-24T08:34:17.925Z');
-INSERT INTO schema_migrations VALUES('0010_word_engine.sql','2026-12-24T08:34:17.925Z');
-INSERT INTO schema_migrations VALUES('0011_word_real_use.sql','2026-12-24T08:34:17.926Z');
-INSERT INTO schema_migrations VALUES('0012_onboarding_level.sql','2026-12-24T08:34:17.926Z');
-INSERT INTO schema_migrations VALUES('0013_practice_word_progress.sql','2026-12-24T08:34:17.926Z');
-INSERT INTO schema_migrations VALUES('0014_practice_exercise_pool.sql','2026-12-24T08:34:17.927Z');
-INSERT INTO schema_migrations VALUES('0015_practice_sessions.sql','2026-12-24T08:34:17.927Z');
-INSERT INTO schema_migrations VALUES('0016_guest_access.sql','2026-12-24T08:34:17.928Z');
-INSERT INTO schema_migrations VALUES('0017_budget_hardening.sql','2026-12-24T08:34:17.929Z');
-INSERT INTO schema_migrations VALUES('0018_onboarding_completion.sql','2026-12-24T08:34:17.929Z');
-INSERT INTO schema_migrations VALUES('0019_guest_enrollment_source.sql','2026-12-24T08:34:17.929Z');
-INSERT INTO schema_migrations VALUES('0020_speech_evidence.sql','2026-12-24T08:34:17.930Z');
-INSERT INTO schema_migrations VALUES('0021_practice_pedagogy.sql','2026-12-24T08:34:17.933Z');
-INSERT INTO schema_migrations VALUES('0022_practice_output_claims.sql','2026-12-24T08:34:17.933Z');
-INSERT INTO schema_migrations VALUES('0023_practice_translations.sql','2026-12-24T08:34:17.933Z');
-INSERT INTO schema_migrations VALUES('0024_capture_sentence.sql','2026-12-24T08:34:17.934Z');
-INSERT INTO schema_migrations VALUES('0025_words_of_the_day.sql','2026-12-24T08:34:17.934Z');
-INSERT INTO schema_migrations VALUES('0026_spoken_word_use.sql','2026-12-24T08:34:17.935Z');
-INSERT INTO schema_migrations VALUES('0027_learning_event_journal.sql','2026-12-24T08:34:17.942Z');
-INSERT INTO schema_migrations VALUES('0028_model_preferences.sql','2026-12-24T08:34:17.944Z');
-INSERT INTO schema_migrations VALUES('0029_provider_keys.sql','2026-12-24T08:34:17.945Z');
-INSERT INTO schema_migrations VALUES('0030_local_quota_profile.sql','2026-12-24T08:34:17.947Z');
-INSERT INTO schema_migrations VALUES('0031_app_learning_events.sql','2026-12-24T08:34:17.949Z');
-INSERT INTO schema_migrations VALUES('0032_learning_journal_per_learner_identity.sql','2026-12-24T08:34:17.951Z');
-INSERT INTO schema_migrations VALUES('0033_usage_counter_unpriced_requests.sql','2026-12-24T08:34:17.952Z');
-INSERT INTO schema_migrations VALUES('0034_embedded_provider_keys.sql','2026-12-24T08:34:17.954Z');
-INSERT INTO schema_migrations VALUES('0035_word_move_undo.sql','2026-12-24T08:34:17.954Z');
-INSERT INTO schema_migrations VALUES('0036_grammar_points.sql','2026-12-24T08:34:17.954Z');
-INSERT INTO schema_migrations VALUES('0037_model_usage_roles.sql','2026-12-24T08:34:17.956Z');
-INSERT INTO schema_migrations VALUES('0038_text_erasure.sql','2026-12-24T08:34:17.958Z');
-INSERT INTO schema_migrations VALUES('0039_sentence_results.sql','2026-12-24T08:34:17.961Z');
-INSERT INTO schema_migrations VALUES('0040_sentence_key_upgrade.sql','2026-12-24T08:34:17.962Z');
-INSERT INTO schema_migrations VALUES('0041_sentence_facts.sql','2026-12-24T08:34:17.962Z');
-INSERT INTO schema_migrations VALUES('0042_fix_decisions.sql','2026-12-24T08:34:17.963Z');
-INSERT INTO schema_migrations VALUES('0043_practice_exercise_sense_context.sql','2026-12-24T08:34:17.964Z');
-INSERT INTO schema_migrations VALUES('0044_practice_quota.sql','2026-12-24T08:34:17.966Z');
-INSERT INTO schema_migrations VALUES('0045_check_languages.sql','2026-12-24T08:34:17.967Z');
+INSERT INTO schema_migrations VALUES('0001_init.sql','2026-12-29T20:57:27.526Z');
+INSERT INTO schema_migrations VALUES('0002_practice.sql','2026-12-29T20:57:27.527Z');
+INSERT INTO schema_migrations VALUES('0003_stale_work.sql','2026-12-29T20:57:27.527Z');
+INSERT INTO schema_migrations VALUES('0004_task_generation_claims.sql','2026-12-29T20:57:27.527Z');
+INSERT INTO schema_migrations VALUES('0005_byok_funding.sql','2026-12-29T20:57:27.527Z');
+INSERT INTO schema_migrations VALUES('0006_word_pronunciation.sql','2026-12-29T20:57:27.528Z');
+INSERT INTO schema_migrations VALUES('0007_check_run_routing.sql','2026-12-29T20:57:27.528Z');
+INSERT INTO schema_migrations VALUES('0008_sentence_detection.sql','2026-12-29T20:57:27.529Z');
+INSERT INTO schema_migrations VALUES('0009_writing_evidence.sql','2026-12-29T20:57:27.530Z');
+INSERT INTO schema_migrations VALUES('0010_word_engine.sql','2026-12-29T20:57:27.530Z');
+INSERT INTO schema_migrations VALUES('0011_word_real_use.sql','2026-12-29T20:57:27.531Z');
+INSERT INTO schema_migrations VALUES('0012_onboarding_level.sql','2026-12-29T20:57:27.531Z');
+INSERT INTO schema_migrations VALUES('0013_practice_word_progress.sql','2026-12-29T20:57:27.531Z');
+INSERT INTO schema_migrations VALUES('0014_practice_exercise_pool.sql','2026-12-29T20:57:27.532Z');
+INSERT INTO schema_migrations VALUES('0015_practice_sessions.sql','2026-12-29T20:57:27.532Z');
+INSERT INTO schema_migrations VALUES('0016_guest_access.sql','2026-12-29T20:57:27.533Z');
+INSERT INTO schema_migrations VALUES('0017_budget_hardening.sql','2026-12-29T20:57:27.534Z');
+INSERT INTO schema_migrations VALUES('0018_onboarding_completion.sql','2026-12-29T20:57:27.534Z');
+INSERT INTO schema_migrations VALUES('0019_guest_enrollment_source.sql','2026-12-29T20:57:27.534Z');
+INSERT INTO schema_migrations VALUES('0020_speech_evidence.sql','2026-12-29T20:57:27.535Z');
+INSERT INTO schema_migrations VALUES('0021_practice_pedagogy.sql','2026-12-29T20:57:27.538Z');
+INSERT INTO schema_migrations VALUES('0022_practice_output_claims.sql','2026-12-29T20:57:27.538Z');
+INSERT INTO schema_migrations VALUES('0023_practice_translations.sql','2026-12-29T20:57:27.539Z');
+INSERT INTO schema_migrations VALUES('0024_capture_sentence.sql','2026-12-29T20:57:27.539Z');
+INSERT INTO schema_migrations VALUES('0025_words_of_the_day.sql','2026-12-29T20:57:27.539Z');
+INSERT INTO schema_migrations VALUES('0026_spoken_word_use.sql','2026-12-29T20:57:27.541Z');
+INSERT INTO schema_migrations VALUES('0027_learning_event_journal.sql','2026-12-29T20:57:27.548Z');
+INSERT INTO schema_migrations VALUES('0028_model_preferences.sql','2026-12-29T20:57:27.550Z');
+INSERT INTO schema_migrations VALUES('0029_provider_keys.sql','2026-12-29T20:57:27.550Z');
+INSERT INTO schema_migrations VALUES('0030_local_quota_profile.sql','2026-12-29T20:57:27.552Z');
+INSERT INTO schema_migrations VALUES('0031_app_learning_events.sql','2026-12-29T20:57:27.555Z');
+INSERT INTO schema_migrations VALUES('0032_learning_journal_per_learner_identity.sql','2026-12-29T20:57:27.557Z');
+INSERT INTO schema_migrations VALUES('0033_usage_counter_unpriced_requests.sql','2026-12-29T20:57:27.558Z');
+INSERT INTO schema_migrations VALUES('0034_embedded_provider_keys.sql','2026-12-29T20:57:27.560Z');
+INSERT INTO schema_migrations VALUES('0035_word_move_undo.sql','2026-12-29T20:57:27.560Z');
+INSERT INTO schema_migrations VALUES('0036_grammar_points.sql','2026-12-29T20:57:27.560Z');
+INSERT INTO schema_migrations VALUES('0037_model_usage_roles.sql','2026-12-29T20:57:27.561Z');
+INSERT INTO schema_migrations VALUES('0038_text_erasure.sql','2026-12-29T20:57:27.564Z');
+INSERT INTO schema_migrations VALUES('0039_sentence_results.sql','2026-12-29T20:57:27.567Z');
+INSERT INTO schema_migrations VALUES('0040_sentence_key_upgrade.sql','2026-12-29T20:57:27.568Z');
+INSERT INTO schema_migrations VALUES('0041_sentence_facts.sql','2026-12-29T20:57:27.568Z');
+INSERT INTO schema_migrations VALUES('0042_fix_decisions.sql','2026-12-29T20:57:27.569Z');
+INSERT INTO schema_migrations VALUES('0043_practice_exercise_sense_context.sql','2026-12-29T20:57:27.570Z');
+INSERT INTO schema_migrations VALUES('0044_practice_quota.sql','2026-12-29T20:57:27.573Z');
+INSERT INTO schema_migrations VALUES('0045_check_languages.sql','2026-12-29T20:57:27.573Z');
+INSERT INTO schema_migrations VALUES('0046_known_words.sql','2026-12-29T20:57:27.575Z');
+INSERT INTO schema_migrations VALUES('0047_dictionary.sql','2026-12-29T20:57:27.575Z');
+INSERT INTO schema_migrations VALUES('0048_usage_audio_seconds.sql','2026-12-29T20:57:27.577Z');
+INSERT INTO schema_migrations VALUES('0049_past_live_dictation.sql','2026-12-29T20:57:27.577Z');
+INSERT INTO schema_migrations VALUES('0050_reservation_outcome.sql','2026-12-29T20:57:27.577Z');
+INSERT INTO schema_migrations VALUES('0051_learner_day.sql','2026-12-29T20:57:27.578Z');
+INSERT INTO schema_migrations VALUES('0052_private_text.sql','2026-12-29T20:57:27.578Z');
+INSERT INTO schema_migrations VALUES('0053_dictation_editing.sql','2026-12-29T20:57:27.579Z');
+INSERT INTO schema_migrations VALUES('0054_dictation_history.sql','2026-12-29T20:57:27.579Z');
 CREATE TABLE invites (
   token_hash    TEXT PRIMARY KEY,
   label         TEXT NOT NULL,
@@ -59,20 +68,21 @@ CREATE TABLE invites (
   expires_at    TEXT,
   created_at    TEXT NOT NULL
 ) STRICT;
+INSERT INTO invites VALUES('bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb','Made-up invite','pilot',1,1,NULL,'2026-11-01T10:00:00.000Z');
 CREATE TABLE sessions (
   token_hash TEXT PRIMARY KEY,
   learner_id TEXT NOT NULL REFERENCES learners (id) ON DELETE CASCADE,
   created_at TEXT NOT NULL,
   expires_at TEXT NOT NULL
 ) STRICT;
-INSERT INTO sessions VALUES('c7fb67e7461e64cf8272655c10d901f2f9d2de66c92b27e1eaea6456d8f5d160','e8372f1c-e24e-4993-a834-8edf779592bb','2026-11-01T10:00:00.000Z','2027-11-01T10:00:00.000Z');
+INSERT INTO sessions VALUES('22051ad234f3b86e4c727e4cb9f0aa311def491ec806e29e5065d0c0f7ef5864','5ee88bc4-ccf7-431e-945c-8cc72078d697','2026-11-01T10:00:00.000Z','2027-11-01T10:00:00.000Z');
 CREATE TABLE settings (
   key   TEXT PRIMARY KEY,
   value TEXT NOT NULL
 ) STRICT;
-INSERT INTO settings VALUES('learning_device_id','d877e680e6cdbc847fd4f813b619719d');
+INSERT INTO settings VALUES('learning_device_id','ccd51e73a40b5109ed8956053dc3617b');
 INSERT INTO settings VALUES('learning_event_sequence','0');
-INSERT INTO settings VALUES('embedded_local_learner_id','e8372f1c-e24e-4993-a834-8edf779592bb');
+INSERT INTO settings VALUES('embedded_local_learner_id','5ee88bc4-ccf7-431e-945c-8cc72078d697');
 CREATE TABLE check_runs (
   id          TEXT PRIMARY KEY,
   learner_id  TEXT NOT NULL REFERENCES learners (id) ON DELETE CASCADE,
@@ -94,7 +104,7 @@ CREATE TABLE check_runs (
   -- Parent key for the composite foreign key in suggestions.
   UNIQUE (id, learner_id)
 ) STRICT;
-INSERT INTO check_runs VALUES('c1','e8372f1c-e24e-4993-a834-8edf779592bb','r1','made-up-hash',9,'custom','house-model','ok',NULL,'2026-11-02T10:00:00.000Z',NULL,NULL,'proofread',NULL,NULL,0,0,0);
+INSERT INTO check_runs VALUES('c1','5ee88bc4-ccf7-431e-945c-8cc72078d697','r1','made-up-hash',9,'custom','house-model','ok',NULL,'2026-11-02T10:00:00.000Z',NULL,NULL,'proofread',NULL,NULL,0,0,0);
 CREATE TABLE suggestions (
   id            TEXT PRIMARY KEY,
   check_run_id  TEXT NOT NULL,
@@ -115,9 +125,9 @@ CREATE TABLE suggestions (
   FOREIGN KEY (check_run_id, learner_id)
     REFERENCES check_runs (id, learner_id) ON DELETE CASCADE
 ) STRICT;
-INSERT INTO suggestions VALUES('s-w1','c1','e8372f1c-e24e-4993-a834-8edf779592bb',0,4,'talk','break the ice','expression','More natural.',0,'accepted',NULL,'start a friendly talk',NULL);
-INSERT INTO suggestions VALUES('s-w2','c1','e8372f1c-e24e-4993-a834-8edf779592bb',0,4,'talk','by and large','expression','More natural.',0,'accepted',NULL,'in general',NULL);
-INSERT INTO suggestions VALUES('s-w3','c1','e8372f1c-e24e-4993-a834-8edf779592bb',0,4,'talk','touch base','expression','More natural.',0,'accepted',NULL,'talk briefly',NULL);
+INSERT INTO suggestions VALUES('s-w1','c1','5ee88bc4-ccf7-431e-945c-8cc72078d697',0,4,'talk','break the ice','expression','More natural.',0,'accepted',NULL,'start a friendly talk',NULL);
+INSERT INTO suggestions VALUES('s-w2','c1','5ee88bc4-ccf7-431e-945c-8cc72078d697',0,4,'talk','by and large','expression','More natural.',0,'accepted',NULL,'in general',NULL);
+INSERT INTO suggestions VALUES('s-w3','c1','5ee88bc4-ccf7-431e-945c-8cc72078d697',0,4,'talk','touch base','expression','More natural.',0,'accepted',NULL,'talk briefly',NULL);
 CREATE TABLE expressions (
   id               TEXT PRIMARY KEY,
   learner_id       TEXT NOT NULL REFERENCES learners (id) ON DELETE CASCADE,
@@ -137,9 +147,9 @@ CREATE TABLE expressions (
   -- erase what the learner chose to practise.
   FOREIGN KEY (suggestion_id, learner_id) REFERENCES suggestions (id, learner_id)
 ) STRICT;
-INSERT INTO expressions VALUES('w1','e8372f1c-e24e-4993-a834-8edf779592bb','s-w1','break the ice','start a friendly talk','new',NULL,'2026-11-02T10:00:00.000Z',NULL,NULL);
-INSERT INTO expressions VALUES('w2','e8372f1c-e24e-4993-a834-8edf779592bb','s-w2','by and large','in general','new',NULL,'2026-11-02T10:00:00.000Z',NULL,NULL);
-INSERT INTO expressions VALUES('w3','e8372f1c-e24e-4993-a834-8edf779592bb','s-w3','touch base','talk briefly','new',NULL,'2026-11-02T10:00:00.000Z',NULL,NULL);
+INSERT INTO expressions VALUES('w1','5ee88bc4-ccf7-431e-945c-8cc72078d697','s-w1','break the ice','start a friendly talk','new',NULL,'2026-11-02T10:00:00.000Z',NULL,NULL);
+INSERT INTO expressions VALUES('w2','5ee88bc4-ccf7-431e-945c-8cc72078d697','s-w2','by and large','in general','new',NULL,'2026-11-02T10:00:00.000Z',NULL,NULL);
+INSERT INTO expressions VALUES('w3','5ee88bc4-ccf7-431e-945c-8cc72078d697','s-w3','touch base','talk briefly','new',NULL,'2026-11-02T10:00:00.000Z',NULL,NULL);
 CREATE TABLE practice_tasks (
   id            TEXT PRIMARY KEY,
   learner_id    TEXT NOT NULL REFERENCES learners (id) ON DELETE CASCADE,
@@ -158,6 +168,7 @@ CREATE TABLE practice_tasks (
   FOREIGN KEY (expression_id, learner_id)
     REFERENCES expressions (id, learner_id) ON DELETE CASCADE
 ) STRICT;
+INSERT INTO practice_tasks VALUES('task-1','5ee88bc4-ccf7-431e-945c-8cc72078d697','w1','voice','hidden','You meet a new team.','break the ...','task-request-1','house-model','2026-11-04T10:00:00.000Z');
 CREATE TABLE attempts (
   id                  TEXT PRIMARY KEY,
   learner_id          TEXT NOT NULL REFERENCES learners (id) ON DELETE CASCADE,
@@ -181,6 +192,7 @@ CREATE TABLE attempts (
   FOREIGN KEY (previous_attempt_id, learner_id)
     REFERENCES attempts (id, learner_id) ON DELETE CASCADE
 ) STRICT;
+INSERT INTO attempts VALUES('attempt-1','5ee88bc4-ccf7-431e-945c-8cc72078d697','task-1',NULL,'evaluated','I told a joke to break the ice.',NULL,'I told a joke to break the ice',3.5,0,0,'2026-11-04T10:00:00.000Z','2026-11-04T10:00:00.000Z',NULL);
 CREATE TABLE evaluations (
   attempt_id      TEXT PRIMARY KEY,
   learner_id      TEXT NOT NULL REFERENCES learners (id) ON DELETE CASCADE,
@@ -197,6 +209,7 @@ CREATE TABLE evaluations (
   FOREIGN KEY (attempt_id, learner_id)
     REFERENCES attempts (id, learner_id) ON DELETE CASCADE
 ) STRICT;
+INSERT INTO evaluations VALUES('attempt-1','5ee88bc4-ccf7-431e-945c-8cc72078d697','used_well',1,1,1,1,'Clear and natural.',NULL,'house-model',1,'2026-11-04T10:00:00.000Z');
 CREATE TABLE practice_task_requests (
   learner_id    TEXT NOT NULL REFERENCES learners (id) ON DELETE CASCADE,
   request_id    TEXT NOT NULL,
@@ -226,6 +239,7 @@ CREATE TABLE detect_runs (
   UNIQUE (learner_id, request_id),
   CHECK ((status = 'ok') = (response_json IS NOT NULL))
 ) STRICT;
+INSERT INTO detect_runs VALUES('d1','5ee88bc4-ccf7-431e-945c-8cc72078d697','detect-request-1','made-up-fingerprint','custom','house-model','ok',NULL,NULL,NULL,'{}','2026-11-03T10:00:00.000Z',0,0,0);
 CREATE TABLE word_progress (
   expression_id        TEXT PRIMARY KEY,
   learner_id           TEXT NOT NULL REFERENCES learners (id) ON DELETE CASCADE,
@@ -262,12 +276,12 @@ CREATE TABLE word_progress (
   CHECK (real_use_days >= 0), real_use_last_at TEXT, word_check_answer TEXT
   CHECK (word_check_answer IS NULL OR word_check_answer IN
          ('use', 'know_unused', 'not_sure', 'new')), level TEXT
-  CHECK (level IS NULL OR level IN ('A2', 'B1', 'B2', 'C1')), word_check_entry TEXT,
+  CHECK (level IS NULL OR level IN ('A2', 'B1', 'B2', 'C1')), word_check_entry TEXT, known_since TEXT,
   UNIQUE (learner_id, normalized)
 ) STRICT;
-INSERT INTO word_progress VALUES('w1','e8372f1c-e24e-4993-a834-8edf779592bb','break the ice','break the ice','saved','learning',NULL,1,0,0,0,4,0,0,0,NULL,'2026-11-05T10:00:00.000Z','2026-11-08T10:00:00.000Z','2026-11-02T10:00:00.000Z','2026-11-05T10:00:00.000Z',0,0,NULL,NULL,NULL,NULL);
-INSERT INTO word_progress VALUES('w2','e8372f1c-e24e-4993-a834-8edf779592bb','by and large','by and large','saved','learning',NULL,1,0,0,0,2,0,0,0,NULL,'2026-11-05T10:00:00.000Z','2026-11-08T10:00:00.000Z','2026-11-02T10:00:00.000Z','2026-11-05T10:00:00.000Z',0,0,NULL,NULL,NULL,NULL);
-INSERT INTO word_progress VALUES('w3','e8372f1c-e24e-4993-a834-8edf779592bb','touch base','touch base','saved','hidden',NULL,1,0,0,0,0,0,0,0,NULL,'2026-11-05T10:00:00.000Z','2026-11-08T10:00:00.000Z','2026-11-02T10:00:00.000Z','2026-11-05T10:00:00.000Z',0,0,NULL,NULL,NULL,NULL);
+INSERT INTO word_progress VALUES('w1','5ee88bc4-ccf7-431e-945c-8cc72078d697','break the ice','break the ice','saved','learning',NULL,1,0,0,0,4,0,0,0,NULL,'2026-11-05T10:00:00.000Z','2026-11-08T10:00:00.000Z','2026-11-02T10:00:00.000Z','2026-11-05T10:00:00.000Z',0,0,NULL,NULL,NULL,NULL,NULL);
+INSERT INTO word_progress VALUES('w2','5ee88bc4-ccf7-431e-945c-8cc72078d697','by and large','by and large','saved','ready',NULL,1,0,0,0,2,0,0,0,NULL,'2026-11-05T10:00:00.000Z','2026-11-08T10:00:00.000Z','2026-11-02T10:00:00.000Z','2026-11-05T10:00:00.000Z',0,0,NULL,NULL,NULL,NULL,'2026-11-06T10:00:00.000Z');
+INSERT INTO word_progress VALUES('w3','5ee88bc4-ccf7-431e-945c-8cc72078d697','touch base','touch base','saved','hidden',NULL,1,0,0,0,0,0,0,0,NULL,'2026-11-05T10:00:00.000Z','2026-11-08T10:00:00.000Z','2026-11-02T10:00:00.000Z','2026-11-05T10:00:00.000Z',0,0,NULL,NULL,NULL,NULL,NULL);
 CREATE TABLE word_practice_events (
   id            TEXT PRIMARY KEY,
   learner_id    TEXT NOT NULL REFERENCES learners (id) ON DELETE CASCADE,
@@ -285,9 +299,9 @@ CREATE TABLE word_practice_events (
   FOREIGN KEY (expression_id, learner_id)
     REFERENCES word_progress (expression_id, learner_id) ON DELETE CASCADE
 ) STRICT;
-INSERT INTO word_practice_events VALUES('p1','e8372f1c-e24e-4993-a834-8edf779592bb','w1',2,1,0,0,NULL,'2026-11-05T10:00:00.000Z',NULL,0,NULL,NULL,'b93354d057be368c082060bf520d4c47:9','b93354d057be368c082060bf520d4c47',9,'','',0,NULL);
-INSERT INTO word_practice_events VALUES('p2','e8372f1c-e24e-4993-a834-8edf779592bb','w1',2,1,1,1,NULL,'2026-11-05T10:00:00.000Z',NULL,0,NULL,NULL,'b93354d057be368c082060bf520d4c47:10','b93354d057be368c082060bf520d4c47',10,'','',0,NULL);
-INSERT INTO word_practice_events VALUES('p3','e8372f1c-e24e-4993-a834-8edf779592bb','w2',2,1,1,0,NULL,'2026-11-05T10:00:00.000Z',NULL,0,NULL,NULL,'b93354d057be368c082060bf520d4c47:11','b93354d057be368c082060bf520d4c47',11,'','',0,NULL);
+INSERT INTO word_practice_events VALUES('p1','5ee88bc4-ccf7-431e-945c-8cc72078d697','w1',2,1,0,0,NULL,'2026-11-05T10:00:00.000Z',NULL,0,NULL,NULL,'1367ff1be804a972220d125e918db078:9','1367ff1be804a972220d125e918db078',9,'','',0,NULL);
+INSERT INTO word_practice_events VALUES('p2','5ee88bc4-ccf7-431e-945c-8cc72078d697','w1',2,1,1,1,NULL,'2026-11-05T10:00:00.000Z',NULL,0,NULL,NULL,'1367ff1be804a972220d125e918db078:10','1367ff1be804a972220d125e918db078',10,'','',0,NULL);
+INSERT INTO word_practice_events VALUES('p3','5ee88bc4-ccf7-431e-945c-8cc72078d697','w2',2,1,1,0,NULL,'2026-11-05T10:00:00.000Z',NULL,0,NULL,NULL,'1367ff1be804a972220d125e918db078:11','1367ff1be804a972220d125e918db078',11,'','',0,NULL);
 CREATE TABLE word_check_entries (
   id            TEXT PRIMARY KEY,
   learner_id    TEXT NOT NULL REFERENCES learners (id) ON DELETE CASCADE,
@@ -368,7 +382,7 @@ CREATE TABLE practice_sessions (
   UNIQUE (learner_id, request_id),
   UNIQUE (id, learner_id)
 ) STRICT;
-INSERT INTO practice_sessions VALUES('round-1','e8372f1c-e24e-4993-a834-8edf779592bb','round-request-1','finished',3,3,'2026-11-05T10:00:00.000Z',NULL,NULL,NULL);
+INSERT INTO practice_sessions VALUES('round-1','5ee88bc4-ccf7-431e-945c-8cc72078d697','round-request-1','finished',3,3,'2026-11-05T10:00:00.000Z',NULL,NULL,NULL);
 CREATE TABLE practice_session_items (
   id                TEXT PRIMARY KEY,
   learner_id        TEXT NOT NULL REFERENCES learners (id) ON DELETE CASCADE,
@@ -419,6 +433,7 @@ CREATE TABLE invite_redemptions (
   redeemed_at TEXT NOT NULL,
   PRIMARY KEY (token_hash, learner_id)
 ) STRICT;
+INSERT INTO invite_redemptions VALUES('bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb','5ee88bc4-ccf7-431e-945c-8cc72078d697','2026-11-01T10:00:00.000Z');
 CREATE TABLE budget_dispatches (
   reservation_id TEXT PRIMARY KEY REFERENCES usage_reservations(id),
   dispatched_at TEXT NOT NULL
@@ -467,7 +482,7 @@ CREATE TABLE practice_word_familiarity (
   FOREIGN KEY (expression_id, learner_id)
     REFERENCES word_progress (expression_id, learner_id) ON DELETE CASCADE
 ) STRICT;
-INSERT INTO practice_word_familiarity VALUES('e8372f1c-e24e-4993-a834-8edf779592bb','w2','actively_using','2026-11-02T10:00:00.000Z','2026-11-06T10:00:00.000Z');
+INSERT INTO practice_word_familiarity VALUES('5ee88bc4-ccf7-431e-945c-8cc72078d697','w2','actively_using','2026-11-02T10:00:00.000Z','2026-11-06T10:00:00.000Z');
 CREATE TABLE practice_feedback_events (
   id              TEXT PRIMARY KEY,
   learner_id      TEXT NOT NULL,
@@ -538,17 +553,17 @@ CREATE TABLE learning_events (
   CHECK (event_id = device_id || ':' || device_seq),
   UNIQUE (device_id, device_seq)
 ) STRICT;
-INSERT INTO learning_events VALUES('b93354d057be368c082060bf520d4c47:1','e8372f1c-e24e-4993-a834-8edf779592bb','b93354d057be368c082060bf520d4c47',1,'level_selected','2026-11-01T10:00:00.000Z',NULL,'{"level":"B2"}',0);
-INSERT INTO learning_events VALUES('b93354d057be368c082060bf520d4c47:2','e8372f1c-e24e-4993-a834-8edf779592bb','b93354d057be368c082060bf520d4c47',2,'word_added','2026-11-02T10:00:00.000Z','w1','{"expressionId":"w1","familiarity":"new"}',0);
-INSERT INTO learning_events VALUES('b93354d057be368c082060bf520d4c47:3','e8372f1c-e24e-4993-a834-8edf779592bb','b93354d057be368c082060bf520d4c47',3,'word_state_seed','2026-11-02T10:00:00.000Z','w1','{"source":"saved","status":"learning","band":null,"rung":1,"productiveAnswers":0,"realUseCount":0,"realUseDocuments":0,"realUseDays":0,"realUseLastAt":null,"consecutiveErrors":0,"answers":4,"correctAnswers":0,"deepKnown":0,"bland":0,"introducedOn":null,"lastPracticedAt":"2026-11-05T10:00:00.000Z","nextAt":"2026-11-08T10:00:00.000Z","wordCheckAnswer":null,"level":null,"createdAt":"2026-11-02T10:00:00.000Z","updatedAt":"2026-11-05T10:00:00.000Z"}',1);
-INSERT INTO learning_events VALUES('b93354d057be368c082060bf520d4c47:4','e8372f1c-e24e-4993-a834-8edf779592bb','b93354d057be368c082060bf520d4c47',4,'word_added','2026-11-02T10:00:00.000Z','w2','{"expressionId":"w2","familiarity":"new"}',0);
-INSERT INTO learning_events VALUES('b93354d057be368c082060bf520d4c47:5','e8372f1c-e24e-4993-a834-8edf779592bb','b93354d057be368c082060bf520d4c47',5,'word_state_seed','2026-11-02T10:00:00.000Z','w2','{"source":"saved","status":"learning","band":null,"rung":1,"productiveAnswers":0,"realUseCount":0,"realUseDocuments":0,"realUseDays":0,"realUseLastAt":null,"consecutiveErrors":0,"answers":2,"correctAnswers":0,"deepKnown":0,"bland":0,"introducedOn":null,"lastPracticedAt":"2026-11-05T10:00:00.000Z","nextAt":"2026-11-08T10:00:00.000Z","wordCheckAnswer":null,"level":null,"createdAt":"2026-11-02T10:00:00.000Z","updatedAt":"2026-11-05T10:00:00.000Z"}',1);
-INSERT INTO learning_events VALUES('b93354d057be368c082060bf520d4c47:6','e8372f1c-e24e-4993-a834-8edf779592bb','b93354d057be368c082060bf520d4c47',6,'word_added','2026-11-02T10:00:00.000Z','w3','{"expressionId":"w3","familiarity":"new"}',0);
-INSERT INTO learning_events VALUES('b93354d057be368c082060bf520d4c47:7','e8372f1c-e24e-4993-a834-8edf779592bb','b93354d057be368c082060bf520d4c47',7,'word_state_seed','2026-11-02T10:00:00.000Z','w3','{"source":"saved","status":"hidden","band":null,"rung":1,"productiveAnswers":0,"realUseCount":0,"realUseDocuments":0,"realUseDays":0,"realUseLastAt":null,"consecutiveErrors":0,"answers":0,"correctAnswers":0,"deepKnown":0,"bland":0,"introducedOn":null,"lastPracticedAt":"2026-11-05T10:00:00.000Z","nextAt":"2026-11-08T10:00:00.000Z","wordCheckAnswer":null,"level":null,"createdAt":"2026-11-02T10:00:00.000Z","updatedAt":"2026-11-05T10:00:00.000Z"}',1);
-INSERT INTO learning_events VALUES('b93354d057be368c082060bf520d4c47:8','e8372f1c-e24e-4993-a834-8edf779592bb','b93354d057be368c082060bf520d4c47',8,'practice_familiarity','2026-11-06T10:00:00.000Z','w2','{"rating":"actively_using"}',0);
-INSERT INTO learning_events VALUES('b93354d057be368c082060bf520d4c47:9','e8372f1c-e24e-4993-a834-8edf779592bb','b93354d057be368c082060bf520d4c47',9,'practice_answer','2026-11-05T10:00:00.000Z','w1','{"sourceEventId":"p1","rung":2,"productive":1,"correct":0,"usedHint":0,"taskType":null,"hintLevel":0,"responseMs":null,"aiVerdict":null}',1);
-INSERT INTO learning_events VALUES('b93354d057be368c082060bf520d4c47:10','e8372f1c-e24e-4993-a834-8edf779592bb','b93354d057be368c082060bf520d4c47',10,'practice_answer','2026-11-05T10:00:00.000Z','w1','{"sourceEventId":"p2","rung":2,"productive":1,"correct":1,"usedHint":1,"taskType":null,"hintLevel":0,"responseMs":null,"aiVerdict":null}',1);
-INSERT INTO learning_events VALUES('b93354d057be368c082060bf520d4c47:11','e8372f1c-e24e-4993-a834-8edf779592bb','b93354d057be368c082060bf520d4c47',11,'practice_answer','2026-11-05T10:00:00.000Z','w2','{"sourceEventId":"p3","rung":2,"productive":1,"correct":1,"usedHint":0,"taskType":null,"hintLevel":0,"responseMs":null,"aiVerdict":null}',1);
+INSERT INTO learning_events VALUES('1367ff1be804a972220d125e918db078:1','5ee88bc4-ccf7-431e-945c-8cc72078d697','1367ff1be804a972220d125e918db078',1,'level_selected','2026-11-01T10:00:00.000Z',NULL,'{"level":"B2"}',0);
+INSERT INTO learning_events VALUES('1367ff1be804a972220d125e918db078:2','5ee88bc4-ccf7-431e-945c-8cc72078d697','1367ff1be804a972220d125e918db078',2,'word_added','2026-11-02T10:00:00.000Z','w1','{"expressionId":"w1","familiarity":"new"}',0);
+INSERT INTO learning_events VALUES('1367ff1be804a972220d125e918db078:3','5ee88bc4-ccf7-431e-945c-8cc72078d697','1367ff1be804a972220d125e918db078',3,'word_state_seed','2026-11-02T10:00:00.000Z','w1','{"source":"saved","status":"learning","band":null,"rung":1,"productiveAnswers":0,"realUseCount":0,"realUseDocuments":0,"realUseDays":0,"realUseLastAt":null,"consecutiveErrors":0,"answers":4,"correctAnswers":0,"deepKnown":0,"bland":0,"introducedOn":null,"lastPracticedAt":"2026-11-05T10:00:00.000Z","nextAt":"2026-11-08T10:00:00.000Z","wordCheckAnswer":null,"level":null,"createdAt":"2026-11-02T10:00:00.000Z","updatedAt":"2026-11-05T10:00:00.000Z"}',1);
+INSERT INTO learning_events VALUES('1367ff1be804a972220d125e918db078:4','5ee88bc4-ccf7-431e-945c-8cc72078d697','1367ff1be804a972220d125e918db078',4,'word_added','2026-11-02T10:00:00.000Z','w2','{"expressionId":"w2","familiarity":"new"}',0);
+INSERT INTO learning_events VALUES('1367ff1be804a972220d125e918db078:5','5ee88bc4-ccf7-431e-945c-8cc72078d697','1367ff1be804a972220d125e918db078',5,'word_state_seed','2026-11-02T10:00:00.000Z','w2','{"source":"saved","status":"learning","band":null,"rung":1,"productiveAnswers":0,"realUseCount":0,"realUseDocuments":0,"realUseDays":0,"realUseLastAt":null,"consecutiveErrors":0,"answers":2,"correctAnswers":0,"deepKnown":0,"bland":0,"introducedOn":null,"lastPracticedAt":"2026-11-05T10:00:00.000Z","nextAt":"2026-11-08T10:00:00.000Z","wordCheckAnswer":null,"level":null,"createdAt":"2026-11-02T10:00:00.000Z","updatedAt":"2026-11-05T10:00:00.000Z"}',1);
+INSERT INTO learning_events VALUES('1367ff1be804a972220d125e918db078:6','5ee88bc4-ccf7-431e-945c-8cc72078d697','1367ff1be804a972220d125e918db078',6,'word_added','2026-11-02T10:00:00.000Z','w3','{"expressionId":"w3","familiarity":"new"}',0);
+INSERT INTO learning_events VALUES('1367ff1be804a972220d125e918db078:7','5ee88bc4-ccf7-431e-945c-8cc72078d697','1367ff1be804a972220d125e918db078',7,'word_state_seed','2026-11-02T10:00:00.000Z','w3','{"source":"saved","status":"hidden","band":null,"rung":1,"productiveAnswers":0,"realUseCount":0,"realUseDocuments":0,"realUseDays":0,"realUseLastAt":null,"consecutiveErrors":0,"answers":0,"correctAnswers":0,"deepKnown":0,"bland":0,"introducedOn":null,"lastPracticedAt":"2026-11-05T10:00:00.000Z","nextAt":"2026-11-08T10:00:00.000Z","wordCheckAnswer":null,"level":null,"createdAt":"2026-11-02T10:00:00.000Z","updatedAt":"2026-11-05T10:00:00.000Z"}',1);
+INSERT INTO learning_events VALUES('1367ff1be804a972220d125e918db078:8','5ee88bc4-ccf7-431e-945c-8cc72078d697','1367ff1be804a972220d125e918db078',8,'practice_familiarity','2026-11-06T10:00:00.000Z','w2','{"rating":"actively_using"}',0);
+INSERT INTO learning_events VALUES('1367ff1be804a972220d125e918db078:9','5ee88bc4-ccf7-431e-945c-8cc72078d697','1367ff1be804a972220d125e918db078',9,'practice_answer','2026-11-05T10:00:00.000Z','w1','{"sourceEventId":"p1","rung":2,"productive":1,"correct":0,"usedHint":0,"taskType":null,"hintLevel":0,"responseMs":null,"aiVerdict":null}',1);
+INSERT INTO learning_events VALUES('1367ff1be804a972220d125e918db078:10','5ee88bc4-ccf7-431e-945c-8cc72078d697','1367ff1be804a972220d125e918db078',10,'practice_answer','2026-11-05T10:00:00.000Z','w1','{"sourceEventId":"p2","rung":2,"productive":1,"correct":1,"usedHint":1,"taskType":null,"hintLevel":0,"responseMs":null,"aiVerdict":null}',1);
+INSERT INTO learning_events VALUES('1367ff1be804a972220d125e918db078:11','5ee88bc4-ccf7-431e-945c-8cc72078d697','1367ff1be804a972220d125e918db078',11,'practice_answer','2026-11-05T10:00:00.000Z','w2','{"sourceEventId":"p3","rung":2,"productive":1,"correct":1,"usedHint":0,"taskType":null,"hintLevel":0,"responseMs":null,"aiVerdict":null}',1);
 CREATE TABLE learning_word_identity (
   learner_id TEXT NOT NULL REFERENCES learners (id) ON DELETE CASCADE,
   word_id    TEXT NOT NULL,
@@ -556,15 +571,15 @@ CREATE TABLE learning_word_identity (
   normalized TEXT NOT NULL,
   PRIMARY KEY (learner_id, word_id)
 ) STRICT;
-INSERT INTO learning_word_identity VALUES('e8372f1c-e24e-4993-a834-8edf779592bb','w1','break the ice','break the ice');
-INSERT INTO learning_word_identity VALUES('e8372f1c-e24e-4993-a834-8edf779592bb','w2','by and large','by and large');
-INSERT INTO learning_word_identity VALUES('e8372f1c-e24e-4993-a834-8edf779592bb','w3','touch base','touch base');
+INSERT INTO learning_word_identity VALUES('5ee88bc4-ccf7-431e-945c-8cc72078d697','w1','break the ice','break the ice');
+INSERT INTO learning_word_identity VALUES('5ee88bc4-ccf7-431e-945c-8cc72078d697','w2','by and large','by and large');
+INSERT INTO learning_word_identity VALUES('5ee88bc4-ccf7-431e-945c-8cc72078d697','w3','touch base','touch base');
 CREATE TABLE learner_model_preferences (
   learner_id TEXT PRIMARY KEY REFERENCES learners (id) ON DELETE CASCADE,
   preferences_json TEXT NOT NULL CHECK (json_valid(preferences_json)),
   updated_at TEXT NOT NULL
 , cache_revision INTEGER NOT NULL DEFAULT 0) STRICT;
-INSERT INTO learner_model_preferences VALUES('e8372f1c-e24e-4993-a834-8edf779592bb','{"tasks":{"dictation":{"primary":{"provider":"openrouter","model":"meta/muse-voice-transcribe-1.0"}},"writing":{"primary":{"provider":"custom","model":"house-model"},"fallback":{"provider":"openrouter","model":"openai/gpt-oss-120b"}},"practice":{"primary":{"provider":"openrouter","model":"meta/muse-spark-1.3"}}}}','2026-11-01T10:00:00.000Z',0);
+INSERT INTO learner_model_preferences VALUES('5ee88bc4-ccf7-431e-945c-8cc72078d697','{"tasks":{"dictation":{"primary":{"provider":"openrouter","model":"meta/muse-voice-transcribe-1.0"}},"writing":{"primary":{"provider":"custom","model":"house-model"},"fallback":{"provider":"openrouter","model":"openai/gpt-oss-120b"}},"practice":{"primary":{"provider":"openrouter","model":"meta/muse-ember-1.1"},"fallback":{"provider":"openrouter","model":"openai/gpt-oss-120b"}}}}','2026-11-01T10:00:00.000Z',0);
 CREATE TABLE model_usage_daily (
   learner_id       TEXT NOT NULL REFERENCES learners (id) ON DELETE CASCADE,
   day              TEXT NOT NULL CHECK (day GLOB '????-??-??'),
@@ -593,8 +608,9 @@ CREATE TABLE IF NOT EXISTS "learners" (
   onboarding_completed_at TEXT,
   translation_language TEXT
 , learning_device_id TEXT NOT NULL DEFAULT '', learning_event_sequence INTEGER NOT NULL DEFAULT 0, text_epoch INTEGER NOT NULL DEFAULT 0
-  CHECK (text_epoch >= 0), decisions_revision INTEGER NOT NULL DEFAULT 0 CHECK (decisions_revision >= 0), check_languages TEXT NOT NULL DEFAULT '') STRICT;
-INSERT INTO learners VALUES('e8372f1c-e24e-4993-a834-8edf779592bb','You','local','2026-11-01T10:00:00.000Z',NULL,'byok','B2','2026-11-01T10:00:00.000Z','de','b93354d057be368c082060bf520d4c47',11,0,1,'fr');
+  CHECK (text_epoch >= 0), decisions_revision INTEGER NOT NULL DEFAULT 0 CHECK (decisions_revision >= 0), check_languages TEXT NOT NULL DEFAULT '', keep_secrets_from_ai INTEGER NOT NULL DEFAULT 1
+  CHECK (keep_secrets_from_ai IN (0, 1)), dictation_editing_json TEXT) STRICT;
+INSERT INTO learners VALUES('5ee88bc4-ccf7-431e-945c-8cc72078d697','You','local','2026-11-01T10:00:00.000Z',NULL,'byok','B2','2026-11-01T10:00:00.000Z','de','1367ff1be804a972220d125e918db078',11,0,1,'fr',1,NULL);
 CREATE TABLE IF NOT EXISTS "word_use_events" (
   id          TEXT PRIMARY KEY,
   learner_id  TEXT NOT NULL REFERENCES learners (id) ON DELETE CASCADE,
@@ -621,7 +637,7 @@ CREATE TABLE IF NOT EXISTS "learner_provider_keys" (
   added_at   TEXT NOT NULL,
   PRIMARY KEY (learner_id, provider)
 ) STRICT;
-INSERT INTO learner_provider_keys VALUES('e8372f1c-e24e-4993-a834-8edf779592bb','custom',NULL,'House','https://models.example/v1','["house-model"]','2026-11-01T10:00:00.000Z');
+INSERT INTO learner_provider_keys VALUES('5ee88bc4-ccf7-431e-945c-8cc72078d697','custom',NULL,'House','https://models.example/v1','["house-model"]','2026-11-01T10:00:00.000Z');
 CREATE TABLE word_move_undo (
   learner_id TEXT NOT NULL REFERENCES learners(id) ON DELETE CASCADE,
   expression_id TEXT NOT NULL,
@@ -630,7 +646,7 @@ CREATE TABLE word_move_undo (
   previous_rung INTEGER NOT NULL,
   previous_consecutive_errors INTEGER NOT NULL,
   previous_next_at TEXT,
-  moved_at TEXT NOT NULL,
+  moved_at TEXT NOT NULL, previous_known_since TEXT,
   PRIMARY KEY (learner_id, expression_id)
 );
 CREATE TABLE mistake_events (
@@ -649,9 +665,9 @@ CREATE TABLE mistake_events (
   created_at   TEXT NOT NULL,
   UNIQUE (learner_id, source_ref)
 ) STRICT;
-INSERT INTO mistake_events VALUES('579ed2ff-413d-4df7-bde4-aab5c2a07867','e8372f1c-e24e-4993-a834-8edf779592bb','goed>went','m3','goed','went','Use the past tense.','Yesterday I goed home.',12,'2026-11-03T10:00:00.000Z');
-INSERT INTO mistake_events VALUES('42a2744b-3e0f-4df1-92aa-0eff93bf53bc','e8372f1c-e24e-4993-a834-8edf779592bb','goed>went','m4','goed','went','Use the past tense.','Yesterday I goed home.',12,'2026-11-04T10:00:00.000Z');
-INSERT INTO mistake_events VALUES('da4b781e-07d1-462d-90ff-c33eb2e25eed','e8372f1c-e24e-4993-a834-8edf779592bb','goed>went','m5','goed','went','Use the past tense.','Yesterday I goed home.',12,'2026-11-05T10:00:00.000Z');
+INSERT INTO mistake_events VALUES('8c1a20c2-ee2e-4e3c-9d88-00ac816909bc','5ee88bc4-ccf7-431e-945c-8cc72078d697','goed>went','m3','goed','went','Use the past tense.','Yesterday I goed home.',12,'2026-11-03T10:00:00.000Z');
+INSERT INTO mistake_events VALUES('bf5dd3b4-e92c-4f54-9c34-40bd80d0016b','5ee88bc4-ccf7-431e-945c-8cc72078d697','goed>went','m4','goed','went','Use the past tense.','Yesterday I goed home.',12,'2026-11-04T10:00:00.000Z');
+INSERT INTO mistake_events VALUES('635a38bb-08fd-4bfa-a314-851fda4d9131','5ee88bc4-ccf7-431e-945c-8cc72078d697','goed>went','m5','goed','went','Use the past tense.','Yesterday I goed home.',12,'2026-11-05T10:00:00.000Z');
 CREATE TABLE grammar_points (
   id            TEXT PRIMARY KEY,
   learner_id    TEXT NOT NULL REFERENCES learners (id) ON DELETE CASCADE,
@@ -674,7 +690,7 @@ CREATE TABLE grammar_points (
   UNIQUE (learner_id, pattern_key),
   UNIQUE (id, learner_id)
 ) STRICT;
-INSERT INTO grammar_points VALUES('809fc1fb-f365-4b8c-a158-6fd5b890177a','e8372f1c-e24e-4993-a834-8edf779592bb','goed>went','goed → went','Use the past tense.','goed','went','Yesterday I goed home.','Yesterday I went home.',12,'learning',0,NULL,NULL,NULL,'2026-11-05T10:00:00.000Z','2026-11-05T10:00:00.000Z');
+INSERT INTO grammar_points VALUES('fe8dca47-9baf-46a2-8d63-98b730e2d5e9','5ee88bc4-ccf7-431e-945c-8cc72078d697','goed>went','goed → went','Use the past tense.','goed','went','Yesterday I goed home.','Yesterday I went home.',12,'learning',0,NULL,NULL,NULL,'2026-11-05T10:00:00.000Z','2026-11-05T10:00:00.000Z');
 CREATE TABLE grammar_rewrite_tasks (
   id           TEXT PRIMARY KEY,
   learner_id   TEXT NOT NULL REFERENCES learners (id) ON DELETE CASCADE,
@@ -707,7 +723,9 @@ CREATE TABLE model_usage_role_daily (
   input_tokens       INTEGER NOT NULL CHECK (input_tokens >= 0),
   cache_read_tokens  INTEGER NOT NULL CHECK (cache_read_tokens >= 0 AND cache_read_tokens <= input_tokens),
   output_tokens      INTEGER NOT NULL CHECK (output_tokens >= 0),
-  reasoning_tokens   INTEGER NOT NULL CHECK (reasoning_tokens >= 0 AND reasoning_tokens <= output_tokens),
+  reasoning_tokens   INTEGER NOT NULL CHECK (reasoning_tokens >= 0 AND reasoning_tokens <= output_tokens), audio_seconds REAL NOT NULL DEFAULT 0
+  CHECK (audio_seconds >= 0), audio_unknown_requests INTEGER NOT NULL DEFAULT 0
+  CHECK (audio_unknown_requests >= 0),
   PRIMARY KEY (learner_id, day, provider, model, task, role)
 ) STRICT;
 CREATE TABLE erase_state (
@@ -767,12 +785,12 @@ CREATE TABLE fix_decisions (
   PRIMARY KEY (learner_id, decision_key),
   UNIQUE (learner_id, revision)
 ) STRICT, WITHOUT ROWID;
-INSERT INTO fix_decisions VALUES('e8372f1c-e24e-4993-a834-8edf779592bb','aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',1,'2026-11-06T10:00:00.000Z','0eaeb1c1204794b2f29f0bb7f21cb0cf4b8c9b86b8b2564f74129572a99a106f');
+INSERT INTO fix_decisions VALUES('5ee88bc4-ccf7-431e-945c-8cc72078d697','aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',1,'2026-11-06T10:00:00.000Z','7e9c25d3f475f38f472ce37e082937a39e6f01f1dc48be11859dd137949fbc1c');
 CREATE TABLE fix_decision_rate (
   learner_id TEXT PRIMARY KEY REFERENCES learners (id) ON DELETE CASCADE,
   accepted_at TEXT NOT NULL
 ) STRICT, WITHOUT ROWID;
-INSERT INTO fix_decision_rate VALUES('e8372f1c-e24e-4993-a834-8edf779592bb','[1793959200000]');
+INSERT INTO fix_decision_rate VALUES('5ee88bc4-ccf7-431e-945c-8cc72078d697','[1793959200000]');
 CREATE TABLE IF NOT EXISTS "usage_reservations" (
   id                   TEXT PRIMARY KEY,
   learner_id           TEXT NOT NULL REFERENCES learners (id),
@@ -789,9 +807,45 @@ CREATE TABLE IF NOT EXISTS "usage_reservations" (
                        CHECK (funding_source IN ('hosted', 'byok')),
   role                 TEXT NOT NULL DEFAULT 'unknown',
   reported_cost_micros INTEGER
-                       CHECK (reported_cost_micros IS NULL OR reported_cost_micros > 0),
+                       CHECK (reported_cost_micros IS NULL OR reported_cost_micros > 0), unbilled TEXT
+  CHECK (unbilled IS NULL OR unbilled IN ('not_sent', 'refused')),
   UNIQUE (learner_id, kind, request_id),
   CHECK ((status = 'settled') = (actual_cost_micros IS NOT NULL))
+) STRICT;
+CREATE TABLE dictionary_words (
+  learner_id TEXT NOT NULL REFERENCES learners(id) ON DELETE CASCADE,
+  word_key TEXT NOT NULL,
+  word TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (learner_id, word_key)
+) WITHOUT ROWID;
+CREATE TABLE learner_days (
+  learner_id TEXT PRIMARY KEY REFERENCES learners (id) ON DELETE CASCADE,
+  day        TEXT NOT NULL CHECK (day GLOB '????-??-??'),
+  started_at TEXT NOT NULL,
+  time_zone  TEXT NOT NULL CHECK (length(time_zone) BETWEEN 1 AND 64)
+) STRICT;
+CREATE TABLE learner_provider_options (
+  learner_id TEXT NOT NULL REFERENCES learners (id) ON DELETE CASCADE,
+  provider   TEXT NOT NULL,
+  name       TEXT NOT NULL,
+  PRIMARY KEY (learner_id, provider, name)
+) STRICT, WITHOUT ROWID;
+CREATE TABLE dictation_editing_prompts (
+  learner_id TEXT NOT NULL REFERENCES learners(id) ON DELETE CASCADE,
+  mode_id TEXT NOT NULL,
+  -- A mode can use the built-in prompt even when it gains other settings.
+  instructions TEXT CHECK (length(instructions) > 0),
+  PRIMARY KEY (learner_id, mode_id)
+) STRICT;
+CREATE TABLE dictation_history (
+  learner_id TEXT NOT NULL REFERENCES learners(id) ON DELETE CASCADE,
+  recording_id TEXT NOT NULL,
+  raw_text TEXT NOT NULL,
+  final_text TEXT NOT NULL,
+  level TEXT NOT NULL CHECK (level IN ('clean', 'grammar', 'rephrase', 'custom')),
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (learner_id, recording_id)
 ) STRICT;
 CREATE TRIGGER word_progress_learning_identity_insert
 AFTER INSERT ON word_progress
@@ -1121,4 +1175,5 @@ CREATE INDEX usage_reservations_learner_kind_idx
   ON usage_reservations (learner_id, kind, created_at);
 CREATE INDEX usage_reservations_open_idx
   ON usage_reservations (created_at) WHERE status = 'reserved';
+CREATE INDEX dictation_history_learner_created_idx ON dictation_history (learner_id, created_at DESC);
 COMMIT;

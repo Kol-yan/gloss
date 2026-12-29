@@ -69,6 +69,9 @@ async function record() {
   run(`INSERT INTO practice_word_familiarity (learner_id, expression_id, rating, first_seen_at, updated_at)
        VALUES (?, 'w2', 'actively_using', ?, ?)`, learner.id, at(2).toISOString(), at(6).toISOString());
 
+  // "I use it" in practice takes a word out of learning.
+  run("UPDATE word_progress SET status = 'ready', known_since = ? WHERE expression_id = 'w2'", at(6).toISOString());
+
   // Practice history: one finished round and its answers.
   run(`INSERT INTO practice_sessions (id, learner_id, request_id, status, requested_size, total, created_at)
        VALUES ('round-1', ?, 'round-request-1', 'finished', 3, 3, ?)`, learner.id, at(5).toISOString());
@@ -76,6 +79,22 @@ async function record() {
     run(`INSERT INTO word_practice_events (id, learner_id, expression_id, rung, productive, correct, used_hint, created_at)
          VALUES (?, ?, ?, 2, 1, ?, ?, ?)`, id, learner.id, word, correct, hint, at(5).toISOString());
   }
+
+  // Rows of features that later builds no longer have: a spoken practice task
+  // with its answer, a result of the sentence detector and an invite.
+  run(`INSERT INTO practice_tasks (id, learner_id, expression_id, kind, cue, situation, hint, request_id, model, created_at)
+       VALUES ('task-1', ?, 'w1', 'voice', 'hidden', 'You meet a new team.', 'break the ...', 'task-request-1', 'house-model', ?)`,
+  learner.id, at(4).toISOString());
+  run(`INSERT INTO attempts (id, learner_id, task_id, status, answer, raw_transcript, audio_seconds, created_at, evaluated_at)
+       VALUES ('attempt-1', ?, 'task-1', 'evaluated', 'I told a joke to break the ice.', 'I told a joke to break the ice', 3.5, ?, ?)`,
+  learner.id, at(4).toISOString(), at(4).toISOString());
+  run(`INSERT INTO evaluations (attempt_id, learner_id, verdict, task_completed, target_used, meaning_correct, form_correct, message, model, rubric_version, created_at)
+       VALUES ('attempt-1', ?, 'used_well', 1, 1, 1, 1, 'Clear and natural.', 'house-model', 1, ?)`, learner.id, at(4).toISOString());
+  run(`INSERT INTO detect_runs (id, learner_id, request_id, fingerprint, provider, model, status, response_json, created_at)
+       VALUES ('d1', ?, 'detect-request-1', 'made-up-fingerprint', 'custom', 'house-model', 'ok', '{}', ?)`, learner.id, at(3).toISOString());
+  run(`INSERT INTO invites (token_hash, label, quota_profile, max_uses, uses, created_at)
+       VALUES (?, 'Made-up invite', 'pilot', 1, 1, ?)`, "b".repeat(64), at(1).toISOString());
+  run("INSERT INTO invite_redemptions (token_hash, learner_id, redeemed_at) VALUES (?, ?, ?)", "b".repeat(64), learner.id, at(1).toISOString());
 
   // Grammar from repeated mistakes, and a fix the person turned down.
   const sentence = "Yesterday I goed home.";
