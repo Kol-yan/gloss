@@ -5,24 +5,8 @@ AI checks, dictation and practice use the model you choose: in the Mac app, add 
 key under **Settings → Providers** and pick a model per job under **Settings →
 Models**.
 
-## Which key to take
-
-- **[Groq](https://console.groq.com/keys):** free, with daily limits. One key
-  covers text and dictation after you stop speaking.
-- **[OpenRouter](https://openrouter.ai/settings/keys):** one key for everything,
-  paid by use. Dictation through it also runs after you stop.
-- **[Soniox](https://console.soniox.com):** for live dictation, with a text key
-  beside it.
-
-What gloss can do with each key:
-
-| Provider | Text | Dictation |
-|---|---|---|
-| Groq, OpenRouter, OpenAI, Google Gemini, Mistral AI, Meta | yes | after you stop |
-| Vercel AI Gateway | yes | live and after you stop |
-| Soniox, ElevenLabs | no | live and after you stop |
-| Cerebras, DeepSeek | yes | no |
-| Local model, OpenAI Compatible server | yes | no |
+[Providers and keys](providers.md) helps you choose a key: what each one can do, what
+is free, which languages it lists and what happens to your data.
 
 ## Recommended for each job
 
@@ -76,6 +60,6 @@ and press **Connect**. On your own server, list the address in
   macOS Keychain. The web app goes through your gloss server.
 - **Hide sensitive data** (on by default) keeps a sentence with a key or card
   number away from AI. It can miss some. Dictation audio is not checked.
-- **Storage** differs by provider; the window where you add a key says what each
-  one states. OpenRouter has a **Zero data retention** switch there; some of its
-  services may still keep text flagged as unsafe.
+- **Storage** differs by provider: see [Providers and keys](providers.md), or the
+  window where you add a key. OpenRouter has a **Zero data retention** switch there;
+  some of its services may still keep text flagged as unsafe.

@@ -58,10 +58,14 @@ never put it behind a proxy or tunnel.
 
 Grammar checks need no key. For AI checks, dictation and practice made from your own words, take one:
 
-- **[Groq](https://console.groq.com/keys):** free, with daily limits. Covers text and
-  dictation after you stop speaking.
-- **[OpenRouter](https://openrouter.ai/settings/keys):** one key for everything, paid by use.
-- **[Soniox](https://console.soniox.com):** for live dictation, beside a text key.
+- **[OpenRouter](https://openrouter.ai/settings/keys):** for checking text every day. Paid
+  by use. Our pick there, Muse Ember 1.1, costs little.
+- **[Groq](https://console.groq.com/keys):** free, no card. Good for dictation after you
+  stop speaking and for trying AI checks. The daily limit is small.
+- **[Soniox](https://console.soniox.com):** live dictation, paid by use, beside a text key.
+
+[Providers and keys](docs/providers.md) compares them all: what's free, which languages
+they list and what they do with your data.
 
 In the Mac app, add the key under **Settings → Providers**; it is kept in the macOS
 Keychain. In the web app, paste an OpenRouter key in **Settings**; it stays in your

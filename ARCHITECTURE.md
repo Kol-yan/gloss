@@ -212,7 +212,8 @@ Request and response schemas are in `src/shared/contracts.ts`. Errors use `{ err
 
 ## Models, quotas and cost accounting
 
-Which model a person should pick is in [docs/models.md](docs/models.md). Model
+Which model a person should pick is in [docs/models.md](docs/models.md), and what
+each provider offers in [docs/providers.md](docs/providers.md). Model
 IDs, prices and provider rules live in `src/server/models/catalog.ts` and
 `prices.ts`; nothing else talks to a provider.
 

@@ -3,9 +3,10 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("next/headers", async () => (await import("./helpers/app")).nextHeadersMock);
 
 import { providerKinds as shownKinds } from "@/shared/ai-settings";
+import { CHECK_LANGUAGES } from "@/shared/writing/check-languages";
 import { createByokSession } from "@/server/auth/byok";
 import {
-  isRetiredFor, getModelDescriptor, MAX_RECOMMENDED, MODEL_CATALOG, PROVIDER_CATALOG, providerKinds, RECOMMENDED_MODELS, speechAddress,
+  getModelScreenInfo, isRetiredFor, getModelDescriptor, MAX_RECOMMENDED, MODEL_CATALOG, PROVIDER_CATALOG, providerKinds, RECOMMENDED_MODELS, speechAddress,
   type RecommendedTask,
 } from "@/server/models/catalog";
 import { saveProviderKey } from "@/server/models/key-store";
@@ -150,16 +151,59 @@ describe("requests with a recording", () => {
   });
 });
 
-describe("the table in docs/models.md", () => {
-  it("says the same as the catalog", () => {
-    const rows = readFileSync("docs/models.md", "utf8").split("| Provider | Text | Dictation |")[1]!.split("\n\n")[0]!
-      .split("\n").slice(2).map((row) => row.split("|").map((cell) => cell.trim()));
-    const told = new Map(rows.flatMap(([, names, text, dictation]) => names!.split(", ").map((name) => [name, [text, dictation]] as const)));
+describe("docs/providers.md", () => {
+  const page = readFileSync("docs/providers.md", "utf8");
+  const table = (head: string) => page.split(head)[1]!.split("\n\n")[0]!.split("\n").slice(2)
+    .map((row) => row.split("|").slice(1, -1).map((cell) => cell.trim()));
+  const providers = new Map(table("| Provider | Text | Dictation | Free | Your data |").map((row) => [row[0]!, row]));
+
+  it("says for every provider what the catalog says", () => {
+    expect(providers.size).toBe(PROVIDER_CATALOG.length + 1);
     for (const provider of PROVIDER_CATALOG) {
-      const [text, dictation] = told.get(provider.name)!;
-      expect(text === "yes", provider.name).toBe(Boolean(provider.chat));
-      expect(dictation !== "no", provider.name).toBe(Boolean(provider.speech));
+      const [, text, dictation, free, data] = providers.get(provider.name)!;
+      const modes = new Set(MODEL_CATALOG.filter((model) => model.provider === provider.id).flatMap((model) => model.features));
+      expect(text, provider.name).toBe(provider.chat ? "Yes" : "No");
+      expect(dictation, provider.name).toBe(!provider.speech ? "No" : modes.has("live") ? "Live and after you stop" : "After you stop");
+      expect(free, provider.name).not.toBe("");
+      expect(data, provider.name).toContain(`(https://${provider.screen.data.page})`);
+      // Both name training, or neither does, and both name the same number of days.
+      const said = provider.screen.data.text;
+      expect(/ 30 days/.test(data!), provider.name).toBe(/ 30 days/.test(said));
+      if (/train/.test(said)) expect(data, provider.name).toMatch(/train/);
     }
+  });
+
+  it("was checked on the day the catalog names", () => {
+    const day = /checked on (\w+ \d+, \d{4})/.exec(page)![1]!;
+    const checked = new Date(`${day} UTC`).toISOString().slice(0, 10);
+    for (const provider of PROVIDER_CATALOG) expect(provider.screen.data.checkedAt, provider.id).toBe(checked);
+    for (const model of MODEL_CATALOG) if (model.languages) expect(model.languages.checkedAt, model.model).toBe(checked);
+  });
+
+  it("tells the languages of every speech model as the catalog does", () => {
+    const rows = table("| Speech model | What the provider says about these seven languages |");
+    const told = new Map(rows.flatMap(([names, says]) => names!.split(", ").map((name) => [name, says!] as const)));
+    const speech = MODEL_CATALOG.filter((model) => model.languages);
+    expect([...told.keys()].sort()).toEqual([...new Set(speech.map((model) => getModelScreenInfo(model.provider, model.model).name))].sort());
+    for (const model of speech) {
+      const says = told.get(getModelScreenInfo(model.provider, model.model).name)!;
+      const { listed, page: source } = model.languages!;
+      expect(says, model.model).toContain(`(${source})`);
+      expect(says.startsWith(!listed ? "[No list]" : listed.length === 7 ? "[Lists all seven]" : "[Lists six]"), model.model).toBe(true);
+      const missing = listed ? CHECK_LANGUAGES.filter(({ code }) => !listed.includes(code)) : [];
+      for (const { label } of missing) expect(says).toContain(`${label} isn't listed`);
+    }
+  });
+
+  it("is the only page with the limits and prices, and its links lead somewhere", () => {
+    const readme = readFileSync("README.md", "utf8");
+    const models = readFileSync("docs/models.md", "utf8");
+    expect(readme).toContain("(docs/providers.md)");
+    expect(models).toContain("(providers.md)");
+    for (const other of [readme, models]) expect(other).not.toMatch(/[$\u20ac]\d|per 10,000|requests a day|What gloss can do with each key/);
+    const headings = [...models.matchAll(/^#+ (.+)$/gm)].map((match) => match[1]!.toLowerCase().replace(/[^a-z0-9 -]/g, "").replaceAll(" ", "-"));
+    for (const [, anchor] of page.matchAll(/\(models\.md#([\w-]+)\)/g)) expect(headings).toContain(anchor);
+    for (const [, link] of page.matchAll(/\]\(([^)]+)\)/g)) expect(link).toMatch(/^(https:\/\/|models\.md)/);
   });
 });
 
