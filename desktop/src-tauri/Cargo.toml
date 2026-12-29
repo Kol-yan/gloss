@@ -2,7 +2,7 @@
 name = "gloss-desktop"
 version = "0.1.0-alpha.1"
 description = "gloss for the desktop: check selected text and dictate in any app"
-license = "AGPL-3.0-only"
+license = "Apache-2.0"
 edition = "2024"
 rust-version = "1.85"
 publish = false

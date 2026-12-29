@@ -243,6 +243,9 @@ describe("extension store package", { timeout: 120_000 }, () => {
     const output = path.join(parent, "extension-package");
     try {
       await buildExtensionPackage({ outputDirectory: output });
+      await expect(readFile(path.join(output, "LICENSE"), "utf8")).resolves.toBe(await readFile("LICENSE", "utf8"));
+      await expect(readFile(path.join(output, "THIRD_PARTY_NOTICES.md"), "utf8"))
+        .resolves.toBe(await readFile("THIRD_PARTY_NOTICES.md", "utf8"));
       const listing = await readFile(path.join(output, "licenses/README.txt"), "utf8");
       const dataNotice = await readFile(path.join(output, "licenses/google-books-ngram-notice.txt"), "utf8");
 
@@ -311,7 +314,8 @@ describe("extension store package", { timeout: 120_000 }, () => {
       expect(JSON.parse(readZip(readFileSync(storePath)).get("manifest.json") ?? "")).not.toHaveProperty("key");
       expect(files.has("writing-local-checker.js")).toBe(false);
       expect(files.has("harper_wasm_bg.wasm")).toBe(true);
-      expect(files.has("LICENSE")).toBe(true);
+      expect(files.get("LICENSE")).toBe(await readFile("LICENSE", "utf8"));
+      expect(files.get("THIRD_PARTY_NOTICES.md")).toBe(await readFile("THIRD_PARTY_NOTICES.md", "utf8"));
       expect(files.has("licenses/harper.js-LICENSE.txt")).toBe(true);
       const background = files.get("background.js") ?? "";
       expect(background).not.toContain("writing-local-checker");

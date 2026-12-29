@@ -181,6 +181,8 @@ jobs:
           engine="$BUNDLE_DIR/macos/gloss.app/Contents/Resources/engine"
           cmp ../LICENSE "$engine/LICENSE"
           cmp ../THIRD_PARTY_NOTICES.md "$engine/THIRD_PARTY_NOTICES.md"
+          cmp ../licenses/sharp-libvips/LGPL-3.0.txt "$engine/licenses/sharp-libvips/LGPL-3.0.txt"
+          cmp ../licenses/sharp-libvips/GPL-3.0.txt "$engine/licenses/sharp-libvips/GPL-3.0.txt"
           test -s "$engine/runtime/LICENSE"
 
       # A zip made with ditto keeps the bundle's permissions and signature.

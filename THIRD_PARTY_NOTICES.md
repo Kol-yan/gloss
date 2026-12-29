@@ -1,18 +1,18 @@
 # Third-party software
 
 gloss uses the following direct runtime dependencies. Their licenses remain
-applicable to their respective code; the application license is AGPL-3.0-only.
+applicable to their respective code; the application license is Apache-2.0.
 
 | Package | Version | License | Source |
 | --- | --- | --- | --- |
-| Next.js | 16.4.5 | MIT | https://github.com/vercel/next.js |
-| React | 19.3.0 | MIT | https://github.com/facebook/react |
-| React DOM | 19.3.0 | MIT | https://github.com/facebook/react |
+| Next.js | 16.5.3 | MIT | https://github.com/vercel/next.js |
+| React | 19.3.1 | MIT | https://github.com/facebook/react |
+| React DOM | 19.3.1 | MIT | https://github.com/facebook/react |
 | Zod | 4.6.7 | MIT | https://github.com/colinhacks/zod |
-| AI SDK (`ai`) | 7.0.179 | Apache-2.0 | https://github.com/vercel/ai |
-| AI SDK Gateway (`@ai-sdk/gateway`) | 4.0.152 | Apache-2.0 | https://github.com/vercel/ai |
-| ws | 8.23.0 | MIT | https://github.com/websockets/ws |
-| harper.js | 3.0.0 | Apache-2.0 | https://github.com/automattic/harper |
+| AI SDK (`ai`) | 7.1.18 | Apache-2.0 | https://github.com/vercel/ai |
+| AI SDK Gateway (`@ai-sdk/gateway`) | 4.0.179 | Apache-2.0 | https://github.com/vercel/ai |
+| ws | 8.23.4 | MIT | https://github.com/websockets/ws |
+| harper.js | 3.2.0 | Apache-2.0 | https://github.com/automattic/harper |
 
 Versions and license identifiers above come from the installed package metadata.
 `package-lock.json` records the complete dependency tree. Installed packages carry
@@ -21,6 +21,25 @@ packages or derived bundles.
 
 The container uses the official Node.js image, which includes additional upstream
 software and notices. See the Node.js distribution and image for those notices.
+
+## Image processing
+
+The Next.js server uses sharp (Apache-2.0) and, on supported platforms, the
+separately replaceable libvips shared library from `@img/sharp-libvips-*`.
+This includes `libvips-cpp.8.18.8.dylib` on macOS or
+`libvips-cpp.so.8.18.8` on Linux. The browser extension does not ship either.
+
+See the [sharp-libvips v1.3.5 source and build instructions](https://github.com/lovell/sharp-libvips/tree/v1.3.5)
+and its [dependency versions](https://github.com/lovell/sharp-libvips/releases/tag/v1.3.5).
+Each platform package's README lists its component-specific licenses. These
+include LGPL-3.0-or-later for libvips and several of its constituent libraries,
+and MPL-1.1 for cairo on platforms that include it. The
+[LGPL](licenses/sharp-libvips/LGPL-3.0.txt) and
+[GPL](licenses/sharp-libvips/GPL-3.0.txt) texts accompany the server.
+When redistributing the shared library, keep its notices and access to the
+corresponding source, including build scripts and patches. Recipients may
+replace it with a compatible modified build and reverse-engineer the combined
+work to debug modifications to the library under the LGPL.
 
 ## Google Books Ngram data
 
@@ -43,8 +62,8 @@ licensed under a Creative Commons Attribution 3.0 Unported License."
 
 Use in the app: the table orders words for the Next up list and sets the
 frequency label in My words. The CC BY 3.0 licence covers the data only and
-allows use in an AGPL-3.0 application with attribution; the application code
-stays AGPL-3.0-only.
+allows use in an Apache-2.0 application with attribution; the application code
+stays Apache-2.0.
 
 The generator sums counts across all years for untagged, lowercase ASCII words;
 it excludes part-of-speech-tagged, capitalized and non-letter forms. It assigns

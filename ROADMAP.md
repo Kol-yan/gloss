@@ -21,4 +21,4 @@ What we plan to add to gloss. The [README](README.md) shows what it does today. 
 
 ## What it costs
 
-gloss is free and open source under AGPL-3.0. There is no subscription, and gloss does not pay for your AI. You choose the model: a local one on your own computer, or a cloud provider that you pay directly with your own key. No ads, and we don't sell your data.
+gloss is free and open source under the Apache License 2.0. There is no subscription, and gloss does not pay for your AI. You choose the model: a local one on your own computer, or a cloud provider that you pay directly with your own key. No ads, and we don't sell your data.

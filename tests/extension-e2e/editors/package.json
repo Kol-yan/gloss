@@ -2,7 +2,7 @@
   "name": "gloss-editor-fixtures",
   "private": true,
   "description": "Real editor libraries for the extension browser tests. Never part of the extension package.",
-  "license": "AGPL-3.0-only",
+  "license": "Apache-2.0",
   "dependencies": {
     "@lexical/history": "0.54.0",
     "@lexical/rich-text": "0.54.0",

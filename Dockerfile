@@ -33,6 +33,8 @@ ENV NODE_ENV=production \
 COPY --from=build --chown=node:node /app/.next/standalone ./
 COPY --from=build --chown=node:node /app/.next/static ./.next/static
 COPY --from=build --chown=node:node /app/public ./public
+COPY --from=build --chown=node:node /app/LICENSE /app/THIRD_PARTY_NOTICES.md ./
+COPY --from=build --chown=node:node /app/licenses/sharp-libvips ./licenses/sharp-libvips
 # Read from the working directory at run time by the migration runner.
 COPY --from=build --chown=node:node /app/db ./db
 COPY --from=build --chown=node:node /app/.runtime-scripts ./scripts

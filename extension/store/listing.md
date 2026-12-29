@@ -39,7 +39,7 @@ You stay in control
 What gloss sends
 Checks inside the extension make no network request. When gloss for Mac or your own server is connected, the extension sends it the sentences you changed, the words you add with the sentence around them, and your choice on AI suggestions. For AI suggestions, the app or server passes text to the AI provider set up there. The whole field is sent only when you choose Check all text. Privacy policy: https://gloss.li/privacy
 
-Open source under the AGPL: https://github.com/Kol-yan/gloss
+Open source under the Apache License 2.0: https://github.com/Kol-yan/gloss
 ```
 
 ## Category

@@ -229,6 +229,7 @@ jobs:
         run: |
           zip="gloss-extension-${TAG#extension-v}.zip"
           unzip -p "$zip" LICENSE | cmp - ../LICENSE
+          unzip -p "$zip" THIRD_PARTY_NOTICES.md | cmp - ../THIRD_PARTY_NOTICES.md
           for notice in licenses/README.txt licenses/harper.js-LICENSE.txt licenses/google-books-ngram-notice.txt; do
             content=$(unzip -p "$zip" "$notice")
             test -n "$content"

@@ -121,6 +121,5 @@ Each product has its own version and changelog: [web](CHANGELOG.md),
 
 ## License
 
-[AGPL-3.0-only](LICENSE). If you run a modified version for other people over a
-network, you must offer them its source. Third-party packages keep their own
-licenses, listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+[Apache License 2.0](LICENSE). Third-party packages keep their own licenses,
+listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

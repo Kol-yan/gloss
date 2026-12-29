@@ -40,6 +40,7 @@ await cp(path.join(repoDir, "public"), path.join(stagedServerDir, "public"), { r
 for (const notice of ["LICENSE", "THIRD_PARTY_NOTICES.md"]) {
   await copyFile(path.join(repoDir, notice), path.join(outputDir, notice));
 }
+await cp(path.join(repoDir, "licenses", "sharp-libvips"), path.join(outputDir, "licenses", "sharp-libvips"), { recursive: true });
 await stageNodeRuntime(runtimeDir, target);
 if (target.platform === "darwin") await signMacRuntime(runtimeDir, stagedServerDir);
 await writeFile(path.join(outputDir, "engine-version.txt"), `${nodeVersion}\n${await hashTree(stagedServerDir)}\n`, "utf8");

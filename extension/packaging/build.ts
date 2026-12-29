@@ -243,6 +243,7 @@ export async function buildExtensionPackage(options: BuildPackageOptions = {}): 
     if (!licensePaths[dependency]) throw new Error(`No bundled license mapping for runtime dependency: ${dependency}`);
   }
   await copyFile(path.join(ROOT, "LICENSE"), path.join(outputDirectory, "LICENSE"));
+  await copyFile(path.join(ROOT, "THIRD_PARTY_NOTICES.md"), path.join(outputDirectory, "THIRD_PARTY_NOTICES.md"));
   // A build from a source archive has no Git data. When its VERSION file names
   // the commit, the package keeps it, as the Mac app does.
   const versionFile = options.versionFile ?? path.join(ROOT, "VERSION");
