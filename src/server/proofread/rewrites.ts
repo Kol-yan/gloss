@@ -120,7 +120,7 @@ function names(text: string): string[] {
   });
 }
 
-function keepsNames(before: string, after: string): boolean {
+export function keepsNames(before: string, after: string): boolean {
   const inBefore = new Set(words(before).map((word) => word.toLowerCase().replace(/['\u2019]s$/u, "")));
   const inAfter = new Set(words(after).map((word) => word.toLowerCase().replace(/['\u2019]s$/u, "")));
   return names(before).every((name) => inAfter.has(name)) && names(after).every((name) => inBefore.has(name));
