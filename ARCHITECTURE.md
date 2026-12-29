@@ -297,8 +297,20 @@ The model does not return independent fragment edits. For each sentence with a
 definite mistake it returns the whole corrected sentence, with every fix applied
 together, and a short note per fix. Optional style and expression suggestions
 travel separately as `improvements` and are never mixed into the correction.
-In the same answer, `rewrites` holds a clearer version of each sentence that is
-heavy, unclear or unnatural, with a reason. There is no second request.
+In the same JSON answer, `rewrites` holds a clearer version of each sentence
+that is heavy, unclear or unnatural, with a reason.
+
+For a saved local connection, proofreading first asks for one sentence of
+plain text at a time. Each request has the same instruction and an output
+limit based on the input. The usual guarded transport binds each zero-cost
+request to the learner's saved address. Unusable prose produces no edits.
+An explicit refusal of the short format can fall back to the JSON request at
+that address. A successful downgrade is remembered for the address and model
+for an hour in the engine. Remote OpenAI-compatible connections use JSON.
+
+The short answer contains corrections only. Opening its inline card can
+fetch a brief explanation and clearer wording from the selected local model.
+The optional wording appears only after that request returns usable text.
 
 The server compares each original sentence with its corrected version word by
 word (deterministic code in `src/server/proofread/diff.ts`), merges differences

@@ -23,6 +23,7 @@ import * as suggestionKinds from "@/shared/suggestions/kinds";
 import * as suggestionStyles from "@/shared/suggestions/ui/styles";
 import * as suggestionIcons from "@/shared/suggestions/ui/icons";
 import * as suggestionCardView from "@/shared/suggestions/ui/suggestion-card";
+import { localDetailsText } from "@/shared/suggestions/local-details";
 import * as suggestionWindow from "@/shared/suggestions/ui/suggestion-window";
 import * as suggestionBadgeFace from "@/shared/suggestions/ui/badge-face";
 import * as suggestionBadgeWait from "@/shared/suggestions/badge-wait";
@@ -55,6 +56,7 @@ const api = Object.freeze({
   ...suggestionStyles,
   ...suggestionIcons,
   ...suggestionCardView,
+  localDetailsText,
   ...suggestionWindow,
   ...suggestionBadgeFace,
   ...suggestionBadgeWait,

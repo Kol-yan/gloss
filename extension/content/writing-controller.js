@@ -2392,6 +2392,7 @@
     }
     const opened = { state, suggestion: grouped, text: state.text };
     applyCard = opened;
+    const detail = G.localDetailsText?.(grouped);
     // Only a sentence with a fix is tinted; a sentence still being checked
     // keeps its dashed line and no tint, as nothing is wrong with it yet.
     const sentenceRects = grouped.sentenceGroup && grouped.sentenceStart !== undefined
@@ -2399,6 +2400,19 @@
       : null;
     const common = {
       hover: () => undefined,
+      details: detail && identityFresh && identity ? async () => {
+        const expected = { learnerId: identity.learnerId, origin: identity.origin };
+        const generationAtSend = identityGeneration;
+        const epochAtSend = textEpoch;
+        const result = await sender({
+          type: "proofread-details", ...detail, knownEpoch: epochAtSend, expectedIdentity: expected,
+        });
+        if (applyCard !== opened || !fieldStillValid(state) || state.text !== opened.text
+          || generationAtSend !== identityGeneration || textEpoch !== epochAtSend
+          || !sameIdentity(identity, expected)) return null;
+        observeTextEpoch(result);
+        return result?.ok ? result.details : null;
+      } : null,
       status: state.problem ?? null,
       statusAction: () => state.runProblemAction?.(),
       close: (options) => closeCard(options),

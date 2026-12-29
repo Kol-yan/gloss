@@ -29,7 +29,7 @@ function send(path: string, headers: Record<string, string> = {}, method = "POST
 }
 
 const CHANGING = [
-  ["POST", "/api/proofread"], ["DELETE", "/api/words/w1"], ["POST", "/api/mistakes"],
+  ["POST", "/api/proofread"], ["POST", "/api/proofread/details"], ["DELETE", "/api/words/w1"], ["POST", "/api/mistakes"],
   ["POST", "/api/practice/sessions"], ["POST", "/api/onboarding/complete"], ["POST", "/api/speech/transcribe"],
   ["PUT", "/api/ai-settings/choice"], ["DELETE", "/api/ai-settings/keys/openrouter"], ["POST", "/api/access/local"],
   ["POST", "/api/privacy/forget-texts"], ["POST", "/api/route-added-later"],
@@ -81,7 +81,7 @@ describe("the one check of who sends a changing request", () => {
   // The app's own HTTP client sends no Sec-Fetch-Site; some calls carry the server's origin.
   it.each([["source", SOURCE], ["embedded", ENGINE]] as const)("allows the Mac app with a %s server", async (kind, base) => {
     startAs(kind);
-    for (const path of ["/api/proofread", "/api/speech/stream", "/api/access/signout", "/api/learning/journal"]) {
+    for (const path of ["/api/proofread", "/api/proofread/details", "/api/speech/stream", "/api/access/signout", "/api/learning/journal"]) {
       expect(await send(path, { cookie: "gloss_session=x" }, "POST", base)).toBeUndefined();
       expect(await send(path, { cookie: "gloss_session=x", origin: base }, "POST", base)).toBeUndefined();
     }

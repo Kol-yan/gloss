@@ -553,6 +553,15 @@ pub fn card_see_more(token: u64) {
     crate::auto_check::runtime::card_see_more(token);
 }
 
+#[tauri::command]
+pub async fn card_proofread_details(
+    state: State<'_, AppState>,
+    original: String,
+    corrected: String,
+) -> Result<Option<serde_json::Value>, ()> {
+    Ok(crate::auto_check::runtime::card_proofread_details(&state, &original, &corrected).await)
+}
+
 /// "Add to dictionary" on a card or in the suggestion window. The engine keeps
 /// the list; the text check gets the new one and takes the fix away.
 #[tauri::command]

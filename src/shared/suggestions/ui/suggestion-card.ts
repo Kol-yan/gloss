@@ -9,6 +9,7 @@ import { appendDiffParts, kindOf, sentenceOriginalText, sentencePreviewParts, sh
 import { uiIcon, type IconName } from "./icons";
 import { STYLE_LABEL, KIND_SOURCE_LABELS, suggestionKind, type SuggestionKind } from "../kinds";
 import { rewriteParts, sentenceChange, spokenChange, type SentenceChange } from "../sentence-change";
+import type { ProofreadDetailsResponse } from "@/shared/contracts";
 import {
   diffSentenceWords,
   sameWordsIgnoringPunctuation,
@@ -445,4 +446,21 @@ export function renderSuggestionCard(root: Element, view: SuggestionView, action
   root.append(...renderSuggestionBody(view, actions));
   const links = renderCardLinks(view, actions);
   if (links) root.append(links);
+}
+
+/** Add details only after a local model answered this open card. */
+export function appendLocalSuggestionDetails(root: Element, details: ProofreadDetailsResponse): void {
+  const nodes: Element[] = [];
+  if (typeof details.reason === "string" && details.reason.trim()) {
+    nodes.push(el("p", "gs-reason", details.reason));
+  }
+  const rewrite = details.rewrite;
+  if (typeof rewrite?.text === "string" && rewrite.text.trim() && typeof rewrite.reason === "string") {
+    const row = el("div", "gs-reason");
+    row.append(el("strong", "", "Clearer wording"), el("p", "", rewrite.text), el("p", "", rewrite.reason));
+    nodes.push(row);
+  }
+  if (!nodes.length) return;
+  const links = root.querySelector(".gs-links");
+  for (const node of nodes) root.insertBefore(node, links);
 }

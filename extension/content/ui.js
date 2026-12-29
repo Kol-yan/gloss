@@ -434,6 +434,15 @@
     window.addEventListener("resize", repositionCard);
     window.visualViewport?.addEventListener("resize", repositionCard);
     if (focus) focusCard();
+    if (typeof handlers.details === "function") {
+      const opened = card;
+      void handlers.details().then((details) => {
+        if (details && card === opened) {
+          shared()?.appendLocalSuggestionDetails?.(opened, details);
+          repositionCard();
+        }
+      }).catch(() => undefined);
+    }
   }
 
   function focusCard() {

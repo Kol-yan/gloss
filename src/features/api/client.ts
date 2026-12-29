@@ -24,6 +24,7 @@ import {
   WritingEvidenceResponse,
   MeResponse,
   ProofreadResponse,
+  ProofreadDetailsResponse,
   SuggestionDecisionResponse,
   TranscribeResponse,
   CheckLanguagesResponse,
@@ -37,6 +38,7 @@ import {
   type CreateExpressionRequest,
   type DictionaryRequest,
   type RecordMistakeRequest,
+  type ProofreadDetailsRequest,
   type SuggestionDecision,
   type WritingEvidenceRequest,
 } from "@/shared/contracts";
@@ -284,6 +286,10 @@ export function proofreadGated(
     }),
     ProofreadResponse,
   );
+}
+
+export function proofreadDetailsGated(input: ProofreadDetailsRequest, learnerId: string, signal: AbortSignal) {
+  return paidCall("/api/proofread/details", { ...learnerPostJson(learnerId, input), signal }, ProofreadDetailsResponse);
 }
 
 /** Saves the languages writing checks cover, for every app of this learner. */

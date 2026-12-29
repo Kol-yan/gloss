@@ -1,14 +1,17 @@
 "use client";
 
-import { useLayoutEffect, useRef, type KeyboardEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { Button } from "@/components/ui/button";
 import { AlertIcon, CloseIcon } from "@/components/ui/icons";
 import { VocabularyPronunciation } from "@/components/vocabulary-pronunciation";
-import type { Suggestion } from "@/shared/contracts";
+import type { ProofreadDetailsResponse, Suggestion } from "@/shared/contracts";
 import { isSentenceRewrite, splitSentences } from "@/shared/writing/text";
+import { localDetailsText, type LocalDetailsText } from "@/shared/suggestions/local-details";
 import { describeChange, spoken } from "./change-view";
 import { placePopover, type Box } from "./popover-state";
 import { CategoryBadge, ChangeSummary, SentenceChangeText } from "./suggestion-card";
+
+export type ReadLocalDetails = (input: LocalDetailsText, signal: AbortSignal) => Promise<ProofreadDetailsResponse | null>;
 
 // Below the container's `xl` width the popover is a sheet docked above the check
 // bar; the `--pop-sheet` property tells the script which of the two it is.
@@ -28,6 +31,7 @@ export function InlinePopover({
   onStep,
   onClose,
   onLost,
+  readLocalDetails,
 }: {
   suggestion: Suggestion;
   text: string;
@@ -48,10 +52,25 @@ export function InlinePopover({
   onClose: (viaKeyboard: boolean) => void;
   // The word scrolled out of view.
   onLost: () => void;
+  readLocalDetails?: ReadLocalDetails;
 }) {
   const rootRef = useRef<HTMLDivElement>(null);
   const revealed = useRef<string | null>(null);
   const { id, category, original, replacement, reason, meaningChange } = suggestion;
+  const detailsInput = localDetailsText(suggestion);
+  const detailsOriginal = detailsInput?.original;
+  const detailsCorrected = detailsInput?.corrected;
+  const [detail, setDetail] = useState<{ id: string; original: string; corrected: string; answer: ProofreadDetailsResponse } | null>(null);
+  const details = detail?.id === id && detail.original === detailsOriginal && detail.corrected === detailsCorrected
+    ? detail.answer : null;
+  useEffect(() => {
+    if (!readLocalDetails || !detailsOriginal || !detailsCorrected) return;
+    const controller = new AbortController();
+    void readLocalDetails({ original: detailsOriginal, corrected: detailsCorrected }, controller.signal).then((answer) => {
+      if (answer && !controller.signal.aborted) setDetail({ id, original: detailsOriginal, corrected: detailsCorrected, answer });
+    }).catch(() => undefined);
+    return () => controller.abort();
+  }, [id, detailsOriginal, detailsCorrected, readLocalDetails]);
   const change = describeChange(text, suggestion);
   // Harper's message for a spacing or punctuation edit says what the label says.
   const showReason = !(change.label && suggestion.source === "local");
@@ -81,7 +100,7 @@ export function InlinePopover({
     );
     root.style.setProperty("--pop-left", `${left}px`);
     root.style.setProperty("--pop-top", `${top}px`);
-  }, [id, text, layoutKey, getAnchor, reveal, onLost]);
+  }, [id, text, layoutKey, getAnchor, reveal, onLost, details]);
 
   // A keyboard learner is already working with the keyboard, so focus follows
   // the popover; Apply is the action Enter takes.
@@ -150,7 +169,14 @@ export function InlinePopover({
 
       {category === "expression" ? <VocabularyPronunciation text={replacement} ipa={suggestion.ipa} /> : null}
 
-      {showReason ? <p className="mt-1 text-sm leading-snug text-ink-muted">{reason}</p> : null}
+      {showReason ? <p className="mt-1 text-sm leading-snug text-ink-muted">{details?.reason ?? reason}</p> : null}
+      {details?.rewrite ? (
+        <div className="mt-2 border-t border-line pt-2 text-sm leading-snug">
+          <p className="font-semibold">Clearer wording</p>
+          <p>{details.rewrite.text}</p>
+          <p className="text-ink-muted">{details.rewrite.reason}</p>
+        </div>
+      ) : null}
 
       {meaningChange ? (
         <p className="mt-2 flex items-start gap-1.5 rounded-chip bg-caution-soft px-2 py-1.5 text-xs font-semibold leading-snug text-caution">

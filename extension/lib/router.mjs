@@ -1544,6 +1544,18 @@ export function createRouter({
         return check(message, sender, "learning", true);
       case "writing-evidence":
         return writingEvidence(message, sender);
+      case "proofread-details": {
+        if (!isText(message.original, 660) || !isText(message.corrected, 660) || !message.expectedIdentity) {
+          return { ok: false, error: "invalid" };
+        }
+        const identity = await currentIdentity(message.expectedIdentity, sender, true);
+        if (!identity.ok) return identity;
+        const epoch = epochFor(identity);
+        if (message.knownEpoch !== epoch) return stale();
+        const result = await api.proofreadDetails(message, requestContext(identity, sender, true));
+        if (!isCurrent(identity) || epochFor(identity) !== epoch) return stale();
+        return result?.error === "texts_forgotten" ? forgotten(identity, result) : result;
+      }
       case "decide":
         return decide(message, sender);
       case "forget-texts":

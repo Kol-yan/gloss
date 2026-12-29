@@ -257,6 +257,8 @@ function answerFor(schema: string, user: string, system: string): unknown {
       return { answer: "yes" };
     case "proofread_sentences":
       return proofread(user, system);
+    case "proofread_details":
+      return proofreadDetails(user);
     case "practice_situation":
       return { situation: MOCK_SITUATION };
     case "practice_exercise_pool":
@@ -274,6 +276,23 @@ function answerFor(schema: string, user: string, system: string): unknown {
     default:
       return null;
   }
+}
+
+function proofreadDetails(user: string) {
+  let input: Record<string, unknown>;
+  try {
+    input = record(JSON.parse(user));
+  } catch {
+    input = {};
+  }
+  const rewrite = input.allowRewrite === true
+    ? MOCK_REWRITES.find(({ heavy }) => heavy === input.corrected)
+    : undefined;
+  return {
+    reason: "This correction fixes a clear mistake while keeping the meaning.",
+    rewrite_text: rewrite?.rewritten ?? "",
+    rewrite_reason: rewrite?.reason ?? "",
+  };
 }
 
 function practiceMeaningTranslation(user: string) {

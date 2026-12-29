@@ -11,6 +11,7 @@ import {
   isUnauthorized,
   learnExpressionsGated,
   proofreadGated,
+  proofreadDetailsGated,
   checkMemoryDismissedGated,
   checkMemoryStateGated,
   postCheckMemoryAppliedGated,
@@ -35,6 +36,7 @@ import { getSelectionSnapshot, getServerSelectionSnapshot, subscribeSelection } 
 import type { Familiarity, PracticeOffer } from "./practice-offer";
 import { hashText } from "@/lib/text";
 import type { GrammarNotice, Suggestion } from "@/shared/contracts";
+import type { LocalDetailsText } from "@/shared/suggestions/local-details";
 import { connectPersonalDictionary } from "@/shared/writing/personal-dictionary";
 import { keepsSecretsFromRevision, withoutSecrets } from "@/shared/writing/secrets";
 import type { WritingRange } from "@/lib/expression-matches";
@@ -132,6 +134,18 @@ export function EditorSession() {
     };
   }, [intentGate, learnerId, learnerRevision]);
   const documentIds = useRef(new Map<string, string>());
+  const readLocalDetails = useCallback(async (input: LocalDetailsText, signal: AbortSignal) => {
+    const request = writingRequest();
+    if (!request) return null;
+    const result = await proofreadDetailsGated({ ...input, knownEpoch: request.knownEpoch }, request.learnerId, signal);
+    if (!request.current()) return null;
+    if (result.ok) return result.data;
+    if (isTextsForgotten(result)) {
+      intentGate.observeConflict(result.textEpoch);
+      if (result.textEpoch !== undefined) publishTextPrivacy(request.learnerId, result.textEpoch);
+    }
+    return null;
+  }, [intentGate, writingRequest]);
   // Decisions are fire-and-forget, but "start practice" must wait for the matching "accepted".
   const decisions = useRef(new Map<string, Promise<unknown>>());
 
@@ -401,6 +415,7 @@ export function EditorSession() {
           keyProblem={me?.ok ? keyProblem(me.data, access) : null}
           keysOnServer={me?.ok ? me.data.keySource === "server" : false}
           checkWithAi={checkWithAi}
+          readLocalDetails={readLocalDetails}
           checkSentences={checkSentences}
           sendMemory={checkSentencesMemory}
           checkMemory={checkMemory}

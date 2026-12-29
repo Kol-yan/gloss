@@ -4,16 +4,21 @@
 // Rust side owns the Hover state machine.
 import { byId, invoke, listen, payloadOf } from "./bridge";
 import { renderMacCard, type CardViewModel } from "./card-view";
+import type { ProofreadDetailsResponse } from "../../src/shared/contracts";
+import { localDetailsText } from "../../src/shared/suggestions/local-details";
+import { appendLocalSuggestionDetails } from "../../src/shared/suggestions/ui/suggestion-card";
 
 // Styles come from the linked suggestion-ui.css: the app CSP (style-src
 // 'self') forbids injected <style> tags.
 const host = byId<HTMLElement>("card");
 let viewKey: string | undefined;
 let pendingFit: number | undefined;
+let pendingDetails: { key: string; result: Promise<ProofreadDetailsResponse | null> } | undefined;
 
 function clear(): void {
   cancelFit();
   viewKey = undefined;
+  pendingDetails = undefined;
   host.replaceChildren();
   host.removeAttribute("class");
   host.removeAttribute("data-kind");
@@ -31,6 +36,22 @@ function render(view: CardViewModel): void {
   cancelFit();
   renderMacCard(host, view, invoke, fit);
   fit();
+  const input = localDetailsText(view.suggestion);
+  if (!input) {
+    pendingDetails = undefined;
+    return;
+  }
+  const detailKey = JSON.stringify([view.token, input]);
+  if (pendingDetails?.key !== detailKey) {
+    pendingDetails = { key: detailKey, result: invoke<ProofreadDetailsResponse | null>("card_proofread_details", input)
+      .catch(() => null) };
+  }
+  const request = pendingDetails;
+  void request.result.then((answer) => {
+    if (!answer || viewKey !== key || pendingDetails !== request) return;
+    appendLocalSuggestionDetails(host, answer);
+    fit();
+  });
 }
 
 // Resize on the current side of the word, after this view is laid out.

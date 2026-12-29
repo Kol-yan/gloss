@@ -15,6 +15,7 @@ const EXTENSION_WRITES = [
   "/api/learning",
   "/api/privacy/forget-texts",
   "/api/proofread",
+  "/api/proofread/details",
   "/api/words/today",
 ];
 

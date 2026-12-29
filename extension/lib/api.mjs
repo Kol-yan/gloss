@@ -288,6 +288,13 @@ export function createApi({ fetch, resolveOrigin, randomId, version = "", platfo
   }
 
   return {
+    async proofreadDetails({ original, corrected }, context) {
+      const result = await call("/api/proofread/details", {
+        method: "POST", body: withEpoch({ original, corrected }, context), context, learnerBound: true,
+      });
+      return result.ok ? { ok: true, details: result.data } : result;
+    },
+
     async me(context) {
       // The version check leaves together with this request, once the access
       // checks have passed, so it does not delay the answer.

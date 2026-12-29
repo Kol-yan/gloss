@@ -14,6 +14,8 @@ import { readDraft, saveDraft } from "./draft";
 import { HeldBackNote, LanguageNote } from "./language-note";
 import { DictateButton } from "./dictate-button";
 import { AdviceCheck } from "@/shared/writing/advice-check";
+import { checkRowContext } from "@/shared/writing/check-pipeline";
+import type { ReadLocalDetails } from "./inline-popover";
 import { mergeCheckSuggestions } from "@/shared/writing/check-pipeline";
 import { respectDictionary } from "@/shared/writing/dictionary";
 import { canUndo, createDoc, editorReducer, planSafeFixes } from "./editor-reducer";
@@ -75,6 +77,7 @@ export type EditorScreenProps = {
   initialCheckStatus?: CheckStatus;
   // Cloud check. When missing, the check button reports that AI checking is unavailable.
   checkWithAi?: CheckWithAi;
+  readLocalDetails?: ReadLocalDetails;
   // Sentence-batch auto-check. When given (and AI is available) changed sentences
   // are sent automatically after a typing pause.
   checkSentences?: AutoCheckSender;
@@ -123,6 +126,7 @@ export function EditorScreen({
   keyProblem = null,
   initialCheckStatus = "idle",
   checkWithAi,
+  readLocalDetails,
   checkSentences,
   sendMemory,
   checkMemory,
@@ -995,7 +999,8 @@ export function EditorScreen({
         <div className="col-start-1 row-start-2">
           {popoverSuggestion ? (
             <InlinePopover
-              suggestion={popoverSuggestion}
+              suggestion={readLocalDetails ? checkRowContext(doc.text, popoverSuggestion) : popoverSuggestion}
+              readLocalDetails={readLocalDetails}
               text={doc.text}
               index={sortedIndex(doc.suggestions, popoverSuggestion.id)}
               count={doc.suggestions.length}

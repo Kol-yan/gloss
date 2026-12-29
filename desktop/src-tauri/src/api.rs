@@ -1080,6 +1080,20 @@ impl Client {
         self.proofread_request(session, text, None, meta).await
     }
 
+    pub async fn proofread_details(
+        &self, session: &Session, original: &str, corrected: &str, epoch: u64,
+    ) -> ApiResult<serde_json::Value> {
+        let response = self.http
+            .post(session.url("api/proofread/details")?)
+            .header(COOKIE, session.cookie()?)
+            .json(&serde_json::json!({ "original": original, "corrected": corrected, "knownEpoch": epoch }))
+            .timeout(MODEL_TIMEOUT)
+            .send()
+            .await
+            .map_err(|_| ApiError::Network)?;
+        parse(response).await
+    }
+
     pub async fn proofread_sentences(
         &self,
         session: &Session,

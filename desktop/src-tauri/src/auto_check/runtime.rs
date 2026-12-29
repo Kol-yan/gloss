@@ -6397,6 +6397,34 @@ pub fn card_see_more(token: u64) {
     send(Event::CardIntent(CardIntent::SeeInList { token }));
 }
 
+pub async fn card_proofread_details(state: &AppState, original: &str, corrected: &str) -> Option<serde_json::Value> {
+    if original.is_empty() || original == corrected || crate::text::utf16_len(original) > 660
+        || crate::text::utf16_len(corrected) > 660
+    {
+        return None;
+    }
+    let field = last_field()?;
+    let text = crate::text::normalize(&field.value);
+    if !text.contains(original) {
+        return None;
+    }
+    let session = state.session()?;
+    let generation = lock(&MODEL).generation();
+    let allowed = || {
+        lock(&MODEL).generation() == generation && state.settings().check_as_you_type
+            && state.platform.writing_access_allowed() && state.platform.writing_target_allowed(&field)
+            && watched_text_is(field.token, &text)
+            && crate::text_epoch::session_is_current(state, &session)
+    };
+    let (epoch, authorized, revision) = crate::text_epoch::bound_view(state, &session, field.token)?;
+    if !allowed() || epoch > 0 && !authorized.iter().any(|item| item.sentence == original) {
+        return None;
+    }
+    let answer = state.client.proofread_details(&session, original, corrected, epoch).await.ok()?;
+    let (current_epoch, _, current_revision) = crate::text_epoch::bound_view(state, &session, field.token)?;
+    (allowed() && current_epoch == epoch && current_revision == revision).then_some(answer)
+}
+
 /// The learner asked for the corrected sentence on the clipboard after a
 /// refused write ("Copy fix" in the compact window).
 pub fn card_copy_fix(token: u64) {

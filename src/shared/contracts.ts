@@ -58,6 +58,19 @@ export type Suggestion = z.infer<typeof Suggestion>;
 
 const TextEpoch = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 
+export const ProofreadDetailsRequest = z.object({
+  original: z.string().trim().min(1).max(660),
+  corrected: z.string().trim().min(1).max(660),
+  knownEpoch: TextEpoch.optional(),
+}).strict();
+export type ProofreadDetailsRequest = z.infer<typeof ProofreadDetailsRequest>;
+
+export const ProofreadDetailsResponse = z.object({
+  reason: z.string().min(1).max(250).optional(),
+  rewrite: z.object({ text: z.string().min(1).max(660), reason: z.string().min(1).max(250) }).optional(),
+}).strict();
+export type ProofreadDetailsResponse = z.infer<typeof ProofreadDetailsResponse>;
+
 export const CheckMemoryState = z.object({
   textEpoch: TextEpoch,
   decisionsRevision: TextEpoch,
