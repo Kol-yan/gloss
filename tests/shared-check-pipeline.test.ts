@@ -19,7 +19,7 @@ import {
   type CheckBatch,
 } from "@/shared/writing/check-pipeline";
 import { createDoc, editorReducer } from "@/shared/writing/editor-reducer";
-import { MAX_DETECT_SENTENCES, MAX_DETECT_TOTAL_TEXT_LENGTH, MAX_MEMORY_ONLY_SENTENCES } from "@/shared/contracts";
+import { MAX_CHECK_SENTENCES, MAX_TEXT_LENGTH, MAX_MEMORY_ONLY_SENTENCES } from "@/shared/contracts";
 import { splitSentences } from "@/shared/writing/text";
 import { whitespaceActionLabel } from "@/shared/suggestions/sentence-groups";
 import fixture from "./fixtures/sentence-proofread-response.json";
@@ -100,8 +100,8 @@ describe("sentence check session", () => {
   });
 
   it("keeps its batch limits equal to the contract limits", () => {
-    expect(CHECK_BATCH_MAX_SENTENCES).toBe(MAX_DETECT_SENTENCES);
-    expect(CHECK_BATCH_MAX_TEXT_LENGTH).toBe(MAX_DETECT_TOTAL_TEXT_LENGTH);
+    expect(CHECK_BATCH_MAX_SENTENCES).toBe(MAX_CHECK_SENTENCES);
+    expect(CHECK_BATCH_MAX_TEXT_LENGTH).toBe(MAX_TEXT_LENGTH);
   });
 
   it("checks and rebases the owner sample in a webview without Intl.Segmenter", () => {

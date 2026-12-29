@@ -128,7 +128,6 @@ Money is stored in micro-dollars (integers). Dates are UTC ISO strings; "today" 
 | `GET /api/health` | Liveness: the database opens and migrations are applied |
 | `GET /api/meta` | Server version, API version and the oldest client versions it works with; no session needed |
 | `GET /api/me` | Learner and whether AI features are available |
-| `POST /api/detect` | Classify changed sentences; kept for older extension builds |
 | `POST /api/proofread` | Cloud proofreading of the current text |
 | `POST /api/learning` | On-request opportunities to use the learner's words; the web editor's Learning tab uses it |
 | `GET /api/learning/journal` | Download the authenticated learner's learning journal as JSON |
@@ -166,8 +165,6 @@ database is first copied next to itself without the text of writing checks,
 the sentences behind accepted corrections and provider keys; see [docs/restore-a-backup.md](docs/restore-a-backup.md).
 
 Request and response schemas are in `src/shared/contracts.ts`. Errors use `{ error: { code, message } }` with a short learner-safe message.
-
-`POST /api/detect` accepts 1–8 hashed sentences with at most 6,000 UTF-16 text units total and optional local-rule ranges. Its response contains probabilities only; `detect_runs` retains a fingerprint and decisions, not sentence text.
 
 ## Models and cost accounting
 
@@ -418,8 +415,7 @@ not sent. An answer is kept per sentence, so unchanged sentences are never sent 
 
 Accepting a fix re-checks only the sentence it changed. Leaving the page or
 switching learner drops what was not sent. **Check with AI** asks for a check of
-the text at once. The editor still holds an older sentence detector
-(`/api/detect`); it stays off while these automatic checks are available.
+the text at once.
 
 ## Learning rules
 
@@ -648,13 +644,12 @@ generation token fences late workers after a stale claim is recovered. Explicit
 retries after a failed generation get a new paid reservation; previous unknown
 charges remain counted. Saving the task and completing the claim is atomic.
 
-Proofreading and detection keep checked sentences until the learner uses
+Proofreading keeps checked sentences until the learner uses
 **Forget my texts** or deletes their account. Each learner keeps the 50,000
 most recently used full answers. Older answers are compacted to keyed marks
 that remember a check without preserving its fixes. The key covers the
 normalized sentence, checking mode, prompt and schema, and the selected
-provider and model. Detector keys also cover sorted, merged local UTF-16
-ranges. Changing model settings preserves earlier answers. Hits and checked
+provider and model. Changing model settings preserves earlier answers. Hits and checked
 marks reserve no budget. Proofreading revalidates fixes and issues fresh
 suggestion IDs on a new check run.
 

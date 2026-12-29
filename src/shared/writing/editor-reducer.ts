@@ -4,7 +4,7 @@
 // can be tested directly.
 import { applyRange, canApply, isSentenceRewrite, splitSentences } from "./text";
 import type { Suggestion, SuggestionSource } from "@/shared/contracts";
-import type { RecheckSentences, SentenceRange } from "./types";
+import type { SentenceRange } from "./types";
 import { respectDictionary } from "./dictionary";
 import { moveAssistedRanges, type WritingRange } from "../suggestions/expression-matches";
 
@@ -25,28 +25,6 @@ export type StaleBatch = { items: Suggestion[]; text: string };
 
 export const NO_STALE: StaleBatch = { items: [], text: "" };
 
-// The sentences a just-applied cloud suggestion changed, as ranges into `text`
-// (the text after applying). A new batch object means a new apply, so the
-// editor can pass each one on exactly once.
-export type AppliedBatch = { ranges: SentenceRange[]; text: string };
-
-export const NO_APPLIED: AppliedBatch = { ranges: [], text: "" };
-
-// Sentences of `text` that overlap or touch the span [start, end].
-export function sentenceRangesTouching(text: string, start: number, end: number): SentenceRange[] {
-  return splitSentences(text)
-    .filter((sentence) => sentence.start <= end && sentence.end >= start)
-    .map(({ start: from, end: to }) => ({ start: from, end: to }));
-}
-
-// Passes a new applied batch to the hook once and returns the batch to remember
-// as reported. Batches without sentences (nothing applied, or a local fix) are skipped.
-export function reportApplied(reported: AppliedBatch, current: AppliedBatch, recheck?: RecheckSentences): AppliedBatch {
-  if (reported === current) return reported;
-  if (current.ranges.length > 0) recheck?.(current.ranges, current.text);
-  return current;
-}
-
 export type EditorDoc = {
   text: string;
   assisted: WritingRange[];
@@ -55,7 +33,6 @@ export type EditorDoc = {
   dismissed: string[];
   undo: UndoEntry[];
   stale: StaleBatch;
-  applied: AppliedBatch;
 };
 
 export type EditorAction =
@@ -85,7 +62,6 @@ export function createDoc(text = "", suggestions: Suggestion[] = []): EditorDoc 
     dismissed: [],
     undo: [],
     stale: NO_STALE,
-    applied: NO_APPLIED,
   };
 }
 
@@ -232,7 +208,7 @@ export function editorReducer(doc: EditorDoc, action: EditorAction): EditorDoc {
   // previous cloud suggestions stale or rebases them onto unrelated text.
   if (action.type === "replace") return next;
   // Adding a word to the dictionary is the learner's choice, not a stale check.
-  if (action.type === "respectDictionary") return { ...next, stale: NO_STALE, applied: NO_APPLIED };
+  if (action.type === "respectDictionary") return { ...next, stale: NO_STALE };
   // Apply and dismiss are decisions of their own; everything else that
   // disappears from a cloud check is reported as stale.
   const decided = new Set<string>(
@@ -247,8 +223,6 @@ export function editorReducer(doc: EditorDoc, action: EditorAction): EditorDoc {
   return {
     ...next,
     stale: gone.length > 0 ? { items: gone, text: doc.text } : NO_STALE,
-    // Only an apply that changed the text produces a batch; every other action clears it.
-    applied: (action.type === "apply" || action.type === "applySafe") && next.text !== doc.text ? next.applied : NO_APPLIED,
   };
 }
 
@@ -319,13 +293,6 @@ function step(doc: EditorDoc, action: EditorAction): EditorDoc {
           ...(target.replacement ? [{ start: target.start, end: target.start + target.replacement.length }] : [])],
         suggestions,
         undo: [...doc.undo, entry].slice(-MAX_UNDO),
-        applied:
-          target.source === "ai"
-            ? {
-                ranges: sentenceRangesTouching(next, target.start, target.start + target.replacement.length),
-                text: next,
-              }
-            : NO_APPLIED,
       };
     }
 
@@ -349,17 +316,6 @@ function step(doc: EditorDoc, action: EditorAction): EditorDoc {
           return shift === 0 ? s : { ...s, start: s.start + shift, end: s.end + shift };
         })
         .filter((s) => canApply(next, s));
-      // The cloud fixes' new positions, so their sentences can be checked again.
-      const ranges: SentenceRange[] = [];
-      let moved = 0;
-      for (const fix of plan) {
-        const start = fix.start + moved;
-        moved += fix.replacement.length - fix.original.length;
-        if (fix.source !== "ai") continue;
-        for (const range of sentenceRangesTouching(next, start, start + fix.replacement.length)) {
-          if (!ranges.some((r) => r.start === range.start && r.end === range.end)) ranges.push(range);
-        }
-      }
       const entry: UndoEntry = {
         before: { text: doc.text, suggestions: doc.suggestions },
         after: next,
@@ -371,7 +327,6 @@ function step(doc: EditorDoc, action: EditorAction): EditorDoc {
         assisted,
         suggestions: others,
         undo: [...doc.undo, entry].slice(-MAX_UNDO),
-        applied: ranges.length > 0 ? { ranges, text: next } : NO_APPLIED,
       };
     }
 

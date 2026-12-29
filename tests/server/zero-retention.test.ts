@@ -44,7 +44,7 @@ function choose(model: string, fallback?: { provider: string; model: string }) {
 async function chat() {
   const access = providerAccessForLearner(learner, options());
   const route = resolveTextRoute(access, config, "fast", temp.db);
-  const reservation = reserve({ learnerId: learner.id, kind: "detect", role: "detect", requestId: crypto.randomUUID(),
+  const reservation = reserve({ learnerId: learner.id, kind: "detect", role: "learning", requestId: crypto.randomUUID(),
     units: 1, maxCostMicros: 10_000 }, { db: temp.db, now: NOW, config });
   return chatWithRoute({ model: route.model, messages: [{ role: "user", content: "She go home." }], jsonSchema: schema,
     maxTokens: 2048, temperature: 0 }, route, config, { reservation, db: temp.db, now: NOW });
@@ -146,7 +146,7 @@ describe("requests to OpenRouter", () => {
     [false, { require_parameters: true, ...PRIVATE }],
   ])("are refused before the network with the switch %s and %o", async (on, provider) => {
     turn(on);
-    const reservation = reserve({ learnerId: learner.id, kind: "detect", role: "detect", requestId: crypto.randomUUID(),
+    const reservation = reserve({ learnerId: learner.id, kind: "detect", role: "learning", requestId: crypto.randomUUID(),
       units: 1, maxCostMicros: 10_000 }, { db: temp.db, now: NOW, config });
     const model = "openai/gpt-oss-120b";
     await expect(withBudgetedCall(reservation.id, { db: temp.db, now: NOW, config, reservation, providerCall: {

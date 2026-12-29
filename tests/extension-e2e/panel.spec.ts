@@ -21,7 +21,6 @@ type CdpDomNode = {
 const runFile = promisify(execFile);
 const UNDO_SHORTCUT = process.platform === "darwin" ? "Meta+z" : "Control+z";
 const MODEL_PATHS = new Set([
-  "/api/detect",
   "/api/proofread",
   "/api/learning",
   "/api/expressions/writing",
@@ -93,15 +92,6 @@ function defaultPanelApi(request: ApiRequest): ApiResponse {
       { expression: { text: "goed", meaning: "The saved expression used in this test" } },
       { expression: { text: "trulytyped", meaning: "A fully typed fixture token" } },
     ] } };
-  }
-  if (request.path === "/api/detect") {
-    const sentences = (request.body as { sentences?: Array<{ hash?: string; text?: string }> } | null)?.sentences ?? [];
-    return { body: { sentences: sentences.map((sentence) => ({
-      hash: sentence.hash,
-      needs_correction: sentence.text?.includes("goed") ? 1 : 0,
-      needs_clarity: 0,
-      needs_word_choice: 0,
-    })) } };
   }
   if (request.path === "/api/proofread") {
     const body = request.body as { sentences?: unknown; memoryOnly?: unknown } | null;
@@ -233,9 +223,6 @@ async function hoverFirstSpellingUnderline(page: Page): Promise<void> {
   await page.mouse.move(x + Math.max(1, width / 2), y + 1);
 }
 
-
-
-
 function isBlockedLocalDiscovery(request: { url: string; method: string; serviceWorker: boolean }): boolean {
   const url = new URL(request.url);
   return request.serviceWorker && (request.method === "GET" || request.method === "POST")
@@ -251,7 +238,7 @@ function expectNoExternalRequests(instance: Harness): void {
 
 function expectNoDictionaryInTextRequests(instance: Harness): void {
   for (const request of instance.apiRequests.filter((entry) =>
-    entry.path === "/api/detect" || entry.path === "/api/proofread")) {
+    entry.path === "/api/proofread")) {
     expect(JSON.stringify(request.body).toLowerCase()).not.toContain(DICTIONARY_SECRET);
   }
 }
@@ -337,8 +324,6 @@ async function openPanel(page: Page, selector: string): Promise<void> {
   await expandToFullList(page);
 }
 
-
-
 type AxNode = {
   role?: { value?: string };
   name?: { value?: string };
@@ -368,9 +353,6 @@ async function boxForAxNode(cdp: CDPSession, node: AxNode): Promise<ViewBox> {
   if (!node.backendDOMNodeId) throw new Error(`Accessible ${node.role?.value ?? "node"} has no backend DOM id`);
   return boxForBackendNode(cdp, node.backendDOMNodeId);
 }
-
-
-
 
 // Dispatches a click without moving the mouse or focus: the dismissed-list
 // toggle does not reliably toggle from a real mouse click, while an evaluated
@@ -455,8 +437,6 @@ async function iframeSuggestionCardIsOpen(cdp: CDPSession): Promise<boolean> {
       && attr(child, "aria-label") === "Accept: somthing to something"));
 }
 
-
-
 // The card lives in the iframe's closed shadow root, so Playwright locators
 // cannot measure it. CDP box models for nodes from a child frame are reported
 // in the main frame's viewport coordinates, the same space as
@@ -466,15 +446,6 @@ async function iframeSuggestionCardIsOpen(cdp: CDPSession): Promise<boolean> {
 // The part of the main frame viewport that belongs to the child document:
 // the iframe border box moved past clientLeft/clientTop, with the client width
 // and height that exclude the frame border and any scrollbar.
-
-
-
-
-
-
-
-
-
 
 async function openPanelWithMouse(page: Page, selector: string): Promise<void> {
   // The field widget hides on mouse press, so the badge itself is opened with
@@ -497,13 +468,9 @@ async function openPanelWithMouse(page: Page, selector: string): Promise<void> {
   }
 }
 
-
-
-
-
-async function detectCountFor(text: string): Promise<number> {
+async function checkCountFor(text: string): Promise<number> {
   return harness?.apiRequests.filter((request) =>
-    (request.path === "/api/detect" || request.path === "/api/proofread") && JSON.stringify(request.body).includes(text)).length ?? 0;
+    request.path === "/api/proofread" && JSON.stringify(request.body).includes(text)).length ?? 0;
 }
 
 async function proofreadTexts(): Promise<string[]> {
@@ -531,7 +498,7 @@ async function expectAssistedEvidenceAfterApplyUndo(waitForApplyCommit: boolean)
   await field.focus();
   await pasteAtEnd(page, "#apply", " Pasted sentence.");
   await typeAtEnd(page, "#apply", " I goed home.");
-  await expect.poll(() => detectCountFor("I goed home."), { timeout: 30_000 }).toBeGreaterThan(0);
+  await expect.poll(() => checkCountFor("I goed home."), { timeout: 30_000 }).toBeGreaterThan(0);
   expect(countRequests("/api/learning")).toBe(0);
 
   await openPanel(page, "#apply");
@@ -761,7 +728,7 @@ test("checks spelling with no signed-in session, applies a candidate, and keeps 
     })).toEqual(["somthing", "wrtten"]);
 
     expect(modelRequests()).toEqual([]);
-    expect(first.apiRequests.some((request) => request.path === "/api/proofread" || request.path === "/api/detect")).toBe(false);
+    expect(first.apiRequests.some((request) => request.path === "/api/proofread")).toBe(false);
     await first.close();
     harness = null;
 
@@ -893,12 +860,9 @@ test("checks rich text spelling locally with no signed-in session", async () => 
   await page.getByRole("button", { name: "Accept: somthing to something" }).click();
   await expect(rich).toHaveText("I typed something in rich text.");
   expect(modelRequests()).toEqual([]);
-  expect(instance.apiRequests.some((request) => request.path === "/api/proofread" || request.path === "/api/detect")).toBe(false);
+  expect(instance.apiRequests.some((request) => request.path === "/api/proofread")).toBe(false);
   expectNoExternalRequests(instance);
 });
-
-
-
 
 test("a redraw cannot take a button away in the middle of a quick second press", async () => {
   const instance = await startPanelHarness();
@@ -945,8 +909,6 @@ test("keeps assisted provenance after a committed Apply and native Undo", async 
   await startPanelHarness();
   await expectAssistedEvidenceAfterApplyUndo(true);
 });
-
-
 
 test("shows the packaged suggestion card inside a local iframe", async () => {
   const instance = await startPanelHarness("production", `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{margin:0;padding:24px;font:16px Arial}iframe{display:block;width:min(680px,calc(100vw - 48px));height:150px;border:1px solid #667}</style></head><body><iframe id="writing-frame" title="Writing field" src="/iframe.html"></iframe></body></html>`, undefined, {
@@ -1180,19 +1142,12 @@ test("opens the packaged closed-shadow panel without test hooks", async () => {
   }
   expect(countProofread(true)).toBeLessThanOrEqual(1);
   expect(countProofread(false)).toBe(0);
-  expect(countRequests("/api/detect")).toBe(0);
   expect(countRequests("/api/learning")).toBe(0);
   expect(countRequests("/api/expressions/writing")).toBe(0);
   expectNoExternalRequests(instance);
 });
 
-
-
-
-
 const GRAMMAR_PAGE = (fieldWidth: number) => `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{margin:0;padding:24px;font:16px Arial}textarea{display:block;box-sizing:border-box;width:${fieldWidth}px;max-width:100%;height:120px;padding:8px;font:16px/24px Arial}</style></head><body><textarea id="grammar" aria-label="Writing field"></textarea></body></html>`;
-
-
 
 async function installThirdPersonPairFixture(instance: Harness, includeSimpleSubjectVerb = false): Promise<void> {
   const cdp = await instance.context.newCDPSession(instance.page);
@@ -1302,8 +1257,6 @@ async function prepareLocalSpelling(page: Page): Promise<void> {
   await expect.poll(() => page.locator("gloss-ui .gs-line").count(), { timeout: 30_000 }).toBeGreaterThan(0);
 }
 
-
-
 test("Fix all applies a complete contraction and verb pair from the local fixture", async () => {
   const instance = await startPanelHarness("diagnostic", GRAMMAR_PAGE(700), undefined, { viewport: { width: 1000, height: 800 } });
   harness = instance;
@@ -1390,10 +1343,6 @@ test("E.4 a dismissed suggestion can be restored from the panel during the same 
   expectNoExternalRequests(instance);
 });
 
-
-
-
-
 test("isolates Dismiss and native Apply/Undo across two fields", async () => {
   await startPanelHarness();
   const instance = harness;
@@ -1402,12 +1351,12 @@ test("isolates Dismiss and native Apply/Undo across two fields", async () => {
   await setInitialText(page, "#apply", "I ");
   await setInitialText(page, "#insert", "You ");
   await typeAtEnd(page, "#apply", "goed first.");
-  await expect.poll(() => detectCountFor("I goed first."), { timeout: 30_000 }).toBeGreaterThan(0);
+  await expect.poll(() => checkCountFor("I goed first."), { timeout: 30_000 }).toBeGreaterThan(0);
   await openPanel(page, "#apply");
   await page.getByRole("button", { name: /^Dismiss suggestion/ }).first().click();
   await expect(page.getByRole("button", { name: "Accept: goed to good" })).toHaveCount(0);
   await typeAtEnd(page, "#insert", "goed second.");
-  await expect.poll(() => detectCountFor("You goed second."), { timeout: 30_000 }).toBeGreaterThan(0);
+  await expect.poll(() => checkCountFor("You goed second."), { timeout: 30_000 }).toBeGreaterThan(0);
   await openPanel(page, "#insert");
   await expect(page.getByRole("button", { name: "Accept: goed to good" })).toBeVisible();
   const second = page.locator("#insert");

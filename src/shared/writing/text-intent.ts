@@ -105,7 +105,7 @@ export class TextIntentGate {
   private grantedText: string | null = null;
   private version = 0;
   // Bumped by every grant drop (forget, 409, scope reset, local forget).
-  // The detector discards answers that land after a drop.
+  // Answers that land after a drop are discarded.
   private drops = 0;
   private readonly listeners = new Set<() => void>();
   private readonly dropListeners = new Set<() => void>();

@@ -15,7 +15,6 @@ import { POST as suggestion } from "@/app/api/suggestions/[id]/route";
 import { POST as expressions } from "@/app/api/expressions/route";
 import { POST as expressionsWriting } from "@/app/api/expressions/writing/route";
 import { POST as expressionsCapture } from "@/app/api/expressions/capture/route";
-import { POST as detect } from "@/app/api/detect/route";
 import { POST as learning } from "@/app/api/learning/route";
 import { POST as proofread } from "@/app/api/proofread/route";
 import { POST as translationLanguage } from "@/app/api/settings/translation-language/route";
@@ -169,7 +168,6 @@ function learnerCases(): Case[] {
     { name: "POST /api/expressions", url: "http://localhost:3000/api/expressions", call: (r) => expressions(r) },
     { name: "POST /api/expressions/writing", url: "http://localhost:3000/api/expressions/writing", call: (r) => expressionsWriting(r) },
     { name: "POST /api/expressions/capture", url: "http://localhost:3000/api/expressions/capture", call: (r) => expressionsCapture(r) },
-    { name: "POST /api/detect", url: "http://localhost:3000/api/detect", call: (r) => detect(r) },
     { name: "POST /api/learning", url: "http://localhost:3000/api/learning", call: (r) => learning(r) },
     { name: "POST /api/proofread", url: "http://localhost:3000/api/proofread", call: (r) => proofread(r) },
     {

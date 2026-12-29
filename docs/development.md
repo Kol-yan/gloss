@@ -183,7 +183,6 @@ folder, `GLOSS_SCREENSHOTS_PORT` changes the port (3741).
 |---|---|
 | `eval/run-proofread.ts` | Planted errors found, false errors, unflagged meaning changes |
 | `eval/run-evaluation.ts` | Practice answer verdicts and the feedback a learner reads (bench role `practice-output`) |
-| `eval/run-detect-bench.ts` | The older sentence detector: precision, recall and latency |
 | `eval/run-languagetool-bakeoff.ts` | LanguageTool and Harper against earlier cloud proofreading results on the same corpus |
 
 The runners refuse to make network calls unless you pass `--live`. Paid runs

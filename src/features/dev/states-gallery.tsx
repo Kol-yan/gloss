@@ -1,8 +1,8 @@
 "use client";
 
-import { useMemo, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useState, type KeyboardEvent, type ReactNode } from "react";
 import { EditorScreen } from "@/features/editor/editor-screen";
-import { FLOW_TEXT, SAMPLE_SUGGESTIONS, SAMPLE_TEXT, sampleCheckFlow, sampleCheckWithAi, sampleDetectSentences } from "@/features/editor/fixtures";
+import { SAMPLE_SUGGESTIONS, SAMPLE_TEXT, sampleCheckWithAi } from "@/features/editor/fixtures";
 import type { CheckStatus } from "@/features/editor/types";
 import { ExpressionsScreen } from "@/features/expressions/expressions-screen";
 import { SAMPLE_HISTORY, SAMPLE_NEXT_UP } from "@/features/expressions/fixtures";
@@ -12,7 +12,6 @@ import type { Familiarity, PracticeOffer } from "@/features/editor/practice-offe
 const TABS = [
   { id: "empty", label: "Empty editor" },
   { id: "editor", label: "Editor with suggestions" },
-  { id: "flow", label: "Sentence flow" },
   { id: "try", label: "Try it yourself" },
   { id: "history", label: "My words" },
 ] as const;
@@ -67,13 +66,9 @@ const CHECK_STATES: ReadonlyArray<{ id: CheckStatus; label: string }> = [
 
 function EditorDemo({ phone }: { phone: boolean }) {
   const [status, setStatus] = useState<CheckStatus>("idle");
-  const [rechecked, setRechecked] = useState<string | null>(null);
   return (
     <>
       <Chips label="Check button" options={CHECK_STATES} value={status} onChange={setStatus} />
-      <p role="status" data-testid="recheck-log" className="text-sm text-ink-muted">
-        {rechecked ?? "Applying an AI suggestion reports the sentences it changed here."}
-      </p>
       <p className="text-sm text-ink-muted">
         Press Apply on the &quot;push the meeting back&quot; card to see the Try it yourself card. Hover or focus a card to
         highlight its words. Click an underlined word, or press Alt+Enter in the text, to open the suggestion where it is;
@@ -87,54 +82,10 @@ function EditorDemo({ phone }: { phone: boolean }) {
           initialSuggestions={SAMPLE_SUGGESTIONS}
           initialCheckStatus={status}
           checkWithAi={status === "unavailable" ? undefined : sampleCheckWithAi}
-          recheckSentences={(ranges, text) =>
-            setRechecked(`Re-check requested: ${ranges.map((r) => `"${text.slice(r.start, r.end)}"`).join(", ")}`)
-          }
           onStartPractice={async () => {
             await new Promise((resolve) => setTimeout(resolve, 600));
             return true;
           }}
-        />
-      </Stage>
-    </>
-  );
-}
-
-// Stage 1 and 2 with fakes: nothing here calls a model. The log shows which
-// sentences the detector was really sent.
-function FlowDemo({ phone }: { phone: boolean }) {
-  const [requests, setRequests] = useState<string[]>([]);
-  const detectSentences = useMemo(
-    () =>
-      sampleDetectSentences((batch) =>
-        setRequests((current) => [
-          ...current,
-          `Request ${current.length + 1}: ${batch.length} ${batch.length === 1 ? "sentence" : "sentences"} (${batch
-            .map((item) => `"${item.text.slice(0, 18)}…"`)
-            .join(", ")})`,
-        ]),
-      ),
-    [],
-  );
-  return (
-    <>
-      <p className="text-sm text-ink-muted">
-        The text starts with four sentences. After a pause the detector (a fake here) marks three of them. Select a label to run the
-        generator (also a fake) for that sentence. Edit any sentence to see that only the changed one is sent again.
-      </p>
-      <ol data-testid="detect-log" aria-label="Detector requests" className="list-inside list-decimal text-sm text-ink-muted">
-        {requests.length === 0 ? <li className="list-none">No detector request yet.</li> : null}
-        {requests.map((line) => (
-          <li key={line} className="list-none">
-            {line}
-          </li>
-        ))}
-      </ol>
-      <Stage phone={phone}>
-        <EditorScreen
-          initialText={FLOW_TEXT}
-          checkWithAi={sampleCheckFlow}
-          detectSentences={detectSentences}
         />
       </Stage>
     </>
@@ -245,8 +196,6 @@ export function StatesGallery() {
           </>
         ) : tab === "editor" ? (
           <EditorDemo phone={phone} />
-        ) : tab === "flow" ? (
-          <FlowDemo phone={phone} />
         ) : tab === "try" ? (
           <TryDemo />
         ) : (

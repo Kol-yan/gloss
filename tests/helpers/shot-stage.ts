@@ -36,10 +36,6 @@ function quietApi(request: ApiRequest): ApiResponse | undefined {
   if (request.path === "/api/expressions/writing") return { body: { expressionIds: [] } };
   if (request.path === "/api/expressions") return { body: { expressions: [] } };
   if (request.path === "/api/learning") return { body: { suggestions: [] } };
-  if (request.path === "/api/detect") {
-    const sentences = (request.body as { sentences?: Array<{ hash: string }> } | null)?.sentences ?? [];
-    return { body: { sentences: sentences.map(({ hash }) => ({ hash, needs_correction: 0, needs_clarity: 0, needs_word_choice: 0 })) } };
-  }
   if (request.path === "/api/proofread") return { body: { textHash: "a".repeat(64), suggestions: [], unknown: [] } };
   return { status: 404, body: { error: { code: "not_found" } } };
 }

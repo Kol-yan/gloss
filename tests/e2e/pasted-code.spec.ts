@@ -4,7 +4,7 @@ import { expect, joinAsNewLearner, test } from "./fixtures";
 test("pasted code is not checked and costs nothing", async ({ page }) => {
   const sent: string[] = [];
   page.on("request", (request) => {
-    if (!/\/api\/(?:proofread|detect|learning)$/u.test(request.url())) return;
+    if (!/\/api\/(?:proofread|learning)$/u.test(request.url())) return;
     const body = request.postDataJSON() as { text?: string; memoryOnly?: boolean };
     if (!body.memoryOnly) sent.push(body.text ?? request.url());
   });

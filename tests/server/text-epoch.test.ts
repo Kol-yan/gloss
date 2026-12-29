@@ -1,5 +1,4 @@
 import { describe, expect, it, vi } from "vitest";
-import { POST as detectRoute } from "@/app/api/detect/route";
 import { POST as learningRoute } from "@/app/api/learning/route";
 import { POST as proofreadRoute } from "@/app/api/proofread/route";
 import { POST as forgetRoute } from "@/app/api/privacy/forget-texts/route";
@@ -7,14 +6,13 @@ import { GET as forgetStatusRoute } from "@/app/api/privacy/forget-texts/[id]/ro
 import { hashText } from "@/lib/text";
 import { SentenceCheckSession } from "@/shared/writing/check-pipeline";
 import { TextIntentGate, intentOccurrenceKey, intentSentences } from "@/shared/writing/text-intent";
-import { chatReply, db, fetchMock, installApp, login, postJson, proofreadReply, requestId } from "./helpers/app";
+import { db, fetchMock, installApp, login, postJson, proofreadReply, requestId } from "./helpers/app";
 
 vi.mock("next/headers", async () => (await import("./helpers/app")).nextHeadersMock);
 installApp();
 
 const text = "She go home yesterday.";
 const correction = { sentence_index: 0, corrected: "She went home yesterday.", changes: [] };
-const result = { sentence_index: 0, needs_correction: 1, needs_clarity: 0, needs_word_choice: 0 };
 const forget = () => postJson(forgetRoute, {});
 
 describe("writing text epoch", () => {
@@ -74,11 +72,9 @@ describe("writing text epoch", () => {
     });
     expect(await (await statusRequest()).json()).toEqual({ operationId, epoch: 1, status: "done" });
 
-    const detections = [{ hash: await hashText(text), text }];
     const stale = await Promise.all([
       postJson(proofreadRoute, { ...legacy, knownEpoch: 1 }),
       postJson(proofreadRoute, { requestId: requestId(), text }),
-      postJson(detectRoute, { requestId: requestId(), sentences: detections, knownEpoch: 0 }),
       postJson(learningRoute, { requestId: requestId(), text, knownEpoch: 0 }),
     ]);
     for (const response of stale) {
@@ -92,7 +88,7 @@ describe("writing text epoch", () => {
     expect((await statusRequest()).status).toBe(404);
   });
 
-  it.each(["proofread", "detect"] as const)("settles a delayed %s result without restoring erased text", async (kind) => {
+  it("settles a delayed check without restoring erased text", async () => {
     const { learner } = login();
     const id = requestId();
     const paidReply = Promise.withResolvers<Response>();
@@ -101,24 +97,18 @@ describe("writing text epoch", () => {
       dispatched.resolve();
       return paidReply.promise;
     });
-    const response = kind === "proofread"
-      ? postJson(proofreadRoute, { requestId: id, text, knownEpoch: 0 })
-      : postJson(detectRoute, { requestId: id, sentences: [{ hash: await hashText(text), text }], knownEpoch: 0 });
+    const response = postJson(proofreadRoute, { requestId: id, text, knownEpoch: 0 });
     await dispatched.promise;
     expect((await forget()).status).toBe(200);
     const usage = { prompt_tokens: 120, completion_tokens: 32, cost: 0.000123 };
-    paidReply.resolve(kind === "proofread" ? proofreadReply([correction], [], usage) : chatReply({ sentences: [result] }, usage));
+    paidReply.resolve(proofreadReply([correction], [], usage));
     const late = await response;
     expect(late.status).toBe(409);
     expect(await late.json()).toMatchObject({ error: { code: "texts_forgotten", textEpoch: 1 } });
     expect(db().prepare("SELECT status, actual_cost_micros FROM usage_reservations WHERE request_id = ?").get(id))
       .toEqual({ status: "settled", actual_cost_micros: 123 });
-    const row = kind === "proofread"
-      ? db().prepare("SELECT status, text_hash FROM check_runs WHERE request_id = ?").get(id)
-      : db().prepare("SELECT status, fingerprint, response_json FROM detect_runs WHERE request_id = ?").get(id);
-    expect(row).toEqual(kind === "proofread" ? { status: "failed", text_hash: "" } : {
-      status: "failed", fingerprint: "", response_json: null,
-    });
+    expect(db().prepare("SELECT status, text_hash FROM check_runs WHERE request_id = ?").get(id))
+      .toEqual({ status: "failed", text_hash: "" });
     expect(db().prepare("SELECT COUNT(*) AS n FROM suggestions WHERE learner_id = ?").get(learner.id)).toEqual({ n: 0 });
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });

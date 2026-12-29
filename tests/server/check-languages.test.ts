@@ -1,8 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { hashText } from "@/lib/text";
 import { GET, PUT } from "@/app/api/ai-settings/check-languages/route";
 import { POST as proofreadRoute } from "@/app/api/proofread/route";
-import { detect } from "@/server/detect/service";
 import { learning } from "@/server/learning/service";
 import { proofread } from "@/server/proofread/service";
 import { readCheckLanguages, saveCheckLanguages } from "@/server/proofread/check-languages";
@@ -38,12 +36,10 @@ describe("languages on the server", () => {
     expect(db().prepare("SELECT sum(sent_sentences) AS sent FROM check_runs").get()).toEqual({ sent: 1 });
   });
 
-  it("answers a memory lookup and the detector without a model call", async () => {
+  it("answers a memory lookup and Learning without a model call", async () => {
     const { learner } = login();
     const lookup = await proofread(learner, { requestId: requestId(), text: RU, sentences: [RU], memoryOnly: true });
     expect(lookup.unknown).toEqual([]);
-    const answer = await detect(learner, { requestId: requestId(), sentences: [{ hash: await hashText(RU), text: RU }] });
-    expect(answer.sentences[0]).toMatchObject({ needs_correction: 0, needs_clarity: 0, needs_word_choice: 0 });
     expect((await learning(learner, { requestId: requestId(), text: RU })).suggestions).toEqual([]);
     expect(fetchMock).not.toHaveBeenCalled();
   });
@@ -94,7 +90,6 @@ describe("code on the server", () => {
     for (let at = 0; at < LINES.length; at += 8) {
       const sentences = LINES.slice(at, at + 8);
       await proofread(learner, { requestId: requestId(), text: sentences.join(" "), sentences });
-      await detect(learner, { requestId: requestId(), sentences: await Promise.all(sentences.map(async (text) => ({ text, hash: await hashText(text) }))) });
     }
     expect((await learning(learner, { requestId: requestId(), text: PYTHON_SCRIPT })).suggestions).toEqual([]);
     expect(fetchMock).not.toHaveBeenCalled();

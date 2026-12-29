@@ -9,7 +9,7 @@ import * as uncheckedNotes from "@/shared/writing/unchecked-note";
 import * as secrets from "@/shared/writing/secrets";
 import * as localLint from "@/shared/writing/local-lint";
 import * as localFixes from "@/shared/writing/local-fixes";
-import * as sentenceDetection from "@/shared/writing/sentence-detect";
+import * as proseSentences from "@/shared/writing/prose-sentences";
 import { attributedTextChange } from "@/shared/writing/text-intent";
 import * as text from "@/shared/writing/text";
 import * as rail from "@/shared/suggestions/rail-state";
@@ -41,7 +41,7 @@ const api = Object.freeze({
   ...secrets,
   ...localLint,
   ...localFixes,
-  ...sentenceDetection,
+  ...proseSentences,
   attributedTextChange,
   ...text,
   ...rail,

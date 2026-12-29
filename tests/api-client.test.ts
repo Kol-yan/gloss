@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { startSession, createExpression, detect, enrollByok, getMe, listExpressions, newRequestId, proofread, recordDecision, signOut, transcribe } from "@/features/api/client";
+import { startSession, createExpression, enrollByok, getMe, listExpressions, newRequestId, proofread, recordDecision, signOut, transcribe } from "@/features/api/client";
 import { forgetProviderKey, getAccessSnapshot, getRequestProviderKey, saveProviderKey, setCurrentSession, subscribeAccess } from "@/features/api/access-store";
 import type { MeResponse } from "@/shared/contracts";
 
@@ -149,33 +149,6 @@ describe("api client", () => {
     const ids = fetchMock.mock.calls.map(([, init]) => JSON.parse(init.body as string).requestId as string);
     expect(ids[0]).not.toBe(ids[1]);
     expect(ids[0]).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
-  });
-
-  it("posts hashed sentences to the detector, parses probabilities and keeps the BYOK key in the header only", async () => {
-    setCurrentSession({ ...ME, accessMode: "byok", keySource: "browser" });
-    saveProviderKey(VISITOR_KEY);
-    const hash = "a".repeat(64);
-    const answer = {
-      requestId: "00000000-0000-4000-8000-000000000000",
-      sentences: [{ hash, needs_correction: 0.9, needs_clarity: 0.1, needs_word_choice: 0 }],
-      quota: { used: 1, limit: 20 },
-    };
-    const fetchMock = vi.fn().mockResolvedValue(respond(200, answer));
-    vi.stubGlobal("fetch", fetchMock);
-    const result = await detect([{ hash, text: "I go to school every day.", localRanges: [{ start: 2, end: 4 }] }]);
-    expect(result).toEqual({ ok: true, data: answer });
-    const [path, init] = fetchMock.mock.calls[0];
-    expect(path).toBe("/api/detect");
-    expect(new Headers(init.headers).get("X-Gloss-Provider-Key")).toBe(VISITOR_KEY);
-    const body = JSON.parse(init.body as string);
-    expect(body.sentences).toEqual([{ hash, text: "I go to school every day.", localRanges: [{ start: 2, end: 4 }] }]);
-    expect(body.requestId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
-    expect(init.body).not.toContain(VISITOR_KEY);
-  });
-
-  it("rejects a detector answer outside the contract", async () => {
-    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(respond(200, { requestId: "x", sentences: [], quota: { used: 0, limit: 1 } })));
-    expect(await detect([{ hash: "b".repeat(64), text: "A sentence is here." }])).toMatchObject({ ok: false, code: "bad_response" });
   });
 
   it("uploads audio as multipart form data with the attempt id", async () => {
@@ -381,7 +354,7 @@ describe("text epoch privacy gates", () => {
   const gated = () => import("@/features/api/client");
 
   it("attaches knownEpoch only when positive and fresh only when asked", async () => {
-    const { proofreadGated, detectGated, learnExpressionsGated } = await gated();
+    const { proofreadGated, learnExpressionsGated } = await gated();
     const fetchMock = vi.fn().mockResolvedValue(respond(200, {
       checkRunId: "r1", textHash: "a".repeat(64), suggestions: [], quota: { used: 1, limit: 20 },
     }));
@@ -393,13 +366,9 @@ describe("text epoch privacy gates", () => {
     await proofreadGated("Some text.", { learnerId: "l1", knownEpoch: 3, fresh: true });
     expect(JSON.parse(fetchMock.mock.calls[2][1].body)).toEqual(expect.objectContaining({ knownEpoch: 3, fresh: true }));
 
-    fetchMock.mockResolvedValue(respond(200, { sentences: [], quota: null }));
-    await detectGated([{ hash: "a".repeat(64), text: "Some text." }], { learnerId: "l1", knownEpoch: 5 });
-    expect(JSON.parse(fetchMock.mock.calls[3][1].body)).toEqual(expect.objectContaining({ knownEpoch: 5 }));
-
     fetchMock.mockResolvedValue(respond(200, { suggestions: [] }));
     await learnExpressionsGated("Some text.", { learnerId: "l1", knownEpoch: 7 });
-    expect(JSON.parse(fetchMock.mock.calls[4][1].body)).toEqual(expect.objectContaining({ knownEpoch: 7, text: "Some text." }));
+    expect(JSON.parse(fetchMock.mock.calls[3][1].body)).toEqual(expect.objectContaining({ knownEpoch: 7, text: "Some text." }));
   });
 
   it("surfaces a 409 texts_forgotten with the server epoch", async () => {
@@ -413,10 +382,10 @@ describe("text epoch privacy gates", () => {
   });
 
   it("hides a 501 behind unavailable without leaking text", async () => {
-    const { detectGated } = await gated();
+    const { learnExpressionsGated } = await gated();
     const fetchMock = vi.fn().mockResolvedValue(respond(501, { error: { code: "internal", message: "Server text." } }));
     vi.stubGlobal("fetch", fetchMock);
-    const result = await detectGated([{ hash: "a".repeat(64), text: "Secret sentence here." }], { learnerId: "l1" });
+    const result = await learnExpressionsGated("Secret sentence here.", { learnerId: "l1" });
     expect(result.ok).toBe(false);
     if (!result.ok) {
       expect(result.code).toBe("internal");

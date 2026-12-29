@@ -216,7 +216,7 @@ const PAGE_HELPERS = String.raw`
       globalThis.glossPanel.setEnabled(true);
       globalThis.glossPanel.setField(field);
       globalThis.glossPanel.render({ tab: "checks", counts: {}, suggestions: [], dismissedSuggestions: [], dismissedAll: [],
-        flags: [], todayWords: [], flagCount: 0, lastAction: null, checksNotice: "", ...model }, handlers);
+        todayWords: [], lastAction: null, checksNotice: "", ...model }, handlers);
     },
     badge() {
       return globalThis.glossPanel.widgetBounds();
@@ -470,13 +470,12 @@ async function preparePendingIdentity(page: Page): Promise<void> {
     shots.underline([]);
     shots.panel({
       tab: "ai",
-      counts: Reflect.get(globalThis, "GlossWriting").railIndicators([], 0, 0),
+      counts: Reflect.get(globalThis, "GlossWriting").railIndicators([], 0),
       compactItems: [],
       suggestions: [],
       dismissedSuggestions: [],
       dismissedAll: [],
-      flags: [],
-      flagCount: 0,
+     
       todayWords: [],
       status: "Checking your account…",
       setup: null,

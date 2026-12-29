@@ -5,7 +5,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { POST as appliedRoute } from "@/app/api/check-memory/applied/route";
 import { GET as stateRoute } from "@/app/api/check-memory/state/route";
-import { POST as detectRoute } from "@/app/api/detect/route";
 import { POST as captureRoute } from "@/app/api/expressions/capture/route";
 import { POST as learningRoute } from "@/app/api/learning/route";
 import { POST as mistakesRoute } from "@/app/api/mistakes/route";
@@ -22,7 +21,6 @@ import { HeldBackError } from "@/server/errors";
 import { fillSavedWordMeaning } from "@/server/learning/word-meaning";
 import { providerAccessForLearner, resolveTextRoute } from "@/server/models/access";
 import { HELD_BACK_MESSAGE, keepsSecretsFromRevision } from "@/shared/writing/secrets";
-import { hashText } from "@/shared/writing/text";
 import { chatReply, db, fetchMock, installApp, login, makeWav, postJson, requestId, seedExpression, seedSpokenTask } from "./helpers/app";
 
 vi.mock("next/headers", async () => (await import("./helpers/app")).nextHeadersMock);
@@ -154,15 +152,6 @@ describe("writing checks", () => {
     expect(reply).not.toHaveProperty("heldBack");
   });
 
-  it("flag only the other sentences", async () => {
-    const texts = [FIRST, KEY_LINE, LAST];
-    const sentences = await Promise.all(texts.map(async (text) => ({ hash: await hashText(text), text })));
-    const reply = await (await postJson(detectRoute, { requestId: requestId(), sentences })).json();
-    expect(reply.sentences.map((item: { needs_correction: number }) => item.needs_correction)).toEqual([0.9, 0, 0.9]);
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    expectNoTrace();
-  });
-
   it("look for a use of a saved word in the rest of the text", async () => {
     seedExpression(learnerId, { text: "take care of" });
     const response = await postJson(learningRoute, { requestId: requestId(), text: `${TEXT}\n${PEM}` });
@@ -242,7 +231,7 @@ describe("the last gate before a request", () => {
     const access = providerAccessForLearner({ id: learnerId } as Parameters<typeof providerAccessForLearner>[0], {});
     const config = getConfig();
     const route = resolveTextRoute(access, config, "fast", db());
-    const reservation = reserve({ learnerId, kind: "detect", role: "detect", requestId: requestId(), units: 1, maxCostMicros: 10_000 },
+    const reservation = reserve({ learnerId, kind: "detect", role: "learning", requestId: requestId(), units: 1, maxCostMicros: 10_000 },
       { db: db(), config });
     return { reservation, call: chatWithRoute({ model: route.model, messages: [{ role: "user", content }],
       jsonSchema: { name: "reply", schema: { type: "object" } }, maxTokens: 2048, temperature: 0 }, route, config,

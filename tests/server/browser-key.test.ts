@@ -12,7 +12,6 @@ vi.mock("next/server", async (importOriginal) => ({
 
 import { POST as enrollRoute } from "@/app/api/access/byok/route";
 import { GET as memoryStateRoute } from "@/app/api/check-memory/state/route";
-import { POST as detectRoute } from "@/app/api/detect/route";
 import { POST as captureRoute } from "@/app/api/expressions/capture/route";
 import { POST as learningRoute } from "@/app/api/learning/route";
 import { GET as meRoute } from "@/app/api/me/route";
@@ -29,7 +28,6 @@ import { getSessionCookieName } from "@/server/auth/sessions";
 import { PROVIDER_KEY_HEADER } from "@/server/models/access";
 import { saveProviderKey } from "@/server/models/key-store";
 import { defaultModelPreferences, saveModelPreferences } from "@/server/models/settings";
-import { hashText } from "@/shared/writing/text";
 import { chatReply, db, fetchMock, installApp, login, makeWav, OWNER_OPENROUTER_KEY, proofreadReply, requestId, seedExpression, seedSpokenTask, session, withKeyAccepted } from "./helpers/app";
 
 installApp();
@@ -104,8 +102,6 @@ describe("a provider key that stays in the browser", () => {
     const text = "I go to school every day.";
     const { expressionId } = seedExpression(me.learner.id);
     fetchMock.mockResolvedValueOnce(chatReply({}));
-    await detectRoute(request("/api/detect", { requestId: requestId(), sentences: [{ hash: await hashText(text), text }] }));
-    fetchMock.mockResolvedValueOnce(chatReply({}));
     await learningRoute(request("/api/learning", { requestId: requestId(), text }));
 
     fetchMock.mockResolvedValueOnce(Response.json({ text: "", duration: 1 }));
@@ -114,7 +110,7 @@ describe("a provider key that stays in the browser", () => {
     fetchMock.mockResolvedValueOnce(Response.json({ text: "A clear answer.", duration: 1 }));
     expect((await transcribeRoute(await upload("/api/speech/transcribe", { attemptId }))).status).toBe(200);
 
-    expect(usedKeys()).toEqual([KEY, KEY, KEY, KEY, KEY]);
+    expect(usedKeys()).toEqual([KEY, KEY, KEY, KEY]);
     expect(everythingStored()).not.toContain(KEY);
     expect(JSON.stringify(written)).not.toContain(KEY);
   });

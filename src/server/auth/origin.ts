@@ -10,7 +10,6 @@ const EXTENSION_WRITES = [
   "/api/ai-settings/dictionary",
   "/api/check-memory/applied",
   "/api/check-memory/dismissed",
-  "/api/detect",
   "/api/expressions/capture",
   "/api/expressions/writing",
   "/api/learning",

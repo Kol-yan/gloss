@@ -23,11 +23,6 @@ function setup(apiMe: unknown = { ok: true, learnerId: "l1", origin: settings.ap
       requestEpoch: request?.knownEpoch,
     })),
     learning: vi.fn(async () => ({ ok: true, textHash: HASH, suggestions: [] })),
-    detect: vi.fn(async (sentences: { hash: string }[]) => ({
-      ok: true,
-      sentences: sentences.map(({ hash }) => ({ hash, needs_correction: 0.5, needs_clarity: 0, needs_word_choice: 0 })),
-      quota: null,
-    })),
     writingEvidence: vi.fn(async () => ({ ok: true, expressionIds: [] })),
     wordsOfTheDay: vi.fn(async () => ({ ok: true, day: "2026-11-17", words: [], ownWords: [] })),
     recordOwnUse: vi.fn(async () => ({ ok: true, day: "2026-11-17", recorded: [], words: [] })),
@@ -129,20 +124,18 @@ describe("extension text epoch gates", () => {
       .toMatchObject({ ok: true, operationId: 3, status: "done" });
   });
 
-  it("requires intent for detect, learning and evidence alike", async () => {
+  it("requires intent for learning and evidence alike", async () => {
     const { router, api } = setup({ ok: true, learnerId: "l1", origin: settings.appOrigin, textEpoch: 3 });
     const bare = { fieldId: "field-1", expectedIdentity: identity };
-    expect(await router.handle({ ...bare, type: "detect", sentences: [{ hash: HASH, text: "A sentence." }] }, me))
-      .toMatchObject({ ok: false, error: "texts_forgotten" });
     expect(await router.handle({ ...bare, type: "learning", text: "A sentence." }, me))
       .toMatchObject({ ok: false, error: "texts_forgotten" });
     expect(await router.handle({
       ...bare, type: "writing-evidence", documentId: "11111111-1111-4111-8111-111111111111",
       text: "A sentence.", assistedRanges: [],
     }, me)).toMatchObject({ ok: false, error: "texts_forgotten" });
-    expect(api.detect).not.toHaveBeenCalled();
+    expect(api.learning).not.toHaveBeenCalled();
     expect((await router.handle({
-      ...bare, type: "detect", intent: intent(3), sentences: [{ hash: HASH, text: "A sentence." }],
+      ...bare, type: "learning", intent: intent(3), text: "A sentence.",
     }, me)).ok).toBe(true);
   });
 });

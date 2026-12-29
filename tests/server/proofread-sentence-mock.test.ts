@@ -4,10 +4,7 @@ import { mockProviderFetch } from "@/server/models/mock-provider";
 import { buildProofreadMessages, proofreadSystemPrompt } from "@/server/proofread/prompt";
 import { parseProofreadOutput } from "@/server/proofread/schema";
 import { resolveProofread } from "@/server/proofread/edits";
-import { buildDetectMessages } from "@/server/detect/prompt";
-import { parseDetectOutput } from "@/server/detect/schema";
 import { PROOFREAD_JSON_SCHEMA } from "@/server/proofread/schema";
-import { DETECT_JSON_SCHEMA } from "@/server/detect/schema";
 
 const ORIGINAL = [
   "She go to work yesterday and buyed a apple.",
@@ -76,18 +73,6 @@ describe("mock proofread of a sentence", () => {
       expect(per.length).toBeGreaterThan(0);
       expect(applyAll(sentences[i]!.text, sentences[i]!.start, per)).toBe(EXPECTED[i]);
     }
-  });
-
-  it("flags the sentences in detect", async () => {
-    vi.spyOn(console, "warn").mockImplementation(() => undefined);
-    const sentences = splitSentences(ORIGINAL);
-    const content = await mockAnswer(
-      buildDetectMessages(sentences.map((s) => ({ text: s.text, localRanges: [] }))),
-      DETECT_JSON_SCHEMA.name,
-    );
-    const decisions = parseDetectOutput(content, 3);
-    expect(decisions).not.toBeNull();
-    for (const d of decisions!) expect(d.needs_correction).toBeGreaterThan(0.5);
   });
 
   it("returns no improvements in verify mode", async () => {

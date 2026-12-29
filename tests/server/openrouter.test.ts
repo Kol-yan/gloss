@@ -33,7 +33,7 @@ describe("OpenRouter budget transport", () => {
       provider: "openrouter",
       apiKey: byokKey,
       fundingSource: "byok",
-      role: "detect",
+      role: "learning",
     });
     try {
       const route = { tier: "fast" as const, provider: "openrouter" as const,
@@ -94,7 +94,7 @@ describe("OpenRouter budget transport", () => {
     const input = { ...chatInput, model };
     const route = { tier: "fast" as const, provider: "openrouter" as const, model, price: textPrice(model), apiKey: byokKey };
     await expect(runBudgetedModelCall(input, config, () => openRouterChat(input, route, config),
-      { provider: "openrouter", apiKey: byokKey, fundingSource: "byok", role: "detect" }))
+      { provider: "openrouter", apiKey: byokKey, fundingSource: "byok", role: "learning" }))
       .rejects.toMatchObject({ reason: "truncated", usage: { reasoningTokens: 2046, outputTokens: 2 } });
   });
 
@@ -116,7 +116,7 @@ describe("OpenRouter budget transport", () => {
       provider: "openrouter",
       apiKey: byokKey,
       fundingSource: "byok",
-      role: "detect",
+      role: "learning",
     });
     try {
       const route = { tier: "fast" as const, provider: "openrouter" as const,
@@ -175,7 +175,7 @@ describe("OpenRouter budget transport", () => {
       provider: "openrouter",
       apiKey: ownerKey,
       fundingSource: "byok",
-      role: "detect",
+      role: "learning",
     });
     try {
       await expect(fixture.run(() => openRouterChat({ ...chatInput, model: OPENROUTER_TEXT_MODEL }, route, ownerConfig)))

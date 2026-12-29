@@ -9,7 +9,7 @@ import { SentenceCheckSession } from "@/shared/writing/check-pipeline";
 import { checkedText, forOwnUse, leftOutLanguages, mayChange, onlyChecked, sentencesToCheck } from "@/shared/writing/checked-text";
 import { mapLints, type RawLint } from "@/shared/writing/local-lint";
 import { keepsAnswers, setKeepsAnswers } from "@/shared/writing/remembered";
-import { detectableSentences } from "@/shared/writing/sentence-detect";
+import { proseSentences } from "@/shared/writing/prose-sentences";
 import { splitSentences } from "@/shared/writing/text";
 
 type Sample = { id: string; kind: string; text: string; check: string[]; skip: string[] };
@@ -88,7 +88,7 @@ describe("a script and the words around it", () => {
       expect(checkedIn(text)).toEqual([]);
       expect(new SentenceCheckSession().take(text)).toBeNull();
       expect(new SentenceCheckSession().takeMemory(text)).toBeNull();
-      expect(detectableSentences(text).filter((sentence) => !/\p{Script=Cyrillic}/u.test(sentence.text))).toEqual([]);
+      expect(proseSentences(text).filter((sentence) => !/\p{Script=Cyrillic}/u.test(sentence.text))).toEqual([]);
     }
     expect(leftOutLanguages(PYTHON_SCRIPT, ["en"])).toEqual([]);
   });

@@ -56,7 +56,7 @@ export function createBudgetedModelFixture(
   const operation = isChat ? "chat" : "asr";
   const model = input.model;
   const role = options.role ?? (isChat
-    ? input.maxTokens === 2048 ? "detect" : "proofread"
+    ? input.maxTokens === 2048 ? "learning" : "proofread"
     : "dictation_asr");
   const kind = isChat ? (role === "proofread" || role === "dictation_cleanup" ? "proofread" :
     role === "build_practice" || role === "evaluate_attempt" ? "evaluate" : "detect") : "asrSeconds";

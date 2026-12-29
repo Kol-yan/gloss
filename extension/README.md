@@ -126,7 +126,6 @@ checks the sender, the site setting and the learner before any request.
 | `GET /api/me` | Connection status and the learner/origin identity used to bind later requests. |
 | `GET /api/expressions` | My words for highlighting and Learning matches. |
 | `POST /api/expressions/capture` | **Add to My words** and **Add a meaning**. |
-| `POST /api/detect` | Kept for older builds; the current writing suggestions do not send it. |
 | `POST /api/proofread` | Eligible sentences for proofreading after typing. The answer also has clearer sentences and words from My words that fit. |
 | `GET`, `PUT /api/ai-settings/check-languages` | The languages to check, shown and changed on the settings page. |
 | `POST /api/expressions/writing` | Evidence of independent word use. |

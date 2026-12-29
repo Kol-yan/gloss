@@ -8,8 +8,7 @@ const EXTENSION_PATH = process.env.GLOSS_SHOTS_EXTENSION_PATH?.trim() ?? "";
 const SHOT_DIR = process.env.GLOSS_SHOTS_SHOT_DIR?.trim() ?? "";
 
 // Same mock shape as sentence-suggestion-shots.spec.ts: three sentences with
-// five word hunks; the mock answers per-sentence /api/proofread requests and
-// flags every sentence in /api/detect, so the compact window reads 3.
+// five word hunks; the mock answers per-sentence /api/proofread requests, so the compact window reads 3.
 const SAMPLE_TEXT =
   "She go to work yesterday and buyed a apple. " +
   "I want to explain you the situation. " +
@@ -189,19 +188,6 @@ function sampleApi(request: ApiRequest): ApiResponse | undefined {
       };
     });
     return { body: { textHash: "c".repeat(64), suggestions } };
-  }
-  if (request.path === "/api/detect") {
-    const sentences = (request.body as { sentences?: Array<{ hash?: string }> } | null)?.sentences ?? [];
-    return {
-      body: {
-        sentences: sentences.map((sentence) => ({
-          hash: sentence.hash,
-          needs_correction: 1,
-          needs_clarity: 0,
-          needs_word_choice: 0,
-        })),
-      },
-    };
   }
   if (request.path === "/api/learning") return { body: { suggestions: [] } };
   if (request.path === "/api/expressions") return { body: { expressions: [] } };

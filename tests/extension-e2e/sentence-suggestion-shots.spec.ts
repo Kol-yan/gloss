@@ -23,7 +23,7 @@ const SAMPLE_TEXT =
 //     "There are many reasons why we should have left earlier."
 //   Their is (0,8) -> There are ; of (36,38) -> have
 // The mock answers per-sentence /api/proofread requests (the extension
-// analyzes one flagged sentence at a time), so offsets below are relative to
+// checks one sentence at a time), so offsets below are relative to
 // the request text; ids are unique per hunk.
 const HUNKS = [
   { original: "go", replacement: "went" },
@@ -204,19 +204,6 @@ function sampleApi(request: ApiRequest): ApiResponse | undefined {
       };
     });
     return { body: { textHash: "c".repeat(64), suggestions } };
-  }
-  if (request.path === "/api/detect") {
-    const sentences = (request.body as { sentences?: Array<{ hash?: string }> } | null)?.sentences ?? [];
-    return {
-      body: {
-        sentences: sentences.map((sentence) => ({
-          hash: sentence.hash,
-          needs_correction: 1,
-          needs_clarity: 0,
-          needs_word_choice: 0,
-        })),
-      },
-    };
   }
   if (request.path === "/api/learning") return { body: { suggestions: [] } };
   if (request.path === "/api/expressions") return { body: { expressions: [] } };

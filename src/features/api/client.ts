@@ -11,7 +11,6 @@ import {
   ApiError,
   ByokAccessResponse,
   CreateExpressionResponse,
-  DetectResponse,
   DictationResponse,
   EdgeWordsResponse,
   ExpressionsResponse,
@@ -36,7 +35,6 @@ import {
   WordStatusResponse,
   type ApiErrorCode,
   type CreateExpressionRequest,
-  type DetectSentenceRequest,
   type DictionaryRequest,
   type RecordMistakeRequest,
   type SuggestionDecision,
@@ -285,29 +283,6 @@ export function proofreadGated(
       ...(options.memoryOnly ? { memoryOnly: true } : {}),
     }),
     ProofreadResponse,
-  );
-}
-
-// Classifies changed sentences after a typing pause. Sentences are identified by
-// the SHA-256 of their normalized text; the response carries probabilities only.
-export function detect(sentences: DetectSentenceRequest[], requestId: string = newRequestId()) {
-  return paidCall("/api/detect", postJson({ requestId, sentences }), DetectResponse);
-}
-
-// Same guard as detect: the caller's epoch travels with the request.
-export function detectGated(
-  sentences: DetectSentenceRequest[],
-  options: CloudCheckOptions,
-  requestId: string = newRequestId(),
-) {
-  return paidCall(
-    "/api/detect",
-    learnerPostJson(options.learnerId, {
-      requestId,
-      ...(options.knownEpoch !== undefined ? { knownEpoch: options.knownEpoch } : {}),
-      sentences,
-    }),
-    DetectResponse,
   );
 }
 

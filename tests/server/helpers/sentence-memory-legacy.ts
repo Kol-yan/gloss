@@ -3,7 +3,7 @@
 // file beside the database. The hash and encryption formulas below are literal
 // copies of the earlier code, so the fixture never checks the product's legacy
 // functions against themselves. Golden values were recorded by running the
-// b7af8d8 proofread and detect services with the same learner, key and
+// b7af8d8 proofread service with the same learner, key and
 // settings (see PINS). Only numbers, hashes and fixed test strings are stored.
 import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { createCipheriv, createHash, createHmac, hkdfSync } from "node:crypto";
@@ -66,9 +66,6 @@ export const PINS = {
   proofreadContextHosted: "771676a63401379526bec6a00a3120e93a5452cffe6043702a03a24354fb6dd7",
   proofreadContextNoPreferences: "77001fa4102ba273d2166517aedfa4947886e84b79c67fe1e12d048f9114a30f",
   keyGeneration: "11e37824787ea32430f2204a2850e6f319831b3fa40c2b4441cea6e5b2a193da",
-  // The detect service with the same BYOK learner and settings A, for "She go to school.".
-  detectContextA: "a1a844375fb30451188a00572beaaf2481c9beca54d71f2f401b35f6d6fe3e3c",
-  detectSentenceIdA2: "4bb1f8b89a9263a9206ef525516a8cc825e5200beea452fa1126a36aa699a3be",
 } as const;
 
 export const LEGACY_STANDARD_SENTENCES = ["I has a cat.", "She go to school.", "We was happy."] as const;
@@ -93,8 +90,6 @@ const LEGACY_PROOFREAD_ANSWERS: Record<string, unknown> = {
   },
 };
 export const LEGACY_PROOFREAD_REPLACEMENTS = ["have", "goes", "were"] as const;
-
-export const LEGACY_DETECT_PAYLOAD = { needs_correction: 1, needs_clarity: 0, needs_word_choice: 0 };
 
 // --- literal b7af8d8 formulas -------------------------------------------------
 
@@ -238,10 +233,6 @@ export function insertLegacySentenceRows(
 
 export function legacyStandardRows(): { input: string; payload: unknown }[] {
   return LEGACY_STANDARD_SENTENCES.map((input) => ({ input, payload: LEGACY_PROOFREAD_ANSWERS[input] }));
-}
-
-export function legacyDetectRow(): { input: string; payload: unknown } {
-  return { input: JSON.stringify(["She go to school.", []]), payload: LEGACY_DETECT_PAYLOAD };
 }
 
 export function storeLegacyProviderKey(db: DatabaseSync, learnerId: string): void {

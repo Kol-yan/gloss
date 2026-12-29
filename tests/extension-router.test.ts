@@ -144,19 +144,14 @@ describe("extension API client", () => {
     expect(JSON.parse(String(checkInit.body))).toEqual({ requestId: "request-1", text: "Some text here." });
   });
 
-  it("keeps detect and learning bodies to their allowlisted fields", async () => {
+  it("keeps the learning body to its allowlisted fields", async () => {
     const fetch = vi.fn()
-      .mockResolvedValueOnce(json({
-        requestId: "request-1",
-        sentences: [{ hash: HASH, needs_correction: 0.8, needs_clarity: 0.1, needs_word_choice: 0.2 }],
-        quota: { used: 1, limit: 20 },
-      }))
       .mockResolvedValueOnce(json({
         suggestions: [suggestion({
           category: "expression", start: 2, end: 6, original: "good", replacement: "great",
           source: "ai", origin: "learning", ipa: "/ɡʊd/",
         })],
-        quota: { used: 2, limit: 20 },
+        quota: { used: 1, limit: 20 },
       }));
     const api = createApi({
       fetch,
@@ -164,18 +159,12 @@ describe("extension API client", () => {
       randomId: () => "request-1",
     });
     const context = { learnerId: "learner-a" };
-    const sentences = [{ hash: HASH, text: "A good day.", localRanges: [{ start: 2, end: 6, extra: "drop" }], vocabulary: ["private"] }];
-    await api.detect(sentences, context);
     const text = "A good day.";
     const learning = await api.learning(text, context);
 
-    expect(JSON.parse(String((fetch.mock.calls[0][1] as RequestInit).body))).toEqual({
-      requestId: "request-1", sentences: [{ hash: HASH, text, localRanges: [{ start: 2, end: 6 }] }],
-    });
+    expect(JSON.parse(String((fetch.mock.calls[0][1] as RequestInit).body))).toEqual({ requestId: "request-1", text });
+    expect(JSON.parse(String((fetch.mock.calls[0][1] as RequestInit).body))).not.toHaveProperty("textHash");
     expect(new Headers((fetch.mock.calls[0][1] as RequestInit).headers).get("X-Gloss-Learner")).toBe("learner-a");
-    expect(JSON.parse(String((fetch.mock.calls[1][1] as RequestInit).body))).toEqual({ requestId: "request-1", text });
-    expect(JSON.parse(String((fetch.mock.calls[1][1] as RequestInit).body))).not.toHaveProperty("textHash");
-    expect(new Headers((fetch.mock.calls[1][1] as RequestInit).headers).get("X-Gloss-Learner")).toBe("learner-a");
     expect(learning).toMatchObject({ ok: true, textHash: expect.stringMatching(/^[a-f0-9]{64}$/) });
     if (!("suggestions" in learning)) throw new Error("Learning response was unavailable");
     expect(learning.suggestions[0]).toMatchObject({ source: "ai", origin: "learning", ipa: "/ɡʊd/" });
@@ -346,7 +335,6 @@ describe("extension message router", () => {
         ok: boolean; textHash?: string; suggestions?: ReturnType<typeof suggestion>[]; unknown?: number[]; settingsRevision?: string;
       }>>(async (text) => ({ ok: true, textHash: HASH, suggestions: [suggestion({ original: text.slice(0, 3), end: 3 })] })),
       learning: vi.fn(async (text: string) => ({ ok: true, textHash: HASH, suggestions: [suggestion({ origin: "learning", original: text.slice(0, 3), end: 3 })] })),
-      detect: vi.fn(async (sentences: { hash: string }[]) => ({ ok: true, sentences: sentences.map(({ hash }) => ({ hash, needs_correction: 0.5, needs_clarity: 0, needs_word_choice: 0 })), quota: null })),
       writingEvidence: vi.fn(async () => ({ ok: true, expressionIds: ["expression-1"] })),
       wordsOfTheDay: vi.fn(async () => ({
         ok: true,
@@ -403,12 +391,6 @@ describe("extension message router", () => {
             ...(body.memoryOnly ? {
               unknown: body.sentences.map((_sentence: string, index: number) => index).slice(1), outdated: [0],
             } : {}) });
-        case "/api/detect":
-          return json({
-            sentences: (body as { sentences: { hash: string }[] }).sentences.map(({ hash }) => ({
-              hash, needs_correction: 0, needs_clarity: 0, needs_word_choice: 0,
-            })),
-          });
         case "/api/learning":
           return json({ suggestions: [] });
         case "/api/expressions/writing":
@@ -591,18 +573,14 @@ describe("extension message router", () => {
     const staleAnalysis = await router.handle({
       type: "analyze", fieldId: "field-1", text: "Learner A private text.", expectedIdentity: identityA,
     }, me);
-    const staleDetection = await router.handle({
-      type: "detect", fieldId: "field-1", sentences: [{ hash: HASH, text: "Learner A private text." }], expectedIdentity: identityA,
-    }, me);
     const staleEvidence = await router.handle({
       type: "writing-evidence", intent: { kind: "human-edit", epoch: 0 }, fieldId: "field-1", documentId: "11111111-1111-4111-8111-111111111111",
       text: "Learner A private text.", assistedRanges: [], expectedIdentity: identityA,
     }, me);
     expect(staleAnalysis).toMatchObject({ ok: false });
-    expect(staleDetection).toMatchObject({ ok: false });
     expect(staleEvidence).toMatchObject({ ok: false });
     expect(requests.filter(({ path }) => [
-      "/api/proofread", "/api/learning", "/api/detect", "/api/expressions/writing",
+      "/api/proofread", "/api/learning", "/api/expressions/writing",
     ].includes(path))).toEqual([]);
     expect(requests.filter(({ path }) => path === "/api/expressions")).toHaveLength(2);
   });
@@ -615,7 +593,6 @@ describe("extension message router", () => {
       { type: "words", expectedIdentity },
       { type: "analyze", intent: { kind: "human-edit", epoch: 0 }, fieldId: "field-1", text: "Private learner A text.", expectedIdentity },
       { type: "learning", intent: { kind: "human-edit", epoch: 0 }, fieldId: "field-1", text: "Private learner A text.", expectedIdentity },
-      { type: "detect", intent: { kind: "human-edit", epoch: 0 }, fieldId: "field-1", sentences: [{ hash: HASH, text: "Private learner A text." }], expectedIdentity },
       {
         type: "writing-evidence", intent: { kind: "human-edit", epoch: 0 }, fieldId: "field-1", documentId: "11111111-1111-4111-8111-111111111111",
         text: "Private learner A text.", assistedRanges: [], expectedIdentity,
@@ -626,22 +603,12 @@ describe("extension message router", () => {
     }
     expect(api.check).not.toHaveBeenCalled();
     expect(api.learning).not.toHaveBeenCalled();
-    expect(api.detect).not.toHaveBeenCalled();
     expect(api.writingEvidence).not.toHaveBeenCalled();
     expect(api.listWords).not.toHaveBeenCalled();
   });
 
-  it("guards detect and writing evidence by page and authenticated identity", async () => {
+  it("guards writing evidence by page and authenticated identity", async () => {
     const { router, api } = setup();
-    const hash = HASH;
-    const detected = await router.handle({
-      type: "detect", intent: { kind: "human-edit", epoch: 0 }, fieldId: "field-1",
-      sentences: [{ hash, text: "A sentence.", localRanges: [{ start: 0, end: 1 }], pageUrl: "https://private.example/" }],
-      expectedIdentity: { learnerId: "l1", origin: settings.appOrigin },
-    }, me);
-    expect(detected).toMatchObject({ ok: true, fieldId: "field-1", identity: { learnerId: "l1", origin: settings.appOrigin }, sentences: [{ hash }] });
-    expect(api.detect).toHaveBeenCalledOnce();
-
     const documentId = "11111111-1111-4111-8111-111111111111";
     expect(await router.handle({
       type: "writing-evidence", intent: { kind: "human-edit", epoch: 0 }, fieldId: "field-1", documentId, text: "A saved expression.", assistedRanges: [],
@@ -752,25 +719,6 @@ describe("extension message router", () => {
     await router.handle(request, me);
     advance(21_000);
     expect((await router.handle({ ...request, text: "Another sentence." }, me)).ok).toBe(true);
-  });
-
-  it("retains task pause details from automatic sentence detection", async () => {
-    const { router, api } = setup();
-    const retryAt = Date.UTC(2026, 10, 4, 12, 2);
-    api.detect.mockResolvedValueOnce({
-      ok: false, error: "rate_limited", retryAt, task: "writing", fallbackConfigured: false,
-    } as never);
-    const request = {
-      type: "detect", intent: { kind: "human-edit", epoch: 0 }, expectedIdentity: { learnerId: "l1", origin: settings.appOrigin }, fieldId: "field-1",
-      sentences: [{ hash: HASH, text: "A sentence.", localRanges: [] }],
-    };
-    expect(await router.handle(request, me)).toMatchObject({
-      ok: false, error: "rate_limited", retryAt, task: "writing", fallbackConfigured: false,
-    });
-    expect(await router.handle({ ...request, fieldId: "field-2" }, me)).toMatchObject({
-      ok: false, error: "rate_limited", retryAt, task: "writing", fallbackConfigured: false,
-    });
-    expect(api.detect).toHaveBeenCalledOnce();
   });
 
   it("starts over when settings change", async () => {

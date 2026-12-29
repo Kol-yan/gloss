@@ -519,7 +519,7 @@
   // List-only sections exist: Show more stays reachable for them even with
   // fewer than two suggestions.
   function hasExtras() {
-    return Number(model?.flagCount ?? 0) > 0 || dismissedAll().length > 0 || Boolean(aiTabNotice())
+    return dismissedAll().length > 0 || Boolean(aiTabNotice())
       || (model?.todayWords?.length ?? 0) > 0 || (model?.tab === "learning" && Boolean(model.status));
   }
 
@@ -561,31 +561,8 @@
     note.after(button);
   }
 
-  // Sentences the AI detector flagged and nobody analyzed yet. Each one is
-  // checked only on a click, as before; nothing runs on its own here.
-  function flagRows(box) {
-    const flags = Array.isArray(model.flags) ? model.flags : [];
-    const shorten = globalThis.GlossWriting?.shorten ?? ((text) => String(text ?? ""));
-    for (const flag of flags) {
-      const row = element("div", { class: "gs-section-row", "data-id": `flag:${flag.id}` });
-      row.append(element("span", { class: "gs-section-text", title: flag.text }, shorten(flag.text, 80)));
-      const label = flag.busy ? "Analyzing\u2026" : flag.failed ? "Retry analysis" : "Analyze sentence";
-      const analyze = link(label, () => handlers.onAnalyze?.(flag), {
-        "data-focus": "analyze", "aria-label": `${label.replace("\u2026", "")}: ${shorten(flag.text)}`,
-      });
-      analyze.disabled = Boolean(flag.busy);
-      const skip = link("Dismiss", () => handlers.onDismissFlag?.(flag.id), {
-        "data-focus": "dismiss-flag", "aria-label": `Dismiss flag for ${shorten(flag.text)}`,
-      });
-      const actions = element("span", { class: "gs-links" });
-      actions.append(analyze, skip);
-      row.append(actions);
-      box.append(row);
-    }
-  }
-
   // The list keeps every tool of the former tabs as quiet sections: Fix all,
-  // AI checks of flagged sentences, My words and dismissed suggestions.
+  // the state of AI checks, My words and dismissed suggestions.
   function renderExtras(target) {
     const fixable = fixableIds();
     if (fixable.length >= FIX_ALL_MIN) {
@@ -596,7 +573,6 @@
       box.append(element("p", { role: "status" }, model.checksNotice));
       target.append(box);
     }
-    const flagCount = Number(model.flagCount ?? 0);
     if (model.tab === "ai") {
       const box = section("AI checks");
       if (model.setup) {
@@ -607,17 +583,8 @@
         box.append(getIt, open);
       } else {
         statusBlock(box);
-        flagRows(box);
       }
       if (box.childElementCount > 1) target.append(box);
-    } else if (flagCount > 0) {
-      const box = section("AI checks");
-      const row = element("div", { class: "gs-section-row" });
-      row.append(element("span", { class: "gs-section-text" },
-        `${flagCount} ${flagCount === 1 ? "sentence" : "sentences"} can be checked with AI`));
-      row.append(link("Check with AI", () => openChannel("ai"), { "data-focus": "check-ai" }));
-      box.append(row);
-      target.append(box);
     }
     const words = section("My words");
     const todayWords = Array.isArray(model.todayWords) ? model.todayWords : [];
@@ -652,14 +619,6 @@
       }
       target.append(box);
     }
-  }
-
-  // The AI check of flagged sentences and the My words lookup run only when
-  // the learner asks for them, through the controller's channel switch.
-  function openChannel(channel) {
-    handlers.onTab?.(channel);
-    model = { ...model, tab: channel };
-    render();
   }
 
   function focusDescriptor(node) {

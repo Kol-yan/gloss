@@ -16,19 +16,9 @@ import { DictateButton } from "./dictate-button";
 import { AdviceCheck } from "@/shared/writing/advice-check";
 import { mergeCheckSuggestions } from "@/shared/writing/check-pipeline";
 import { respectDictionary } from "@/shared/writing/dictionary";
-import { canUndo, createDoc, editorReducer, planSafeFixes, reportApplied } from "./editor-reducer";
+import { canUndo, createDoc, editorReducer, planSafeFixes } from "./editor-reducer";
 import { InlinePopover } from "./inline-popover";
 import { pickSuggestion, popoverReducer, sortedIndex, suggestionForCaret, type PopoverState } from "./popover-state";
-import {
-  SentenceDetector,
-  locateSentence,
-  offsetSuggestions,
-  sentenceTextsIn,
-  type DetectInput,
-  type DetectSentences,
-  type SentenceFlag,
-} from "./sentence-detect";
-import type { SentenceJobState } from "./sentence-flag-card";
 import { SuggestionRail, type LearningStatus, type RailNotice } from "./suggestion-rail";
 import { tabForSuggestion, type RailTab } from "./rail-state";
 import {
@@ -41,7 +31,7 @@ import { checkLanguagesFromRevision } from "@/shared/writing/check-languages";
 import { leftOutLanguages, forOwnUse } from "@/shared/writing/checked-text";
 import { hasSecret, keepsSecretsFromRevision } from "@/shared/writing/secrets";
 import { SamplePicker } from "./sample-picker";
-import type { CheckLocal, CheckStatus, CheckWithAi, Dictate, ProofreadOutcome, ProviderPause, RecheckSentences } from "./types";
+import type { CheckLocal, CheckStatus, CheckWithAi, Dictate, ProofreadOutcome, ProviderPause } from "./types";
 import { changeFromInput, type TextChange } from "@/shared/writing/large-text";
 import { sentencesTouchedBy, useAutoCheck, type AutoCheck, type AutoCheckSender, type CheckMemoryHooks } from "./use-auto-check";
 import { WritingSurface, type WritingSurfaceHandle } from "./writing-surface";
@@ -86,7 +76,7 @@ export type EditorScreenProps = {
   // Cloud check. When missing, the check button reports that AI checking is unavailable.
   checkWithAi?: CheckWithAi;
   // Sentence-batch auto-check. When given (and AI is available) changed sentences
-  // are sent automatically after a typing pause and the detector stays off.
+  // are sent automatically after a typing pause.
   checkSentences?: AutoCheckSender;
   // Cache-only sender and check-memory hooks, wired by the session owner.
   sendMemory?: AutoCheckSender;
@@ -110,18 +100,9 @@ export type EditorScreenProps = {
   onGrammarNotForMe?: () => void;
   // Words to try today, shown as one quiet line under the writing field.
   edgeWords?: EdgeWord[];
-  // Called once after the learner applies a cloud suggestion, with the sentences
-  // of the new text that changed (ranges into that text) and the text itself.
-  recheckSentences?: RecheckSentences;
-  // Stage 1. When given, sentences that changed are sent here after a typing
-  // pause; the answers become badges. Without it the editor only has the button.
-  detectSentences?: DetectSentences;
-  // Privacy gate for cloud checks. The detector only sends occurrence keys it
-  // allows; a forget or a 409 clears answers and cloud suggestions at once.
-  // Missing (gallery, previews): the detector sends nothing.
+  // Privacy gate for cloud checks: only sentences it allows are sent, and a
+  // forget or a 409 clears answers and cloud suggestions at once.
   textIntent?: TextIntentGate;
-  // Overrides the typing pause (milliseconds); the default is for real use.
-  detectPauseMs?: number;
   // Voice input: turns speech into text inserted at the caret. No button without it.
   dictate?: Dictate;
 };
@@ -155,10 +136,7 @@ export function EditorScreen({
   grammarNote = null,
   onGrammarNotForMe,
   edgeWords = [],
-  recheckSentences,
-  detectSentences,
   textIntent,
-  detectPauseMs,
   expressions = [],
   learningListFailed = false,
   learnWithAi,
@@ -186,8 +164,6 @@ export function EditorScreen({
   const [notice, setNotice] = useState<RailNotice | null>(null);
   const [sampleNotice, setSampleNotice] = useState("");
   const [offerState, setOfferState] = useState<OfferState | null>(null);
-  const [activeFlagId, setActiveFlagId] = useState<string | null>(null);
-  const [jobs, setJobs] = useState<Record<string, SentenceJobState>>({});
   const [activeTab, setActiveTab] = useState<RailTab>("checks");
   const dictionaryWords = useSyncExternalStore(
     subscribePersonalDictionary,
@@ -210,8 +186,6 @@ export function EditorScreen({
   // Words the learner added, here or in another place, are no longer marked.
   useEffect(() => dispatch({ type: "respectDictionary", words: dictionaryWords }), [dictionaryWords]);
   const [learningState, setLearningState] = useState<{ text: string; status: LearningStatus }>({ text: "", status: "idle" });
-  const reviewedFlags = useRef(new Set<string>());
-  const lastManualCheck = useRef<string | null>(null);
   const learningRequests = useRef(new Map<string, { status: LearningStatus; suggestions?: Suggestion[] }>());
   const independent = useMemo(() => {
     const found = unassistedMatches(forOwnUse(doc.text), expressions, doc.assisted);
@@ -276,39 +250,18 @@ export function EditorScreen({
     }
     saveDraft(draftOwner, doc.text);
   }, [draftOwner, doc.text]);
-  const checkWithAiRef = useRef(checkWithAi);
-  const jobsRef = useRef(jobs);
-  const detectInputRef = useRef<DetectInput>({ text: doc.text, localRanges: [], holdRanges: [] });
   useEffect(() => {
     docRef.current = doc;
-    checkWithAiRef.current = checkWithAi;
-    jobsRef.current = jobs;
   });
 
-  // Stage 1: the detector looks at changed sentences after a typing pause.
-  // The privacy gate holds every occurrence it has not authorized: without a
-  // textIntent (gallery, previews) the detector sends nothing at all.
-  const detector = useMemo(() => new SentenceDetector({
-    pauseMs: detectPauseMs,
-    isAllowed: textIntent ? (key, text) => textIntent.isAllowed(key, text) : () => false,
-  }), [detectPauseMs, textIntent]);
-  useEffect(() => {
-    detector.setDetect(detectSentences);
-  }, [detector, detectSentences]);
-  // A forget or a 409 drops L1 answers, stale cloud suggestions and queued
+  // A forget or a 409 drops known answers, stale cloud suggestions and queued
   // work synchronously. Draft text and local checks are untouched.
   useEffect(() => {
     if (!textIntent) return;
     return textIntent.subscribeDrops(() => {
-      detector.forgetCloudResults();
       autoCheckRef.current?.reset();
-      reviewedFlags.current.clear();
       learningRequests.current.clear();
-      lastManualCheck.current = null;
-      jobsRef.current = {};
-      setJobs({});
       setPopover(null);
-      setActiveFlagId(null);
       setOfferState(null);
       setCheckedClean(false);
       setStatus("idle");
@@ -317,14 +270,8 @@ export function EditorScreen({
       dispatch({ type: "receive", source: "ai", forText: text, suggestions: [] });
       dispatch({ type: "receiveLearning", forText: text, suggestions: [] });
     });
-  }, [detector, textIntent]);
-  // Leaving the page or switching learner ends the queue: sentences that were
-  // not sent yet belong to a text nobody is looking at any more.
-  useEffect(() => () => detector.stop(), [detector]);
-  const detectVersion = useSyncExternalStore(detector.subscribe, detector.getVersion, detector.getVersion);
-  const detectStatus = detector.getStatus();
+  }, [textIntent]);
   const autoCheckEnabled = checkSentences !== undefined && aiAvailable;
-  const detectEnabled = detectSentences !== undefined && aiAvailable && !autoCheckEnabled;
   const resolveAllowed = useCallback(async (text: string) => {
     const positions = splitSentences(text);
     if (!textIntent) return new Set(positions.map((pos) => `${pos.start}:${pos.end}`));
@@ -335,20 +282,6 @@ export function EditorScreen({
     }
     return out;
   }, [textIntent]);
-
-  // Cloud suggestions that are still pending hold their sentence back from the
-  // detector: the cards already say what is wrong there.
-  const localRanges = useMemo(
-    () => doc.suggestions.filter((s) => s.source === "local").map(({ start, end }) => ({ start, end })),
-    [doc.suggestions],
-  );
-  const holdRanges = useMemo(
-    () => doc.suggestions.filter((s) => s.source === "ai" && s.origin !== "learning").map(({ start, end }) => ({ start, end })),
-    [doc.suggestions],
-  );
-  useEffect(() => {
-    detectInputRef.current = { text: doc.text, localRanges, holdRanges };
-  }, [doc.text, localRanges, holdRanges]);
 
   // Both native events must describe the same exact edit of this textarea.
   const beforeInput = useRef<{ text: string; selection: WritingRange; type: string; drop: number } | null>(null);
@@ -400,7 +333,7 @@ export function EditorScreen({
   useEffect(() => {
     const change = inputChange.current;
     inputChange.current = null;
-    if ((!detectEnabled && !autoCheckEnabled) || doc.text === "") return;
+    if (!autoCheckEnabled || doc.text === "") return;
     let cancelled = false;
     void (async () => {
       if (textIntent && change?.after === doc.text && change.drop === textIntent.getDropVersion()) {
@@ -409,51 +342,26 @@ export function EditorScreen({
           textIntent.grant(doc.text, changedOccurrenceKeys(before, after, change.range));
         }
       }
-      if (!cancelled) {
-        if (autoCheckEnabled) {
-          // Programmatic edits (Apply, Fix all, Undo) carry no typing input
-          // event, so they never start a new check; only typing arms it.
-          if (change && change.after === doc.text) autoCheckRef.current?.arm();
-        } else detector.schedule(() => detectInputRef.current);
-      }
+      // Programmatic edits (Apply, Fix all, Undo) carry no typing input
+      // event, so they never start a new check; only typing arms it.
+      if (!cancelled && change && change.after === doc.text) autoCheckRef.current?.arm();
     })().catch(() => undefined);
     return () => {
       cancelled = true;
-      detector.cancel();
     };
-  }, [detector, detectEnabled, autoCheckEnabled, doc.text, textIntent]);
-
-  const flags = useMemo(
-    () => (detectEnabled ? detector.flagsFor(doc.text, holdRanges, localRanges) : []),
-    // detectVersion changes whenever the detector learns something new.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [detector, detectEnabled, detectVersion, doc.text, holdRanges, localRanges],
-  );
+  }, [autoCheckEnabled, doc.text, textIntent]);
 
   // Cloud suggestions that vanished without a decision are reported once per batch.
   const onDecisionRef = useRef(onDecision);
   const reportedStale = useRef(doc.stale);
-  const recheckRef = useRef(recheckSentences);
   useEffect(() => {
     onDecisionRef.current = onDecision;
-    recheckRef.current = (ranges, text) => {
-      recheckSentences?.(ranges, text);
-      if (!detectEnabled || (textIntent?.scopeEpoch() ?? 0) > 0) return;
-      detector.flush(() => detectInputRef.current, sentenceTextsIn(text, ranges));
-    };
   });
   useEffect(() => {
     if (reportedStale.current === doc.stale) return;
     reportedStale.current = doc.stale;
     for (const suggestion of doc.stale.items) onDecisionRef.current?.(withServerId(suggestion), "stale", doc.stale.text);
   }, [doc.stale]);
-
-  // A cloud suggestion that was just applied is passed on once, so the sentences
-  // it changed can be checked again.
-  const reportedApplied = useRef(doc.applied);
-  useEffect(() => {
-    reportedApplied.current = reportApplied(reportedApplied.current, doc.applied, recheckRef.current);
-  }, [doc.applied]);
 
   // Local checks run shortly after typing stops. They are best effort: a
   // failing local checker must never get in the way of writing.
@@ -650,10 +558,8 @@ export function EditorScreen({
     setCheckedClean(false);
     setStatus("idle");
     setActiveId(null);
-    setActiveFlagId(null);
     setPopover(null);
     setOfferState(null);
-    setJobs({});
     setNotice(null);
     setSampleNotice("Sample added. Local spelling and repeated-word checks run on the spot; press Check with AI for grammar that needs context.");
     surfaceRef.current?.focus();
@@ -898,92 +804,6 @@ export function EditorScreen({
   const languageNote = leftOut.length > 0 || heldBack
     ? <>{heldBack ? <HeldBackNote /> : null}<LanguageNote languages={leftOut} /></> : null;
 
-  const setJob = useCallback((id: string, state: SentenceJobState | null) => {
-    const updated = { ...jobsRef.current };
-    if (state === null) delete updated[id];
-    else updated[id] = state;
-    jobsRef.current = updated;
-    setJobs((current) => {
-      const next = { ...current };
-      if (state === null) delete next[id];
-      else next[id] = state;
-      return next;
-    });
-  }, []);
-
-  // Stage 2: the generator. One whole-sentence check; the existing diff turns it
-  // into suggestions that are placed back into the document.
-  const reviewSentence = useCallback(
-    async (flag: SentenceFlag) => {
-      const check = checkWithAiRef.current;
-      if (jobsRef.current[flag.id] === "analyzing") return;
-      if (!check) {
-        setJob(flag.id, "unavailable");
-        return;
-      }
-      setJob(flag.id, "analyzing");
-      let outcome: ProofreadOutcome;
-      try {
-        const text = docRef.current.text;
-        if (text.slice(flag.start, flag.end) !== flag.text) {
-          setJob(flag.id, null);
-          return;
-        }
-        if (textIntent) {
-          const drop = textIntent.getDropVersion();
-          const hash = await hashText(flag.text);
-          if (drop !== textIntent.getDropVersion() || docRef.current.text !== text ||
-            !textIntent.isAllowed(intentOccurrenceKey(hash, flag.start, flag.end), text)) {
-            setJob(flag.id, null);
-            return;
-          }
-        }
-        outcome = await check(flag.text);
-      } catch {
-        outcome = { ok: false, reason: "failed" };
-      }
-      if (!outcome.ok) {
-        setJob(flag.id, outcome.reason);
-        return;
-      }
-      setJob(flag.id, null);
-      // Whatever came back, this sentence has been looked at.
-      detector.markHandled(flag.id);
-
-      const where = locateSentence(docRef.current.text, flag.text, flag.start);
-      if (!where) {
-        showNotice("That sentence changed while we were looking at it.");
-        return;
-      }
-      const placed = offsetSuggestions(withoutOwnWords(outcome.suggestions), where.start);
-      dispatch({ type: "receiveSentence", sentenceText: flag.text, start: where.start, end: where.end, suggestions: placed });
-      if (placed.length === 0) {
-        showNotice("Nothing to change in that sentence.");
-        return;
-      }
-    },
-    [detector, setJob, showNotice, textIntent],
-  );
-
-  const dismissFlag = (id: string) => {
-    detector.markHandled(id);
-    setActiveFlagId(null);
-    setJob(id, null);
-    showNotice("Dismissed.");
-  };
-
-  // Opening AI is the generator action. One request at a time; closing the
-  // phone sheet stops the unsent queue, and failed sentences need an explicit retry.
-  useEffect(() => {
-    if (activeTab !== "ai" || !checkWithAi || !aiAvailable || status === "pending") return;
-    if (railRef.current && getComputedStyle(railRef.current).display === "none") return;
-    if (Object.values(jobs).includes("analyzing")) return;
-    const next = flags.find((flag) => !reviewedFlags.current.has(flag.id));
-    if (!next) return;
-    reviewedFlags.current.add(next.id);
-    void reviewSentence(next);
-  }, [activeTab, sheetOpen, checkWithAi, aiAvailable, flags, jobs, status, reviewSentence]);
-
   const runLearning = async (retry = false) => {
     const text = docRef.current.text;
     if (!text.trim()) return;
@@ -1083,19 +903,14 @@ export function EditorScreen({
     }
     if (drop !== textIntent?.getDropVersion()) return;
     if (outcome.ok) {
-      lastManualCheck.current = text;
       const found = withoutOwnWords(outcome.suggestions);
       if (selection) {
-        dispatch({ type: "receiveSentence", sentenceText: text, ...selection, suggestions: offsetSuggestions(found, selection.start) });
+        dispatch({ type: "receiveSentence", sentenceText: text, ...selection, suggestions: found.map((item) => ({ ...item, start: item.start + selection.start, end: item.end + selection.start })) });
       } else {
         dispatch({ type: "receive", source: "ai", forText: text, suggestions: found });
       }
       setStatus("idle");
       setCheckedClean(!selection && found.length === 0);
-      // The whole text was just looked at; sentence badges for it would repeat that.
-      for (const flag of detector.flagsFor(document, holdRanges, localRanges)) {
-        if (!selection || (flag.start >= selection.start && flag.end <= selection.end)) detector.markHandled(flag.id);
-      }
     } else {
       setStatus(outcome.reason);
     }
@@ -1167,7 +982,6 @@ export function EditorScreen({
             value={doc.text}
             suggestions={doc.suggestions}
             activeId={popoverId ?? activeId}
-            activeFlagId={activeFlagId}
             onChange={handleChange}
             onTextClick={openPopoverFor}
             onEditorKeyDown={handleEditorKeyDown}
@@ -1200,8 +1014,7 @@ export function EditorScreen({
             status={effectiveStatus}
             textIsEmpty={textIsEmpty}
             length={doc.text.length}
-            suggestionCount={doc.suggestions.length + flags.length + independent.length}
-            detectStatus={detectEnabled ? detectStatus : "idle"}
+            suggestionCount={doc.suggestions.length + independent.length}
             onCheck={runCheck}
             onOpenSheet={openSheet}
             localCheckStatus={localCheckStatus}
@@ -1243,20 +1056,8 @@ export function EditorScreen({
             learningStatus={learningState.text === doc.text ? learningState.status : "idle"}
             learningListFailed={learningListFailed}
             onRetryLearning={() => void runLearning(true)}
-            onRetryAi={() => {
-              for (const flag of flags) {
-                if (jobs[flag.id] === "failed") {
-                  reviewedFlags.current.delete(flag.id);
-                  setJob(flag.id, null);
-                }
-              }
-            }}
             practiceHref={practiceHref}
             suggestions={doc.suggestions}
-            flags={flags}
-            jobs={jobs}
-            activeFlagId={activeFlagId}
-            autoDetect={detectEnabled}
             text={doc.text}
             activeId={activeId}
             canUndo={undoAvailable}
@@ -1273,9 +1074,6 @@ export function EditorScreen({
             onApply={apply}
             onDismiss={dismiss}
             onAddToDictionary={addToDictionary}
-            onActivateFlag={setActiveFlagId}
-            onDeactivateFlag={(id) => setActiveFlagId((current) => (current === id ? null : current))}
-            onDismissFlag={dismissFlag}
             onFixAll={fixAllSafe}
             onUndo={undo}
             onClose={sheetOpen ? closeSheet : undefined}

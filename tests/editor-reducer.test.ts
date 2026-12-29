@@ -1,14 +1,11 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import {
-  NO_APPLIED,
   canUndo,
   createDoc,
   editorReducer,
   isSafeFix,
   planSafeFixes,
   rebaseSuggestions,
-  reportApplied,
-  sentenceRangesTouching,
   type EditorDoc,
 } from "@/features/editor/editor-reducer";
 import { buildSegments } from "@/features/editor/highlight";
@@ -97,7 +94,6 @@ describe("editorReducer", () => {
     expect(replaced.dismissed).toEqual([]);
     expect(replaced.undo).toEqual([]);
     expect(replaced.stale.items).toEqual([]);
-    expect(replaced.applied.ranges).toEqual([]);
   });
 
   it("applies a suggestion, keeps the others valid and allows undo", () => {
@@ -342,62 +338,6 @@ describe("after applying a suggestion", () => {
   });
 });
 
-describe("sentences changed by an applied cloud suggestion", () => {
-  const text = "I recieve the mail. It was unfortunatelly late. We goed home yesterday.";
-  const ai = (fragment: string, replacement: string, id: string) =>
-    suggest(text, fragment, replacement, { id, source: "ai" });
-
-  it("reports only the sentence the edit is in, as a range into the new text", () => {
-    const doc = createDoc(text, [ai("unfortunatelly", "unfortunately", "b")]);
-    const next = editorReducer(doc, { type: "apply", id: "b" });
-    const second = splitSentences(next.text)[1];
-    expect(next.applied.ranges).toEqual([{ start: second.start, end: second.end }]);
-    expect(next.applied.text).toBe(next.text);
-    expect(next.text.slice(second.start, second.end)).toBe("It was unfortunately late.");
-  });
-
-  it("reports every sentence a wide edit spans", () => {
-    const doc = createDoc(text, [ai("late. We goed", "late. Then we went", "wide")]);
-    const next = editorReducer(doc, { type: "apply", id: "wide" });
-    expect(next.applied.ranges).toHaveLength(2);
-  });
-
-  it("reports nothing for a local fix, an edit, an undo or an unusable apply", () => {
-    const local = createDoc(text, [suggest(text, "recieve", "receive", { id: "l" })]);
-    expect(editorReducer(local, { type: "apply", id: "l" }).applied).toBe(NO_APPLIED);
-
-    const cloud = createDoc(text, [ai("goed", "went", "c")]);
-    const applied = editorReducer(cloud, { type: "apply", id: "c" });
-    expect(applied.applied.ranges).toHaveLength(1);
-    expect(editorReducer(applied, { type: "edit", text: applied.text + " Ok." }).applied).toBe(NO_APPLIED);
-    expect(editorReducer(applied, { type: "undo" }).applied).toBe(NO_APPLIED);
-    expect(editorReducer(cloud, { type: "apply", id: "missing" }).applied).toBe(NO_APPLIED);
-  });
-
-  it("finds the sentence around an empty edit", () => {
-    const t = "One. Two words.";
-    expect(sentenceRangesTouching(t, 9, 9)).toEqual([{ start: 5, end: 15 }]);
-  });
-
-  it("passes each applied batch to the re-check hook once, with the applied sentence range", () => {
-    const doc = createDoc(text, [ai("goed", "went", "c")]);
-    const next = editorReducer(doc, { type: "apply", id: "c" });
-    const third = splitSentences(next.text)[2];
-    const recheck = vi.fn();
-
-    let reported = reportApplied(doc.applied, next.applied, recheck);
-    expect(recheck).toHaveBeenCalledTimes(1);
-    expect(recheck).toHaveBeenCalledWith([{ start: third.start, end: third.end }], next.text);
-
-    // The same batch seen again (a re-render) and the empty batch that follows an edit do nothing.
-    reported = reportApplied(reported, next.applied, recheck);
-    reportApplied(reported, NO_APPLIED, recheck);
-    expect(recheck).toHaveBeenCalledTimes(1);
-    expect(() => reportApplied(NO_APPLIED, next.applied, undefined)).not.toThrow();
-  });
-});
-
-
 describe("cloud suggestions for one sentence", () => {
   const text = "I recieve the mail. It was unfortunatelly late. We goed home yesterday.";
   const cloud = (fragment: string, replacement: string, id: string, overrides: Partial<Suggestion> = {}) =>
@@ -473,37 +413,7 @@ describe("cloud suggestions for one sentence", () => {
     let doc = createDoc(text, [cloud("recieve", "receive", "a"), cloud("unfortunatelly", "unfortunately", "b"), cloud("goed", "went", "c")]);
     doc = editorReducer(doc, { type: "apply", id: "a" });
     expect(doc.suggestions.map((s) => s.id)).toEqual(["b", "c"]);
-    expect(doc.applied.ranges).toHaveLength(1);
     for (const s of doc.suggestions) expect(doc.text.slice(s.start, s.end)).toBe(s.original);
-  });
-});
-
-describe("buildSegments with sentence flags", () => {
-  const text = "I go to school every day. She like apples very much.";
-  const flag = {
-    id: "f".repeat(64),
-    start: 26,
-    end: text.length,
-    text: "She like apples very much.",
-    categories: ["correction", "word_choice"] as ("correction" | "word_choice")[],
-    scores: { correction: 0.9, clarity: 0, word_choice: 0.7 },
-  };
-
-  it("marks the whole flagged sentence with its first badge category", () => {
-    const segments = buildSegments(text, [], null, [flag]);
-    expect(segments.map((s) => s.text).join("")).toBe(text);
-    const flagged = segments.filter((s) => s.flag);
-    expect(flagged.map((s) => s.text).join("")).toBe("She like apples very much.");
-    expect(flagged.every((s) => s.flag === "correction" && s.flagId === flag.id)).toBe(true);
-    expect(segments.find((s) => s.text.startsWith("I go"))?.flag).toBeNull();
-  });
-
-  it("keeps word-level suggestions inside a flagged sentence and highlights it when its card is active", () => {
-    const s = suggest(text, "like", "likes", { id: "w" });
-    const segments = buildSegments(text, [s], null, [flag], flag.id);
-    const word = segments.find((seg) => seg.text === "like");
-    expect(word).toMatchObject({ category: "error", flag: "correction", flagActive: true });
-    expect(segments.filter((seg) => seg.flag).every((seg) => seg.flagActive)).toBe(true);
   });
 });
 
@@ -578,25 +488,9 @@ describe("Fix all safe errors", () => {
     expect(editorReducer(typed, { type: "undo" })).toBe(typed);
   });
 
-  it("does not report accepted cloud fixes as stale, and reports the sentences they changed once", () => {
+  it("does not report accepted cloud fixes as stale", () => {
     const next = editorReducer(mixed(), { type: "applySafe" });
     expect(next.stale.items).toEqual([]);
-    const sentences = splitSentences(next.text);
-    expect(next.applied.text).toBe(next.text);
-    expect(next.applied.ranges).toEqual([
-      { start: sentences[1].start, end: sentences[1].end },
-      { start: sentences[2].start, end: sentences[2].end },
-    ]);
-    const recheck = vi.fn();
-    const reported = reportApplied(NO_APPLIED, next.applied, recheck);
-    expect(recheck).toHaveBeenCalledTimes(1);
-    reportApplied(reported, next.applied, recheck);
-    expect(recheck).toHaveBeenCalledTimes(1);
-  });
-
-  it("reports nothing to re-check when only local fixes were applied", () => {
-    const doc = createDoc(text, [err("recieve", "receive"), err("goed", "went")]);
-    expect(editorReducer(doc, { type: "applySafe" }).applied).toBe(NO_APPLIED);
   });
 
   it("reports a cloud suggestion that an applied fix overlapped as stale", () => {

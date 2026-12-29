@@ -6,7 +6,6 @@ import { Button } from "@/components/ui/button";
 import { AlertIcon, SparkIcon } from "@/components/ui/icons";
 import { MAX_TEXT_LENGTH } from "@/shared/contracts";
 import { checkKeyCopy, type KeyProblem } from "@/shared/provider-key-copy";
-import type { DetectorStatus } from "./sentence-detect";
 import type { CheckStatus } from "./types";
 import type { LocalCheckStatus } from "./local-checker";
 import { ProviderPauseNotice } from "./provider-pause-notice";
@@ -26,7 +25,6 @@ export function CheckBar({
   onCheck,
   onOpenSheet,
   localCheckStatus,
-  detectStatus = "idle",
   providerPause = null,
   localModelNote = null,
   keysOnServer = false,
@@ -40,9 +38,6 @@ export function CheckBar({
   onCheck: () => void;
   onOpenSheet: () => void;
   localCheckStatus?: LocalCheckStatus;
-  // Automatic sentence scanning. Only "scanning" (a request is really running)
-  // and "quota" (it stopped for today) say anything.
-  detectStatus?: DetectorStatus;
   providerPause?: ProviderPause | null;
   // Why the model on the person's own computer did not answer. Automatic
   // checks report it too, so it does not wait for the button.
@@ -84,12 +79,6 @@ export function CheckBar({
       <ProviderPauseNotice pause={providerPause} />
       {localCheckStatus === "starting" ? (
         <p role="status" className="mb-2 text-sm leading-snug text-ink-muted">Starting on-device checks…</p>
-      ) : null}
-      {detectStatus === "quota" ? (
-        <p role="status" className="mb-2 flex items-start gap-1.5 text-sm leading-snug text-caution">
-          <AlertIcon size={16} className="mt-0.5 shrink-0" />
-          <span>Automatic suggestions are used up for today. Check with AI still works.</span>
-        </p>
       ) : null}
       {pending ? (
         <div

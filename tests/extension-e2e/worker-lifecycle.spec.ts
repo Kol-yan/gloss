@@ -155,7 +155,7 @@ test.describe("packaged MV3 local checker lifecycle", () => {
       const pageLocalCheck = await sendLocalCheck(harness.page, "many-fields-after-restart", "He are late.");
       expect(pageLocalCheck).toMatchObject({ ok: true, initializationCount: 1 });
       expect((pageLocalCheck as { suggestions: unknown[] }).suggestions.length).toBeGreaterThan(0);
-      expect(harness.apiRequests.filter((request) => ["/api/detect", "/api/proofread", "/api/learning", "/api/expressions/writing"].includes(request.path)))
+      expect(harness.apiRequests.filter((request) => ["/api/proofread", "/api/learning", "/api/expressions/writing"].includes(request.path)))
         .toEqual([]);
       expectDeniedOnlyLocalDiscovery(harness);
     } finally {

@@ -253,8 +253,6 @@ function answerFor(schema: string, user: string, system: string): unknown {
   switch (schema) {
     case "model_check":
       return { answer: "yes" };
-    case "detect_sentence_needs":
-      return detect(user);
     case "proofread_sentences":
       return proofread(user, system);
     case "practice_situation":
@@ -463,22 +461,6 @@ function practicePool(user: string) {
       make(4, "4b", "A schedule clash is stopping both teams from starting.", `Which expression means: ${meaning}?`,
         null, expression, "Recall the action described in the situation."),
     ],
-  };
-}
-
-// The user message is an instruction line followed by the sentences as JSON.
-function detect(user: string) {
-  const rows: unknown[] = JSON.parse(user.slice(user.indexOf("\n") + 1));
-  return {
-    sentences: rows.map((row, index) => {
-      const text = String(record(row).text ?? "");
-      return {
-        sentence_index: index,
-        needs_correction: correctionsIn(text).length > 0 ? 0.96 : 0.03,
-        needs_clarity: 0.02,
-        needs_word_choice: expressionsIn(text).length > 0 ? 0.72 : 0.04,
-      };
-    }),
   };
 }
 

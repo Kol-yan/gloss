@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 pub const MODEL_PAUSE: Duration = Duration::from_millis(800);
 /// Never send more sentences than one model request carries.
 /// Same value as the extension's `MAX_REMOTE_SENTENCES` and the contracts'
-/// `MAX_DETECT_SENTENCES`.
+/// `MAX_CHECK_SENTENCES`.
 #[cfg(test)]
 pub const MAX_MODEL_SENTENCES: usize = 8;
 /// Never send more characters than one model request carries.

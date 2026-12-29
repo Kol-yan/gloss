@@ -27,8 +27,6 @@ Kept because the scripts here use them or because the job has since been replace
   corpus.
 - [evaluation-v4](results/2026-11-03-evaluation-v4.md): the evaluator of saved expressions,
   since removed. `run-evaluation.ts` now runs the bench role `practice-output`.
-- [Sentence detector](results/2026-11-03-detect-bench.md): an older step before the check,
-  not used while automatic checks are available.
 
 The runners make live model calls only when you pass `--live`, and stop at their spending
 cap.

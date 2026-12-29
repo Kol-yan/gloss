@@ -3,7 +3,6 @@ import { runInNewContext } from "node:vm";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import * as documentState from "@/shared/writing/editor-reducer";
 import * as localLint from "@/shared/writing/local-lint";
-import * as sentenceDetection from "@/shared/writing/sentence-detect";
 import * as text from "@/shared/writing/text";
 import * as rail from "@/shared/suggestions/rail-state";
 import * as sentenceGroups from "@/shared/suggestions/sentence-groups";
@@ -26,7 +25,6 @@ import * as voices from "@/shared/writing/voice-selection";
 const GlossWriting = Object.freeze({
   ...documentState,
   ...localLint,
-  ...sentenceDetection,
   ...text,
   ...rail,
   ...sentenceGroups,
@@ -467,14 +465,12 @@ function openPanel(compactItems: Array<{ id: string; suggestion: Record<string, 
       dismissedSuggestions: [],
       showDismissed: false,
       scanning: false,
-      flags: [],
       todayWords: [],
       todayStatus: "unavailable",
       status: "",
       statusAction: "",
       setup: null,
       empty: "",
-      flagCount: 0,
       dismissedAll: [],
       checksNotice: "",
       lastAction: null,

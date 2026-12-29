@@ -3,22 +3,18 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { hashText } from "@/lib/text";
 import { createByokSession } from "@/server/auth/byok";
-import { detect } from "@/server/detect/service";
 import { ProofreadRequest, ProofreadResponse } from "@/shared/contracts";
 import { closeDb } from "@/server/db";
 import { decideSuggestion } from "@/server/proofread/decisions";
 import { proofread } from "@/server/proofread/service";
 import { forgetTexts } from "@/server/privacy/text-storage";
-import { SentenceDetector } from "@/shared/writing/sentence-detect";
 import { PUT as saveChoiceRoute } from "@/app/api/ai-settings/choice/route";
-import { POST as detectRoute } from "@/app/api/detect/route";
 import { POST as proofreadRoute } from "@/app/api/proofread/route";
-import { chatReply, db, ENV, fetchMock, installApp, login, proofreadReply, requestId, sentMessages } from "./helpers/app";
+import { db, ENV, fetchMock, installApp, login, proofreadReply, requestId, sentMessages } from "./helpers/app";
 import {
   insertLegacyLearner, insertLegacySentenceRows, LEGACY_LEARNER_ID, LEGACY_PREFERENCES_A,
-  LEGACY_PROOFREAD_REPLACEMENTS, LEGACY_STANDARD_TEXT, legacyDetectRow, legacyProofreadContext, legacyStandardRows,
+  LEGACY_PROOFREAD_REPLACEMENTS, LEGACY_STANDARD_TEXT, legacyProofreadContext, legacyStandardRows,
   legacySettingsSnapshot, openLegacyDatabase, PINS, LegacyRow, storeLegacyProviderKey, writeLegacyKeyFile,
 } from "./helpers/sentence-memory-legacy";
 
@@ -122,34 +118,6 @@ describe("persistent writing reuse", () => {
     expect(fetchMock).toHaveBeenCalledTimes(4);
   });
 
-  it("batches equal hashes by their local ranges through the real detector service", async () => {
-    const { learner } = login();
-    const field = `${past} ${past}`;
-    const ranges = [{ start: past.length + 1, end: past.length + 4 }];
-    const api = async (sentences: Parameters<typeof detect>[1]["sentences"]) => {
-      const answer = await detect(learner, { requestId: requestId(), sentences });
-      return { ok: true as const, results: answer.sentences.map((item) => ({
-        hash: item.hash,
-        scores: { correction: item.needs_correction, clarity: item.needs_clarity, word_choice: item.needs_word_choice },
-      })) };
-    };
-    fetchMock.mockResolvedValueOnce(chatReply({ sentences: [scores(1)] }))
-      .mockResolvedValueOnce(chatReply({ sentences: [scores(0)] }));
-    const detector = new SentenceDetector({ detect: api });
-    const input = () => ({ text: field, localRanges: ranges, holdRanges: [] });
-    detector.flush(input);
-    await viWaitForCalls(2);
-    await vi.waitFor(() => expect(detector.getStatus()).toBe("idle"));
-    expect(detector.flagsFor(field, [], ranges).map((flag) => flag.start)).toEqual([0]);
-    detector.flush(input);
-    await vi.waitFor(() => expect(detector.getStatus()).toBe("idle"));
-    const hash = await hashText(past);
-    const warm = await api([{ hash, text: past, localRanges: [{ start: 0, end: 2 }, { start: 1, end: 3 }] }]);
-    expect(warm.results[0].scores.correction).toBe(0);
-    expect(fetchMock).toHaveBeenCalledTimes(2);
-    detector.stop();
-  });
-
   it("replays focus, edit, page change and restart with at least thirty percent fewer provider requests", async () => {
     const { learner: baseline } = login();
     const { learner: candidate } = login();
@@ -179,10 +147,6 @@ describe("persistent writing reuse", () => {
   });
 });
 
-function scores(correction: number) {
-  return { sentence_index: 0, needs_correction: correction, needs_clarity: 0, needs_word_choice: 0 };
-}
-
 function viWaitForCalls(count: number) {
   return vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(count));
 }
@@ -208,7 +172,7 @@ const SETTINGS = {
 };
 
 // Routes in use: the imports above, or fresh instances after an engine restart.
-let routes = { proofread: proofreadRoute, detect: detectRoute, choice: saveChoiceRoute };
+let routes = { proofread: proofreadRoute, choice: saveChoiceRoute };
 const legacyDirs: string[] = [];
 
 // Records each console.info line of the engine while a test runs.
@@ -233,7 +197,7 @@ function useFixtureEnvironment(): void {
     closeDb();
     restoreVariable("GLOSSY_DATABASE_PATH", saved.databasePath);
     restoreVariable("GLOSSY_KEY_SECRET", saved.keySecret);
-    routes = { proofread: proofreadRoute, detect: detectRoute, choice: saveChoiceRoute };
+    routes = { proofread: proofreadRoute, choice: saveChoiceRoute };
     sessionCookie = undefined;
     for (const dir of legacyDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
   });
@@ -306,7 +270,6 @@ async function restartEngine(legacy: LegacyFixture): Promise<void> {
   database.getDb();
   routes = {
     proofread: (await import("@/app/api/proofread/route")).POST,
-    detect: (await import("@/app/api/detect/route")).POST,
     choice: (await import("@/app/api/ai-settings/choice/route")).PUT,
   };
 }
@@ -326,18 +289,6 @@ async function checkText(text: string, client = "desktop") {
   expect(response.status).toBe(200);
   const body = (await response.json()) as { suggestions: { replacement: string }[] };
   return { requestId: id, replacements: body.suggestions.map((suggestion) => suggestion.replacement) };
-}
-
-async function checkDetect(text: string) {
-  const id = requestId();
-  const response = await routes.detect(new Request(`${SITE}/api/detect`, {
-    method: "POST",
-    headers: { "x-gloss-client": "desktop" },
-    body: JSON.stringify({ requestId: id, sentences: [{ hash: await hashText(text), text }] }),
-  }));
-  expect(response.status).toBe(200);
-  const body = (await response.json()) as { sentences: { needs_correction: number }[] };
-  return { requestId: id, needsCorrection: body.sentences.map((sentence) => sentence.needs_correction) };
 }
 
 function cacheRevision(learnerId: string): number {
@@ -364,10 +315,6 @@ function reservationFor(requestIdValue: string) {
 
 function checkRunCounts(requestIdValue: string) {
   return db().prepare("SELECT cached_sentences, sent_sentences FROM check_runs WHERE request_id = ?").get(requestIdValue);
-}
-
-function detectRunCounts(requestIdValue: string) {
-  return db().prepare("SELECT cached_sentences, sent_sentences FROM detect_runs WHERE request_id = ?").get(requestIdValue);
 }
 
 async function withoutLegacyAnswerLookups<T>(check: () => Promise<T>): Promise<T> {
@@ -517,29 +464,6 @@ describe("b7af8d8 sentence memory upgrade", () => {
     await expectReplayFromLegacyAnswers(legacy);
   });
 
-  it("T37 d: a b7af8d8 detect answer is reused on the first detect of the same sentence", async () => {
-    const legacy = seedLegacy({
-      preferences: { json: LEGACY_PREFERENCES_A, cacheRevision: 0 },
-      ctx: PINS.detectContextA,
-      items: [legacyDetectRow()],
-    });
-    expect(legacy.rows[0].id).toBe(PINS.detectSentenceIdA2);
-    await restartEngine(legacy);
-    const first = await checkDetect(SENTENCE);
-    expect(fetchMock).toHaveBeenCalledTimes(0);
-    expect(first.needsCorrection).toEqual([1]);
-    expect(reservationFor(first.requestId)).toBeUndefined();
-    expect(detectRunCounts(first.requestId)).toEqual({ cached_sentences: 1, sent_sentences: 0 });
-    expect(memoryLines()).toEqual(["[gloss] sentence memory migrated=1 role=detect client=desktop"]);
-    expect(legacyRowCount(legacy.learnerId)).toBe(0);
-
-    const second = await withoutLegacyAnswerLookups(() => checkDetect(SENTENCE));
-    expect(fetchMock).toHaveBeenCalledTimes(0);
-    expect(second.needsCorrection).toEqual([1]);
-    expect(detectRunCounts(second.requestId)).toEqual({ cached_sentences: 1, sent_sentences: 0 });
-    expect(memoryLines()).toHaveLength(1);
-  });
-
   // Variant e: the snapshot is frozen at the upgrade, so later saves do not hide the earlier answers.
   it("T37 e: saves after the upgrade do not hide the answers frozen at the upgrade", async () => {
     const legacy = seedSettingsA(0);
@@ -616,14 +540,6 @@ describe("sentence reuse log names the client", () => {
     ]);
   });
 
-  it("[gloss] sentence reuse for detect names the client too", async () => {
-    const { learner } = login();
-    fetchMock.mockResolvedValueOnce(chatReply({ sentences: [scores(0)] }));
-    await detect(learner, { requestId: requestId(), sentences: [{ hash: await hashText(past), text: past }] }, { client: "web" });
-    expect(engineLog().filter((line) => line.startsWith("[gloss] sentence reuse"))).toEqual([
-      "[gloss] sentence reuse role=detect client=web cached=0 sent=1",
-    ]);
-  });
 });
 
 describe("memory-only proofread lookups", () => {

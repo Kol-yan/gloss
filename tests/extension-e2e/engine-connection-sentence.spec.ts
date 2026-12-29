@@ -266,18 +266,6 @@ test.describe("sentence suggestions through the Mac app connection path", () => 
         json(res, 200, { expressionIds: [] }, origin);
         return;
       }
-      if (pathname === "/api/detect") {
-        const sentences = (body as { sentences?: Array<{ hash?: string }> } | null)?.sentences ?? [];
-        json(res, 200, {
-          sentences: sentences.map((sentence) => ({
-            hash: sentence.hash,
-            needs_correction: 1,
-            needs_clarity: 0,
-            needs_word_choice: 0,
-          })),
-        }, origin);
-        return;
-      }
       if (pathname === "/api/proofread") {
         const text = (body as { text?: unknown } | null)?.text;
         if (typeof text !== "string") {
@@ -402,9 +390,8 @@ test.describe("sentence suggestions through the Mac app connection path", () => 
       // The sentence check must reach the engine on its own: opening the
       // panel first would ask the app through an unrelated request
       // and hide the stale-cache failure this test guards against.
-      // A flagged sentence is proofread without opening anything: typing
+      // A sentence is checked without opening anything: typing
       // alone must reach /api/proofread, light the badge and offer the card.
-      // On the owner's machine only detect arrived and the screen stayed empty.
       {
         const deadline = Date.now() + HANG_MS;
         for (;;) {
@@ -459,14 +446,12 @@ test.describe("sentence suggestions through the Mac app connection path", () => 
       const badge = await waitAx(cdp, "button", badgeShowsAtLeastThree);
       expect(badge.backendDOMNodeId).toBeDefined();
 
-      // Sentence checks reach the engine through /api/proofread alone; the
-      // separate /api/detect pass is no longer sent while typing.
-      const detectCalls = apiRequests.filter((request) => request.path === "/api/detect");
+      // Sentence checks reach the engine through /api/proofread alone.
       const proofreadCalls = apiRequests.filter((request) => request.path === "/api/proofread");
       expect(proofreadCalls.length).toBeGreaterThan(0);
       // Every engine request carried the session token of the link: the answers
       // came through the Mac app connection path, not a stubbed API.
-      for (const request of [...detectCalls, ...proofreadCalls]) {
+      for (const request of proofreadCalls) {
         expect(request.session).toBe(SESSION_TOKEN);
       }
     } finally {

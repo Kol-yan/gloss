@@ -104,7 +104,7 @@ export function nextPause(
   return null;
 }
 
-// Same limits as MAX_DETECT_SENTENCES and MAX_DETECT_TOTAL_TEXT_LENGTH in
+// Same limits as MAX_CHECK_SENTENCES and MAX_TEXT_LENGTH in
 // src/shared/contracts.ts. Kept here because contracts imports through "@/";
 // tests/shared-check-pipeline.test.ts pins both pairs together.
 export const CHECK_BATCH_MAX_SENTENCES = 8;

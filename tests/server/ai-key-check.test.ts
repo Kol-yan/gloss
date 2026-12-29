@@ -248,7 +248,7 @@ describe("checking a provider key with gloss", () => {
       requestId: "ordinary-truncated-answer",
       units: 1,
       maxCostMicros: KEY_CHECK_TEXT_MAX_COST_MICROS,
-      role: "detect",
+      role: "learning",
     }, { db: ctx.temp.db, now, config });
     const providerCall = vi.spyOn(mockProvider, "mockProviderFetch").mockImplementation(async () => Response.json({
       choices: [{ index: 0, finish_reason: "length", message: { role: "assistant", content: "{\\\"reply\\\":" } }],

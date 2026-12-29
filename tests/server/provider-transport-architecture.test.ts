@@ -58,10 +58,4 @@ describe("provider budget architecture", () => {
       .toContain('export { chatWithRoute, transcribeWithAccess, transcribeWithRoute } from "../budget/model-call";');
   });
 
-  it("removes the custom detect benchmark's direct OpenRouter bypass", () => {
-    const benchmark = readFileSync(path.join(root, "eval/run-detect-bench.ts"), "utf8");
-    expect(benchmark).not.toMatch(/\bfetch\s*\(/);
-    expect(benchmark).not.toContain("OPENROUTER_API_KEY");
-    expect(benchmark).toContain("live model calls are disabled until this benchmark uses the application budget ledger");
-  });
 });

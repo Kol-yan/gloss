@@ -365,7 +365,7 @@ describe("active writing controller", () => {
     epoch = 1;
     await first.advance(2500);
     const cloud = (h: ReturnType<typeof harness>) => h.messages.filter(({ type }) =>
-      ["check", "detect", "learning", "writing-evidence", "analyze"].includes(type));
+      ["check", "learning", "writing-evidence", "analyze"].includes(type));
     expect(cloud(first).filter(({ type }) => type === "check")).toHaveLength(1);
     const firstCount = cloud(first).length;
     first.field(hidden);
@@ -519,7 +519,7 @@ describe("active writing controller", () => {
     await h.flush();
     await h.advance(16);
     expect(h.panel.model?.statusLine?.text).toBe("Device checks off");
-    expect(h.messages.some((message) => ["detect", "analyze", "learning"].includes(message.type))).toBe(false);
+    expect(h.messages.some((message) => ["analyze", "learning"].includes(message.type))).toBe(false);
   });
 
   it("shows no mistakes made up by cutting a long text in the middle of a word", async () => {
@@ -571,7 +571,7 @@ describe("active writing controller", () => {
     h.change(input, "New password value.");
     await h.advance(2000);
     expect(h.messages.filter((message) => message.type === "local-check")).toHaveLength(1);
-    expect(h.messages.some((message) => ["detect", "analyze", "learning", "writing-evidence"].includes(message.type))).toBe(false);
+    expect(h.messages.some((message) => ["analyze", "learning", "writing-evidence"].includes(message.type))).toBe(false);
   });
 
   it("asks the device checker again when no answer comes, three times at most", async () => {
@@ -703,7 +703,7 @@ describe("active writing controller", () => {
     input.setAttribute("data-gloss", "off");
     h.mutate([{ type: "attributes", target: input, attributeName: "data-gloss" }]);
     await h.advance(2000);
-    expect(h.messages.some((message) => ["local-check", "detect", "analyze", "learning", "writing-evidence"].includes(message.type))).toBe(false);
+    expect(h.messages.some((message) => ["local-check", "analyze", "learning", "writing-evidence"].includes(message.type))).toBe(false);
     expect(h.panel.field).toBeNull();
   });
 
@@ -943,7 +943,6 @@ describe("active writing controller", () => {
     expect(h.panel.model?.suggestions ?? []).toEqual([]);
     expect(h.panel.model?.statusLine?.text).toBe("Check didn't finish");
     expect(h.panel.model?.statusLine?.action?.label).toBe("Try again");
-    expect(h.panel.model?.flags ?? []).toEqual([]);
   });
 
   it("shows the provider pause and offers the existing Providers page when no fallback is set", async () => {
@@ -1259,7 +1258,6 @@ describe("active writing controller", () => {
     await refused.advance(16);
     expect(refused.panel.model?.statusLine?.text).toBe("Check didn't finish");
     expect(refused.panel.model?.statusLine?.action?.label).toBe("Try again");
-    expect(refused.panel.model?.flags ?? []).toEqual([]);
     expect(refused.panel.model?.empty).toBe("");
     // The page asks once more by itself; typing on sends the next batch.
     refused.panel.tab("checks");

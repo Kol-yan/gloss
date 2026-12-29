@@ -573,35 +573,6 @@ export function createApi({ fetch, resolveOrigin, randomId, version = "", platfo
       return { ok: true, textEpoch: epoch, ...rev, keys: [...keys] };
     },
 
-    async detect(sentences, context) {
-      const requestSentences = Array.isArray(sentences) ? sentences.map((sentence) => ({
-        hash: sentence?.hash,
-        text: sentence?.text,
-        ...(Array.isArray(sentence?.localRanges)
-          ? { localRanges: sentence.localRanges.map((range) => ({ start: range?.start, end: range?.end })) }
-          : {}),
-      })) : [];
-      const result = await call("/api/detect", {
-        method: "POST",
-        body: withEpoch({ requestId: randomId(), sentences: requestSentences }, context),
-        timeoutMs: CHECK_TIMEOUT_MS,
-        context,
-        learnerBound: true,
-      });
-      if (!result.ok) return result;
-      if (!Array.isArray(result.data.sentences) || result.data.sentences.length !== sentences.length) {
-        return { ok: false, error: "unavailable" };
-      }
-      const sentHashes = new Set(sentences.map((sentence) => sentence.hash));
-      const received = result.data.sentences.filter((sentence) => sentHashes.has(sentence?.hash)
-        && ["needs_correction", "needs_clarity", "needs_word_choice"].every((key) =>
-          Number.isFinite(sentence[key]) && sentence[key] >= 0 && sentence[key] <= 1));
-      if (received.length !== sentences.length || new Set(received.map((sentence) => sentence.hash)).size !== sentences.length) {
-        return { ok: false, error: "unavailable" };
-      }
-      return { ok: true, sentences: received };
-    },
-
     async learning(text, context) {
       const normalized = normalizeText(text);
       const result = await call("/api/learning", {

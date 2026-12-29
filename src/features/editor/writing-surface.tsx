@@ -6,7 +6,6 @@ import { MAX_TEXT_LENGTH } from "@/shared/contracts";
 import type { Suggestion } from "@/shared/contracts";
 import { buildSegments } from "./highlight";
 import type { Box } from "./popover-state";
-import type { SentenceFlag } from "./sentence-detect";
 
 export type WritingSurfaceHandle = {
   // Puts the caret at `caret` when given, otherwise leaves it where it was.
@@ -14,7 +13,7 @@ export type WritingSurfaceHandle = {
   // The caret position, or null while a range is selected.
   caret: () => number | null;
   selection: () => { start: number; end: number } | null;
-  // Scrolls the textarea so the highlighted range of a suggestion or flagged sentence is visible.
+  // Scrolls the textarea so the highlighted range of a suggestion is visible.
   reveal: (id: string) => void;
   // Where a suggestion's underline is on screen, relative to `relativeTo`. Null
   // when it is scrolled out of the visible part of the text.
@@ -33,12 +32,9 @@ const TEXT_LAYOUT =
 export function WritingSurface({
   value,
   suggestions,
-  flags = [],
   activeId,
-  activeFlagId = null,
   onChange,
   onTextClick,
-  onFlagClick,
   onEditorKeyDown,
   onLayoutChange,
   handleRef,
@@ -46,16 +42,12 @@ export function WritingSurface({
 }: {
   value: string;
   suggestions: Suggestion[];
-  // Sentences the detector flagged, drawn under the whole sentence.
-  flags?: SentenceFlag[];
   activeId: string | null;
-  activeFlagId?: string | null;
   // `composing` is true while an input method is mid-composition.
   onChange: (value: string, composing: boolean) => void;
   // A click that placed the caret (no selection) reports the suggestions
   // underlined under the pointer; the list is empty when the click hit no underline.
   onTextClick?: (ids: string[]) => void;
-  onFlagClick?: (flagId: string) => void;
   onEditorKeyDown?: (event: KeyboardEvent<HTMLTextAreaElement>) => void;
   // The text scrolled or the field was resized, so anything placed next to a word has to follow.
   onLayoutChange?: () => void;
@@ -67,8 +59,8 @@ export function WritingSurface({
   const [focused, setFocused] = useState(false);
 
   const segments = useMemo(
-    () => buildSegments(value, suggestions, activeId, flags, activeFlagId),
-    [value, suggestions, activeId, flags, activeFlagId],
+    () => buildSegments(value, suggestions, activeId),
+    [value, suggestions, activeId],
   );
 
   // The underlined runs of the backdrop that belong to a suggestion.
@@ -88,17 +80,6 @@ export function WritingSurface({
       }
     }
     return [];
-  };
-
-  const flagAt = (x: number, y: number): string | null => {
-    for (const el of backdropRef.current?.querySelectorAll<HTMLElement>("[data-flag-id]") ?? []) {
-      for (const rect of el.getClientRects()) {
-        if (x >= rect.left && x <= rect.right && y >= rect.top - HIT_SLACK && y <= rect.bottom + HIT_SLACK) {
-          return el.dataset.flagId ?? null;
-        }
-      }
-    }
-    return null;
   };
 
   useImperativeHandle(handleRef, () => ({
@@ -141,8 +122,8 @@ export function WritingSurface({
       const textarea = textareaRef.current;
       const backdrop = backdropRef.current;
       if (!textarea || !backdrop) return;
-      const mark = Array.from(backdrop.querySelectorAll<HTMLElement>("[data-ids], [data-flag-id]")).find(
-        (el) => el.dataset.ids?.split(" ").includes(id) || el.dataset.flagId === id,
+      const mark = Array.from(backdrop.querySelectorAll<HTMLElement>("[data-ids]")).find(
+        (el) => el.dataset.ids?.split(" ").includes(id),
       );
       if (!mark) return;
       const top = mark.offsetTop;
@@ -177,17 +158,7 @@ export function WritingSurface({
   const handleClick = (event: MouseEvent<HTMLTextAreaElement>) => {
     const textarea = event.currentTarget;
     if (textarea.selectionStart !== textarea.selectionEnd) return;
-    const ids = idsAt(event.clientX, event.clientY);
-    if (ids.length > 0) {
-      onTextClick?.(ids);
-      return;
-    }
-    const fid = flagAt(event.clientX, event.clientY);
-    if (fid) {
-      onFlagClick?.(fid);
-      return;
-    }
-    onTextClick?.([]);
+    onTextClick?.(idsAt(event.clientX, event.clientY));
   };
 
   // The pointer shows that an underline can be clicked.
@@ -205,27 +176,20 @@ export function WritingSurface({
         aria-hidden="true"
         className={`pointer-events-none absolute inset-0 overflow-hidden text-transparent ${TEXT_LAYOUT}`}
       >
-        {segments.map((segment, i) => {
-          const flagClass = segment.flag ? ` sflag sflag-${segment.flag}` : "";
-          const flagProps = segment.flagId
-            ? { "data-flag-id": segment.flagId, "data-flag-active": segment.flagActive || undefined }
-            : {};
-          return segment.category ? (
+        {segments.map((segment, i) =>
+          segment.category ? (
             <mark
               key={i}
-              className={`hl hl-${segment.category}${flagClass}`}
+              className={`hl hl-${segment.category}`}
               data-active={segment.active || undefined}
               data-ids={segment.ids.join(" ")}
-              {...flagProps}
             >
               {segment.text}
             </mark>
           ) : (
-            <span key={i} className={flagClass.trim() || undefined} {...flagProps}>
-              {segment.text}
-            </span>
-          );
-        })}
+            <span key={i}>{segment.text}</span>
+          ),
+        )}
         {/* A trailing newline keeps the last empty line as tall as in the textarea. */}
         {"\n"}
       </div>

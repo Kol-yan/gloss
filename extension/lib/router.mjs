@@ -14,9 +14,8 @@ const TODAY_WORDS_TTL_MS = 30_000;
 const CHECK_CACHE_SIZE = 200;
 const MAX_CONTEXT_TOKENS = 400;
 const AUX_CACHE_TTL_MS = 2 * 60_000;
-const MAX_DETECT_SENTENCES = 8;
+const MAX_CHECK_SENTENCES = 8;
 const MAX_MEMORY_SENTENCES = 256;
-const MAX_LOCAL_RANGES = 32;
 const MAX_ASSISTED_RANGES = 500;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 // The background caps automatic checks however many tabs or fields are busy.
@@ -892,29 +891,6 @@ export function createRouter({
     while (auxiliaryCache.size > CHECK_CACHE_SIZE) auxiliaryCache.delete(auxiliaryCache.keys().next().value);
   }
 
-  function readDetectSentences(value) {
-    if (!Array.isArray(value) || value.length < 1 || value.length > MAX_DETECT_SENTENCES) return null;
-    const seen = new Set();
-    let total = 0;
-    const sentences = [];
-    for (const sentence of value) {
-      if (!sentence || !HASH.test(sentence.hash ?? "") || !isText(sentence.text, MAX_CHECK_LENGTH)) return null;
-      total += sentence.text.length;
-      if (total > MAX_CHECK_LENGTH || seen.has(sentence.hash)) return null;
-      seen.add(sentence.hash);
-      const localRanges = sentence.localRanges ?? [];
-      if (!Array.isArray(localRanges) || localRanges.length > MAX_LOCAL_RANGES) return null;
-      const ranges = [];
-      for (const range of localRanges) {
-        if (!Number.isInteger(range?.start) || !Number.isInteger(range?.end)
-          || range.start < 0 || range.end <= range.start || range.end > sentence.text.length) return null;
-        ranges.push({ start: range.start, end: range.end });
-      }
-      sentences.push({ hash: sentence.hash, text: sentence.text, ...(ranges.length ? { localRanges: ranges } : {}) });
-    }
-    return sentences;
-  }
-
   async function confirmPageIdentity(identity, sender) {
     const confirmation = await currentIdentity(identity, sender, true);
     if (!confirmation.ok) return confirmation;
@@ -1195,71 +1171,6 @@ export function createRouter({
       return answer?.ok ? finishFromEntry() : answer;
     } finally {
       if (pendingEntries.get(key) === pending) pendingEntries.delete(key);
-    }
-  }
-
-  async function detect(message, sender) {
-    if (!isText(message.fieldId, 100)) return { ok: false, error: "invalid" };
-    const expected = expectedIdentity(message.expectedIdentity);
-    if (!expected) return { ok: false, error: "invalid" };
-    const sentences = readDetectSentences(message.sentences);
-    if (!sentences) return { ok: false, error: "invalid" };
-    const startedAt = generation;
-    const initialAccess = await authorizePage(sender);
-    if (generation !== startedAt) return stale();
-    if (!initialAccess.ok) return fail(initialAccess.error);
-    const identity = await currentIdentity(expected, sender, true);
-    if (!identity.ok) return identity;
-    const access = await authorizePage(sender, identity.origin, identity);
-    if (generation !== identity.generation) return stale();
-    if (!access.ok) return fail(access.error, identity);
-    const denied = intentFailure(message, identity);
-    if (denied) return denied;
-    const key = auxiliaryKey(identity, access.page, "detect", message.fieldId, sentences);
-    const cached = auxiliaryCache.get(key);
-    if (cached && now() - cached.at < AUX_CACHE_TTL_MS) return cached.result;
-    if (cached) auxiliaryCache.delete(key);
-    if (auxiliaryPending.has(key)) {
-      const pending = await auxiliaryPending.get(key);
-      return isCurrent(identity) ? pending : stale();
-    }
-    if (pause && now() < pause.until) return { ok: false, error: pause.error, notice: null, ...(pause.providerPause ?? {}) };
-    pause = null;
-    if (!takeCloudSlot()) return { ok: false, error: "busy", notice: null };
-
-    const request = requestContext(identity, sender, true);
-    const cacheGen = cacheGeneration;
-    let pending;
-    pending = (async () => {
-      let result;
-      try {
-        result = await api.detect(sentences, request);
-      } catch {
-        result = { ok: false, error: "unavailable" };
-      }
-      if (!isCurrent(identity) || cacheGen !== cacheGeneration) return stale();
-      if (!result?.ok) {
-        if (result?.error === "texts_forgotten") return forgotten(identity, result);
-        if (["signed_out", "settings"].includes(result?.error)) invalidateExpected(identity);
-        return fail(result?.error ?? "unavailable", identity, result);
-      }
-      const confirmed = await confirmPageIdentity(identity, sender);
-      if (!confirmed.ok) return confirmed;
-      if (cacheGen !== cacheGeneration) return stale();
-      const answer = {
-        ok: true, fieldId: message.fieldId,
-        identity: { learnerId: identity.learnerId, origin: identity.origin },
-        sentences: result.sentences,
-        textEpoch: epochFor(identity),
-      };
-      cacheAuxiliary(key, answer);
-      return answer;
-    })();
-    auxiliaryPending.set(key, pending);
-    try {
-      return await pending;
-    } finally {
-      if (auxiliaryPending.get(key) === pending) auxiliaryPending.delete(key);
     }
   }
 
@@ -1615,7 +1526,7 @@ export function createRouter({
         }
         if (message.sentences !== undefined) {
           if (!Array.isArray(message.sentences) || message.sentences.length < 1
-            || message.sentences.length > (memoryOnly ? MAX_MEMORY_SENTENCES : MAX_DETECT_SENTENCES)
+            || message.sentences.length > (memoryOnly ? MAX_MEMORY_SENTENCES : MAX_CHECK_SENTENCES)
             || message.sentences.some((sentence) => !isText(sentence, MAX_CHECK_LENGTH) || sentence.trim() !== sentence)) {
             return { ok: false, error: "invalid" };
           }
@@ -1631,8 +1542,6 @@ export function createRouter({
       }
       case "learning":
         return check(message, sender, "learning", true);
-      case "detect":
-        return detect(message, sender);
       case "writing-evidence":
         return writingEvidence(message, sender);
       case "decide":

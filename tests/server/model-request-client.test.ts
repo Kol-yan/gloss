@@ -1,13 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 import { ProofreadResponse } from "@/shared/contracts";
-import { hashText } from "@/lib/text";
 import { setAiEnabled } from "@/server/budget";
 import { getConfig } from "@/server/config";
 import { cleanDictationFinal } from "@/server/dictation/service";
 import { readDailyModelUsage, readMonthlyRoleModelUsage } from "@/server/usage/counter";
 import { modelRequestClient } from "@/server/usage/request-telemetry";
 vi.mock("next/headers", async () => (await import("./helpers/app")).nextHeadersMock);
-import { POST as detectRoute } from "@/app/api/detect/route";
 import { POST as learningRoute } from "@/app/api/learning/route";
 import { POST as proofreadRoute } from "@/app/api/proofread/route";
 import { chatReply, db, fetchMock, installApp, login, requestId, seedExpression } from "./helpers/app";
@@ -193,20 +191,6 @@ describe("X-Gloss-Client on model-backed routes", () => {
 
     expect(response.status).toBeGreaterThanOrEqual(400);
     expect(runFor(body.requestId)).toMatchObject({ status: "failed", client: "web", cached_tokens: 400 });
-  });
-
-  it("accepts the detector header and stores nothing from it in detect_runs", async () => {
-    login();
-    const text = "A concise sentence.";
-    const body = { requestId: requestId(), sentences: [{ hash: await hashText(text), text }] };
-    fetchMock.mockResolvedValueOnce(chatReply({
-      sentences: [{ sentence_index: 0, needs_correction: 0.05, needs_clarity: 0.1, needs_word_choice: 0.1 }],
-    }, usageWithCache(0)));
-
-    expect((await send(detectRoute, "/api/detect", body, "web")).status).toBe(200);
-
-    expect(db().prepare("SELECT status FROM detect_runs WHERE request_id = ?").get(body.requestId))
-      .toEqual({ status: "ok" });
   });
 
   it("stores the learning client and cached tokens on the shared check run", async () => {

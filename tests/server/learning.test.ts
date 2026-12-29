@@ -21,12 +21,10 @@ vi.mock("@/lib/expression-matches", async (importOriginal) => {
 });
 import { POST as learningRoute } from "@/app/api/learning/route";
 import { POST as writingRoute } from "@/app/api/expressions/writing/route";
-import { POST as detectRoute } from "@/app/api/detect/route";
 import { POST as proofreadRoute } from "@/app/api/proofread/route";
 import { MAX_WRITING_ASSISTED_RANGES, MAX_WRITING_EXPRESSIONS, recordWriting, resolveLearningOutput } from "@/server/learning/service";
 import { listExpressions } from "@/server/practice/expressions";
 import { decideSuggestion } from "@/server/proofread/decisions";
-import { hashText } from "@/lib/text";
 import { LEARNING_ROLE } from "@/server/models/roles";
 import { chatReply, db, fetchMock, installApp, login, postJson, proofreadReply, requestId, seedExpression, sentBody, session } from "./helpers/app";
 
@@ -134,15 +132,13 @@ describe("separate Learning call", () => {
     expect(messages[0].content).toContain("Nothing fits is the NORMAL answer");
     expect(messages[0].content).toContain("At most 2");
   });
-  it("never adds saved words to detection, and names them to the proofreader only with a meaning", async () => {
+  it("names saved words to the proofreader only with a meaning", async () => {
     const { learner } = login();
     seedExpression(learner.id, { text: "private-vocabulary-marker", meaning: "" });
-    fetchMock.mockResolvedValueOnce(chatReply({ sentences: [{ sentence_index: 0, needs_correction: 0, needs_clarity: 0, needs_word_choice: 0 }] }));
-    await postJson(detectRoute, { requestId: requestId(), sentences: [{ text, hash: await hashText(text) }] });
     fetchMock.mockResolvedValueOnce(proofreadReply([]));
     expect((await postJson(proofreadRoute, input())).status).toBe(200);
-    expect(fetchMock).toHaveBeenCalledTimes(2);
-    for (let i = 0; i < 2; i++) expect(JSON.stringify(sentBody(i).messages)).not.toContain("private-vocabulary-marker");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(sentBody(0).messages)).not.toContain("private-vocabulary-marker");
   });
   it("refuses Spark and opaque presets before reservation, and respects the kill switch", async () => {
     const { learner } = login();

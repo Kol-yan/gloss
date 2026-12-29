@@ -34,8 +34,8 @@ describe("rail tabs", () => {
   });
   it("routes each suggestion to its channel and counts learning comments separately", () => {
     expect([local, ai, learning].map(tabForSuggestion)).toEqual(["checks", "ai", "learning"]);
-    expect(railIndicators([local, ai, learning], 2, 1)).toEqual({ checks: 1, ai: 3, learning: 2 });
-    expect(railIndicators([], 0, 0)).toEqual({ checks: 0, ai: 0, learning: 0 });
+    expect(railIndicators([local, ai, learning], 1)).toEqual({ checks: 1, ai: 1, learning: 2 });
+    expect(railIndicators([], 0)).toEqual({ checks: 0, ai: 0, learning: 0 });
     const html = rail({ activeTab: "learning", learningExpressions: [expression] });
     expect(html).toContain("You used one of your words:");
     expect(html).toContain('data-suggestion-id="learning"');

@@ -4,7 +4,7 @@ import { Editor, expect, joinAsNewLearner, test } from "./fixtures";
 test("a large text waits for Check with AI, what is typed next does not", async ({ page }) => {
   const sent: string[] = [];
   page.on("request", (request) => {
-    if (!/\/api\/(?:proofread|detect)$/u.test(request.url())) return;
+    if (!/\/api\/proofread$/u.test(request.url())) return;
     const body = request.postDataJSON() as { text?: string; sentences?: string[]; memoryOnly?: boolean };
     if (!body.memoryOnly) sent.push(...(body.sentences ?? [body.text ?? request.url()]));
   });

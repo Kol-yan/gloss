@@ -9,11 +9,6 @@ export const PROOFREAD_ROLE = { tier: "fast", maxTokens: 4096, reasoningEffort: 
   reasoningEffort: string;
   temperature: number;
 };
-export const DETECT_ROLE = { tier: "fast", maxTokens: 2048, temperature: 0 } as const satisfies {
-  tier: ModelTier;
-  maxTokens: number;
-  temperature: number;
-};
 
 export const LEARNING_ROLE = { tier: "fast", maxTokens: 2048, temperature: 0 } as const satisfies {
   tier: ModelTier;

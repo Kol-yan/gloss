@@ -518,7 +518,7 @@
 
   function eligibleSentences(state) {
     if (!state.text || !state.cloudRanges.length) return [];
-    return G.detectableSentences(state.text).filter((sentence) => sentence.text.length <= MAX_SENTENCE_LENGTH
+    return G.proseSentences(state.text).filter((sentence) => sentence.text.length <= MAX_SENTENCE_LENGTH
       && state.cloudRanges.some((range) => rangesOverlap(range, sentence)));
   }
 
@@ -1030,7 +1030,7 @@
   }
 
   function explicitSentence(state, offset) {
-    const scope = G.detectableSentences(state.text).find((sentence) => sentence.start <= offset && offset <= sentence.end);
+    const scope = G.proseSentences(state.text).find((sentence) => sentence.start <= offset && offset <= sentence.end);
     if (!scope) return;
     state.checkSession.letThrough(state.text, (sentence) => rangesOverlap(scope, sentence));
     state.intentRanges = [{ start: scope.start, end: scope.end }];
@@ -1798,7 +1798,7 @@
   function updatePanel(state) {
     if (!state || !fieldStillValid(state)) return;
     const all = identityFresh ? state.doc.suggestions : state.doc.suggestions.filter(visibleWithoutIdentity);
-    const counts = G.railIndicators(all, 0, 0);
+    const counts = G.railIndicators(all, 0);
     const tab = state.activeTab;
     const suggestions = all.filter((suggestion) => G.tabForSuggestion(suggestion) === tab);
     const dismissedSuggestions = [...state.dismissedSuggestions.values()]

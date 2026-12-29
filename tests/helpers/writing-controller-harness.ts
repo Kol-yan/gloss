@@ -230,64 +230,7 @@ export function harness(options: {
     measureAll: (field: unknown, snapshot: unknown, ranges: Message[]) => ranges.map((range) => measure(field, snapshot, range)),
   };
   const shared = (globalThis as typeof globalThis & { GlossWriting: Record<string, any> }).GlossWriting;
-  const detectors: FakeDetector[] = [];
-  class FakeDetector {
-    private readonly detect: (sentences: Message[]) => Promise<Message>;
-    private readonly listeners = new Set<() => void>();
-    private readonly handled = new Set<string>();
-    // Mirrors the real detector: a sentence is asked about once per session
-    // and its answer survives a pause, so hiding the page does not resend it.
-    private readonly cache = new Map<string, Message>();
-    private timer = 0;
-    private status = "idle";
-    constructor(config: { detect: (sentences: Message[]) => Promise<Message>; pauseMs: number }) {
-      this.detect = config.detect;
-      this.pauseMs = config.pauseMs;
-      detectors.push(this);
-    }
-    private readonly pauseMs: number;
-    subscribe(listener: () => void) { this.listeners.add(listener); return () => this.listeners.delete(listener); }
-    private emit() { for (const listener of this.listeners) listener(); }
-    getStatus() { return this.status; }
-    stop() { context.clearTimeout(this.timer); this.status = "idle"; }
-    markHandled(id: string) { this.handled.add(id); this.emit(); }
-    knownCount() { return this.cache.size; }
-    flagsFor(text: string, holds: { start: number; end: number }[]) {
-      return shared.splitSentences(text).flatMap((sentence: Message) => {
-        const id = `${sentence.start}:${sentence.text}`;
-        const scores = this.cache.get(id);
-        if (!scores || this.handled.has(id)) return [];
-        if (holds.some((range) => range.start < sentence.end && sentence.start < range.end)) return [];
-        const categories = Object.keys(scores).filter((category) => scores[category] >= 0.5);
-        return categories.length ? [{ id, start: sentence.start, end: sentence.end, text: sentence.text, scores, categories }] : [];
-      });
-    }
-    schedule(read: () => Message) {
-      context.clearTimeout(this.timer);
-      this.timer = context.setTimeout(() => { void this.run(read); }, this.pauseMs);
-    }
-    private async run(read: () => Message) {
-      const input = read();
-      const candidates = shared.detectableSentences(input.text).filter((sentence: Message) =>
-        !input.holdRanges.some((range: Message) => range.start < sentence.end && sentence.start < range.end)
-        && !this.cache.has(`${sentence.start}:${sentence.text}`));
-      if (!candidates.length) return;
-      this.status = "scanning";
-      this.emit();
-      const items = candidates.map((sentence: Message) => ({ hash: `${sentence.start}:${sentence.text}`, text: sentence.text, localRanges: [] }));
-      const answer = await this.detect(items);
-      if (answer.ok) {
-        const resultByHash = new Map((answer.results ?? []).map((item: Message) => [item.hash, item.scores]));
-        for (const sentence of candidates) {
-          const scores = resultByHash.get(`${sentence.start}:${sentence.text}`) as Message | undefined;
-          if (scores) this.cache.set(`${sentence.start}:${sentence.text}`, scores);
-        }
-      }
-      this.status = "idle";
-      this.emit();
-    }
-  }
-  context.GlossWriting = { ...shared, SentenceDetector: FakeDetector };
+  context.GlossWriting = shared;
   context.panel = panel;
   runInNewContext(readFileSync("extension/content/check-memory-watch.js", "utf8"), context);
   const source = readFileSync("extension/content/writing-controller.js", "utf8");
@@ -320,10 +263,6 @@ export function harness(options: {
       const suggestions = options.localSuggestions?.(message.text) ?? [];
       return { ok: true, fieldId: message.fieldId, text: message.text, suggestions };
     }
-    if (message.type === "detect") return {
-      ok: true, identity,
-      sentences: message.sentences.map((sentence: Message) => ({ hash: sentence.hash, needs_correction: 1, needs_clarity: 0, needs_word_choice: 0 })),
-    };
     if (message.type === "check") {
       // The automatic core path is one batch per pause: by default the model
       // finds nothing, so device-local findings stay independent.
@@ -392,7 +331,7 @@ export function harness(options: {
 
   return {
     controller, context, document, field, focus, change, fire, fireDocument, advance, flush, send, messages, panel, extMessageListeners,
-    deliverExt(message: Message) { for (const fn of [...extMessageListeners]) fn(message, { id: "gloss-extension" }, () => undefined); }, lines, ownUseMarks, reminders, todayTips, toasts, observers, resizeObservers, detectors, timers, listeners, windowListeners,
+    deliverExt(message: Message) { for (const fn of [...extMessageListeners]) fn(message, { id: "gloss-extension" }, () => undefined); }, lines, ownUseMarks, reminders, todayTips, toasts, observers, resizeObservers, timers, listeners, windowListeners,
     time: () => now,
     setIdentity(value: Identity) { currentIdentity = value; },
     setHandler(value: Handler) { handler = value; },

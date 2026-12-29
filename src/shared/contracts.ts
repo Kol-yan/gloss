@@ -8,12 +8,10 @@ import { CHECK_LANGUAGES } from "@/shared/writing/check-languages";
 import { MAX_DICTIONARY_WORD_LENGTH, MAX_DICTIONARY_WORDS } from "@/shared/writing/dictionary";
 
 export const MAX_TEXT_LENGTH = 6000;
-export const MAX_DETECT_SENTENCES = 8;
+export const MAX_CHECK_SENTENCES = 8;
 // A memory-only lookup sends only sentences and never reaches the model, so
 // one request can carry a larger ready batch than a model-checked request.
 export const MAX_MEMORY_ONLY_SENTENCES = 256;
-export const MAX_DETECT_TOTAL_TEXT_LENGTH = 6000;
-export const MAX_DETECT_LOCAL_RANGES = 32;
 
 // "error" must be fixed, "style" is optional polish, "expression" is a
 // personal vocabulary suggestion. A correct sentence never gets an "error".
@@ -143,8 +141,8 @@ function normalRequestProblems(request: {
 }): { path: "text" | "sentences"; message: string }[] {
   if (request.text === undefined) return [{ path: "text", message: "Text is required." }];
   if (!request.sentences) return [];
-  if (request.sentences.length > MAX_DETECT_SENTENCES) {
-    return [{ path: "sentences", message: `At most ${MAX_DETECT_SENTENCES} sentences can be sent to the model.` }];
+  if (request.sentences.length > MAX_CHECK_SENTENCES) {
+    return [{ path: "sentences", message: `At most ${MAX_CHECK_SENTENCES} sentences can be sent to the model.` }];
   }
   if (request.text !== request.sentences.join(" ")) {
     return [{ path: "sentences", message: "Sentences must match the request text." }];
@@ -186,28 +184,14 @@ export const LearningRequest = LearningRequestBase.superRefine((request, context
 }).transform((request) => ({ ...request, text: request.text ?? request.sentences?.join(" ") ?? "" }));
 export type LearningRequest = z.infer<typeof LearningRequest>;
 
-export const DetectLocalRange = z.object({
+const TextRange = z.object({
   start: z.number().int().nonnegative(),
   end: z.number().int().positive(),
 }).strict().refine((range) => range.end > range.start);
-export type DetectLocalRange = z.infer<typeof DetectLocalRange>;
 
-export const DetectSentenceRequest = z.object({
-  hash: z.string().regex(/^[a-f0-9]{64}$/),
-  text: z.string().min(1),
-  localRanges: z.array(DetectLocalRange).max(MAX_DETECT_LOCAL_RANGES).optional(),
-}).strict();
-export type DetectSentenceRequest = z.infer<typeof DetectSentenceRequest>;
-
-export const DetectRequest = z.object({
-  requestId: z.uuid(),
-  knownEpoch: TextEpoch.optional(),
-  sentences: z.array(DetectSentenceRequest).min(1).max(MAX_DETECT_SENTENCES),
-}).strict();
-export type DetectRequest = z.infer<typeof DetectRequest>;
-
-// `detect` pays for checking the learner's writing; `practice` for preparing
-// practice (exercises, their checks, translations and word meanings).
+// `detect` pays for suggestions from My words and for tests of a key or a
+// model; `practice` for preparing practice (exercises, their checks,
+// translations and word meanings).
 export const UsageKind = z.enum(["proofread", "detect", "evaluate", "practice", "asrSeconds"]);
 export type UsageKind = z.infer<typeof UsageKind>;
 
@@ -242,21 +226,6 @@ export const ProofreadResponse = z.object({
   quota: QuotaState,
 });
 export type ProofreadResponse = z.infer<typeof ProofreadResponse>;
-
-export const DetectSentenceResult = z.object({
-  hash: z.string().regex(/^[a-f0-9]{64}$/),
-  needs_correction: z.number().min(0).max(1),
-  needs_clarity: z.number().min(0).max(1),
-  needs_word_choice: z.number().min(0).max(1),
-}).strict();
-export type DetectSentenceResult = z.infer<typeof DetectSentenceResult>;
-
-export const DetectResponse = z.object({
-  requestId: z.uuid(),
-  sentences: z.array(DetectSentenceResult).min(1).max(MAX_DETECT_SENTENCES),
-  quota: QuotaState,
-}).strict();
-export type DetectResponse = z.infer<typeof DetectResponse>;
 
 export const SuggestionDecision = z.enum(["accepted", "rejected", "stale"]);
 export type SuggestionDecision = z.infer<typeof SuggestionDecision>;
@@ -850,7 +819,7 @@ export type LearningResponse = z.infer<typeof LearningResponse>;
 export const WritingEvidenceRequest = z.object({
   documentId: z.uuid(),
   text: z.string().min(1).max(MAX_TEXT_LENGTH),
-  assistedRanges: z.array(DetectLocalRange).max(MAX_TEXT_LENGTH),
+  assistedRanges: z.array(TextRange).max(MAX_TEXT_LENGTH),
 }).strict();
 export type WritingEvidenceRequest = z.infer<typeof WritingEvidenceRequest>;
 export const WritingEvidenceResponse = z.object({ expressionIds: z.array(z.string()) }).strict();

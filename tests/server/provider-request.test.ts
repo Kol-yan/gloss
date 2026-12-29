@@ -161,7 +161,7 @@ describe("mandatory provider budget transport", () => {
       const learnerId = insertLearner(temp.db);
       temp.db.prepare("UPDATE learners SET funding_source = ? WHERE id = ?").run("byok", learnerId);
       const now = new Date();
-      const reservation = reserve({ learnerId, kind: "detect", role: "detect",
+      const reservation = reserve({ learnerId, kind: "detect", role: "learning",
         requestId: crypto.randomUUID(), units: 1, maxCostMicros: 0 },
         { db: temp.db, now, config: openRouterConfig });
       const policy = {

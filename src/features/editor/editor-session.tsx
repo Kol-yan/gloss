@@ -4,7 +4,6 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import {
   changeDictionary,
   createExpression,
-  detectGated,
   dictate,
   getMe,
   isAiOff,
@@ -37,16 +36,15 @@ import type { Familiarity, PracticeOffer } from "./practice-offer";
 import { hashText } from "@/lib/text";
 import type { GrammarNotice, Suggestion } from "@/shared/contracts";
 import { connectPersonalDictionary } from "@/shared/writing/personal-dictionary";
-import { hasSecret, keepsSecretsFromRevision, withoutSecrets } from "@/shared/writing/secrets";
+import { keepsSecretsFromRevision, withoutSecrets } from "@/shared/writing/secrets";
 import type { WritingRange } from "@/lib/expression-matches";
 import { cloudAiAvailable, keyProblem } from "./cloud-access";
 import { EditorScreen } from "./editor-screen";
 import type { AutoCheckSender, CheckMemoryHooks } from "./use-auto-check";
 import { mistakeContext } from "./mistake-context";
 import { checkLocal, getLocalCheckerStatus, getServerLocalCheckerStatus, subscribeLocalChecker } from "./local-checker";
-import { bindToLearner, type DetectOutcome, type DetectSentences } from "./sentence-detect";
 import { TextIntentGate } from "@/shared/writing/text-intent";
-import { NO_RECHECK, type CheckWithAi, type Dictate, type DictationOutcome, type ProofreadOutcome, type ProviderPause, type RecheckSentences } from "./types";
+import { type CheckWithAi, type Dictate, type DictationOutcome, type ProofreadOutcome, type ProviderPause } from "./types";
 
 // A decision is a courtesy to the server's records; failing to send it must never disturb writing.
 async function safeHash(text: string): Promise<string> {
@@ -59,9 +57,7 @@ async function safeHash(text: string): Promise<string> {
 }
 
 // Connects the editor to the account: cloud checks, decisions and practice.
-// `recheckSentences` receives the sentences an applied cloud suggestion changed;
-// it does nothing until a sentence-level check is plugged in.
-export function EditorSession({ recheckSentences = NO_RECHECK }: { recheckSentences?: RecheckSentences } = {}) {
+export function EditorSession() {
   const access = useAccess();
   const [providerPause, setProviderPause] = useState<ProviderPause | null>(null);
   // What the model on the person's own computer needs, until a check succeeds.
@@ -300,51 +296,6 @@ export function EditorSession({ recheckSentences = NO_RECHECK }: { recheckSenten
     return { ok: false, reason: "failed" };
   }, []);
 
-  // Stage 1. Failures are quiet: the learner never asked for this call, so only
-  // "unavailable" changes what the editor says.
-  const sendSentences: DetectSentences = useCallback(async (sentences): Promise<DetectOutcome> => {
-    const request = writingRequest();
-    if (!request) return { ok: false, reason: "cancelled" };
-    // A sentence with a key or a card number stays here and has nothing to flag.
-    const keep = keepsSecretsFromRevision(getAccessSnapshot().session?.settingsRevision);
-    const held = sentences.filter((sentence) => keep && hasSecret(sentence.text));
-    const open = sentences.filter((sentence) => !held.includes(sentence));
-    const quiet = held.map(({ hash }) => ({ hash, scores: { correction: 0, clarity: 0, word_choice: 0 } }));
-    if (!open.length) return { ok: true, results: quiet };
-    const result = await detectGated(open, request);
-    if (!request.current()) return { ok: false, reason: "cancelled" };
-    if (result.ok) {
-      setProviderPause(null);
-      const { sentences: answers } = result.data;
-      return {
-        ok: true,
-        results: [...quiet, ...answers.map((answer) => ({
-          hash: answer.hash,
-          scores: {
-            correction: answer.needs_correction,
-            clarity: answer.needs_clarity,
-            word_choice: answer.needs_word_choice,
-          },
-        }))],
-      };
-    }
-    if (isUnauthorized(result)) void getMe();
-    if (isTextsForgotten(result)) {
-      intentGate.observeConflict(result.textEpoch);
-      if (result.textEpoch !== undefined) publishTextPrivacy(request.learnerId, result.textEpoch);
-      return { ok: false, reason: "unavailable" };
-    }
-    if (isAiOff(result)) return { ok: false, reason: "unavailable" };
-    if (result.code === "rate_limited") {
-      if (result.retryAt !== undefined && result.task !== undefined && result.fallbackConfigured !== undefined) {
-        setProviderPause({ retryAt: result.retryAt, task: result.task, fallbackConfigured: result.fallbackConfigured });
-      }
-      return { ok: false, reason: "busy" };
-    }
-    return { ok: false, reason: "failed" };
-  }, [intentGate, writingRequest]);
-  // The text belongs to the learner who is signed in now. Every request re-checks
-  // that, so a queue that outlives a sign-out or an account switch sends nothing.
   const learnWithAi = useCallback(async (text: string) => {
     const request = writingRequest();
     if (!request) return { ok: false as const, reason: "unavailable" as const };
@@ -373,11 +324,6 @@ export function EditorSession({ recheckSentences = NO_RECHECK }: { recheckSenten
     if (!result.ok && isUnauthorized(result)) void getMe();
     return result.ok;
   }, [learnerId, capture.revision]);
-  const detectSentences = useMemo(
-    () => bindToLearner(sendSentences, learnerId, () => getAccessSnapshot().session?.learner.id ?? null),
-    [sendSentences, learnerId],
-  );
-
   const onDecision = useCallback((suggestion: Suggestion, decision: "accepted" | "rejected" | "stale", text: string) => {
     // Only cloud suggestions exist on the server.
     if (suggestion.source !== "ai") return;
@@ -460,7 +406,6 @@ export function EditorSession({ recheckSentences = NO_RECHECK }: { recheckSenten
           checkMemory={checkMemory}
           settingsRevision={me?.ok ? me.data.settingsRevision : undefined}
           dictate={dictateSpeech}
-          detectSentences={detectSentences}
           textIntent={intentGate}
           checkLocal={checkLocal}
           localCheckStatus={localCheckStatus}
@@ -471,7 +416,6 @@ export function EditorSession({ recheckSentences = NO_RECHECK }: { recheckSenten
           grammarNote={grammarNote}
           onGrammarNotForMe={onGrammarNotForMe}
           onStartPractice={onStartPractice}
-          recheckSentences={recheckSentences}
         />
       </div>
     </div>

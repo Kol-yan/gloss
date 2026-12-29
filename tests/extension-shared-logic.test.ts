@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Suggestion } from "@/shared/contracts";
-import { SentenceDetector } from "@/shared/writing/sentence-detect";
+import { proseSentences } from "@/shared/writing/prose-sentences";
 import { selectLocalEnglishVoice } from "@/shared/writing/voice-selection";
 import { createDoc, editorReducer } from "@/shared/writing/editor-reducer";
 import { nextRailTab, railIndicators, tabForSuggestion } from "@/shared/suggestions/rail-state";
@@ -15,7 +15,7 @@ type WritingApi = {
   railIndicators: typeof railIndicators;
   nextRailTab: typeof nextRailTab;
   matchExpressions: typeof matchExpressions;
-  SentenceDetector: typeof SentenceDetector;
+  proseSentences: typeof proseSentences;
   selectLocalEnglishVoice: typeof selectLocalEnglishVoice;
 };
 
@@ -45,12 +45,12 @@ const learning: Suggestion = {
 describe("extension shared writing API", () => {
   const api = (globalThis as typeof globalThis & { GlossWriting?: WritingApi }).GlossWriting;
 
-  it("exposes the same rail, reducer, detector, and expression matcher implementations as web", () => {
+  it("exposes the same rail, reducer, sentence and expression matcher implementations as web", () => {
     expect(api).toBeDefined();
     expect(api?.editorReducer).toBe(editorReducer);
     expect(api?.railIndicators).toBe(railIndicators);
     expect(api?.matchExpressions).toBe(matchExpressions);
-    expect(api?.SentenceDetector).toBeDefined();
+    expect(api?.proseSentences).toBe(proseSentences);
     const localVoice = { lang: "en-US", localService: true, default: true };
     expect(api?.selectLocalEnglishVoice?.([localVoice])).toBe(localVoice);
   });
@@ -58,9 +58,9 @@ describe("extension shared writing API", () => {
   it("produces matching tabs, counts, dismissals, and assisted expression ranges", () => {
     const suggestions = [local, learning];
     const expectedCounts = { checks: 1, ai: 0, learning: 1 };
-    expect(railIndicators(suggestions, 0, 0)).toEqual(expectedCounts);
-    expect(webRailIndicators(suggestions, 0, 0)).toEqual(expectedCounts);
-    expect(api?.railIndicators?.(suggestions, 0, 0)).toEqual(expectedCounts);
+    expect(railIndicators(suggestions, 0)).toEqual(expectedCounts);
+    expect(webRailIndicators(suggestions, 0)).toEqual(expectedCounts);
+    expect(api?.railIndicators?.(suggestions, 0)).toEqual(expectedCounts);
     expect([local, learning].map(tabForSuggestion)).toEqual(["checks", "learning"]);
     expect(api?.nextRailTab?.("checks", "ArrowRight")).toBe("ai");
 

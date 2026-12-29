@@ -8,10 +8,10 @@ export function tabForSuggestion(suggestion: Suggestion): RailTab {
   return suggestion.origin === "learning" ? "learning" : suggestion.source === "local" ? "checks" : "ai";
 }
 
-export function railIndicators(suggestions: Suggestion[], flagCount: number, learningCount: number) {
+export function railIndicators(suggestions: Suggestion[], learningCount: number) {
   return {
     checks: suggestions.filter((s) => tabForSuggestion(s) === "checks").length,
-    ai: flagCount + suggestions.filter((s) => tabForSuggestion(s) === "ai").length,
+    ai: suggestions.filter((s) => tabForSuggestion(s) === "ai").length,
     learning: learningCount + suggestions.filter((s) => tabForSuggestion(s) === "learning").length,
   };
 }

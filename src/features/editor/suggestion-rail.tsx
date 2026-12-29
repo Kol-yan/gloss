@@ -6,8 +6,6 @@ import { CloseIcon, UndoIcon } from "@/components/ui/icons";
 import { VocabularyPronunciation } from "@/components/vocabulary-pronunciation";
 import type { Expression, Suggestion } from "@/shared/contracts";
 import { isSentenceRewrite, splitSentences } from "@/shared/writing/text";
-import type { SentenceFlag } from "./sentence-detect";
-import { SentenceFlagCard, type SentenceJobState } from "./sentence-flag-card";
 import { SuggestionCard } from "./suggestion-card";
 import { nextRailTab, RAIL_LABEL, RAIL_TABS, railIndicators, tabForSuggestion, type RailTab } from "./rail-state";
 
@@ -18,28 +16,22 @@ export type LearningStatus = "idle" | "pending" | "ready" | "failed" | "unavaila
 // Hosts own tab state and supply data, callbacks and the website practice URL.
 // This panel knows no session, router, network or editor implementation.
 export function SuggestionRail({
-  suggestions, flags = [], jobs = {}, activeFlagId = null, autoDetect = false,
+  suggestions,
   activeTab = "checks", onTabChange = () => {},
   learningExpressions = [], learningStatus = "idle", learningListFailed = false,
-  onRetryLearning, practiceHref = "/practice", onRetryAi,
+  onRetryLearning, practiceHref = "/practice",
   focusRequest = null, text, activeId, canUndo, safeCount = 0,
   notice, textIsEmpty, checkedClean, slot, slotKey, grammarNote, languageNote = null,
   onActivate, onDeactivate, onFocusCard, onApply, onDismiss, onAddToDictionary,
-  onActivateFlag = () => {}, onDeactivateFlag = () => {}, onDismissFlag = () => {},
   onFixAll = () => {}, onUndo, onClose,
 }: {
   suggestions: Suggestion[];
-  flags?: SentenceFlag[];
-  jobs?: Record<string, SentenceJobState>;
-  activeFlagId?: string | null;
-  autoDetect?: boolean;
   activeTab?: RailTab;
   onTabChange?: (tab: RailTab) => void;
   learningExpressions?: Expression[];
   learningStatus?: LearningStatus;
   learningListFailed?: boolean;
   onRetryLearning?: () => void;
-  onRetryAi?: () => void;
   practiceHref?: string;
   focusRequest?: FocusRequest | null;
   text: string;
@@ -62,9 +54,6 @@ export function SuggestionRail({
   onApply: (id: string, replacement?: string) => void;
   onDismiss: (id: string) => void;
   onAddToDictionary?: (id: string) => void;
-  onActivateFlag?: (id: string) => void;
-  onDeactivateFlag?: (id: string) => void;
-  onDismissFlag?: (id: string) => void;
   onFixAll?: () => void;
   onUndo: () => void;
   onClose?: () => void;
@@ -72,7 +61,7 @@ export function SuggestionRail({
   const scrollRef = useRef<HTMLDivElement>(null);
   const tabsRef = useRef<HTMLDivElement>(null);
   const panelId = useId();
-  const counts = railIndicators(suggestions, flags.length, learningExpressions.length + (slot ? 1 : 0));
+  const counts = railIndicators(suggestions, learningExpressions.length + (slot ? 1 : 0));
   const sentences = splitSentences(text);
   const rewrites = suggestions.filter((suggestion) => sentences.some((sentence) => isSentenceRewrite(suggestion, sentence)));
   const rewriteIds = new Set(rewrites.map(({ id }) => id));
@@ -83,8 +72,7 @@ export function SuggestionRail({
     return suggestion.category === "error" && suggestion.origin !== "learning"
       && rewrites.some((rewrite) => rewrite.start <= suggestion.start && suggestion.end <= rewrite.end);
   });
-  const aiBusy = Object.values(jobs).includes("analyzing");
-  const busy = activeTab === "learning" ? learningStatus === "pending" : activeTab === "ai" && aiBusy;
+  const busy = activeTab === "learning" && learningStatus === "pending";
 
   useEffect(() => { scrollRef.current?.scrollTo({ top: 0 }); }, [activeTab, slotKey]);
   useEffect(() => {
@@ -98,8 +86,7 @@ export function SuggestionRail({
     ? "No spelling or grammar suggestions on this device."
     : activeTab === "learning" ? "Nothing from your list fits here right now."
       : checkedClean ? "Nothing to change. Your text looks good."
-        : autoDetect ? "No AI suggestions to review. The tab lights up when you pause typing."
-          : "No suggestions yet. Press Check with AI for a closer look.";
+        : "No suggestions yet. Press Check with AI for a closer look.";
 
   return (
     <div className="flex min-h-0 flex-1 flex-col" data-suggestion-panel>
@@ -112,7 +99,7 @@ export function SuggestionRail({
       </div>
       <div ref={tabsRef} role="tablist" aria-label="Suggestion types" className="mx-3 mb-3 grid shrink-0 grid-cols-3 border-b border-line">
         {RAIL_TABS.map((tab) => {
-          const tabBusy = tab === "ai" ? aiBusy : tab === "learning" && learningStatus === "pending";
+          const tabBusy = tab === "learning" && learningStatus === "pending";
           return (
             <button key={tab} id={`${panelId}-${tab}`} role="tab" type="button"
               aria-selected={activeTab === tab} aria-controls={`${panelId}-panel`}
@@ -174,14 +161,9 @@ export function SuggestionRail({
         {visible.length ? <ul className="flex flex-col gap-2">{visible.map((suggestion) => (
           <SuggestionCard key={suggestion.id} compact clarityRewrite={rewriteIds.has(suggestion.id)} suggestion={suggestion} text={text} active={activeId === suggestion.id}
             onActivate={onActivate} onDeactivate={onDeactivate} onFocusCard={onFocusCard} onApply={onApply} onDismiss={onDismiss} onAddToDictionary={onAddToDictionary} />
-        ))}</ul> : !busy && !(activeTab === "learning" && (slot || learningExpressions.length || learningListFailed)) && !(activeTab === "ai" && flags.length) && !(activeTab !== "learning" && languageNote) ? (
+        ))}</ul> : !busy && !(activeTab === "learning" && (slot || learningExpressions.length || learningListFailed)) && !(activeTab !== "learning" && languageNote) ? (
           <p className="py-5 text-center text-sm leading-relaxed text-ink-muted">{empty}</p>
         ) : null}
-        {activeTab === "ai" && flags.length ? <ul className="mt-2 flex flex-col gap-2">{flags.map((flag) => (
-          <SentenceFlagCard key={flag.id} flag={flag} job={jobs[flag.id]} active={activeFlagId === flag.id}
-            onActivate={onActivateFlag} onDeactivate={onDeactivateFlag} onFocusCard={onFocusCard} onDismiss={onDismissFlag} />
-        ))}</ul> : null}
-        {activeTab === "ai" && flags.some((flag) => jobs[flag.id] === "failed") && onRetryAi ? <button type="button" className="mt-3 text-sm font-semibold text-accent-strong underline" onClick={onRetryAi}>Try analysis again</button> : null}
       </div>
       {activeTab === "learning" ? <a href={practiceHref} className="mx-3 shrink-0 border-t border-line py-3 text-sm font-semibold text-accent-strong underline underline-offset-4">Open practice on the website</a> : null}
     </div>
