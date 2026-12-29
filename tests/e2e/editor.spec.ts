@@ -16,7 +16,7 @@ test("shows each fix once and offers clarity without replacing synonyms", async 
 
   const rewrite = editor.aiCard(HEAVY_SENTENCE);
   await expect(rewrite).toBeVisible();
-  await expect(rewrite).toContainText("Style");
+  await expect(rewrite).toContainText("Rewrite for clarity");
   await expect(rewrite).toContainText("The long opening hides the news, so the reader has to look for it.");
   // The correct sentence keeps its wording: no synonym is offered for "fix".
   await expect(editor.aiCard("fix")).toHaveCount(0);

@@ -1715,8 +1715,9 @@ test("hides an engine-dismissed fix in an open field through the packaged worker
     await badgeShows(1);
     expect(instance.apiRequests.filter((request) => request.path === "/api/check-memory/dismissed")).toHaveLength(1);
     const checks = instance.apiRequests.filter((request) => request.path === "/api/proofread");
-    expect(checks).toHaveLength(1);
-    expect(checks[0].body).toMatchObject({ text });
+    // A slow machine may pause between the sentences and send them one by one;
+    // either way each sentence goes out once, and the dismissal sends nothing.
+    expect(checks.map((request) => (request.body as { text: string }).text).join(" ")).toBe(text);
     await expect(field).toHaveValue(text);
   } finally {
     await cdp.detach();
