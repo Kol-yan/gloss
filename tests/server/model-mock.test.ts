@@ -58,7 +58,7 @@ describe("GLOSSY_MODEL_MOCK", () => {
     const chat = await runBudgetedModelCall(situationInput, mocked, () => metaChat(situationInput, { config: mocked }));
     expect(JSON.parse(chat.content)).toEqual({ situation: MOCK_SITUATION });
 
-    const input = { model: "muse-voice-transcribe-1.0", audio: makeTestWav() };
+    const input = { model: "muse-voice-transcribe-1.0", audio: makeTestWav(), purpose: "dictation" as const };
     const speech = await runBudgetedModelCall(input, mocked, () => metaTranscribe(input, { config: mocked }));
     expect(speech.text).toBe(MOCK_TRANSCRIPT);
     expect(fetchMock).not.toHaveBeenCalled();

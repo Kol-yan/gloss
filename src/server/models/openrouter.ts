@@ -46,7 +46,7 @@ export async function openRouterTranscribe(
     body: JSON.stringify({
       model: input.model,
       input_audio: { data: Buffer.from(input.audio).toString("base64"), format: "wav" },
-      language: "en",
+      ...(input.purpose === "practice" ? { language: "en" } : {}),
       provider: { data_collection: "deny", ...zeroRetentionFields() },
     }),
   }, { timeoutMs: ASR_TIMEOUT_MS, signal: input.signal, config });

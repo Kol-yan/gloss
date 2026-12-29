@@ -105,7 +105,7 @@ describe("ElevenLabs batch transcription", () => {
     const audio = new Uint8Array([0x52, 0x49, 0x46, 0x46, 0x10, 0x20, 0x30, 0x40]);
     vi.mocked(sendProviderRequest).mockResolvedValueOnce({ bodyText: JSON.stringify(BATCH_FIXTURE), latencyMs: 21 });
 
-    const result = await elevenLabsTranscribe({ model: "scribe_v3", audio }, { apiKey: ELEVENLABS_FAKE_KEY, config });
+    const result = await elevenLabsTranscribe({ model: "scribe_v3", audio, purpose: "dictation" }, { apiKey: ELEVENLABS_FAKE_KEY, config });
 
     expect(sendProviderRequest).toHaveBeenCalledOnce();
     const [url, init] = vi.mocked(sendProviderRequest).mock.calls[0]!;
@@ -125,7 +125,7 @@ describe("ElevenLabs batch transcription", () => {
       Object.assign(new Error("Unprocessable"), { status: 429, latencyMs: 7 }),
     );
     const error = await elevenLabsTranscribe(
-      { model: "scribe_v3", audio: new Uint8Array([1, 2, 3, 4]) }, { apiKey: ELEVENLABS_FAKE_KEY, config },
+      { model: "scribe_v3", audio: new Uint8Array([1, 2, 3, 4]), purpose: "dictation" }, { apiKey: ELEVENLABS_FAKE_KEY, config },
     ).catch((error: unknown) => error);
     expect(error).toBeInstanceOf(ModelQuotaError);
     expect((error as ModelQuotaError).provider).toBe("elevenlabs");

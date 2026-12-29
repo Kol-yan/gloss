@@ -75,7 +75,7 @@ export async function dictate(
   const started = performance.now();
   let result;
   try {
-    result = await transcribeWithAccess({ model, audio: info.canonical }, access, config, { reservation, db, now });
+    result = await transcribeWithAccess({ model, audio: info.canonical, purpose: "dictation" }, access, config, { reservation, db, now });
   } catch (error) {
     closeFailedCall(reservation.id, error, { db, now });
     throw error;

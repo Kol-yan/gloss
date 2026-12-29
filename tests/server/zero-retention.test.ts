@@ -54,7 +54,7 @@ async function speak() {
   const access = providerAccessForLearner(learner, options());
   const reservation = reserve({ learnerId: learner.id, kind: "asrSeconds", role: "dictation_asr", requestId: crypto.randomUUID(),
     units: 1, maxCostMicros: 10_000 }, { db: temp.db, now: NOW, config });
-  return transcribeWithAccess({ model: speechModel(access, config, temp.db), audio: makeTestWav(1) }, access, config,
+  return transcribeWithAccess({ model: speechModel(access, config, temp.db), audio: makeTestWav(1), purpose: "dictation" }, access, config,
     { reservation, db: temp.db, now: NOW });
 }
 

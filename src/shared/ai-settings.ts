@@ -118,6 +118,9 @@ export interface AiModelView {
   preview: boolean;
   // Only dictation models carry a mode.
   mode: "Live" | "After you stop" | null;
+  // Only a dictation model whose maker does not list a language the person
+  // added: a few words for the row and the sentence behind them.
+  languageNote?: { label: string; about: string };
   // Absent on legacy rows, which the UI reads as checked. Models fetched from
   // a connected provider's own list carry checked: false until gloss verifies
   // them; the probe result then arrives in checkResult.

@@ -22,6 +22,7 @@ import { getBudgetStatus, readFundedUntilMs, recordProviderReportedCost } from "
 import { immediate } from "../db";
 import { requireTextEpoch } from "../privacy/text-epoch";
 import type { AppConfig } from "../config";
+import type { SpeechPurpose } from "../models/meta-asr";
 import { mockProviderFetch } from "../models/mock-provider";
 import { createPinnedCustomFetcher, validateCustomAddress } from "../models/key-test";
 import { listStoredKeys } from "../models/key-store";
@@ -71,6 +72,9 @@ export interface ProviderCallPolicy {
   price: TextPrice | AsrPrice;
   priceKnown?: boolean;
   task?: "dictation" | "writing" | "practice";
+  // Decides whether a recording may name a language. A route that can carry one
+  // refuses a request whose policy does not say.
+  speechPurpose?: SpeechPurpose;
   jsonSchema?: { name: string; schema: Record<string, unknown> };
   // A just-entered custom model list is accepted only by the text-key-check role.
   keyCheckModels?: readonly string[];
@@ -926,9 +930,18 @@ async function inspectMetaAudio(form: FormData, policy: ProviderCallPolicy): Pro
   if (!(request instanceof Blob) || request.type !== "application/json") throw new ProviderRequestBlockedError();
   const settings = parseJsonRecord(await request.text());
   if (settings.mode !== "PUSH_TO_TALK" || settings.model !== policy.model ||
-    settings.audioEncoding !== "WAV" || !Array.isArray(settings.languageBias) ||
-    !settings.languageBias.includes("English")) throw new ProviderRequestBlockedError();
+    settings.audioEncoding !== "WAV" ||
+    !namesRightLanguage(settings, "languageBias", '["English"]', policy)) throw new ProviderRequestBlockedError();
   return readAudio(values.get("audio"));
+}
+
+// Practice is in English and says so; a dictation leaves the field out, because
+// the person may speak any language.
+function namesRightLanguage(
+  payload: Record<string, unknown>, field: string, english: string, policy: ProviderCallPolicy,
+): boolean {
+  if (policy.speechPurpose === "practice") return JSON.stringify(payload[field]) === english;
+  return policy.speechPurpose === "dictation" && !Object.hasOwn(payload, field);
 }
 
 async function inspectOpenRouterAudio(
@@ -936,9 +949,9 @@ async function inspectOpenRouterAudio(
 ): Promise<AudioForm> {
   if (typeof body !== "string") throw new ProviderRequestBlockedError();
   const payload = parseJsonRecord(body);
-  if (Object.keys(payload).length !== 4 ||
-    Object.keys(payload).some((key) => !["model", "language", "input_audio", "provider"].includes(key)) ||
-    payload.model !== policy.model || payload.language !== "en" || !isRecord(payload.input_audio) ||
+  if (Object.keys(payload).some((key) => !["model", "language", "input_audio", "provider"].includes(key)) ||
+    payload.model !== policy.model || !namesRightLanguage(payload, "language", '"en"', policy) ||
+    !isRecord(payload.input_audio) ||
     Object.keys(payload.input_audio).length !== 2 ||
     payload.input_audio.format !== "wav" || typeof payload.input_audio.data !== "string" ||
     !isRecord(payload.provider) || payload.provider.data_collection !== "deny" ||

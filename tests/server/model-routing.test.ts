@@ -166,7 +166,7 @@ describe("BYOK task routes and documented quota fallback", () => {
     try {
       const result = await transcribeWithAccess({
         model: "a-legacy-model-that-must-not-be-used",
-        audio: makeWav({ seconds: 2 }),
+        audio: makeWav({ seconds: 2 }), purpose: "dictation",
       }, access, config, { reservation, db: temp.db, now: NOW });
 
       expect(result.text).toBe("A clear transcript.");
@@ -218,7 +218,7 @@ describe("BYOK task routes and documented quota fallback", () => {
       .mockResolvedValueOnce(Response.json({ transcript: "Fallback transcript.", audioDurationMs: 2000 }));
     vi.stubGlobal("fetch", fetchMock);
     try {
-      const result = await transcribeWithAccess({ model: "legacy", audio: makeWav({ seconds: 2 }) }, access, config,
+      const result = await transcribeWithAccess({ model: "legacy", audio: makeWav({ seconds: 2 }), purpose: "dictation" }, access, config,
         { reservation, db: temp.db, now: NOW });
       expect(result.text).toBe("Fallback transcript.");
       expect(result.answeredBy).toEqual({ provider: "meta", model: "muse-voice-transcribe-1.0" });
@@ -251,7 +251,7 @@ describe("BYOK task routes and documented quota fallback", () => {
     try {
       const result = await transcribeWithAccess({
         model: "a-legacy-model-that-must-not-be-used",
-        audio: makeWav({ seconds: 2 }),
+        audio: makeWav({ seconds: 2 }), purpose: "dictation",
       }, access, config, { reservation, db: temp.db, now: NOW });
       expect(result).toMatchObject({
         text: "A clear transcript.",
@@ -531,7 +531,7 @@ describe("BYOK task routes and documented quota fallback", () => {
     try {
       const result = await transcribeWithAccess({
         model: "a-legacy-model-that-must-not-be-used",
-        audio: makeWav({ seconds: 2 }),
+        audio: makeWav({ seconds: 2 }), purpose: "dictation",
       }, access, config, { reservation, db: temp.db, now: NOW });
       expect(result).toMatchObject({
         text: "A clear transcript.",
@@ -568,7 +568,7 @@ describe("BYOK task routes and documented quota fallback", () => {
     try {
       const result = await transcribeWithAccess({
         model: "a-legacy-model-that-must-not-be-used",
-        audio: makeWav({ seconds: 2 }),
+        audio: makeWav({ seconds: 2 }), purpose: "practice",
       }, access, config, { reservation, db: temp.db, now: NOW });
       expect(result).toMatchObject({
         text: "A clear transcript.",

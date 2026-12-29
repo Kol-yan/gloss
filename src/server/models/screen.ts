@@ -25,6 +25,9 @@ import {
   hasCachedProviderModelForTask, hasCachedProviderModelList, keyFingerprint, MODEL_ID_PATTERN, prettyName, type ProviderModelFetcher,
 } from "./provider-model-list";
 import { readCheckResult } from "./check-results";
+import { speechLanguageNote } from "./speech-languages";
+import { readCheckLanguages } from "../proofread/check-languages";
+import type { CheckLanguage } from "@/shared/writing/check-languages";
 import { validateCustomAddress } from "./key-test";
 import { LOCAL_PROVIDER, localAddressChoices, localModelsAllowed, localRoute } from "./local-model";
 import { getConfig, type AppConfig } from "../config";
@@ -74,7 +77,9 @@ function catalogTaskFor(task: AiTask): (typeof MODEL_CATALOG)[number]["tasks"][n
 // What the person can choose for a task: verified catalog models whose
 // provider key is saved for this learner. A model retired for the task is
 // listed only for the person whose saved choice it is.
-function modelsFor(task: AiTask, stored: readonly StoredKeyInfo[], saved?: TaskModelChoice): AiModelView[] {
+function modelsFor(
+  task: AiTask, stored: readonly StoredKeyInfo[], saved?: TaskModelChoice, checked: readonly CheckLanguage[] = [],
+): AiModelView[] {
   const added = new Set(stored.map((key) => key.provider));
   const catalogTask = CATALOG_TASK[task];
   const isSaved = (item: AiChoice) => [saved?.primary, saved?.fallback].some((choice) =>
@@ -89,6 +94,7 @@ function modelsFor(task: AiTask, stored: readonly StoredKeyInfo[], saved?: TaskM
     .map((item): AiModelView => {
       const info = getModelScreenInfo(item.provider, item.model);
       const phrase = info.recommendations?.[catalogTask] ?? "";
+      const languageNote = speechLanguageNote(item.languages, checked);
       const place = recommendedPlace(item.provider, item.model, task === "answers" ? "Answers" : catalogTask);
       return {
         provider: item.provider,
@@ -100,6 +106,7 @@ function modelsFor(task: AiTask, stored: readonly StoredKeyInfo[], saved?: TaskM
         tooltip: item.tooltip,
         mode: task === "dictation" ? (item.features.includes("live") ? "Live" : "After you stop") : null,
         preview: info.preview ?? false,
+        ...(languageNote ? { languageNote } : {}),
         ...(place === undefined ? {} : { recommendedPlace: place }),
         checked: true,
       };
@@ -204,10 +211,11 @@ export function buildSettingsView(learnerId: string, options: KeyStoreOptions = 
   const stored = usableKeys(learnerId, db);
   const added = new Set(stored.map((key) => key.provider));
   const prefs = readModelPreferences(learnerId, db);
+  const checked = readCheckLanguages(learnerId, db);
   const tasks = {} as AiSettingsView["tasks"];
   for (const task of ALL_MODEL_TASKS) {
     const choice = choiceForTask(prefs, task);
-    const models = modelsFor(task, stored, choice);
+    const models = modelsFor(task, stored, choice, checked);
     // A saved choice stays offered while its provider key is connected, even
     // when gloss has no catalog entry for that model: bring-your-own-key
     // means the person may use any model of their own provider. A custom

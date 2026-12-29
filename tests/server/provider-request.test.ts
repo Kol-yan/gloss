@@ -387,8 +387,8 @@ describe("mandatory provider budget transport", () => {
 
   it("sends the inspected private multipart snapshot after the caller mutates its original FormData", async () => {
     fetchMock.mockResolvedValueOnce(Response.json({ transcript: "ok" }));
-    const audioInput = { model: "muse-voice-transcribe-1.0", audio: makeTestWav() };
-    const fixture = createBudgetedModelFixture(audioInput, config, { role: "dictation_asr" });
+    const audioInput = { model: "muse-voice-transcribe-1.0", audio: makeTestWav(), purpose: "practice" as const };
+    const fixture = createBudgetedModelFixture(audioInput, config, { role: "practice_speech" });
     const originalForm = new FormData();
     originalForm.append("request", new Blob([JSON.stringify({
       mode: "PUSH_TO_TALK", model: audioInput.model, audioEncoding: "WAV", languageBias: ["English"],

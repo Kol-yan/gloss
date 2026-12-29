@@ -84,6 +84,7 @@ export function createBudgetedModelFixture(
     model,
     apiKey,
     price: textPricing ?? asrPricing!,
+    ...(isChat ? {} : { speechPurpose: input.purpose }),
   };
 
   return {

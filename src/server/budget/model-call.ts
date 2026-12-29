@@ -431,6 +431,7 @@ export function transcribeWithRoute(
     price: priceKnown ? asrPrice(route.model) : UNKNOWN_ASR_PRICE_BOUND,
     priceKnown,
     task: "dictation",
+    speechPurpose: input.purpose,
   };
   return withBudgetedCall(budget.reservation.id, {
     ...budget,

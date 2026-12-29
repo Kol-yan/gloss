@@ -16,7 +16,11 @@ const config = {
 } as AppConfig;
 
 describe("openRouterTranscribe", () => {
-  it("sends WAV audio as raw base64 JSON and normalizes the transcript", async () => {
+  it.each([
+    ["practice", { language: "en" }],
+    ["dictation", {}],
+  ] as const)("sends WAV audio as raw base64 JSON for %s", async (purpose, language) => {
+    vi.mocked(sendProviderRequest).mockClear();
     const audio = Uint8Array.from([0x52, 0x49, 0x46, 0x46, 0x10, 0x20, 0x30, 0x40]);
     vi.mocked(sendProviderRequest).mockResolvedValueOnce({
       bodyText: JSON.stringify({ text: "  A clear sentence.  ", duration: 1.25 }),
@@ -26,6 +30,7 @@ describe("openRouterTranscribe", () => {
     const result = await openRouterTranscribe({
       model: "meta/muse-voice-transcribe-1.0",
       audio,
+      purpose,
     }, TEST_BYOK_KEY, config);
 
     expect(sendProviderRequest).toHaveBeenCalledOnce();
@@ -46,7 +51,7 @@ describe("openRouterTranscribe", () => {
     expect(JSON.parse(String(init.body))).toEqual({
       model: "meta/muse-voice-transcribe-1.0",
       input_audio: { data: Buffer.from(audio).toString("base64"), format: "wav" },
-      language: "en",
+      ...language,
       provider: { data_collection: "deny" },
     });
     expect(options).toMatchObject({ timeoutMs: 30_000, config });

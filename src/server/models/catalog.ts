@@ -9,6 +9,7 @@
 // after a measurement.
 
 import { isPresetModel } from "@/shared/ai-settings";
+import type { CheckLanguage } from "@/shared/writing/check-languages";
 
 export const CATALOG_VERIFIED_AT = "2026-11-17";
 
@@ -118,6 +119,18 @@ export interface ProviderOption {
 
 export const ZERO_RETENTION = "zero_retention";
 
+// What the maker of a speech model says about its languages. It is a promise,
+// not a limit: a model may understand more, so nothing is refused because of it.
+export interface SpeechLanguages {
+  // Who says it. OpenRouter and Vercel serve models of other companies.
+  readonly says: string;
+  // The languages gloss checks that the maker's page names; null when it names
+  // none. A language added to gloss later has to be looked up here first.
+  readonly listed: readonly CheckLanguage[] | null;
+  readonly page: string;
+  readonly checkedAt: string;
+}
+
 export interface ModelDescriptor {
   readonly provider: ProviderId;
   // The provider's own model identifier.
@@ -140,6 +153,8 @@ export interface ModelDescriptor {
   // One sentence; empty when unverified.
   readonly tooltip: string;
   readonly features: readonly DictationFeature[];
+  // Every dictation model has it, and no other.
+  readonly languages?: SpeechLanguages;
   readonly sourceUrl: string;
   readonly verifiedAt: string;
   readonly verified: boolean;
@@ -451,6 +466,23 @@ export const PROVIDER_CATALOG: readonly ProviderDescriptor[] = PROVIDER_FACTS
   .map((provider) => ({ ...provider, screen: PROVIDER_SCREEN[provider.id] }))
   .sort((left, right) => PROVIDER_ORDER.indexOf(left.id) - PROVIDER_ORDER.indexOf(right.id));
 
+const LISTS_ALL_SEVEN: readonly CheckLanguage[] = ["en", "fr", "de", "it", "pt", "ru", "es"];
+
+const speechLanguages = (says: string, page: string, listed: SpeechLanguages["listed"] = LISTS_ALL_SEVEN): SpeechLanguages =>
+  ({ says, listed, page, checkedAt: "2026-12-29" });
+
+// A list counts for the models it is printed for and for the variant of the same
+// model that claims the same number of languages without a list of its own:
+// Scribe v3 Live (90+), MAI-Transcribe 2 Streaming (60) and Voxtral 3.1 (54).
+const SONIOX_LANGUAGES = speechLanguages("Soniox", "https://soniox.com/docs/stt/concepts/supported-languages");
+const SCRIBE_LANGUAGES = speechLanguages("ElevenLabs", "https://elevenlabs.io/docs/capabilities/speech-to-text");
+const MAI_LANGUAGES = speechLanguages("Microsoft", "https://learn.microsoft.com/en-us/azure/ai-services/speech-service/mai-transcribe");
+const VOXTRAL_LANGUAGES = speechLanguages("Mistral", "https://docs.mistral.ai/studio/audio/specs-and-limits/languages");
+const GEMINI_LANGUAGES = speechLanguages("Google", "https://aistudio.google.com/docs/models/gemini-transcribe-1");
+const MUSE_LANGUAGES = speechLanguages("Meta", "https://dev.meta.ai/docs/speech-to-text", ["en", "fr", "de", "it", "pt", "es"]);
+const WHISPER_LANGUAGES = speechLanguages("Groq", "https://console.groq.com/docs/speech-to-text", null);
+const GPT_TRANSCRIBE_LANGUAGES = speechLanguages("OpenAI", "https://developers.openai.com/api/docs/guides/speech-to-text", null);
+
 export const MODEL_CATALOG: readonly ModelDescriptor[] = [
   {
     provider: "groq",
@@ -460,6 +492,7 @@ export const MODEL_CATALOG: readonly ModelDescriptor[] = [
     badge: "Multilingual transcription",
     tooltip: "Groq lists Whisper Large v3 Turbo as a multilingual speech-to-text model.",
     features: ["after-stop"],
+    languages: WHISPER_LANGUAGES,
     sourceUrl: "https://console.groq.com/docs/model/whisper-large-v3-turbo",
     verifiedAt: "2026-11-20",
     verified: true,
@@ -472,6 +505,7 @@ export const MODEL_CATALOG: readonly ModelDescriptor[] = [
     badge: "Multilingual transcription",
     tooltip: "Groq lists Whisper Large v3 as a multilingual speech-to-text model.",
     features: ["after-stop"],
+    languages: WHISPER_LANGUAGES,
     sourceUrl: "https://console.groq.com/docs/model/whisper-large-v3",
     verifiedAt: "2026-11-20",
     verified: true,
@@ -484,6 +518,7 @@ export const MODEL_CATALOG: readonly ModelDescriptor[] = [
     badge: "Async transcription",
     tooltip: "Soniox lists stt-async-v6 as its active model for recorded audio.",
     features: ["after-stop"],
+    languages: SONIOX_LANGUAGES,
     sourceUrl: "https://docs.soniox.com/stt/models",
     verifiedAt: "2026-11-20",
     verified: true,
@@ -496,6 +531,7 @@ export const MODEL_CATALOG: readonly ModelDescriptor[] = [
     badge: "Live speech to text",
     tooltip: "Soniox streams provisional and confirmed transcript tokens while audio arrives.",
     features: ["live"],
+    languages: SONIOX_LANGUAGES,
     sourceUrl: "https://docs.soniox.com/stt/models",
     verifiedAt: "2026-11-21",
     verified: true,
@@ -508,6 +544,7 @@ export const MODEL_CATALOG: readonly ModelDescriptor[] = [
     badge: "Batch transcription",
     tooltip: "ElevenLabs lists Scribe v3 as its model for recorded audio.",
     features: ["after-stop"],
+    languages: SCRIBE_LANGUAGES,
     sourceUrl: "https://elevenlabs.io/docs/api-reference/speech-to-text/convert",
     verifiedAt: "2026-11-24",
     verified: true,
@@ -520,6 +557,7 @@ export const MODEL_CATALOG: readonly ModelDescriptor[] = [
     badge: "Real-time",
     tooltip: "ElevenLabs streams partial and committed transcript text while audio arrives.",
     features: ["live"],
+    languages: SCRIBE_LANGUAGES,
     sourceUrl: "https://elevenlabs.io/docs/api-reference/speech-to-text/v-1-speech-to-text-realtime",
     verifiedAt: "2026-11-24",
     verified: true,
@@ -532,6 +570,7 @@ export const MODEL_CATALOG: readonly ModelDescriptor[] = [
     badge: "Multilingual transcription",
     tooltip: "Vercel AI Gateway lists MAI-Transcribe 2.5 as a speech-to-text model.",
     features: ["after-stop"],
+    languages: MAI_LANGUAGES,
     sourceUrl: "https://vercel.com/ai-gateway/models/microsoft/mai-transcribe-2.5",
     verifiedAt: "2026-12-28",
     verified: true,
@@ -544,6 +583,7 @@ export const MODEL_CATALOG: readonly ModelDescriptor[] = [
     badge: "Live speech to text",
     tooltip: "Vercel Gateway streams provisional and finalized transcript text while audio arrives.",
     features: ["live"],
+    languages: MAI_LANGUAGES,
     sourceUrl: "https://vercel.com/ai-gateway/models/microsoft/mai-transcribe-2-streaming",
     verifiedAt: "2026-11-21",
     verified: true,
@@ -556,6 +596,7 @@ export const MODEL_CATALOG: readonly ModelDescriptor[] = [
     badge: "Transcription",
     tooltip: "OpenAI recommends gpt-transcribe for recorded speech.",
     features: ["after-stop"],
+    languages: GPT_TRANSCRIBE_LANGUAGES,
     sourceUrl: "https://developers.openai.com/api/docs/models/gpt-transcribe",
     verifiedAt: "2026-12-28",
     verified: true,
@@ -568,6 +609,7 @@ export const MODEL_CATALOG: readonly ModelDescriptor[] = [
     badge: "Multilingual transcription",
     tooltip: "Mistral lists Voxtral Mini Transcribe 3.1 for recorded speech in 54 languages.",
     features: ["after-stop"],
+    languages: VOXTRAL_LANGUAGES,
     sourceUrl: "https://docs.mistral.ai/models/voxtral-mini-transcribe-3-1",
     verifiedAt: "2026-12-28",
     verified: true,
@@ -580,6 +622,7 @@ export const MODEL_CATALOG: readonly ModelDescriptor[] = [
     badge: "Multilingual transcription",
     tooltip: "Google lists Gemini Transcribe 1 for recorded speech in up to 93 languages.",
     features: ["after-stop"],
+    languages: GEMINI_LANGUAGES,
     sourceUrl: "https://aistudio.google.com/docs/models/gemini-transcribe-1",
     verifiedAt: "2026-12-28",
     verified: true,
@@ -694,6 +737,7 @@ export const MODEL_CATALOG: readonly ModelDescriptor[] = [
     badge: "File upload only",
     tooltip: "OpenRouter's speech endpoint takes WAV files up to 10 minutes, processed synchronously.",
     features: ["after-stop"],
+    languages: MUSE_LANGUAGES,
     sourceUrl: "https://openrouter.ai/meta/muse-voice-transcribe-1.0",
     verifiedAt: CATALOG_VERIFIED_AT,
     verified: true,
@@ -744,12 +788,12 @@ export const MODEL_CATALOG: readonly ModelDescriptor[] = [
     model: "muse-voice-transcribe-1.0",
     tasks: ["Dictation"],
     recommended: false,
-    badge: "Russian not listed",
-    tooltip:
-      "It streams for up to 60 minutes per session, but Meta's 25 listed languages do not include Russian.",
+    badge: "Live speech to text",
+    tooltip: "It streams for up to 60 minutes per session.",
     features: ["live", "after-stop"],
     sourceUrl: "https://dev.meta.ai/docs/speech-to-text",
     verifiedAt: CATALOG_VERIFIED_AT,
+    languages: MUSE_LANGUAGES,
     verified: true,
   },
   {

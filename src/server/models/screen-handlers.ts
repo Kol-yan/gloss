@@ -202,7 +202,7 @@ async function checkSpeechModel(input: ModelCheckInput): Promise<CheckAnswer> {
   } catch (error) { return failedCheck(provider, error); }
   try {
     const baseUrl = provider === "meta" ? getProviderDescriptor(provider)?.baseUrl : undefined;
-    await transcribeWithRoute({ model, audio: silentWav() }, { provider, model, apiKey: key }, config,
+    await transcribeWithRoute({ model, audio: silentWav(), purpose: "dictation" }, { provider, model, apiKey: key }, config,
       { ...deps, reservation }, baseUrl ? { baseUrl } : {});
     settle(reservation.id, 0, deps);
     return { ok: true };

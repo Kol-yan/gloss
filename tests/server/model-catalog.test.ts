@@ -214,7 +214,7 @@ describe("model entries", () => {
   it("describes each model with exactly the fields the catalog defines", () => {
     for (const model of MODEL_CATALOG) {
       // The optional fields are checked on their own.
-      expect(Object.keys(model).filter((field) => !["retiredFor", "effort", "noTemperature"].includes(field)).sort()).toEqual(MODEL_FIELDS);
+      expect(Object.keys(model).filter((field) => !["retiredFor", "effort", "noTemperature", "languages"].includes(field)).sort()).toEqual(MODEL_FIELDS);
     }
   });
 

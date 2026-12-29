@@ -101,7 +101,7 @@ export async function transcribeAttempt(
   let result;
   try {
     // Only the canonical file leaves the server, never the raw upload.
-    result = await transcribeWithAccess({ model, audio: info.canonical }, access, config, { reservation, db, now });
+    result = await transcribeWithAccess({ model, audio: info.canonical, purpose: "practice" }, access, config, { reservation, db, now });
   } catch (error) {
     logPracticeFailure("transcribe", error, { itemId: attemptId });
     closeFailedCall(reservation.id, error, { db, now });

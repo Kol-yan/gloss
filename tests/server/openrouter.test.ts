@@ -144,7 +144,7 @@ describe("OpenRouter budget transport", () => {
 
   it("sends transcription WAV as the documented base64 JSON input_audio shape", async () => {
     fetchMock.mockResolvedValueOnce(Response.json({ text: " A transcript. ", duration: 1 }));
-    const input = { model: "meta/muse-voice-transcribe-1.0", audio: makeTestWav() };
+    const input = { model: "meta/muse-voice-transcribe-1.0", audio: makeTestWav(), purpose: "practice" as const };
     const result = await runBudgetedModelCall(input, config, () =>
       openRouterTranscribe(input, byokKey, config), {
         provider: "openrouter",

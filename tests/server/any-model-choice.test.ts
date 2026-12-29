@@ -674,7 +674,7 @@ describe("any model of a connected provider", () => {
         return Response.json({ text: "bonjour" });
       }));
       const result = await transcribeWithRoute(
-        { model: "voxtral-mini-latest", audio: makeTestWav(1) },
+        { model: "voxtral-mini-latest", audio: makeTestWav(1), purpose: "dictation" },
         { provider: "mistral", model: "voxtral-mini-latest", apiKey: ["mistral", "test", "credential", "123"].join("-") },
         config,
         { reservation, db: temp.db, now: NOW },
