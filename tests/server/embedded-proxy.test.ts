@@ -55,9 +55,9 @@ describe("embedded request guard", () => {
     });
   });
 
-  it("leaves hosted requests unchanged", async () => {
+  it("lets requests of a copy run from source through", async () => {
     process.env.GLOSSY_EMBEDDED_LOCAL_MODE = "false";
-    process.env.GLOSSY_PUBLIC_URL = "https://gloss.example";
-    expect(await proxy(request("gloss.example"))).toBeUndefined();
+    process.env.GLOSSY_PUBLIC_URL = "http://localhost:4377";
+    expect(await proxy(request("localhost:4377"))).toBeUndefined();
   });
 });

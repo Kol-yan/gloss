@@ -17,7 +17,7 @@ export function AppHeader() {
 
   if (pathname === "/" || pathname === "/onboarding") return null;
 
-  // Public pages stay clear of the demo: the lockup is the only link in their header.
+  // Public pages stay clear of the app: the lockup is the only link in their header.
   if (isPublicPath(pathname)) {
     return (
       <header className="relative z-40 shrink-0 border-b border-line bg-paper/90 backdrop-blur">

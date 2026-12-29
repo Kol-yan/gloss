@@ -1,19 +1,19 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 import { proxy } from "@/proxy";
-import { isDemoEnabled, loadConfig } from "@/server/config";
-import { isHiddenDemoPath } from "@/server/public-site";
-import { guestAccessAvailability } from "@/server/auth/turnstile";
+import { loadConfig, servesApp } from "@/server/config";
+import { isAppPath } from "@/lib/public-paths";
+import { ApiError } from "@/shared/contracts";
 import { GET as downloadMac } from "@/app/download/mac/route";
 import { GET as downloadExtension } from "@/app/download/extension/route";
 import { findDownload, latestDownloadUrl, resetReleaseCache } from "@/server/releases/latest";
 
 const BASE = "https://github.com/Kol-yan/gloss/releases/download";
-const DEMO_ENV = ["GLOSS_DEMO_ROUTES", "GLOSS_LOCAL_GUEST_ACCESS", "GLOSSY_EMBEDDED_LOCAL_MODE", "GLOSSY_PUBLIC_URL"];
+const APP_ENV = ["GLOSS_LOCAL_GUEST_ACCESS", "GLOSSY_EMBEDDED_LOCAL_MODE", "GLOSSY_PUBLIC_URL"];
 const saved = new Map<string, string | undefined>();
 
 beforeEach(() => {
-  for (const key of DEMO_ENV) { saved.set(key, process.env[key]); delete process.env[key]; }
+  for (const key of APP_ENV) { saved.set(key, process.env[key]); delete process.env[key]; }
   resetReleaseCache();
 });
 afterEach(() => {
@@ -32,33 +32,32 @@ function mockGithub(body: unknown, status = 200) {
   return fetchMock;
 }
 
-describe("route hiding switch", () => {
-  it("is off by default and on with GLOSS_DEMO_ROUTES, a loopback guest setting or the embedded engine", () => {
-    expect(isDemoEnabled(loadConfig({}))).toBe(false);
-    expect(isDemoEnabled(loadConfig({ GLOSS_DEMO_ROUTES: "true" }))).toBe(true);
-    expect(isDemoEnabled(loadConfig({ GLOSS_LOCAL_GUEST_ACCESS: "true", GLOSSY_PUBLIC_URL: "http://127.0.0.1:4173" }))).toBe(true);
-    expect(isDemoEnabled(loadConfig({ GLOSS_LOCAL_GUEST_ACCESS: "true", GLOSSY_PUBLIC_URL: "https://gloss.li" }))).toBe(false);
-    expect(isDemoEnabled(loadConfig({ GLOSSY_EMBEDDED_LOCAL_MODE: "true", GLOSSY_PUBLIC_URL: "http://127.0.0.1:4377" }))).toBe(true);
+describe("what the public site serves", () => {
+  it("has the app only in the Mac app's engine and in a copy run from source on a loopback address", () => {
+    expect(servesApp(loadConfig({}))).toBe(false);
+    expect(servesApp(loadConfig({ GLOSS_LOCAL_GUEST_ACCESS: "true", GLOSSY_PUBLIC_URL: "http://127.0.0.1:4173" }))).toBe(true);
+    expect(servesApp(loadConfig({ GLOSS_LOCAL_GUEST_ACCESS: "true", GLOSSY_PUBLIC_URL: "https://gloss.li" }))).toBe(false);
+    expect(servesApp(loadConfig({ GLOSSY_EMBEDDED_LOCAL_MODE: "true", GLOSSY_PUBLIC_URL: "http://127.0.0.1:4377" }))).toBe(true);
   });
 
-  it("lists the demo pages and no public page or API route", () => {
-    for (const path of ["/onboarding", "/editor", "/practice", "/words", "/expressions", "/settings", "/join/abc", "/dev/states"]) {
-      expect(isHiddenDemoPath(path)).toBe(true);
+  it("lists the app pages and no public page or API route", () => {
+    for (const path of ["/onboarding", "/editor", "/practice", "/words", "/expressions", "/settings", "/dev/states"]) {
+      expect(isAppPath(path)).toBe(true);
     }
     for (const path of ["/", "/privacy", "/install", "/download/mac", "/api/me", "/api/health", "/editors"]) {
-      expect(isHiddenDemoPath(path)).toBe(false);
+      expect(isAppPath(path)).toBe(false);
     }
   });
 
-  it("redirects demo pages to / and leaves public pages and API routes alone", () => {
-    for (const path of ["/onboarding", "/editor", "/practice", "/words", "/expressions", "/settings", "/join/abc", "/dev/states"]) {
+  it("redirects app pages to / and leaves public pages alone", () => {
+    for (const path of ["/onboarding", "/editor", "/practice", "/words", "/expressions", "/settings", "/dev/states"]) {
       const response = proxy(new NextRequest(`https://gloss.li${path}`));
       expect(response?.status).toBe(307);
       expect(response?.headers.get("location")).toBe("https://gloss.li/");
     }
     const forwarded = proxy(new NextRequest("http://127.0.0.1:3000/editor", { headers: { "x-forwarded-host": "gloss.li", "x-forwarded-proto": "https" } }));
     expect(forwarded?.headers.get("location")).toBe("https://gloss.li/");
-    for (const path of ["/", "/privacy", "/install", "/download/mac", "/api/me", "/api/access/byok"]) {
+    for (const path of ["/", "/privacy", "/install", "/download/mac", "/api/health", "/api/meta"]) {
       expect(proxy(new NextRequest(`https://gloss.li${path}`))).toBeUndefined();
     }
   });
@@ -72,16 +71,18 @@ describe("route hiding switch", () => {
     expect(blank?.headers.get("location")).toBe("https://gloss.li/");
   });
 
-  it("keeps the demo pages when the switch is on", () => {
-    process.env.GLOSS_DEMO_ROUTES = "true";
-    expect(proxy(new NextRequest("https://gloss.li/onboarding"))).toBeUndefined();
-    expect(proxy(new NextRequest("https://gloss.li/editor"))).toBeUndefined();
+  it("answers every other API request as it answers a browser without a session", async () => {
+    for (const path of ["/api/me", "/api/proofread", "/api/access/byok", "/api/access/local", "/%61pi/me", "/api"]) {
+      const response = proxy(new NextRequest(`https://gloss.li${path}`));
+      expect(response?.status, path).toBe(401);
+      expect(ApiError.parse(await response?.json()).error.code).toBe("unauthorized");
+    }
   });
 
-  it("turns guest enrollment off with the demo and on again with the switch", () => {
-    expect(guestAccessAvailability(loadConfig({})).available).toBe(false);
-    expect(guestAccessAvailability(loadConfig({ TURNSTILE_SITE_KEY: "site", TURNSTILE_SECRET_KEY: "secret" })).available).toBe(false);
-    expect(guestAccessAvailability(loadConfig({ GLOSS_DEMO_ROUTES: "true", TURNSTILE_SITE_KEY: "site", TURNSTILE_SECRET_KEY: "secret" })).available).toBe(true);
+  it("serves everything in a copy run from source", () => {
+    process.env.GLOSS_LOCAL_GUEST_ACCESS = "true";
+    process.env.GLOSSY_PUBLIC_URL = "http://127.0.0.1:3000";
+    for (const path of ["/onboarding", "/editor", "/api/me"]) expect(proxy(new NextRequest(`http://127.0.0.1:3000${path}`))).toBeUndefined();
   });
 });
 

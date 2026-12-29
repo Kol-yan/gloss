@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vite
 import { installAfterResponseForTests, type AfterResponseTask } from "@/server/after-response";
 import { getSessionCookieName } from "@/server/auth/sessions";
 import { createByokSession, endSession, switchSessionToByok } from "@/server/auth/byok";
-import { createGuestSession } from "@/server/auth/guest";
+import { createLocalSession } from "@/server/auth/local-session";
 import { hashToken } from "@/server/auth/tokens";
 import { getBudgetStatus, setAiEnabled, reserve, settle } from "@/server/budget";
 import { claimSpeechStreamDispatch, SPEECH_STREAM_ROLE } from "@/server/budget/speech-stream";
@@ -699,7 +699,7 @@ describe("realtime speech stream bridge", () => {
   });
 
   it("clamps guest duration and binds all operations to both learner and exact session cookie", async () => {
-    const guest = createGuestSession("speech-stream-test-guest", { db: db(), config: getConfig() });
+    const guest = createLocalSession();
     session.cookie = guest.sessionToken;
     const response = await start(startInput({ maxDurationSeconds: 1800 }));
     expect(response.status).toBe(201);
@@ -782,7 +782,7 @@ describe("realtime speech stream bridge", () => {
   });
 
   it("accepts the last frame at the exact duration ceiling and finalizes it after a delayed stop", async () => {
-    const guest = createGuestSession("speech-stream-test-short-allowance", { db: db(), config: getConfig() });
+    const guest = createLocalSession();
     const { learner } = guest;
     const prior = reserve({
       learnerId: learner.id,

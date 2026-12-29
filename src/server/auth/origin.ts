@@ -37,10 +37,7 @@ export function isAllowedSender(request: Request): boolean {
   return isSameOriginPost(request);
 }
 
-// Is this POST a same-origin request from our own page? An invite is redeemed
-// by a form POST, which makes it a login-CSRF target: without a check, any
-// site could sign a visitor into an account the attacker controls (an invite
-// they hold) and then read what the visitor writes there.
+// Is this POST a same-origin request from our own page?
 //
 // Browsers label the request's relationship to the page in `Sec-Fetch-Site`
 // and send `Origin` on form POSTs. `Sec-Fetch-Site` may be absent (old
@@ -59,9 +56,9 @@ export function isSameOriginPost(request: Request): boolean {
 
   const origin = request.headers.get("origin");
   if (origin === null) return true;
-  // A page with a no-referrer policy (the invite page keeps its token out of
-  // Referer) makes the browser send `Origin: null` on its own form POST. Pages
-  // cannot set Sec-Fetch-Site, so "same-origin" vouches for that opaque origin.
+  // A page with a no-referrer policy makes the browser send `Origin: null` on
+  // its own POST. Pages cannot set Sec-Fetch-Site, so "same-origin" vouches for
+  // that opaque origin.
   if (origin === "null") return site === "same-origin";
   return ownOrigins(request, config).has(origin);
 }

@@ -1,18 +1,18 @@
 import { expect, test as base, type Locator, type Page } from "@playwright/test";
 import { MOCK_RAW_ERROR_DETAIL } from "@/server/models/mock-provider";
-import { inviteUrl } from "./env";
 
 // One spelling mistake followed by a correct sentence.
 export const SAMPLE_TEXT = "I will recieve the report tomorrow. We need to fix the problem soon.";
 
-// Redeems the shared invite link, so every test works as a learner of its own:
-// no suggestions, quotas or saved expressions carry over between tests.
+// Signs a new browser in, so every test works as a learner of its own: no
+// suggestions or saved expressions carry over between tests.
 export async function joinAsNewLearner(page: Page): Promise<void> {
-  await page.goto(inviteUrl());
-  await expect(page.getByRole("heading", { name: "You are invited to gloss" })).toBeVisible();
-  await page.getByRole("button", { name: "Continue" }).click();
-  // A new invite lands on the learning step, not on the empty editor.
-  await expect(page).toHaveURL("/onboarding");
+  // The privacy page starts no session by itself.
+  await page.goto("/privacy");
+  expect(await page.evaluate(async () => (await fetch("/api/access/local", {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: "{}",
+  })).status)).toBe(200);
+  await page.goto("/onboarding");
   await waitForOnboardingHydration(page);
   await expect(page.getByRole("heading", { name: "Nice to meet you." })).toBeVisible();
   // Editor and expression tests work on the editor itself, so open it directly.

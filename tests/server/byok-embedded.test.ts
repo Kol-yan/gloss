@@ -94,10 +94,10 @@ describe("browser BYOK enrollment in embedded local mode", () => {
     });
   });
 
-  it("still accepts same-origin browser BYOK enrollment outside embedded mode", async () => {
+  it("still accepts same-origin browser BYOK enrollment in a copy run from source", async () => {
     const origin = "http://localhost:3000";
     const host = "localhost:3000";
-    await withEnv(productionEnv(origin), async () => {
+    await withEnv({ ...productionEnv(origin), GLOSS_LOCAL_GUEST_ACCESS: "true" }, async () => {
       const learnersBefore = learnerCount();
       const response = await byokRoute(byokRequest(origin, host));
       expect(response.status).toBe(200);

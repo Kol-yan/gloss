@@ -9,15 +9,6 @@ export class UnauthorizedError extends Error {
   }
 }
 
-export type InvalidInviteReason = "unknown" | "expired" | "used_up";
-
-export class InvalidInviteError extends Error {
-  constructor(readonly reason: InvalidInviteReason) {
-    super(`Invite rejected: ${reason}`);
-    this.name = "InvalidInviteError";
-  }
-}
-
 export class QuotaExceededError extends Error {
   constructor(
     readonly kind: QuotaKind,

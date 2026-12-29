@@ -1,22 +1,21 @@
-// Pages of the hosted demo. They are hidden on a public site (see isDemoEnabled in
-// server/config.ts) and everything else, including a mistyped address, is public.
-const DEMO_PREFIXES = [
+// Pages of the app itself. The Mac app's engine and a copy run from source
+// serve them; the public site does not (see servesApp in server/config.ts).
+// Everything else, including a mistyped address, is public.
+const APP_PREFIXES = [
   "/onboarding",
   "/editor",
   "/practice",
   "/words",
   "/expressions",
   "/settings",
-  "/join",
   "/dev",
 ] as const;
 
-// Page routes only. API routes keep working for the extension and the desktop app.
-export function isDemoPath(pathname: string): boolean {
-  return DEMO_PREFIXES.some((prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`));
+export function isAppPath(pathname: string): boolean {
+  return APP_PREFIXES.some((prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`));
 }
 
-// Pages of the public site, 404 pages included. None of them needs a session or links into the demo.
+// Pages of the public site, 404 pages included. None of them needs a session or links into the app.
 export function isPublicPath(pathname: string): boolean {
-  return !isDemoPath(pathname);
+  return !isAppPath(pathname);
 }

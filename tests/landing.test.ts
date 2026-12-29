@@ -96,17 +96,17 @@ describe("landing", () => {
     expect(css).toMatch(/@media \(max-width: 640px\), [^{]+\{\s*\.landing-handheld \{\s*display: flex;\s*\}\s*\.landing-computer \{\s*display: none;/);
   });
 
-  it("renders the same page when the demo switch is on", () => {
-    const html = renderToStaticMarkup(createElement(Landing, { demo: true }));
+  it("renders the same page where the editor lives", () => {
+    const html = renderToStaticMarkup(createElement(Landing, { opensEditor: true }));
     expect(html).toContain("Write it right. Then make the words your own.");
     expect(html).toContain('href="/install#mac"');
   });
 
-  it("leads nowhere into the hosted demo", () => {
+  it("leads nowhere into the app", () => {
     const html = renderToStaticMarkup(createElement(Landing));
     const hrefs = [...html.matchAll(/href="([^"]*)"/g)].map((match) => match[1]);
     for (const href of hrefs) {
-      expect(href).not.toMatch(/^\/(onboarding|editor|practice|words|expressions|settings|join|dev)(\/|$|#|\?)/);
+      expect(href).not.toMatch(/^\/(onboarding|editor|practice|words|expressions|settings|dev)(\/|$|#|\?)/);
     }
     expect(html).not.toContain("Start practising");
     expect(html).not.toContain("every text field");
@@ -132,7 +132,7 @@ describe("landing", () => {
     for (const name of classes) expect(css, `definition for .${name}`).toContain(`.${name}`);
   });
 
-  it("keeps the landing header quiet and public pages clear of demo links", () => {
+  it("keeps the landing header quiet and public pages clear of app links", () => {
     expect(renderToStaticMarkup(createElement(AppHeader))).toBe("");
     for (const pathname of ["/privacy", "/install", "/download/not-ready/mac"]) {
       mocks.pathname = pathname;

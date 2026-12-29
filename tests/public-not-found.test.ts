@@ -18,12 +18,12 @@ describe("public header on unknown addresses", () => {
     }
   });
 
-  it("keeps the demo navigation on demo pages", () => {
+  it("keeps the navigation on the app pages", () => {
     pathname = "/editor";
     expect(renderToStaticMarkup(createElement(AppHeader))).toContain("Practice");
   });
 
-  it("treats everything except the demo pages as public", () => {
+  it("treats everything except the app pages as public", () => {
     expect(isPublicPath("/pricing")).toBe(true);
     expect(isPublicPath("/settings")).toBe(false);
   });

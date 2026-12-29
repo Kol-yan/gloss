@@ -3,7 +3,7 @@ import { Suspense } from "react";
 import { connection } from "next/server";
 import { FollowMacAppearance } from "@/features/appearance/follow-mac";
 import { Landing } from "@/features/landing/landing";
-import { getConfig, isDemoEnabled, isEmbeddedLocalModeActive } from "@/server/config";
+import { getConfig, isEmbeddedLocalModeActive, servesApp } from "@/server/config";
 import { LocalRoot } from "@/features/landing/local-root";
 
 export const metadata: Metadata = {
@@ -12,8 +12,8 @@ export const metadata: Metadata = {
     "For everyone who writes in English. gloss checks your English as you type, on your Mac and in Chrome, and turns words from your own writing into practice.",
 };
 
-// The switch is read at request time. With the demo on, "Check with gloss" links from the
-// browser extension (text in the address fragment) still reach the editor.
+// Read at request time. In a copy run from source, "Check with gloss" links from the
+// browser extension (text in the address fragment) reach the editor.
 async function ConfiguredLanding() {
   await connection();
   const config = getConfig();
@@ -21,7 +21,7 @@ async function ConfiguredLanding() {
   // the way into the app pages instead of the public landing. gloss.li is
   // never embedded local mode, so it stays a landing elsewhere.
   if (isEmbeddedLocalModeActive(config)) return <><FollowMacAppearance known /><LocalRoot /></>;
-  return <Landing demo={isDemoEnabled(config)} />;
+  return <Landing opensEditor={servesApp(config)} />;
 }
 
 export default function HomePage() {

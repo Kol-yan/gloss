@@ -9,7 +9,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, vi } from "vitest";
-import { createInvite, redeemInvite } from "@/server/auth/invites";
+import { createLocalSession } from "@/server/auth/local-session";
 import { getSessionCookieName } from "@/server/auth/sessions";
 import { setAiEnabled } from "@/server/budget";
 import { closeDb, getDb } from "@/server/db";
@@ -104,10 +104,10 @@ export type Profile = "pilot" | "judge" | "owner";
 
 // Creates a learner and makes them the current session.
 export function login(profile: Profile = "judge") {
-  const { token } = createInvite({ label: "Writer", maxUses: 1, quotaProfile: profile });
-  const redemption = redeemInvite(token);
-  session.cookie = redemption.sessionToken;
-  return redemption;
+  const created = createLocalSession();
+  getDb().prepare("UPDATE learners SET quota_profile = ? WHERE id = ?").run(profile, created.learner.id);
+  session.cookie = created.sessionToken;
+  return { ...created, learner: { ...created.learner, quotaProfile: profile } };
 }
 
 export const requestId = () => crypto.randomUUID();

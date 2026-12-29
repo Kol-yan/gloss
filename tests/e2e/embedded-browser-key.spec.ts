@@ -83,7 +83,7 @@ test("embedded Mac handoff with synced Groq: practice, My words, Learning, Check
   expect(me.aiTasks?.practice).toMatchObject({ ready: true, provider: "groq", model: "openai/gpt-oss-120b" });
   expect(me.aiTasks?.writing).toMatchObject({ ready: true, provider: "groq", model: "openai/gpt-oss-120b" });
 
-  // 3b. Complete the learner onboarding (same steps the guest fixture uses)
+  // 3b. Complete the learner onboarding (the same steps as in fixtures.ts)
   // so Practice opens instead of the "Get started" gate.
   const roundRes = await request.get(`${EMBEDDED_URL}/api/onboarding/word-check`, { headers: { Cookie: cookie } });
   expect(roundRes.ok()).toBe(true);
@@ -98,7 +98,7 @@ test("embedded Mac handoff with synced Groq: practice, My words, Learning, Check
   });
   expect(completeRes.ok()).toBe(true);
 
-  // 4. Fresh browser profile: one-time handoff code (Mac → browser), no invite.
+  // 4. Fresh browser profile: one-time handoff code (Mac → browser).
   const sentBodies: string[] = [];
   page.on("request", (req) => {
     const body = req.postData() ?? "";

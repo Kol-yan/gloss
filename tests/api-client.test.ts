@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { bootstrapGuestAccess, createExpression, detect, enrollByok, getMe, listExpressions, newRequestId, proofread, recordDecision, signOut, transcribe } from "@/features/api/client";
+import { startSession, createExpression, detect, enrollByok, getMe, listExpressions, newRequestId, proofread, recordDecision, signOut, transcribe } from "@/features/api/client";
 import { forgetProviderKey, getAccessSnapshot, getRequestProviderKey, saveProviderKey, setCurrentSession, subscribeAccess } from "@/features/api/access-store";
 import type { MeResponse } from "@/shared/contracts";
 
@@ -59,64 +59,67 @@ describe("api client", () => {
     });
   });
 
-  it("creates only one guest when concurrent page bootstraps run", async () => {
+  it("creates only one learner when several components start a session at once", async () => {
     setCurrentSession(null);
     const fetchMock = vi.fn().mockImplementation(async (path: string, init?: RequestInit) => {
       if (path === "/api/me") return respond(401, { error: { code: "unauthorized", message: "Open Settings to set up AI and keep going." } });
-      if (path === "/api/access/guest" && init?.method === "GET") return respond(200, { siteKey: null, available: true });
-      if (path === "/api/access/guest" && init?.method === "POST") return respond(200, ME);
+      if (path === "/api/access/local" && init?.method === "GET") return respond(200, { available: true });
+      if (path === "/api/access/local" && init?.method === "POST") return respond(200, ME);
       throw new Error(`Unexpected request: ${path}`);
     });
     vi.stubGlobal("fetch", fetchMock);
 
-    const results = await Promise.all([bootstrapGuestAccess(), bootstrapGuestAccess(), bootstrapGuestAccess()]);
+    const results = await Promise.all([startSession(), startSession(), startSession()]);
 
-    expect(results).toEqual([{ kind: "ready" }, { kind: "ready" }, { kind: "ready" }]);
+    expect(results).toEqual(["ready", "ready", "ready"]);
     expect(fetchMock.mock.calls.map(([path, init]) => [path, init?.method ?? "GET"])).toEqual([
-      ["/api/me", "GET"], ["/api/access/guest", "GET"], ["/api/access/guest", "POST"],
+      ["/api/me", "GET"], ["/api/access/local", "GET"], ["/api/access/local", "POST"],
     ]);
   });
 
-  it("returns the server Turnstile site key and optional action without creating a guest", async () => {
+  it.each([
+    [{ available: false }, "unavailable"],
+    [{ available: true, localDesktop: true }, "local_desktop"],
+  ] as const)("creates nothing when the server answers %j", async (access, result) => {
     setCurrentSession(null);
     const fetchMock = vi.fn().mockImplementation(async (path: string) => path === "/api/me"
       ? respond(401, { error: { code: "unauthorized", message: "Open Settings to set up AI and keep going." } })
-      : respond(200, { siteKey: "public-site-key", available: true, action: "guest_access" }));
+      : respond(200, access));
     vi.stubGlobal("fetch", fetchMock);
 
-    await expect(bootstrapGuestAccess()).resolves.toEqual({ kind: "turnstile", siteKey: "public-site-key", action: "guest_access" });
-    expect(fetchMock.mock.calls.map(([path]) => path)).toEqual(["/api/me", "/api/access/guest"]);
+    await expect(startSession()).resolves.toBe(result);
+    expect(fetchMock.mock.calls.map(([path]) => path)).toEqual(["/api/me", "/api/access/local"]);
   });
 
-  it("serializes key enrollment after an in-flight guest creation and keeps the upgraded learner", async () => {
+  it("serializes key enrollment after a sign-in in flight and keeps its learner", async () => {
     setCurrentSession(null);
-    let resolveGuest!: (response: Response) => void;
-    let markGuestStarted!: () => void;
-    const guestResponse = new Promise<Response>((resolve) => { resolveGuest = resolve; });
-    const guestStarted = new Promise<void>((resolve) => { markGuestStarted = resolve; });
+    let resolveSignIn!: (response: Response) => void;
+    let markSignInStarted!: () => void;
+    const signInResponse = new Promise<Response>((resolve) => { resolveSignIn = resolve; });
+    const signInStarted = new Promise<void>((resolve) => { markSignInStarted = resolve; });
     const fetchMock = vi.fn().mockImplementation(async (path: string, init?: RequestInit) => {
       if (path === "/api/me") return respond(401, { error: { code: "unauthorized", message: "Open Settings to set up AI and keep going." } });
-      if (path === "/api/access/guest" && init?.method === "GET") return respond(200, { siteKey: null, available: true });
-      if (path === "/api/access/guest" && init?.method === "POST") {
-        markGuestStarted();
-        return guestResponse;
+      if (path === "/api/access/local" && init?.method === "GET") return respond(200, { available: true });
+      if (path === "/api/access/local" && init?.method === "POST") {
+        markSignInStarted();
+        return signInResponse;
       }
       if (path === "/api/access/byok") return respond(200, { ...ME, accessMode: "byok", keySource: "browser" });
       throw new Error(`Unexpected request: ${path}`);
     });
     vi.stubGlobal("fetch", fetchMock);
 
-    const bootstrap = bootstrapGuestAccess();
-    await guestStarted;
+    const bootstrap = startSession();
+    await signInStarted;
     const enrollment = enrollByok(VISITOR_KEY);
     await Promise.resolve();
     expect(fetchMock.mock.calls.map(([path]) => path)).not.toContain("/api/access/byok");
 
-    resolveGuest(respond(200, ME));
-    await expect(bootstrap).resolves.toEqual({ kind: "ready" });
+    resolveSignIn(respond(200, ME));
+    await expect(bootstrap).resolves.toBe("ready");
     expect(await enrollment).toMatchObject({ ok: true, data: { learner: { id: ME.learner.id }, accessMode: "byok" } });
     expect(fetchMock.mock.calls.map(([path]) => path)).toEqual([
-      "/api/me", "/api/access/guest", "/api/access/guest", "/api/access/byok",
+      "/api/me", "/api/access/local", "/api/access/local", "/api/access/byok",
     ]);
     expect(getAccessSnapshot().session).toMatchObject({ learner: { id: ME.learner.id }, accessMode: "byok" });
     expect([...stored.values()]).toEqual([VISITOR_KEY]);

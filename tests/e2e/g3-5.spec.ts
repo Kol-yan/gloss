@@ -4,7 +4,7 @@ test.describe("G3 provider-key status lifecycle", () => {
   for (const viewport of VIEWPORTS) {
     test(`removes the ready confirmation after forgetting the key (${viewport.name})`, async ({ g3Page: page }, testInfo) => {
       await page.setViewportSize({ width: viewport.width, height: viewport.height });
-      // Without an invite: a workspace on the shared demo does not keep a key.
+      // Straight from Settings, before the workspace has any words.
       await page.goto(appUrl("/settings"));
       await page.getByRole("textbox", { name: "Provider key" }).fill(VISITOR_KEY);
       await page.getByRole("button", { name: "Start with my key" }).click();

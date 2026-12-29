@@ -1,6 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import { AppHeader } from "@/components/app-header";
-import { AccessBootstrap } from "@/components/invite-required";
+import { AccessBootstrap } from "@/components/workspace-access";
 import { resolveMetadataBase } from "@/lib/public-url";
 import { FollowMacAppearance } from "@/features/appearance/follow-mac";
 import { APPEARANCE_SCRIPT } from "@/features/appearance/theme";

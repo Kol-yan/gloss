@@ -20,7 +20,7 @@ vi.mock("next/headers", () => ({
 import { POST as proofreadRoute } from "@/app/api/proofread/route";
 import { POST as decisionRoute } from "@/app/api/suggestions/[id]/route";
 import { createByokSession } from "@/server/auth/byok";
-import { createInvite, redeemInvite } from "@/server/auth/invites";
+import { createLocalSession } from "@/server/auth/local-session";
 import { getBudgetStatus, reserve, setAiEnabled } from "@/server/budget";
 import { loadConfig } from "@/server/config";
 import { closeDb, getDb } from "@/server/db";
@@ -74,10 +74,10 @@ afterEach(() => vi.unstubAllGlobals());
 // --- helpers -----------------------------------------------------------
 
 function login(profile: "pilot" | "judge" | "owner" = "judge") {
-  const { token } = createInvite({ label: "Writer", maxUses: 1, quotaProfile: profile });
-  const redemption = redeemInvite(token);
-  sessionCookie = redemption.sessionToken;
-  return redemption;
+  const created = createLocalSession();
+  getDb().prepare("UPDATE learners SET quota_profile = ? WHERE id = ?").run(profile, created.learner.id);
+  sessionCookie = created.sessionToken;
+  return created;
 }
 
 const requestId = () => crypto.randomUUID();

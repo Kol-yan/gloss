@@ -174,14 +174,13 @@ async function shootScreens(browser: Browser): Promise<void> {
   const server = spawn(process.execPath, ["node_modules/next/dist/bin/next", "start", "--hostname", "127.0.0.1", "--port", String(PORT)], { env, stdio: "ignore" });
   try {
     await waitForServer(server);
-    const invite = spawnSync(process.execPath, ["--import", "tsx", "scripts/invite.ts", "--label", "screenshots", "--uses", "1", "--profile", "pilot"], { env, encoding: "utf8" });
     const context = await browser.newContext({ viewport: { width: 1000, height: 675 }, deviceScaleFactor: 2, colorScheme: "light", reducedMotion: "reduce" });
     // Every machine has other voices; the buttons look as they do on a Mac.
     await context.addInitScript(() => { speechSynthesis.getVoices = () => [{ lang: "en-US", localService: true, name: "Samantha", default: true, voiceURI: "Samantha" }]; });
     const page = await context.newPage();
-    await page.goto(invite.stdout.trim());
-    await page.getByRole("button", { name: "Continue" }).click();
-    await page.waitForURL("**/onboarding");
+    await page.goto(`${BASE}/onboarding`);
+    await page.getByRole("button", { name: "Try again" }).click();
+    await page.getByRole("heading", { name: "Nice to meet you." }).waitFor();
     await saveWords(page, databasePath);
 
     await page.setViewportSize({ width: 1000, height: 900 });

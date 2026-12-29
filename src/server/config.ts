@@ -70,16 +70,8 @@ const EnvSchema = z.object({
   OPENROUTER_PROOFREAD_MODEL: optionalModelId,
   OPENROUTER_FAST_PRICE_IN_PER_M: optionalPrice,
   OPENROUTER_FAST_PRICE_OUT_PER_M: optionalPrice,
-  BYOK_TRUST_PROXY_HEADERS: z.preprocess(blankAsUndefined, z.stringbool().default(false)),
-  TURNSTILE_SITE_KEY: optionalText,
-  TURNSTILE_SECRET_KEY: optionalText,
-  TURNSTILE_ACTION: optionalText,
-  TURNSTILE_HOSTNAME: optionalText,
   TELEGRAM_BOT_TOKEN: optionalText,
   TELEGRAM_CHAT_ID: optionalText,
-  GUEST_DAILY_IP_LIMIT: z.preprocess(blankAsUndefined, z.coerce.number().int().min(1).max(50).optional()),
-  DESKTOP_GUEST_HOURLY_LIMIT: z.preprocess(blankAsUndefined, z.coerce.number().int().min(1).max(1000).default(20)),
-  DESKTOP_GUEST_HOURLY_IP_LIMIT: z.preprocess(blankAsUndefined, z.coerce.number().int().min(1).max(1000).default(3)),
   GUEST_DAILY_PRACTICE_SESSIONS: z.preprocess(blankAsUndefined, z.coerce.number().int().min(0).max(3).default(3)),
   MODEL_MAX_INPUT_CHARS: z.preprocess(blankAsUndefined, z.coerce.number().int().min(1).max(100_000).default(100_000)),
   OWNER_FUNDED_UNTIL: z.preprocess(blankAsUndefined, z.iso.datetime({ offset: true }).optional()),
@@ -119,12 +111,7 @@ const EnvSchema = z.object({
     return [...new Set(addresses as string[])];
   })),
   GLOSSY_EMBEDDED_LOCAL_MODE: z.preprocess(blankAsUndefined, z.stringbool().default(false)),
-  // The one switch that brings the hosted demo back (onboarding, editor, practice and guest sign-in).
-  GLOSS_DEMO_ROUTES: z.preprocess(blankAsUndefined, z.stringbool().default(false)),
 });
-
-const GUEST_DAILY_IP_LIMIT_DEFAULT = 3;
-const LOCAL_GUEST_DAILY_LIMIT = 50;
 
 export interface AppConfig {
   meta: { apiKey?: string; baseUrl: string; textModel: string; asrModel: string };
@@ -137,12 +124,6 @@ export interface AppConfig {
     fastPriceInUsdPerM?: number;
     fastPriceOutUsdPerM?: number;
   };
-  // Only enable behind a proxy that overwrites the client-IP header.
-  byokTrustProxyHeaders: boolean;
-  turnstile: { siteKey?: string; secretKey?: string; action?: string; hostname?: string };
-  guestDailyIpLimit: number;
-  desktopGuestHourlyLimit: number;
-  desktopGuestHourlyIpLimit: number;
   guestDailyPracticeSessions: number;
   modelMaxInputChars: number;
   ownerFundedUntil?: string;
@@ -160,45 +141,49 @@ export interface AppConfig {
   databasePath: string;
   // Base URL without a trailing slash.
   publicUrl: string;
-  // Explicit opt-in for single-user guest access on a loopback public URL.
-  localGuestAccess: boolean;
-  // The desktop app's private, single-computer server mode. Unlike local
-  // guest access, this has one stable learner and no guest enrollment quotas.
+  // Explicit opt-in to sign in without a key on a loopback public URL, for a
+  // copy run from source.
+  localSignIn: boolean;
+  // The desktop app's private, single-computer server mode. It has one stable
+  // learner, and only the app signs a browser in.
   embeddedLocalMode: boolean;
   // Model servers in the operator's own network that learners may choose.
   localModelAddresses: string[];
-  // Explicit opt-in that shows the demo pages and allows guest enrollment on a public site.
-  demoRoutes: boolean;
   // Test-only: simulated model providers answer instead of the real ones (see
   // models/mock-provider.ts). Off unless GLOSSY_MODEL_MOCK=true.
   modelMock: boolean;
 }
 
-export function isLocalGuestAccessActive(config: AppConfig): boolean {
-  if (!config.localGuestAccess || config.turnstile.siteKey || config.turnstile.secretKey) return false;
+export function isLoopbackHost(host: string): boolean {
   try {
-    const hostname = new URL(config.publicUrl).hostname.toLowerCase().replace(/^\[|\]$/g, "");
-    return ["127.0.0.1", "localhost", "::1"].includes(hostname);
+    const { hostname } = new URL(`http://${host}`);
+    return ["127.0.0.1", "localhost", "[::1]"].includes(hostname);
   } catch {
     return false;
   }
 }
 
-// The public site is a landing page: the demo pages and guest enrollment stay off
-// unless GLOSS_DEMO_ROUTES is set. A private loopback server (the desktop engine or
-// the owner's own server with local guest access) keeps working without the switch.
-export function isDemoEnabled(config: AppConfig): boolean {
-  return config.demoRoutes || isEmbeddedLocalModeActive(config) || isLocalGuestAccessActive(config);
+function hasLoopbackUrl(config: AppConfig): boolean {
+  try {
+    return isLoopbackHost(new URL(config.publicUrl).host);
+  } catch {
+    return false;
+  }
+}
+
+export function isLocalSignInActive(config: AppConfig): boolean {
+  return config.localSignIn && hasLoopbackUrl(config);
 }
 
 export function isEmbeddedLocalModeActive(config: AppConfig): boolean {
-  if (!config.embeddedLocalMode) return false;
-  try {
-    const hostname = new URL(config.publicUrl).hostname.toLowerCase().replace(/^\[|\]$/g, "");
-    return ["127.0.0.1", "localhost", "::1"].includes(hostname);
-  } catch {
-    return false;
-  }
+  return config.embeddedLocalMode && hasLoopbackUrl(config);
+}
+
+// Whether this server is somebody's own gloss: the engine of the Mac app or a
+// copy run from source. Everywhere else, as on gloss.li, only the public pages
+// answer: no app pages, no sessions and no model calls.
+export function servesApp(config: AppConfig): boolean {
+  return isEmbeddedLocalModeActive(config) || isLocalSignInActive(config);
 }
 
 export class ConfigError extends Error {
@@ -231,12 +216,6 @@ export function loadConfig(env: Record<string, string | undefined>): AppConfig {
       fastPriceInUsdPerM: v.OPENROUTER_FAST_PRICE_IN_PER_M,
       fastPriceOutUsdPerM: v.OPENROUTER_FAST_PRICE_OUT_PER_M,
     },
-    byokTrustProxyHeaders: v.BYOK_TRUST_PROXY_HEADERS,
-    turnstile: { siteKey: v.TURNSTILE_SITE_KEY, secretKey: v.TURNSTILE_SECRET_KEY,
-      action: v.TURNSTILE_ACTION, hostname: v.TURNSTILE_HOSTNAME },
-    guestDailyIpLimit: v.GUEST_DAILY_IP_LIMIT ?? GUEST_DAILY_IP_LIMIT_DEFAULT,
-    desktopGuestHourlyLimit: v.DESKTOP_GUEST_HOURLY_LIMIT,
-    desktopGuestHourlyIpLimit: v.DESKTOP_GUEST_HOURLY_IP_LIMIT,
     guestDailyPracticeSessions: v.GUEST_DAILY_PRACTICE_SESSIONS,
     modelMaxInputChars: v.MODEL_MAX_INPUT_CHARS,
     ownerFundedUntil: v.OWNER_FUNDED_UNTIL ? new Date(v.OWNER_FUNDED_UNTIL).toISOString() : undefined,
@@ -252,17 +231,11 @@ export function loadConfig(env: Record<string, string | undefined>): AppConfig {
     periodBudgetMicros: Math.round(v.PERIOD_BUDGET_USD * 1_000_000),
     databasePath: v.GLOSSY_DATABASE_PATH,
     publicUrl: v.GLOSSY_PUBLIC_URL.replace(/\/+$/, ""),
-    localGuestAccess: v.GLOSS_LOCAL_GUEST_ACCESS,
+    localSignIn: v.GLOSS_LOCAL_GUEST_ACCESS,
     embeddedLocalMode: v.GLOSSY_EMBEDDED_LOCAL_MODE,
     localModelAddresses: v.GLOSS_LOCAL_MODEL_ADDRESSES,
-    demoRoutes: v.GLOSS_DEMO_ROUTES,
     modelMock: v.GLOSSY_MODEL_MOCK,
   };
-  // On your own computer every new browser or private window is a new guest, and
-  // the public cap would lock you out after the third one.
-  if (v.GUEST_DAILY_IP_LIMIT === undefined && isLocalGuestAccessActive(config)) {
-    config.guestDailyIpLimit = LOCAL_GUEST_DAILY_LIMIT;
-  }
   return config;
 }
 

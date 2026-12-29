@@ -3,15 +3,16 @@ import { NextRequest } from "next/server";
 import { createApi } from "../../extension/lib/api.mjs";
 import { proxy } from "@/proxy";
 
-const PUBLIC = "https://gloss.example";
+const SOURCE = "http://localhost:4300";
 const EXTENSION = "chrome-extension://abcdefghijklmnopabcdefghijklmnop";
 const ENGINE = "http://127.0.0.1:4377";
-const KEYS = ["GLOSSY_EMBEDDED_LOCAL_MODE", "GLOSSY_PUBLIC_URL", "PORT"] as const;
+const KEYS = ["GLOSSY_EMBEDDED_LOCAL_MODE", "GLOSS_LOCAL_GUEST_ACCESS", "GLOSSY_PUBLIC_URL", "PORT"] as const;
 let saved: Array<string | undefined> = [];
 
-function startAs(kind: "hosted" | "embedded") {
+function startAs(kind: "source" | "embedded") {
   process.env.GLOSSY_EMBEDDED_LOCAL_MODE = kind === "embedded" ? "true" : "false";
-  process.env.GLOSSY_PUBLIC_URL = kind === "embedded" ? ENGINE : PUBLIC;
+  process.env.GLOSS_LOCAL_GUEST_ACCESS = kind === "source" ? "true" : "false";
+  process.env.GLOSSY_PUBLIC_URL = kind === "embedded" ? ENGINE : SOURCE;
   process.env.PORT = "4377";
 }
 
@@ -23,14 +24,14 @@ afterEach(() => {
   });
 });
 
-function send(path: string, headers: Record<string, string> = {}, method = "POST", base = PUBLIC) {
+function send(path: string, headers: Record<string, string> = {}, method = "POST", base = SOURCE) {
   return proxy(new NextRequest(`${base}${path}`, { method, headers: { host: new URL(base).host, ...headers } }));
 }
 
 const CHANGING = [
   ["POST", "/api/proofread"], ["DELETE", "/api/words/w1"], ["POST", "/api/mistakes"],
   ["POST", "/api/practice/sessions"], ["POST", "/api/onboarding/complete"], ["POST", "/api/speech/transcribe"],
-  ["PUT", "/api/ai-settings/choice"], ["DELETE", "/api/ai-settings/keys/openrouter"], ["POST", "/api/access/guest"],
+  ["PUT", "/api/ai-settings/choice"], ["DELETE", "/api/ai-settings/keys/openrouter"], ["POST", "/api/access/local"],
   ["POST", "/api/privacy/forget-texts"], ["POST", "/api/route-added-later"],
   // Another spelling of a path must not go around the check.
   ["DELETE", "/%61pi/words/w1"],
@@ -38,13 +39,13 @@ const CHANGING = [
 
 describe("the one check of who sends a changing request", () => {
   it.each(CHANGING)("%s %s is refused from another site and from a sibling subdomain", async (method, path) => {
-    startAs("hosted");
+    startAs("source");
     for (const headers of [
       { origin: "https://evil.example", "sec-fetch-site": "cross-site" },
       { origin: "https://evil.example" },
-      { origin: "https://blog.gloss.example", "sec-fetch-site": "same-site" },
-      { origin: "https://blog.gloss.example" },
-      { origin: "http://gloss.example" },
+      { origin: "http://blog.localhost:4300", "sec-fetch-site": "same-site" },
+      { origin: "http://blog.localhost:4300" },
+      { origin: "https://localhost:4300" },
       { "sec-fetch-site": "cross-site" },
       { "sec-fetch-site": "same-site" },
       { origin: "null" },
@@ -56,13 +57,13 @@ describe("the one check of who sends a changing request", () => {
     }
   });
 
-  it.each(CHANGING)("%s %s is allowed from the website itself", async (method, path) => {
-    startAs("hosted");
-    expect(await send(path, { origin: PUBLIC, "sec-fetch-site": "same-origin" }, method)).toBeUndefined();
+  it.each(CHANGING)("%s %s is allowed from the pages themselves", async (method, path) => {
+    startAs("source");
+    expect(await send(path, { origin: SOURCE, "sec-fetch-site": "same-origin" }, method)).toBeUndefined();
   });
 
   it("does not look at requests that only read", async () => {
-    startAs("hosted");
+    startAs("source");
     for (const method of ["GET", "HEAD", "OPTIONS"]) {
       expect(await send("/api/words", { origin: "https://evil.example", "sec-fetch-site": "cross-site" }, method)).toBeUndefined();
     }
@@ -78,7 +79,7 @@ describe("the one check of who sends a changing request", () => {
   });
 
   // The app's own HTTP client sends no Sec-Fetch-Site; some calls carry the server's origin.
-  it.each([["hosted", PUBLIC], ["embedded", ENGINE]] as const)("allows the Mac app on a %s server", async (kind, base) => {
+  it.each([["source", SOURCE], ["embedded", ENGINE]] as const)("allows the Mac app with a %s server", async (kind, base) => {
     startAs(kind);
     for (const path of ["/api/proofread", "/api/speech/stream", "/api/access/signout", "/api/learning/journal"]) {
       expect(await send(path, { cookie: "gloss_session=x" }, "POST", base)).toBeUndefined();
@@ -88,7 +89,7 @@ describe("the one check of who sends a changing request", () => {
 
   // Runs the extension's real client, so a new changing call there fails here
   // until the server lets it in.
-  it.each([["hosted", PUBLIC], ["embedded", ENGINE]] as const)("allows every changing call of the extension on a %s server", async (kind, base) => {
+  it.each([["source", SOURCE], ["embedded", ENGINE]] as const)("allows every changing call of the extension with a %s server", async (kind, base) => {
     startAs(kind);
     const changed: string[] = [];
     const refused: string[] = [];
@@ -118,9 +119,9 @@ describe("the one check of who sends a changing request", () => {
   });
 
   it("keeps sessions, provider keys and settings out of reach of an extension", async () => {
-    for (const [kind, base] of [["hosted", PUBLIC], ["embedded", ENGINE]] as const) {
+    for (const [kind, base] of [["source", SOURCE], ["embedded", ENGINE]] as const) {
       startAs(kind);
-      for (const path of ["/api/access/guest", "/api/access/byok", "/api/ai-settings/keys/openrouter", "/api/ai-settings/choice", "/api/desktop/provider-keys"]) {
+      for (const path of ["/api/access/local", "/api/access/byok", "/api/ai-settings/keys/openrouter", "/api/ai-settings/choice", "/api/desktop/provider-keys"]) {
         expect((await send(path, { origin: EXTENSION, "sec-fetch-site": "none" }, "POST", base))?.status, path).toBe(403);
       }
     }

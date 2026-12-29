@@ -1,7 +1,9 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { isAllowedSender, isEmbeddedLocalRequestAllowed } from "@/server/auth/origin";
-import { getConfig, isDemoEnabled, isEmbeddedLocalModeActive } from "@/server/config";
-import { isHiddenDemoPath } from "@/server/public-site";
+import { getConfig, isEmbeddedLocalModeActive, servesApp } from "@/server/config";
+import { errorResponse } from "@/server/http";
+import { UnauthorizedError } from "@/server/errors";
+import { isAppPath } from "@/lib/public-paths";
 import type { ApiError } from "@/shared/contracts";
 
 // The configured public address, only when the operator set one (the config default is a local address).
@@ -37,13 +39,31 @@ function refused(): NextResponse {
   return NextResponse.json(body, { status: 403, headers: { "Cache-Control": "no-store" } });
 }
 
+// The public site answers only what a health check or a version check asks.
+const PUBLIC_API = ["/api/health", "/api/meta"];
+
+function isPrivateApi(pathname: string): boolean {
+  return (pathname === "/api" || pathname.startsWith("/api/")) && !PUBLIC_API.includes(pathname);
+}
+
+function decodedPath(pathname: string): string {
+  try {
+    return decodeURIComponent(pathname);
+  } catch {
+    return pathname;
+  }
+}
+
 export function proxy(request: NextRequest) {
   const config = getConfig();
   if (isEmbeddedLocalModeActive(config) && !isEmbeddedLocalRequestAllowed(request, config)) return refused();
   // On every path, not only /api: another spelling of a path must not go around it.
   if (!isAllowedSender(request)) return refused();
-  if (isEmbeddedLocalModeActive(config)) return undefined;
-  if (!isDemoEnabled(config) && isHiddenDemoPath(request.nextUrl.pathname)) {
+  if (servesApp(config)) return undefined;
+  const pathname = decodedPath(request.nextUrl.pathname);
+  // Clients understand this answer: it is what a browser without a session gets.
+  if (isPrivateApi(pathname)) return errorResponse(new UnauthorizedError());
+  if (isAppPath(pathname)) {
     return new NextResponse(null, { status: 307, headers: { Location: homeUrl(request), "Cache-Control": "no-store" } });
   }
   return undefined;

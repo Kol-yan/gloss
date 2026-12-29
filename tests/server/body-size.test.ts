@@ -21,8 +21,7 @@ import { POST as proofread } from "@/app/api/proofread/route";
 import { POST as translationLanguage } from "@/app/api/settings/translation-language/route";
 import { POST as speechStreamStart } from "@/app/api/speech/stream/route";
 import { POST as speechStreamStop } from "@/app/api/speech/stream/[sessionId]/stop/route";
-import { POST as accessGuest } from "@/app/api/access/guest/route";
-import { POST as accessGuestDesktop } from "@/app/api/access/guest/desktop/route";
+import { POST as accessLocal } from "@/app/api/access/local/route";
 import { POST as accessByok } from "@/app/api/access/byok/route";
 import { POST as accessSignout } from "@/app/api/access/signout/route";
 import { installApp, login, session } from "./helpers/app";
@@ -189,12 +188,7 @@ function learnerCases(): Case[] {
 
 function accessCases(): Case[] {
   return [
-    { name: "POST /api/access/guest", url: "http://localhost:3000/api/access/guest", call: (r) => accessGuest(r) },
-    {
-      name: "POST /api/access/guest/desktop",
-      url: "http://localhost:3000/api/access/guest/desktop",
-      call: (r) => accessGuestDesktop(r),
-    },
+    { name: "POST /api/access/local", url: "http://localhost:3000/api/access/local", call: (r) => accessLocal(r) },
     { name: "POST /api/access/byok", url: "http://localhost:3000/api/access/byok", call: (r) => accessByok(r) },
     { name: "POST /api/access/signout", url: "http://localhost:3000/api/access/signout", call: (r) => accessSignout(r) },
   ];

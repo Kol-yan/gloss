@@ -15,9 +15,9 @@ COPY . .
 # `public/` may be empty, and git does not keep empty directories.
 RUN mkdir -p public
 RUN npm run build
-# The invite and kill-switch CLIs are TypeScript with path aliases and tsx is a
-# dev dependency, so ship them as plain bundled Node scripts.
-RUN npx esbuild scripts/invite.ts scripts/ai-switch.ts \
+# The kill-switch CLI is TypeScript with path aliases and tsx is a dev
+# dependency, so ship it as a plain bundled Node script.
+RUN npx esbuild scripts/ai-switch.ts \
       --bundle --platform=node --format=esm --target=node26 \
       --outdir=.runtime-scripts --out-extension:.js=.mjs --log-level=warning
 

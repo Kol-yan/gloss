@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { AccessUnavailable } from "@/components/invite-required";
+import { AccessUnavailable } from "@/components/workspace-access";
 import { LoadError, LoadingState } from "@/components/load-states";
 import { hideGrammarPoint, isUnauthorized, listGrammarPoints, listWords, setWordStatus, undoWordMove, type ApiResult } from "@/features/api/client";
 import { useAccess } from "@/features/api/use-access";

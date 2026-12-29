@@ -70,7 +70,6 @@ jobs:
           tests/e2e/word-reason.spec.ts
           tests/e2e/expressions.spec.ts
           tests/e2e/onboarding.spec.ts
-          tests/e2e/join.spec.ts
           tests/e2e/newcomer-journey.spec.ts
           --grep-invert "preparation-fault|preparation-budget"
       # A step of its own starts with a fresh database, so the simulated daily

@@ -1,13 +1,13 @@
 import type { ServerDeps } from "../deps";
 import { getDb, immediate } from "../db";
 import { newId } from "../ids";
-import type { Redemption } from "./invites";
+import type { NewSession } from "./local-session";
 import { QuotaProfileNameSchema } from "../config";
 import { SESSION_TTL_MS, type Learner } from "./sessions";
 import { generateToken, hashToken, looksLikeToken } from "./tokens";
 
 // The provider key is deliberately absent from this function and its storage.
-export function createByokSession(deps: ServerDeps = {}): Redemption {
+export function createByokSession(deps: ServerDeps = {}): NewSession {
   const now = deps.now ?? new Date();
   return immediate(db => {
     const learner = { id: newId(), displayName: "Your workspace", quotaProfile: "pilot" as const,

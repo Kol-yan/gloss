@@ -4,7 +4,7 @@ test.describe("G3 onboarding without a provider key", () => {
   for (const viewport of VIEWPORTS) {
     test(`opens a ready-made first practice (${viewport.name})`, async ({ g3Page: page }, testInfo) => {
       await page.setViewportSize({ width: viewport.width, height: viewport.height });
-      // Without an invite: a workspace on the shared demo does not keep a key.
+      // Straight from Settings, before the workspace has any words.
       await addAndForgetKey(page);
       await answerWordCheck(page, "know_unused");
       await page.goto(appUrl("/onboarding"));

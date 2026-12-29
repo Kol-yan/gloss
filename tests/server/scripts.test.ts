@@ -1,12 +1,11 @@
-// The Docker image has no tsx, so the invite and kill-switch commands ship as
-// bundled Node scripts (see the Dockerfile). This builds them the same way and
-// checks that what they write is what the server reads.
+// The Docker image has no tsx, so the AI switch ships as a bundled
+// Node script (see the Dockerfile). This builds it the same way and checks that
+// what it writes is what the server reads.
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { redeemInvite } from "@/server/auth/invites";
 import { isAiEnabled } from "@/server/budget";
 import { openDatabase } from "@/server/db";
 import { testConfig } from "./helpers/db";
@@ -20,7 +19,6 @@ beforeAll(() => {
   execFileSync(
     path.resolve("node_modules/.bin/esbuild"),
     [
-      "scripts/invite.ts",
       "scripts/ai-switch.ts",
       "--bundle",
       "--platform=node",
@@ -46,24 +44,6 @@ function run(script: string, args: string[]): string {
 }
 
 describe("bundled scripts", () => {
-  it("invite.mjs prints a link whose token the server accepts", () => {
-    const link = run("invite.mjs", ["--label", "Judges", "--uses", "1", "--profile", "judge"]).trim();
-    expect(link).toMatch(/^https:\/\/glossy\.example\/join\/[A-Za-z0-9_-]{43}$/);
-
-    const db = openDatabase(dbPath);
-    try {
-      const redemption = redeemInvite(link.split("/").pop(), { db });
-      expect(redemption.learner).toMatchObject({ displayName: "Judges 1", quotaProfile: "judge" });
-    } finally {
-      db.close();
-    }
-  });
-
-  it("invite.mjs rejects bad arguments", () => {
-    expect(() => run("invite.mjs", ["--label", "x", "--uses", "0", "--profile", "judge"])).toThrow();
-    expect(() => run("invite.mjs", ["--label", "x", "--uses", "1", "--profile", "boss"])).toThrow();
-  });
-
   it("ai-switch.mjs flips the runtime switch the server reads", () => {
     const read = () => {
       const db = openDatabase(dbPath);

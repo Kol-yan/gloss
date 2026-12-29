@@ -11,7 +11,6 @@ export default defineConfig({
   testIgnore: ["embedded-browser-key.spec.ts", "mac-follow.spec.ts"],
   // Traces and failure screenshots stay outside the repository.
   outputDir: process.env.GLOSS_E2E_OUTPUT_DIR ?? path.join(os.tmpdir(), "gloss-e2e-results"),
-  globalSetup: "./global-setup.ts",
   fullyParallel: true,
   forbidOnly: !!process.env.CI,
   // A failure should be looked at, not retried away.

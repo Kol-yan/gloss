@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { DemoSpentNotice } from "@/components/invite-required";
+import { DemoSpentNotice } from "@/components/workspace-access";
 import {
   changeDictionary,
   createExpression,

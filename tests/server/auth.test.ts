@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { createInvite, redeemInvite } from "@/server/auth/invites";
+import { createLocalSession } from "@/server/auth/local-session";
 import {
   findLearnerBySessionToken,
   getSessionCookieName,
@@ -8,8 +8,8 @@ import {
   SESSION_TTL_MS,
 } from "@/server/auth/sessions";
 import { hashToken } from "@/server/auth/tokens";
-import { learnerScope, openDatabase } from "@/server/db";
-import { InvalidInviteError, UnauthorizedError } from "@/server/errors";
+import { learnerScope } from "@/server/db";
+import { UnauthorizedError } from "@/server/errors";
 import { createTempDb, insertLearner, type TempDb } from "./helpers/db";
 
 let temp: TempDb;
@@ -21,91 +21,19 @@ afterAll(() => temp.cleanup());
 const T0 = new Date("2026-11-02T10:00:00.000Z");
 const at = (ms: number) => new Date(T0.getTime() + ms);
 
-function invite(overrides: Partial<Parameters<typeof createInvite>[0]> = {}) {
-  return createInvite(
-    { label: "Judges", maxUses: 2, quotaProfile: "judge", ...overrides },
-    { db: temp.db, now: T0 },
-  );
-}
-
-describe("invites", () => {
-  it("stores only hashes of invite and session tokens", () => {
-    const created = invite();
-    const { sessionToken } = redeemInvite(created.token, { db: temp.db, now: T0 });
-    const dump = JSON.stringify([
-      temp.db.prepare("SELECT * FROM invites").all(),
-      temp.db.prepare("SELECT * FROM sessions").all(),
-    ]);
-    expect(dump).not.toContain(created.token);
-    expect(dump).not.toContain(sessionToken);
-    expect(dump).toContain(hashToken(created.token));
-    expect(dump).toContain(hashToken(sessionToken));
-    expect(created.token).toMatch(/^[A-Za-z0-9_-]{43}$/);
-  });
-
-  it("redeems up to max uses, numbering learners, then rejects", () => {
-    const created = invite({ label: "Panel", maxUses: 2 });
-    const first = redeemInvite(created.token, { db: temp.db, now: T0 });
-    const second = redeemInvite(created.token, { db: temp.db, now: T0 });
-    expect(first.learner.displayName).toBe("Panel 1");
-    expect(second.learner.displayName).toBe("Panel 2");
-    expect(first.learner.quotaProfile).toBe("judge");
-    expect(first.learner.id).not.toBe(second.learner.id);
-    expect(() => redeemInvite(created.token, { db: temp.db, now: T0 })).toThrowError(
-      expect.objectContaining({ name: "InvalidInviteError", reason: "used_up" }),
-    );
-    expect(
-      temp.db.prepare("SELECT uses FROM invites WHERE token_hash = ?").get(hashToken(created.token)),
-    ).toEqual({ uses: 2 });
-    expect(temp.db.prepare("SELECT COUNT(*) AS n FROM learners WHERE display_name LIKE 'Panel %'").get())
-      .toEqual({ n: 2 });
-  });
-
-  it("is atomic across two connections to the same file", () => {
-    const created = invite({ label: "Race", maxUses: 1 });
-    const second = openDatabase(temp.path);
-    try {
-      redeemInvite(created.token, { db: temp.db, now: T0 });
-      expect(() => redeemInvite(created.token, { db: second, now: T0 })).toThrow(InvalidInviteError);
-    } finally {
-      second.close();
-    }
-  });
-
-  it("rejects an expired invite without spending a use", () => {
-    const created = invite({ label: "Old", expiresAt: at(60_000) });
-    expect(() => redeemInvite(created.token, { db: temp.db, now: at(60_000) })).toThrowError(
-      expect.objectContaining({ reason: "expired" }),
-    );
-    expect(redeemInvite(created.token, { db: temp.db, now: at(59_999) }).learner.displayName).toBe(
-      "Old 1",
-    );
-    expect(
-      temp.db.prepare("SELECT uses FROM invites WHERE token_hash = ?").get(hashToken(created.token)),
-    ).toEqual({ uses: 1 });
-  });
-
-  it("rejects unknown and malformed tokens", () => {
-    for (const token of ["", "nope", "x".repeat(43), undefined, null, 42]) {
-      expect(() => redeemInvite(token, { db: temp.db, now: T0 })).toThrowError(
-        expect.objectContaining({ reason: "unknown" }),
-      );
-    }
-  });
-
-  it("validates createInvite input", () => {
-    expect(() => invite({ label: "  " })).toThrow(RangeError);
-    expect(() => invite({ maxUses: 0 })).toThrow(RangeError);
-    expect(() => invite({ quotaProfile: "admin" as "pilot" })).toThrow();
-  });
-});
+const signIn = (now = T0) => createLocalSession({ db: temp.db, now });
 
 describe("sessions", () => {
+  it("stores only the hash of a session token", () => {
+    const { sessionToken } = signIn();
+    const dump = JSON.stringify(temp.db.prepare("SELECT * FROM sessions").all());
+    expect(dump).not.toContain(sessionToken);
+    expect(dump).toContain(hashToken(sessionToken));
+    expect(sessionToken).toMatch(/^[A-Za-z0-9_-]{43}$/);
+  });
+
   it("lasts 365 days and then stops resolving", () => {
-    const { sessionToken, sessionExpiresAt } = redeemInvite(invite({ maxUses: 1 }).token, {
-      db: temp.db,
-      now: T0,
-    });
+    const { sessionToken, sessionExpiresAt } = signIn();
     expect(sessionExpiresAt.getTime() - T0.getTime()).toBe(SESSION_TTL_MS);
     expect(findLearnerBySessionToken(sessionToken, { db: temp.db, now: at(SESSION_TTL_MS - 1) }))
       .not.toBeNull();
@@ -117,7 +45,7 @@ describe("sessions", () => {
   });
 
   it("slides a live session expiry forward by 365 days", () => {
-    const { sessionToken } = redeemInvite(invite({ maxUses: 1 }).token, { db: temp.db, now: T0 });
+    const { sessionToken } = signIn();
     const renewedAt = at(SESSION_TTL_MS / 2);
     const expiresAt = renewSessionExpiry(sessionToken, { db: temp.db, now: renewedAt });
     expect(expiresAt).toEqual(at(SESSION_TTL_MS * 1.5));
@@ -152,17 +80,14 @@ describe("sessions", () => {
   });
 
   it("does not resolve a deleted learner", () => {
-    const { sessionToken, learner } = redeemInvite(invite({ maxUses: 1 }).token, {
-      db: temp.db,
-      now: T0,
-    });
+    const { sessionToken, learner } = signIn();
     temp.db.prepare("UPDATE learners SET deleted_at = ? WHERE id = ?").run(T0.toISOString(), learner.id);
     expect(findLearnerBySessionToken(sessionToken, { db: temp.db, now: T0 })).toBeNull();
   });
 
-  it("removes expired sessions when a new invite is redeemed", () => {
-    const old = redeemInvite(invite({ maxUses: 1 }).token, { db: temp.db, now: T0 });
-    redeemInvite(invite({ maxUses: 1 }).token, { db: temp.db, now: at(SESSION_TTL_MS + 1) });
+  it("removes expired sessions at the next sign-in", () => {
+    const old = signIn();
+    signIn(at(SESSION_TTL_MS + 1));
     expect(
       temp.db.prepare("SELECT 1 FROM sessions WHERE token_hash = ?").get(hashToken(old.sessionToken)),
     ).toBeUndefined();
@@ -171,9 +96,8 @@ describe("sessions", () => {
 
 describe("learner isolation", () => {
   it("resolves each session to its own learner only", () => {
-    const created = invite({ label: "Pair", maxUses: 2 });
-    const a = redeemInvite(created.token, { db: temp.db, now: T0 });
-    const b = redeemInvite(created.token, { db: temp.db, now: T0 });
+    const a = signIn();
+    const b = signIn();
     expect(requireLearnerFromToken(a.sessionToken, { db: temp.db, now: T0 }).id).toBe(a.learner.id);
     expect(requireLearnerFromToken(b.sessionToken, { db: temp.db, now: T0 }).id).toBe(b.learner.id);
     expect(a.learner.id).not.toBe(b.learner.id);

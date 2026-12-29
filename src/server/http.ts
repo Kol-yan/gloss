@@ -13,7 +13,6 @@ import {
   BudgetExhaustedError,
   ConflictError,
   HeldBackError,
-  InvalidInviteError,
   InvalidRequestError,
   NotFoundError,
   QuotaExceededError,
@@ -138,9 +137,7 @@ export function errorResponse(error: unknown): Response {
   }
   if (error instanceof BudgetExhaustedError) return jsonError("budget_exhausted");
   if (error instanceof AiDisabledError) return jsonError("ai_disabled");
-  if (error instanceof InvalidInviteError || error instanceof NotFoundError) {
-    return jsonError("not_found");
-  }
+  if (error instanceof NotFoundError) return jsonError("not_found");
   if (error instanceof ConflictError) return jsonError("conflict");
   if (error instanceof TextsForgottenError) {
     const body: ApiError = { error: {

@@ -4,13 +4,12 @@ import { useEffect, useEffectEvent, useId, useMemo, useRef, useState, useSyncExt
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { BrandLockup, BrandedText } from "@/components/brand";
-import { GuestSessionRecovery } from "@/components/invite-required";
+import { AccessUnavailable, LocalDesktopPanel, SessionRecovery } from "@/components/workspace-access";
 import { VocabularyPronunciation } from "@/components/vocabulary-pronunciation";
 import { Button } from "@/components/ui/button";
 import { useAccess } from "@/features/api/use-access";
-import { bootstrapGuestAccess, newRequestId } from "@/features/api/client";
-import { KeyEntryPanel, LocalDesktopPanel } from "@/features/api/access-gate";
-import { guestUnavailableLede, OWN_KEY_HEADING, VERIFICATION_OR_OWN_KEY } from "@/shared/provider-key-copy";
+import { newRequestId, startSession } from "@/features/api/client";
+import { WORKSPACE_NOT_READY } from "@/shared/provider-key-copy";
 import { ONBOARDING_LEVEL_GROUP_LIST, type OnboardingLevelGroup, type WordCheckAnswer, type WordCheckResponse } from "@/shared/contracts";
 import { getPracticeLanguageOptions, normalizeLanguageCode, practiceLanguageLabel } from "@/shared/practice-languages";
 import { onboardingClient, type OnboardingClient } from "./client";
@@ -121,42 +120,29 @@ export function OnboardingSignIn() {
   const [unavailable, setUnavailable] = useState(false);
   const [starting, setStarting] = useState(false);
   const hydrated = useSyncExternalStore(subscribeToHydration, () => true, () => false);
-  const [turnstileConfigured, setTurnstileConfigured] = useState(false);
   const [localDesktop, setLocalDesktop] = useState(false);
   const { session } = useAccess();
   useEffect(() => { if (session) router.refresh(); }, [session, router]);
-  const startAsGuest = async () => {
+  const start = async () => {
     if (starting) return;
     setStarting(true);
-    const result = await bootstrapGuestAccess();
-    if (result.kind === "ready") {
+    const result = await startSession();
+    if (result === "ready") {
       router.refresh();
       return;
     }
     setUnavailable(true);
-    setLocalDesktop(result.kind === "local_desktop");
-    setTurnstileConfigured(result.kind === "turnstile");
+    setLocalDesktop(result === "local_desktop");
     setStarting(false);
   };
   return <div className="onboarding-page"><section className="onboarding-window" data-hydrated={hydrated ? "true" : undefined}>
     <header className="onb-header"><Link href="/" aria-label="gloss, home"><BrandLockup /></Link></header>
     <div className="onb-content">
       {unavailable
-        ? localDesktop
-          ? <LocalDesktopPanel />
-          : <KeyEntryPanel
-              heading={OWN_KEY_HEADING}
-              lede={turnstileConfigured
-                ? VERIFICATION_OR_OWN_KEY
-                : guestUnavailableLede("start the word check")}
-              onReady={() => router.refresh()}
-            />
+        ? localDesktop ? <LocalDesktopPanel /> : <AccessUnavailable />
         : <>
-            <h1>Your guest session isn&apos;t available.</h1>
-            <p className="onb-lede">Start a new guest workspace to continue. Saved work from the earlier session stays private.</p>
-            <Button variant="primary" pending={starting} onClick={() => void startAsGuest()}>
-              {starting ? "Starting as a guest…" : "Start over as a guest"}
-            </Button>
+            <h1>{WORKSPACE_NOT_READY}</h1>
+            <Button variant="primary" pending={starting} onClick={() => void start()}>Try again</Button>
           </>}
     </div>
   </section></div>;
@@ -434,7 +420,7 @@ export function Onboarding({ client = onboardingClient, initialRound = null, ini
               : <p className="onb-legend">Your answers give us a starting point. We&apos;ll find more words to practice as you write.</p>}
         </>}
       </div>
-      {sessionLost ? <GuestSessionRecovery className="onb-error" /> : error && <p className="onb-error" role="alert"><BrandedText text={error} /></p>}
+      {sessionLost ? <SessionRecovery className="onb-error" /> : error && <p className="onb-error" role="alert"><BrandedText text={error} /></p>}
       <footer className="onb-actions">
         {step !== "welcome" && !closingStep && <button className="onb-back" type="button" onClick={back} disabled={busy || sessionLost}>Back</button>}
         {step !== "check" && !morphing && handoffPhase !== "opened" && <button className="onb-next" type="button" onClick={next} disabled={busy || sessionLost}>{busy ? "Saving…" : nextLabel}</button>}

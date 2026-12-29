@@ -13,7 +13,6 @@
     "check:docs": "node scripts/check-docs.mjs",
     "check:providers": "tsx scripts/check-providers.ts",
     "test:e2e": "playwright test --config tests/e2e/playwright.config.ts",
-    "invite": "tsx scripts/invite.ts",
     "ai": "tsx scripts/ai-switch.ts",
     "spend:report": "tsx scripts/spend-report.ts",
     "learning:journal": "tsx scripts/learning-journal.ts",

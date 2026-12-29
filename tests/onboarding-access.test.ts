@@ -6,7 +6,7 @@ const state = vi.hoisted(() => ({
   effects: [] as (() => void | (() => void))[],
   session: null as object | null,
   refresh: vi.fn(),
-  bootstrap: vi.fn(),
+  start: vi.fn(),
 }));
 vi.mock("react", async importOriginal => ({
   ...await importOriginal<typeof import("react")>(),
@@ -14,9 +14,9 @@ vi.mock("react", async importOriginal => ({
 }));
 vi.mock("next/navigation", () => ({ usePathname: () => "/", useRouter: () => ({ refresh: state.refresh }) }));
 vi.mock("@/features/api/use-access", () => ({ useAccess: () => ({ session: state.session }) }));
-vi.mock("@/features/api/client", () => ({ bootstrapGuestAccess: state.bootstrap }));
+vi.mock("@/features/api/client", () => ({ startSession: state.start }));
 import { OnboardingSignIn } from "@/features/onboarding/onboarding";
-import { GuestSessionRecovery, startsNoSession } from "@/components/invite-required";
+import { SessionRecovery, startsNoSession } from "@/components/workspace-access";
 
 function mount() {
   state.effects = [];
@@ -26,33 +26,32 @@ function mount() {
 }
 
 describe("onboarding access", () => {
-  beforeEach(() => { state.session = null; state.refresh.mockReset(); state.bootstrap.mockReset(); });
-  it("requires an explicit guest-start action instead of creating a new guest during render", () => {
-    state.bootstrap.mockResolvedValue({ kind: "turnstile", siteKey: "test-site" });
+  beforeEach(() => { state.session = null; state.refresh.mockReset(); state.start.mockReset(); });
+  it("starts a new workspace only when asked", () => {
     const mounted = mount();
-    expect(mounted.html).toContain("Your guest session isn");
-    expect(mounted.html).toContain("Start over as a guest");
-    expect(state.bootstrap).not.toHaveBeenCalled();
+    expect(mounted.html).toContain("Your workspace is not ready yet.");
+    expect(mounted.html).toContain("Try again");
+    expect(state.start).not.toHaveBeenCalled();
     mounted.cleanups.forEach(fn => fn?.());
   });
 
   it("refreshes the server onboarding gate after access publishes a session", () => {
-    state.session = { learner: { id: "guest" } };
+    state.session = { learner: { id: "learner" } };
     const mounted = mount();
     expect(state.refresh).toHaveBeenCalledOnce();
     mounted.cleanups.forEach(fn => fn?.());
   });
 
-  it("waits for an explicit guest start on onboarding and practice routes", () => {
+  it("starts no session by itself on onboarding and practice", () => {
     expect(startsNoSession("/onboarding")).toBe(true);
     expect(startsNoSession("/practice")).toBe(true);
     expect(startsNoSession("/editor")).toBe(false);
   });
 
-  it("does not bootstrap a replacement guest before the recovery action", () => {
-    const html = renderToStaticMarkup(createElement(GuestSessionRecovery));
-    expect(html).toContain("Your guest session isn");
-    expect(html).toContain("Start over as a guest");
-    expect(state.bootstrap).not.toHaveBeenCalled();
+  it("does not replace a lost session before the learner asks", () => {
+    const html = renderToStaticMarkup(createElement(SessionRecovery));
+    expect(html).toContain("Your workspace is not ready yet.");
+    expect(html).toContain("Try again");
+    expect(state.start).not.toHaveBeenCalled();
   });
 });

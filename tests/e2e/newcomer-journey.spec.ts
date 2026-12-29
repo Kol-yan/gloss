@@ -4,19 +4,15 @@ import os from "node:os";
 import path from "node:path";
 import { chromium, expect, test, type BrowserContext, type Locator, type Page } from "@playwright/test";
 import { expectNoRawErrorText, waitForOnboardingHydration } from "./fixtures";
-import { BASE_URL, inviteUrl } from "./env";
+import { BASE_URL } from "./env";
 
 // The full newcomer path on the real stack: production build and mock providers.
-// The journey uses loopback-only guest access; separate tests cover the own-key
-// path and the configured Turnstile copy.
+// The journey signs in the way a copy run from source does.
 //
 // Two widths, each in its own fresh persistent profile outside the repository
 // (closed and deleted in finally). Screenshots only land in GLOSS_JOURNEY_SHOTS
-// when it is set, and never with a filled key.
+// when it is set.
 
-// A visitor key in the shape the server accepts. Synthetic, generated at
-// runtime; it is not a credential and never leaves the test process.
-const VISITOR_KEY = `sk-or-v1-${"journey".repeat(8)}`;
 
 // After a restart the new page can be visible before it reacts to a click: the
 // history marker of the earlier page is still there.
@@ -139,7 +135,7 @@ async function shot(page: Page, name: string): Promise<void> {
   await assertControlsFit(page);
 }
 
-async function waitForGuestStartHydration(page: Page): Promise<void> {
+async function waitForSignInHydration(page: Page): Promise<void> {
   await expect(page.locator(".onboarding-window")).toHaveAttribute("data-hydrated", "true");
 }
 
@@ -293,19 +289,19 @@ async function continuePastAnswer(page: Page, tap: (locator: Locator) => Promise
   }
 }
 
-async function prepareGuestForPractice(page: Page): Promise<void> {
-  let guestSignInStatus: number | null = null;
+async function prepareForPractice(page: Page): Promise<void> {
+  let signInStatus: number | null = null;
   page.on("response", (response) => {
-    if (response.url().endsWith("/api/access/guest") && response.request().method() === "POST") {
-      guestSignInStatus = response.status();
+    if (response.url().endsWith("/api/access/local") && response.request().method() === "POST") {
+      signInStatus = response.status();
     }
   });
   await page.goto("/onboarding");
-  await waitForGuestStartHydration(page);
-  await expect(page.getByRole("button", { name: "Start over as a guest" })).toBeVisible();
-  await page.getByRole("button", { name: "Start over as a guest" }).click();
+  await waitForSignInHydration(page);
+  await expect(page.getByRole("button", { name: "Try again" })).toBeVisible();
+  await page.getByRole("button", { name: "Try again" }).click();
   await expect(page.getByRole("heading", { name: "Nice to meet you." })).toBeVisible();
-  expect(guestSignInStatus).toBe(200);
+  expect(signInStatus).toBe(200);
   await page.evaluate(async () => {
     const roundResponse = await fetch("/api/onboarding/word-check");
     if (!roundResponse.ok) throw new Error("Could not prepare onboarding");
@@ -331,105 +327,15 @@ async function prepareGuestForPractice(page: Page): Promise<void> {
 for (const viewport of VIEWPORTS) {
   const size = `${viewport.width}x${viewport.height}`;
 
-  test(`visitor with a configured own-key connection reaches practice, ${size}`, async () => {
-    test.setTimeout(180_000);
-    const { context, profileDir, page, errors } = await launchJourney(viewport);
-    try {
-      await page.route("**/api/access/guest", async (route) => route.fulfill({
-        status: route.request().method() === "GET" ? 200 : 503,
-        contentType: "application/json",
-        body: JSON.stringify(route.request().method() === "GET"
-          ? { available: false, siteKey: null }
-          : { error: { code: "ai_disabled", message: "Free guest access is unavailable right now." } }),
-      }));
-      // The public landing is a front door to the downloads, not an entry into
-      // the app: anonymous visitors start guest access on the onboarding page.
-      await page.goto("/");
-      await expect(page.getByRole("heading", { name: "Write it right. Then make the words your own." })).toBeVisible();
-      // A phone gets the source code there; it cannot run the Mac app.
-      const heroAction = viewport.width <= 640 ? "See the code on GitHub" : "Get gloss for Mac";
-      await expect(page.getByRole("link", { name: heroAction })).toBeVisible();
-      await shot(page, "landing");
-      await page.goto("/onboarding");
-      await expect(page).toHaveURL("/onboarding");
-      await waitForGuestStartHydration(page);
-      await page.getByRole("button", { name: "Start over as a guest" }).click();
-      await expect(page.getByRole("heading", { name: "Continue with your own provider key" })).toBeVisible();
-      await page.goto("/practice");
-      await expect(page.getByRole("heading", { name: "Continue with your own provider key" })).toBeVisible();
-      await shot(page, "practice-gate");
-      await page.goto("/words");
-      await expect(page.getByRole("heading", { name: "Continue with your own provider key" })).toBeVisible();
-      await shot(page, "words-gate");
-      await page.goto("/expressions");
-      await expect(page.getByRole("heading", { name: "Continue with your own provider key" })).toBeVisible();
-
-      // Back to onboarding for the real own-key entry (screenshot precedes fill).
-      await page.goto("/onboarding");
-      await waitForGuestStartHydration(page);
-      await page.getByRole("button", { name: "Start over as a guest" }).click();
-      await expect(page.getByLabel("Provider key")).toBeEditable();
-      await shot(page, "key-form");
-      await page.getByLabel("Provider key").fill(VISITOR_KEY);
-      await page.getByRole("button", { name: "Start with my key" }).click();
-      await expect(page.getByRole("heading", { name: "Nice to meet you." })).toBeVisible();
-      await shot(page, "welcome");
-
-      // The BYOK session is real. This test proves practice once a server-side
-      // connection exists: the connection is stored through the Settings route,
-      // then onboarding is seeded through the real APIs. Known gap, not covered
-      // here: the gate keeps its key in the browser only, so completing onboarding
-      // straight after the gate fails with provider_key_missing (tracked outside L).
-      await page.evaluate(async (providerKey: string) => {
-        const roundResponse = await fetch("/api/onboarding/word-check");
-        if (!roundResponse.ok) throw new Error("Could not prepare onboarding");
-        const round = (await roundResponse.json()) as { entries: { id: string }[] };
-        const answers = round.entries.map((entry, i) => ({
-          id: entry.id,
-          answer: i < 5 ? "know_unused" : "use",
-        }));
-        const answersResponse = await fetch("/api/onboarding/word-check", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ answers }),
-        });
-        if (!answersResponse.ok) throw new Error("Could not answer onboarding");
-        const keyResponse = await fetch("/api/ai-settings/keys/openrouter", {
-          method: "PUT",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ key: providerKey }),
-        });
-        // Settings reports a refused key as a 200 with ok false.
-        const stored = (await keyResponse.json()) as { ok?: boolean };
-        if (!keyResponse.ok || stored.ok !== true) throw new Error("Could not store the provider key");
-        const completeResponse = await fetch("/api/onboarding/complete", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: "{}",
-        });
-        if (!completeResponse.ok) throw new Error("Could not complete onboarding");
-      }, VISITOR_KEY);
-      await page.goto("/practice");
-      await expect(page.getByRole("region", { name: "Practice session" })).toBeVisible();
-      // The first task can be a written define task, whose button reads "Check".
-      await expect(page.getByRole("button", { name: /^Check/ })).toBeVisible();
-      await shot(page, "practice-task");
-      await expectNoRawErrorText(page);
-      expect(errors).toEqual([]);
-    } finally {
-      await closeJourney(context, profileDir);
-    }
-  });
-
-  test(`@N-journey guest newcomer reaches the first practice task, ${size}`, async () => {
+  test(`@N-journey newcomer reaches the first practice task, ${size}`, async () => {
     test.setTimeout(300_000);
     const { context, profileDir, page, errors } = await launchJourney(viewport);
     const { counts, tap } = clickCounter();
     try {
-      let guestSignInStatus: number | null = null;
+      let signInStatus: number | null = null;
       page.on("response", (response) => {
-        if (response.url().endsWith("/api/access/guest") && response.request().method() === "POST") {
-          guestSignInStatus = response.status();
+        if (response.url().endsWith("/api/access/local") && response.request().method() === "POST") {
+          signInStatus = response.status();
         }
       });
       await page.goto("/");
@@ -441,19 +347,19 @@ for (const viewport of VIEWPORTS) {
       await page.reload();
       await expect(page.getByRole("heading", { name: "Write it right. Then make the words your own." })).toBeVisible();
       await shot(page, "landing-reloaded");
-      // The landing no longer starts a guest session; onboarding does.
+      // The landing starts no session; onboarding does.
       await page.goto("/onboarding");
       await expect(page).toHaveURL("/onboarding");
-      await waitForGuestStartHydration(page);
-      await tap(page.getByRole("button", { name: "Start over as a guest" }));
+      await waitForSignInHydration(page);
+      await tap(page.getByRole("button", { name: "Try again" }));
       await waitForOnboardingHydration(page);
-      expect(guestSignInStatus).toBe(200);
+      expect(signInStatus).toBe(200);
       await expect(page.getByRole("heading", { name: "Nice to meet you." })).toBeVisible();
-      await shot(page, "guest-welcome");
+      await shot(page, "welcome");
       await page.reload();
       await waitForOnboardingHydration(page);
       await expect(page.getByRole("heading", { name: "Nice to meet you." })).toBeVisible();
-      await shot(page, "guest-welcome-reloaded");
+      await shot(page, "welcome-reloaded");
       await tap(page.getByRole("button", { name: "Get started" }));
       await expect(page.getByRole("heading", { name: "What's your English level?" })).toBeVisible();
       await shot(page, "level");
@@ -520,7 +426,7 @@ for (const viewport of VIEWPORTS) {
       await expect(checkAnswer).toBeVisible();
       const firstTaskWaitMs = Date.now() - practiceStartedAt;
       const clicksToFirstTask = counts.total;
-      // The guest-start click on onboarding replaces the old landing link click.
+      // Includes the click that starts the workspace.
       expect(clicksToFirstTask).toBe(32);
       await shot(page, "practice-task");
 
@@ -716,24 +622,24 @@ for (const viewport of VIEWPORTS) {
 
       const previousLearnerId = await activeLearnerId(page);
       await context.clearCookies();
-      let replacementGuestStatus: number | null = null;
+      let secondSignInStatus: number | null = null;
       page.on("response", (response) => {
-        if (response.url().endsWith("/api/access/guest") && response.request().method() === "POST") {
-          replacementGuestStatus = response.status();
+        if (response.url().endsWith("/api/access/local") && response.request().method() === "POST") {
+          secondSignInStatus = response.status();
         }
       });
       await page.goto("/onboarding");
-      await waitForGuestStartHydration(page);
-      await expect(page.getByRole("heading", { name: "Your guest session isn't available." })).toBeVisible();
-      expect(replacementGuestStatus).toBeNull();
+      await waitForSignInHydration(page);
+      await expect(page.getByRole("alert").filter({ hasText: "Your workspace is not ready yet." })).toBeVisible();
+      expect(secondSignInStatus).toBeNull();
       expect(await page.evaluate(async () => (await fetch("/api/me")).status)).toBe(401);
       await shot(page, "cookie-lost-start-over-prompt");
-      await tap(page.getByRole("button", { name: "Start over as a guest" }));
+      await tap(page.getByRole("button", { name: "Try again" }));
       await waitForOnboardingHydration(page);
       await expect(page.getByRole("heading", { name: "Nice to meet you." })).toBeVisible();
-      expect(replacementGuestStatus).toBe(200);
+      expect(secondSignInStatus).toBe(200);
       expect(await activeLearnerId(page)).not.toBe(previousLearnerId);
-      await shot(page, "cookie-lost-new-guest-started");
+      await shot(page, "cookie-lost-started-again");
 
       // Keep the path length and wait visible in the private journey evidence.
       const metrics = {
@@ -757,19 +663,19 @@ for (const viewport of VIEWPORTS) {
   test(`@N-cookie-loss keeps the current onboarding answer and asks before restarting, ${size}`, async () => {
     test.setTimeout(180_000);
     const { context, profileDir, page, errors } = await launchJourney(viewport);
-    let guestPosts = 0;
+    let signIns = 0;
     page.on("response", (response) => {
-      if (response.url().endsWith("/api/access/guest") && response.request().method() === "POST") guestPosts += 1;
+      if (response.url().endsWith("/api/access/local") && response.request().method() === "POST") signIns += 1;
     });
     try {
       await page.goto("/");
       await expect(page.getByRole("heading", { name: "Write it right. Then make the words your own." })).toBeVisible();
       await page.goto("/onboarding");
-      await waitForGuestStartHydration(page);
-      const initialGuest = page.waitForResponse((response) =>
-        response.url().endsWith("/api/access/guest") && response.request().method() === "POST");
-      await page.getByRole("button", { name: "Start over as a guest" }).click();
-      expect((await initialGuest).status()).toBe(200);
+      await waitForSignInHydration(page);
+      const firstSignIn = page.waitForResponse((response) =>
+        response.url().endsWith("/api/access/local") && response.request().method() === "POST");
+      await page.getByRole("button", { name: "Try again" }).click();
+      expect((await firstSignIn).status()).toBe(200);
       await waitForOnboardingHydration(page);
       await expect(page.getByRole("heading", { name: "Nice to meet you." })).toBeVisible();
       await openLevelStep(page);
@@ -782,16 +688,16 @@ for (const viewport of VIEWPORTS) {
       await page.getByRole("button", { name: "Continue", exact: true }).click();
       expect((await levelResponse).status()).toBe(401);
       await expect(page.getByRole("region", { name: "Get started with gloss" }).getByRole("alert"))
-        .toContainText("Your guest session isn't available");
+        .toContainText("Your workspace is not ready yet");
       await expectNoRawErrorText(page);
       await expect(page.getByRole("radio", { name: /Intermediate/ })).toBeChecked();
       await expect(page.getByLabel("Your language")).toHaveValue("es");
-      expect(guestPosts).toBe(1);
+      expect(signIns).toBe(1);
       await shot(page, "cookie-lost-level-step");
 
       const firstRestart = page.waitForResponse((response) =>
-        response.url().endsWith("/api/access/guest") && response.request().method() === "POST");
-      await page.getByRole("button", { name: "Start over as a guest" }).click();
+        response.url().endsWith("/api/access/local") && response.request().method() === "POST");
+      await page.getByRole("button", { name: "Try again" }).click();
       expect((await firstRestart).status()).toBe(200);
       await waitForOnboardingHydration(page);
       await expect(page.getByRole("heading", { name: "Nice to meet you." })).toBeVisible();
@@ -801,22 +707,22 @@ for (const viewport of VIEWPORTS) {
       await page.getByRole("button", { name: "Continue", exact: true }).click();
       await expect(page.getByRole("progressbar", { name: "Word check progress" })).toBeVisible();
 
-      const postsBeforeWordCheck = guestPosts;
+      const postsBeforeWordCheck = signIns;
       await context.clearCookies();
       const wordCheckResponse = page.waitForResponse((response) =>
         response.url().endsWith("/api/onboarding/word-check") && response.request().method() === "POST");
       await page.getByRole("radio", { name: "I use it", exact: true }).click();
       expect((await wordCheckResponse).status()).toBe(401);
       await expect(page.getByRole("region", { name: "Get started with gloss" }).getByRole("alert"))
-        .toContainText("Your guest session isn't available");
+        .toContainText("Your workspace is not ready yet");
       await expectNoRawErrorText(page);
       await expect(page.getByRole("radio", { name: "I use it", exact: true })).toBeChecked();
-      expect(guestPosts).toBe(postsBeforeWordCheck);
+      expect(signIns).toBe(postsBeforeWordCheck);
       await shot(page, "cookie-lost-wordcheck-step");
 
       const secondRestart = page.waitForResponse((response) =>
-        response.url().endsWith("/api/access/guest") && response.request().method() === "POST");
-      await page.getByRole("button", { name: "Start over as a guest" }).click();
+        response.url().endsWith("/api/access/local") && response.request().method() === "POST");
+      await page.getByRole("button", { name: "Try again" }).click();
       expect((await secondRestart).status()).toBe(200);
       await expect(page.getByRole("heading", { name: "Nice to meet you." })).toBeVisible();
       expect(errors).toEqual([]);
@@ -828,12 +734,12 @@ for (const viewport of VIEWPORTS) {
   test(`@N-cookie-loss keeps an unaccepted practice answer and asks before restarting, ${size}`, async () => {
     test.setTimeout(180_000);
     const { context, profileDir, page, errors } = await launchJourney(viewport);
-    let guestPosts = 0;
+    let signIns = 0;
     page.on("response", (response) => {
-      if (response.url().endsWith("/api/access/guest") && response.request().method() === "POST") guestPosts += 1;
+      if (response.url().endsWith("/api/access/local") && response.request().method() === "POST") signIns += 1;
     });
     try {
-      await prepareGuestForPractice(page);
+      await prepareForPractice(page);
       await page.goto("/practice");
       const session = page.getByRole("region", { name: "Practice session" });
       const answerButton = page.getByRole("button", { name: /^Check/ });
@@ -843,13 +749,13 @@ for (const viewport of VIEWPORTS) {
       const exercise = await nextExercise(page, sessionId);
       const expectedAnswer = correctAnswerValue(sessionId, exercise);
       await selectCorrectAnswer(page, async locator => { await locator.click(); }, session, sessionId, exercise);
-      const postsBeforeCookieLoss = guestPosts;
+      const postsBeforeCookieLoss = signIns;
       await context.clearCookies();
       const answerResponse = page.waitForResponse((response) =>
         response.url().endsWith(`/api/practice/sessions/${sessionId}/answers`) && response.request().method() === "POST");
       await answerButton.click();
       expect((await answerResponse).status()).toBe(401);
-      await expect(session.getByRole("alert")).toContainText("Your guest session isn't available");
+      await expect(session.getByRole("alert")).toContainText("Your workspace is not ready yet");
       await expectNoRawErrorText(page);
       if (exercise.answerMode === "choice") {
         await expect(session.getByRole("radio", { name: expectedAnswer, exact: true })).toBeChecked();
@@ -858,12 +764,12 @@ for (const viewport of VIEWPORTS) {
       }
       expect(await page.evaluate((id) => window.sessionStorage.getItem(`gloss.practice.pending-answer:${id}`), sessionId)).not.toBeNull();
       expect(savedAnswerEventCount(exercise.exerciseId)).toBe(0);
-      expect(guestPosts).toBe(postsBeforeCookieLoss);
+      expect(signIns).toBe(postsBeforeCookieLoss);
       await shot(page, "cookie-lost-practice-answer");
 
       const restarted = page.waitForResponse((response) =>
-        response.url().endsWith("/api/access/guest") && response.request().method() === "POST");
-      await page.getByRole("button", { name: "Start over as a guest" }).click();
+        response.url().endsWith("/api/access/local") && response.request().method() === "POST");
+      await page.getByRole("button", { name: "Try again" }).click();
       expect((await restarted).status()).toBe(200);
       await expect(page).toHaveURL(/\/onboarding$/);
       await expect(page.getByRole("heading", { name: "Nice to meet you." })).toBeVisible();
@@ -885,7 +791,7 @@ for (const viewport of VIEWPORTS) {
     test.skip(fault === "none", "Run with GLOSS_E2E_MODEL_FAULT set to a mock fault.");
     const { context, profileDir, page, errors } = await launchJourney(viewport);
     try {
-      await prepareGuestForPractice(page);
+      await prepareForPractice(page);
       await page.goto("/practice");
       const session = page.getByRole("region", { name: "Practice session" });
       const checkAnswer = session.getByRole("button", { name: /^Check/ });
@@ -931,7 +837,7 @@ for (const viewport of VIEWPORTS) {
     test.skip(!budget && !process.env.CI, "Run with a low GLOSS_E2E_DAILY_BUDGET_USD value.");
     const { context, profileDir, page, errors } = await launchJourney(viewport);
     try {
-      await prepareGuestForPractice(page);
+      await prepareForPractice(page);
       const startedAt = Date.now();
       await page.goto("/practice");
       const session = page.getByRole("region", { name: "Practice session" });
@@ -962,61 +868,15 @@ for (const viewport of VIEWPORTS) {
   });
 }
 
-test("configured Turnstile still offers own-key entry on practice words onboarding", async () => {
-  test.setTimeout(180_000);
-  const { context, profileDir, page, errors } = await launchJourney({ width: 1280, height: 800 });
-  try {
-    // Only the bootstrap availability check pretends Turnstile is configured.
-    // BYOK enrollment (/api/access/byok, /api/me) and the mock provider stay
-    // real; guest creation must not fire before the visitor uses a key.
-    let guestPosts = 0;
-    await page.route("**/api/access/guest", async (route) => {
-      if (route.request().method() === "GET") {
-        return route.fulfill({
-          status: 200,
-          contentType: "application/json",
-          body: JSON.stringify({ siteKey: "test-site-key", available: true, action: "guest_access" }),
-        });
-      }
-      guestPosts += 1;
-      return route.continue();
-    });
-    const ownKeyHeading = page.getByRole("heading", { name: "Continue with your own provider key" });
-    const turnstileCopy = page.getByText("Complete the security check to use free guest access, or continue with your own provider key.");
-    await page.goto("/practice");
-    await expect(ownKeyHeading).toBeVisible();
-    await expect(turnstileCopy).toBeVisible();
-    await page.goto("/words");
-    await expect(ownKeyHeading).toBeVisible();
-    await expect(turnstileCopy).toBeVisible();
-    await page.goto("/onboarding");
-    await waitForGuestStartHydration(page);
-    await expect(page.getByRole("button", { name: "Start over as a guest" })).toBeVisible();
-    await page.getByRole("button", { name: "Start over as a guest" }).click();
-    await expect(ownKeyHeading).toBeVisible();
-    await expect(page.getByText("Free guest access needs verification in this browser. Add your own provider key to continue.")).toBeVisible();
-    expect(guestPosts).toBe(0);
-
-    // A successful own-key enrollment reaches onboarding (real BYOK session).
-    await expect(page.getByLabel("Provider key")).toBeEditable();
-    await page.getByLabel("Provider key").fill(VISITOR_KEY);
-    await page.getByRole("button", { name: "Start with my key" }).click();
-    await expect(page.getByRole("heading", { name: "Nice to meet you." })).toBeVisible();
-    expect(guestPosts).toBe(0);
-    await expectNoRawErrorText(page);
-    expect(errors).toEqual([]);
-  } finally {
-    await closeJourney(context, profileDir);
-  }
-});
 
 test("a Back correction persists on the earlier word check card", async () => {
   test.setTimeout(120_000);
   const { context, profileDir, page, errors } = await launchJourney({ width: 1280, height: 800 });
   try {
-    await page.goto(inviteUrl());
-    await page.getByRole("button", { name: "Continue" }).click();
-    await expect(page).toHaveURL("/onboarding");
+    await page.goto("/onboarding");
+    await waitForSignInHydration(page);
+    await page.getByRole("button", { name: "Try again" }).click();
+    await expect(page.getByRole("heading", { name: "Nice to meet you." })).toBeVisible();
     await waitForOnboardingHydration(page);
     await page.getByRole("button", { name: "Get started" }).click();
     await page.getByRole("button", { name: "Continue", exact: true }).click();
@@ -1050,9 +910,10 @@ test("Word check resumes the same card after reload and browser Back stays in on
   test.setTimeout(120_000);
   const { context, profileDir, page, errors } = await launchJourney({ width: 1280, height: 800 });
   try {
-    await page.goto(inviteUrl());
-    await page.getByRole("button", { name: "Continue" }).click();
-    await expect(page).toHaveURL("/onboarding");
+    await page.goto("/onboarding");
+    await waitForSignInHydration(page);
+    await page.getByRole("button", { name: "Try again" }).click();
+    await expect(page.getByRole("heading", { name: "Nice to meet you." })).toBeVisible();
     await waitForOnboardingHydration(page);
     await page.getByRole("button", { name: "Get started" }).click();
     await page.getByRole("button", { name: "Continue", exact: true }).click();

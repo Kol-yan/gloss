@@ -3,7 +3,6 @@ import { cp, rm } from "node:fs/promises";
 import { createServer } from "node:net";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import type { Readable } from "node:stream";
 import {
   buildRunExitCode,
   classifyMemorySample,
@@ -35,28 +34,6 @@ const DEFAULT_DATABASE_PATH = path.join(ROOT, "data", "glossy.db");
 function databasePath(): string {
   const configured = process.env.GLOSSY_DATABASE_PATH?.trim();
   return configured ? path.resolve(ROOT, configured) : DEFAULT_DATABASE_PATH;
-}
-
-function redactInvitePaths(line: string): string {
-  return line.replace(/(\/join\/)[A-Za-z0-9_-]{43}/g, "$1[redacted]");
-}
-
-function forwardRedacted(source: Readable | null, destination: NodeJS.WriteStream): void {
-  if (!source) return;
-  let pending = "";
-  source.setEncoding("utf8");
-  source.on("data", (chunk: string) => {
-    pending += chunk;
-    let newline = pending.indexOf("\n");
-    while (newline !== -1) {
-      destination.write(redactInvitePaths(pending.slice(0, newline + 1)));
-      pending = pending.slice(newline + 1);
-      newline = pending.indexOf("\n");
-    }
-  });
-  source.on("end", () => {
-    if (pending) destination.write(redactInvitePaths(pending));
-  });
 }
 
 /**
@@ -115,8 +92,8 @@ export function runProcess(command: string, args: string[], env: NodeJS.ProcessE
     stdio: ["inherit", "pipe", "pipe"],
     detached: process.platform !== "win32",
   });
-  forwardRedacted(child.stdout, process.stdout);
-  forwardRedacted(child.stderr, process.stderr);
+  child.stdout?.pipe(process.stdout, { end: false });
+  child.stderr?.pipe(process.stderr, { end: false });
 
   let terminationCause: ProcessTerminationCause | undefined;
   let terminationSent = false;

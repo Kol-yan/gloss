@@ -337,8 +337,8 @@ describe("practice session API", () => {
 
   it("answers at once when the output evaluation quota is exhausted", async () => {
     const prepared = await prepareOutputExercise();
-    db().prepare("UPDATE learners SET quota_profile = 'guest' WHERE id = ?").run(prepared.learner.learner.id);
-    for (let used = 0; used < 3; used += 1) {
+    db().prepare("UPDATE learners SET quota_profile = 'local' WHERE id = ?").run(prepared.learner.learner.id);
+    for (let used = 0; used < 40; used += 1) {
       reserve({
         learnerId: prepared.learner.learner.id,
         kind: "evaluate",

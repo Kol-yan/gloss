@@ -2,7 +2,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import PrivacyPage, { metadata } from "@/app/privacy/page";
-import { startsNoSession } from "@/components/invite-required";
+import { startsNoSession } from "@/components/workspace-access";
 
 describe("privacy page", () => {
   const html = renderToStaticMarkup(createElement(PrivacyPage));
@@ -42,14 +42,13 @@ describe("privacy page", () => {
     expect(html).not.toContain("never read");
   });
 
-  it("makes no claim about the hosted demo and links nowhere into it", () => {
+  it("makes no claim about accounts or guests and links nowhere into the app", () => {
     expect(html).not.toMatch(/guest session|other operators|server you run|guest workspace|Free guest access|glossy_session|Turnstile/);
     expect(html).not.toMatch(/href="\/(onboarding|editor|practice|settings)/);
   });
 
-  it("does not start a guest workspace for a reader of the policy", () => {
+  it("does not start a workspace for a reader of the policy", () => {
     expect(startsNoSession("/privacy")).toBe(true);
-    expect(startsNoSession("/join/abc")).toBe(true);
     expect(startsNoSession("/")).toBe(true);
     expect(startsNoSession("/install")).toBe(true);
     expect(startsNoSession("/download/not-ready/mac")).toBe(true);

@@ -1,16 +1,11 @@
-import type { AppConfig } from "../config";
+import { isEmbeddedLocalModeActive, type AppConfig } from "../config";
 import type { ServerDeps } from "../deps";
 import { getDb, immediate } from "../db";
 import { newId } from "../ids";
+import type { NewSession } from "./local-session";
 import { SESSION_TTL_MS, type Learner } from "./sessions";
 import { EMBEDDED_LOCAL_LEARNER_SETTING } from "./embedded-local-state";
 import { generateToken, hashToken } from "./tokens";
-
-export interface EmbeddedLocalRedemption {
-  learner: Learner;
-  sessionToken: string;
-  sessionExpiresAt: Date;
-}
 
 // The private engine has exactly one learner in its app-data database. The
 // setting and learner row are created in one write transaction so concurrent
@@ -19,8 +14,8 @@ export interface EmbeddedLocalRedemption {
 // a learner left on operator funding would find every cloud call switched off.
 export function createEmbeddedLocalSession(
   deps: ServerDeps & { config: AppConfig },
-): EmbeddedLocalRedemption {
-  if (!deps.config.embeddedLocalMode || !isLoopbackUrl(deps.config.publicUrl)) {
+): NewSession {
+  if (!isEmbeddedLocalModeActive(deps.config)) {
     throw new Error("Embedded local mode requires a loopback public URL.");
   }
   const now = deps.now ?? new Date();
@@ -57,13 +52,4 @@ export function createEmbeddedLocalSession(
     tx.prepare("DELETE FROM sessions WHERE expires_at <= ?").run(nowIso);
     return { learner, sessionToken, sessionExpiresAt: expiresAt };
   }, db);
-}
-
-function isLoopbackUrl(value: string): boolean {
-  try {
-    const hostname = new URL(value).hostname.toLowerCase().replace(/^\[|\]$/g, "");
-    return hostname === "127.0.0.1" || hostname === "localhost" || hostname === "::1";
-  } catch {
-    return false;
-  }
 }

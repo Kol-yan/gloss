@@ -52,10 +52,10 @@ const TOOLS = [
 
 // The landing page is one quiet column of type; the living word line carries the brand.
 // Nothing here needs a session: every link leads to the install page, the privacy page or the source code.
-export function Landing({ demo = false }: { demo?: boolean }) {
+export function Landing({ opensEditor = false }: { opensEditor?: boolean }) {
   return (
     <div className="landing landing-wide">
-      {demo ? <CaptureHandoff /> : null}
+      {opensEditor ? <CaptureHandoff /> : null}
       <HashScroll />
       <section className="landing-hero landing-split" aria-labelledby="landing-headline">
         <div className="landing-inner">

@@ -1,7 +1,6 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import type { NextResponse } from "next/server";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError, MeResponse } from "@/shared/contracts";
 import { TODAY_FREE_CHECKS_USED_UP } from "@/shared/quota-messages";
@@ -22,9 +21,7 @@ vi.mock("next/server", async (importOriginal) => ({
 }));
 
 import { GET as me } from "@/app/api/me/route";
-import { POST as join } from "@/app/join/[token]/continue/route";
-import { createInvite } from "@/server/auth/invites";
-import { getSessionCookieName } from "@/server/auth/sessions";
+import { createLocalSession } from "@/server/auth/local-session";
 import { reserve, setAiEnabled } from "@/server/budget";
 import { errorResponse } from "@/server/http";
 import { QuotaExceededError } from "@/server/errors";
@@ -59,21 +56,12 @@ beforeEach(() => {
   setAiEnabled(true);
 });
 
-// Redeems an invite the way the join page's form does.
-const joinRequest = async (token: string) =>
-  (await join(
-    new Request(`http://localhost:3000/join/${token}/continue`, {
-      method: "POST",
-      headers: { "sec-fetch-site": "same-origin", origin: "http://localhost:3000" },
-    }),
-    { params: Promise.resolve({ token }) },
-  )) as NextResponse;
-
 const meRequest = () => new Request("http://localhost:3000/api/me");
-const sessionCookieName = getSessionCookieName(meRequest());
 
-function newInvite(maxUses = 1, profile: "pilot" | "judge" | "owner" = "judge") {
-  return createInvite({ label: "Route test", maxUses, quotaProfile: profile }).token;
+function signIn(profile: "pilot" | "owner") {
+  const { learner, sessionToken } = createLocalSession();
+  getDb().prepare("UPDATE learners SET quota_profile = ? WHERE id = ?").run(profile, learner.id);
+  sessionCookie = sessionToken;
 }
 
 describe("GET /api/me", () => {
@@ -91,11 +79,10 @@ describe("GET /api/me", () => {
   });
 
   it("returns quotas used today versus the limit", async () => {
-    const joined = await joinRequest(newInvite(1, "pilot"));
-    sessionCookie = joined.cookies.get(sessionCookieName)?.value;
+    signIn("pilot");
 
     let body = MeResponse.parse(await (await me(meRequest())).json());
-    expect(body.learner.displayName).toBe("Route test 1");
+    expect(body.learner.displayName).toBe("You");
     expect(body.aiEnabled).toBe(true);
     expect(body.quotas).toEqual({
       proofread: { used: 0, limit: 20 },
@@ -142,8 +129,7 @@ describe("GET /api/me", () => {
   });
 
   it("reports aiEnabled false for the kill switch and for a spent ceiling", async () => {
-    const joined = await joinRequest(newInvite(1, "owner"));
-    sessionCookie = joined.cookies.get(sessionCookieName)?.value;
+    signIn("owner");
     const learnerId = MeResponse.parse(await (await me(meRequest())).json()).learner.id;
 
     setAiEnabled(false);
@@ -165,8 +151,7 @@ describe("GET /api/me", () => {
   });
 
   it("disables hosted AI when the owner OpenRouter key is missing or invalid", async () => {
-    const joined = await joinRequest(newInvite(1, "pilot"));
-    sessionCookie = joined.cookies.get(sessionCookieName)?.value;
+    signIn("pilot");
     const validKey = process.env.OPENROUTER_API_KEY;
     try {
       delete process.env.OPENROUTER_API_KEY;

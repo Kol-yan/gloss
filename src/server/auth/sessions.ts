@@ -1,4 +1,4 @@
-import { getConfig, isLocalGuestAccessActive, QuotaProfileNameSchema, type QuotaProfileName } from "../config";
+import { getConfig, isLocalSignInActive, QuotaProfileNameSchema, type QuotaProfileName } from "../config";
 import type { ServerDeps } from "../deps";
 import { getDb, immediate } from "../db";
 import { UnauthorizedError } from "../errors";
@@ -71,7 +71,7 @@ export function findLearnerBySessionToken(
   if (quotaProfile === "guest" || quotaProfile === "local") {
     const config = getConfig();
     const embeddedLocal = isEmbeddedLocalLearner(String(row.id), db, config);
-    const localProfile = embeddedLocal || isLocalGuestAccessActive(config) ? "local" : "guest";
+    const localProfile = embeddedLocal || isLocalSignInActive(config) ? "local" : "guest";
     if (quotaProfile !== localProfile) {
       db.prepare("UPDATE learners SET quota_profile = ? WHERE id = ? AND quota_profile = ?")
         .run(localProfile, String(row.id), quotaProfile);
@@ -98,7 +98,7 @@ export function requireLearnerFromToken(
 }
 
 // Extends only a live session. The write lock makes renewal safe alongside
-// signout, invite redemption and another request using the same session.
+// signout and another request using the same session.
 export function renewSessionExpiry(
   token: string | null | undefined,
   deps: ServerDeps = {},

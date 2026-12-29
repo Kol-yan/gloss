@@ -27,6 +27,7 @@ export default defineConfig({
     exclude: [...configDefaults.exclude, ...(rustAvailable ? [] : rustHarness)],
     environment: "node",
     // Tests write their dates in UTC. A test about another zone sets its own.
-    env: { TZ: "UTC" },
+    // The server under test is a copy run from source, unless a test says otherwise.
+    env: { TZ: "UTC", GLOSS_LOCAL_GUEST_ACCESS: "true" },
   },
 });

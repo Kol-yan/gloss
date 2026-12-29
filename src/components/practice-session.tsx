@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { BrandName } from "@/components/brand";
-import { DemoSpentNotice, GuestSessionRecovery } from "@/components/invite-required";
+import { DemoSpentNotice, SessionRecovery } from "@/components/workspace-access";
 import { serverHasNoKey } from "@/features/editor/cloud-access";
 import { VocabularyPronunciation } from "@/components/vocabulary-pronunciation";
 import { WordReason } from "@/components/word-reason";
@@ -83,7 +83,6 @@ const styles = {
   hintText: "practice-session-hint-text",
   promptDisclosure: "practice-session-prompt-disclosure",
   instruction: "practice-session-instruction",
-  invite: "practice-session-invite",
   loadingContent: "practice-session-loading-content",
   loadingLine: "practice-session-loading-line",
   meaningCue: "practice-session-meaning-cue",
@@ -172,7 +171,7 @@ type Screen =
   | { name: "answer" }
   | { name: "familiarity" }
   | { name: "end" }
-  | { name: "invite" }
+  | { name: "signedOut" }
   | { name: "error"; title: ReactNode; detail: ReactNode; retry: "prepare" | "next" | "answer" | "finish"; action?: FailureAction };
 
 // The one useful step when retrying cannot help, such as a missing key.
@@ -1104,7 +1103,7 @@ function PracticeSessionAccess({ expressionId, expressionIds }: Pick<PracticeSes
   if (!result) return <PracticeSessionLoading label="Checking your access." />;
 
   if (isApiFailure(result)) {
-    if (isUnauthorized(result)) return <GuestSessionRecovery />;
+    if (isUnauthorized(result)) return <SessionRecovery />;
     return (
       <PracticeFrame>
         <div className={styles.errorScreen}>
@@ -1211,7 +1210,7 @@ function PracticeSessionBody({ client, initialFixture, expressionId, expressionI
   const markSessionLost = () => {
     setSessionLost(true);
     if (!["exercise", "answer", "familiarity"].includes(stageRef.current.name)) {
-      setScreen({ name: "invite" });
+      setScreen({ name: "signedOut" });
     }
   };
   const setReadiness = (next: PracticeSessionReadiness) => {
@@ -1919,7 +1918,7 @@ function PracticeSessionBody({ client, initialFixture, expressionId, expressionI
       const focusStayedWithAction = !transition.moved
         && (document.activeElement === transition.source || document.activeElement === document.body);
       if (focusStayedWithAction && target.isConnected) target.focus({ preventScroll: true });
-    } else if (screen.name === "error" || screen.name === "invite") {
+    } else if (screen.name === "error" || screen.name === "signedOut") {
       focusTransitionRef.current = null;
     }
   }, [screen.name, exercise, grammarResult, familiarityFocusIndex, busy, recallId]);
@@ -1955,8 +1954,8 @@ function PracticeSessionBody({ client, initialFixture, expressionId, expressionI
     void submitAnswer();
   };
 
-  if (screen.name === "invite") {
-    return <div className={styles.invite}><GuestSessionRecovery /></div>;
+  if (screen.name === "signedOut") {
+    return <SessionRecovery />;
   }
 
   const total = Math.max(1, readiness.total || 8);
@@ -1981,7 +1980,7 @@ function PracticeSessionBody({ client, initialFixture, expressionId, expressionI
 
   return (
     <PracticeFrame progress={progress}>
-      {sessionLost ? <GuestSessionRecovery /> : null}
+      {sessionLost ? <SessionRecovery /> : null}
       {screen.name === "boot" || screen.name === "preparing" || screen.name === "loading-next" || screen.name === "waiting" ? (
         <PracticeWait label={screen.name === "waiting" || screen.name === "loading-next" ? "Getting your next word…" : "Preparing your practice."} />
       ) : null}

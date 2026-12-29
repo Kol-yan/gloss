@@ -4,14 +4,18 @@ import { cookies, headers } from "next/headers";
 import { requireLearnerFromToken, getSessionCookieName, renewSessionExpiry, type Learner } from "./sessions";
 import { UnauthorizedError } from "../errors";
 import { EMBEDDED_SESSION_HEADER } from "./embedded-local-secret";
-import { getConfig, isEmbeddedLocalModeActive } from "../config";
+import { getConfig, isEmbeddedLocalModeActive, servesApp } from "../config";
 
 // Reads the session cookie of the current request. Throws UnauthorizedError
 // when there is no valid session. There is no default learner.
 export async function requireLearner(): Promise<Learner> {
   // cookies() also keeps the caller out of prerendering before the database is touched.
   const [store, requestHeaders] = await Promise.all([cookies(), headers()]);
-  const embeddedLocal = isEmbeddedLocalModeActive(getConfig());
+  const config = getConfig();
+  // The proxy already refuses these requests on the public site; a session left
+  // in its database must not open anything either.
+  if (!servesApp(config)) throw new UnauthorizedError();
+  const embeddedLocal = isEmbeddedLocalModeActive(config);
   const token = (embeddedLocal ? requestHeaders.get(EMBEDDED_SESSION_HEADER) : null)
     ?? store.get(getSessionCookieName(undefined, requestHeaders.get("host") ?? undefined))?.value;
   const learner = requireLearnerFromToken(token);

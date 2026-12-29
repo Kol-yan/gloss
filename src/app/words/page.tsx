@@ -5,7 +5,6 @@ import { LoadingState } from "@/components/load-states";
 import { AccessFallback } from "@/features/api/access-gate";
 import { ExpressionsSession } from "@/features/expressions/expressions-session";
 import { requireLearner } from "@/server/auth/request";
-import { guestUnavailableLede, OWN_KEY_HEADING } from "@/shared/provider-key-copy";
 import { UnauthorizedError } from "@/server/errors";
 
 export const metadata: Metadata = { title: "My words" };
@@ -23,14 +22,6 @@ async function WordsContent() {
   let learner;
   try { learner = await requireLearner(); }
   catch (error) { if (!(error instanceof UnauthorizedError)) throw error; }
-  if (!learner) {
-    return (
-      <AccessFallback
-        heading={OWN_KEY_HEADING}
-        lede={guestUnavailableLede("see your words")}
-        loadingLabel="Getting your workspace ready."
-      />
-    );
-  }
+  if (!learner) return <AccessFallback />;
   return <ExpressionsSession />;
 }

@@ -7,27 +7,12 @@ import { modelSetupErrorMessage, type MeResponse } from "./contracts";
 export type KeySource = MeResponse["keySource"];
 
 const ADD_OWN_KEY = "Add your own provider key";
-const GUEST_UNAVAILABLE = "Free guest access is unavailable right now.";
-
-export const OWN_KEY_HEADING = "Continue with your own provider key";
-export const TURNSTILE_ACCESS_LEDE =
-  "Complete the security check to use free guest access, or continue with your own provider key.";
-export const VERIFICATION_OR_OWN_KEY =
-  `Free guest access needs verification in this browser. ${ADD_OWN_KEY} to continue.`;
-
-/** Why the key form is shown instead of the page: "… to see your words." */
-export function guestUnavailableLede(goal: string): string {
-  return `${GUEST_UNAVAILABLE} ${ADD_OWN_KEY} to ${goal}.`;
-}
 
 // API messages and other places that cannot hold a link.
 export const ADD_KEY_TO_KEEP_GOING = `${ADD_OWN_KEY} in Settings to keep going.`;
-export const GUEST_UNAVAILABLE_ADD_KEY = `${GUEST_UNAVAILABLE} ${ADD_KEY_TO_KEEP_GOING}`;
-export const GUEST_LIMIT_ADD_KEY = `Free guest access is limited for today. ${ADD_KEY_TO_KEEP_GOING}`;
 export const DEMO_USED_UP = "The free demo is used up.";
 export const DEMO_USED_UP_ADD_KEY = `${DEMO_USED_UP} ${ADD_KEY_TO_KEEP_GOING}`;
-export const GUEST_UNAVAILABLE_OPEN_SETTINGS =
-  "Free guest access is unavailable. Open Settings to use your own provider key.";
+export const WORKSPACE_NOT_READY = "Your workspace is not ready yet.";
 export const NO_WORKSPACE_ADD_KEY =
   "You can keep writing and using on-device checks. Open Settings to add your own provider key for cloud features.";
 

@@ -510,9 +510,9 @@ test("persists the local server address and applies a server AI suggestion with 
     }, appOrigin);
     expect(signedOut).toEqual({ status: 401, code: "unauthorized" });
 
-    const extensionGuestRefusal = await worker.evaluate(async (origin) => {
+    const extensionSignInRefusal = await worker.evaluate(async (origin) => {
       try {
-        const response = await fetch(`${origin}/api/access/guest`, {
+        const response = await fetch(`${origin}/api/access/local`, {
           method: "POST",
           credentials: "include",
           headers: { "Content-Type": "application/json" },
@@ -524,7 +524,7 @@ test("persists the local server address and applies a server AI suggestion with 
         return { status: null, code: null };
       }
     }, appOrigin);
-    expect(extensionGuestRefusal).toEqual({ status: 403, code: "invalid_request" });
+    expect(extensionSignInRefusal).toEqual({ status: 403, code: "invalid_request" });
 
     // The fields below hold a mistake that only the server corrects: the shared
     // reducer prefers a local copy, which would leave nothing of the AI to apply.
@@ -542,7 +542,7 @@ test("persists the local server address and applies a server AI suggestion with 
     const appPage = await context.newPage();
     await appPage.goto(`${appOrigin}/privacy`, { waitUntil: "domcontentloaded" });
     const guest = await appPage.evaluate(async () => {
-      const response = await fetch("/api/access/guest", {
+      const response = await fetch("/api/access/local", {
         method: "POST",
         credentials: "same-origin",
         headers: { "Content-Type": "application/json" },
@@ -723,7 +723,7 @@ test("shows one next step in AI and Learning when the session or server is unava
     const appPage = await context.newPage();
     await appPage.goto(`${appOrigin}/privacy`, { waitUntil: "domcontentloaded" });
     const guest = await appPage.evaluate(async () => {
-      const response = await fetch("/api/access/guest", {
+      const response = await fetch("/api/access/local", {
         method: "POST",
         credentials: "same-origin",
         headers: { "Content-Type": "application/json" },
@@ -787,7 +787,7 @@ test("shows one recovery step for a failed AI request and exhausted quota", asyn
     const appPage = await context.newPage();
     await appPage.goto(`${appOrigin}/privacy`, { waitUntil: "domcontentloaded" });
     const guest = await appPage.evaluate(async () => {
-      const response = await fetch("/api/access/guest", {
+      const response = await fetch("/api/access/local", {
         method: "POST",
         credentials: "same-origin",
         headers: { "Content-Type": "application/json" },
@@ -893,7 +893,7 @@ test("offers a clearer version of a heavy sentence by itself, and says why when 
     blockedRequests.length = 0;
     const appPage = await context.newPage();
     await appPage.goto(`${appOrigin}/privacy`, { waitUntil: "domcontentloaded" });
-    expect(await appPage.evaluate(async () => (await fetch("/api/access/guest", {
+    expect(await appPage.evaluate(async () => (await fetch("/api/access/local", {
       method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: "{}",
     })).status)).toBe(200);
     await appPage.close();
@@ -993,7 +993,7 @@ test("offers a practice word by itself where it fits, and stays calm in a whole 
     const appPage = await context.newPage();
     await appPage.goto(`${appOrigin}/privacy`, { waitUntil: "domcontentloaded" });
     const learnerId = await appPage.evaluate(async () => {
-      await fetch("/api/access/guest", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: "{}" });
+      await fetch("/api/access/local", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: "{}" });
       return ((await (await fetch("/api/me")).json()) as { learner: { id: string } }).learner.id;
     });
     practiseWords(learnerId, ["postpone", "reluctant", "clarify"]);

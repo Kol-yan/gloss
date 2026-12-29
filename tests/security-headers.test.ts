@@ -11,7 +11,7 @@ async function securityHeaders() {
 }
 
 describe("security response headers", () => {
-  it("blocks embedding and MIME sniffing while preserving the live demo's resources", async () => {
+  it("blocks embedding and MIME sniffing and allows only what the pages use", async () => {
     vi.stubEnv("NODE_ENV", "production");
     const headers = await securityHeaders();
     const directives = Object.fromEntries(headers["Content-Security-Policy"].split("; ").map(value => {
@@ -22,9 +22,8 @@ describe("security response headers", () => {
     expect(headers["Referrer-Policy"]).toBe("strict-origin-when-cross-origin");
     expect(directives["frame-ancestors"]).toEqual(["'none'"]);
     expect(directives["object-src"]).toEqual(["'none'"]);
-    for (const directive of ["script-src", "connect-src", "frame-src"]) {
-      expect(directives[directive]).toContain("https://challenges.cloudflare.com");
-    }
+    // No page loads anything from another site.
+    expect(headers["Content-Security-Policy"]).not.toContain("https:");
     expect(directives["script-src"]).toContain("'unsafe-inline'");
     expect(directives["style-src"]).toContain("'unsafe-inline'");
     expect(directives["script-src"]).toContain("'wasm-unsafe-eval'");

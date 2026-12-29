@@ -17,14 +17,11 @@ import { GET as meRoute } from "@/app/api/me/route";
 import { POST as proofreadRoute } from "@/app/api/proofread/route";
 import { POST as dictateRoute } from "@/app/api/speech/dictate/route";
 import { POST as speechRoute } from "@/app/api/speech/transcribe/route";
-import { createGuestSession } from "@/server/auth/guest";
-import { getConfig } from "@/server/config";
+import { createLocalSession } from "@/server/auth/local-session";
 import { proxy } from "@/proxy";
 import { createByokSession } from "@/server/auth/byok";
-import { createEnrollmentLimiter } from "@/server/auth/enrollment-rate";
 import { findLearnerBySessionToken, getSessionCookieName } from "@/server/auth/sessions";
 import { getBudgetStatus, getQuotaUsage, reserve, setAiEnabled, settle } from "@/server/budget";
-import { RateLimitedError } from "@/server/errors";
 import { PROVIDER_KEY_HEADER, resolveProviderAccess } from "@/server/models/access";
 import { saveProviderKey } from "@/server/models/key-store";
 import { defaultModelPreferences, saveModelPreferences } from "@/server/models/settings";
@@ -76,7 +73,7 @@ async function uploadDictation(audio: Uint8Array) {
     headers: { "content-type": encoded.headers.get("content-type")!, "content-length": String(body.length) } }));
 }
 
-describe("public BYOK access", () => {
+describe("access with a key kept in the browser", () => {
   it("creates an isolated browser session without sending or persisting the key", async () => {
     const body = await enroll();
     expect(body.accessMode).toBe("byok");
@@ -131,6 +128,15 @@ describe("public BYOK access", () => {
       expect(JSON.stringify(body)).not.toContain(visitorKey);
       expect(JSON.stringify(db().prepare("SELECT * FROM learners").all())).not.toContain(visitorKey);
     });
+  });
+
+  it("answers only a browser on this computer", async () => {
+    const before = Number(db().prepare("SELECT COUNT(*) AS n FROM learners").get()?.n);
+    const tunneled = request("/api/access/byok");
+    tunneled.headers.set("host", "gloss.example");
+    expect((await enrollRoute(tunneled)).status).toBe(403);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(Number(db().prepare("SELECT COUNT(*) AS n FROM learners").get()?.n)).toBe(before);
   });
 
   it("rejects cross-site enrollment and unexpected or oversized bodies", async () => {
@@ -374,7 +380,7 @@ describe("public BYOK access", () => {
   });
 });
 
-describe("visitor accounting and rate limits", () => {
+describe("accounting of a learner with an own key", () => {
   it("does not apply a per-minute model reservation limit to BYOK", () => {
     const now = new Date("2026-11-03T01:00:00Z");
     const { learner } = createByokSession({ now });
@@ -402,46 +408,18 @@ describe("visitor accounting and rate limits", () => {
     for (const quota of Object.values(me.quotas)) expect(quota.unlimited).toBe(true);
   });
 
-  it("upgrades an exhausted guest in place without a pilot downgrade or inherited usage cap", async () => {
+  it("switches a local learner in place without an inherited usage cap", async () => {
     const now = new Date();
-    const guest = createGuestSession("upgrade-network", { now, config: getConfig() });
-    const oldReservation = reserve({ learnerId: guest.learner.id, kind: "proofread", requestId: requestId(), units: 30, maxCostMicros: 10 }, { now });
+    const local = createLocalSession({ now });
+    const oldReservation = reserve({ learnerId: local.learner.id, kind: "proofread", requestId: requestId(), units: 30, maxCostMicros: 10 }, { now });
     settle(oldReservation.id, 5, { now });
-    session.cookie = guest.sessionToken;
+    session.cookie = local.sessionToken;
     const upgraded = MeResponse.parse(await (await enrollRoute(request("/api/access/byok"))).json());
-    expect(upgraded.learner.id).toBe(guest.learner.id);
-    expect(db().prepare("SELECT quota_profile FROM learners WHERE id = ?").get(guest.learner.id)).toEqual({ quota_profile: "guest" });
+    expect(upgraded.learner.id).toBe(local.learner.id);
+    expect(db().prepare("SELECT quota_profile FROM learners WHERE id = ?").get(local.learner.id)).toEqual({ quota_profile: "local" });
     expect(upgraded.quotas.proofread?.unlimited).toBe(true);
     // Even a pre-upgrade Learner object must report current persisted funding.
-    expect(getQuotaUsage(guest.learner).proofread.unlimited).toBe(true);
-    expect(() => reserve({ learnerId: guest.learner.id, kind: "proofread", requestId: requestId(), units: 31, maxCostMicros: 10 }, { now })).not.toThrow();
-  });
-
-  it("does not trust spoofed forwarding headers", () => {
-    const limit = createEnrollmentLimiter();
-    // A handful of retries in one hour is fine; a flood is not.
-    for (let i = 0; i < 12; i++) {
-      const r = request("/api/access/byok");
-      r.headers.set("cf-connecting-ip", `192.0.2.${i + 1}`);
-      limit(r, false, 1000);
-    }
-    expect(() => limit(request("/api/access/byok"), false, 1000)).toThrow(RateLimitedError);
-    expect(() => limit(request("/api/access/byok"), false, 3_601_001)).not.toThrow();
-    const trusted = createEnrollmentLimiter();
-    const r = request("/api/access/byok");
-    r.headers.set("cf-connecting-ip", "192.0.2.1");
-    for (let i = 0; i < 5; i++) trusted(r, true, 1000);
-    expect(() => trusted(r, true, 1000)).toThrow(RateLimitedError);
-  });
-
-  it("bounds retained enrollment identities under client-IP churn", () => {
-    const limit = createEnrollmentLimiter();
-    const r = request("/api/access/byok");
-    for (let i = 0; i < 4096; i++) {
-      r.headers.set("cf-connecting-ip", `2001:db8::${i.toString(16)}`);
-      limit(r, true, 1000);
-    }
-    r.headers.set("cf-connecting-ip", "2001:db8::ffff");
-    expect(() => limit(r, true, 1000)).toThrow(RateLimitedError);
+    expect(getQuotaUsage(local.learner).proofread.unlimited).toBe(true);
+    expect(() => reserve({ learnerId: local.learner.id, kind: "proofread", requestId: requestId(), units: 31, maxCostMicros: 10 }, { now })).not.toThrow();
   });
 });

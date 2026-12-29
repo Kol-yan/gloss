@@ -6,10 +6,9 @@ const nextConfig: NextConfig = {
     // require replacing partial prerendering with dynamic rendering.
     const csp = [
       "default-src 'self'",
-      `script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' https://challenges.cloudflare.com${process.env.NODE_ENV === "development" ? " 'unsafe-eval'" : ""}`,
+      `script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'${process.env.NODE_ENV === "development" ? " 'unsafe-eval'" : ""}`,
       "style-src 'self' 'unsafe-inline'",
-      "connect-src 'self' data: blob: https://challenges.cloudflare.com",
-      "frame-src https://challenges.cloudflare.com",
+      "connect-src 'self' data: blob:",
       "worker-src 'self' blob:",
       "img-src 'self' data: blob:",
       "font-src 'self'",

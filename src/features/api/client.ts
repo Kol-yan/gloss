@@ -66,21 +66,15 @@ const GENERIC_MESSAGE = "Something went wrong. Please try again.";
 const PROVIDER_HEADER = "X-Gloss-Provider-Key";
 // Labels model-backed requests for the server's usage log.
 const CLIENT_HEADER = "X-Gloss-Client";
-const GuestAccessResponse = z.object({
-  siteKey: z.string().nullable(),
+const LocalAccessResponse = z.object({
   available: z.boolean(),
-  action: z.string().max(32).regex(/^[A-Za-z0-9_-]+$/).optional(),
   localDesktop: z.boolean().optional(),
 }).strict();
-export type GuestBootstrapResult =
-  | { kind: "ready" }
-  | { kind: "turnstile"; siteKey: string; action?: string }
-  | { kind: "local_desktop" }
-  | { kind: "unavailable"; message?: string };
+// "local_desktop": only the Mac app can sign this browser in.
+export type SessionStart = "ready" | "local_desktop" | "unavailable";
 let sessionEpoch = 0;
 let meRequest: Promise<ApiResult<MeResponse>> | null = null;
-let guestBootstrapRequest: Promise<GuestBootstrapResult> | null = null;
-let guestSessionRequest: Promise<ApiResult<MeResponse>> | null = null;
+let sessionStart: Promise<SessionStart> | null = null;
 let accessMutationQueue: Promise<void> = Promise.resolve();
 let accessMutationEpoch = 0;
 
@@ -174,63 +168,36 @@ export function getMe(): Promise<ApiResult<MeResponse>> {
   return request;
 }
 
-// The first page visit checks guest availability before creating a learner.
-// Sharing this promise also protects development StrictMode from duplicate
-// guest creation when several page components ask for the session together.
-export function bootstrapGuestAccess(): Promise<GuestBootstrapResult> {
-  if (guestBootstrapRequest) return guestBootstrapRequest;
+// Uses the browser's session, or starts one where this server allows it.
+// Sharing the promise keeps several page components, and React StrictMode, from
+// creating a learner each.
+export function startSession(): Promise<SessionStart> {
+  if (sessionStart) return sessionStart;
   const mutationEpoch = accessMutationEpoch;
-  const request = (async (): Promise<GuestBootstrapResult> => {
+  const known = (): SessionStart => getAccessSnapshot().session ? "ready" : "unavailable";
+  const request = (async (): Promise<SessionStart> => {
     const me = await getMe();
-    if (me.ok) return { kind: "ready" };
-    if (!isUnauthorized(me)) return { kind: "unavailable" };
+    if (me.ok) return "ready";
+    if (!isUnauthorized(me)) return "unavailable";
 
-    const access = await call("/api/access/guest", { method: "GET" }, GuestAccessResponse);
-    if (mutationEpoch !== accessMutationEpoch) {
-      return getAccessSnapshot().session ? { kind: "ready" } : { kind: "unavailable" };
-    }
-    if (!access.ok || !access.data.available) return { kind: "unavailable" };
-    if (access.data.localDesktop) return { kind: "local_desktop" };
-    if (access.data.siteKey) return {
-      kind: "turnstile",
-      siteKey: access.data.siteKey,
-      ...(access.data.action ? { action: access.data.action } : {}),
-    };
+    const access = await call("/api/access/local", { method: "GET" }, LocalAccessResponse);
+    if (mutationEpoch !== accessMutationEpoch) return known();
+    if (!access.ok || !access.data.available) return "unavailable";
+    if (access.data.localDesktop) return "local_desktop";
 
-    const created = await createGuestSession();
-    return created.ok ? { kind: "ready" } : { kind: "unavailable", message: created.message };
-  })();
-  guestBootstrapRequest = request;
-  void request.then(() => {
-    if (guestBootstrapRequest === request) guestBootstrapRequest = null;
-  });
-  return request;
-}
-
-export function createGuestSession(turnstileToken?: string): Promise<ApiResult<MeResponse>> {
-  const current = getAccessSnapshot().session;
-  if (current) return Promise.resolve({ ok: true, data: current });
-  if (guestSessionRequest) return guestSessionRequest;
-
-  const mutationEpoch = accessMutationEpoch;
-  const body = turnstileToken ? { turnstileToken } : {};
-  const request = queueAccessMutation(async () => {
-    const session = getAccessSnapshot().session;
-    if (session) return { ok: true as const, data: session };
-    if (mutationEpoch !== accessMutationEpoch) {
-      return { ok: false as const, code: "unauthorized" as const, message: "Open Settings to set up AI and keep going." };
-    }
-    const result = await call("/api/access/guest", postJson(body), MeResponse);
-    if (result.ok) {
+    return queueAccessMutation(async () => {
+      if (getAccessSnapshot().session || mutationEpoch !== accessMutationEpoch) return known();
+      const created = await call("/api/access/local", postJson({}), MeResponse);
+      if (!created.ok) return "unavailable";
       sessionEpoch += 1;
       meRequest = null;
-      setCurrentSession(result.data);
-    }
-    return result;
-  });
-  guestSessionRequest = request;
-  void request.then(() => {
-    if (guestSessionRequest === request) guestSessionRequest = null;
+      setCurrentSession(created.data);
+      return "ready";
+    });
+  })();
+  sessionStart = request;
+  void request.finally(() => {
+    if (sessionStart === request) sessionStart = null;
   });
   return request;
 }
@@ -254,8 +221,8 @@ export async function enrollByok(value: string): Promise<ApiResult<ByokAccessRes
   if (!isProviderKey(key)) {
     return { ok: false, code: "invalid_request", message: PROVIDER_KEY_MESSAGE };
   }
-  // Mark the intent before waiting for an in-flight session read or guest
-  // creation. Stale reads and guest bootstrap results must not win this race.
+  // Mark the intent before waiting for an in-flight session read or
+  // sign-in. Their stale results must not win this race.
   accessMutationEpoch += 1;
   sessionEpoch += 1;
   meRequest = null;

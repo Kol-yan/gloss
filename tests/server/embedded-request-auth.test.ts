@@ -7,7 +7,7 @@ import { PUT as providerKeysPut } from "@/app/api/desktop/provider-keys/route";
 import { PUT as aiKeyPut } from "@/app/api/ai-settings/keys/[provider]/route";
 import { createEmbeddedLocalSession } from "@/server/auth/embedded-local-session";
 import { requireLearner } from "@/server/auth/request";
-import { createGuestSession } from "@/server/auth/guest";
+import { createLocalSession } from "@/server/auth/local-session";
 import { getConfig } from "@/server/config";
 import { UnauthorizedError } from "@/server/errors";
 import { getDb } from "@/server/db";
@@ -36,7 +36,6 @@ function cleanup() {
   const db = getDb();
   db.prepare("DELETE FROM sessions").run();
   db.prepare("DELETE FROM usage_reservations").run();
-  db.prepare("DELETE FROM guest_enrollments").run();
   db.prepare("DELETE FROM learners").run();
   db.prepare("DELETE FROM settings WHERE key = 'embedded_local_learner_id'").run();
 }
@@ -86,7 +85,7 @@ describe("embedded session header", () => {
       GLOSSY_PUBLIC_URL: "https://gloss.example",
       GLOSSY_EMBEDDED_LOCAL_SECRET: "test-only-launch-secret",
     }, async () => {
-      const guest = createGuestSession("hosted-header-test", { config: getConfig() });
+      const guest = createLocalSession();
       requestHeaders.values = new Headers({
         host: "localhost:3000",
         "x-gloss-session": guest.sessionToken,

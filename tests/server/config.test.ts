@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ConfigError, isEmbeddedLocalModeActive, isLocalGuestAccessActive, loadConfig, QUOTA_PROFILES, quotaLimits } from "@/server/config";
+import { ConfigError, isEmbeddedLocalModeActive, isLocalSignInActive, loadConfig, QUOTA_PROFILES, quotaLimits } from "@/server/config";
 
 describe("loadConfig", () => {
   it("applies defaults for an empty environment", () => {
@@ -9,28 +9,13 @@ describe("loadConfig", () => {
     expect(config.dailyBudgetMicros).toBe(5_000_000);
     expect(config.databasePath).toBe("./data/glossy.db");
     expect(config.publicUrl).toBe("http://localhost:3000");
-    expect(config.localGuestAccess).toBe(false);
+    expect(config.localSignIn).toBe(false);
     expect(config.embeddedLocalMode).toBe(false);
     expect(config.meta.apiKey).toBeUndefined();
     expect(config.periodBudgetMicros).toBe(25_000_000);
     expect(config.ownerFundedUntil).toBeUndefined();
     expect(config.modelMaxInputChars).toBe(100_000);
-    expect(config.guestDailyIpLimit).toBe(3);
-    expect(config.desktopGuestHourlyIpLimit).toBe(3);
     expect(config.guestDailyPracticeSessions).toBe(3);
-  });
-
-  it("allows guest daily limits through fifty and optional expiry", () => {
-    expect(loadConfig({ GUEST_DAILY_IP_LIMIT: "50", OWNER_FUNDED_UNTIL: "" }).guestDailyIpLimit).toBe(50);
-    expect(loadConfig({ OWNER_FUNDED_UNTIL: "" }).ownerFundedUntil).toBeUndefined();
-  });
-
-  it("lets a private loopback server sign in more guests, and no other server", () => {
-    const local = { GLOSS_LOCAL_GUEST_ACCESS: "true", GLOSSY_PUBLIC_URL: "http://127.0.0.1:3000" };
-    expect(loadConfig(local).guestDailyIpLimit).toBe(50);
-    expect(loadConfig({ ...local, GUEST_DAILY_IP_LIMIT: "2" }).guestDailyIpLimit).toBe(2);
-    expect(loadConfig({ ...local, GLOSSY_PUBLIC_URL: "https://gloss.example" }).guestDailyIpLimit).toBe(3);
-    expect(loadConfig({ ...local, TURNSTILE_SITE_KEY: "site" }).guestDailyIpLimit).toBe(3);
   });
 
   it("treats blank values as unset", () => {
@@ -52,7 +37,7 @@ describe("loadConfig", () => {
     // 0.1 * 1e6 is 100000.00000000001 in floating point; micros must be exact.
     expect(config.dailyBudgetMicros).toBe(100_000);
     expect(config.publicUrl).toBe("https://glossy.example");
-    expect(config.localGuestAccess).toBe(true);
+    expect(config.localSignIn).toBe(true);
     expect(config.meta.baseUrl).toBe("https://api.example/v1");
   });
 
@@ -72,9 +57,8 @@ describe("loadConfig", () => {
   it("fails closed on malformed demo limits and expiry", () => {
     for (const env of [
       { PERIOD_BUDGET_USD: "-1" }, { OWNER_FUNDED_UNTIL: "tomorrow" },
-      { MODEL_MAX_INPUT_CHARS: "100001" }, { GUEST_DAILY_IP_LIMIT: "51" },
+      { MODEL_MAX_INPUT_CHARS: "100001" },
       { GUEST_DAILY_PRACTICE_SESSIONS: "4" },
-      { DESKTOP_GUEST_HOURLY_IP_LIMIT: "0" }, { DESKTOP_GUEST_HOURLY_IP_LIMIT: "1001" },
     ]) expect(() => loadConfig(env)).toThrow(ConfigError);
   });
 });
@@ -140,17 +124,13 @@ describe("quota profiles", () => {
     expect(loadConfig({ GLOSS_LOCAL_GUEST_ACCESS: "true" }).dailyBudgetMicros).toBe(5_000_000);
   });
 
-  it("enables the local quota profile only for loopback guest access without Turnstile", () => {
+  it("enables the sign-in of a copy run from source only for loopback URLs", () => {
     const config = loadConfig({
       GLOSS_LOCAL_GUEST_ACCESS: "true",
       GLOSSY_PUBLIC_URL: "http://127.0.0.1:4174",
     });
-    expect(isLocalGuestAccessActive(config)).toBe(true);
-    expect(isLocalGuestAccessActive({ ...config, publicUrl: "https://example.com" })).toBe(false);
-    expect(isLocalGuestAccessActive({
-      ...config,
-      turnstile: { ...config.turnstile, siteKey: "site" },
-    })).toBe(false);
+    expect(isLocalSignInActive(config)).toBe(true);
+    expect(isLocalSignInActive({ ...config, publicUrl: "https://example.com" })).toBe(false);
   });
 
   it("enables the embedded local mode only for loopback URLs", () => {
