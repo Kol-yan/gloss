@@ -43,6 +43,7 @@ import { readCheckLanguages } from "./check-languages";
 import { resolveProofread, type ProofreadMode } from "./edits";
 import { asWordOffers } from "./word-offers";
 import { PROOFREAD_JSON_SCHEMA, PROOFREAD_WORDS_JSON_SCHEMA, parseProofreadOutput, type ProofreadOutput } from "./schema";
+import { canTryLocalProofread, rememberLegacyLocalProofread, runLocalProofread } from "./local-check";
 
 export interface ProofreadDeps extends ServerDeps {
   config?: AppConfig;
@@ -350,6 +351,7 @@ export async function runCheckJob(
   const started = performance.now();
   let reservation: Reservation | undefined;
   let result: MetaChatResult | undefined;
+  let localLatencyMs: number | undefined;
   let maxCostMicros = 0;
   let settledCostMicros = 0;
   let runStarted = false;
@@ -390,18 +392,31 @@ export async function runCheckJob(
 
     let parsed: Suggestion[] | null = null;
     if (reservation) {
-      result = await chatWithRoute({
-        model: planned.model, messages, jsonSchema,
-        maxTokens: job.role.maxTokens, temperature: job.role.temperature, reasoningEffort: job.role.reasoningEffort,
-      }, route, config, { reservation, db, now, telemetry, textEpoch: epoch, textSelection: selection });
-      settledCostMicros = settledTextCostMicros(planned.price, result.usage, maxCostMicros);
+      const local = selection && contexts && reuse && reservation.fundingSource === "byok" &&
+        canTryLocalProofread(planned, reuse.misses)
+        ? await runLocalProofread(planned, reuse.misses, words.length > 0, {
+          db, config, now, learnerId: learner.id, epoch, telemetry, selection, stillCurrent: contexts.stillCurrent,
+        }) : null;
+      if (local && "answers" in local) {
+        result = local.result;
+        localLatencyMs = local.latencyMs;
+      } else {
+        result = await chatWithRoute({
+          model: planned.model, messages, jsonSchema,
+          maxTokens: job.role.maxTokens, temperature: job.role.temperature, reasoningEffort: job.role.reasoningEffort,
+        }, route, config, { reservation, db, now, telemetry, textEpoch: epoch, textSelection: selection });
+        settledCostMicros = settledTextCostMicros(planned.price, result.usage, maxCostMicros);
+      }
       requireTextEpoch(learner.id, epoch, db);
       if (reuse) {
-        const answers = readProofreadMisses(result.content, sent, words.length > 0);
-        if (!answers) throw new ModelOutputError("invalid_output", result.usage, result.latencyMs, result.servingProvider, result.answeredBy.provider);
+        const answers = local && "answers" in local ? local.answers
+          : result && readProofreadMisses(result.content, sent, words.length > 0);
+        if (!answers) throw new ModelOutputError("invalid_output", result?.usage ?? null, result?.latencyMs ?? 0, result?.servingProvider, result?.answeredBy.provider);
+        if (local && "legacy" in local && local.remember && result?.answeredBy.provider === planned.provider &&
+          result.answeredBy.model === planned.model) rememberLegacyLocalProofread(planned);
         reuse.commit(new Map(reuse.misses.map((sentence, index) => [sentence, answers[index]])),
-          sanitizeModelRequestModel(result.answeredBy.provider, result.answeredBy.model));
-      } else {
+          sanitizeModelRequestModel(result?.answeredBy.provider ?? planned.provider, result?.answeredBy.model ?? planned.model));
+      } else if (result) {
         parsed = job.parse(result.content);
         if (!parsed) throw new ModelOutputError("invalid_output", result.usage, result.latencyMs, result.servingProvider, result.answeredBy.provider);
       }
@@ -416,7 +431,7 @@ export async function runCheckJob(
       memory = sentenceMemory(covered.plain, answers, reuse.facts);
     }
 
-    const latencyMs = result?.latencyMs ?? Math.round(performance.now() - started);
+    const latencyMs = localLatencyMs ?? result?.latencyMs ?? Math.round(performance.now() - started);
     const reply = immediate((tx) => {
       requireTextEpoch(learner.id, epoch, tx);
       const suggestions = job.reuse

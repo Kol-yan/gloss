@@ -23,10 +23,12 @@ import {
 } from "@/server/models/screen-handlers";
 import { readModelPreferences } from "@/server/models/settings";
 import { proofread } from "@/server/proofread/service";
+import { DEFAULT_LOCAL_PROOFREAD_MODEL, LOCAL_PROOFREAD_INSTRUCTION } from "@/server/models/local-proofread-request";
+import { LOCAL_CORRECTION_REASON } from "@/shared/suggestions/local-details";
 import { LOCAL_NO_KEY, type AiKeyResult, type AiSettingsView } from "@/shared/ai-settings";
 import { createTempDb, insertLearner } from "./helpers/db";
 
-type Mode = "ok" | "missing" | "prose" | "not-json" | "slow" | "refuses";
+type Mode = "ok" | "missing" | "prose" | "not-json" | "slow" | "refuses" | "legacy-only" | "truncated";
 interface Seen { method: string; path: string; auth: string | undefined; body: Record<string, unknown> | null }
 
 const OLLAMA_LIST = { object: "list", data: [
@@ -56,11 +58,12 @@ async function localServer(list: unknown = OLLAMA_LIST) {
     if (request.url === "/v1/models") return send(200, list);
     if (state.mode === "missing") return send(404, { error: { message: "model not found, SECRET-DETAIL", type: "not_found_error" } });
     if (state.mode === "refuses") return send(400, { error: "No models loaded. SECRET-DETAIL" });
+    if (state.mode === "legacy-only" && !seen.at(-1)?.body?.response_format) return send(422, { error: "Unsupported" });
     if (state.mode === "not-json") return send(200, "<html>SECRET-DETAIL</html>");
     if (state.mode === "slow") return;
     send(200, {
       id: "chatcmpl-1", object: "chat.completion", created: 1775001600, model: "gemma4:12b", system_fingerprint: "fp_ollama",
-      choices: [{ index: 0, finish_reason: "stop",
+      choices: [{ index: 0, finish_reason: state.mode === "truncated" ? "length" : "stop",
         message: { role: "assistant", content: state.mode === "prose" ? "Sure! It looks fine." : state.answer } }],
       usage: { prompt_tokens: 40, completion_tokens: 9, total_tokens: 49 },
     });
@@ -114,6 +117,20 @@ const settings = async (who: Person) => await handleGetSettings(who.learner, who
 const choose = (who: Person, task: string, primary: unknown, backup: unknown = null) =>
   handleSaveChoice(request({ task, primary, backup }), who.learner, who.options);
 const local = (model: string) => ({ provider: "local", model });
+
+async function connected() {
+  const server = await localServer();
+  ownServer(server.address);
+  const who = person();
+  await add(who, { address: server.address });
+  return { server, who };
+}
+
+async function check(who: Person, text: string) {
+  return proofread(who.learner, { requestId: crypto.randomUUID(), text }, {
+    db: who.db, config: getConfig(), providerAccess: providerAccessForLearner(who.learner, who.options),
+  });
+}
 
 async function call(who: Person, role: "proofread" | "practice_pool" | "practice_output", timeoutMs?: number) {
   const config = getConfig();
@@ -316,6 +333,60 @@ describe("where a server may be sent", () => {
 });
 
 describe("choosing it for each job", () => {
+  it.each([OLLAMA_LIST, LM_STUDIO_LIST])("uses one byte-stable plain chat prefix per sentence", async (list) => {
+    const server = await localServer(list);
+    ownServer(server.address);
+    const who = person();
+    expect(await add(who, { address: server.address, model: DEFAULT_LOCAL_PROOFREAD_MODEL })).toEqual({ ok: true });
+    server.state.answer = "She goes to the store.";
+    const fixed = await check(who, "She go to the store.");
+    expect(fixed.suggestions).toMatchObject([{ original: "go", replacement: "goes", reason: LOCAL_CORRECTION_REASON }]);
+    await check(who, "She go to the store.");
+    expect(server.chats()).toHaveLength(1);
+    server.state.answer = "He walks home.";
+    await check(who, "He walk home.");
+    expect(server.chats()).toHaveLength(2);
+    for (const { body, auth } of server.chats()) {
+      expect(auth).toBeUndefined();
+      expect(body).toMatchObject({ temperature: 0, reasoning_effort: "none", max_tokens: expect.any(Number) });
+      expect(body?.max_tokens).toBeLessThan(64);
+      expect(body?.messages).toEqual([
+        { role: "system", content: LOCAL_PROOFREAD_INSTRUCTION },
+        { role: "user", content: expect.any(String) },
+      ]);
+      expect(body).not.toHaveProperty("response_format");
+    }
+  });
+
+  it("drops a truncated answer and keeps using the short path on the next sentence", async () => {
+    const { server, who } = await connected();
+    server.state.answer = "She goes to the store.";
+    server.state.mode = "truncated";
+    expect((await check(who, "She go to the store.")).suggestions).toEqual([]);
+    server.state.mode = "ok";
+    server.state.answer = "He walks home.";
+    expect((await check(who, "He walk home.")).suggestions).toMatchObject([{ replacement: "walks" }]);
+    expect(server.chats().every(({ body }) => !body?.response_format)).toBe(true);
+  });
+
+  it("remembers a confirmed JSON downgrade only for the selected address and model", async () => {
+    const { server, who } = await connected();
+    server.state.mode = "legacy-only";
+    server.state.answer = JSON.stringify({ corrections: [], improvements: [], rewrites: [] });
+    await check(who, "She go to the store.");
+    await check(who, "He walk home.");
+    expect(server.chats().map(({ body }) => Boolean(body?.response_format))).toEqual([false, true, true]);
+    expect((await choose(who, "writing", local("qwen4:8b"))).status).toBe(200);
+    await check(who, "They walks to school.");
+    expect(server.chats().slice(-2).map(({ body }) => Boolean(body?.response_format))).toEqual([false, true]);
+    const second = await localServer();
+    ownServer(server.address, second.address);
+    await add(who, { address: second.address });
+    second.state.answer = "I like the new bike.";
+    await check(who, "I likes the new bike.");
+    expect(second.chats()).toHaveLength(1);
+    expect(second.chats()[0]?.body).not.toHaveProperty("response_format");
+  });
   it("keeps separate choices for checking text, preparing practice and checking answers", async () => {
     const server = await localServer();
     ownServer(server.address);
@@ -349,13 +420,6 @@ describe("choosing it for each job", () => {
 });
 
 describe("when the local model does not answer", () => {
-  async function connected() {
-    const server = await localServer();
-    ownServer(server.address);
-    const who = person();
-    await add(who, { address: server.address });
-    return { server, who };
-  }
   const answer = async (error: unknown) => {
     const response = errorResponse(error);
     return { status: response.status, ...(await response.json() as { error: Record<string, unknown> }).error };

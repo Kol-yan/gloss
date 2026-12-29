@@ -7,6 +7,9 @@ import { parseProofreadOutput, PREVIOUS_PROOFREAD_JSON_SCHEMA, PROOFREAD_JSON_SC
 import type { MyWord } from "../learning/my-words";
 import { newId } from "../ids";
 import { canApply } from "../../shared/writing/text";
+import { LOCAL_CORRECTION_REASON } from "@/shared/suggestions/local-details";
+import { LOCAL_PROVIDER } from "../models/local-model";
+import { LOCAL_PROOFREAD_INSTRUCTION } from "../models/local-proofread-request";
 
 /** The memory of checked sentences for one learner, route and prompt, with the
  * memory of the prompt before it. */
@@ -14,6 +17,10 @@ export function proofreadContexts(
   db: DatabaseSync, learnerId: string, byok: boolean,
   route: { provider: string; model: string; baseUrl?: string }, mode: ProofreadMode,
 ) {
+  if (route.provider === LOCAL_PROVIDER) {
+    return sentenceContexts(db, learnerId, "proofread", byok, { provider: route.provider, model: route.model, mode },
+      ["local-proofread", 1, LOCAL_PROOFREAD_INSTRUCTION, route.baseUrl]);
+  }
   return sentenceContexts(db, learnerId, "proofread", byok, { provider: route.provider, model: route.model, mode },
     ["proofread", PROOFREAD_PROMPT_VERSION, PROOFREAD_JSON_SCHEMA, route.baseUrl],
     ["proofread", PREVIOUS_PROOFREAD_PROMPT_VERSION, PREVIOUS_PROOFREAD_JSON_SCHEMA, route.baseUrl]);
@@ -55,6 +62,12 @@ export function resolveSentenceAnswers(sentences: Sentence[], answers: readonly 
     improvements: answers.flatMap(({ improvements }, sentence_index) => improvements.map((improvement) => ({ ...improvement, sentence_index }))),
     words: answers.flatMap((answer, sentence_index) => (answer.words ?? []).map((offer) => ({ ...offer, sentence_index }))),
   }, mode, words);
+  for (const fix of resolved) {
+    if (fix.category === "error" && sentences.some((sentence, index) =>
+      answers[index]?.localShort && fix.start >= sentence.start && fix.end <= sentence.end)) {
+      fix.reason = LOCAL_CORRECTION_REASON;
+    }
+  }
   const rebased = answers.flatMap((answer, index) => {
     const sentence = sentences[index];
     return (answer.rebased ?? []).filter((fix) => canApply(sentence.text, fix)

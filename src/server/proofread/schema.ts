@@ -187,6 +187,7 @@ const RawWordOffer = z.object({
 export type RawWordOffer = z.infer<typeof RawWordOffer>;
 
 export interface ProofreadOutput {
+  localShort?: true;
   corrections: RawCorrection[];
   // Absent in stored answers from before rewrites existed.
   rewrites?: RawRewrite[];
