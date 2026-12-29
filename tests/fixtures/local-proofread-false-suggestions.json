@@ -1,0 +1,86 @@
+[
+  {
+    "case": "recorded English variant",
+    "text": "The colour of the new logo should match the website.",
+    "answer": "The color of the new logo should match the website.",
+    "expected": "The colour of the new logo should match the website."
+  },
+  {
+    "case": "recorded unnecessary title change",
+    "text": "Neither the manager nor the team leads have seen the new figures yet.",
+    "answer": "Neither the manager nor the team leaders have seen the new figures yet.",
+    "expected": "Neither the manager nor the team leads have seen the new figures yet."
+  },
+  {
+    "case": "recorded new possessor",
+    "text": "Bring the insurance card.",
+    "answer": "Bring your insurance card.",
+    "expected": "Bring the insurance card."
+  },
+  {
+    "case": "keep the currency and amount",
+    "text": "She go to the shop with $20.50 in her bag.",
+    "answer": "She goes to the shop with $25.50 in her bag.",
+    "expected": "She goes to the shop with $20.50 in her bag."
+  },
+  {
+    "case": "keep a name and a mention",
+    "text": "Avery sent the report to @Zelda before lunch.",
+    "answer": "Adam sent the report to @Zelma before lunch.",
+    "expected": "Avery sent the report to @Zelda before lunch."
+  },
+  {
+    "case": "keep URLs and code",
+    "text": "Use `foo_bar()` to check https://example.com/status before you start.",
+    "answer": "Use `foo_baz()` to check https://example.com/ready before you start.",
+    "expected": "Use `foo_bar()` to check https://example.com/status before you start."
+  },
+  {
+    "case": "only typography",
+    "text": "I told him \"wait here\" -- then I left.",
+    "answer": "I told him \u201cwait here\u201d \u2014 then I left.",
+    "expected": "I told him \"wait here\" -- then I left."
+  },
+  {
+    "case": "reasoning mixed with the proposed sentence",
+    "text": "She go to the store every morning.",
+    "answer": "She goes to the store every morning. This is because the verb agrees with the subject.",
+    "expected": "She go to the store every morning."
+  },
+  {
+    "case": "wrong language",
+    "text": "I bought two apples at the market.",
+    "answer": "Compr\u00e9 dos manzanas en el mercado.",
+    "expected": "I bought two apples at the market."
+  },
+  {
+    "case": "empty output",
+    "text": "They walks home at noon.",
+    "answer": " ",
+    "expected": "They walks home at noon."
+  },
+  {
+    "case": "long unrelated text",
+    "text": "The dog waits by the door.",
+    "answer": "A subscription gives you access to exclusive events on weekends.",
+    "expected": "The dog waits by the door."
+  },
+  {
+    "case": "short valid correction",
+    "text": "She go.",
+    "answer": "She goes.",
+    "expected": "She goes."
+  },
+  {
+    "case": "recorded pronoun contraction",
+    "text": "Their going to announce the winners at six.",
+    "answer": "They're going to announce the winners at six.",
+    "expected": "They're going to announce the winners at six."
+  },
+  {
+    "case": "recorded adverb placement and punctuation",
+    "text": "I like very much this song, who sings it?",
+    "answer": "I like this song very much; who sings it?",
+    "expected": "I like this song very much; who sings it?"
+  }
+]
