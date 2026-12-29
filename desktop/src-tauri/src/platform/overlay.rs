@@ -44,7 +44,11 @@ pub fn highlight_alpha() -> f64 {
 /// Puts highlights behind `lines`: highlights first, then lines on top.
 pub fn order_layers(highlights: &[Highlight], lines: &[Line]) -> Vec<Layer> {
     let mut layers: Vec<Layer> = highlights.iter().map(|item| Layer::Highlight(item.rect, item.tone)).collect();
-    for line in lines {
+    // A rewrite can underline the sentence a red correction sits inside.
+    // Paint the correction last so both colors remain visible.
+    for line in
+        lines.iter().filter(|line| line.tone != Tone::Error).chain(lines.iter().filter(|line| line.tone == Tone::Error))
+    {
         match line.tone {
             Tone::Word => layers.extend(dots(line.rect).map(|dot| Layer::Line(dot, line.tone))),
             _ => layers.push(Layer::Line(line.rect, line.tone)),
@@ -307,6 +311,16 @@ mod tests {
         assert_eq!(layers.len(), 2);
         assert!(matches!(layers[0], Layer::Highlight(..)));
         assert!(matches!(layers[1], Layer::Line(_, Tone::Error)));
+    }
+
+    #[test]
+    fn a_correction_draws_over_the_whole_sentence_rewrite() {
+        let rewrite = Line { rect: Rect { x: 0.0, y: 1.0, width: 20.0, height: 2.0 }, tone: Tone::Style };
+        let correction = Line { rect: Rect { x: 4.0, y: 1.0, width: 6.0, height: 2.0 }, tone: Tone::Error };
+        assert_eq!(
+            order_layers(&[], &[correction, rewrite]),
+            vec![Layer::Line(rewrite.rect, Tone::Style), Layer::Line(correction.rect, Tone::Error)]
+        );
     }
 
     #[test]

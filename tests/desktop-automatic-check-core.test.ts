@@ -858,20 +858,20 @@ describe("a clearer version of a sentence on the Mac", () => {
     h.stop.dispose();
   });
 
-  it("waits for a correction, shows once Rust says it was dismissed, and waits again after Undo", async () => {
+  it("keeps the rewrite visible when Rust dismisses or restores a correction", async () => {
     const correction = wording("late", "delayed", "error");
     const h = harness(answer([correction, rewrite]));
     h.emit(LOCAL_CHECK_EVENT, localRequest(HEAVY));
     h.runTimers(); await h.flush();
-    expect(shown(h)).toEqual([["checks", "delayed"]]);
+    expect(shown(h)).toEqual([["checks", "delayed"], ["ai", CLEAR]]);
     const { start, end, original, replacement } = correction;
     const change = { token: 5, text: HEAVY, restored: false, fixes: [{ start, end, original, replacement }] };
     h.emit(CHECK_DISMISSED_EVENT, { ...change, token: 6 });
-    expect(shown(h)).toEqual([["checks", "delayed"]]);
+    expect(shown(h)).toEqual([["checks", "delayed"], ["ai", CLEAR]]);
     h.emit(CHECK_DISMISSED_EVENT, change);
     expect(shown(h)).toEqual([["ai", CLEAR]]);
     h.emit(CHECK_DISMISSED_EVENT, { ...change, restored: true });
-    expect(shown(h)).toEqual([["checks", "delayed"]]);
+    expect(shown(h)).toEqual([["checks", "delayed"], ["ai", CLEAR]]);
     expect(h.modelProofreads()).toHaveLength(1);
     h.stop.dispose();
   });

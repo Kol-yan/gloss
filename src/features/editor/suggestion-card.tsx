@@ -12,6 +12,7 @@ import {
   SparkIcon,
 } from "@/components/ui/icons";
 import type { Suggestion, SuggestionCategory, SuggestionSource } from "@/shared/contracts";
+import { CLARITY_REWRITE_LABEL } from "@/shared/suggestions/kinds";
 import { describeChange, splitSpaces, spoken, type ChangeView } from "./change-view";
 
 // Each category differs in icon, label and colour, so Style and Expression never read as errors.
@@ -93,6 +94,7 @@ export function SuggestionCard({
   onDismiss,
   onAddToDictionary,
   compact = false,
+  clarityRewrite = false,
 }: {
   suggestion: Suggestion;
   // The current text, so the card can show the words around the change.
@@ -108,6 +110,7 @@ export function SuggestionCard({
   // Without a handler the dictionary action is not shown at all.
   onAddToDictionary?: (id: string) => void;
   compact?: boolean;
+  clarityRewrite?: boolean;
 }) {
   const { id, category, original, replacement, reason, meaningChange } = suggestion;
   const change = describeChange(text, suggestion);
@@ -140,14 +143,15 @@ export function SuggestionCard({
       <div className="flex items-center justify-between gap-2">
         {compact ? (
           <span className="inline-flex items-center gap-2 text-xs font-semibold text-ink-muted">
-            <span aria-hidden="true" className={`h-2 w-2 rounded-full ${category === "error" ? "bg-error" : category === "style" ? "bg-caution" : "bg-accent"}`} />
-            {CATEGORY[category].label}
+            <span aria-hidden="true" className={`h-2 w-2 rounded-full ${clarityRewrite ? "bg-info" : category === "error" ? "bg-error" : category === "style" ? "bg-caution" : "bg-accent"}`} />
+            {clarityRewrite ? CLARITY_REWRITE_LABEL : CATEGORY[category].label}
           </span>
         ) : <CategoryBadge category={category} />}
         {!compact ? <SourceLabel source={suggestion.source} /> : null}
       </div>
 
-      <ChangeSummary suggestion={suggestion} change={change} className="mt-2" />
+      {clarityRewrite ? <p className="mt-2 text-base font-semibold leading-snug [overflow-wrap:anywhere]">{replacement}</p>
+        : <ChangeSummary suggestion={suggestion} change={change} className="mt-2" />}
 
       {!compact && (change.before || change.after) ? (
         <p className="mt-1 text-sm leading-snug text-ink-muted [overflow-wrap:anywhere]">

@@ -7,7 +7,7 @@
 
 import { appendDiffParts, kindOf, sentenceOriginalText, sentencePreviewParts, shorten } from "./card";
 import { uiIcon, type IconName } from "./icons";
-import { KIND_SOURCE_LABELS, suggestionKind, type SuggestionKind } from "../kinds";
+import { CLARITY_REWRITE_LABEL, KIND_SOURCE_LABELS, suggestionKind, type SuggestionKind } from "../kinds";
 import {
   diffPhraseWhitespace,
   diffSentenceWords,
@@ -28,6 +28,7 @@ export type SuggestionView = {
   origin?: string | null;
   candidates?: string[] | null;
   meaningChange?: boolean | null;
+  clarityRewrite?: boolean;
   sentenceGroup?: unknown;
   sentenceParts?: Array<{ kind: string; text: string }> | null;
   sentenceCorrected?: string | null;
@@ -105,6 +106,7 @@ export function viewKind(view: SuggestionView): SuggestionKind {
 
 /** "What to do" after the source word in the category line. */
 export function suggestionActionLabel(view: SuggestionView): string {
+  if (view.clarityRewrite) return CLARITY_REWRITE_LABEL;
   const kind = viewKind(view);
   if (kind === "learning") return "A word you are learning";
   const spacing = spacingLabel(view);
@@ -140,8 +142,8 @@ export function renderCategoryRow(view: SuggestionView): Element {
   const kind = viewKind(view);
   const row = el("p", "gs-cat");
   row.append(uiIcon(KIND_ICONS[kind], `gs-ic gs-kind-${kind}`));
-  row.append(el("span", "gs-cat-text", [KIND_SOURCE_LABELS[kind], suggestionActionLabel(view)].filter(Boolean).join(" · ")));
-  if (kind !== "learning" || offersChange(view)) {
+  row.append(el("span", "gs-cat-text", [view.clarityRewrite ? "" : KIND_SOURCE_LABELS[kind], suggestionActionLabel(view)].filter(Boolean).join(" · ")));
+  if (!view.clarityRewrite && (kind !== "learning" || offersChange(view))) {
     const why = view.sentenceGroup ? "One suggestion per sentence" : String(view.reason ?? "").trim();
     const info = el("span", "gs-infowrap");
     if (why) info.setAttribute("title", why);
@@ -304,7 +306,7 @@ function sentenceContext(view: SuggestionView): { before: string; after: string 
 function fillFragment(block: Element, view: SuggestionView): void {
   const original = String(view.original ?? "");
   const replacement = String(view.replacement ?? "");
-  if (viewKind(view) === "learning" && bare(original) === bare(replacement)) {
+  if (view.clarityRewrite || (viewKind(view) === "learning" && bare(original) === bare(replacement))) {
     block.append(el("ins", "", replacement || original));
     return;
   }
@@ -326,6 +328,7 @@ function fillFragment(block: Element, view: SuggestionView): void {
 
 /** The plain-words description of the fix, for screen readers. */
 export function fixedText(view: SuggestionView): string {
+  if (view.clarityRewrite) return String(view.replacement ?? "");
   const spacing = spacingLabel(view);
   if (spacing) return spacing;
   if (view.sentenceGroup) return String(view.sentenceCorrected ?? view.replacement ?? "");
@@ -436,6 +439,7 @@ export function renderSuggestionBody(view: SuggestionView, actions: SuggestionAc
   const nodes: Element[] = [renderCategoryRow(view)];
   if (hasFix(view)) nodes.push(renderFixBlock(view, actions));
   else nodes.push(el("p", "gs-reason", String(view.reason || "Review this text.")));
+  if (view.clarityRewrite && view.reason) nodes.push(el("p", "gs-reason", view.reason));
   if (view.checking === true) {
     const pending = el("p", "gs-status", "Checking…");
     pending.setAttribute("role", "status");

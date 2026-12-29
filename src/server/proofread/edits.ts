@@ -42,8 +42,8 @@ export type ProofreadMode = "check" | "verify";
 // - Improvements (style and expressions) are optional fragments located in the
 //   original sentence. They are dropped when they overlap an error fix.
 // - A rewrite is one "style" suggestion over a whole sentence. It may come with
-//   error fixes of the same sentence: the clients show the fixes first and the
-//   rewrite once they are decided (see mergeCheckSuggestions).
+//   error fixes of the same sentence; clients list the rewrite after them
+//   (see mergeCheckSuggestions).
 // - A word offer puts a word the learner is learning in place of their own
 //   words. It never touches an error fix, and a clearer sentence that already
 //   uses the word replaces it.
@@ -90,8 +90,9 @@ function resolveRewrites(sentences: Sentence[], rewrites: readonly RawRewrite[],
       original: sentence.text,
       replacement,
       reason: mine ? `${reason} It uses \u201c${mine.text}\u201d from My words.` : reason,
-      // Numbers, names and negation are the same (keepsMeaning).
-      meaningChange: false,
+      // The rewrite keeps the corrected meaning. A correction that changed
+      // the writer's meaning still requires an explicit decision here.
+      meaningChange: fixes.some((fix) => fix.meaningChange),
       meaning: null,
       ipa: null,
     }];

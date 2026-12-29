@@ -2302,6 +2302,46 @@ describe("window decisions and Undo", () => {
   }
   const ids = (h: ReturnType<typeof harness>) => (h.panel.model?.compactItems ?? []).map((item: Message) => item.id);
 
+  it("shows a whole rewrite beside a correction and undoes it without asking the model again", async () => {
+    const original = "Due to the fact that the parts was late, we did not start.";
+    const replacement = "The parts were late, so we did not start.";
+    const mistake = original.indexOf("was");
+    const h = harness({
+      geometryRects: true,
+      localSuggestions: (checked) => checked === original ? [
+        { id: "fix-was", category: "error", start: mistake, end: mistake + 3, original: "was", replacement: "were", reason: "Use a plural verb.", meaningChange: false },
+      ] : [],
+      handler: (message) => message.type === "check" && !message.cacheOnly ? {
+        ok: true, identity: { learnerId: "learner-a", origin: "https://gloss.test" },
+        textHash: "fixture-hash", contextToken: "fixture-context",
+        suggestions: [{ id: "rewrite", source: "ai", category: "style", start: 0, end: original.length,
+          original, replacement, reason: "Use a shorter reason clause.", meaningChange: false, meaning: null }],
+      } : undefined,
+    });
+    const input = h.field("");
+    h.change(input, original);
+    await h.advance(3_000);
+    h.panel.openRail();
+    await h.advance(16);
+    const rows = h.panel.model?.compactItems ?? [];
+    expect(rows.map((row: Message) => row.suggestion.category)).toEqual(["error", "style"]);
+    const rewrite = rows[1];
+    expect(rewrite.suggestion).toMatchObject({ clarityRewrite: true, replacement });
+    const checks = () => h.messages.filter((message) => message.type === "check" && !message.cacheOnly).length;
+    const sent = checks();
+    h.panel.handlers.onApply(rewrite.id);
+    await h.flush();
+    await h.advance(16);
+    expect(input.value).toBe(replacement);
+    expect(h.panel.model?.compactItems).toEqual([]);
+    expect(h.panel.model?.lastAction).toEqual({ kind: "fixed", count: 1 });
+    h.panel.handlers.onUndo();
+    await h.advance(400);
+    expect(input.value).toBe(original);
+    expect(h.panel.model?.compactItems.map((row: Message) => row.suggestion.category)).toEqual(["error", "style"]);
+    expect(checks()).toBe(sent);
+  });
+
   it("offers one Undo after an Accept and writes the original words back", async () => {
     const h = withFinding();
     const input = h.field(text);

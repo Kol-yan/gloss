@@ -1,7 +1,7 @@
 import { createHmac } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import type { Suggestion } from "../../shared/contracts";
-import { isSentenceRewrite } from "../../shared/writing/check-pipeline";
+import { isSentenceRewrite } from "../../shared/writing/text";
 import { normalizeText, plainSpaces, type Sentence } from "../../shared/writing/text";
 import { getDb, immediate } from "../db";
 import { RateLimitedError } from "../errors";

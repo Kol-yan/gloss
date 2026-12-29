@@ -10,7 +10,7 @@
 // Runtime imports are relative on purpose: the desktop Vite build has no "@/"
 // alias. Type-only imports are erased and may use it.
 import type { Suggestion } from "../contracts";
-import { canApply, plainSpaces, splitSentences, type Sentence } from "./text";
+import { canApply, isSentenceRewrite, plainSpaces, splitSentences, type Sentence } from "./text";
 import { checkLanguagesFromRevision, DEFAULT_CHECK_LANGUAGES, normalizeCheckLanguages } from "./check-languages";
 import { checkedText, leftOutLanguages, mayChange } from "./checked-text";
 import { keepsSecretsFromRevision, sentencesWithSecrets } from "./secrets";
@@ -123,18 +123,6 @@ const WORD = /[\p{L}\p{M}\p{N}]+(?:['’‐‑-][\p{L}\p{M}\p{N}]+)*/gu;
 /** One request to the proofreader. `text` is `sentences` joined by single spaces. */
 export type CheckBatch = { text: string; sentences: string[] };
 
-/**
- * A rewrite: AI wording that replaces its whole sentence. It is recognized by
- * its range, so it needs no field of its own in stored or older data.
- */
-export function isSentenceRewrite(
-  fix: Pick<Suggestion, "source" | "origin" | "category" | "start" | "end">,
-  sentence: Pick<Sentence, "start" | "end">,
-): boolean {
-  return fix.source === "ai" && fix.origin !== "learning" && fix.category === "style"
-    && fix.start === sentence.start && fix.end === sentence.end && fix.end > fix.start;
-}
-
 /** A model fix in document coordinates. `remoteId` is the id the model gave it. */
 export type CheckResult = { suggestion: Suggestion; remoteId: string; textHash?: string };
 
@@ -148,6 +136,7 @@ export type CheckRowTab = "checks" | "ai" | "learning";
  * end cover the sentence. Word rows are the plain suggestion.
  */
 export type CheckSuggestion = Suggestion & {
+  clarityRewrite?: true;
   sentenceGroup?: boolean;
   memberIds?: string[];
   sentenceStart?: number;
@@ -697,9 +686,8 @@ export function sentencesGone(batch: CheckBatch, ...texts: readonly string[]): n
  * - A local fix that is the same edit as a model fix is kept (it stays a local,
  *   bulk-safe fix) and the model copy is dropped.
  * - A local fix whose span disagrees with a model fix is dropped: the model wins.
- * - A sentence with a mistake shows the mistake only. Its advice (a clearer
- *   version, a word to learn) waits until the fix is accepted or dismissed, so
- *   the text we offer never keeps a mistake the person has not decided about.
+ * - A rewrite follows the corrections of its sentence. It already includes
+ *   those corrections. Only words to learn wait until the mistakes are settled.
  * - A correct sentence gets no other words for a part of it: the only advice is
  *   a clearer version of the whole sentence and the learner's own words.
  * - A model fix that only stops the comma of a short remark is dropped.
@@ -731,8 +719,11 @@ export function mergeCheckSuggestions(
   // Most texts hold corrections only; splitting a long one again costs time.
   const sentences = learning.length > 0 || !allModelFixes.every(isMistake) ? splitSentences(text) : [];
   const waiting = new Set(sentences.filter((sentence) => mistakes.some((mistake) => touchesWording(mistake, sentence))));
-  const modelFixes = allModelFixes.filter((fix) => isMistake(fix)
-    || sentences.some((sentence) => isSentenceRewrite(fix, sentence) && !waiting.has(sentence)));
+  const modelFixes = allModelFixes.filter(isMistake);
+  const rewrites = allModelFixes
+    .filter((fix) => sentences.some((sentence) => isSentenceRewrite(fix, sentence)))
+    .map((fix) => fix.meaningChange || !mistakes.some((mistake) => mistake.meaningChange && touchesWording(mistake, fix))
+      ? fix : { ...fix, meaningChange: true });
   const keptModel = new Set(modelFixes);
   const keptLocal: Suggestion[] = [];
   for (const local of localFixes) {
@@ -746,7 +737,9 @@ export function mergeCheckSuggestions(
   if (sentences.length === 0) return sortSuggestions(fixes);
   const words = pickWords(sentences, learning.filter((offer) =>
     ![...waiting].some((sentence) => sentence.start <= offer.start && offer.end <= sentence.end)));
-  return quietHints(sentences, sortSuggestions([...fixes, ...words]));
+  const rewriteSet = new Set(rewrites);
+  return quietHints(sentences, [...fixes, ...rewrites, ...words].sort((a, b) =>
+    reviewPosition(a, rewriteSet.has(a)) - reviewPosition(b, rewriteSet.has(b)) || byPosition(a, b)));
 }
 
 const wordCount = (text: string): number => text.match(/[\p{L}\p{N}]+(?:['’-][\p{L}\p{N}]+)*/gu)?.length ?? 0;
@@ -863,7 +856,19 @@ export function buildCheckRows(text: string, suggestions: readonly Suggestion[])
   for (const suggestion of valid) {
     if (!grouped.has(suggestion)) rows.push(wordRow(text, sentences, suggestion));
   }
-  return rows.sort((a, b) => byPosition(a.suggestion, b.suggestion));
+  return rows.sort((a, b) => {
+    const x = a.suggestion;
+    const y = b.suggestion;
+    return reviewPosition(x, x.clarityRewrite === true) - reviewPosition(y, y.clarityRewrite === true)
+      || byPosition(x, y);
+  });
+}
+
+// At a shared sentence boundary: finish its punctuation, show its rewrite,
+// then move on to the next sentence.
+function reviewPosition(fix: Suggestion, rewrite: boolean): number {
+  if (rewrite) return fix.end - 0.25;
+  return fix.start === fix.end ? fix.start - 0.5 : fix.start;
 }
 
 // What makes two sentences the same one: their text, with any kind of space
@@ -1091,7 +1096,9 @@ function wordRow(text: string, sentences: readonly Sentence[], s: Suggestion): C
     id: s.id,
     tab: tabFor(s),
     group: false,
-    suggestion: checkRowContext(text, s, sentences),
+    suggestion: sentence && isSentenceRewrite(s, sentence)
+      ? { ...s, clarityRewrite: true }
+      : checkRowContext(text, s, sentences),
     memberIds: [s.id],
     sentenceStart,
     sentenceEnd,
@@ -1173,7 +1180,10 @@ function mapOffset(position: number, edits: readonly AppliedEdit[], endBias = fa
   let delta = 0;
   for (const edit of edits) {
     if (position < edit.start) return position + delta;
-    if (position === edit.start) return position + delta;
+    if (position === edit.start) {
+      if (endBias && edit.start === edit.end) return position + delta + edit.replacement.length;
+      return position + delta;
+    }
     if (position < edit.end) return null;
     if (position === edit.end) {
       delta += edit.replacement.length - (edit.end - edit.start);
@@ -1213,7 +1223,11 @@ function rebaseFix(
   const start = source.start + fix.suggestion.start;
   const end = source.start + fix.suggestion.end;
   const rewrite = isSentenceRewrite({ ...fix.suggestion, start, end }, source);
-  if (rewrite && !edits.some((edit) => edit.start === start && edit.end === end)) {
+  // A whole-sentence write settles even an insertion at its boundary. A
+  // correction can also replace the entire sentence; keep its separate rewrite.
+  const wholeWrite = edits.find((edit) => edit.start === source.start && edit.end === source.end);
+  if (wholeWrite && (!rewrite || wholeWrite.replacement === fix.suggestion.replacement)) return null;
+  if (rewrite) {
     // Fixes inside the sentence were accepted. The rewrite was made from the
     // fixed sentence, so it still fits as long as that is one sentence.
     const span = mappedSentenceSpan(source, edits);

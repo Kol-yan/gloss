@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import { nextRailTab, railIndicators, tabForSuggestion } from "@/features/editor/rail-state";
 import { SuggestionRail } from "@/features/editor/suggestion-rail";
 import { createDoc, editorReducer } from "@/features/editor/editor-reducer";
+import { mergeCheckSuggestions } from "@/shared/writing/check-pipeline";
 import { matchExpressions, unassistedMatches } from "@/lib/expression-matches";
 import type { Expression, Suggestion } from "@/shared/contracts";
 
@@ -41,6 +42,22 @@ describe("rail tabs", () => {
     expect(html).not.toContain('data-suggestion-id="ai"');
     expect(html.match(/href="\/practice"/g)).toHaveLength(1);
     expect(html).not.toContain("Start practice");
+  });
+
+  it("shows a rewrite after its corrections in the editor's Checks and AI lists", () => {
+    const text = "The result are fine in every respect.";
+    const correction = { ...local, start: 11, end: 14, original: "are", replacement: "is" };
+    const rewrite: Suggestion = { ...ai, id: "clarity", category: "style", start: 0, end: text.length,
+      original: text, replacement: "The result is entirely satisfactory.", reason: "Use simpler wording." };
+    const suggestions = mergeCheckSuggestions(text, [correction], [rewrite]);
+    for (const activeTab of ["checks", "ai"] as const) {
+      const html = rail({ text, suggestions, activeTab });
+      expect([...html.matchAll(/data-suggestion-id="([^"]+)"/g)].map((match) => match[1])).toEqual(["local", "clarity"]);
+      expect(html).toContain("Rewrite for clarity");
+      expect(html).toContain(rewrite.replacement);
+      expect(html).toContain(rewrite.reason);
+      expect(html).toContain('data-tab-indicator="ai"');
+    }
   });
   it("supports arrow, Home and End keyboard navigation without resetting on new data", () => {
     expect(nextRailTab("checks", "ArrowLeft")).toBe("learning");

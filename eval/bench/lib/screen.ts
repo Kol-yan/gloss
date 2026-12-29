@@ -1,7 +1,7 @@
 // What a person sees of a model's answer. The app runs every answer through the
-// check on the device before it shows any of it: advice waits while its sentence
-// has a mistake, advice with a mistake in it is fixed or dropped, and a sentence
-// that is fine gets no synonyms. The bench runs the same shared code.
+// check on the device before it shows any of it: words to learn wait while the
+// sentence has a mistake, and a rewrite with a mistake is fixed or dropped.
+// The bench runs the same shared code.
 import { build } from "esbuild";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";

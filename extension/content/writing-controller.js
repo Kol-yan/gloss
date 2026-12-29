@@ -2026,7 +2026,8 @@
         suggestion: suggestions[index], rects,
         kind: suggestions[index].checking ? "waiting" : G.suggestionKind(suggestions[index]),
       }))
-      .filter((mark) => mark.rects?.length);
+      .filter((mark) => mark.rects?.length)
+      .sort((a, b) => Number(b.kind === "correction") - Number(a.kind === "correction"));
   }
 
   // True once the extension was reloaded or removed under this page.
@@ -2059,7 +2060,9 @@
         continue;
       }
       state.marks = enabled ? measureState(state) : [];
-      ui.setLines(state, state.marks.flatMap((mark) => mark.rects.map((rect) => ({ rect, kind: mark.kind }))));
+      // Paint the red fix over the blue sentence where they intersect.
+      const paintOrder = [...state.marks].sort((a, b) => Number(a.kind === "correction") - Number(b.kind === "correction"));
+      ui.setLines(state, paintOrder.flatMap((mark) => mark.rects.map((rect) => ({ rect, kind: mark.kind }))));
       ui.setOwnUseMarks?.(state, enabled ? measureOwnUseMarks(state) : []);
     }
     if (applyCard && !applyCard.state.marks.some((mark) => applyCard.suggestion.sentenceGroup

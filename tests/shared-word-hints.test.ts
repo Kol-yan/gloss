@@ -90,11 +90,11 @@ describe("a calm letter of eight sentences", () => {
 
   it("shows every mistake and three hints, one per sentence; the rest waits in the list", () => {
     const shown = merge(letter, model);
-    expect(loud(shown)).toEqual(["were late", "The installation needs a later date.", "I think the new plan is good.", "Last month brought much higher costs."]);
+    expect(loud(shown)).toEqual(["were late", "The parts were late, so we did not start.", "The installation needs a later date.", "I think the new plan is good."]);
     const hints = shown.filter((item) => item.category !== "error" && !item.quiet);
     expect(hints).toHaveLength(MAX_HINTS_PER_SCREEN);
     expect(new Set(hints.map(sentenceOf)).size).toBe(hints.length);
-    expect(texts(shown.filter((item) => item.quiet))).toEqual(["postpone the installation", "reluctant"]);
+    expect(texts(shown.filter((item) => item.quiet))).toEqual(["postpone the installation", "reluctant", "Last month brought much higher costs."]);
     expect(buildCheckRows(letter, shown)).toHaveLength(shown.length);
   });
 

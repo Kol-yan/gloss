@@ -247,6 +247,7 @@ export const SUGGESTION_UI_CSS = [
   ".gs-row-body { display: flex; flex-direction: column; flex: 1; min-width: 0; }",
   ".gs-row-label { font-size: 12px; color: var(--gs-muted); }",
   ".gs-row-text { min-width: 0; overflow: hidden; color: var(--gs-ink); font-size: 14px; white-space: nowrap; text-overflow: ellipsis; }",
+  ".gs-row-text.gs-rewrite-text { white-space: normal; overflow-wrap: anywhere; }",
   ".gs-section { display: flex; flex-direction: column; gap: 6px; padding-top: 10px; border-top: 1px solid var(--gs-hair); font-size: 12px; color: var(--gs-muted); }",
   ".gs-section-title { margin: 0; font-size: 12px; font-weight: 700; color: var(--gs-ink); }",
   ".gs-section-row { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; min-width: 0; }",

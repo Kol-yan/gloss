@@ -87,17 +87,17 @@ describe("a clearer version of a sentence in a browser field", () => {
     expect(input.value).toBe(flawed.replace("parts was", "parts"));
   });
 
-  it("waits for a correction of the same sentence, and shows once that is dismissed", async () => {
+  it("keeps the rewrite in the list when a correction is dismissed and restored", async () => {
     const wrong = HEAVY.replace("parts", "partz");
     const { h, rows, type } = page({ misspelled: "partz", model: [{ ...REWRITE, original: wrong }] });
     await type(wrong);
-    expect(rows()).toEqual(["parts"]);
+    expect(rows()).toEqual(["parts", CLEAR]);
     h.panel.handlers.onDismiss("local-typo");
     await h.advance(50);
     expect(rows()).toEqual([CLEAR]);
     h.panel.handlers.onUndo();
     await h.advance(50);
-    expect(rows()).toEqual(["parts"]);
+    expect(rows()).toEqual(["parts", CLEAR]);
     expect(paid(h)).toHaveLength(1);
   });
 

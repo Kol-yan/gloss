@@ -210,8 +210,7 @@ export function EditorScreen({
   const doc = useMemo(() => {
     const { text, suggestions } = held;
     const cloud = suggestions.filter((s) => s.source === "ai");
-    const ready = advice ? advice.review(text, cloud, dictionaryWords)
-      .filter((s) => cloud.some((raw) => raw.id === s.id && raw.replacement === s.replacement)) : cloud;
+    const ready = advice ? advice.review(text, cloud, dictionaryWords) : cloud;
     return { ...held, suggestions: mergeCheckSuggestions(text, suggestions.filter((s) => s.source === "local"), ready, undefined, dictionaryWords) };
     // adviceSeen changes when the device check of a piece of advice is done.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -711,7 +710,10 @@ export function EditorScreen({
     const suggestion = replacement === undefined ? found : { ...found, replacement };
     autoCheckRef.current?.disarm();
     const applicable = canApply(doc.text, suggestion);
-    dispatch({ type: "apply", id, ...(replacement === undefined ? {} : { replacement }) });
+    const raw = held.suggestions.find((item) => item.id === id);
+    const verifiedRewrite = replacement === undefined && raw?.replacement !== suggestion.replacement
+      ? suggestion.replacement : undefined;
+    dispatch({ type: "apply", id, replacement, verifiedRewrite });
     if (applicable) {
       const fixed = doc.text.slice(0, suggestion.start) + suggestion.replacement + doc.text.slice(suggestion.end);
       const derived = autoCheckRef.current?.recordApplied(doc.text, fixed, [

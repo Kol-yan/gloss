@@ -2,7 +2,7 @@
 // and the undo stack for applied suggestions. No React in here so the rules
 // (stale suggestions disappear, ranges follow edits, undo never loses typing)
 // can be tested directly.
-import { applyRange, canApply, splitSentences } from "./text";
+import { applyRange, canApply, isSentenceRewrite, splitSentences } from "./text";
 import type { Suggestion, SuggestionSource } from "@/shared/contracts";
 import type { RecheckSentences, SentenceRange } from "./types";
 import { respectDictionary } from "./dictionary";
@@ -61,7 +61,7 @@ export type EditorDoc = {
 export type EditorAction =
   | { type: "edit"; text: string; assisted?: WritingRange }
   | { type: "replace"; text: string }
-  | { type: "apply"; id: string; replacement?: string }
+  | { type: "apply"; id: string; replacement?: string; verifiedRewrite?: string }
   // Applies every safe fix (see planSafeFixes) as one step that one undo reverts.
   | { type: "applySafe" }
   | { type: "dismiss"; id: string }
@@ -275,13 +275,38 @@ function step(doc: EditorDoc, action: EditorAction): EditorDoc {
       if (!found) return doc;
       if (action.replacement !== undefined
         && (found.source !== "local" || !found.candidates?.includes(action.replacement))) return doc;
-      const target = action.replacement === undefined ? found : { ...found, replacement: action.replacement };
+      const split = () => splitSentences(doc.text);
+      const rewrite = found.category === "style" && split().some((sentence) => isSentenceRewrite(found, sentence));
+      if (action.verifiedRewrite !== undefined && !rewrite) return doc;
+      const replacement = action.verifiedRewrite ?? action.replacement;
+      const target = replacement === undefined ? found : { ...found, replacement };
       const next = applyRange(doc.text, target);
       if (next === null) {
         return { ...doc, suggestions: doc.suggestions.filter((s) => s.id !== action.id) };
       }
       // Anything overlapping the replaced words describes text that no longer exists.
-      const others = doc.suggestions.filter((s) => s.id !== target.id && (s.end <= target.start || s.start >= target.end));
+      const others = doc.suggestions.filter((s) => {
+        if (s.id === target.id) return false;
+        if (rewrite && s.category === "error" && s.start === s.end
+          && (s.start === target.start || s.start === target.end)) return false;
+        return s.end <= target.start || s.start >= target.end;
+      });
+      const suggestions = shiftAfterApply(target, next, others);
+      if (target.category === "error") {
+        const covering = doc.suggestions.filter((candidate) =>
+          candidate.category === "style" && candidate.start <= target.start && candidate.end >= target.end);
+        const previous = covering.length ? split() : [];
+        const updatedSentences = covering.length ? splitSentences(next) : [];
+        for (const candidate of covering) {
+          if (!previous.some((sentence) => isSentenceRewrite(candidate, sentence))) continue;
+          const end = candidate.end + target.replacement.length - target.original.length;
+          const updated = updatedSentences.find((sentence) => sentence.start === candidate.start && sentence.end === end);
+          if (!updated) continue;
+          const at = suggestions.findIndex((item) => item.id === candidate.id);
+          if (at >= 0) suggestions.splice(at, 1);
+          if (updated.text !== candidate.replacement) suggestions.push({ ...candidate, end, original: updated.text });
+        }
+      }
       const entry: UndoEntry = {
         before: { text: doc.text, suggestions: doc.suggestions },
         after: next,
@@ -292,7 +317,7 @@ function step(doc: EditorDoc, action: EditorAction): EditorDoc {
         text: next,
         assisted: [...moveAssistedRanges(doc.text, next, doc.assisted),
           ...(target.replacement ? [{ start: target.start, end: target.start + target.replacement.length }] : [])],
-        suggestions: shiftAfterApply(target, next, others),
+        suggestions,
         undo: [...doc.undo, entry].slice(-MAX_UNDO),
         applied:
           target.source === "ai"

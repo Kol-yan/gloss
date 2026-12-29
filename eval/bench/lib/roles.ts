@@ -126,7 +126,7 @@ const rewrite: RoleAdapter<"rewrite"> = {
     const wording = suggestions.filter((suggestion) => suggestion.category !== "error");
     const whole = wording.find((suggestion) => suggestion.original === item.text);
     const taken = whole ? [whole] : wording;
-    // A clearer version stays back while its sentence has an open correction.
+    // Detect a rewrite that would only become visible after dismissing a fix.
     const waits = !whole && suggestions.length > wording.length
       && (await onScreen(item.text, resolved, (suggestion) => suggestion.category === "error"))
         .some((suggestion) => suggestion.original === item.text);

@@ -1,9 +1,20 @@
+import type { Suggestion } from "../contracts";
+
 // Text helpers shared by the editor and the server. All ranges are UTF-16
 // indices (plain JavaScript string indices) into text produced by
 // normalizeText, so client and server always address the same characters.
 
 export function normalizeText(text: string): string {
   return text.normalize("NFC").replace(/\r\n?/g, "\n");
+}
+
+/** Whole-sentence AI wording is a rewrite, including in older answers. */
+export function isSentenceRewrite(
+  fix: Pick<Suggestion, "source" | "origin" | "category" | "start" | "end">,
+  sentence: { start: number; end: number },
+): boolean {
+  return fix.source === "ai" && fix.origin !== "learning" && fix.category === "style"
+    && fix.start === sentence.start && fix.end === sentence.end && fix.end > fix.start;
 }
 
 const OTHER_SPACES = /[\u00a0\u2000-\u200a\u202f\u205f\u3000]/gu;

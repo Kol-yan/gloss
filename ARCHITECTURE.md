@@ -393,18 +393,18 @@ only. The model starts from the corrected sentence, and
 `src/server/proofread/rewrites.ts` drops a rewrite that changes numbers, names,
 negation, strength ("must", "should", "may"), doubt, politeness, people, time or
 a link, or that differs by a word or two only. When in doubt it is dropped.
-Clients recognize a rewrite by its range (`isSentenceRewrite`). A correction
-goes first: `mergeCheckSuggestions` holds the rewrite and the words to learn of
-a sentence back while it has a mistake. Other words for a part of a correct
-sentence are not shown at all. Before a client shows a rewrite, `AdviceCheck`
+Clients recognize a rewrite by its range (`isSentenceRewrite`). In the list,
+`mergeCheckSuggestions` keeps the rewrite after the corrections of its sentence.
+Words to learn wait while the sentence has a mistake. Other words for a part of
+a correct sentence are not shown. Before a client shows a rewrite, `AdviceCheck`
 (`src/shared/writing/advice-check.ts`) runs its text through the check on the
 device: a mistake in it is fixed or the rewrite stays hidden, also for an answer
 that was stored earlier. Which findings of the device check are mistakes and
 which are advice is decided in one place, `src/shared/writing/local-lint.ts`.
-Only mistakes make the red number of the field badge. After the corrections are
-accepted, `derive` moves the rewrite onto the corrected sentence without a
-request; after they are dismissed it shows as it is. Dismissing a rewrite hides
-every later rewrite of that exact sentence.
+Only mistakes make the red number of the field badge. Accepting a rewrite
+replaces the whole sentence in one step. Accepting a correction keeps the
+separate rewrite: `derive` moves it onto the updated sentence without a
+request. Dismissing a rewrite hides every later rewrite of that exact sentence.
 
 A "verify" mode (a server option for re-checking corrected text; no API route
 uses it yet) reports errors only: a sentence that comes back unchanged has no

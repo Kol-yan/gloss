@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { CloseIcon, UndoIcon } from "@/components/ui/icons";
 import { VocabularyPronunciation } from "@/components/vocabulary-pronunciation";
 import type { Expression, Suggestion } from "@/shared/contracts";
+import { isSentenceRewrite, splitSentences } from "@/shared/writing/text";
 import type { SentenceFlag } from "./sentence-detect";
 import { SentenceFlagCard, type SentenceJobState } from "./sentence-flag-card";
 import { SuggestionCard } from "./suggestion-card";
@@ -72,7 +73,16 @@ export function SuggestionRail({
   const tabsRef = useRef<HTMLDivElement>(null);
   const panelId = useId();
   const counts = railIndicators(suggestions, flags.length, learningExpressions.length + (slot ? 1 : 0));
-  const visible = suggestions.filter((suggestion) => tabForSuggestion(suggestion) === activeTab);
+  const sentences = splitSentences(text);
+  const rewrites = suggestions.filter((suggestion) => sentences.some((sentence) => isSentenceRewrite(suggestion, sentence)));
+  const rewriteIds = new Set(rewrites.map(({ id }) => id));
+  const visible = suggestions.filter((suggestion) => {
+    if (tabForSuggestion(suggestion) === activeTab) return true;
+    if (activeTab === "learning") return false;
+    if (rewriteIds.has(suggestion.id)) return true;
+    return suggestion.category === "error" && suggestion.origin !== "learning"
+      && rewrites.some((rewrite) => rewrite.start <= suggestion.start && suggestion.end <= rewrite.end);
+  });
   const aiBusy = Object.values(jobs).includes("analyzing");
   const busy = activeTab === "learning" ? learningStatus === "pending" : activeTab === "ai" && aiBusy;
 
@@ -162,7 +172,7 @@ export function SuggestionRail({
           </>
         ) : null}
         {visible.length ? <ul className="flex flex-col gap-2">{visible.map((suggestion) => (
-          <SuggestionCard key={suggestion.id} compact suggestion={suggestion} text={text} active={activeId === suggestion.id}
+          <SuggestionCard key={suggestion.id} compact clarityRewrite={rewriteIds.has(suggestion.id)} suggestion={suggestion} text={text} active={activeId === suggestion.id}
             onActivate={onActivate} onDeactivate={onDeactivate} onFocusCard={onFocusCard} onApply={onApply} onDismiss={onDismiss} onAddToDictionary={onAddToDictionary} />
         ))}</ul> : !busy && !(activeTab === "learning" && (slot || learningExpressions.length || learningListFailed)) && !(activeTab === "ai" && flags.length) && !(activeTab !== "learning" && languageNote) ? (
           <p className="py-5 text-center text-sm leading-relaxed text-ink-muted">{empty}</p>

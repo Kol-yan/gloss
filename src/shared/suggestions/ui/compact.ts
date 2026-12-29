@@ -3,6 +3,8 @@
 // compact window) only place the rendered view; the index math lives in the
 // shared view model so both hosts step through rows the same way.
 
+import { firstIndexOfKind, type KindSource } from "../kinds";
+
 export const COULD_NOT_CHANGE = "Couldn't change the text here";
 export const COPY_FIX = "Copy fix";
 
@@ -64,8 +66,14 @@ function button(className: string, text: string, label: string, onClick: () => v
 
 /** Keeps the selected sentence across model updates: the same id stays
  * selected at its new position; otherwise the previous index clamps. */
-export function compactIndexFor(items: Array<{ id: string }>, previousId: string | null, previousIndex: number): number {
+export function compactIndexFor(
+  items: Array<{ id: string } & KindSource>, previousId: string | null, previousIndex: number,
+): number {
   if (!items.length) return 0;
+  if (previousId === null && previousIndex === 0) {
+    const firstCorrection = firstIndexOfKind(items, "correction");
+    if (firstCorrection >= 0) return firstCorrection;
+  }
   if (previousId !== null) {
     const at = items.findIndex((item) => item.id === previousId);
     if (at >= 0) return at;

@@ -300,10 +300,12 @@ function listRow(item: WindowItem, position: string, onSelect: () => void): Elem
   });
   const body = el("span", "gs-row-body");
   body.append(el("span", "gs-row-label", suggestionActionLabel(item)));
-  const subject = suggestionSubject(item);
-  const line = el("span", "gs-row-text", shorten(subject, 120));
+  const subject = item.clarityRewrite ? String(item.replacement ?? "") : suggestionSubject(item);
+  const line = el("span", item.clarityRewrite ? "gs-row-text gs-rewrite-text" : "gs-row-text",
+    item.clarityRewrite ? subject : shorten(subject, 120));
   if (subject) line.setAttribute("title", subject);
   body.append(line);
+  if (item.clarityRewrite && item.reason) body.append(el("span", "gs-reason", item.reason));
   row.append(uiIcon(KIND_ICONS[kind], `gs-ic gs-kind-${kind}`), body);
   return row;
 }

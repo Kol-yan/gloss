@@ -22,6 +22,7 @@ import {
   type MacCompactModel,
 } from "./window-model";
 import { addWord } from "./add-word";
+import { firstIndexOfKind } from "../../src/shared/suggestions/kinds";
 import type { Send } from "./card-view";
 
 /** How long the Fixed / Dismissed line stays when nothing else happens. */
@@ -193,6 +194,7 @@ export function createCompactWindow(env: CompactEnv): CompactWindow {
   function draw(): void {
     if (!model) return;
     const items = toWindowItems(model.items);
+    if (selectedId === null) index = Math.max(0, firstIndexOfKind(items, "correction"));
     index = selectedIndex(items, selectedId, index);
     selectedId = items[index]?.id ?? null;
     const focused = focusedControl(env.host);

@@ -53,9 +53,11 @@ async function shown(text: string, model: Suggestion[], options: { dismissed?: (
 describe("the text of Dec 25", () => {
   const FLAWED = "I'd like to discuss about our plans for the summer.";
 
-  it("shows the mistakes, red and first, and no advice in their sentences", async () => {
+  it("shows mistakes first and the clean rewrite after the corrections", async () => {
     const { list } = await shown(TEXT, [advice(TEXT, LAST, FLAWED)]);
-    expect(list.map((item) => [item.category, item.original])).toEqual([["error", "buyed"], ["error", "discuss about"]]);
+    expect(list.map((item) => [item.category, item.original])).toEqual([
+      ["error", "buyed"], ["error", "discuss about"], ["style", LAST],
+    ]);
   });
 
   it("never shows a green text with the mistake in it, not from a stored answer either", async () => {
@@ -64,7 +66,7 @@ describe("the text of Dec 25", () => {
     const session = new SentenceCheckSession();
     session.complete(session.takeMemory(heavy)!, [advice(heavy, heavy, flawed)], "stored");
     const stored = session.results(heavy).map((item) => item.suggestion);
-    expect((await shown(heavy, stored)).advice).toEqual([]);
+    expect((await shown(heavy, stored)).advice).toEqual(["I want us to discuss our summer plans soon."]);
     // The person says "discuss about" is fine: the advice is still clean.
     const { early, advice: later } = await shown(heavy, stored, { dismissed: (item) => item.source === "local" });
     expect(early).toEqual([]);

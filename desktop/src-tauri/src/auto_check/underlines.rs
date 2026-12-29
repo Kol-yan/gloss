@@ -280,7 +280,7 @@ fn bounding_box(lines: &[Line]) -> Option<Rect> {
 
 /// The underlined word under a point on screen.
 pub fn hit_test(layout: &Layout, x: f64, y: f64) -> Option<&Line> {
-    layout.lines.iter().find(|line| word_contains(line.word, x, y))
+    layout.lines.iter().filter(|line| word_contains(line.word, x, y)).min_by_key(|line| line.tone != Tone::Error)
 }
 
 pub fn word_contains(word: Rect, x: f64, y: f64) -> bool {

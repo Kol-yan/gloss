@@ -3991,7 +3991,19 @@ impl Reader {
                     })
                     .collect();
                 applied_edits.sort_by_key(|edit| edit.start);
-                self.suggestions = after_edit::shift_after_write(&before, &after, &self.suggestions, &pending.indices);
+                let mut settled = pending.indices;
+                if let Some(index) = refused_index
+                    && let Some(row) = self.resolved_rows().into_iter().find(|row| row.members.contains(&index))
+                    && row.row.suggestion["clarityRewrite"].as_bool() == Some(true)
+                {
+                    settled.extend(
+                        self.suggestions
+                            .iter()
+                            .enumerate()
+                            .filter_map(|(index, fix)| (row.start <= fix.start && fix.end <= row.end).then_some(index)),
+                    );
+                }
+                self.suggestions = after_edit::shift_after_write(&before, &after, &self.suggestions, &settled);
                 if let Some(current) = self.field.as_mut() {
                     current.value = text.clone();
                 }

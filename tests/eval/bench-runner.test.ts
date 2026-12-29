@@ -114,11 +114,11 @@ describe("the rewrite role", () => {
     expect(await ADAPTERS.rewrite.judge(good, JSON.stringify(swap))).toMatchObject({ valid: true, score: { shown: "none" } });
   });
 
-  it("counts a clearer version that waits behind a correction apart from one shown at once", async () => {
+  it("counts a clearer version that is shown beside a correction", async () => {
     const item = (await loadDataset("rewrite")).find((entry) => entry.id === "heavy-01")!;
     const answer = { corrections: [{ sentence_index: 0, corrected: item.text.replace("planned for", "planned on"), changes: [] }],
       rewrites: [{ sentence_index: 0, rewritten: item.reference, reason: "Too long." }], improvements: [] };
-    expect(await ADAPTERS.rewrite.judge(item, JSON.stringify(answer))).toMatchObject({ score: { shown: "none", waits: true, falseErrors: 1, refused: [] } });
+    expect(await ADAPTERS.rewrite.judge(item, JSON.stringify(answer))).toMatchObject({ score: { shown: "rewrite", waits: false, falseErrors: 1, refused: [] } });
   });
 
   it("judges recorded answers again without a call", async () => {
