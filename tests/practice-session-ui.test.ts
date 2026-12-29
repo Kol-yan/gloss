@@ -338,7 +338,7 @@ describe("practice session UI", () => {
       "cloze", "meaning-recognition", "definition-match", "collocation-fill", "meaning-to-word", "meaning-to-word-hint", "define-in-own-words", "use-in-sentence", "voice-final",
       "context-recall", "example-completion",
       "hint-1", "hint-2", "hint-3", "review", "new-word", "reactions-open", "familiarity", "model-feedback", "loading",
-      "word-of-day", "quota-answer", "quota-error", "sparse-answer", "round-wait", "hidden-word",
+      "word-of-day", "unchecked-answer", "sparse-answer", "round-wait", "hidden-word",
       "resume-hints",
     ];
     for (const name of names) expect(renderFixture(name)).not.toBe("");
@@ -369,18 +369,6 @@ describe("practice session UI", () => {
     expect(result.data.exercise).toMatchObject({ answerMode: "typed", rung: 4 });
     expect(result.data.exercise.taskType).toBe(name === "context-recall" ? "context_recall" : "example_completion");
     expect(result.data.exercise.options).toBeNull();
-  });
-
-  it("tells the learner today's free checks are over when answer POST fails with quota_exceeded", async () => {
-    // Regression: submitAnswer showed "try again in a moment" for quota_exceeded
-    // instead of saying today's free checks are over, while keeping the answer.
-    const notice = noticeForAnswerFailure({
-      ok: false,
-      code: "quota_exceeded",
-      message: "Today's free demo is used up.",
-    });
-    expect(notice).toBe("Today's free checks are used up. Your answer wasn't checked.");
-    expect(notice).not.toContain("try again in a moment");
   });
 
   it("sends a learner whose keys live on the server to the Mac app, never to a key form", () => {
@@ -436,23 +424,20 @@ describe("practice session UI", () => {
     expect(renderFixture("review")).not.toContain("wasn&#x27;t graded");
   });
 
-  it("keeps quota-ungraded answer text neutral and complete", () => {
-    const quotaError = renderFixture("quota-error");
-    expect(quotaError).toContain("Today&#x27;s free checks are used up.");
-    expect(quotaError).not.toContain("try again in a moment");
-    const quotaAnswer = renderFixture("quota-answer");
-    expect(quotaAnswer).toContain("Today&#x27;s free checks are used up. Your answer wasn&#x27;t checked.");
-    expect(quotaAnswer).toContain("Not checked");
-    expect(quotaAnswer).toContain("Try again");
-    expect(quotaAnswer).toContain('data-severity="warn"');
-    expect(quotaAnswer).not.toContain(">Review</p>");
-    expect(quotaAnswer).not.toContain("___");
-    expect(quotaAnswer).not.toContain("wasn&#x27;t graded");
+  it("keeps the text of an unchecked answer neutral and complete", () => {
+    const unchecked = renderFixture("unchecked-answer");
+    expect(unchecked).toContain("We could not check this response just now.");
+    expect(unchecked).toContain("Not checked");
+    expect(unchecked).toContain("Try again");
+    expect(unchecked).toContain('data-severity="warn"');
+    expect(unchecked).not.toContain(">Review</p>");
+    expect(unchecked).not.toContain("___");
+    expect(unchecked).not.toContain("wasn&#x27;t graded");
     expect(renderFixture("sparse-answer")).not.toContain("Example");
   });
 
   it("says nothing about the review schedule of an unchecked answer", () => {
-    const html = renderFixture("quota-answer");
+    const html = renderFixture("unchecked-answer");
     expect(html).toContain("Not checked");
     expect(html).not.toContain("schedule");
   });

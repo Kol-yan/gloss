@@ -27,7 +27,6 @@ export type StatusProblem =
   | { kind: "key_missing"; provider?: string | null }
   | { kind: "offline"; reason?: string }
   | { kind: "not_checked" }
-  | { kind: "quota" }
   | { kind: "microphone" }
   | { kind: "no_model" }
   | { kind: "signed_out" }
@@ -182,14 +181,6 @@ export function statusLineFor(problem: StatusProblem, nowMs: number = Date.now()
         text: "Not checked",
         action: { id: "retry", label: "Try again" },
         reason: "AI could not check this answer, so it was not counted.",
-        autoHideMs: null,
-      };
-    case "quota":
-      return {
-        severity: "warn",
-        text: "Checks used up",
-        action: null,
-        reason: "Today's free checks are used up. They start again tomorrow.",
         autoHideMs: null,
       };
     case "signed_out":

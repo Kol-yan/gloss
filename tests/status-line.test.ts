@@ -29,7 +29,6 @@ const ALL: StatusProblem[] = [
   { kind: "key_missing", provider: "OpenRouter" },
   { kind: "offline" },
   { kind: "not_checked" },
-  { kind: "quota" },
   { kind: "microphone" },
   { kind: "no_model" },
   { kind: "copy_failed" },

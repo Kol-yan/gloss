@@ -72,7 +72,6 @@ describe("persistent writing reuse", () => {
     const hit = await proofread(learner, { requestId: hitId, text: movedText }, { client: "web" });
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(hit.suggestions[0].id).not.toBe(second.suggestions[0].id);
-    expect(hit.quota.used).toBe(second.quota.used);
     expect(db().prepare("SELECT 1 FROM usage_reservations WHERE request_id = ?").get(hitId)).toBeUndefined();
     expect(db().prepare("SELECT cached_sentences, sent_sentences FROM check_runs WHERE request_id = ?").get(hitId))
       .toEqual({ cached_sentences: 2, sent_sentences: 0 });

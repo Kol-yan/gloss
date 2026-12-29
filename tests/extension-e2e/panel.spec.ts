@@ -1255,7 +1255,7 @@ async function installThirdPersonPairFixture(instance: Harness, includeSimpleSub
 }
 
 
-test("shows one plain message on Learning when the daily check allowance is used up", async () => {
+test("shows one plain message on Learning when cloud checks are switched off", async () => {
   const instance = await startPanelHarness("diagnostic", GRAMMAR_PAGE(700), undefined, {
     viewport: { width: 1280, height: 800 },
   });
@@ -1263,7 +1263,7 @@ test("shows one plain message on Learning when the daily check allowance is used
   responder = (request) => {
     if (request.path === "/api/words/today") return { body: { day: "2026-12-23", words: [{ id: "saved-notes", text: "notes", reason: "A word for today.", usedToday: false }], ownWords: [{ id: "saved-notes", text: "notes" }] } };
     return request.path === "/api/proofread" && !isMemoryOnlyProofread(request)
-      ? { status: 429, body: { error: { code: "quota_exceeded", message: "RAW SERVER DETAIL" } } }
+      ? { status: 503, body: { error: { code: "ai_disabled", message: "RAW SERVER DETAIL" } } }
       : undefined;
   };
   const page = instance.page;
@@ -1276,8 +1276,7 @@ test("shows one plain message on Learning when the daily check allowance is used
   await openPanel(page, "#grammar");
   const dialog = page.getByRole("dialog", { name: "Writing suggestions" });
   await expect.poll(() => countProofread(false), { timeout: 30_000 }).toBeGreaterThan(0);
-  await expect(dialog).toContainText("Checks used up", { timeout: 15_000 });
-  await expect(page.getByRole("button", { name: /^Why: Today's free checks are used up/ })).toHaveCount(1);
+  await expect(dialog).toContainText("AI paused", { timeout: 15_000 });
   await expect(dialog).not.toContainText("RAW SERVER DETAIL");
   const calls = countProofread(false);
   await page.getByRole("button", { name: "Close writing suggestions" }).click();
@@ -1286,9 +1285,9 @@ test("shows one plain message on Learning when the daily check allowance is used
   await page.clock.fastForward(1500);
   expect(countProofread(false)).toBe(calls);
   expect(countRequests("/api/learning")).toBe(0);
-  await expect(dialog).toContainText("Checks used up");
+  await expect(dialog).toContainText("AI paused");
   await page.setViewportSize({ width: 390, height: 844 });
-  await expect(dialog).toContainText("Checks used up");
+  await expect(dialog).toContainText("AI paused");
   expectNoExternalRequests(instance);
 });
 

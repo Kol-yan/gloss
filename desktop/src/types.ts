@@ -7,12 +7,6 @@ export type Permission = "granted" | "partial" | "missing" | "notRequired";
 /** Microphone access as the system reports it; "notAsked" until the first dictation. */
 export type MicrophoneAccess = Exclude<Permission, "partial"> | "notAsked";
 
-export interface QuotaState {
-  used: number;
-  limit: number;
-  unlimited?: boolean;
-}
-
 export interface Settings {
   serverUrl: string;
   checkShortcut: string;
@@ -34,8 +28,6 @@ export interface Account {
   displayName: string | null;
   accessMode: string | null;
   aiEnabled: boolean | null;
-  checks: QuotaState | null;
-  dictationSeconds: QuotaState | null;
   notice: string | null;
   remembered: boolean;
   shortcutPressed: boolean;
@@ -97,9 +89,5 @@ export type PanelAction = "openSettings" | "grantAccessibility" | "openMicrophon
 export type PanelView =
   | { phase: "idle" }
   | { phase: "checking"; preview: string }
-  | { phase: "ready"; text: string; suggestions: Suggestion[]; quota: QuotaState | null; heldBack?: boolean }
+  | { phase: "ready"; text: string; suggestions: Suggestion[]; heldBack?: boolean }
   | { phase: "notice"; title: string; detail: string; action: PanelAction | null };
-
-export function remaining(quota: QuotaState | null): number | null {
-  return quota && !quota.unlimited ? Math.max(0, Math.floor(quota.limit - quota.used)) : null;
-}

@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { isAiOff as isAiOffClient, isQuota as isQuotaClient, isUnauthorized as isUnauthorizedClient } from "@/features/api/client";
+import { isAiOff as isAiOffClient, isUnauthorized as isUnauthorizedClient } from "@/features/api/client";
 import { ProviderPauseNotice } from "@/features/editor/provider-pause-notice";
 import type { ApiResult } from "@/features/api/client";
 import type { DictationResponse } from "@/shared/contracts";
@@ -28,7 +28,6 @@ function getDictateSpeech() {
     "dictate",
     "isUnauthorized",
     "getMe",
-    "isQuota",
     "isAiOff",
     "setProviderPause",
     js,
@@ -36,7 +35,6 @@ function getDictateSpeech() {
     dictate: () => Promise<ApiResult<DictationResponse>>,
     isUnauthorized: typeof isUnauthorizedClient,
     getMe: () => void,
-    isQuota: typeof isQuotaClient,
     isAiOff: typeof isAiOffClient,
     setProviderPause: (pause: ProviderPause | null) => void,
   ) => (audio: Blob, signal?: AbortSignal) => Promise<DictationOutcome>;
@@ -57,7 +55,6 @@ describe("web dictation provider pause", () => {
       async () => failure,
       isUnauthorizedClient,
       () => undefined,
-      isQuotaClient,
       isAiOffClient,
       (pause) => pauseChanges.push(pause),
     );
@@ -92,7 +89,6 @@ describe("web dictation provider pause", () => {
       async () => success,
       isUnauthorizedClient,
       () => undefined,
-      isQuotaClient,
       isAiOffClient,
       (pause) => pauseChanges.push(pause),
     );

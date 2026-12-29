@@ -77,7 +77,7 @@ async function createPopupHarness(options: {
       getManifest: () => ({ version: "0.1.0" }),
       id: "test-extension",
       async sendMessage(message: { type: string; patch?: Record<string, unknown> }) {
-        if (message.type === "status") return { ok: true, checks: { used: 0, limit: 30 } };
+        if (message.type === "status") return { ok: true };
         if (message.type === "settings.write") {
           saved.push(message);
           const result = saveResults.shift() ?? { ok: true };

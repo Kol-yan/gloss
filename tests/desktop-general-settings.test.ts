@@ -13,8 +13,8 @@ const ACCESSIBILITY_DETAIL = "Allow gloss again for checks and the dictation key
 
 function account(notice: string | null, extra: Partial<Account> = {}): Account {
   return {
-    signedIn: true, displayName: "Learner", accessMode: "byok", aiEnabled: true, checks: null,
-    dictationSeconds: null, notice, remembered: true, shortcutPressed: false, ...extra,
+    signedIn: true, displayName: "Learner", accessMode: "byok", aiEnabled: true,
+    notice, remembered: true, shortcutPressed: false, ...extra,
   };
 }
 
@@ -29,15 +29,13 @@ describe("The line at the bottom of the window", () => {
     expect(notice(newer, newer)).toEqual({ severity: "error", text: "Update gloss for Mac", action: null, reason: newer, autoHideMs: null });
   });
 
-  it("is empty when nothing is wrong, for outdated notices and for quotas", () => {
+  it("is empty when nothing is wrong and for outdated notices", () => {
     expect(notice(null)).toBeNull();
     expect(notice(null, "gloss is starting.")).toBeNull();
     for (const text of [OUTDATED_NOTICE, ACCESSIBILITY_DETAIL]) {
       expect(hiddenGeneralNotice(text)).toBe(true);
       expect(notice(text)).toBeNull();
     }
-    const quotas = account(null, { checks: { used: 2, limit: 9 }, dictationSeconds: { used: 60, limit: 900 } });
-    expect(windowNotice({ account: quotas, engineProblem: null })).toBeNull();
   });
 
   it("keeps every other notice short, with its sentence behind the ?", () => {

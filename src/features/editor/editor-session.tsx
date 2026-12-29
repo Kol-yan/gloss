@@ -8,7 +8,6 @@ import {
   dictate,
   getMe,
   isAiOff,
-  isQuota,
   isTextsForgotten,
   isUnauthorized,
   learnExpressionsGated,
@@ -163,7 +162,6 @@ export function EditorSession({ recheckSentences = NO_RECHECK }: { recheckSenten
       if (result.textEpoch !== undefined) publishTextPrivacy(request.learnerId, result.textEpoch);
       return { ok: false, reason: "unavailable" };
     }
-    if (isQuota(result)) return { ok: false, reason: "quota" };
     // Not-ready (e.g. synced key unsuitable) must surface as the Settings/
     // Mac→Providers unavailable state, never a bare failure; refresh /me so
     // readiness (and the check-bar path) reflects the server truth.
@@ -201,7 +199,6 @@ export function EditorSession({ recheckSentences = NO_RECHECK }: { recheckSenten
       if (result.textEpoch !== undefined) publishTextPrivacy(request.learnerId, result.textEpoch);
       return { ok: false, reason: "unavailable" };
     }
-    if (isQuota(result)) return { ok: false, reason: "quota" };
     if (isAiOff(result)) return { ok: false, reason: "unavailable" };
     return { ok: false, reason: "failed" };
   }, [intentGate, writingRequest]);
@@ -228,7 +225,6 @@ export function EditorSession({ recheckSentences = NO_RECHECK }: { recheckSenten
       if (result.textEpoch !== undefined) publishTextPrivacy(request.learnerId, result.textEpoch);
       return { ok: false, reason: "unavailable" };
     }
-    if (isQuota(result)) return { ok: false, reason: "quota" };
     if (isAiOff(result)) return { ok: false, reason: "unavailable" };
     return { ok: false, reason: "failed" };
   }, [intentGate, writingRequest]);
@@ -299,14 +295,13 @@ export function EditorSession({ recheckSentences = NO_RECHECK }: { recheckSenten
       setProviderPause({ retryAt: result.retryAt, task: result.task, fallbackConfigured: result.fallbackConfigured });
     }
     if (isUnauthorized(result)) void getMe();
-    if (isQuota(result)) return { ok: false, reason: "quota" };
     if (isAiOff(result)) return { ok: false, reason: "unavailable" };
     if (result.code === "provider_key_rejected") return { ok: false, reason: "key_rejected" };
     return { ok: false, reason: "failed" };
   }, []);
 
   // Stage 1. Failures are quiet: the learner never asked for this call, so only
-  // "quota" and "unavailable" change what the editor says.
+  // "unavailable" changes what the editor says.
   const sendSentences: DetectSentences = useCallback(async (sentences): Promise<DetectOutcome> => {
     const request = writingRequest();
     if (!request) return { ok: false, reason: "cancelled" };
@@ -339,7 +334,6 @@ export function EditorSession({ recheckSentences = NO_RECHECK }: { recheckSenten
       if (result.textEpoch !== undefined) publishTextPrivacy(request.learnerId, result.textEpoch);
       return { ok: false, reason: "unavailable" };
     }
-    if (isQuota(result)) return { ok: false, reason: "quota" };
     if (isAiOff(result)) return { ok: false, reason: "unavailable" };
     if (result.code === "rate_limited") {
       if (result.retryAt !== undefined && result.task !== undefined && result.fallbackConfigured !== undefined) {
@@ -365,7 +359,7 @@ export function EditorSession({ recheckSentences = NO_RECHECK }: { recheckSenten
       intentGate.observeConflict(result.textEpoch);
       if (result.textEpoch !== undefined) publishTextPrivacy(request.learnerId, result.textEpoch);
     }
-    return { ok: false as const, reason: isQuota(result) ? "quota" as const : isAiOff(result) ? "unavailable" as const : "failed" as const };
+    return { ok: false as const, reason: isAiOff(result) ? "unavailable" as const : "failed" as const };
   }, [intentGate, writingRequest]);
   const onIndependentWriting = useCallback(async (text: string, assistedRanges: WritingRange[]) => {
     if (!learnerId || getAccessSnapshot().session?.learner.id !== learnerId) return false;

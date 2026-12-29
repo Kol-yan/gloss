@@ -8,7 +8,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 use url::Url;
 
-use crate::api::{self, ApiError, QuotaState, Session};
+use crate::api::{self, ApiError, Session};
 use crate::check::PanelSession;
 use crate::credentials::Credentials;
 use crate::dictation::DictationSession;
@@ -65,8 +65,6 @@ pub struct AccountView {
     pub display_name: Option<String>,
     pub access_mode: Option<String>,
     pub ai_enabled: Option<bool>,
-    pub checks: Option<QuotaState>,
-    pub dictation_seconds: Option<QuotaState>,
     /// Something the learner should know, such as an unreachable server.
     pub notice: Option<String>,
     /// False when the session only lasts until the app quits.
@@ -342,8 +340,6 @@ fn signed_in_view(me: &api::MeResponse, remembered: bool) -> AccountView {
         display_name: Some(me.learner.display_name.clone()),
         access_mode: Some(me.access_mode.clone()),
         ai_enabled: Some(me.ai_enabled),
-        checks: me.quotas.get("proofread").copied(),
-        dictation_seconds: me.quotas.get("asrSeconds").copied(),
         notice,
         remembered,
         ..AccountView::default()

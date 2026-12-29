@@ -7,17 +7,15 @@ export type ProviderPause = { retryAt: number; task: Exclude<AiTask, "answers">;
 //   idle         ready to check
 //   pending      a cloud check is running
 //   failed       the check did not complete (network or model problem; never the learner's fault)
-//   quota        today's AI checks are used up
-//   unavailable  cloud checking is switched off or the budget is spent; local checks still work
-export type CheckStatus = "idle" | "pending" | "failed" | "quota" | "unavailable";
+//   unavailable  cloud checking is switched off; local checks still work
+export type CheckStatus = "idle" | "pending" | "failed" | "unavailable";
 
 // Result of a cloud check, already mapped from the API by whoever wires the editor.
-//   quota_exceeded                    -> "quota"
-//   ai_disabled / budget_exhausted    -> "unavailable"
+//   ai_disabled                       -> "unavailable"
 //   model_unavailable, network, parse -> "failed"
 export type ProofreadOutcome =
   | { ok: true; suggestions: Suggestion[] }
-  | { ok: false; reason: "quota" | "unavailable" | "failed"; providerPause?: ProviderPause };
+  | { ok: false; reason: "unavailable" | "failed"; providerPause?: ProviderPause };
 
 // Receives text already normalized with normalizeText. Suggestions in the
 // outcome must be ranges into that same text.
@@ -40,5 +38,5 @@ export const NO_RECHECK: RecheckSentences = () => {};
 // `audio` is a RIFF/WAVE recording; `text` is ready to insert.
 export type DictationOutcome =
   | { ok: true; text: string }
-  | { ok: false; reason: "quota" | "unavailable" | "failed" | "key_rejected" };
+  | { ok: false; reason: "unavailable" | "failed" | "key_rejected" };
 export type Dictate = (audio: Blob, signal?: AbortSignal) => Promise<DictationOutcome>;

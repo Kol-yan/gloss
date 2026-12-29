@@ -36,8 +36,7 @@ const FAMILIARITIES = new Set(["new", "known_unused", "used"]);
 // - not_allowed: the browser has not granted access to that address.
 // - unreachable: the server did not answer.
 // - signed_out: no gloss session in this browser.
-// - quota: today's allowance for checks is used up.
-// - paused: cloud checks are off or the server's daily budget is spent.
+// - paused: cloud checks are off.
 // - update_extension, update_app, update_server: this extension and the server
 //   no longer fit together; the code names which one to update.
 // - mac_unlinked: gloss for Mac runs, but this browser cannot connect to it.
@@ -45,12 +44,10 @@ const FAMILIARITIES = new Set(["new", "known_unused", "used"]);
 // - rate_limited, invalid, unavailable: try again later, or never for this input.
 export function errorFromResponse(status, body) {
   const code = body?.error?.code;
-    switch (code) {
-      case "unauthorized": return "signed_out";
-      case "texts_forgotten": return "texts_forgotten";
-      case "quota_exceeded": return "quota";
+  switch (code) {
+    case "unauthorized": return "signed_out";
+    case "texts_forgotten": return "texts_forgotten";
     case "rate_limited": return "rate_limited";
-    case "budget_exhausted":
     case "ai_disabled": return "paused";
     case "provider_key_missing":
     case "model_not_selected":
@@ -304,7 +301,6 @@ export function createApi({ fetch, resolveOrigin, randomId, version = "", platfo
       if (!result.ok) return result;
       const learnerId = result.data.learner?.id;
       if (!isText(learnerId) || !learnerId.trim()) return { ok: false, error: "unavailable" };
-      const quota = result.data.checkQuota ?? result.data.quotas?.detect ?? result.data.quotas?.proofread;
       const epoch = result.data.textEpoch;
       return {
         ok: true,
@@ -314,9 +310,6 @@ export function createApi({ fetch, resolveOrigin, randomId, version = "", platfo
         byok: result.data.accessMode === "byok",
         ...(Number.isInteger(epoch) && epoch >= 0 ? { textEpoch: epoch } : {}),
         ...readRevisions(result.data),
-        checks: quota && Number.isFinite(quota.used) && Number.isFinite(quota.limit)
-          ? { used: quota.used, limit: quota.limit }
-          : null,
       };
     },
 
@@ -606,7 +599,7 @@ export function createApi({ fetch, resolveOrigin, randomId, version = "", platfo
       if (received.length !== sentences.length || new Set(received.map((sentence) => sentence.hash)).size !== sentences.length) {
         return { ok: false, error: "unavailable" };
       }
-      return { ok: true, sentences: received, quota: result.data.quota ?? null };
+      return { ok: true, sentences: received };
     },
 
     async learning(text, context) {
@@ -628,7 +621,7 @@ export function createApi({ fetch, resolveOrigin, randomId, version = "", platfo
       const suggestions = readSuggestions(normalized, result.data.suggestions)
         .slice(0, 2)
         .map((suggestion) => ({ ...suggestion, origin: "learning" }));
-      return { ok: true, textHash, suggestions, quota: result.data.quota ?? null };
+      return { ok: true, textHash, suggestions };
     },
 
     async writingEvidence(documentId, text, assistedRanges, context) {

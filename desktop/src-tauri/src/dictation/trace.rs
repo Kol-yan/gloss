@@ -151,8 +151,6 @@ pub(crate) fn api_error_class(error: &ApiError) -> String {
         ApiError::ProviderPaused { .. } => "provider_paused".into(),
         ApiError::Server { code, .. } => format!("server:{}", sanitize_code(code)),
         ApiError::TextsForgotten { .. } => "server:texts_forgotten".into(),
-        #[cfg(test)]
-        ApiError::InvalidInvite => "invalid_invite".into(),
     }
 }
 

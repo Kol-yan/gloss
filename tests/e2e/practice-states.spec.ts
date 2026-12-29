@@ -56,7 +56,7 @@ const FIXTURES = [
   "new-word",
   "hidden-word",
   "word-of-day",
-  "quota-answer",
+  "unchecked-answer",
   "reactions-open",
   "familiarity",
   "model-feedback",
@@ -100,7 +100,7 @@ const STATE_TEXT: Record<(typeof FIXTURES)[number], string> = {
   "first-ready": "Meaning in context",
   end: "6 of 8 correct",
   "word-of-day": "Word of the day",
-  "quota-answer": "Not checked",
+  "unchecked-answer": "Not checked",
   waiting: "Getting your next word…",
   "round-wait": "6 of 8 correct",
 };
@@ -135,13 +135,13 @@ test.describe("practice screen states", () => {
         await expect(session).toBeVisible();
         await waitForSettled(page);
         const stateText = session.getByText(STATE_TEXT[name], { exact: name !== "model-feedback" });
-        await expect(name === "quota-answer" ? stateText.first() : stateText).toBeVisible();
+        await expect(name === "unchecked-answer" ? stateText.first() : stateText).toBeVisible();
         await expect(page.getByRole("link", { name: "Exit practice" })).toHaveAttribute("href", "/editor");
         if (name === "word-of-day") {
           await expect(session.getByText("One person signs every order, so the whole team is waiting.", { exact: true })).toBeVisible();
           await expect(session.getByRole("textbox", { name: "Write one sentence about this with \u201Cbottleneck\u201D." })).toBeVisible();
         }
-        if (name === "quota-answer") {
+        if (name === "unchecked-answer") {
           await expect(session.getByText("Not checked", { exact: true }).first()).toBeVisible();
           await expect(session).not.toContainText("schedule");
           await expect(session).not.toContainText("Review");

@@ -766,7 +766,7 @@ test("shows one next step in AI and Learning when the session or server is unava
   }
 });
 
-test("shows one recovery step for a failed AI request and exhausted quota", async () => {
+test("shows one recovery step for a failed AI request", async () => {
   const profilePath = path.join(workspace, "recovery-profile");
   const appRequests: AppRequest[] = [];
   const blockedRequests: string[] = [];
@@ -825,27 +825,6 @@ test("shows one recovery step for a failed AI request and exhausted quota", asyn
     await clickAxNode(cdp, "button", (name) => name === "Try again");
     await expect.poll(() => appRequests.filter((request) => request.path === "/api/proofread").length, { timeout: 20_000 })
       .toBeGreaterThan(requestsBeforeRetry);
-    await cdp.detach();
-    cdp = null;
-    await failedPage.close();
-
-    mockedResponses.delete("/api/proofread");
-    mockedResponses.set("/api/proofread", {
-      status: 429,
-      body: { error: { code: "quota_exceeded" } },
-    });
-    const quotaPage = await context.newPage();
-    await quotaPage.goto(`${fixtureOrigin}/input`, { waitUntil: "domcontentloaded" });
-    await quotaPage.locator("#field").focus();
-    await expect(quotaPage.locator("gloss-writing-panel")).toBeAttached({ timeout: 15_000 });
-    await typeFixtureText(quotaPage, "#field", "This is a quota check.");
-    cdp = await context.newCDPSession(quotaPage);
-    await cdp.send("Accessibility.enable");
-    await cdp.send("DOM.enable");
-    await openPanel(cdp);
-    await expect.poll(() => appRequests.some((request) => request.path === "/api/proofread")).toBe(true);
-    await expectStatusAndAction(cdp, "Checks used up", null);
-    await captureState(quotaPage, "ai-quota-used");
 
     expect(blockedRequests, "the test must not reach a remote origin or provider").toEqual([]);
   } finally {

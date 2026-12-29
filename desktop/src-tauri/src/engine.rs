@@ -1733,7 +1733,6 @@ mod production_path_tests {
             ("GLOSSY_MODEL_MOCK_DELAY_MS", "0"),
             ("GLOSS_PRACTICE_FIXTURES", "true"),
             ("AI_ENABLED", "true"),
-            ("DAILY_BUDGET_USD", "5"),
             ("META_API_KEY", "e2e-placeholder"),
             ("META_API_BASE_URL", "http://127.0.0.1:9/v1"),
             ("OPENROUTER_API_KEY", hosted_placeholder.as_str()),
@@ -1785,7 +1784,7 @@ mod production_path_tests {
     }
 
     /// Exercises the real isolated stores the engine test relies on: a temp
-    /// settings store, a temp mock guest-session store and the in-memory
+    /// settings store, a temp session store and the in-memory
     /// provider key store. No bundle is needed, so this runs everywhere and
     /// proves the isolation guards accept genuine temp paths end to end.
     #[test]

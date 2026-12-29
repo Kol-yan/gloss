@@ -62,7 +62,6 @@ const CHECK_STATES: ReadonlyArray<{ id: CheckStatus; label: string }> = [
   { id: "idle", label: "Ready" },
   { id: "pending", label: "Checking" },
   { id: "failed", label: "Check failed" },
-  { id: "quota", label: "No checks left" },
   { id: "unavailable", label: "AI unavailable" },
 ];
 

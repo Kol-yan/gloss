@@ -2,12 +2,10 @@
 
 import Link from "next/link";
 import type { ReactNode } from "react";
-import { KeyHint } from "@/components/key-hint";
 import { Button } from "@/components/ui/button";
 import { AlertIcon, SparkIcon } from "@/components/ui/icons";
 import { MAX_TEXT_LENGTH } from "@/shared/contracts";
 import { checkKeyCopy, type KeyProblem } from "@/shared/provider-key-copy";
-import { TODAY_FREE_CHECKS_USED_UP } from "@/shared/quota-messages";
 import type { DetectorStatus } from "./sentence-detect";
 import type { CheckStatus } from "./types";
 import type { LocalCheckStatus } from "./local-checker";
@@ -17,11 +15,6 @@ import type { ProviderPause } from "./types";
 const MESSAGES: Partial<Record<CheckStatus, ReactNode>> = {
   pending: "Checking your text…",
   failed: "We couldn't check your text just now. Your text is safe. Try again.",
-  quota: (
-    <>
-      {TODAY_FREE_CHECKS_USED_UP} <KeyHint linkClassName="font-semibold text-accent underline underline-offset-2" />
-    </>
-  ),
   unavailable: "AI checking isn't available today. Checks on this device still work.",
 };
 
@@ -81,7 +74,7 @@ export function CheckBar({
       </>
     ) : localModelNote && (status === "failed" || status === "idle") ? `${localModelNote} Checks on this device still work.`
     : MESSAGES[status];
-  const blocked = status === "quota" || status === "unavailable";
+  const blocked = status === "unavailable";
   const pending = status === "pending";
   const nearLimit = length >= MAX_TEXT_LENGTH * 0.8;
 

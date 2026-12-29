@@ -15,7 +15,6 @@ import {
   getMe,
   skipGrammarRewrite,
   isAiOff,
-  isQuota,
   isUnauthorized,
   newRequestId,
   transcribe,
@@ -29,7 +28,6 @@ import type { VoiceFieldState } from "@/features/speech/voice-answer-state";
 import { setupVoiceReason, type Transcribe } from "@/features/speech/types";
 import { useAccess } from "@/features/api/use-access";
 import { NO_SERVER_MODEL, practiceKeyCopy, SERVER_KEY_PLACE, type KeySource } from "@/shared/provider-key-copy";
-import { KeyHint } from "./key-hint";
 import { useLoad } from "@/features/api/use-load";
 import {
   type PracticeSessionAnswerView,
@@ -41,7 +39,6 @@ import {
   type PracticeSessionReadiness,
 } from "@/shared/contracts";
 import { HELD_BACK_MESSAGE } from "@/shared/writing/secrets";
-import { TODAY_FREE_CHECKS_USED_UP } from "@/shared/quota-messages";
 import {
   createFixturePracticeClient,
   fixtureReactionLabels,
@@ -276,7 +273,7 @@ function blankReadiness(): PracticeSessionReadiness {
 }
 
 function answerForFixture(correct: boolean, fixture: PracticeFixtureName): PracticeSessionAnswerView {
-  const item = fixture === "model-feedback" || fixture === "quota-answer"
+  const item = fixture === "model-feedback" || fixture === "unchecked-answer"
     ? practiceFixtureExercises[5]
     : fixture === "phrase-answer" ? practiceFixtureExercises[4] : practiceFixtureExercises[3];
   const answer: PracticeSessionAnswerView = {
@@ -284,9 +281,9 @@ function answerForFixture(correct: boolean, fixture: PracticeFixtureName): Pract
     reason: item.reason,
     taskType: item.taskType,
     correct,
-    aiVerdict: fixture === "model-feedback" ? "almost" : fixture === "quota-answer" ? "unavailable" : null,
-    feedback: fixture === "quota-answer"
-      ? `${TODAY_FREE_CHECKS_USED_UP} Your answer wasn't checked.`
+    aiVerdict: fixture === "model-feedback" ? "almost" : fixture === "unchecked-answer" ? "unavailable" : null,
+    feedback: fixture === "unchecked-answer"
+      ? "We could not check this response just now."
       : fixture === "model-feedback"
       ? "Your explanation captures the main idea. Add how the expression affects progress."
       : fixture === "wrong"
@@ -309,7 +306,7 @@ function answerForFixture(correct: boolean, fixture: PracticeFixtureName): Pract
     meaning: item.meaning,
     translation: item.translation,
     example: item.example,
-    comesBackText: fixture === "hidden-word" ? "hidden from practice" : fixture === "quota-answer" ? "No schedule change" : correct ? "in 2 days" : "tomorrow",
+    comesBackText: fixture === "hidden-word" ? "hidden from practice" : fixture === "unchecked-answer" ? "No schedule change" : correct ? "in 2 days" : "tomorrow",
     allowedReactions: REACTIONS.map(({ key }) => key),
     reaction: null,
     availableFeedbackActions: fixture === "model-feedback" ? ["like_topic", "ai_verdict_disagreed"] : ["like_topic"],
@@ -468,16 +465,16 @@ function initialState(fixture?: PracticeFixtureName): InitialState {
     };
   }
 
-  if (fixture === "correct" || fixture === "wrong" || fixture === "review" || fixture === "new-word" || fixture === "hidden-word" || fixture === "quota-answer"
+  if (fixture === "correct" || fixture === "wrong" || fixture === "review" || fixture === "new-word" || fixture === "hidden-word" || fixture === "unchecked-answer"
       || fixture === "phrase-answer" || fixture === "sparse-answer" || fixture === "reactions-open" || fixture === "familiarity" || fixture === "model-feedback") {
     const familiarity = fixture === "familiarity";
-    const exercise = { ...practiceFixtureExercises[fixture === "model-feedback" || fixture === "quota-answer" ? 5 : fixture === "phrase-answer" ? 4 : 3], familiarityQuestion: familiarity };
+    const exercise = { ...practiceFixtureExercises[fixture === "model-feedback" || fixture === "unchecked-answer" ? 5 : fixture === "phrase-answer" ? 4 : 3], familiarityQuestion: familiarity };
     return {
       screen: { name: familiarity ? "familiarity" : "answer" },
       readiness: ready,
       sessionId: fixtureSessionId,
       exercise,
-      answer: answerForFixture(fixture !== "wrong" && fixture !== "review" && fixture !== "model-feedback" && fixture !== "quota-answer", fixture),
+      answer: answerForFixture(fixture !== "wrong" && fixture !== "review" && fixture !== "model-feedback" && fixture !== "unchecked-answer", fixture),
       summary: null,
       completed: 3,
       selected: null,
@@ -724,20 +721,6 @@ function initialState(fixture?: PracticeFixtureName): InitialState {
     };
   }
 
-  if (fixture === "quota-error") {
-    const copy = friendlyFailure({ ok: false, code: "quota_exceeded", message: TODAY_FREE_CHECKS_USED_UP }, "prepare");
-    return {
-      screen: { name: "error", ...copy, retry: "prepare" },
-      readiness: blankReadiness(),
-      sessionId: null,
-      exercise: null,
-      answer: null,
-      summary: null,
-      completed: 0,
-      selected: null,
-    };
-  }
-
   return {
     screen: { name: "boot" },
     readiness: blankReadiness(),
@@ -782,12 +765,6 @@ export function friendlyFailure(failure: ApiFailure, action: RetryAction, option
     };
   }
   if (setup) return { title: setup.title, detail: null, ...(setup.action ? { action: { label: setup.action, href: "/settings" } } : {}) };
-  if (isQuota(failure)) {
-    return {
-      title: TODAY_FREE_CHECKS_USED_UP,
-      detail: <KeyHint />,
-    };
-  }
   if (isAiOff(failure)) return { title: "Practice is paused right now.", detail: "Please come back later." };
   if (failure.code === "network") return { title: <>{"We couldn't reach "}<BrandName />.</>, detail: "Check your connection, then try again." };
   if (failure.code === "not_found") return { title: "This practice has ended.", detail: "Start a new round." };
@@ -800,7 +777,6 @@ export function friendlyFailure(failure: ApiFailure, action: RetryAction, option
 export function noticeForAnswerFailure(failure: ApiFailure, keySource?: KeySource): string {
   const setup = setupCopy(failure.code, keySource);
   if (setup) return `${setup.notice} Your answer wasn't checked.`;
-  if (isQuota(failure)) return `${TODAY_FREE_CHECKS_USED_UP} Your answer wasn't checked.`;
   if (isAiOff(failure)) return "Checking isn't available today. Your answer wasn't checked.";
   if (failure.code === "not_found") return "This practice has ended.";
   if (failure.message === HELD_BACK_MESSAGE) return `${HELD_BACK_MESSAGE} Your answer is still here.`;
@@ -1541,7 +1517,7 @@ function PracticeSessionBody({ client, initialFixture, expressionId, expressionI
     if (isUnauthorized(result)) markSessionLost();
     const setupReason = setupVoiceReason(result.code);
     if (setupReason) return { ok: false, reason: setupReason };
-    return { ok: false, reason: isQuota(result) ? "limit_reached" : isAiOff(result) ? "service_off" : "failed" };
+    return { ok: false, reason: isAiOff(result) ? "service_off" : "failed" };
   };
 
   const requestHint = async () => {

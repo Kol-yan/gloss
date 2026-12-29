@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
-import { isAiOff, isQuota, isUnauthorized } from "@/features/api/client";
+import { isAiOff, isUnauthorized } from "@/features/api/client";
 import { setupVoiceReason } from "@/features/speech/types";
 import { MODEL_SETUP_ERROR_MESSAGES } from "@/shared/contracts";
 
@@ -15,7 +15,6 @@ describe("voice setup reasons", () => {
 
   it("falls back to generic handling for non-setup codes", () => {
     expect(setupVoiceReason("internal")).toBeUndefined();
-    expect(setupVoiceReason("quota_exceeded")).toBeUndefined();
     expect(setupVoiceReason("network")).toBeUndefined();
   });
 
@@ -45,7 +44,6 @@ describe("practice voice transcription keeps setup guidance", () => {
         "isUnauthorized",
         "markSessionLost",
         "setupVoiceReason",
-        "isQuota",
         "isAiOff",
         `${js}; return transcribeVoice;`,
       )(
@@ -53,7 +51,6 @@ describe("practice voice transcription keeps setup guidance", () => {
         isUnauthorized,
         () => undefined,
         setupVoiceReason,
-        isQuota,
         isAiOff,
       );
       const result = await fn(new Blob(), "attempt-1", new AbortController().signal);

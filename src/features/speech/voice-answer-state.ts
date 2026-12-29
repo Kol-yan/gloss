@@ -79,7 +79,6 @@ export const VOICE_FIELD_ERRORS: Record<VoiceErrorReason, string> = {
   unsupported: "This browser can't record. Type your answer instead.",
   nothing_recorded: "We didn't catch that. Try again, or type.",
   transcribe_failed: "We couldn't turn that into text. Try again, or type.",
-  limit_reached: "Today's speaking time is used up. Type your answer instead.",
   service_off: "Speech is paused today. Type your answer instead.",
   provider_key_missing: speechKeyCopy("provider_key_missing").short,
   model_not_selected: "This server has no speech model. Type your answer instead.",

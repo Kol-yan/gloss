@@ -20,7 +20,7 @@ const FIXTURES: PracticeFixtureName[] = [
   "voice-final", "voice-recording", "voice-text", "voice-error",
   "grammar-rewrite", "grammar-answer",
   "hint-1", "hint-2", "hint-3", "no-hints", "one-hint", "two-hints", "sparse-answer", "first-ready",
-  "resume-hints", "review", "new-word", "phrase-answer", "hidden-word", "reactions-open", "familiarity", "model-feedback", "quota-answer", "quota-error", "loading",
+  "resume-hints", "review", "new-word", "phrase-answer", "hidden-word", "reactions-open", "familiarity", "model-feedback", "unchecked-answer", "loading",
   "setup-key-missing", "setup-model-unselected", "setup-key-rejected",
 ];
 

@@ -35,12 +35,9 @@ export function accountLines(status, checksOn = true) {
       openApp: status?.error === "signed_out",
     };
   }
-  // An own-key learner on this computer is the Mac app's engine; a local
-  // server with daily checks is one run from source.
+  // An own-key learner on this computer is the Mac app's engine.
   const macApp = Boolean(status.byok) && isThisComputer(status.origin);
-  const who = macApp ? "Connected to gloss for Mac" : "Connected to gloss";
-  const left = status.checks && !status.byok ? Math.max(0, status.checks.limit - status.checks.used) : null;
-  const text = left === null ? who : `${who} · ${left} of ${status.checks.limit} checks left today`;
+  const text = macApp ? "Connected to gloss for Mac" : "Connected to gloss";
   const note = status.aiEnabled ? "" : "Cloud checks are paused right now.";
   return { text, note, openApp: false };
 }

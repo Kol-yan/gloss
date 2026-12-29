@@ -81,8 +81,6 @@ const TERMINAL_RETENTION_MS = 10 * 60_000;
 const ERROR_MESSAGES: Record<SpeechStreamErrorCode, string> = {
   batch_transcription_required: "Live dictation is unavailable with your own key. Transcribe after stopping.",
   ai_disabled: "Cloud dictation is switched off right now.",
-  budget_exhausted: "The hosted dictation budget is unavailable right now.",
-  quota_exceeded: "Today's audio allowance is used up.",
   rate_limited: "Please wait a moment before trying dictation again.",
   invalid_audio: "This audio frame could not be used.",
   invalid_sequence: "Audio arrived out of order. Please stop and try again.",

@@ -470,8 +470,6 @@ export type SpeechStreamAudioResponse = z.infer<typeof SpeechStreamAudioResponse
 export const SpeechStreamErrorCode = z.enum([
   "batch_transcription_required",
   "ai_disabled",
-  "budget_exhausted",
-  "quota_exceeded",
   "rate_limited",
   "invalid_audio",
   "invalid_sequence",
@@ -1373,9 +1371,7 @@ export const ApiErrorCode = z.enum([
   "invalid_request",
   "conflict",
   "texts_forgotten",
-  "quota_exceeded",
   "rate_limited",
-  "budget_exhausted",
   "ai_disabled",
   "provider_key_missing",
   "model_not_selected",

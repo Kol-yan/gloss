@@ -8,10 +8,9 @@ export type KeySource = MeResponse["keySource"];
 
 const ADD_OWN_KEY = "Add your own provider key";
 
-// API messages and other places that cannot hold a link.
-export const ADD_KEY_TO_KEEP_GOING = `${ADD_OWN_KEY} in Settings to keep going.`;
 // The AI switch is off (AI_ENABLED, or `npm run ai -- off`).
 export const AI_SWITCHED_OFF = "Cloud checking is switched off right now. Local checking still works.";
+export const ADD_KEY_TO_KEEP_GOING = `${ADD_OWN_KEY} in Settings to keep going.`;
 export const WORKSPACE_NOT_READY = "Your workspace is not ready yet.";
 export const NO_WORKSPACE_ADD_KEY =
   "You can keep writing and using on-device checks. Open Settings to add your own provider key for cloud features.";

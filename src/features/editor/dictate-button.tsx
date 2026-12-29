@@ -95,9 +95,7 @@ export function DictateButton({
       if (!result.ok) {
         focusOwnerRef.current = null;
         const message =
-          result.reason === "quota"
-            ? <>The free demo voice minutes are used up. <KeyHint /></>
-            : result.reason === "unavailable"
+          result.reason === "unavailable"
               ? <>Voice input is paused. <KeyHint /></>
               : result.reason === "key_rejected"
                 ? <>{keyCopy.text} <Link href="/settings" className="font-semibold text-accent underline underline-offset-2">{keyCopy.action}</Link></>

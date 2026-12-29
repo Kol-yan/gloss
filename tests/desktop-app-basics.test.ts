@@ -14,8 +14,8 @@ const settings = read("desktop/src/settings.ts");
 const lib = read("desktop/src-tauri/src/lib.rs");
 
 const account = (notice: string | null): Account => ({
-  signedIn: true, displayName: "You", accessMode: "byok", aiEnabled: true, checks: null,
-  dictationSeconds: null, notice, remembered: true, shortcutPressed: false,
+  signedIn: true, displayName: "You", accessMode: "byok", aiEnabled: true,
+  notice, remembered: true, shortcutPressed: false,
 });
 
 describe("Open at login", () => {

@@ -51,7 +51,7 @@ describe("voice answer in the field", () => {
   });
 
   it("maps every failure to a reason with a one-line message and never inserts text", () => {
-    for (const reason of ["limit_reached", "service_off", "provider_key_missing", "model_not_selected", "provider_key_rejected"] as const) {
+    for (const reason of ["service_off", "provider_key_missing", "model_not_selected", "provider_key_rejected"] as const) {
       const { state, inserted } = run([
         { type: "press" }, { type: "started" }, { type: "stop" },
         { type: "transcribed", result: { ok: false, reason } },
@@ -63,7 +63,7 @@ describe("voice answer in the field", () => {
       .toEqual({ kind: "error", reason: "transcribe_failed" });
     for (const message of Object.values(VOICE_FIELD_ERRORS)) expect(message.length).toBeLessThan(80);
     expect(Object.keys(VOICE_FIELD_ERRORS).sort()).toEqual(([
-      "mic_blocked", "no_microphone", "unsupported", "nothing_recorded", "transcribe_failed", "limit_reached",
+      "mic_blocked", "no_microphone", "unsupported", "nothing_recorded", "transcribe_failed",
       "service_off", "provider_key_missing", "model_not_selected", "provider_key_rejected",
     ] satisfies VoiceErrorReason[]).sort());
   });

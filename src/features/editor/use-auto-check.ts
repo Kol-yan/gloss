@@ -30,7 +30,7 @@ export type AutoSendOutcome =
       ok: true; suggestions: Suggestion[]; unknown?: number[];
       textEpoch?: number; decisionsRevision?: number; settingsRevision?: string;
     }
-  | { ok: false; reason: "quota" | "unavailable" | "failed" };
+  | { ok: false; reason: "unavailable" | "failed" };
 
 export type AutoCheckSender = (batch: CheckBatch) => Promise<AutoSendOutcome>;
 
@@ -64,7 +64,7 @@ export type AutoCheckOptions = {
   getCaret: () => number | null;
   send: AutoCheckSender;
   onSuggestions: (text: string, suggestions: Suggestion[], remoteIds?: Map<string, string>) => void;
-  onFailure?: (reason: "quota" | "unavailable" | "failed") => void;
+  onFailure?: (reason: "unavailable" | "failed") => void;
   resolveAllowed?: (text: string) => Promise<Set<string>>;
   /** Cache-only sender for memory lookups after a settings change. */
   sendMemory?: AutoCheckSender;

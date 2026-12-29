@@ -1840,7 +1840,6 @@
           task: state.providerPause.task,
         }, null, "fallback");
       } else if (state.aiSetupFailure) setupProblem(state.aiSetupFailure);
-      else if (["quota", "quota_exceeded", "budget_exhausted"].includes(state.checkError)) problemLine({ kind: "quota" });
       else if (state.checkError && state.checkError !== "ai_disabled") {
         problemLine({ kind: "check_failed" });
         retryCheck = true;

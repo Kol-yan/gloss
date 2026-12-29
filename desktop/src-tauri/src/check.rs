@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager};
 
-use crate::api::{ProofreadResponse, QuotaState, Session, Suggestion};
+use crate::api::{ProofreadResponse, Session, Suggestion};
 use crate::platform::{FocusedApp, PrivacyPane, TextField};
 use crate::selection::{self, CaptureError};
 use crate::shortcuts;
@@ -36,7 +36,7 @@ pub enum PanelView {
     #[serde(rename_all = "camelCase")]
     Checking { preview: String },
     #[serde(rename_all = "camelCase")]
-    Ready { text: String, suggestions: Vec<Suggestion>, quota: Option<QuotaState>, held_back: bool },
+    Ready { text: String, suggestions: Vec<Suggestion>, held_back: bool },
     #[serde(rename_all = "camelCase")]
     Notice { title: String, detail: String, action: Option<PanelAction> },
 }
@@ -167,7 +167,6 @@ pub fn open_field(app: &AppHandle, field: TextField) {
         let local_response = ProofreadResponse {
             text_hash: String::new(),
             suggestions: local.clone(),
-            quota: QuotaState { used: 0.0, limit: 0.0 },
             unknown: None,
             outdated: None,
             held_back: None,
@@ -192,7 +191,7 @@ pub fn open_field(app: &AppHandle, field: TextField) {
         if !set_view(
             &app,
             generation,
-            PanelView::Ready { text: normalized.clone(), suggestions: local.clone(), quota: None, held_back: false },
+            PanelView::Ready { text: normalized.clone(), suggestions: local.clone(), held_back: false },
         ) {
             return;
         }
@@ -277,7 +276,6 @@ pub fn open_field(app: &AppHandle, field: TextField) {
             PanelView::Ready {
                 text: normalized,
                 suggestions: response.suggestions,
-                quota: Some(response.quota),
                 held_back: response.held_back.unwrap_or(false),
             },
         );
@@ -920,7 +918,6 @@ fn run(app: AppHandle, generation: u64, source_app: Option<FocusedApp>) {
             let view = PanelView::Ready {
                 text: text.clone(),
                 suggestions: response.suggestions.clone(),
-                quota: Some(response.quota),
                 held_back: response.held_back.unwrap_or(false),
             };
             let source = match field {
@@ -1041,7 +1038,6 @@ pub fn apply_default_fixes(app: &AppHandle) -> Result<String, String> {
     let response = ProofreadResponse {
         text_hash: String::new(),
         suggestions: suggestions.clone(),
-        quota: QuotaState { used: 0.0, limit: 0.0 },
         unknown: None,
         outdated: None,
         held_back: None,
@@ -1063,7 +1059,7 @@ pub fn apply_default_fixes(app: &AppHandle) -> Result<String, String> {
             automatic: true,
         });
     }
-    if !set_view(app, generation, PanelView::Ready { text: normalized, suggestions, quota: None, held_back: false }) {
+    if !set_view(app, generation, PanelView::Ready { text: normalized, suggestions, held_back: false }) {
         return Err("The check changed. Try again.".into());
     }
     apply(app, chosen)?;
@@ -1490,16 +1486,10 @@ mod tests {
             serde_json::to_value(view).unwrap(),
             serde_json::json!({ "phase": "notice", "title": "T", "detail": "D", "action": "openSettings" })
         );
-        let view = PanelView::Ready {
-            text: "t".into(),
-            suggestions: vec![],
-            quota: Some(QuotaState { used: 1.0, limit: 20.0 }),
-            held_back: true,
-        };
+        let view = PanelView::Ready { text: "t".into(), suggestions: vec![], held_back: true };
         let value = serde_json::to_value(view).unwrap();
         assert_eq!(value["phase"], "ready");
         assert_eq!(value["heldBack"], true);
-        assert_eq!(value["quota"]["limit"], 20.0);
         assert_eq!(serde_json::to_value(PanelView::Idle).unwrap(), serde_json::json!({ "phase": "idle" }));
     }
 }

@@ -3,9 +3,8 @@
 import { unstable_rethrow } from "next/navigation";
 import { MODEL_SETUP_ERROR_MESSAGES, modelSetupErrorMessage, type ApiError, type ApiErrorCode } from "@/shared/contracts";
 import { LOCAL_PROBLEM_MESSAGES } from "@/shared/local-model-copy";
-import { ADD_KEY_TO_KEEP_GOING, AI_SWITCHED_OFF } from "@/shared/provider-key-copy";
+import { AI_SWITCHED_OFF } from "@/shared/provider-key-copy";
 import { HELD_BACK_MESSAGE } from "@/shared/writing/secrets";
-import { TODAY_FREE_CHECKS_USED_UP } from "@/shared/quota-messages";
 import { BodyTooLargeError } from "./bounded-body";
 import { getProviderDescriptor } from "./models/catalog";
 import {
@@ -37,9 +36,7 @@ const DEFAULT_STATUS: Record<ApiErrorCode, number> = {
   invalid_request: 400,
   conflict: 409,
   texts_forgotten: 409,
-  quota_exceeded: 429,
   rate_limited: 429,
-  budget_exhausted: 503,
   ai_disabled: 503,
   provider_key_missing: 503,
   model_not_selected: 503,
@@ -54,9 +51,7 @@ const MESSAGES: Record<ApiErrorCode, string> = {
   invalid_request: "That request was not valid.",
   conflict: "That changed in the meantime. Please try again.",
   texts_forgotten: "Writing checks were cleared. Choose text to check again.",
-  quota_exceeded: TODAY_FREE_CHECKS_USED_UP,
   rate_limited: "Please wait a moment before trying again.",
-  budget_exhausted: ADD_KEY_TO_KEEP_GOING,
   ai_disabled: AI_SWITCHED_OFF,
   ...MODEL_SETUP_ERROR_MESSAGES,
   model_unavailable: "The cloud checker is not available right now. Please try again.",

@@ -30,7 +30,7 @@ describe("no return dates in practice", () => {
   });
 
   it.each<PracticeFixtureName>(["end", "end-long", "end-wait", "end-mixed", "end-errors", "end-clean", "end-unchecked", "end-partly-unchecked",
-    "end-empty", "correct", "wrong", "review", "quota-answer", "model-feedback", "hidden-word"])(
+    "end-empty", "correct", "wrong", "review", "unchecked-answer", "model-feedback", "hidden-word"])(
     "names no date or deadline on the %s screen", (name) => {
       expect(text(fixture(name))).not.toMatch(RETURN_WORDS);
     });

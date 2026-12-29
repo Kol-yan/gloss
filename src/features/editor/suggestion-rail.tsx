@@ -13,7 +13,7 @@ import { nextRailTab, RAIL_LABEL, RAIL_TABS, railIndicators, tabForSuggestion, t
 
 export type RailNotice = { id: number; text: string };
 export type FocusRequest = { id: string; n: number };
-export type LearningStatus = "idle" | "pending" | "ready" | "failed" | "quota" | "unavailable";
+export type LearningStatus = "idle" | "pending" | "ready" | "failed" | "unavailable";
 
 // Hosts own tab state and supply data, callbacks and the website practice URL.
 // This panel knows no session, router, network or editor implementation.
@@ -163,9 +163,9 @@ export function SuggestionRail({
             {slot ? <div className="mb-3">{slot}</div> : null}
             {learningListFailed ? <p role="alert" className="mb-2 text-sm text-caution">We couldn&apos;t load your expressions.</p> : null}
             {learningStatus === "pending" ? <p role="status" className="mb-3 text-sm text-ink-muted">Looking for a natural fit…</p> : null}
-            {learningStatus === "failed" || learningStatus === "quota" || learningStatus === "unavailable" ? (
+            {learningStatus === "failed" || learningStatus === "unavailable" ? (
               <p role="status" className="mb-3 text-sm text-caution">
-                {learningStatus === "quota" ? "Today's automatic checking allowance is used up." : learningStatus === "unavailable" ? "Learning suggestions aren't available right now." : "We couldn't look for a fit just now."}
+                {learningStatus === "unavailable" ? "Learning suggestions aren't available right now." : "We couldn't look for a fit just now."}
                 {onRetryLearning && learningStatus === "failed" ? <button type="button" className="ml-2 underline" onClick={onRetryLearning}>Try again</button> : null}
               </p>
             ) : null}

@@ -11,7 +11,7 @@ import {
 export type ProblemView = {
   /** A problem that lasts until it is fixed, as Rust reports it. */
   problem?: {
-    kind: "key_rejected" | "key_missing" | "offline" | "no_model" | "quota" | "check_failed" | "update";
+    kind: "key_rejected" | "key_missing" | "offline" | "no_model" | "check_failed" | "update";
     provider?: string | null;
     /** Which side is too old, for "update". */
     target?: string | null;

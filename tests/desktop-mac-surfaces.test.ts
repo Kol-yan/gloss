@@ -289,7 +289,6 @@ describe("Accept and Dismiss keep the Mac rules", () => {
     for (const [problem, says] of [
       [{ kind: "offline" }, "Offline"],
       [{ kind: "check_failed" }, "Check didn't finish"],
-      [{ kind: "quota" }, "Checks used up"],
       [{ kind: "no_model" }, "No model chosen"],
       [{ kind: "key_rejected", provider: "Groq" }, "Groq key not working"],
       [{ kind: "update", target: "update_server" }, "Update gloss for Mac"],

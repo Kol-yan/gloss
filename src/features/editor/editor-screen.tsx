@@ -66,7 +66,7 @@ type OfferState = { phase: "ask" | "saving" | "error" | "started"; offer: Practi
 export type EditorScreenProps = {
   expressions?: Expression[];
   learningListFailed?: boolean;
-  learnWithAi?: (text: string) => Promise<{ ok: true; suggestions: Suggestion[] } | { ok: false; reason: "failed" | "quota" | "unavailable" }>;
+  learnWithAi?: (text: string) => Promise<{ ok: true; suggestions: Suggestion[] } | { ok: false; reason: "failed" | "unavailable" }>;
   onIndependentWriting?: (text: string, assistedRanges: WritingRange[]) => Promise<boolean>;
   practiceHref?: string;
   initialText?: string;
@@ -74,7 +74,6 @@ export type EditorScreenProps = {
   draftOwner?: string | null;
   // Must be ranges into initialText; anything that does not fit is dropped.
   initialSuggestions?: Suggestion[];
-  // Checks left today; null when unknown. A number reported by a check wins over this.
   providerPause?: ProviderPause | null;
   localModelNote?: string | null;
   // False when the server says cloud checking is off today. Local checks still work.
@@ -874,7 +873,7 @@ export function EditorScreen({
       if (remoteIds) for (const [local, remote] of remoteIds) remoteIdsRef.current.set(local, remote);
       if (docRef.current.text === text) dispatch({ type: "receive", source: "ai", forText: text, suggestions: withoutOwnWords(suggestions) });
     },
-    onFailure: (reason) => { setStatus(reason === "quota" ? "quota" : reason === "unavailable" ? "unavailable" : "failed"); },
+    onFailure: (reason) => { setStatus(reason); },
     resolveAllowed,
     sendMemory,
     checkMemory,
@@ -1098,7 +1097,7 @@ export function EditorScreen({
         if (!selection || (flag.start >= selection.start && flag.end <= selection.end)) detector.markHandled(flag.id);
       }
     } else {
-      setStatus(outcome.reason === "quota" ? "quota" : outcome.reason === "unavailable" ? "unavailable" : "failed");
+      setStatus(outcome.reason);
     }
   };
 

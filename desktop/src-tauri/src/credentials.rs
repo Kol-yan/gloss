@@ -1,15 +1,12 @@
-//! Low-value guest sessions live in an atomically replaced, owner-only file
-//! in the app config directory, isolated by server origin. Keychain is queried
-//! once for silent migration only; normal reads, saves and sign-out use files.
+//! The session of the local learner lives in an atomically replaced,
+//! owner-only file in the app config directory, separate for every server
+//! address.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::{Deserialize, Serialize};
-
-#[allow(dead_code)]
-const SERVICE: &str = "gloss desktop session";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StoredSession {
@@ -19,9 +16,7 @@ pub struct StoredSession {
     /// this field existed keep working with the production name.
     #[serde(default = "default_session_cookie_name")]
     pub cookie_name: String,
-    /// True when this app created the session from an invite, so signing out
-    /// ends it on the server. A session borrowed from the browser is only
-    /// forgotten here, which keeps the browser signed in.
+    /// True when this app created the session.
     pub owned: bool,
 }
 
@@ -47,6 +42,7 @@ impl Credentials {
         #[cfg(test)]
         crate::settings::assert_test_store_isolated(dir);
         Self {
+            // Installed apps already have a file of this name.
             path: dir.join("guest-sessions.json"),
             memory: Mutex::new(HashMap::new()),
             store_unavailable: AtomicBool::new(false),
@@ -63,13 +59,8 @@ impl Credentials {
             return Some(session.clone());
         }
         let mut sessions = self.read_file();
-        // Persist the attempt before querying Security.framework: even a crash,
-        // refusal or inaccessible old item must not retry on the next launch.
         if !sessions.contains_key(origin) {
             sessions.insert(origin.to_owned(), None);
-            // Sessions saved in the Keychain by older builds are not moved
-            // into the file: the app starts a fresh guest workspace instead,
-            // so no invite or owner session ever lands outside the Keychain.
             if self.write_file(&sessions).is_err() {
                 self.store_unavailable.store(true, Ordering::Relaxed);
             }
@@ -94,7 +85,7 @@ impl Credentials {
         let Ok(mut memory) = self.memory.lock() else { return };
         memory.remove(origin);
         let mut sessions = self.read_file();
-        // Keep the migration tombstone after sign-out, too.
+        // An empty entry stays: this address had a session.
         sessions.insert(origin.to_owned(), None);
         self.persist(&sessions);
     }
@@ -109,7 +100,7 @@ impl Credentials {
         let failed = self.write_file(sessions).is_err();
         self.store_unavailable.store(failed, Ordering::Relaxed);
         if failed {
-            log::warn!("guest session file unavailable; keeping the session in memory");
+            log::warn!("session file unavailable; keeping the session in memory");
         }
     }
 
@@ -121,7 +112,7 @@ impl Credentials {
         std::fs::create_dir_all(dir)?;
         // A unique, exclusively created sibling prevents following a preexisting
         // symlink and preserves atomic replacement on the same filesystem.
-        let temporary = dir.join(format!(".guest-session-{}", uuid::Uuid::new_v4()));
+        let temporary = dir.join(format!(".session-{}", uuid::Uuid::new_v4()));
         #[cfg(test)]
         crate::settings::assert_test_store_isolated(&temporary);
         let mut options = std::fs::OpenOptions::new();
@@ -150,81 +141,18 @@ fn valid_session(session: &StoredSession) -> bool {
         && session.cookie_name.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
 }
 
-/// This is the only Keychain access in the application, for one-time migration.
-/// Both legacy Keychain UI and authenticated-item UI are disabled. A locked or
-/// signature-protected item is skipped; guest enrollment handles the absence.
-#[cfg(all(target_os = "macos", not(test)))]
-#[allow(dead_code)]
-fn migrate_without_prompt(origin: &str) -> Option<StoredSession> {
-    use security_framework::item::{ItemClass, ItemSearchOptions, SearchResult};
-    #[link(name = "Security", kind = "framework")]
-    unsafe extern "C" {
-        fn SecKeychainGetUserInteractionAllowed(state: *mut u8) -> i32;
-        fn SecKeychainSetUserInteractionAllowed(state: u8) -> i32;
-    }
-    // Security.framework's interaction flag is process-wide. Serialize migration
-    // and restore the previous state on every return, including unwinding.
-    static MIGRATION: Mutex<()> = Mutex::new(());
-    let _lock = MIGRATION.lock().ok()?;
-    let mut previous = 0u8;
-    // SAFETY: Security.framework writes one Boolean into a valid pointer.
-    if unsafe { SecKeychainGetUserInteractionAllowed(&mut previous) } != 0 {
-        return None;
-    }
-    // SAFETY: disabling UI means denied access fails instead of opening a prompt.
-    if unsafe { SecKeychainSetUserInteractionAllowed(0) } != 0 {
-        return None;
-    }
-    struct Restore(u8);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            // SAFETY: restore the flag read before the migration.
-            unsafe {
-                SecKeychainSetUserInteractionAllowed(self.0);
-            }
-        }
-    }
-    let _restore = Restore(previous);
-    let results = ItemSearchOptions::new()
-        .class(ItemClass::generic_password())
-        .service(SERVICE)
-        .account(origin)
-        .load_data(true)
-        .skip_authenticated_items(true)
-        .search()
-        .ok()?;
-    results.into_iter().find_map(|result| {
-        let SearchResult::Data(bytes) = result else { return None };
-        serde_json::from_slice::<StoredSession>(&bytes).ok().filter(valid_session)
-    })
-}
-
-#[cfg(all(target_os = "macos", test))]
-#[allow(dead_code)]
-fn migrate_without_prompt(_origin: &str) -> Option<StoredSession> {
-    panic!("Keychain migration is forbidden in tests");
-}
-
-#[cfg(not(target_os = "macos"))]
-#[allow(dead_code)]
-fn migrate_without_prompt(_origin: &str) -> Option<StoredSession> {
-    None
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[cfg(unix)]
     #[test]
-    fn persists_private_origin_scoped_sessions_and_keeps_migration_tombstones() {
+    fn persists_private_origin_scoped_sessions_and_keeps_an_empty_entry_after_sign_out() {
         use std::os::unix::fs::PermissionsExt;
         let dir = std::path::PathBuf::from("/tmp").join(format!("gloss-session-test-{}", uuid::Uuid::new_v4()));
         crate::settings::assert_test_store_isolated(&dir);
         let origin = "https://gloss.example";
         let store = Credentials::new(&dir);
-        // Seed a tombstone so tests never query a real credential store.
-        store.delete(origin);
         let session = StoredSession {
             token: ["abcdefghijklmnopqrstuvwxyz", "ABCDEFGHIJ0123-_Q"].concat(),
             cookie_name: "glossy_session".into(),
@@ -251,13 +179,6 @@ mod tests {
         let result = std::panic::catch_unwind(|| store.load("https://gloss.example"));
         std::fs::remove_dir_all(root).unwrap();
         assert!(result.is_err(), "the file guard must run before reading a symlink target");
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    #[should_panic(expected = "Keychain migration is forbidden in tests")]
-    fn migration_guard_fails_before_keychain_access() {
-        migrate_without_prompt("https://gloss.example");
     }
 
     #[test]

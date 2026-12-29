@@ -492,13 +492,9 @@ export function isUnauthorized(failure: ApiFailure): boolean {
   return failure.code === "unauthorized";
 }
 
-// Cloud features are off for today (kill switch or spent budget).
+// The AI switch is off.
 export function isAiOff(failure: ApiFailure): boolean {
-  return failure.code === "ai_disabled" || failure.code === "budget_exhausted";
-}
-
-export function isQuota(failure: ApiFailure): boolean {
-  return failure.code === "quota_exceeded";
+  return failure.code === "ai_disabled";
 }
 
 export function isTextsForgotten(failure: ApiFailure): boolean {

@@ -151,8 +151,7 @@ export const startLiveStream: LiveStarter = async ({ recordingId, onPartial, sig
         }).catch(() => null);
         await poller;
         if (finalText !== null) return { ok: true, text: finalText };
-        const reason = streamError === "quota_exceeded" || streamError === "budget_exhausted" ? "limit_reached"
-          : streamError === "ai_disabled" ? "service_off"
+        const reason = streamError === "ai_disabled" ? "service_off"
           : streamError === "provider_key_rejected" ? "provider_key_rejected"
           : "failed";
         return { ok: false, reason };

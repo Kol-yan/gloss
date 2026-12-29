@@ -428,7 +428,7 @@ async function runMockPopup(label: "desktop" | "phone", width: number, height: n
         runtime: {
           sendMessage: async (message: { type?: string; patch?: { checksOffSite?: { off?: boolean } } }) => {
             if (message?.type === "status") {
-              return { ok: true, byok: false, origin: "https://gloss.li", checks: { limit: 100, used: 3 }, aiEnabled: true };
+              return { ok: true, byok: false, origin: "https://gloss.li", aiEnabled: true };
             }
             if (message?.type === "settings.write") {
               if (message.patch?.checksOffSite?.off === true) off = true;

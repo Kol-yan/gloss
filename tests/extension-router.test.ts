@@ -33,9 +33,11 @@ describe("extension API client", () => {
 
   it("maps server errors to what the learner can do about them", () => {
     expect(errorFromResponse(401, { error: { code: "unauthorized" } })).toBe("signed_out");
-    expect(errorFromResponse(429, { error: { code: "quota_exceeded" } })).toBe("quota");
     expect(errorFromResponse(429, { error: { code: "rate_limited" } })).toBe("rate_limited");
-    expect(errorFromResponse(503, { error: { code: "budget_exhausted" } })).toBe("paused");
+    // Codes of an older server that this extension no longer names.
+    for (const [status, code] of [[429, "quota_exceeded"], [503, "budget_exhausted"]] as const) {
+      expect(errorFromResponse(status, { error: { code } }), code).toBe("unavailable");
+    }
     expect(errorFromResponse(503, { error: { code: "ai_disabled" } })).toBe("paused");
     expect(errorFromResponse(503, { error: { code: "provider_key_missing" } })).toBe("provider_key_missing");
     expect(errorFromResponse(503, { error: { code: "model_not_selected" } })).toBe("model_not_selected");
@@ -234,7 +236,6 @@ describe("extension API client", () => {
   it("reports an unreachable or foreign server without details", async () => {
     expect(await setup(new TypeError("Failed to fetch")).api.me()).toEqual({ ok: false, error: "unreachable" });
     expect(await setup(new Response("<html>", { status: 200 })).api.me()).toEqual({ ok: false, error: "unavailable" });
-    expect(await setup(apiError("quota_exceeded", 429)).api.check("Some text here.")).toEqual({ ok: false, error: "quota" });
   });
 
   it("reads the learner's status, words and decisions", async () => {
@@ -244,7 +245,7 @@ describe("extension API client", () => {
     })).api.me();
     expect(me).toEqual({
       ok: true, learnerId: "l1", origin: "http://localhost:3000", aiEnabled: true,
-      byok: false, checks: { used: 3, limit: 20 },
+      byok: false,
     });
 
     expect(readWords({ expressions: [
@@ -670,24 +671,15 @@ describe("extension message router", () => {
     expect(api.check).toHaveBeenCalledTimes(MAX_CHECKS_PER_MINUTE + 1);
   });
 
-  it("pauses after quota and session errors and tells the learner once", async () => {
+  it("pauses after a session error and tells the learner once", async () => {
     const { router, api, advance } = setup();
-    api.check.mockResolvedValueOnce({ ok: false, error: "quota" } as never);
-    const first = await router.handle({ type: "analyze", intent: { kind: "human-edit", epoch: 0 }, expectedIdentity: { learnerId: "l1", origin: settings.appOrigin }, fieldId: "field-1", text: "First text here." }, me);
-    expect(first).toEqual({ ok: false, error: "quota", notice: "Today's writing checks are used up. They start again at midnight UTC." });
-    expect(await router.handle({ type: "analyze", intent: { kind: "human-edit", epoch: 0 }, expectedIdentity: { learnerId: "l1", origin: settings.appOrigin }, fieldId: "field-1", text: "Second text here." }, me)).toEqual({ ok: false, error: "quota", notice: null });
-    advance(11 * 3600_000);
-    expect((await router.handle({ type: "analyze", intent: { kind: "human-edit", epoch: 0 }, expectedIdentity: { learnerId: "l1", origin: settings.appOrigin }, fieldId: "field-1", text: "Second text here." }, me)).ok).toBe(false);
-    advance(3600_000);
-    expect((await router.handle({ type: "analyze", intent: { kind: "human-edit", epoch: 0 }, expectedIdentity: { learnerId: "l1", origin: settings.appOrigin }, fieldId: "field-1", text: "Second text here." }, me)).ok).toBe(true);
-
     api.check.mockResolvedValueOnce({ ok: false, error: "signed_out" } as never);
     expect((await router.handle({ type: "analyze", intent: { kind: "human-edit", epoch: 0 }, expectedIdentity: { learnerId: "l1", origin: settings.appOrigin }, fieldId: "field-1", text: "Third text here." }, me)).notice).toBe("Open gloss in this browser to start.");
     advance(61_000);
     api.check.mockResolvedValueOnce({ ok: false, error: "signed_out" } as never);
     // Once the pause is over the check is tried again, but the same problem is not announced twice.
     expect((await router.handle({ type: "analyze", intent: { kind: "human-edit", epoch: 0 }, expectedIdentity: { learnerId: "l1", origin: settings.appOrigin }, fieldId: "field-1", text: "Third text here." }, me)).notice).toBeNull();
-    expect(api.check).toHaveBeenCalledTimes(4);
+    expect(api.check).toHaveBeenCalledTimes(2);
   });
 
   it("retains the provider deadline and fallback state while the extension pause is active", async () => {
@@ -1178,23 +1170,18 @@ describe("extension toasts and status lines", () => {
   });
 
   it("describes the account, highlighting and checks", () => {
-    expect(accountLines({ ok: true, name: "Ana", aiEnabled: true, byok: false, checks: { used: 25, limit: 20 } }).text)
-      .toBe("Connected to gloss · 0 of 20 checks left today");
+    expect(accountLines({ ok: true, name: "Ana", aiEnabled: true, byok: false }).text).toBe("Connected to gloss");
     const websiteKey = accountLines({
-      ok: true, name: "", aiEnabled: true, byok: true, origin: "https://gloss.example", checks: null,
+      ok: true, name: "", aiEnabled: true, byok: true, origin: "https://gloss.example",
     });
     expect(websiteKey.text).toBe("Connected to gloss");
     expect(websiteKey.note).toBe("");
     expect(`${websiteKey.text} ${websiteKey.note}`).not.toMatch(/website|hosted access|cannot access/i);
-    // Own-key mode never shows a daily hosted-checks counter, even with numbers present.
-    const ownKeyWithChecks = accountLines({ ok: true, name: "", aiEnabled: true, byok: true, checks: { used: 3, limit: 20 } });
-    expect(ownKeyWithChecks.text).toBe("Connected to gloss");
-    expect(ownKeyWithChecks.text).not.toMatch(/checks left today/);
     // Signed out is never a dead end: one button opens the site, which starts
-    // a workspace, and no line ever asks for an invite.
+    // a workspace.
     const signedOut = accountLines({ ok: false, error: "signed_out" });
     expect(signedOut).toMatchObject({ openApp: true });
-    expect(signedOut.text).not.toMatch(/invite|not signed in/i);
+    expect(signedOut.text).not.toMatch(/not signed in/i);
     expect(accountLines({ ok: false, error: "strange" }).text).toContain("not available");
     expect(highlightLine({ on: true, matches: 1, words: 3 })).toBe("1 word from My words is marked on this page.");
     expect(highlightLine({ on: true, matches: 4, words: 3 })).toBe("4 words from My words are marked on this page.");

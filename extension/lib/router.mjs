@@ -19,11 +19,10 @@ const MAX_MEMORY_SENTENCES = 256;
 const MAX_LOCAL_RANGES = 32;
 const MAX_ASSISTED_RANGES = 500;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-// Automatic checks spend the learner's daily proofreading quota, so the
-// background caps them however many tabs or fields are busy.
+// The background caps automatic checks however many tabs or fields are busy.
 export const MAX_CHECKS_PER_MINUTE = 12;
 // After one of these errors no check is sent for a while: the answer would
-// be the same, and each attempt may cost quota.
+// be the same.
 const PAUSE_MS = {
   signed_out: 60_000,
   settings: 30_000,
@@ -53,11 +52,6 @@ const TASKS = new Set(["dictation", "writing", "practice"]);
 const normalizeMeaning = (value) => typeof value === "string"
   ? value.normalize("NFC").replace(/\s+/gu, " ").trim()
   : "";
-
-function nextUtcMidnight(now) {
-  const date = new Date(now);
-  return Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate() + 1);
-}
 
 const SAVE_ERRORS = {
   settings: { text: "The address under Advanced in the extension settings is not valid.", action: "options" },
@@ -99,7 +93,6 @@ export function selectionToast(reason) {
 
 const CHECK_NOTICES = {
   signed_out: "Open gloss in this browser to start.",
-  quota: "Today's writing checks are used up. They start again at midnight UTC.",
   paused: "Cloud writing checks are paused right now.",
   not_allowed: "Allow gloss to reach websites in your browser's extension settings.",
   texts_forgotten: "Writing checks were cleared. Check your text again to refresh them.",
@@ -869,8 +862,7 @@ export function createRouter({
   function fail(error, scopedIdentity = null, result = null) {
     const pauseIdentity = scopedIdentity ? identityKey(scopedIdentity) : activeIdentityKey;
     const providerPause = error === "rate_limited" ? pauseDetails(result) : null;
-    if (error === "quota") pause = { error, until: nextUtcMidnight(now()), identityKey: pauseIdentity };
-    else if (providerPause) {
+    if (providerPause) {
       const recheck = providerPause.fallbackConfigured ? PROVIDER_RECHECK_MS.fallbackConfigured : PROVIDER_RECHECK_MS.noFallback;
       pause = { error, until: Math.min(providerPause.retryAt, now() + recheck), identityKey: pauseIdentity, providerPause };
     }
@@ -1257,7 +1249,7 @@ export function createRouter({
       const answer = {
         ok: true, fieldId: message.fieldId,
         identity: { learnerId: identity.learnerId, origin: identity.origin },
-        sentences: result.sentences, quota: result.quota ?? null,
+        sentences: result.sentences,
         textEpoch: epochFor(identity),
       };
       cacheAuxiliary(key, answer);

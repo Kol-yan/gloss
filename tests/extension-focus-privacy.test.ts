@@ -155,7 +155,6 @@ describe("the window does not call unchecked text good", () => {
       ["a new version is needed", (message: Message) => message.type === "status" ? { ok: false, error: "update_extension" } : undefined],
       ["an error", failing("unavailable")],
       ["a pause", failing("rate_limited", { task: "writing", retryAt, fallbackConfigured: true })],
-      ["used up checks", failing("quota_exceeded")],
       ["a refused key", failing("provider_key_rejected")],
     ] as const) {
       const model = await windowAfter({ handler });

@@ -7,7 +7,6 @@ import type { SentenceFlag } from "@/features/editor/sentence-detect";
 import { SentenceFlagCard, excerpt } from "@/features/editor/sentence-flag-card";
 import { SuggestionRail } from "@/features/editor/suggestion-rail";
 import type { Suggestion } from "@/shared/contracts";
-import { TODAY_FREE_CHECKS_USED_UP } from "@/shared/quota-messages";
 
 const noop = () => {};
 
@@ -67,7 +66,6 @@ describe("sentence flag card", () => {
 
   it("explains a failure in plain words without provider details", () => {
     expect(card({ job: "failed" })).toContain("We couldn&#x27;t review this sentence just now.");
-    expect(card({ job: "quota" })).toContain("They come back tomorrow.");
     expect(card({ job: "unavailable" })).toContain("AI checking isn&#x27;t available today.");
   });
 
@@ -148,12 +146,6 @@ describe("check bar scanning status", () => {
     expect(html).not.toContain('disabled=""');
   });
 
-  it("uses the same exhausted-checks sentence as the quota response", () => {
-    const html = renderToStaticMarkup(createElement(CheckBar, { ...base, status: "quota" }));
-    expect(html).toContain(TODAY_FREE_CHECKS_USED_UP.replace("'", "&#x27;"));
-    expect(html).not.toContain("free demo is used up");
-    expect(html).not.toContain("try again in a moment");
-  });
 });
 
 describe("provider pause notice", () => {

@@ -5,9 +5,7 @@
 //! There is no guest sign-in. On first launch the app creates one stable
 //! local learner through `POST /api/access/local/desktop`; the app keeps its
 //! cookie and the extension receives the session through the browser link.
-//! The invite helpers below are kept for the offline round-trip test only.
 
-use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use reqwest::header::{
@@ -81,18 +79,11 @@ pub struct Suggestion {
     pub quiet: bool,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
-pub struct QuotaState {
-    pub used: f64,
-    pub limit: f64,
-}
-
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProofreadResponse {
     pub text_hash: String,
     pub suggestions: Vec<Suggestion>,
-    pub quota: QuotaState,
     /// Zero-based positions, in request sentence order, of sentences a
     /// memory-only lookup could not answer from memory. Required on every
     /// memory-only answer and absent otherwise.
@@ -160,7 +151,6 @@ pub struct MeResponse {
     pub learner: MeLearner,
     pub access_mode: String,
     pub ai_enabled: bool,
-    pub quotas: HashMap<String, QuotaState>,
     /// The server's text epoch for this learner: bumped by "forget my
     /// texts". Missing on older servers; then the epoch is unknown.
     #[serde(default)]
@@ -304,8 +294,6 @@ pub enum SpeechStreamAudioEncoding {
 pub enum SpeechStreamErrorCode {
     BatchTranscriptionRequired,
     AiDisabled,
-    BudgetExhausted,
-    QuotaExceeded,
     RateLimited,
     InvalidAudio,
     InvalidSequence,
@@ -322,8 +310,6 @@ impl SpeechStreamErrorCode {
         match self {
             Self::BatchTranscriptionRequired => "batch_transcription_required",
             Self::AiDisabled => "ai_disabled",
-            Self::BudgetExhausted => "budget_exhausted",
-            Self::QuotaExceeded => "quota_exceeded",
             Self::RateLimited => "rate_limited",
             Self::InvalidAudio => "invalid_audio",
             Self::InvalidSequence => "invalid_sequence",
@@ -512,9 +498,6 @@ pub enum ApiError {
     /// The server refused the session and no new one could be made.
     #[error("unauthorized")]
     Unauthorized,
-    #[cfg(test)]
-    #[error("invalid invite")]
-    InvalidInvite,
 }
 
 impl ApiError {
@@ -536,8 +519,6 @@ impl ApiError {
             ApiError::Network => "network".into(),
             ApiError::BadResponse => "bad_response".into(),
             ApiError::Unauthorized => "unauthorized".into(),
-            #[cfg(test)]
-            ApiError::InvalidInvite => "invalid_invite".into(),
         }
     }
 
@@ -554,9 +535,6 @@ impl ApiError {
             }
             ApiError::Server { code, .. } if code == "unauthorized" => {
                 "Your workspace has ended. Try again to reconnect.".into()
-            }
-            ApiError::Server { code, .. } if matches!(code.as_str(), "quota_exceeded" | "budget_exhausted") => {
-                "Today's free checks are used up. Try again tomorrow.".into()
             }
             ApiError::Server { code, .. } if code == "provider_key_missing" => {
                 "Add the provider key in gloss Settings, Providers.".into()
@@ -576,8 +554,6 @@ impl ApiError {
             ApiError::Unauthorized => {
                 "gloss could not start a workspace. Check that the server is reachable and try again.".into()
             }
-            #[cfg(test)]
-            ApiError::InvalidInvite => "This invite link is not valid any more.".into(),
         }
     }
 }
@@ -618,7 +594,7 @@ pub struct Session {
     /// The cookie name the server issued. Development servers include their
     /// port in the name so several local workspaces keep separate sessions.
     pub cookie_name: String,
-    /// Created by this app from an invite (see `credentials::StoredSession`).
+    /// Created by this app (see `credentials::StoredSession`).
     pub owned: bool,
 }
 
@@ -672,47 +648,14 @@ impl Client {
             .user_agent(USER_AGENT)
             .default_headers(HeaderMap::from_iter([(HeaderName::from_static("x-gloss-client"), label)]))
             .connect_timeout(Duration::from_secs(10))
-            // Redirects are read, not followed: the invite flow answers 303
-            // and must not carry the session anywhere else.
+            // A redirect must not carry the session anywhere else.
             .redirect(redirect::Policy::none())
             .build()
             .expect("HTTP client configuration is static");
         Self { http, provider_keys: Default::default() }
     }
 
-    /// Redeems an invite exactly like the invite page's Continue button and
-    /// returns the cookie name and session token the server sets.
-    #[cfg(test)]
-    pub async fn redeem_invite(&self, server: &Url, invite_token: &str) -> ApiResult<(String, String)> {
-        if !looks_like_token(invite_token) {
-            return Err(ApiError::InvalidInvite);
-        }
-        let url = server.join(&format!("join/{invite_token}/continue")).map_err(|_| ApiError::InvalidInvite)?;
-        let response = self
-            .http
-            .post(url)
-            .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
-            .body("")
-            .timeout(QUICK_TIMEOUT)
-            .send()
-            .await
-            .map_err(|_| ApiError::Network)?;
-
-        let status = response.status();
-        if status == StatusCode::SEE_OTHER {
-            let location = response.headers().get("location").and_then(|v| v.to_str().ok()).unwrap_or("");
-            if location.contains("invite=invalid") {
-                return Err(ApiError::InvalidInvite);
-            }
-            return session_from_set_cookie(
-                response.headers().get_all(SET_COOKIE).iter().filter_map(|v| v.to_str().ok()),
-            )
-            .ok_or(ApiError::BadResponse);
-        }
-        Err(error_from_response(response).await)
-    }
-
-    /// Creates this computer's stable local learner without guest enrollment.
+    /// Creates this computer's stable local learner.
     pub async fn create_local_session(&self, server: &Url, launch_secret: &str) -> ApiResult<(String, String)> {
         if server.scheme() != "http" || server.host_str() != Some("127.0.0.1") || server.port().is_none() {
             return Err(ApiError::BadResponse);
@@ -1711,43 +1654,9 @@ fn session_from_set_cookie<'a>(headers: impl Iterator<Item = &'a str>) -> Option
     None
 }
 
-/// Accepts a bare session token or a `name=value` pair copied from the
-/// browser's cookie list. The session cookie name is preserved when present.
-#[cfg(test)]
-pub fn session_from_input(input: &str) -> Option<(String, String)> {
-    let trimmed = input.trim();
-    let (name, value) = match trimmed.split_once('=') {
-        Some((name, value)) if is_session_cookie_name(name.trim()) => (name.trim(), value.trim()),
-        _ => (SESSION_COOKIE, trimmed),
-    };
-    looks_like_token(value).then(|| (name.to_owned(), value.to_owned()))
-}
-
-/// Accepts an invite link (`https://host/join/<token>`) or the bare token.
-/// A link for another server is refused so a session is never created on a
-/// server the learner did not choose.
-#[cfg(test)]
-pub fn invite_token_from_input(input: &str, server: &Url) -> Result<String, String> {
-    let trimmed = input.trim();
-    if looks_like_token(trimmed) {
-        return Ok(trimmed.to_owned());
-    }
-    let url = Url::parse(trimmed).map_err(|_| "Paste the whole invite link, starting with http.".to_string())?;
-    if url.origin() != server.origin() {
-        return Err(format!(
-            "This invite is for {}. Change the server address to it first.",
-            url.origin().ascii_serialization()
-        ));
-    }
-    let mut segments = url.path_segments().into_iter().flatten().filter(|s| !s.is_empty());
-    match (segments.next(), segments.next(), segments.next()) {
-        (Some("join"), Some(token), None) if looks_like_token(token) => Ok(token.to_owned()),
-        _ => Err("That is not an invite link. It should look like …/join/abc123….".into()),
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
     #[test]
     fn log_code_names_the_error_kind_and_never_the_message() {
         let server = ApiError::Server { code: "writing_paused".into(), message: "private words in a message".into() };
@@ -1937,46 +1846,11 @@ mod tests {
     }
 
     #[test]
-    fn reads_a_session_from_browser_input() {
-        assert_eq!(session_from_input(TOKEN), Some((SESSION_COOKIE.to_owned(), TOKEN.to_owned())));
-        assert_eq!(
-            session_from_input(&format!("glossy_session_3000={TOKEN}")),
-            Some(("glossy_session_3000".to_owned(), TOKEN.to_owned()))
-        );
-        assert_eq!(session_from_input("short"), None);
-        assert_eq!(session_from_input("other=abcdefghijklmnopqrstuvwxyzABCDEFGHIJ0123-_Q"), None);
-    }
-
-    #[test]
     fn sends_the_cookie_back_under_the_name_it_was_issued_with() {
         let server = Url::parse("http://localhost:3000").unwrap();
         let session =
             Session { server, token: TOKEN.to_owned(), cookie_name: "glossy_session_3000".to_owned(), owned: true };
         assert_eq!(session.cookie().unwrap(), format!("glossy_session_3000={TOKEN}"));
-    }
-
-    #[test]
-    fn parses_invite_links_for_the_chosen_server_only() {
-        let server = Url::parse("http://localhost:3000").unwrap();
-        assert_eq!(invite_token_from_input(&format!("http://localhost:3000/join/{TOKEN}"), &server).unwrap(), TOKEN);
-        assert_eq!(invite_token_from_input(&format!("  {TOKEN} "), &server).unwrap(), TOKEN);
-        assert!(invite_token_from_input(&format!("https://gloss.example/join/{TOKEN}"), &server).is_err());
-        assert!(invite_token_from_input("http://localhost:3000/join/short", &server).is_err());
-        assert!(invite_token_from_input(&format!("http://localhost:3000/x/join/{TOKEN}"), &server).is_err());
-        assert!(invite_token_from_input("not a link", &server).is_err());
-    }
-
-    #[test]
-    fn quota_messages_do_not_offer_unavailable_desktop_settings() {
-        for code in ["quota_exceeded", "budget_exhausted"] {
-            let error =
-                ApiError::Server { code: code.into(), message: "Add your own OpenRouter key in Settings.".into() };
-            assert!(!error.is_unauthorized(), "quota errors must preserve the stored session");
-            assert_eq!(
-                error.learner_message("https://gloss.li"),
-                "Today's free checks are used up. Try again tomorrow."
-            );
-        }
     }
 
     #[test]
@@ -2018,11 +1892,11 @@ mod tests {
 
     #[test]
     fn maps_server_errors_to_their_codes() {
-        let body = br#"{"error":{"code":"quota_exceeded","message":"You have used today's allowance."}}"#;
+        let body = br#"{"error":{"code":"rate_limited","message":"Please wait a moment."}}"#;
         match error_from_body(StatusCode::TOO_MANY_REQUESTS, Some(body)) {
             ApiError::Server { code, message } => {
-                assert_eq!(code, "quota_exceeded");
-                assert_eq!(message, "You have used today's allowance.");
+                assert_eq!(code, "rate_limited");
+                assert_eq!(message, "Please wait a moment.");
             }
             other => panic!("unexpected {other:?}"),
         }
@@ -2257,66 +2131,6 @@ mod tests {
         }
     }
 
-    /// Talks to a running gloss server:
-    /// `GLOSS_TEST_SERVER=http://localhost:3000 GLOSS_TEST_INVITE=<link> cargo test -- --ignored`
-    /// The invite is spent. Cloud calls may answer `ai_disabled` on a server
-    /// without model keys; the test then checks the error mapping instead.
-    #[test]
-    #[ignore = "needs a running gloss server and an invite link"]
-    fn live_server_round_trip() {
-        let server = Url::parse(&std::env::var("GLOSS_TEST_SERVER").expect("GLOSS_TEST_SERVER")).unwrap();
-        let link = std::env::var("GLOSS_TEST_INVITE").expect("GLOSS_TEST_INVITE");
-        let origin = server.origin().ascii_serialization();
-        tauri::async_runtime::block_on(async {
-            let client = Client::new();
-            let session = if link == "guest" {
-                // A cookie header (`name=token`) from a guest browser session
-                // exercises the same client without an invite.
-                let cookie = std::env::var("GLOSS_TEST_COOKIE").expect("GLOSS_TEST_COOKIE");
-                let (cookie_name, token) = session_from_input(&cookie).expect("cookie");
-                Session { server: server.clone(), token, cookie_name, owned: false }
-            } else {
-                let invite = invite_token_from_input(&link, &server).unwrap();
-                let (cookie_name, token) = client.redeem_invite(&server, &invite).await.expect("redeem");
-                let session = Session { server: server.clone(), token, cookie_name, owned: true };
-                // A spent single-use invite reports the invalid-invite state.
-                match client.redeem_invite(&server, &invite).await {
-                    Err(ApiError::InvalidInvite) | Ok(_) => {}
-                    Err(other) => panic!("unexpected {other:?}"),
-                }
-                session
-            };
-
-            let me = client.me(&session).await.expect("me");
-            println!("signed in as {} ({}), AI enabled: {}", me.learner.display_name, me.access_mode, me.ai_enabled);
-
-            match client.proofread(&session, "He go to school yesterday.", test_meta()).await {
-                Ok(result) => {
-                    println!("{} suggestion(s)", result.suggestions.len());
-                    for s in &result.suggestions {
-                        client.record_decision(&session, &s.id, "accepted", &result.text_hash).await.expect("decision");
-                    }
-                }
-                Err(error) => println!("proofread: {}", error.learner_message(&origin)),
-            }
-
-            // A real recording when given: a WAV file in GLOSS_TEST_WAV.
-            let audio = match std::env::var("GLOSS_TEST_WAV") {
-                Ok(path) => std::fs::read(path).expect("read GLOSS_TEST_WAV"),
-                Err(_) => crate::wav::encode_pcm16(&vec![0.0; 16_000], crate::wav::TARGET_RATE),
-            };
-            match client.dictate(&session, audio).await {
-                Ok(result) => println!("dictation: {:?}", result.text),
-                Err(error) => println!("dictate: {}", error.learner_message(&origin)),
-            }
-
-            if session.owned {
-                client.sign_out(&session).await.expect("sign out");
-                assert!(client.me(&session).await.unwrap_err().is_unauthorized());
-            }
-        });
-    }
-
     /// Exercises the desktop local-session calls without opening a Tauri window.
     /// Run against the embedded server started by the desktop app.
     #[test]
@@ -2435,11 +2249,10 @@ mod tests {
         assert_eq!(parsed.suggestions[0].category, SuggestionCategory::Error);
         assert_eq!(parsed.suggestions[0].ipa, None);
 
-        let me = r#"{"learner":{"id":"l1","displayName":"Judges 1"},"accessMode":"hosted","aiEnabled":true,
+        let me = r#"{"learner":{"id":"l1","displayName":"You"},"accessMode":"hosted","aiEnabled":true,
           "quotas":{"proofread":{"used":0,"limit":20},"asrSeconds":{"used":12.5,"limit":600}}}"#;
         let parsed: MeResponse = serde_json::from_str(me).unwrap();
-        assert_eq!(parsed.learner.display_name, "Judges 1");
-        assert_eq!(parsed.quotas["asrSeconds"].used, 12.5);
+        assert_eq!(parsed.learner.display_name, "You");
     }
 
     #[test]

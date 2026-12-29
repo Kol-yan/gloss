@@ -5,8 +5,6 @@ export type VoiceErrorReason =
   | "unsupported"
   | "nothing_recorded"
   | "transcribe_failed"
-  // Today's speaking time is used up.
-  | "limit_reached"
   // Speech-to-text is switched off or paused for today.
   | "service_off"
   // Model setup is incomplete: the learner must act in Settings. Mirrors the
@@ -17,7 +15,7 @@ export type VoiceErrorReason =
 
 export type TranscribeResult =
   | { ok: true; text: string }
-  | { ok: false; reason: "failed" | "limit_reached" | "service_off" | "provider_key_missing" | "model_not_selected" | "provider_key_rejected" };
+  | { ok: false; reason: "failed" | "service_off" | "provider_key_missing" | "model_not_selected" | "provider_key_rejected" };
 
 // Maps a server failure code to the voice setup reason, if it is one that the
 // learner fixes in Settings. Returns undefined for all other failures so the

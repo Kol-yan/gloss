@@ -103,10 +103,10 @@ describe("a word to learn in a browser field", () => {
   });
 
   it("says on the Learning tab why no word can come", async () => {
-    const p = page([], { check: { ok: false, error: "quota" } });
+    const p = page([], { check: { ok: false, error: "provider_key_missing" } });
     await p.type(LATER);
     p.h.panel.tab("learning");
     await p.h.advance(50);
-    expect(p.h.panel.model?.statusLine?.text).toBe("Checks used up");
+    expect(p.h.panel.model?.statusLine?.text).toBe("AI is off");
   });
 });

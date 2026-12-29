@@ -6,7 +6,7 @@ import { AlertIcon, ErrorIcon, EyeIcon, Spinner, SwapIcon } from "@/components/u
 import { FLAG_LABEL, type FlagCategory, type SentenceFlag } from "./sentence-detect";
 
 // What the generator is doing for a flagged sentence. No entry means it has not been asked.
-export type SentenceJobState = "analyzing" | "failed" | "quota" | "unavailable";
+export type SentenceJobState = "analyzing" | "failed" | "unavailable";
 
 // Icon and colour differ per badge, so no category depends on hue alone.
 const BADGE: Record<FlagCategory, { className: string; Icon: typeof ErrorIcon }> = {
@@ -17,7 +17,6 @@ const BADGE: Record<FlagCategory, { className: string; Icon: typeof ErrorIcon }>
 
 const JOB_MESSAGE: Record<Exclude<SentenceJobState, "analyzing">, string> = {
   failed: "We couldn't review this sentence just now.",
-  quota: "You've used all of today's AI checks. They come back tomorrow.",
   unavailable: "AI checking isn't available today.",
 };
 

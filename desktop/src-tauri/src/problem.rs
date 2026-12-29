@@ -16,7 +16,6 @@ pub enum Kind {
     KeyRejected,
     KeyMissing,
     NoModel,
-    Quota,
     Offline,
     CheckFailed,
     UpdateApp,
@@ -29,7 +28,6 @@ impl Kind {
             Kind::KeyRejected => "key_rejected",
             Kind::KeyMissing => "key_missing",
             Kind::NoModel => "no_model",
-            Kind::Quota => "quota",
             Kind::Offline => "offline",
             Kind::CheckFailed => "check_failed",
             Kind::UpdateApp | Kind::UpdateServer => "update",
@@ -95,7 +93,6 @@ pub fn classify(error: &ApiError) -> Option<Problem> {
             }
             "provider_key_missing" => Kind::KeyMissing,
             "model_not_selected" => Kind::NoModel,
-            "quota_exceeded" | "budget_exhausted" => Kind::Quota,
             _ => Kind::CheckFailed,
         },
         _ => Kind::CheckFailed,
@@ -205,7 +202,6 @@ mod tests {
         assert_eq!(classify(&server("provider_key_missing", "x")).map(|p| p.kind), Some(Kind::KeyMissing));
         assert_eq!(classify(&ApiError::Unauthorized).map(|p| p.kind), Some(Kind::Offline));
         assert_eq!(classify(&server("model_not_selected", "x")).map(|p| p.kind), Some(Kind::NoModel));
-        assert_eq!(classify(&server("quota_exceeded", "x")).map(|p| p.kind), Some(Kind::Quota));
         assert_eq!(classify(&server("internal", "x")).map(|p| p.kind), Some(Kind::CheckFailed));
         assert_eq!(classify(&ApiError::BadResponse).map(|p| p.kind), Some(Kind::CheckFailed));
         assert_eq!(classify(&server("writing_paused", "x")), None);
@@ -262,7 +258,7 @@ mod tests {
     #[test]
     fn only_a_missing_key_has_no_dot() {
         assert!(!Kind::KeyMissing.needs_dot());
-        for kind in [Kind::KeyRejected, Kind::NoModel, Kind::Quota, Kind::Offline, Kind::CheckFailed, Kind::UpdateApp] {
+        for kind in [Kind::KeyRejected, Kind::NoModel, Kind::Offline, Kind::CheckFailed, Kind::UpdateApp] {
             assert!(kind.needs_dot(), "{kind:?}");
         }
     }
