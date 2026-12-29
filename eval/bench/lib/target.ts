@@ -20,7 +20,7 @@ import {
 } from "@/server/models/errors";
 import type { ChatMessage, MetaChatInput } from "@/server/models/meta";
 import { estimateMaxCostMicros, textCostMicros, textPrice } from "@/server/models/prices";
-import type { QuotaKind } from "@/shared/contracts";
+import type { UsageKind } from "@/shared/contracts";
 
 export const PROVIDERS = ["openrouter", "meta", "openai"] as const;
 export type ProviderKind = (typeof PROVIDERS)[number];
@@ -54,7 +54,7 @@ export class TargetError extends Error {
 }
 
 export interface RoleCall {
-  kind: QuotaKind;
+  kind: UsageKind;
   // The reservation role; the app's transport checks it against the role contract.
   reservationRole: string;
   tier: ModelTier;
@@ -134,8 +134,6 @@ export function createTarget(options: TargetOptions): Target {
     OPENROUTER_FAST_MODEL: options.provider === "openrouter" ? options.model : undefined,
     OPENROUTER_FAST_PRICE_IN_PER_M: options.priceIn?.toString(),
     OPENROUTER_FAST_PRICE_OUT_PER_M: options.priceOut?.toString(),
-    DAILY_BUDGET_USD: "100000",
-    PERIOD_BUDGET_USD: "100000",
     AI_ENABLED: "true",
     GLOSSY_DATABASE_PATH: ":memory:",
     GLOSSY_MODEL_MOCK: options.dryRun ? "true" : "false",
@@ -177,10 +175,9 @@ export function createTarget(options: TargetOptions): Target {
     const textRoute = route(roleCall.tier);
     const bound = boundMicros(roleCall);
     const now = new Date();
-    // A fresh learner per call keeps the daily per-learner quotas out of the way.
     const learnerId = newId();
     db.prepare(
-      "INSERT INTO learners (id, display_name, quota_profile, funding_source, created_at) VALUES (?, 'bench', 'owner', 'hosted', ?)",
+      "INSERT INTO learners (id, display_name, quota_profile, funding_source, created_at) VALUES (?, 'bench', 'local', 'hosted', ?)",
     ).run(learnerId, now.toISOString());
 
     const started = performance.now();

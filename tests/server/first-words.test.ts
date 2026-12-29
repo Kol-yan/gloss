@@ -40,7 +40,7 @@ const RANK = { A2: 0, B1: 1, B2: 2, C1: 3 } as const;
 const BASIC = ["how much", "how many", "of course", "all right", "wait for", "talk about", "find out", "go on"];
 
 function person(id: string): Learner {
-  return { id, displayName: "Learner", quotaProfile: "pilot" };
+  return { id, displayName: "Learner" };
 }
 
 // A starter word the way an earlier version stored it, with its old level.

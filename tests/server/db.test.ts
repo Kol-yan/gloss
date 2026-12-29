@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
-import { getQuotaUsage, reserve } from "@/server/budget";
+import { reserve } from "@/server/budget";
 import { closeDb, defaultMigrationsDir, getDb, immediate, migrate, openDatabase } from "@/server/db";
 import { createTempDb, testConfig, type TempDb } from "./helpers/db";
 
@@ -697,11 +697,9 @@ describe("openDatabase", () => {
       expect(uniqueKeys).toContainEqual(["learner_id", "kind", "request_id"]);
 
       // The kind remains part of idempotency: a detector call may use the same
-      // request id as a generator call without consuming the generator quota.
+      // request id as a generator call without a clash.
       reserve({ learnerId: "legacy-hosted", kind: "detect", requestId: "same-request", units: 1, maxCostMicros: 1000 },
         { db, now: new Date(now), config: testConfig() });
-      expect(getQuotaUsage({ id: "legacy-hosted", quotaProfile: "pilot" }, { db, now: new Date(now) }))
-        .toMatchObject({ proofread: { used: 2, limit: 20 }, detect: { used: 1, limit: 100 } });
       expect(db.prepare("SELECT kind, request_id FROM usage_reservations WHERE learner_id = 'legacy-hosted' AND request_id = 'same-request' ORDER BY kind").all())
         .toEqual([{ kind: "detect", request_id: "same-request" }, { kind: "proofread", request_id: "same-request" }]);
       expect(db.prepare("UPDATE learners SET funding_source = 'byok' WHERE id = 'legacy-hosted'").run().changes)

@@ -60,7 +60,7 @@ describe("Word check migrations", () => {
     db.exec("PRAGMA foreign_keys = ON");
     try {
       migrate(db, oldMigrations);
-      const learner = insertLearner(db, "pilot", "Existing");
+      const learner = insertLearner(db, "Existing");
       const iso = NOW.toISOString();
       db.prepare(
         "INSERT INTO word_progress (expression_id, learner_id, text, normalized, source, status, band, created_at, updated_at) VALUES ('w1', ?, 'bottleneck', 'bottleneck', 'saved', 'ready', 'uncommon', ?, ?)",
@@ -189,8 +189,8 @@ describe("pickWordCheckEntries", () => {
 
   it("does not serve another learner's round", () => {
     temp = createTempDb();
-    const first = insertLearner(temp.db, "pilot", "First");
-    const second = insertLearner(temp.db, "pilot", "Second");
+    const first = insertLearner(temp.db, "First");
+    const second = insertLearner(temp.db, "Second");
     pickWordCheckEntries(first, { db: temp.db, now: NOW });
     const round = pickWordCheckEntries(second, { db: temp.db, now: NOW });
     expect(
@@ -434,7 +434,7 @@ describe("recordWordCheckAnswers", () => {
     expect(refined.level).toBe("B1");
     expect(db.prepare("SELECT level FROM learners WHERE id = ?").get(learner)).toEqual({ level: null });
     expect(measuredLearnerLevel(learner, db)).toBe("B1");
-    const other = insertLearner(db, "pilot", "Other");
+    const other = insertLearner(db, "Other");
     expect(pickWordCheckEntries(other, { db, now: NOW }).level).toBeNull();
     expect(measuredLearnerLevel(other, db)).toBeNull();
     expect(learnerLevel(other, db)).toBe("B1");
@@ -563,7 +563,7 @@ describe("recordWordCheckAnswers", () => {
     const { learner, round, db } = setup();
     expect(recordWordCheckAnswers(learner, [{ id: round.entries[0].id, answer: "new" }], { db, now: NOW }).answered).toBe(1);
 
-    const other = insertLearner(db, "pilot", "Other");
+    const other = insertLearner(db, "Other");
     const otherRound = pickWordCheckEntries(other, { db, now: NOW });
     expect(() =>
       recordWordCheckAnswers(learner, [{ id: otherRound.entries[0].id, answer: "use" }], { db, now: NOW }),
@@ -677,7 +677,7 @@ describe("roundLevels", () => {
 describe("word check order and mix", () => {
   function pickFor(choice: "elementary" | "intermediate" | "advanced" | "proficient", learnerId: string | null = null) {
     temp ??= createTempDb();
-    const learner = learnerId ?? insertLearner(temp.db, "pilot", `Newcomer ${choice}`);
+    const learner = learnerId ?? insertLearner(temp.db, `Newcomer ${choice}`);
     recordChosenLevel(learner, choice, { db: temp.db });
     return pickWordCheckEntries(learner, { db: temp.db, now: NOW });
   }
@@ -735,7 +735,7 @@ describe("word check order and mix", () => {
   it("keeps the quarter for a short round when the levels at and above run out", () => {
     for (const [choice, level, below] of [["advanced", ["B2", "C1"], "B1"], ["proficient", ["C1"], "B2"]] as const) {
       temp ??= createTempDb();
-      const learner = insertLearner(temp.db, "pilot", `Exhausted ${choice}`);
+      const learner = insertLearner(temp.db, `Exhausted ${choice}`);
       recordChosenLevel(learner, choice, { db: temp.db });
       let n = 0;
       for (const entry of starterSet().entries.filter((e) => (level as readonly string[]).includes(e.level))) {

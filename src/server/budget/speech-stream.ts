@@ -1,9 +1,9 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { Reservation } from "./index";
-import { getBudgetStatus, readFundedUntilMs } from "./index";
+import { isAiEnabled } from "./index";
 import { immediate } from "../db";
 import type { AppConfig } from "../config";
-import { AiDisabledError, BudgetExhaustedError, ConflictError, UnauthorizedError } from "../errors";
+import { AiDisabledError, ConflictError, UnauthorizedError } from "../errors";
 import { asrCostMicros } from "../models/prices";
 import type { SpeechStreamFundingSource, SpeechStreamProviderId } from "../models/speech-stream-provider";
 import { normalizeProviderAudioUsage } from "../usage";
@@ -121,12 +121,7 @@ export function claimSpeechStreamDispatch(
     ).get(reservation.learnerId);
     if (!learner || learner.funding_source !== fundingSource) throw new UnauthorizedError();
 
-    const budget = getBudgetStatus({ db: tx, now: deps.now, config: deps.config });
-    if (!budget.switchOn) throw new AiDisabledError();
-    if (fundingSource === "hosted" && (budget.expired || budget.spentMicros > budget.ceilingMicros ||
-      budget.periodSpentMicros > budget.periodCeilingMicros || deps.now.getTime() >= readFundedUntilMs(deps.config))) {
-      throw new BudgetExhaustedError();
-    }
+    if (!isAiEnabled({ db: tx, config: deps.config })) throw new AiDisabledError();
 
     if (tx.prepare("SELECT 1 FROM budget_dispatches WHERE reservation_id = ?").get(reservation.id)) {
       throw new ConflictError();

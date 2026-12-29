@@ -10,15 +10,14 @@ const ADD_OWN_KEY = "Add your own provider key";
 
 // API messages and other places that cannot hold a link.
 export const ADD_KEY_TO_KEEP_GOING = `${ADD_OWN_KEY} in Settings to keep going.`;
-export const DEMO_USED_UP = "The free demo is used up.";
-export const DEMO_USED_UP_ADD_KEY = `${DEMO_USED_UP} ${ADD_KEY_TO_KEEP_GOING}`;
+// The AI switch is off (AI_ENABLED, or `npm run ai -- off`).
+export const AI_SWITCHED_OFF = "Cloud checking is switched off right now. Local checking still works.";
 export const WORKSPACE_NOT_READY = "Your workspace is not ready yet.";
 export const NO_WORKSPACE_ADD_KEY =
   "You can keep writing and using on-device checks. Open Settings to add your own provider key for cloud features.";
 
 // The form. It takes OpenRouter keys only, and says so once.
 export const KEY_FORM = {
-  title: "Use your own provider key",
   label: "Provider key",
   placeholder: "Paste your OpenRouter key",
   ready: "Your key is ready.",
@@ -26,7 +25,6 @@ export const KEY_FORM = {
   rejected: "OpenRouter doesn't accept this key. Check it and paste it again.",
   unverified: "Your key is saved, but we couldn't reach OpenRouter to check it.",
   noCredit: "Your key works, but its spending limit at OpenRouter is used up.",
-  notSaved: "Your shared demo workspace is already active. Your key was not saved.",
 } as const;
 
 export const BROWSER_KEY_READY = "Your provider key is ready in this browser.";

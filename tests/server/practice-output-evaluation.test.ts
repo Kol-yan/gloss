@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { getConfig } from "@/server/config";
-import { BudgetExhaustedError } from "@/server/errors";
+import { CostLimitError } from "@/server/errors";
 import { PRACTICE_OUTPUT_ROLE } from "@/server/models/roles";
 import { evaluatePracticeOutput, parsePracticeOutput } from "@/server/practice/output-evaluation";
 import { chatReply, db, fetchMock, installApp, login } from "./helpers/app";
@@ -64,7 +64,7 @@ describe("budgeted practice output evaluation", () => {
       meaning: "find a solution to a problem",
       partOfSpeech: "verb",
       response: "to find a solution",
-    }, { config: { ...getConfig(), practiceOutputMaxCostMicros: 1 } })).rejects.toBeInstanceOf(BudgetExhaustedError);
+    }, { config: { ...getConfig(), practiceOutputMaxCostMicros: 1 } })).rejects.toBeInstanceOf(CostLimitError);
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 

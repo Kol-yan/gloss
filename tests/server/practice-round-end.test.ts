@@ -225,9 +225,9 @@ describe("show a word less often", () => {
   });
 
   it("belongs to the signed-in learner only", async () => {
-    const other = login("judge").learner.id;
+    const other = login().learner.id;
     const id = seedWord(other, "take in");
-    login("pilot");
+    login();
     expect((await lessOftenRoute(post(), context(id))).status).toBe(404);
     expect(nextAt(other, id)).toBeNull();
   });

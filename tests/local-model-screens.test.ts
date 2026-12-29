@@ -101,7 +101,7 @@ describe("a local model on one's own server", () => {
 
   it("says what happened and that local checks still work", () => {
     const bar = (localModelNote: string | null) => renderToStaticMarkup(createElement(CheckBar, {
-      status: "failed", checksLeft: null, textIsEmpty: false, length: 5, suggestionCount: 0,
+      status: "failed", textIsEmpty: false, length: 5, suggestionCount: 0,
       onCheck: () => undefined, onOpenSheet: () => undefined, localModelNote,
     }));
     expect(bar(LOCAL_PROBLEM_MESSAGES.offline)).toContain("Start Ollama or LM Studio, then try again. Checks on this device still work.");

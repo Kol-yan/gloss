@@ -2,11 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vite
 import { installAfterResponseForTests, type AfterResponseTask } from "@/server/after-response";
 import { getSessionCookieName } from "@/server/auth/sessions";
 import { createByokSession, endSession, switchSessionToByok } from "@/server/auth/byok";
-import { createLocalSession } from "@/server/auth/local-session";
 import { hashToken } from "@/server/auth/tokens";
-import { getBudgetStatus, setAiEnabled, reserve, settle } from "@/server/budget";
+import { setAiEnabled, reserve } from "@/server/budget";
 import { claimSpeechStreamDispatch, SPEECH_STREAM_ROLE } from "@/server/budget/speech-stream";
-import { asrCostMicros } from "@/server/models/prices";
 import { defaultModelPreferences, saveModelPreferences } from "@/server/models/settings";
 import { getConfig } from "@/server/config";
 import { readDailyModelUsage, readMonthlyRoleModelUsage } from "@/server/usage/counter";
@@ -369,7 +367,7 @@ function reservationRows(learnerId: string) {
 
 describe("realtime speech stream bridge", () => {
   it("uses the documented server-only handshake and records its durable initial claim before connecting", async () => {
-    const { learner } = login("owner");
+    const { learner } = login();
     const response = await start(startInput({ audioEncoding: "PCM_24KHZ", maxDurationSeconds: 1800 }));
     expect(response.status).toBe(201);
     const result = await response.json();
@@ -403,7 +401,7 @@ describe("realtime speech stream bridge", () => {
     const byokResponse = await start();
     expect(byokResponse.status).toBe(409);
 
-    const hosted = login("owner");
+    const hosted = login();
     setAiEnabled(false, { db: db() });
     const disabledResponse = await start();
     expect(disabledResponse.status).toBe(503);
@@ -698,18 +696,17 @@ describe("realtime speech stream bridge", () => {
     expect(await response.json()).toMatchObject({ code: "batch_transcription_required" });
   });
 
-  it("clamps guest duration and binds all operations to both learner and exact session cookie", async () => {
-    const guest = createLocalSession();
-    session.cookie = guest.sessionToken;
+  it("keeps the asked duration and binds all operations to both learner and exact session cookie", async () => {
+    const own = login();
     const response = await start(startInput({ maxDurationSeconds: 1800 }));
     expect(response.status).toBe(201);
     const stream = await response.json();
-    expect(stream.maxDurationSeconds).toBe(300);
+    expect(stream.maxDurationSeconds).toBe(1800);
 
-    const foreign = login("owner");
+    const foreign = login();
     const wrongLearner = await poll(stream.sessionId, 0);
     expect(wrongLearner.status).toBe(404);
-    session.cookie = guest.sessionToken;
+    session.cookie = own.sessionToken;
     const otherCookie = cookieHeader(foreign.sessionToken);
     expect((await poll(stream.sessionId, 0, otherCookie)).status).toBe(404);
     expect((await poll(stream.sessionId, 0, {})).status).toBe(401);
@@ -718,7 +715,7 @@ describe("realtime speech stream bridge", () => {
   });
 
   it("rejects oversized, out-of-order and over-paced PCM without forwarding the offending frame", async () => {
-    const { learner } = login("owner");
+    const { learner } = login();
     const response = await start(startInput({ maxDurationSeconds: 1800 }));
     const { sessionId } = await response.json();
     const oversized = await sendAudio(sessionId, 0, new Uint8Array(16 * 1024 + 2));
@@ -741,7 +738,7 @@ describe("realtime speech stream bridge", () => {
   });
 
   it("extends by one 10-second reservation before sending audio beyond the first block", async () => {
-    const { learner } = login("owner");
+    const { learner } = login();
     const response = await start(startInput({ maxDurationSeconds: 1800 }));
     const { sessionId } = await response.json();
     for (let sequence = 0; sequence < 22; sequence++) {
@@ -764,7 +761,7 @@ describe("realtime speech stream bridge", () => {
   });
 
   it("drains a named last sequence before sending endStream", async () => {
-    const { learner } = login("owner");
+    const { learner } = login();
     const response = await start(startInput({ maxDurationSeconds: 1800 }));
     const { sessionId } = await response.json();
     mono = 2_000;
@@ -782,31 +779,24 @@ describe("realtime speech stream bridge", () => {
   });
 
   it("accepts the last frame at the exact duration ceiling and finalizes it after a delayed stop", async () => {
-    const guest = createLocalSession();
-    const { learner } = guest;
-    const prior = reserve({
-      learnerId: learner.id,
-      kind: "asrSeconds",
-      requestId: "speech-stream-test-consume-quota",
-      units: 299,
-      maxCostMicros: asrCostMicros("muse-voice-transcribe-1.0", 299),
-    }, { db: db(), config: getConfig(), now: new Date() });
-    settle(prior.id, prior.maxCostMicros, { db: db(), now: new Date() });
-    session.cookie = guest.sessionToken;
+    const { learner } = login();
     const response = await start(startInput());
     const { sessionId, maxDurationSeconds } = await response.json();
-    expect(maxDurationSeconds).toBe(1);
+    expect(maxDurationSeconds).toBe(300);
 
-    mono = 2_000;
-    expect((await sendAudio(sessionId, 0, new Uint8Array(16 * 1024))).status).toBe(202);
-    mono = 3_000;
-    expect((await sendAudio(sessionId, 1, new Uint8Array(15_616))).status).toBe(202);
-    expect((await sendAudio(sessionId, 2, new Uint8Array(2))).status).toBe(409);
+    // Half a second of sound in every frame.
+    for (let index = 0; index < 600; index += 1) {
+      mono = (index + 1) * 500;
+      expect((await sendAudio(sessionId, index, new Uint8Array(16_000))).status).toBe(202);
+    }
+    expect((await sendAudio(sessionId, 600, new Uint8Array(2))).status).toBe(409);
     await waitFor(() => sockets[0]!.readyState === 3);
     await waitFor(() => reservationRows(learner.id).some((row) => row.status === "settled"));
     const events = await (await poll(sessionId)).json();
-    expect(events.events.at(-1)).toMatchObject({ type: "Final", durationSeconds: 1 });
+    expect(events.events.at(-1)).toMatchObject({ type: "Final", durationSeconds: 300 });
     expect(cleanFinal).toHaveBeenCalledTimes(1);
+    // The sound was paid for in blocks of ten seconds, none of them twice.
+    expect(reservationRows(learner.id)).toHaveLength(30);
   });
 
   it("coalesces cumulative partials, ignores unknown events and delivers one cleaned final after normal close", async () => {
@@ -816,7 +806,7 @@ describe("realtime speech stream bridge", () => {
       socket.emitProviderEvent({ type: "transcript", transcript: "we need to move", final: false });
       socket.emitProviderEvent({ type: "transcript", transcript: "we need to move the meeting", final: false });
     };
-    const { learner } = login("owner");
+    const { learner } = login();
     const response = await start(startInput({ maxDurationSeconds: 1800 }));
     const { sessionId } = await response.json();
     mono = 1_000;
@@ -874,7 +864,7 @@ describe("realtime speech stream bridge", () => {
 
   it.each([1005, 1006, 1011])("keeps the finished text when the provider closes with code %i", async (code) => {
     plan.closeCode = code;
-    const { learner } = login("owner");
+    const { learner } = login();
     const { sessionId } = await (await start(startInput({ maxDurationSeconds: 1800 }))).json();
     mono = 1_000;
     await sendAudio(sessionId, 0, new Uint8Array(1024));
@@ -884,7 +874,7 @@ describe("realtime speech stream bridge", () => {
 
   it("keeps the finished text when an error comes before the connection drops", async () => {
     plan.closeOnEnd = false;
-    const { learner } = login("owner");
+    const { learner } = login();
     const { sessionId } = await (await start(startInput({ maxDurationSeconds: 1800 }))).json();
     mono = 1_000;
     await sendAudio(sessionId, 0, new Uint8Array(1024));
@@ -900,7 +890,7 @@ describe("realtime speech stream bridge", () => {
     ["an empty final text", { finalText: " " }],
   ])("reports an abnormal close with %s as an error and keeps uncertain reservations charged", async (_what, without) => {
     Object.assign(plan, { closeCode: 1011 }, without);
-    const { learner } = login("owner");
+    const { learner } = login();
     const { sessionId } = await (await start(startInput({ maxDurationSeconds: 1800 }))).json();
     mono = 1_000;
     await sendAudio(sessionId, 0, new Uint8Array(1024));
@@ -917,7 +907,7 @@ describe("realtime speech stream bridge", () => {
       socket.emitProviderEvent({ type: "transcript", transcript: "we need", final: true });
       setTimeout(() => socket.close(1011), 0);
     };
-    const { learner } = login("owner");
+    const { learner } = login();
     const { sessionId } = await (await start(startInput({ maxDurationSeconds: 1800 }))).json();
     mono = 1_000;
     await sendAudio(sessionId, 0, new Uint8Array(1024));
@@ -940,7 +930,7 @@ describe("realtime speech stream bridge", () => {
       type: "error",
       error: { message: `credential=${fakeKey}; transcript=${privateText}` },
     });
-    const { learner } = login("owner");
+    const { learner } = login();
     const response = await start(startInput({ maxDurationSeconds: 1800 }));
     const { sessionId } = await response.json();
     mono = 1_000;
@@ -964,7 +954,7 @@ describe("realtime speech stream bridge", () => {
   });
 
   it("rechecks the session after a slow audio body is read and before forwarding or extending budget", async () => {
-    const { learner } = login("owner");
+    const { learner } = login();
     const started = await start(startInput({ maxDurationSeconds: 1800 }));
     const { sessionId } = await started.json();
     let bodyUnblocked!: () => void;
@@ -1009,7 +999,7 @@ describe("realtime speech stream bridge", () => {
 
   it("skips cleanup and suppresses a pending final if the session expires before normal provider close", async () => {
     plan.closeOnEnd = false;
-    const { learner } = login("owner");
+    const { learner } = login();
     const response = await start(startInput({ maxDurationSeconds: 1800 }));
     const { sessionId } = await response.json();
     mono = 1_000;
@@ -1040,7 +1030,7 @@ describe("realtime speech stream bridge", () => {
 
   it("refuses an oversized provider transcript without truncating speech", async () => {
     plan.finalText = "x".repeat(256 * 1024 + 1);
-    const { learner } = login("owner");
+    const { learner } = login();
     const response = await start(startInput({ maxDurationSeconds: 1800 }));
     const { sessionId } = await response.json();
     mono = 1_000;
@@ -1056,7 +1046,7 @@ describe("realtime speech stream bridge", () => {
   it("waits for the provider to close, then gives the finished text if it never does", async () => {
     vi.useFakeTimers();
     plan.closeOnEnd = false;
-    const { learner } = login("owner");
+    const { learner } = login();
     const { sessionId } = await (await start(startInput({ maxDurationSeconds: 1800 }))).json();
     mono = 1_000;
     await sendAudio(sessionId, 0, new Uint8Array(1024));
@@ -1072,7 +1062,7 @@ describe("realtime speech stream bridge", () => {
   });
 
   it("suppresses delivery on cancel, and closes funding on AI disable, BYOK switch and session revocation", async () => {
-    const firstLogin = login("owner");
+    const firstLogin = login();
     let response = await start(startInput({ maxDurationSeconds: 1800 }));
     let { sessionId } = await response.json();
     expect((await cancel(sessionId)).status).toBe(202);
@@ -1080,7 +1070,7 @@ describe("realtime speech stream bridge", () => {
       expect.objectContaining({ status: "settled", units: 10, actual_cost_micros: 0 }),
     ]);
 
-    const second = login("owner");
+    const second = login();
     response = await start(startInput({ maxDurationSeconds: 1800 }));
     ({ sessionId } = await response.json());
     setAiEnabled(false, { db: db() });
@@ -1090,7 +1080,7 @@ describe("realtime speech stream bridge", () => {
     ]);
 
     setAiEnabled(true, { db: db() });
-    const third = login("owner");
+    const third = login();
     response = await start(startInput({ maxDurationSeconds: 1800 }));
     ({ sessionId } = await response.json());
     switchSessionToByok(third.sessionToken, { db: db() });
@@ -1099,7 +1089,7 @@ describe("realtime speech stream bridge", () => {
       expect.objectContaining({ status: "settled", units: 10, actual_cost_micros: 0 }),
     ]);
 
-    const fourth = login("owner");
+    const fourth = login();
     response = await start(startInput({ maxDurationSeconds: 1800 }));
     ({ sessionId } = await response.json());
     endSession(fourth.sessionToken, { db: db() });
@@ -1111,46 +1101,23 @@ describe("realtime speech stream bridge", () => {
     expect(cleanFinal).not.toHaveBeenCalled();
   });
 
-  it("rechecks owner funding expiry before sending another paid audio frame", async () => {
-    const previous = process.env.OWNER_FUNDED_UNTIL;
-    const now = Date.now();
-    vi.useFakeTimers({ now, toFake: ["Date"] });
-    process.env.OWNER_FUNDED_UNTIL = new Date(now + 250).toISOString();
-    try {
-      const { learner } = login("owner");
-      const response = await start(startInput({ maxDurationSeconds: 1800 }));
-      const { sessionId } = await response.json();
-      vi.setSystemTime(now + 251);
-      const expired = await sendAudio(sessionId, 0, new Uint8Array(1024));
-      expect(expired.status).toBe(503);
-      expect(sockets[0]!.sent.filter((item) => typeof item !== "string")).toHaveLength(0);
-      expect(reservationRows(learner.id)).toEqual([
-        expect.objectContaining({ units: 10, status: "settled", max_cost_micros: 625 }),
-      ]);
-    } finally {
-      vi.useRealTimers();
-      if (previous === undefined) delete process.env.OWNER_FUNDED_UNTIL;
-      else process.env.OWNER_FUNDED_UNTIL = previous;
-    }
-  });
-
   it("bounds concurrent and retained process-local sessions", async () => {
     const active: Array<{ sessionId: string; cookie: string }> = [];
     for (let index = 0; index < 8; index++) {
-      login("owner");
+      login();
       const cookie = session.cookie!;
       const response = await start(startInput({ maxDurationSeconds: 1800 }));
       expect(response.status).toBe(201);
       active.push({ sessionId: (await response.json()).sessionId, cookie });
     }
-    login("owner");
+    login();
     expect((await start(startInput({ maxDurationSeconds: 1800 }))).status).toBe(429);
     for (const item of active) {
       session.cookie = item.cookie;
       expect((await cancel(item.sessionId, cookieHeader(item.cookie))).status).toBe(202);
     }
 
-    login("owner");
+    login();
     const first = await start(startInput({ maxDurationSeconds: 1800 }));
     const { sessionId: firstId } = await first.json();
     expect((await cancel(firstId)).status).toBe(202);
@@ -1169,7 +1136,7 @@ describe("realtime speech stream bridge", () => {
   });
 
   it("preserves unacknowledged final text at capacity and rejects a new start before reserving", async () => {
-    const { learner } = login("owner");
+    const { learner } = login();
     const finals: string[] = [];
     for (let index = 0; index < 72; index++) {
       const response = await start(startInput({ maxDurationSeconds: 1800 }));
@@ -1192,7 +1159,7 @@ describe("realtime speech stream bridge", () => {
   });
 
   it("accepts a durable dispatch claim once and rejects copied or reused claims before connecting", async () => {
-    const { learner } = login("owner");
+    const { learner } = login();
     const streamId = crypto.randomUUID();
     const config = getConfig();
     const now = new Date();
@@ -1248,7 +1215,7 @@ describe("realtime speech stream bridge", () => {
     const webSocket = vi.fn(() => { throw new Error("network WebSocket must not be constructed"); });
     vi.stubGlobal("WebSocket", webSocket);
     try {
-      const { learner } = login("owner");
+      const { learner } = login();
       const response = await start(startInput({ maxDurationSeconds: 1800 }));
       expect(response.status).toBe(201);
       const { sessionId } = await response.json();
@@ -1270,7 +1237,7 @@ describe("realtime speech stream bridge", () => {
   it("journals the delivered final once and not after cancellation", async () => {
     const tasks: AfterResponseTask[] = [];
     installAfterResponseForTests((task) => tasks.push(task));
-    const { learner } = login("owner");
+    const { learner } = login();
     const { expressionId } = seedExpression(learner.id, { text: "move the meeting" });
     const response = await start(startInput({ maxDurationSeconds: 1800 }));
     const { sessionId, recordingId } = await response.json();
@@ -1307,7 +1274,7 @@ describe("realtime speech stream bridge", () => {
   it("does not journal twice when the same original cursor delivers the Final again", async () => {
     const tasks: AfterResponseTask[] = [];
     installAfterResponseForTests((task) => tasks.push(task));
-    const { learner } = login("owner");
+    const { learner } = login();
     seedExpression(learner.id, { text: "move the meeting" });
     const response = await start(startInput({ maxDurationSeconds: 1800 }));
     const { sessionId } = await response.json();
@@ -1335,7 +1302,7 @@ describe("realtime speech stream bridge", () => {
   it("swallows an evidence write failure after delivering the Final", async () => {
     const tasks: AfterResponseTask[] = [];
     installAfterResponseForTests((task) => tasks.push(task));
-    const { learner } = login("owner");
+    const { learner } = login();
     seedExpression(learner.id, { text: "move the meeting" });
     const response = await start(startInput({ maxDurationSeconds: 1800 }));
     const { sessionId } = await response.json();
@@ -1364,7 +1331,7 @@ describe("realtime speech stream bridge", () => {
   it("journals nothing for non-English or clean-up-only stream finals", async () => {
     const tasks: AfterResponseTask[] = [];
     installAfterResponseForTests((task) => tasks.push(task));
-    const { learner } = login("owner");
+    const { learner } = login();
     seedExpression(learner.id, { text: "reunion" });
     seedExpression(learner.id, { text: "next friday" });
 
@@ -1401,7 +1368,7 @@ describe("realtime speech stream bridge", () => {
   it("counts learned words from the raw transcript once per day and never from the edited text", async () => {
     const tasks: AfterResponseTask[] = [];
     installAfterResponseForTests((task) => tasks.push(task));
-    const { learner } = login("owner");
+    const { learner } = login();
     const meeting = seedExpression(learner.id, { text: "meeting" }).expressionId;
     const deadline = seedExpression(learner.id, { text: "deadline" }).expressionId;
     const addedOnly = seedExpression(learner.id, { text: "follow-up" }).expressionId;
@@ -1457,7 +1424,7 @@ describe("realtime speech stream bridge", () => {
   it("skips journaling when the stream is cancelled before the deferred write", async () => {
     const tasks: AfterResponseTask[] = [];
     installAfterResponseForTests((task) => tasks.push(task));
-    const { learner } = login("owner");
+    const { learner } = login();
     seedExpression(learner.id, { text: "move the meeting" });
     const response = await start(startInput({ maxDurationSeconds: 1800 }));
     const { sessionId } = await response.json();
@@ -1578,7 +1545,7 @@ describe("live dictation in Usage", () => {
   });
 
   it("counts a hosted Meta session", async () => {
-    const { learner } = login("owner");
+    const { learner } = login();
     const { sessionId, last } = await speak(2);
     await stop(sessionId, last);
     await waitFor(() => daily(learner.id).length > 0);
@@ -1587,27 +1554,21 @@ describe("live dictation in Usage", () => {
 });
 
 describe("sessions that cost nothing", () => {
-  const spent = () => getBudgetStatus({ db: db(), now: new Date(), config: getConfig() }).spentMicros;
 
-  it("frees the reserved amount when no speech was sent", async () => {
-    const { learner } = login("owner");
-    const before = spent();
+  it("cost nothing when no speech was sent", async () => {
+    const { learner } = login();
     const { sessionId } = await (await start()).json();
-    expect(spent()).toBeGreaterThan(before);
     await cancel(sessionId);
     expect(reservationRows(learner.id)).toMatchObject([{ status: "settled", actual_cost_micros: 0 }]);
-    expect(spent()).toBe(before);
     expect(readDailyModelUsage(learner.id, { db: db() })).toMatchObject([{ requests: 1, audioSeconds: 0, unpricedRequests: 0 }]);
   });
 
-  it("keeps holding the maximum when speech was sent before the cancel", async () => {
-    const { learner } = login("owner");
+  it("have an unknown cost when speech was sent before the cancel", async () => {
+    const { learner } = login();
     const { sessionId } = await (await start()).json();
-    const held = spent();
     mono = 1_000;
     await sendAudio(sessionId, 0, new Uint8Array(1024));
     await cancel(sessionId);
-    expect(reservationRows(learner.id)).toMatchObject([{ status: "unknown" }]);
-    expect(spent()).toBe(held);
+    expect(reservationRows(learner.id)).toMatchObject([{ status: "unknown", actual_cost_micros: null }]);
   });
 });

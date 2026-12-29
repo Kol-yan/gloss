@@ -1,48 +1,38 @@
 import { describe, expect, it } from "vitest";
-import { ConfigError, isEmbeddedLocalModeActive, isLocalSignInActive, loadConfig, QUOTA_PROFILES, quotaLimits } from "@/server/config";
+import { ConfigError, isEmbeddedLocalModeActive, isLocalSignInActive, loadConfig } from "@/server/config";
 
 describe("loadConfig", () => {
   it("applies defaults for an empty environment", () => {
     const config = loadConfig({});
     expect(config.aiEnabled).toBe(true);
-    expect(config.dailyBudgetUsd).toBe(5);
-    expect(config.dailyBudgetMicros).toBe(5_000_000);
     expect(config.databasePath).toBe("./data/glossy.db");
     expect(config.publicUrl).toBe("http://localhost:3000");
     expect(config.localSignIn).toBe(false);
     expect(config.embeddedLocalMode).toBe(false);
     expect(config.meta.apiKey).toBeUndefined();
-    expect(config.periodBudgetMicros).toBe(25_000_000);
-    expect(config.ownerFundedUntil).toBeUndefined();
     expect(config.modelMaxInputChars).toBe(100_000);
-    expect(config.guestDailyPracticeSessions).toBe(3);
   });
 
   it("treats blank values as unset", () => {
-    const config = loadConfig({ META_API_KEY: "", AI_ENABLED: "", DAILY_BUDGET_USD: " " });
+    const config = loadConfig({ META_API_KEY: "", AI_ENABLED: "", GLOSSY_DATABASE_PATH: " " });
     expect(config.meta.apiKey).toBeUndefined();
     expect(config.aiEnabled).toBe(true);
-    expect(config.dailyBudgetUsd).toBe(5);
   });
 
-  it("parses flags, money and URLs", () => {
+  it("parses flags and URLs", () => {
     const config = loadConfig({
       AI_ENABLED: "false",
-      DAILY_BUDGET_USD: "0.1",
       GLOSSY_PUBLIC_URL: "https://glossy.example/",
       GLOSS_LOCAL_GUEST_ACCESS: "true",
       META_API_BASE_URL: "https://api.example/v1/",
     });
     expect(config.aiEnabled).toBe(false);
-    // 0.1 * 1e6 is 100000.00000000001 in floating point; micros must be exact.
-    expect(config.dailyBudgetMicros).toBe(100_000);
     expect(config.publicUrl).toBe("https://glossy.example");
     expect(config.localSignIn).toBe(true);
     expect(config.meta.baseUrl).toBe("https://api.example/v1");
   });
 
   it("rejects bad values without echoing them", () => {
-    expect(() => loadConfig({ DAILY_BUDGET_USD: "-1" })).toThrow(ConfigError);
     expect(() => loadConfig({ AI_ENABLED: "maybe" })).toThrow(/AI_ENABLED/);
     expect(() => loadConfig({ GLOSS_LOCAL_GUEST_ACCESS: "maybe" })).toThrow(/GLOSS_LOCAL_GUEST_ACCESS/);
     try {
@@ -54,11 +44,9 @@ describe("loadConfig", () => {
     }
   });
 
-  it("fails closed on malformed demo limits and expiry", () => {
+  it("fails closed on malformed limits", () => {
     for (const env of [
-      { PERIOD_BUDGET_USD: "-1" }, { OWNER_FUNDED_UNTIL: "tomorrow" },
       { MODEL_MAX_INPUT_CHARS: "100001" },
-      { GUEST_DAILY_PRACTICE_SESSIONS: "4" },
     ]) expect(() => loadConfig(env)).toThrow(ConfigError);
   });
 });
@@ -114,16 +102,7 @@ describe("fast-tier configuration", () => {
   });
 });
 
-describe("quota profiles", () => {
-  it("matches the documented limits", () => {
-    expect(QUOTA_PROFILES.guest).toEqual({ proofread: 30, detect: 30, evaluate: 3, practice: 112, asrSeconds: 300 });
-    expect(QUOTA_PROFILES.local).toEqual({ proofread: 30, detect: 150, evaluate: 40, practice: 280, asrSeconds: 300 });
-    expect(QUOTA_PROFILES.pilot).toEqual({ proofread: 20, detect: 100, evaluate: 12, practice: 280, asrSeconds: 180 });
-    expect(QUOTA_PROFILES.judge).toEqual({ proofread: 30, detect: 30, evaluate: 30, practice: 280, asrSeconds: 300 });
-    expect(quotaLimits("owner")).toEqual({ proofread: 200, detect: 200, evaluate: 100, practice: 560, asrSeconds: 1800 });
-    expect(loadConfig({ GLOSS_LOCAL_GUEST_ACCESS: "true" }).dailyBudgetMicros).toBe(5_000_000);
-  });
-
+describe("where the app answers", () => {
   it("enables the sign-in of a copy run from source only for loopback URLs", () => {
     const config = loadConfig({
       GLOSS_LOCAL_GUEST_ACCESS: "true",

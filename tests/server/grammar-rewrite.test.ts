@@ -16,7 +16,7 @@ const DAY = 24 * 60 * 60 * 1000;
 const T0 = new Date("2026-12-01T10:00:00Z");
 
 function learnerWithPoint() {
-  const login1 = login("pilot");
+  const login1 = login();
   const context = "Unless you will call me, I will leave.";
   for (const n of [0, 1, 2]) {
     recordMistake(login1.learner, {
@@ -63,20 +63,20 @@ describe("one rewrite per session", () => {
     const now = { now: new Date(T0.getTime() + DAY) };
     expect(rewriteForSession(learner, session(learner.id), now)).not.toBeNull();
     expect(rewriteForSession(learner, session(learner.id), { now: new Date(now.now.getTime() + 60_000) })).toBeNull();
-    const other = login("judge").learner;
+    const other = login().learner;
     expect(rewriteForSession(other, session(other.id), now)).toBeNull();
   });
 
   it("returns nothing for a session of another learner", async () => {
     const learner = learnerWithPoint();
     const mine = session(learner.id);
-    login("judge");
+    login();
     const response = await sessionGrammarRoute(new Request("http://localhost/x"), { params: Promise.resolve({ sessionId: mine }) });
     expect(response.status).toBe(404);
   });
 
   it("keeps serving after a later example starts with a capital letter", () => {
-    const { learner } = login("pilot");
+    const { learner } = login();
     const edits: Array<[string, string, string]> = [
       ["a orange", "a", "an"], ["a apple", "a", "an"], ["a hour", "a", "an"], ["A orange", "A", "An"],
     ];
@@ -137,7 +137,7 @@ describe("progress", () => {
 
 describe("the rule line reads as a rule", () => {
   it("replaces a question-shaped reason with an instruction, for new and stored points", () => {
-    const user = login("pilot").learner;
+    const user = login().learner;
     const context = "I will recieve the parcel soon.";
     for (const n of [0, 1, 2]) {
       recordMistake(user, {

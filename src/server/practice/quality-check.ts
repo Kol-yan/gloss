@@ -6,7 +6,7 @@ import { PRACTICE_QUALITY_ROLE } from "../models/roles";
 import { runReservedChat } from "../models/reserved-chat";
 import { reserve } from "../budget";
 import { PRACTICE_QUALITY_MAX_COST_MICROS } from "../budget/provider-request";
-import { BudgetExhaustedError } from "../errors";
+import { CostLimitError } from "../errors";
 import { getConfig, type AppConfig } from "../config";
 import { getDb, immediate } from "../db";
 import { newId } from "../ids";
@@ -293,7 +293,7 @@ export async function checkPracticeExercise(input: {
   const jsonSchema = practiceQualitySchema(input.exercise, input.meaning);
   const inputChars = prompt.reduce((sum, message) => sum + message.content.length, 0) + JSON.stringify(jsonSchema).length;
   const maxCostMicros = estimateMaxCostMicros(route.model, inputChars, PRACTICE_QUALITY_ROLE.maxTokens, route.price);
-  if (maxCostMicros > PRACTICE_QUALITY_MAX_COST_MICROS) throw new BudgetExhaustedError();
+  if (maxCostMicros > PRACTICE_QUALITY_MAX_COST_MICROS) throw new CostLimitError();
   const requestId = `practice-quality:${newId()}`;
   const reservation = immediate((tx) => reserve({
     learnerId: input.learnerId,

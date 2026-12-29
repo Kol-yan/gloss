@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
-  learner: { id: "learner-a", displayName: "A", quotaProfile: "pilot" as const },
+  learner: { id: "learner-a", displayName: "A" },
   requireLearner: vi.fn(),
   handleGetProviderSettingsModels: vi.fn(),
 }));

@@ -4,8 +4,7 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { Button } from "@/components/ui/button";
-import { KeyHint } from "@/components/key-hint";
-import { DEMO_USED_UP, NO_WORKSPACE_ADD_KEY, WORKSPACE_NOT_READY } from "@/shared/provider-key-copy";
+import { NO_WORKSPACE_ADD_KEY, WORKSPACE_NOT_READY } from "@/shared/provider-key-copy";
 import { startSession } from "@/features/api/client";
 import { useAccess } from "@/features/api/use-access";
 import { isPublicPath } from "@/lib/public-paths";
@@ -98,13 +97,5 @@ export function AccessUnavailable() {
         Settings
       </Link>
     </section>
-  );
-}
-
-export function DemoSpentNotice({ className = "" }: { className?: string }) {
-  return (
-    <p role="status" className={`rounded-chip bg-caution-soft px-3 py-2 text-sm leading-snug text-caution ${className}`}>
-      {DEMO_USED_UP} <KeyHint />
-    </p>
   );
 }

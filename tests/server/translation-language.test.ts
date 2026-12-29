@@ -19,7 +19,7 @@ function post(body: unknown) {
 
 describe("translation language settings", () => {
   it("changes the authenticated learner's setting and exposes it through /api/me", async () => {
-    const learner = login("pilot").learner.id;
+    const learner = login().learner.id;
     const response = await post({ translationLanguage: "es" });
     expect(response.status).toBe(200);
     expect(TranslationLanguageResponse.parse(await response.json())).toEqual({ translationLanguage: "es" });
@@ -31,7 +31,7 @@ describe("translation language settings", () => {
   });
 
   it("stores the no translation choice", async () => {
-    const learner = login("pilot").learner.id;
+    const learner = login().learner.id;
     expect((await post({ translationLanguage: "none" })).status).toBe(200);
     expect(db().prepare("SELECT translation_language FROM learners WHERE id = ?").get(learner))
       .toEqual({ translation_language: "none" });

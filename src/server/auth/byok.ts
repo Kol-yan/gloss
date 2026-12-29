@@ -2,7 +2,6 @@ import type { ServerDeps } from "../deps";
 import { getDb, immediate } from "../db";
 import { newId } from "../ids";
 import type { NewSession } from "./local-session";
-import { QuotaProfileNameSchema } from "../config";
 import { SESSION_TTL_MS, type Learner } from "./sessions";
 import { generateToken, hashToken, looksLikeToken } from "./tokens";
 
@@ -10,11 +9,11 @@ import { generateToken, hashToken, looksLikeToken } from "./tokens";
 export function createByokSession(deps: ServerDeps = {}): NewSession {
   const now = deps.now ?? new Date();
   return immediate(db => {
-    const learner = { id: newId(), displayName: "Your workspace", quotaProfile: "pilot" as const,
+    const learner = { id: newId(), displayName: "Your workspace",
       fundingSource: "byok" as const };
     db.prepare(
       `INSERT INTO learners (id, display_name, quota_profile, funding_source, created_at)
-       VALUES (?, ?, 'pilot', 'byok', ?)`,
+       VALUES (?, ?, 'local', 'byok', ?)`,
     ).run(learner.id, learner.displayName, now.toISOString());
     const sessionToken = generateToken();
     const sessionExpiresAt = new Date(now.getTime() + SESSION_TTL_MS);
@@ -46,21 +45,14 @@ export function switchSessionToByok(
 
   return immediate((tx) => {
     const row = tx.prepare(
-      `SELECT l.id, l.display_name, l.quota_profile, l.funding_source
+      `SELECT l.id, l.display_name, l.funding_source
        FROM sessions s JOIN learners l ON l.id = s.learner_id
        WHERE s.token_hash = ? AND s.expires_at > ? AND l.deleted_at IS NULL`,
     ).get(hashToken(token), nowIso);
     if (!row) return null;
 
-    const currentProfile = QuotaProfileNameSchema.parse(row.quota_profile);
-    // Funding, not the legacy quota profile, determines unlimited BYOK usage.
-    const nextProfile = currentProfile;
-    if (row.funding_source !== "byok") {
-      tx.prepare(
-        `UPDATE learners SET funding_source = 'byok', quota_profile = ?
-         WHERE id = ? AND funding_source = 'hosted'`,
-      ).run(nextProfile, String(row.id));
-    }
+    tx.prepare("UPDATE learners SET funding_source = 'byok' WHERE id = ? AND funding_source = 'hosted'")
+      .run(String(row.id));
     tx.prepare(
       "UPDATE sessions SET expires_at = ? WHERE token_hash = ? AND expires_at > ?",
     ).run(sessionExpiresAt.toISOString(), hashToken(token), nowIso);
@@ -69,7 +61,6 @@ export function switchSessionToByok(
       learner: {
         id: String(row.id),
         displayName: String(row.display_name),
-        quotaProfile: nextProfile,
         fundingSource: "byok",
       },
       sessionExpiresAt,

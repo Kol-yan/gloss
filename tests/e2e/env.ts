@@ -35,7 +35,6 @@ export function serverEnv(): Record<string, string> {
     // The sign-in of a copy run from source.
     GLOSS_LOCAL_GUEST_ACCESS: "true",
     AI_ENABLED: "true",
-    DAILY_BUDGET_USD: process.env.GLOSS_E2E_DAILY_BUDGET_USD ?? "5",
     // Placeholders in the shape the server expects, so hosted access counts as
     // configured. Nothing is sent with them: the mock answers instead.
     META_API_KEY: "e2e-placeholder",

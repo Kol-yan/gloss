@@ -2,6 +2,7 @@
 // and validated before reservation; only hashes and model decisions persist.
 import type { DatabaseSync } from "node:sqlite";
 import {
+  NO_QUOTA,
   DetectResponse,
   MAX_DETECT_LOCAL_RANGES,
   MAX_DETECT_SENTENCES,
@@ -16,7 +17,7 @@ import { sentencesWithSecrets } from "@/shared/writing/secrets";
 import { keepsSecrets } from "../privacy/secret-filter";
 import { readCheckLanguages } from "../proofread/check-languages";
 import type { Learner } from "../auth/sessions";
-import { closeFailedCall, getQuotaUsage, markUnknown, releaseUndispatchedReservation, reserve, settle, type Reservation } from "../budget";
+import { closeFailedCall, markUnknown, releaseUndispatchedReservation, reserve, settle, type Reservation } from "../budget";
 import { getConfig, type AppConfig } from "../config";
 import { getDb, immediate, learnerScope, type Row } from "../db";
 import type { ServerDeps } from "../deps";
@@ -186,7 +187,7 @@ export async function detect(
       const reply = DetectResponse.parse({
         requestId: input.requestId,
         sentences: answers.map((answer, index) => ({ ...answer, hash: sentences[index].hash })),
-        quota: getQuotaUsage(learner, { db: tx, now }).detect,
+        quota: NO_QUOTA,
       });
       tx.prepare(`UPDATE detect_runs
         SET status = 'ok', latency_ms = ?, serving_provider = ?, settled_cost_micros = ?, response_json = ?
@@ -325,7 +326,7 @@ function replayOrConflict(
   try {
     const cached = DetectResponse.parse(JSON.parse(current.response_json));
     if (cached.requestId !== requestId) throw new Error("invalid cached response");
-    return { ...cached, quota: getQuotaUsage(learner, { db, now }).detect };
+    return { ...cached, quota: NO_QUOTA };
   } catch {
     throw new ConflictError();
   }

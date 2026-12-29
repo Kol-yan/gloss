@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createHash } from "node:crypto";
-import { getQuotaUsage, reserve, setAiEnabled } from "@/server/budget";
+import { setAiEnabled } from "@/server/budget";
 import { PRACTICE_QUALITY_MAX_COST_MICROS } from "@/server/budget/provider-request";
-import { loadConfig, QUOTA_PROFILES } from "@/server/config";
+import { loadConfig } from "@/server/config";
 import { newId } from "@/server/ids";
-import { AiDisabledError, BudgetExhaustedError, NotFoundError, QuotaExceededError } from "@/server/errors";
+import { AiDisabledError, CostLimitError, NotFoundError } from "@/server/errors";
 import { ModelOutputError } from "@/server/models/errors";
 import { MOCK_AMBIGUITY_MARKER } from "@/server/models/mock-provider";
 import { gapMixesTenses, gapNeedsVerbEnding, inspectBundle, parseBundle, shuffleChoiceOptions, takePoolExercise } from "@/server/practice/exercise-pool";
@@ -57,9 +57,9 @@ function bundle(prefix = "first") {
   ] };
 }
 
-function setup(profile: "pilot" | "judge" | "owner" = "judge") {
+function setup() {
   const temp = createTempDb();
-  const learnerId = insertLearner(temp.db, profile);
+  const learnerId = insertLearner(temp.db);
   const checkId = newId();
   const suggestionId = newId();
   const expressionId = newId();
@@ -590,7 +590,7 @@ describe("practice exercise pool", () => {
   it("rejects cross-learner access and drops only a duplicate item", async () => {
     const state = setup();
     const fetchMock = installResponse(bundle());
-    const otherLearner = insertLearner(state.db, "judge");
+    const otherLearner = insertLearner(state.db);
     try {
       await expect(takePoolExercise(otherLearner, state.expressionId, 1, { db: state.db, now: AT, config: state.config })).rejects.toBeInstanceOf(NotFoundError);
       await takePoolExercise(state.learnerId, state.expressionId, 1, { db: state.db, now: AT, config: state.config });
@@ -688,26 +688,6 @@ describe("practice exercise pool", () => {
     } finally { state.cleanup(); }
   });
 
-  it("prepares practice when the checking allowance is used up, and leaves that allowance alone", async () => {
-    const state = setup();
-    installResponse(bundle("own-quota"));
-    try {
-      for (let i = 0; i < QUOTA_PROFILES.judge.detect; i++) {
-        reserve({ learnerId: state.learnerId, kind: "detect", role: "detect", requestId: `check-${i}`, units: 1, maxCostMicros: 0 },
-          { db: state.db, now: AT, config: state.config });
-      }
-      const learner = { id: state.learnerId, quotaProfile: "judge" as const };
-      const before = getQuotaUsage(learner, { db: state.db, now: AT, config: state.config });
-      expect(before.detect.used).toBe(before.detect.limit);
-      await takePoolExercise(state.learnerId, state.expressionId, 1, { db: state.db, now: AT, config: state.config });
-      const after = getQuotaUsage(learner, { db: state.db, now: AT, config: state.config });
-      expect(after.practice.used).toBe(1);
-      expect(after.detect).toEqual(before.detect);
-      // One request is one ledger row, whatever its kind.
-      expect(state.db.prepare("SELECT COUNT(*) AS n FROM usage_reservations WHERE role = 'practice_pool'").get()?.n).toBe(1);
-    } finally { state.cleanup(); }
-  });
-
   it("reads a reply from a provider that does not enforce the schema", () => {
     const loose = bundle("loose");
     const exercises = loose.exercises.map((exercise) => {
@@ -733,19 +713,14 @@ describe("practice exercise pool", () => {
     expect(first?.options?.some((option) => option.startsWith("to "))).toBe(false);
   });
 
-  it("enforces the per-call cap, kill switch, and practice quota before transport", async () => {
+  it("enforces the per-call cap and the kill switch before transport", async () => {
     const state = setup();
     const fetchMock = installResponse(bundle());
     try {
-      await expect(takePoolExercise(state.learnerId, state.expressionId, 1, { db: state.db, now: AT, config: { ...state.config, practiceGenerationMaxCostMicros: 1 } })).rejects.toBeInstanceOf(BudgetExhaustedError);
+      await expect(takePoolExercise(state.learnerId, state.expressionId, 1, { db: state.db, now: AT, config: { ...state.config, practiceGenerationMaxCostMicros: 1 } })).rejects.toBeInstanceOf(CostLimitError);
       setAiEnabled(false, { db: state.db, now: AT, config: state.config });
       await expect(takePoolExercise(state.learnerId, state.expressionId, 1, { db: state.db, now: AT, config: state.config })).rejects.toBeInstanceOf(AiDisabledError);
       setAiEnabled(true, { db: state.db, now: AT, config: state.config });
-      // A used-up checking allowance does not stop practice; its own one does.
-      const fill = (kind: "detect" | "practice", count: number) => { for (let i = 0; i < count; i++) state.db.prepare(`INSERT INTO usage_reservations (id, learner_id, kind, request_id, units, max_cost_micros, actual_cost_micros, status, created_at)
-        VALUES (?, ?, ?, ?, 1, 0, 0, 'settled', ?)`).run(newId(), state.learnerId, kind, `prior-${i}`, AT.toISOString()); };
-      fill("practice", QUOTA_PROFILES.judge.practice);
-      await expect(takePoolExercise(state.learnerId, state.expressionId, 1, { db: state.db, now: AT, config: state.config })).rejects.toBeInstanceOf(QuotaExceededError);
       expect(fetchMock).not.toHaveBeenCalled();
       expect(state.db.prepare("SELECT COUNT(*) AS n FROM usage_reservations WHERE learner_id = ? AND request_id LIKE 'practice-pool:%'").get(state.learnerId)?.n).toBe(0);
     } finally { state.cleanup(); }

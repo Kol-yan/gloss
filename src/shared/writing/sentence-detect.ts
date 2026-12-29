@@ -123,7 +123,7 @@ export function makeBatches(items: DetectBatchItem[]): DetectBatchItem[][] {
 }
 
 export type DetectOutcome =
-  | { ok: true; results: { hash: string; scores: DetectScores }[]; checksLeft?: number }
+  | { ok: true; results: { hash: string; scores: DetectScores }[] }
   // "busy": refused before any work (rate limit), so the same sentences may be asked again later.
   // "cancelled": the request was withheld because its text no longer belongs to
   // the current session. Nothing was sent; the detector stops its queue.

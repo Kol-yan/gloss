@@ -16,7 +16,7 @@ export type CheckStatus = "idle" | "pending" | "failed" | "quota" | "unavailable
 //   ai_disabled / budget_exhausted    -> "unavailable"
 //   model_unavailable, network, parse -> "failed"
 export type ProofreadOutcome =
-  | { ok: true; suggestions: Suggestion[]; checksLeft?: number }
+  | { ok: true; suggestions: Suggestion[] }
   | { ok: false; reason: "quota" | "unavailable" | "failed"; providerPause?: ProviderPause };
 
 // Receives text already normalized with normalizeText. Suggestions in the

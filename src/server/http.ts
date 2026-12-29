@@ -3,19 +3,18 @@
 import { unstable_rethrow } from "next/navigation";
 import { MODEL_SETUP_ERROR_MESSAGES, modelSetupErrorMessage, type ApiError, type ApiErrorCode } from "@/shared/contracts";
 import { LOCAL_PROBLEM_MESSAGES } from "@/shared/local-model-copy";
-import { DEMO_USED_UP_ADD_KEY } from "@/shared/provider-key-copy";
+import { ADD_KEY_TO_KEEP_GOING, AI_SWITCHED_OFF } from "@/shared/provider-key-copy";
 import { HELD_BACK_MESSAGE } from "@/shared/writing/secrets";
 import { TODAY_FREE_CHECKS_USED_UP } from "@/shared/quota-messages";
 import { BodyTooLargeError } from "./bounded-body";
 import { getProviderDescriptor } from "./models/catalog";
 import {
   AiDisabledError,
-  BudgetExhaustedError,
+  CostLimitError,
   ConflictError,
   HeldBackError,
   InvalidRequestError,
   NotFoundError,
-  QuotaExceededError,
   RateLimitedError,
   TextsForgottenError,
   UnauthorizedError,
@@ -57,8 +56,8 @@ const MESSAGES: Record<ApiErrorCode, string> = {
   texts_forgotten: "Writing checks were cleared. Choose text to check again.",
   quota_exceeded: TODAY_FREE_CHECKS_USED_UP,
   rate_limited: "Please wait a moment before trying again.",
-  budget_exhausted: DEMO_USED_UP_ADD_KEY,
-  ai_disabled: "Cloud checking is switched off right now. Local checking still works.",
+  budget_exhausted: ADD_KEY_TO_KEEP_GOING,
+  ai_disabled: AI_SWITCHED_OFF,
   ...MODEL_SETUP_ERROR_MESSAGES,
   model_unavailable: "The cloud checker is not available right now. Please try again.",
   internal: "Something went wrong on our side. Please try again.",
@@ -121,11 +120,6 @@ export function modelSetupErrorCode(error: unknown):
 export function errorResponse(error: unknown): Response {
   if (error instanceof BodyTooLargeError) return requestBodyTooLargeResponse();
   if (error instanceof UnauthorizedError) return jsonError("unauthorized");
-  if (error instanceof QuotaExceededError) {
-    return error.kind === "asrSeconds"
-      ? jsonError("quota_exceeded", 429, "Today's audio allowance is used up.")
-      : jsonError("quota_exceeded");
-  }
   if (error instanceof TaskModelUnavailableError) {
     return jsonError("rate_limited", 429, undefined, error.retryAtMs, {
       task: error.task,
@@ -135,7 +129,7 @@ export function errorResponse(error: unknown): Response {
   if (error instanceof RateLimitedError) {
     return jsonError("rate_limited", 429, undefined, error.retryAtMs);
   }
-  if (error instanceof BudgetExhaustedError) return jsonError("budget_exhausted");
+  if (error instanceof CostLimitError) return jsonError("model_unavailable");
   if (error instanceof AiDisabledError) return jsonError("ai_disabled");
   if (error instanceof NotFoundError) return jsonError("not_found");
   if (error instanceof ConflictError) return jsonError("conflict");

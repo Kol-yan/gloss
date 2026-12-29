@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createEmbeddedLocalSession } from "@/server/auth/embedded-local-session";
 import { EMBEDDED_LOCAL_LEARNER_SETTING } from "@/server/auth/embedded-local-state";
-import { getQuotaUsage, reserve } from "@/server/budget";
+import { reserve } from "@/server/budget";
 import { isEmbeddedLocalModeActive, type AppConfig } from "@/server/config";
 import { preparePracticeSession } from "@/server/practice/sessions";
 import { createTempDb, testConfig, type TempDb } from "./helpers/db";
@@ -16,20 +16,19 @@ function embeddedConfig(overrides: Record<string, string> = {}): AppConfig {
   return testConfig({
     GLOSSY_EMBEDDED_LOCAL_MODE: "true",
     GLOSSY_PUBLIC_URL: "http://127.0.0.1:43180",
-    GUEST_DAILY_PRACTICE_SESSIONS: "0",
     ...overrides,
   });
 }
 
 describe("embedded local learner", () => {
-  it("keeps one learner per app database and skips guest enrollment", () => {
+  it("keeps one learner per app database and enrolls no guest", () => {
     const config = embeddedConfig();
     expect(isEmbeddedLocalModeActive(config)).toBe(true);
     const first = createEmbeddedLocalSession({ db: temp.db, config, now });
     const second = createEmbeddedLocalSession({ db: temp.db, config, now: new Date(now.getTime() + 1_000) });
 
     expect(first.learner).toMatchObject({
-      id: second.learner.id, displayName: "You", quotaProfile: "local", fundingSource: "byok",
+      id: second.learner.id, displayName: "You", fundingSource: "byok",
     });
     expect(temp.db.prepare("SELECT funding_source FROM learners").get()).toEqual({ funding_source: "byok" });
     expect(first.sessionToken).not.toBe(second.sessionToken);
@@ -54,7 +53,7 @@ describe("embedded local learner", () => {
       .toEqual({ funding_source: "byok" });
   });
 
-  it("removes per-learner, daily practice and operator dollar caps", () => {
+  it("counts no checks and no rounds", () => {
     const config = embeddedConfig();
     const { learner } = createEmbeddedLocalSession({ db: temp.db, config, now });
     const deps = { db: temp.db, config, now };
@@ -68,15 +67,6 @@ describe("embedded local learner", () => {
         maxCostMicros: 0,
       }, deps)).not.toThrow();
     }
-    expect(getQuotaUsage(learner, deps).proofread).toMatchObject({ unlimited: true });
-    // The learner pays its own provider, so the operator's daily ceiling does not apply.
-    expect(() => reserve({
-      learnerId: learner.id,
-      kind: "proofread",
-      requestId: "embedded-over-operator-cap",
-      units: 1,
-      maxCostMicros: config.dailyBudgetMicros + 1,
-    }, deps)).not.toThrow();
     expect(preparePracticeSession(learner, { requestId: "embedded-first-practice" }, deps).sessionId).toBeTruthy();
   });
 

@@ -44,7 +44,7 @@ describe("mistake patterns", () => {
 
 describe("three times in 14 days", () => {
   it("adds a point on the third accepted correction, with a notice only then", () => {
-    const learner = login("pilot");
+    const learner = login();
     const results = [0, 1, 2, 3].map((n) =>
       recordMistake(learner.learner, input(n), { now: new Date(T0.getTime() + n * DAY) }));
     expect(MISTAKE_REPEAT_COUNT).toBe(3);
@@ -58,7 +58,7 @@ describe("three times in 14 days", () => {
   });
 
   it("does not count corrections older than 14 days", () => {
-    const learner = login("pilot");
+    const learner = login();
     recordMistake(learner.learner, input(0), { now: new Date(T0.getTime()) });
     recordMistake(learner.learner, input(1), { now: new Date(T0.getTime() + 2 * DAY) });
     const third = recordMistake(learner.learner, input(2), { now: new Date(T0.getTime() + (MISTAKE_WINDOW_DAYS + 1) * DAY) });
@@ -67,7 +67,7 @@ describe("three times in 14 days", () => {
   });
 
   it("counts only the same edit, and each accepted suggestion once", () => {
-    const learner = login("pilot");
+    const learner = login();
     const now = { now: T0 };
     recordMistake(learner.learner, input(0), now);
     recordMistake(learner.learner, input(0), now);
@@ -78,7 +78,7 @@ describe("three times in 14 days", () => {
   });
 
   it("does not count an accept that was undone", () => {
-    const learner = login("pilot");
+    const learner = login();
     recordMistake(learner.learner, input(0), { now: T0 });
     recordMistake(learner.learner, input(1), { now: T0 });
     forgetMistake(learner.learner, input(1).suggestionId);
@@ -87,8 +87,8 @@ describe("three times in 14 days", () => {
   });
 
   it("keeps each learner's mistakes apart", () => {
-    const first = login("pilot");
-    const second = login("judge");
+    const first = login();
+    const second = login();
     recordMistake(first.learner, input(0), { now: T0 });
     recordMistake(first.learner, input(1), { now: T0 });
     const other = recordMistake(second.learner, input(2), { now: T0 });
@@ -99,7 +99,7 @@ describe("three times in 14 days", () => {
 
 describe("Not for me", () => {
   it("hides a point and brings it back after three more mistakes", async () => {
-    const learner = login("pilot");
+    const learner = login();
     for (const n of [0, 1, 2]) recordMistake(learner.learner, input(n), { now: new Date(T0.getTime() + n * 1000) });
     const [point] = listGrammarPoints(learner.learner);
     hideGrammarPoint(learner.learner, point.id, { now: new Date(T0.getTime() + 60_000) });
@@ -113,10 +113,10 @@ describe("Not for me", () => {
   });
 
   it("refuses another learner's point", async () => {
-    const owner = login("pilot");
+    const owner = login();
     for (const n of [0, 1, 2]) recordMistake(owner.learner, input(n), { now: T0 });
     const [point] = listGrammarPoints(owner.learner);
-    login("judge");
+    login();
     const response = await hideRoute(new Request("http://localhost/api/grammar/x/hide", { method: "POST" }), {
       params: Promise.resolve({ pointId: point.id }),
     });
@@ -126,7 +126,7 @@ describe("Not for me", () => {
 
 describe("routes", () => {
   it("records a mistake and lists the point", async () => {
-    login("pilot");
+    login();
     const post = (n: number) => mistakesRoute(new Request("http://localhost/api/mistakes", {
       method: "POST",
       body: JSON.stringify(input(n)),
@@ -140,7 +140,7 @@ describe("routes", () => {
   });
 
   it("rejects a sentence that does not hold the edit and keeps no example", () => {
-    const learner = login("pilot");
+    const learner = login();
     for (const n of [0, 1, 2]) {
       recordMistake(learner.learner, { ...input(n), spanStart: 0 }, { now: T0 });
     }
@@ -149,7 +149,7 @@ describe("routes", () => {
   });
 
   it("drops the learner's sentences on Forget my texts, but keeps the point and its progress", () => {
-    const learner = login("pilot");
+    const learner = login();
     for (const n of [0, 1, 2]) recordMistake(learner.learner, input(n), { now: T0 });
     const id = learner.learner.id;
     expect(listGrammarPoints(learner.learner)).toHaveLength(1);
@@ -163,7 +163,7 @@ describe("routes", () => {
   });
 
   it("clears the stored sentence after 30 days", () => {
-    const learner = login("pilot");
+    const learner = login();
     recordMistake(learner.learner, input(0), { now: T0 });
     recordMistake(learner.learner, input(1), { now: new Date(T0.getTime() + 31 * DAY) });
     const rows = db().prepare("SELECT context FROM mistake_events WHERE learner_id = ? ORDER BY created_at").all(learner.learner.id) as Array<{ context: string | null }>;

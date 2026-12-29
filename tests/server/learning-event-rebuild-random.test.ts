@@ -149,7 +149,7 @@ describe("rebuilding progress from the journal gives the state that was there", 
   it.each(Array.from({ length: RUNS }, (_, run) => run))("run %i: the same words, days, statuses, steps and return dates", (run) => {
     const random = randomFrom(run);
     const db = fresh();
-    const learnerId = insertLearner(db, "pilot");
+    const learnerId = insertLearner(db);
     learn(db, learnerId, random);
     const before = progress(db, learnerId);
     expect(before.some((row) => row.introduced_on !== null)).toBe(true);
@@ -165,7 +165,7 @@ describe("rebuilding progress from the journal gives the state that was there", 
 
     const file = exportLearningJournal(db, learnerId);
     const other = fresh();
-    const otherLearner = insertLearner(other, "pilot");
+    const otherLearner = insertLearner(other);
     importLearningJournal(other, otherLearner, { ...file, events: shuffled(file.events, random) });
     expect(withoutLearner(progress(other, otherLearner))).toEqual(withoutLearner(before));
   });
@@ -174,7 +174,7 @@ describe("rebuilding progress from the journal gives the state that was there", 
 describe("one learner's steps that used to change in a rebuild", () => {
   it("keeps the return date of a word marked as used while its real uses are still being counted", () => {
     const db = fresh();
-    const learnerId = insertLearner(db, "pilot");
+    const learnerId = insertLearner(db);
     pickSessionWords(learnerId, 1, { db, now: new Date(START) });
     const wordId = String(progress(db, learnerId)[0].expression_id);
     for (const day of [1, 4]) {
@@ -195,7 +195,7 @@ describe("one learner's steps that used to change in a rebuild", () => {
 
   it("rebuilds after a corrected Word check answer replaced the word", () => {
     const db = fresh();
-    const learnerId = insertLearner(db, "pilot");
+    const learnerId = insertLearner(db);
     const now = new Date(START);
     const [entry] = pickWordCheckEntries(learnerId, { db, now }).entries;
     recordWordCheckAnswers(learnerId, [{ id: entry.id, answer: "new" }], { db, now });
@@ -224,7 +224,7 @@ describe("the order of journal events", () => {
 
   it("keeps the introduction day in journals already written with an earlier time than the word itself", () => {
     const db = fresh();
-    const { wordId, seed, event } = wordWithIntroduction(db, insertLearner(db, "pilot"));
+    const { wordId, seed, event } = wordWithIntroduction(db, insertLearner(db));
     const states = reduceLearningEvents([
       event(2, "word_introduced", SHOWN, { introducedOn: "2026-11-17" }),
       event(1, "word_state_seed", CREATED, { ...seed.payload, introducedOn: null }),
@@ -234,7 +234,7 @@ describe("the order of journal events", () => {
 
   it("follows the sequence of one device when its clock is set back", () => {
     const db = fresh();
-    const { wordId, seed, event } = wordWithIntroduction(db, insertLearner(db, "pilot"));
+    const { wordId, seed, event } = wordWithIntroduction(db, insertLearner(db));
     const states = reduceLearningEvents([
       event(1, "word_state_seed", CREATED, { ...seed.payload, status: "learning" }),
       event(2, "word_state_seed", SHOWN, { ...seed.payload, status: "hidden" }),
@@ -244,7 +244,7 @@ describe("the order of journal events", () => {
 
   it("puts events of two devices in order of time, and equal times in one fixed order", () => {
     const db = fresh();
-    const learnerId = insertLearner(db, "pilot");
+    const learnerId = insertLearner(db);
     const { wordId, seed, event } = wordWithIntroduction(db, learnerId);
     const second = "d".repeat(32);
     const other = (occurredAt: string, status: string) => parseLearningEvent({

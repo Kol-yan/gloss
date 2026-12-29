@@ -86,7 +86,6 @@ function EditorDemo({ phone }: { phone: boolean }) {
           key={status}
           initialText={SAMPLE_TEXT}
           initialSuggestions={SAMPLE_SUGGESTIONS}
-          checksLeft={status === "quota" ? 0 : 7}
           initialCheckStatus={status}
           checkWithAi={status === "unavailable" ? undefined : sampleCheckWithAi}
           recheckSentences={(ranges, text) =>
@@ -135,7 +134,6 @@ function FlowDemo({ phone }: { phone: boolean }) {
       <Stage phone={phone}>
         <EditorScreen
           initialText={FLOW_TEXT}
-          checksLeft={7}
           checkWithAi={sampleCheckFlow}
           detectSentences={detectSentences}
         />

@@ -30,8 +30,8 @@ describe("shared practice translations", () => {
   it("shares one paid translation across learners and normalized duplicate requests", async () => {
     const temp = createTempDb();
     try {
-      const firstLearner = insertLearner(temp.db, "pilot");
-      const secondLearner = insertLearner(temp.db, "pilot");
+      const firstLearner = insertLearner(temp.db);
+      const secondLearner = insertLearner(temp.db);
       temp.db.prepare("UPDATE learners SET translation_language = 'es' WHERE id IN (?, ?)")
         .run(firstLearner, secondLearner);
       const config = testConfig({
@@ -66,8 +66,8 @@ describe("shared practice translations", () => {
   it("releases an unreserved claim so another learner can try later", async () => {
     const temp = createTempDb();
     try {
-      const firstLearner = insertLearner(temp.db, "pilot");
-      const secondLearner = insertLearner(temp.db, "pilot");
+      const firstLearner = insertLearner(temp.db);
+      const secondLearner = insertLearner(temp.db);
       const input = { word: WORD, meaning: MEANING, language: "es" };
       const disabled = testConfig({ AI_ENABLED: "false" });
       expect(await ensurePracticeTranslation(firstLearner, input, {
@@ -93,7 +93,7 @@ describe("shared practice translations", () => {
   it.each(["en", "none", null, undefined])("does not request or cache a translation for %s", async (language) => {
     const temp = createTempDb();
     try {
-      const learner = insertLearner(temp.db, "pilot");
+      const learner = insertLearner(temp.db);
       const config = testConfig({
         OPENROUTER_API_KEY: "sk-or-v1-" + "test".repeat(10),
         GLOSSY_MODEL_MOCK: "true",

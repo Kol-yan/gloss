@@ -1,25 +1,14 @@
-// Pay-before-you-call budget accounting. Hosted model calls have three limits:
-// a per-learner daily quota by kind, one daily spend ceiling for
-// the whole instance, and one all-time (period) hosted spend ceiling with an
-// owner funding expiry. A reservation is made before the call (reserve) and
-// closed after it (settle, or markUnknown when the outcome is lost). Daily
-// limits use the UTC day; the period total never resets and survives restarts
-// because it is always recomputed from the ledger rows.
+// The ledger of model calls. A reservation is made before a call (reserve),
+// claimed once by the transport, and closed after it (settle, or markUnknown
+// when the outcome is lost). It holds the most the call may cost, so one
+// request can neither be sent twice nor grow past the limit of its role.
 import type { DatabaseSync, SQLOutputValue } from "node:sqlite";
-import type { QuotaKind } from "@/shared/contracts";
-import {
-  getConfig,
-  quotaLimits,
-  QuotaProfileNameSchema,
-  type AppConfig,
-  type QuotaProfileName,
-} from "../config";
+import type { UsageKind } from "@/shared/contracts";
+import { getConfig, type AppConfig } from "../config";
 import { getDb, immediate } from "../db";
 import type { ServerDeps } from "../deps";
 import {
   AiDisabledError,
-  BudgetExhaustedError,
-  QuotaExceededError,
   UnauthorizedError,
 } from "../errors";
 import { newId } from "../ids";
@@ -27,10 +16,7 @@ import { staleBefore } from "../stale";
 import type { FundingSource } from "../models/access";
 import { ModelHttpError, ModelOutputError, ModelProviderPausedError, TaskModelUnavailableError } from "../models/errors";
 import { logModelRequest, sanitizeModelRequestRole, type ModelRequestTelemetry } from "../usage/request-telemetry";
-import { queueSpendAlertCheck } from "./alerts";
-import { isEmbeddedLocalLearner } from "../auth/embedded-local-state";
 
-export const DEFAULT_PERIOD_BUDGET_MICROS = 25_000_000;
 
 export interface BudgetDeps extends ServerDeps {
   config?: AppConfig;
@@ -44,7 +30,7 @@ export interface Reservation {
   id: string;
   learnerId: string;
   fundingSource: FundingSource;
-  kind: QuotaKind;
+  kind: UsageKind;
   requestId: string;
   units: number;
   maxCostMicros: number;
@@ -64,7 +50,7 @@ export type ReserveResult = Reservation & {
 
 export interface ReserveInput {
   learnerId: string;
-  kind: QuotaKind;
+  kind: UsageKind;
   requestId: string;
   // Operations for proofread/detect/evaluate, whole seconds for asrSeconds.
   units: number;
@@ -76,12 +62,6 @@ export interface ReserveInput {
 
 const AI_ENABLED_KEY = "ai_enabled";
 
-// [start, end) of the UTC day containing `now`, as ISO strings.
-export function utcDayBounds(now: Date): { start: string; end: string } {
-  const start = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
-  return { start: new Date(start).toISOString(), end: new Date(start + 86_400_000).toISOString() };
-}
-
 export function reserve(input: ReserveInput, deps: BudgetDeps = {}): ReserveResult {
   assertInteger("units", input.units, 1);
   assertInteger("maxCostMicros", input.maxCostMicros, 0);
@@ -90,8 +70,6 @@ export function reserve(input: ReserveInput, deps: BudgetDeps = {}): ReserveResu
   const config = deps.config ?? getConfig();
   const now = deps.now ?? new Date();
   const role = normalizeRole(input.role, input.kind);
-
-  let alert: { db: DatabaseSync; spent: number; dailySpent: number } | null = null;
 
   const persist = (db: DatabaseSync): ReserveResult => {
     sweepStaleReservations(db, now);
@@ -106,34 +84,11 @@ export function reserve(input: ReserveInput, deps: BudgetDeps = {}): ReserveResu
     if (!aiSwitchOn(db, config)) throw new AiDisabledError();
 
     const learner = db
-      .prepare("SELECT quota_profile, funding_source FROM learners WHERE id = ? AND deleted_at IS NULL")
+      .prepare("SELECT funding_source FROM learners WHERE id = ? AND deleted_at IS NULL")
       .get(input.learnerId);
     if (!learner) throw new UnauthorizedError();
 
-    const { start, end } = utcDayBounds(now);
     if (learner.funding_source !== "hosted" && learner.funding_source !== "byok") throw new AiDisabledError();
-    const hosted = learner.funding_source === "hosted";
-    if (hosted && !isEmbeddedLocalLearner(input.learnerId, db, config)) {
-      const limit = quotaLimits(QuotaProfileNameSchema.parse(learner.quota_profile))[input.kind];
-      const used = unitsUsed(db, input.learnerId, input.kind, start, end);
-      if (safeAdd(used, input.units) > limit) throw new QuotaExceededError(input.kind, used, limit);
-    }
-    // Owner funding expiry and all-time period cap apply to hosted only.
-    // BYOK callers pay their own provider and bypass dollar ceilings.
-    const periodCeiling = readPeriodCeiling(config);
-    const untilMs = readFundedUntilMs(config);
-    if (hosted && now.getTime() >= untilMs) throw new BudgetExhaustedError();
-
-    const dailySpent = spentMicros(db, start, end);
-    if (hosted && safeAdd(dailySpent, input.maxCostMicros) > config.dailyBudgetMicros) {
-      throw new BudgetExhaustedError();
-    }
-    if (hosted) {
-      const periodSpent = periodSpentMicros(db);
-      if (safeAdd(periodSpent, input.maxCostMicros) > periodCeiling) {
-        throw new BudgetExhaustedError();
-      }
-    }
 
     const reservation: Reservation = {
       id: newId(),
@@ -156,22 +111,12 @@ export function reserve(input: ReserveInput, deps: BudgetDeps = {}): ReserveResu
     ).run(reservation.id, reservation.learnerId, reservation.kind, reservation.requestId,
       reservation.units, reservation.maxCostMicros, reservation.createdAt,
       reservation.fundingSource, role);
-    if (hosted) {
-      // Recompute inside the same transaction so the alert sees the new total
-      // without a second read after commit.
-      alert = {
-        db,
-        spent: safeAdd(periodSpentMicros(db), 0),
-        dailySpent: safeAdd(spentMicros(db, start, end), 0),
-      };
-    }
     return { ...reservation, replay: false };
   };
-  let result: ReserveResult;
   try {
-    result = immediate(persist, deps.db ?? getDb());
+    return immediate(persist, deps.db ?? getDb());
   } catch (error) {
-    if (error instanceof AiDisabledError || error instanceof QuotaExceededError || error instanceof BudgetExhaustedError) {
+    if (error instanceof AiDisabledError) {
       logModelRequest({
         role: sanitizeModelRequestRole(role),
         client: deps.telemetry?.client ?? "unknown",
@@ -189,26 +134,11 @@ export function reserve(input: ReserveInput, deps: BudgetDeps = {}): ReserveResu
     throw error;
   }
 
-  // Network never happens inside the transaction: the claim and the POST run
-  // later on the microtask queue, after commit.
-  if (alert && !result.replay) {
-    const { db: alertDb, spent, dailySpent } = alert;
-    const cfg = config;
-    const at = now;
-    queueMicrotask(() => {
-      try {
-        queueSpendAlertCheck(alertDb, at, cfg, { periodSpent: spent, dailySpent });
-      } catch {
-        // Alerts never break reservations; webhook details stay out of errors.
-      }
-    });
-  }
-  return result;
 }
 
 // A reservation still 'reserved' after two minutes belongs to a call whose
 // process died: nobody knows what the provider did, so it becomes 'unknown'.
-// Its max cost keeps counting either way; only the label changes. A call that
+// Only the label changes. A call that
 // is somehow still running can still settle it.
 function sweepStaleReservations(db: DatabaseSync, now: Date): void {
   db.prepare(
@@ -249,9 +179,6 @@ function settleReservation(
       `UPDATE usage_reservations
        SET status = 'settled', actual_cost_micros = ?, settled_at = ? WHERE id = ?`,
     ).run(charged, now.toISOString(), reservationId);
-    if (trustedUsageCost && row.funding_source === "hosted" && charged > Number(row.max_cost_micros)) {
-      setAiEnabled(false, { db });
-    }
     return toReservation(findReservation(db, reservationId));
   }, deps.db ?? getDb());
 }
@@ -340,7 +267,7 @@ export function recordProviderReportedCost(
   assertInteger("reportedCostMicros", costMicros, 1);
   const db = deps.db ?? getDb();
   if (db.isTransaction) throw new Error("Provider cost requires a committed dispatch");
-  const result = immediate((tx) => {
+  return immediate((tx) => {
     const row = findReservation(tx, reservationId);
     if (!tx.prepare("SELECT 1 FROM budget_dispatches WHERE reservation_id = ?").get(reservationId)) {
       throw new Error("Provider cost requires a dispatch claim");
@@ -350,22 +277,8 @@ export function recordProviderReportedCost(
       status = 'settled', settled_at = ? WHERE id = ?`).run(
       costMicros, costMicros, (deps.now ?? new Date()).toISOString(), reservationId,
     );
-    // An invoice outside the validated bound invalidates the price assumption.
-    // Keep the real charge and stop further calls until the operator investigates.
-    if (row.funding_source === "hosted" && costMicros > Number(row.max_cost_micros)) {
-      setAiEnabled(false, { db: tx });
-    }
     return toReservation(findReservation(tx, reservationId));
   }, db);
-  const config = deps.config ?? getConfig();
-  if (config.spendAlertTelegram) queueMicrotask(() => {
-    try {
-      const now = deps.now ?? new Date();
-      const status = getBudgetStatus({ db, now, config });
-      queueSpendAlertCheck(db, now, config, { dailySpent: status.spentMicros, periodSpent: status.periodSpentMicros });
-    } catch { /* Alerts cannot change a recorded charge. */ }
-  });
-  return result;
 }
 
 // The call's outcome is unknown (timeout, dropped connection): the provider
@@ -407,97 +320,9 @@ export function setAiEnabled(enabled: boolean, deps: BudgetDeps = {}): void {
     .run(AI_ENABLED_KEY, enabled ? "true" : "false");
 }
 
-export interface BudgetStatus {
-  // Both halves of the kill switch, and their combination.
-  envSwitchOn: boolean;
-  runtimeSwitchOn: boolean;
-  switchOn: boolean;
-  ceilingMicros: number;
-  // Settled actual cost plus the max cost of open and unknown reservations.
-  // A settled zero counts as max unless the call is known to be unbilled.
-  spentMicros: number;
-  // The part of spentMicros that is not a known charge: open calls and calls
-  // with an unknown outcome, held at their maximum so the ceiling stays safe.
-  heldMicros: number;
-  ceilingReached: boolean;
-  // Kill switch on and the ceiling not reached: what /api/me reports.
-  aiAvailable: boolean;
-  // All-time hosted charged spend (never resets) and its ceiling.
-  periodSpentMicros: number;
-  periodHeldMicros: number;
-  periodCeilingMicros: number;
-  // True when now is at or past ownerFundedUntil: hosted calls are refused.
-  expired: boolean;
-}
-
-export function getBudgetStatus(deps: BudgetDeps = {}): BudgetStatus {
-  const db = deps.db ?? getDb();
-  const config = deps.config ?? getConfig();
-  const now = deps.now ?? new Date();
-  const { start, end } = utcDayBounds(now);
-  const runtimeSwitchOn = readRuntimeSwitch(db);
-  const switchOn = config.aiEnabled && runtimeSwitchOn;
-  const spent = spentMicros(db, start, end);
-  const periodSpent = periodSpentMicros(db);
-  const periodCeiling = readPeriodCeiling(config);
-  const expired = now.getTime() >= readFundedUntilMs(config);
-  const ceilingReached = spent >= config.dailyBudgetMicros || periodSpent >= periodCeiling || expired;
-  return {
-    envSwitchOn: config.aiEnabled,
-    runtimeSwitchOn,
-    switchOn,
-    ceilingMicros: config.dailyBudgetMicros,
-    spentMicros: spent,
-    heldMicros: sumCharges(db, HELD_CHARGE, start, end),
-    ceilingReached,
-    aiAvailable: switchOn && !ceilingReached,
-    periodSpentMicros: periodSpent,
-    periodHeldMicros: sumCharges(db, HELD_CHARGE),
-    periodCeilingMicros: periodCeiling,
-    expired,
-  };
-}
-
-export function getQuotaUsage(
-  learner: { id: string; quotaProfile: QuotaProfileName },
-  deps: BudgetDeps = {},
-): Record<QuotaKind, { used: number; limit: number; unlimited?: boolean }> {
-  const db = deps.db ?? getDb();
-  const { start, end } = utcDayBounds(deps.now ?? new Date());
-  // Read persisted funding rather than a potentially stale caller's profile.
-  const funding = db.prepare("SELECT funding_source FROM learners WHERE id = ? AND deleted_at IS NULL").get(learner.id);
-  if (funding?.funding_source === "byok") {
-    // Keep numeric fields parseable by existing clients; unlimited is authoritative.
-    const unlimited = () => ({ used: 0, limit: Number.MAX_SAFE_INTEGER, unlimited: true });
-    return { proofread: unlimited(), detect: unlimited(), evaluate: unlimited(), practice: unlimited(), asrSeconds: unlimited() };
-  }
-  if (isEmbeddedLocalLearner(learner.id, db, deps.config ?? getConfig())) {
-    const unlimited = () => ({ used: 0, limit: Number.MAX_SAFE_INTEGER, unlimited: true });
-    return { proofread: unlimited(), detect: unlimited(), evaluate: unlimited(), practice: unlimited(), asrSeconds: unlimited() };
-  }
-  const limits = quotaLimits(learner.quotaProfile);
-  return {
-    proofread: {
-      used: unitsUsed(db, learner.id, "proofread", start, end),
-      limit: limits.proofread,
-    },
-    detect: {
-      used: unitsUsed(db, learner.id, "detect", start, end),
-      limit: limits.detect,
-    },
-    evaluate: {
-      used: unitsUsed(db, learner.id, "evaluate", start, end),
-      limit: limits.evaluate,
-    },
-    practice: {
-      used: unitsUsed(db, learner.id, "practice", start, end),
-      limit: limits.practice,
-    },
-    asrSeconds: {
-      used: unitsUsed(db, learner.id, "asrSeconds", start, end),
-      limit: limits.asrSeconds,
-    },
-  };
+// Both halves of the switch, for the command line.
+export function readAiSwitch(deps: BudgetDeps = {}): { env: boolean; runtime: boolean } {
+  return { env: (deps.config ?? getConfig()).aiEnabled, runtime: readRuntimeSwitch(deps.db ?? getDb()) };
 }
 
 function aiSwitchOn(db: DatabaseSync, config: AppConfig): boolean {
@@ -510,56 +335,6 @@ function readRuntimeSwitch(db: DatabaseSync): boolean {
   return row ? row.value === "true" : true;
 }
 
-function unitsUsed(
-  db: DatabaseSync,
-  learnerId: string,
-  kind: QuotaKind,
-  start: string,
-  end: string,
-): number {
-  const row = db
-    .prepare(
-      `SELECT COALESCE(SUM(units), 0) AS used FROM usage_reservations
-       WHERE learner_id = ? AND kind = ? AND created_at >= ? AND created_at < ?
-         AND funding_source = (SELECT funding_source FROM learners WHERE id = ?)`,
-    )
-    .get(learnerId, kind, start, end, learnerId);
-  return Number(row?.used ?? 0);
-}
-
-// Hosted spend charged today. One row's charge: `recordProviderReportedCost`
-// writes the provider cost to both actual_cost_micros and
-// reported_cost_micros; the second is the source of truth, so the first must
-// not be added a second time. Only a provider report or a call known to be
-// unbilled lowers a charge; an untrusted actual of 0 (or missing) and every open or unknown row count max.
-export const ROW_CHARGE = `CASE
-  WHEN reported_cost_micros > 0 THEN reported_cost_micros
-  WHEN status = 'settled' AND unbilled IS NOT NULL THEN 0
-  WHEN status = 'settled' AND COALESCE(actual_cost_micros, 0) = max_cost_micros THEN max_cost_micros
-  WHEN status = 'settled' AND COALESCE(actual_cost_micros, 0) > 0 THEN COALESCE(actual_cost_micros, 0)
-  ELSE max_cost_micros END`;
-
-// The part of ROW_CHARGE nobody confirmed.
-const HELD_CHARGE = `CASE
-  WHEN reported_cost_micros > 0 OR unbilled IS NOT NULL THEN 0
-  WHEN status = 'settled' AND COALESCE(actual_cost_micros, 0) > 0 THEN 0
-  ELSE max_cost_micros END`;
-
-// Without a day the sum is all-time and unfiltered by date: prior rows always
-// count, so the total survives restarts and UTC day rollovers.
-function sumCharges(db: DatabaseSync, charge: string, start?: string, end?: string): number {
-  const query = `SELECT COALESCE(SUM(${charge}), 0) AS total FROM usage_reservations WHERE funding_source = 'hosted'`;
-  const row = start !== undefined && end !== undefined
-    ? db.prepare(`${query} AND created_at >= ? AND created_at < ?`).get(start, end)
-    : db.prepare(query).get();
-  const total = Number(row?.total ?? 0);
-  if (!Number.isSafeInteger(total)) throw new RangeError("spend total is not a safe integer");
-  return total;
-}
-
-const spentMicros = (db: DatabaseSync, start: string, end: string) => sumCharges(db, ROW_CHARGE, start, end);
-const periodSpentMicros = (db: DatabaseSync) => sumCharges(db, ROW_CHARGE);
-
 function findReservation(db: DatabaseSync, id: string): Record<string, SQLOutputValue> {
   const row = db.prepare("SELECT * FROM usage_reservations WHERE id = ?").get(id);
   if (!row) throw new Error(`Unknown reservation ${id}`);
@@ -567,7 +342,7 @@ function findReservation(db: DatabaseSync, id: string): Record<string, SQLOutput
 }
 
 function toReservation(row: Record<string, SQLOutputValue>): Reservation {
-  const kind = row.kind as QuotaKind;
+  const kind = row.kind as UsageKind;
   return {
     id: String(row.id),
     learnerId: String(row.learner_id),
@@ -584,47 +359,11 @@ function toReservation(row: Record<string, SQLOutputValue>): Reservation {
   };
 }
 
-function normalizeRole(role: string | undefined, kind: QuotaKind): string {
+function normalizeRole(role: string | undefined, kind: UsageKind): string {
   const trimmed = (role ?? kind).trim();
   const value = trimmed.length > 0 ? trimmed : kind;
   if (value.length > 64) throw new RangeError("role must be at most 64 characters");
   return value;
-}
-
-export function readPeriodCeiling(config: AppConfig): number {
-  const raw = config.periodBudgetMicros;
-  if (raw === undefined) return DEFAULT_PERIOD_BUDGET_MICROS;
-  if (!Number.isSafeInteger(raw) || (raw as number) < 0) {
-    throw new RangeError("periodBudgetMicros must be a safe integer >= 0");
-  }
-  return raw as number;
-}
-
-export function readFundedUntilMs(config: AppConfig): number {
-  const raw = config.ownerFundedUntil;
-  if (raw === undefined) return Number.POSITIVE_INFINITY;
-  const text = raw;
-  const ms = Date.parse(text);
-  if (!Number.isFinite(ms)) throw new RangeError("ownerFundedUntil must be a valid ISO date string");
-  return ms;
-}
-
-export function readSpendAlertTelegram(config: AppConfig): { botToken: string; chatId: string } | undefined {
-  const target = config.spendAlertTelegram;
-  if (!target) return undefined;
-  const botToken = target.botToken?.trim();
-  const chatId = target.chatId?.trim();
-  if (!botToken || !chatId) return undefined;
-  return { botToken, chatId };
-}
-
-function safeAdd(a: number, b: number): number {
-  if (!Number.isSafeInteger(a) || !Number.isSafeInteger(b)) {
-    throw new RangeError("budget arithmetic needs safe integers");
-  }
-  const sum = a + b;
-  if (!Number.isSafeInteger(sum)) throw new RangeError("budget sum exceeds safe integers");
-  return sum;
 }
 
 function assertInteger(name: string, value: number, min: number): void {

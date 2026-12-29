@@ -43,9 +43,9 @@ export function createEmbeddedLocalSession(
       row = { id };
     }
 
-    tx.prepare("UPDATE learners SET display_name = 'You', quota_profile = 'local', funding_source = 'byok' WHERE id = ?")
+    tx.prepare("UPDATE learners SET display_name = 'You', funding_source = 'byok' WHERE id = ?")
       .run(row.id);
-    const learner: Learner = { id: row.id, displayName: "You", quotaProfile: "local", fundingSource: "byok" };
+    const learner: Learner = { id: row.id, displayName: "You", fundingSource: "byok" };
     const sessionToken = generateToken();
     tx.prepare("INSERT INTO sessions (token_hash, learner_id, created_at, expires_at) VALUES (?, ?, ?, ?)")
       .run(hashToken(sessionToken), row.id, nowIso, expiresAt.toISOString());

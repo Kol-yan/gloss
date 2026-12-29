@@ -1,5 +1,5 @@
-import { MeResponse } from "@/shared/contracts";
-import { getBudgetStatus, getQuotaUsage, isAiEnabled, type BudgetDeps } from "../budget";
+import { MeResponse, NO_QUOTA } from "@/shared/contracts";
+import { isAiEnabled, type BudgetDeps } from "../budget";
 import { getConfig, isEmbeddedLocalModeActive } from "../config";
 import { fundingSource, providerAccessForLearner, providerAccessForRequest, providerKey, usesBrowserKey } from "../models/access";
 import type { KeyStoreOptions } from "../models/key-store";
@@ -16,11 +16,8 @@ export function learnerStatus(learner: Learner, deps: BudgetDeps = {}, request?:
   const config = deps.config ?? getConfig();
   const localDesktop = isEmbeddedLocalModeActive(config);
   const statusDeps = { ...deps, config };
-  const quotas = getQuotaUsage(learner, statusDeps);
   const hostedKey = hasValidHostedKey(config.openRouter.apiKey);
-  const aiEnabled = accessMode === "byok"
-    ? isAiEnabled(statusDeps)
-    : getBudgetStatus(statusDeps).aiAvailable && hostedKey;
+  const aiEnabled = isAiEnabled(statusDeps) && (accessMode === "byok" || hostedKey);
   // In embedded mode the app, not the browser, owns the provider keys. A BYOK
   // learner is ready only when the kill switch is on and a saved key resolves;
   // missing or unreadable keys are simply "not ready", never an error here.
@@ -44,8 +41,8 @@ export function learnerStatus(learner: Learner, deps: BudgetDeps = {}, request?:
     aiTasks,
     localDesktop,
     extensionUsed: extensionHasChecked(learner.id, deps.db),
-    quotas,
-    checkQuota: quotas.detect,
+    quotas: { proofread: NO_QUOTA, detect: NO_QUOTA, evaluate: NO_QUOTA, practice: NO_QUOTA, asrSeconds: NO_QUOTA },
+    checkQuota: NO_QUOTA,
   });
 }
 
@@ -86,7 +83,6 @@ function taskReadiness(
   const task = (ready: boolean, provider: string | null, model: string | null, reason: TaskReadiness["reason"]): TaskReadiness =>
     ({ ready, provider, model, reason: ready ? null : reason });
   if (accessMode !== "byok") {
-    // A server that never had a key is not a paused or used-up demo.
     const reason = needsHostedKey ? "missing_key" : "ai_disabled";
     return { writing: task(aiReady, null, null, reason), practice: task(aiReady, null, null, reason) };
   }

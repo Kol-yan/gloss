@@ -2,11 +2,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiError, ApiErrorCode } from "@/shared/contracts";
 import {
   AiDisabledError,
-  BudgetExhaustedError,
+  CostLimitError,
   ConflictError,
   InvalidRequestError,
   NotFoundError,
-  QuotaExceededError,
   UnauthorizedError,
 } from "@/server/errors";
 import { errorResponse, jsonError } from "@/server/http";
@@ -41,24 +40,10 @@ describe("jsonError", () => {
 describe("errorResponse", () => {
   afterEach(() => vi.restoreAllMocks());
 
-  it("shows a safe in-place continuation for spent demo allowances", async () => {
-    const budgetMessage = (await errorResponse(new BudgetExhaustedError()).json()).error.message;
-    expect(budgetMessage).toContain("provider key in Settings");
-    expect(budgetMessage).not.toContain("30/30");
-
-    const quotaMessage = (await errorResponse(new QuotaExceededError("proofread", 30, 30)).json()).error.message;
-    expect(quotaMessage).toBe("Today's free checks are used up.");
-    expect(quotaMessage).not.toContain("30/30");
-    const audioQuotaResponse = errorResponse(new QuotaExceededError("asrSeconds", 300, 300));
-    expect(audioQuotaResponse.status).toBe(429);
-    expect((await audioQuotaResponse.json()).error.message).toBe("Today's audio allowance is used up.");
-  });
-
   it("maps typed errors to ApiError responses", async () => {
     const cases: [unknown, number, string][] = [
       [new UnauthorizedError(), 401, "unauthorized"],
-      [new QuotaExceededError("proofread", 20, 20), 429, "quota_exceeded"],
-      [new BudgetExhaustedError(), 503, "budget_exhausted"],
+      [new CostLimitError(), 502, "model_unavailable"],
       [new AiDisabledError(), 503, "ai_disabled"],
       [new NotFoundError(), 404, "not_found"],
       [new ConflictError(), 409, "conflict"],
@@ -106,12 +91,6 @@ describe("errorResponse", () => {
       expect(JSON.stringify(body)).not.toContain("provider raw model name");
     }
     expect(log).toHaveBeenCalledTimes(3);
-  });
-
-  it("never leaks internal error text", async () => {
-    const body = JSON.stringify(await errorResponse(new QuotaExceededError("proofread", 20, 20)).json());
-    expect(body).not.toContain("20/20");
-    expect(body).not.toContain("QuotaExceededError");
   });
 
   it("logs only safe provider status or timeout metadata", async () => {

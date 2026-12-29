@@ -53,8 +53,8 @@ function seedCheck(learnerId: string, original: string, at: number, provider = "
 
 describe("own texts for the fit signal", () => {
   it("reads only this learner's recent texts from the local database", () => {
-    const learner = login("pilot").learner.id;
-    const other = login("judge").learner.id;
+    const learner = login().learner.id;
+    const other = login().learner.id;
     const now = new Date();
     seedCheck(learner, "Our deadline slipped because of a bottleneck.", now.getTime() - 2 * DAY_MS);
     seedCheck(learner, "An ancient sentence about harvests.", now.getTime() - 30 * DAY_MS);
@@ -68,7 +68,7 @@ describe("own texts for the fit signal", () => {
   });
 
   it("also reads the sentence around an accepted correction, and several checks together", () => {
-    const learner = login("pilot").learner.id;
+    const learner = login().learner.id;
     const now = new Date();
     seedCheck(learner, "We reviewed the quarterly budget together.", now.getTime() - DAY_MS);
     seedCheck(learner, "The meticulous plan helped.", now.getTime() - 2 * DAY_MS);
@@ -83,7 +83,7 @@ describe("own texts for the fit signal", () => {
   it("makes no network call", async () => {
     const { fetchMock } = await import("./helpers/app");
     fetchMock.mockClear();
-    const learner = login("pilot").learner.id;
+    const learner = login().learner.id;
     seedCheck(learner, "Another local sentence about budgets.", Date.now() - DAY_MS);
     await get();
     expect(fetchMock).not.toHaveBeenCalled();
@@ -92,7 +92,7 @@ describe("own texts for the fit signal", () => {
 
 describe("GET /api/words: next up", () => {
   it("lists at most three words with one reason and a label each, edge words first", async () => {
-    const learner = login("pilot").learner.id;
+    const learner = login().learner.id;
     seedProgress(learner, { text: "reluctant", status: "ready", band: "uncommon", answers: 1, correct: 1 });
     seedProgress(learner, { text: "thrive", band: "core" });
     seedProgress(learner, { text: "obsolete", band: "rare" });
@@ -121,7 +121,7 @@ describe("GET /api/words: next up", () => {
   });
 
   it("does not read web-page sentences, capture suggestions or practice answers as own writing", async () => {
-    const learner = login("pilot").learner.id;
+    const learner = login().learner.id;
     seedProgress(learner, { text: "gridlock", band: "uncommon" });
     seedProgress(learner, { text: "bottleneck", band: "uncommon" });
     seedProgress(learner, { text: "budgets", band: "uncommon" });
@@ -139,13 +139,13 @@ describe("GET /api/words: next up", () => {
   });
 
   it("still counts a passage a real check flagged", () => {
-    const learner = login("pilot").learner.id;
+    const learner = login().learner.id;
     seedCheck(learner, "The gridlock was awful.", Date.now() - DAY_MS);
     expect(readOwnStems(db(), learner, new Date()).has("gridlock")).toBe(true);
   });
 
   it("counts the daily limit of brand-new words", async () => {
-    const learner = login("pilot").learner.id;
+    const learner = login().learner.id;
     const today = new Date().toISOString().slice(0, 10);
     seedProgress(learner, { text: "freshone", introducedOn: today });
     seedProgress(learner, { text: "freshtwo", introducedOn: today });
@@ -154,7 +154,7 @@ describe("GET /api/words: next up", () => {
   });
 
   it("is left out when the list is searched or filtered", async () => {
-    const learner = login("pilot").learner.id;
+    const learner = login().learner.id;
     seedProgress(learner, { text: "reluctant", status: "ready", band: "uncommon" });
     const searched = WordsResponse.parse(await (await get("?search=relu")).json());
     expect(searched.nextUp).toBeUndefined();
@@ -165,7 +165,7 @@ describe("GET /api/words: next up", () => {
 
 describe("base phrases in Next up", () => {
   it("leaves out phrases below the learner's level and keeps the ones they saved", async () => {
-    const learner = login("pilot").learner.id;
+    const learner = login().learner.id;
     recordChosenLevel(learner, "B2", { db: db() });
     for (const text of ["of course", "wait for", "how much", "all right", "in the long run"]) seedProgress(learner, { text });
     seedExpression(learner, { text: "how many", meaning: "used to ask about a number" });

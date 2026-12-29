@@ -27,7 +27,7 @@ import type { Suggestion } from "@/shared/contracts";
 
 export type AutoSendOutcome =
   | {
-      ok: true; suggestions: Suggestion[]; checksLeft?: number; unknown?: number[];
+      ok: true; suggestions: Suggestion[]; unknown?: number[];
       textEpoch?: number; decisionsRevision?: number; settingsRevision?: string;
     }
   | { ok: false; reason: "quota" | "unavailable" | "failed" };
@@ -64,7 +64,6 @@ export type AutoCheckOptions = {
   getCaret: () => number | null;
   send: AutoCheckSender;
   onSuggestions: (text: string, suggestions: Suggestion[], remoteIds?: Map<string, string>) => void;
-  onChecksLeft?: (n: number | undefined) => void;
   onFailure?: (reason: "quota" | "unavailable" | "failed") => void;
   resolveAllowed?: (text: string) => Promise<Set<string>>;
   /** Cache-only sender for memory lookups after a settings change. */
@@ -344,7 +343,6 @@ export function useAutoCheck(options: AutoCheckOptions): AutoCheck {
             noteAnswer(outcome);
             session.complete(batch, outcome.suggestions, undefined, outcome.unknown ?? []);
             for (const { before, after, edits } of written) session.derive(before, after, edits);
-            opts.onChecksLeft?.(outcome.checksLeft);
             const latestText = opts.getText();
             const results = session.results(latestText);
             opts.onSuggestions(latestText, results.map((r) => r.suggestion), new Map(results.map((r) => [r.suggestion.id, r.remoteId])));

@@ -1,5 +1,4 @@
 // The learning day: a calendar day that starts at the person's own midnight.
-// Quotas and money keep the UTC day (see budget/index.ts).
 //
 // The server runs on the person's computer, so its time zone is theirs. A
 // self-hosted server uses its own zone, or the one set in TZ.

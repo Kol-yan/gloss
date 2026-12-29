@@ -4,7 +4,7 @@ import { UnauthorizedError } from "@/server/errors";
 const mocks = vi.hoisted(() => ({
   cookieToken: "session-a",
   requestHeaders: new Headers(),
-  authenticatedLearner: { id: "learner-a", displayName: "A", quotaProfile: "pilot" as const },
+  authenticatedLearner: { id: "learner-a", displayName: "A" },
   requireLearnerFromToken: vi.fn(),
   renewSessionExpiry: vi.fn(),
 }));

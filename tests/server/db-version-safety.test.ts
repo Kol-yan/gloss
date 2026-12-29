@@ -151,7 +151,7 @@ describe("an update of an existing database", () => {
 
   it("leaves the sentences of accepted corrections out of the copy and keeps the grammar rule", () => {
     const id = seed();
-    const learner = { id, displayName: "Test", quotaProfile: "local", fundingSource: "hosted" } as const;
+    const learner = { id, displayName: "Test", fundingSource: "hosted" } as const;
     const sentence = "Zanzibar marker: I goed home.";
     const source = openDatabase(file, { migrationsDir: migrations });
     for (const suggestionId of ["m1", "m2", "m3"]) {

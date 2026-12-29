@@ -2,7 +2,7 @@ import { getConfig, type AppConfig } from "../config";
 import { reserve } from "../budget";
 import { getDb, immediate } from "../db";
 import type { ServerDeps } from "../deps";
-import { BudgetExhaustedError } from "../errors";
+import { CostLimitError } from "../errors";
 import { newId } from "../ids";
 import { parseModelJson } from "../models/json";
 import type { ChatMessage } from "../models/meta";
@@ -293,7 +293,7 @@ export async function evaluatePracticeOutput(input: {
   const prompt = buildPracticeOutputMessages(input);
   const inputChars = prompt.reduce((sum, message) => sum + message.content.length, 0) + JSON.stringify(PRACTICE_OUTPUT_JSON_SCHEMA).length;
   const maxCostMicros = estimateMaxCostMicros(route.model, inputChars, PRACTICE_OUTPUT_ROLE.maxTokens, route.price);
-  if (maxCostMicros > config.practiceOutputMaxCostMicros) throw new BudgetExhaustedError();
+  if (maxCostMicros > config.practiceOutputMaxCostMicros) throw new CostLimitError();
   const reservation = immediate((tx) => reserve({
     learnerId: input.learnerId,
     kind: "evaluate",

@@ -33,7 +33,7 @@ afterEach(() => {
 const NOW = new Date("2026-11-04T09:00:00.000Z");
 
 function learnerRow(id: string): Learner {
-  return { id, displayName: "Learner", quotaProfile: "pilot" };
+  return { id, displayName: "Learner" };
 }
 
 // A saved expression the engine can work with, created the way the editor
@@ -104,7 +104,7 @@ describe("word engine migrations", () => {
     db.exec("PRAGMA foreign_keys = ON");
     try {
       migrate(db, before);
-      const learnerId = insertLearner(db, "pilot", "Existing");
+      const learnerId = insertLearner(db, "Existing");
       addExpression(db, learnerId, "expression", "bottleneck");
       const learner = learnerRow(learnerId);
       const wordId = "expression";
@@ -211,7 +211,7 @@ describe("word engine migrations", () => {
     db.exec("PRAGMA foreign_keys = ON");
     try {
       migrate(db, oldMigrations);
-      insertLearner(db, "pilot", "Existing");
+      insertLearner(db, "Existing");
       const learner = String(db.prepare("SELECT id FROM learners").get()?.id);
       db.exec(`INSERT INTO check_runs (id, learner_id, request_id, text_hash, text_length, provider, model, status, created_at)
         VALUES ('run', '${learner}', 'request', 'h', 1, 'openrouter', 'model', 'ok', '2026-11-01')`);
@@ -303,7 +303,7 @@ describe("word engine migrations", () => {
     db.exec("PRAGMA foreign_keys = ON");
     try {
       migrate(db, oldMigrations);
-      insertLearner(db, "pilot", "Existing");
+      insertLearner(db, "Existing");
       const learner = String(db.prepare("SELECT id FROM learners").get()?.id);
       const iso = NOW.toISOString();
       db.exec(`INSERT INTO learners (id, display_name, quota_profile, created_at) VALUES ('old', 'Old', 'pilot', '${iso}')`);
@@ -540,8 +540,8 @@ describe("pickSessionWords", () => {
 
   it("keeps each learner's starter identities separate", () => {
     temp = createTempDb();
-    const first = insertLearner(temp.db, "pilot", "First");
-    const second = insertLearner(temp.db, "pilot", "Second");
+    const first = insertLearner(temp.db, "First");
+    const second = insertLearner(temp.db, "Second");
     const firstPicked = pickSessionWords(first, 8, { db: temp.db, now: NOW });
     const secondPicked = pickSessionWords(second, 8, { db: temp.db, now: NOW });
     expect(firstPicked.length).toBeGreaterThan(0);
@@ -557,8 +557,8 @@ describe("pickSessionWords", () => {
 
   it("replenishes at most five starters per learner per day and respects the learning target", () => {
     temp = createTempDb();
-    const first = insertLearner(temp.db, "pilot", "First");
-    const second = insertLearner(temp.db, "pilot", "Second");
+    const first = insertLearner(temp.db, "First");
+    const second = insertLearner(temp.db, "Second");
     pickSessionWords(first, 1, { db: temp.db, now: NOW });
     pickSessionWords(first, 1, { db: temp.db, now: NOW });
     pickSessionWords(second, 1, { db: temp.db, now: NOW });
@@ -569,7 +569,7 @@ describe("pickSessionWords", () => {
       "SELECT COUNT(*) AS n FROM word_progress WHERE learner_id = ? AND source = 'starter' AND created_at LIKE '2026-11-04%'",
     ).get(second)).toEqual({ n: 5 });
 
-    const full = insertLearner(temp.db, "pilot", "Full learning list");
+    const full = insertLearner(temp.db, "Full learning list");
     for (let index = 0; index < 8; index++) addExpression(temp.db, full, `full-${index}`, `full word ${index}`);
     pickSessionWords(full, 1, { db: temp.db, now: NOW });
     expect(temp.db.prepare("SELECT COUNT(*) AS n FROM word_progress WHERE learner_id = ? AND source = 'starter'").get(full))
@@ -578,7 +578,7 @@ describe("pickSessionWords", () => {
 
   it("continues one level above, never below, when the learner's level runs out", () => {
     temp = createTempDb();
-    const learner = insertLearner(temp.db, "pilot", "Advanced learner");
+    const learner = insertLearner(temp.db, "Advanced learner");
     temp.db.prepare("UPDATE learners SET level = 'B2' WHERE id = ?").run(learner);
 
     const insertExisting = temp.db.prepare(
@@ -954,8 +954,8 @@ describe("recordPracticeResult", () => {
 
   it("does not accept an expression id from another learner", () => {
     temp = createTempDb();
-    const mine = insertLearner(temp.db, "pilot", "Mine");
-    const other = insertLearner(temp.db, "pilot", "Other");
+    const mine = insertLearner(temp.db, "Mine");
+    const other = insertLearner(temp.db, "Other");
     addExpression(temp.db, other, "expr", "bottleneck");
     expect(() =>
       recordPracticeResult(
@@ -1354,8 +1354,8 @@ describe("saved expressions that match a starter entry", () => {
 
   it("derives saved provenance per learner without changing the curated band order", () => {
     temp = createTempDb();
-    const first = insertLearner(temp.db, "pilot", "Saved learner");
-    const second = insertLearner(temp.db, "pilot", "Other learner");
+    const first = insertLearner(temp.db, "Saved learner");
+    const second = insertLearner(temp.db, "Other learner");
     setLevel(temp.db, first, "A2");
     seedStarterWords(first, "A2", { db: temp.db, now: NOW });
     setLevel(temp.db, second, "A2");

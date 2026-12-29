@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { DatabaseSync } from "node:sqlite";
-import { LearningResponse, WritingEvidenceResponse } from "@/shared/contracts";
+import { LearningResponse, WritingEvidenceResponse, NO_QUOTA } from "@/shared/contracts";
 vi.mock("next/headers", async () => (await import("./helpers/app")).nextHeadersMock);
 // Wrap the real matcher so a test can observe whether it ran while the fake
 // database was inside BEGIN IMMEDIATE. Moving the call into the transaction
@@ -84,7 +84,7 @@ describe("separate Learning call", () => {
     expect(LearningResponse.parse(await response.json()).suggestions).toEqual([]);
     expect(fetchMock).not.toHaveBeenCalled();
   });
-  it("uses fast tier, a bounded output and detect quota; persists normal Apply/Dismiss suggestions", async () => {
+  it("uses fast tier, a bounded output and the detect kind; persists normal Apply/Dismiss suggestions", async () => {
     const { learner } = login();
     const { expressionId } = seedExpression(learner.id, { text: "bottleneck", meaning: "A point that slows progress." });
     fetchMock.mockResolvedValueOnce(chatReply({ proposals: [{ expressionId, start: 5, end: 10, original: "delay", replacement: "bottleneck", reason: "A word from your list fits here." }] }));
@@ -98,7 +98,7 @@ describe("separate Learning call", () => {
     expect(sentBody().max_tokens).toBeGreaterThanOrEqual(2048);
     expect(LEARNING_ROLE.tier).toBe("fast");
     expect(db().prepare("SELECT kind, max_cost_micros, status FROM usage_reservations WHERE learner_id = ?").get(learner.id)).toMatchObject({ kind: "detect", status: "settled", max_cost_micros: expect.any(Number) });
-    expect(result.quota.used).toBe(1);
+    expect(result.quota).toEqual(NO_QUOTA);
     const again = await postJson(learningRoute, body);
     expect(again.status).toBe(200);
     expect(LearningResponse.parse(await again.json())).toEqual(result);

@@ -54,9 +54,7 @@ export const ENV = {
   META_ASR_MODEL: "muse-voice-transcribe-1.0",
   OPENROUTER_API_KEY: OWNER_OPENROUTER_KEY,
   OPENROUTER_FAST_MODEL: "openai/gpt-oss-120b",
-  DAILY_BUDGET_USD: "5",
   AI_ENABLED: "true",
-  OWNER_FUNDED_UNTIL: "2099-01-01T00:00:00Z",
 };
 
 // Optional settings that a test may set; each test starts without them.
@@ -100,14 +98,11 @@ export function installApp(): void {
   afterEach(() => vi.unstubAllGlobals());
 }
 
-export type Profile = "pilot" | "judge" | "owner";
-
 // Creates a learner and makes them the current session.
-export function login(profile: Profile = "judge") {
+export function login() {
   const created = createLocalSession();
-  getDb().prepare("UPDATE learners SET quota_profile = ? WHERE id = ?").run(profile, created.learner.id);
   session.cookie = created.sessionToken;
-  return { ...created, learner: { ...created.learner, quotaProfile: profile } };
+  return created;
 }
 
 export const requestId = () => crypto.randomUUID();

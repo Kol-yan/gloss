@@ -27,7 +27,6 @@ const MESSAGES: Partial<Record<CheckStatus, ReactNode>> = {
 
 export function CheckBar({
   status,
-  checksLeft,
   textIsEmpty,
   length,
   suggestionCount,
@@ -42,8 +41,6 @@ export function CheckBar({
   languageNote = null,
 }: {
   status: CheckStatus;
-  // null when the number is unknown; the slot is then hidden.
-  checksLeft: number | null;
   textIsEmpty: boolean;
   length: number;
   suggestionCount: number;
@@ -88,9 +85,6 @@ export function CheckBar({
   const pending = status === "pending";
   const nearLimit = length >= MAX_TEXT_LENGTH * 0.8;
 
-  const slotParts: string[] = [];
-  if (checksLeft !== null) slotParts.push(`${checksLeft} ${checksLeft === 1 ? "check" : "checks"} left today`);
-  if (nearLimit) slotParts.push(`${length.toLocaleString("en-US")} / ${MAX_TEXT_LENGTH.toLocaleString("en-US")} characters`);
 
   return (
     <div className="relative shrink-0 border-t border-line bg-paper/95 px-4 py-2.5">
@@ -131,9 +125,9 @@ export function CheckBar({
       <div className="flex flex-col gap-2 @3xl:flex-row @3xl:items-center @3xl:justify-between">
         <p
           id="editor-limit"
-          className={"min-h-4 text-xs tabular-nums text-ink-muted " + (checksLeft === 0 ? "font-semibold text-caution" : "")}
+          className="min-h-4 text-xs tabular-nums text-ink-muted"
         >
-          {slotParts.join(" · ")}
+          {nearLimit ? `${length.toLocaleString("en-US")} / ${MAX_TEXT_LENGTH.toLocaleString("en-US")} characters` : null}
         </p>
         <div className="flex items-center justify-end gap-2">
           {suggestionCount > 0 ? (

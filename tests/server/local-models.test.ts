@@ -7,7 +7,7 @@ import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createByokSession } from "@/server/auth/byok";
-import { getBudgetStatus, reserve, settle } from "@/server/budget";
+import { reserve, settle } from "@/server/budget";
 import { ConfigError, getConfig, loadConfig } from "@/server/config";
 import { errorResponse } from "@/server/http";
 import { fundingSource, providerAccessForLearner, resolveProviderAccess, resolveTextRoute } from "@/server/models/access";
@@ -307,7 +307,7 @@ describe("where a server may be sent", () => {
     const server = await localServer();
     ownServer(server.address);
     const who = person();
-    const id = insertLearner(who.db, "local");
+    const id = insertLearner(who.db);
     const hosted = { ...who, learner: { ...who.learner, id } };
     expect(fundingSource(id, who.db)).toBe("hosted");
     expect(await add(hosted, { address: server.address })).toEqual({ ok: true });
@@ -334,9 +334,7 @@ describe("choosing it for each job", () => {
     expect((await choose(who, "dictation", local("gemma4:12b"))).status).toBe(400);
   });
 
-  it("spends no money and no limit stops it", async () => {
-    vi.stubEnv("DAILY_BUDGET_USD", "0");
-    vi.stubEnv("PERIOD_BUDGET_USD", "0");
+  it("spends no money", async () => {
     const server = await localServer();
     ownServer(server.address);
     const who = person();
@@ -344,7 +342,7 @@ describe("choosing it for each job", () => {
     for (let index = 0; index < 40; index += 1) await call(who, "proofread");
     server.state.mode = "missing";
     await expect(call(who, "proofread")).rejects.toBeInstanceOf(LocalModelError);
-    expect(getBudgetStatus({ db: who.db, config: getConfig() }).spentMicros).toBe(0);
+    expect(who.db.prepare("SELECT MAX(max_cost_micros) AS n FROM usage_reservations").get()?.n).toBe(0);
     const usage = await handleGetUsage(who.learner, who.options).json() as { rows: unknown[] };
     expect(usage.rows).toEqual([{ provider: "local", providerName: "Local model", costMicros: 0, requests: 41, priceUnknown: false, unpricedRequests: 0, tasks: ["writing"] }]);
   });

@@ -24,10 +24,8 @@ import type { Learner } from "../auth/sessions";
 import { getConfig, type AppConfig } from "../config";
 import { getDb, immediate, type Row } from "../db";
 import type { ServerDeps } from "../deps";
-import { ConflictError, NotFoundError, QuotaExceededError, UnauthorizedError } from "../errors";
-import { utcDayBounds } from "../budget";
+import { ConflictError, NotFoundError, UnauthorizedError } from "../errors";
 import { dayIn, learnerTimeZone, learningDay } from "../learning/day";
-import { isEmbeddedLocalLearner } from "../auth/embedded-local-state";
 import { newId } from "../ids";
 import { starterEntry } from "../learning/starter";
 import type { StarterEntry } from "../learning/starter/entries";
@@ -276,8 +274,7 @@ export function preparePracticeSession(
 
     // A word chosen to practise now comes next in the round that is already
     // open instead of starting a second one. A word that cannot be practised
-    // simply continues that round; no guest quota is spent, because
-    // no new session is created. Any open round is continued as-is, even
+    // simply continues that round. Any open round is continued as-is, even
     // one whose every task is already answered: a reload after the last
     // answer (before the summary) must not start a second round and hide
     // the first round's result.
@@ -292,17 +289,7 @@ export function preparePracticeSession(
       if (open) return String(open.id);
     }
 
-    const current = tx.prepare("SELECT quota_profile, funding_source FROM learners WHERE id = ? AND deleted_at IS NULL").get(learner.id);
-    if (!current) throw new UnauthorizedError();
-    if ((current.quota_profile === "guest" || current.quota_profile === "local")
-      && current.funding_source === "hosted"
-      && !isEmbeddedLocalLearner(learner.id, tx, config)) {
-      const { start, end } = utcDayBounds(nowDate);
-      const used = Number(tx.prepare(
-        "SELECT COUNT(*) AS n FROM practice_sessions WHERE learner_id = ? AND created_at >= ? AND created_at < ?",
-      ).get(learner.id, start, end)?.n ?? 0);
-      if (used >= config.guestDailyPracticeSessions) throw new QuotaExceededError("evaluate", used, config.guestDailyPracticeSessions);
-    }
+    if (!tx.prepare("SELECT 1 FROM learners WHERE id = ? AND deleted_at IS NULL").get(learner.id)) throw new UnauthorizedError();
 
     // Selection reserves new-word places, so replay lookup must happen first
     // and both operations must share this write transaction.

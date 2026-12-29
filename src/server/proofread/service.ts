@@ -8,13 +8,14 @@ import { sentencesWithSecrets } from "@/shared/writing/secrets";
 import { isPresetModel } from "@/shared/ai-settings";
 import { sanitizeIpa } from "@/lib/pronunciation";
 import {
+  NO_QUOTA,
   MAX_TEXT_LENGTH,
   type ProofreadRequest,
   type ProofreadResponse,
   type Suggestion,
 } from "@/shared/contracts";
 import type { Learner } from "../auth/sessions";
-import { closeFailedCall, getQuotaUsage, releaseUndispatchedReservation, reserve, settle, type Reservation } from "../budget";
+import { closeFailedCall, releaseUndispatchedReservation, reserve, settle, type Reservation } from "../budget";
 import { getConfig, type AppConfig } from "../config";
 import { getDb, immediate, learnerScope, type Row } from "../db";
 import type { ServerDeps } from "../deps";
@@ -118,7 +119,7 @@ export async function proofread(
   const sentences = requestSentences(text, input.sentences);
   return runCheckJob(learner, input, {
     purpose: "proofread",
-    quotaKind: "proofread",
+    kind: "proofread",
     role: PROOFREAD_ROLE,
     messages: buildProofreadMessages(sentences, mode),
     jsonSchema: PROOFREAD_JSON_SCHEMA,
@@ -245,7 +246,7 @@ async function memoryOnlyProofread(
   return {
     checkRunId: runId, textHash, unknown, ...(outdated.length ? { outdated } : {}), ...(covered.heldBack ? { heldBack: true } : {}), ...reply,
     sentenceMemory: sentenceMemory(covered.plain, results, reuse ? reuse.facts : undefined),
-    quota: getQuotaUsage(learner, { db, now }).proofread,
+    quota: NO_QUOTA,
   };
 }
 
@@ -253,7 +254,7 @@ async function memoryOnlyProofread(
 // the Learning entry point can supply a personal expression list in messages.
 export interface CheckJob {
   purpose: "proofread" | "learning";
-  quotaKind: "proofread" | "detect";
+  kind: "proofread" | "detect";
   role: { tier: "fast"; maxTokens: number; reasoningEffort?: "low"; temperature: number };
   messages: { role: "system" | "user" | "assistant"; content: string }[];
   jsonSchema: { name: string; schema: Record<string, unknown> };
@@ -313,7 +314,7 @@ export async function runCheckJob(
         : stored.map((suggestion) => ({ ...suggestion, origin: "learning" as const })),
       ...(job.reuse && coveredSentences(db, learner.id, text, job.reuse.sentences, input.sentences !== undefined).heldBack ? { heldBack: true } : {}),
       ...(job.reuse ? checkMemoryState(learner, { ...deps, db }) : {}),
-      quota: getQuotaUsage(learner, { db, now })[job.quotaKind],
+      quota: NO_QUOTA,
     };
   }
 
@@ -369,7 +370,7 @@ export async function runCheckJob(
       }
       const reserved = sent === 0 ? undefined : reserve({
         learnerId: learner.id,
-        kind: job.quotaKind,
+        kind: job.kind,
         role: job.purpose,
         requestId: input.requestId,
         units: 1,
@@ -439,7 +440,7 @@ export async function runCheckJob(
     }));
     console.info(`[gloss] sentence reuse role=${job.purpose} client=${telemetry.client} cached=${cached} sent=${sent}`);
     return { checkRunId: runId, textHash, ...(covered && covered.heldBack ? { heldBack: true } : {}), ...reply, ...(memory?.length ? { sentenceMemory: memory } : {}),
-      quota: getQuotaUsage(learner, { db, now })[job.quotaKind] };
+      quota: NO_QUOTA };
   } catch (error) {
     const latencyMs = result?.latencyMs ?? Math.round(performance.now() - started);
     if (runStarted) {

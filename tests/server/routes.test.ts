@@ -2,8 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { ApiError, MeResponse } from "@/shared/contracts";
-import { TODAY_FREE_CHECKS_USED_UP } from "@/shared/quota-messages";
+import { ApiError, MeResponse, NO_QUOTA } from "@/shared/contracts";
 
 // The handlers run outside a Next request here, so the two request-scoped
 // helpers are replaced; everything else (cookies, redirects, SQL) is real.
@@ -22,9 +21,7 @@ vi.mock("next/server", async (importOriginal) => ({
 
 import { GET as me } from "@/app/api/me/route";
 import { createLocalSession } from "@/server/auth/local-session";
-import { reserve, setAiEnabled } from "@/server/budget";
-import { errorResponse } from "@/server/http";
-import { QuotaExceededError } from "@/server/errors";
+import { setAiEnabled } from "@/server/budget";
 import { closeDb, getDb } from "@/server/db";
 
 let dir: string;
@@ -32,11 +29,10 @@ const saved: Record<string, string | undefined> = {};
 
 beforeAll(() => {
   dir = mkdtempSync(path.join(tmpdir(), "glossy-routes-"));
-  for (const key of ["GLOSSY_DATABASE_PATH", "DAILY_BUDGET_USD", "AI_ENABLED", "OPENROUTER_API_KEY"]) {
+  for (const key of ["GLOSSY_DATABASE_PATH", "AI_ENABLED", "OPENROUTER_API_KEY"]) {
     saved[key] = process.env[key];
   }
   process.env.GLOSSY_DATABASE_PATH = path.join(dir, "routes.db");
-  process.env.DAILY_BUDGET_USD = "1";
   process.env.AI_ENABLED = "true";
   process.env.OPENROUTER_API_KEY = "sk-or-v1-" + "a".repeat(16);
 });
@@ -58,10 +54,8 @@ beforeEach(() => {
 
 const meRequest = () => new Request("http://localhost:3000/api/me");
 
-function signIn(profile: "pilot" | "owner") {
-  const { learner, sessionToken } = createLocalSession();
-  getDb().prepare("UPDATE learners SET quota_profile = ? WHERE id = ?").run(profile, learner.id);
-  sessionCookie = sessionToken;
+function signIn() {
+  sessionCookie = createLocalSession().sessionToken;
 }
 
 describe("GET /api/me", () => {
@@ -78,80 +72,27 @@ describe("GET /api/me", () => {
     expect((await me(meRequest())).status).toBe(401);
   });
 
-  it("returns quotas used today versus the limit", async () => {
-    signIn("pilot");
-
-    let body = MeResponse.parse(await (await me(meRequest())).json());
+  it("answers that there is no quota, which installed clients still read", async () => {
+    signIn();
+    const body = MeResponse.parse(await (await me(meRequest())).json());
     expect(body.learner.displayName).toBe("You");
     expect(body.aiEnabled).toBe(true);
-    expect(body.quotas).toEqual({
-      proofread: { used: 0, limit: 20 },
-      detect: { used: 0, limit: 100 },
-      evaluate: { used: 0, limit: 12 },
-      practice: { used: 0, limit: 280 },
-      asrSeconds: { used: 0, limit: 180 },
-    });
-
-    reserve({ learnerId: body.learner.id, kind: "detect", requestId: "detect-1", units: 1, maxCostMicros: 1000 });
-    body = MeResponse.parse(await (await me(meRequest())).json());
-    expect(body.quotas.detect).toEqual({ used: 1, limit: 100 });
-    expect(body.checkQuota).toEqual(body.quotas.detect);
-    for (let used = 2; used <= 100; used += 1) {
-      reserve({ learnerId: body.learner.id, kind: "detect", requestId: `detect-${used}`, units: 1, maxCostMicros: 0 });
-    }
-    body = MeResponse.parse(await (await me(meRequest())).json());
-    expect(body.checkQuota).toEqual({ used: 100, limit: 100 });
-    let quotaError: unknown;
-    try {
-      reserve({
-        learnerId: body.learner.id,
-        kind: "detect",
-        requestId: "detect-over-limit",
-        units: 1,
-        maxCostMicros: 0,
-      });
-    } catch (error) {
-      quotaError = error;
-    }
-    expect(quotaError).toBeInstanceOf(QuotaExceededError);
-    const quotaFailure = ApiError.parse(await errorResponse(quotaError).json());
-    expect(quotaFailure.error.message).toBe(TODAY_FREE_CHECKS_USED_UP);
-
-    reserve({
-      learnerId: body.learner.id,
-      kind: "asrSeconds",
-      requestId: "r1",
-      units: 45,
-      maxCostMicros: 1000,
-    });
-    body = MeResponse.parse(await (await me(meRequest())).json());
-    expect(body.quotas.asrSeconds).toEqual({ used: 45, limit: 180 });
+    expect(body.quotas).toEqual({ proofread: NO_QUOTA, detect: NO_QUOTA, evaluate: NO_QUOTA, practice: NO_QUOTA, asrSeconds: NO_QUOTA });
+    expect(body.checkQuota).toEqual(NO_QUOTA);
   });
 
-  it("reports aiEnabled false for the kill switch and for a spent ceiling", async () => {
-    signIn("owner");
-    const learnerId = MeResponse.parse(await (await me(meRequest())).json()).learner.id;
+  it("reports aiEnabled false for the kill switch", async () => {
+    signIn();
 
     setAiEnabled(false);
     expect(MeResponse.parse(await (await me(meRequest())).json()).aiEnabled).toBe(false);
 
     setAiEnabled(true);
     expect(MeResponse.parse(await (await me(meRequest())).json()).aiEnabled).toBe(true);
-    const spent = getDb()
-      .prepare("SELECT COALESCE(SUM(max_cost_micros), 0) AS n FROM usage_reservations")
-      .get();
-    reserve({
-      learnerId,
-      kind: "proofread",
-      requestId: "drain",
-      units: 1,
-      maxCostMicros: 1_000_000 - Number(spent?.n ?? 0),
-    });
-    expect(MeResponse.parse(await (await me(meRequest())).json()).aiEnabled).toBe(false);
   });
 
   it("disables hosted AI when the owner OpenRouter key is missing or invalid", async () => {
-    signIn("pilot");
+    signIn();
     const validKey = process.env.OPENROUTER_API_KEY;
     try {
       delete process.env.OPENROUTER_API_KEY;

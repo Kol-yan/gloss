@@ -42,8 +42,8 @@ const check = (text = "She go home.", headers: Record<string, string> = {}) =>
   json(proofreadRoute, "/api/proofread", { requestId: requestId(), text }, headers);
 // The database is shared by the tests of this file, so every query is scoped to the current learner.
 let current = "";
-function start(profile: "pilot" | "judge" | "owner" = "judge") {
-  const redemption = login(profile);
+function start() {
+  const redemption = login();
   current = redemption.learner.id;
   return redemption;
 }
@@ -53,8 +53,8 @@ const proofreadReservation = () =>
   db().prepare("SELECT * FROM usage_reservations WHERE learner_id = ? AND kind = 'proofread' ORDER BY rowid DESC")
     .get(current) as { max_cost_micros: number; actual_cost_micros: number | null; status: string };
 
-function setup(profile: "pilot" | "judge" | "owner" = "judge") {
-  const { learner } = start(profile);
+function setup() {
+  const { learner } = start();
   const { expressionId } = seedExpression(learner.id, { text: "unlikely to happen", meaning: "not likely to happen" });
   return { learner, expressionId };
 }
@@ -294,22 +294,10 @@ describe("a missing key or tier is refused, never replaced", () => {
     expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([OPENROUTER_CHAT, OPENROUTER_CHAT]);
   });
 
-  it("keeps the kill switch, quotas and the ceiling in front of fast calls", async () => {
-    const { learner } = start("pilot");
-    process.env.DAILY_BUDGET_USD = "0.001";
-    expect(ApiError.parse(await (await check()).json()).error.code).toBe("budget_exhausted");
-    process.env.DAILY_BUDGET_USD = "5";
+  it("keeps the kill switch in front of fast calls", async () => {
+    start();
     process.env.AI_ENABLED = "false";
     expect(ApiError.parse(await (await check()).json()).error.code).toBe("ai_disabled");
-    process.env.AI_ENABLED = "true";
-    for (let i = 0; i < 20; i++) {
-      db().prepare(
-        `INSERT INTO usage_reservations
-           (id, learner_id, kind, request_id, units, max_cost_micros, actual_cost_micros, status, created_at, settled_at, funding_source)
-         VALUES (?, ?, 'proofread', ?, 1, 1, 1, 'settled', ?, ?, 'hosted')`,
-      ).run(`fill-${i}`, learner.id, `fill-${i}`, new Date().toISOString(), new Date().toISOString());
-    }
-    expect(ApiError.parse(await (await check()).json()).error.code).toBe("quota_exceeded");
     expect(fetchMock).not.toHaveBeenCalled();
   });
 });
@@ -378,7 +366,6 @@ describe("resolveTextRoute", () => {
   it("serves the fast tier with the owner's exact development model ids", () => {
     const devConfig = loadConfig({
       AI_ENABLED: "true",
-      DAILY_BUDGET_USD: "5",
       META_API_KEY: "test-key",
       META_API_BASE_URL: "https://api.meta.ai/v1",
       META_TEXT_MODEL: "muse-spark-1.3",

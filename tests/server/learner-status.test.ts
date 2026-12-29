@@ -28,7 +28,7 @@ function hostedLearner(): Learner {
   temp.db.prepare(
     "INSERT INTO learners (id, display_name, quota_profile, funding_source, created_at) VALUES (?, 'Hosted', 'owner', 'hosted', ?)",
   ).run(id, new Date().toISOString());
-  return { id, displayName: "Hosted", quotaProfile: "owner", fundingSource: "hosted" };
+  return { id, displayName: "Hosted", fundingSource: "hosted" };
 }
 
 describe("learner status: identity separate from AI capability", () => {

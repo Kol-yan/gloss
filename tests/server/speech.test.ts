@@ -4,7 +4,6 @@ import { ApiError, TranscribeResponse } from "@/shared/contracts";
 vi.mock("next/headers", async () => (await import("./helpers/app")).nextHeadersMock);
 
 import { POST as transcribeRoute } from "@/app/api/speech/transcribe/route";
-import { getBudgetStatus, reserve } from "@/server/budget";
 import {
   db,
   fetchMock,
@@ -80,8 +79,8 @@ function withSecondDataChunk(wav: Uint8Array): Uint8Array {
   return out;
 }
 
-function voiceAttempt(profile: "pilot" | "judge" | "owner" = "judge") {
-  const { learner } = login(profile);
+function voiceAttempt() {
+  const { learner } = login();
   const { expressionId } = seedExpression(learner.id);
   return { learner, attemptId: seedSpokenTask(learner.id, expressionId) };
 }
@@ -312,16 +311,6 @@ describe("POST /api/speech/transcribe", () => {
     expect((await upload("x", makeWav())).status).toBe(401);
   });
 
-  it("answers 429 without a call when the audio seconds allowance is used up", async () => {
-    const { learner, attemptId } = voiceAttempt("pilot");
-    reserve({ learnerId: learner.id, kind: "asrSeconds", requestId: "fill", units: 179, maxCostMicros: 1 });
-    const response = await upload(attemptId, makeWav({ seconds: 1.5 }));
-    expect(response.status).toBe(429);
-    expect(ApiError.parse(await response.json()).error.code).toBe("quota_exceeded");
-    expect(fetchMock).not.toHaveBeenCalled();
-    expect(taskRow(attemptId).status).toBe("issued");
-  });
-
   it("charges nothing for a provider refusal and leaves the attempt ready", async () => {
     const { learner, attemptId } = voiceAttempt();
     fetchMock.mockResolvedValueOnce(new Response("bad audio detail", { status: 400 }));
@@ -334,13 +323,11 @@ describe("POST /api/speech/transcribe", () => {
 
   it("keeps an unknown outcome counted when the call times out", async () => {
     const { learner, attemptId } = voiceAttempt();
-    const before = getBudgetStatus().spentMicros;
     fetchMock.mockRejectedValueOnce(new DOMException("timed out", "TimeoutError"));
     const response = await upload(attemptId, makeWav({ seconds: 2 }));
     expect(response.status).toBe(503);
     const [reservation] = reservations(learner.id) as { status: string; max_cost_micros: number }[];
     expect(reservation.status).toBe("unknown");
-    expect(getBudgetStatus().spentMicros).toBe(before + reservation.max_cost_micros);
     expect(taskRow(attemptId).status).toBe("issued");
   });
 

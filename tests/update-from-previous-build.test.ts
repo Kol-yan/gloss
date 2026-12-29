@@ -72,7 +72,7 @@ it("keeps settings, words, practice history and keys when this build opens the p
 
   // What the screens of this build make of it.
   const id = String(db.prepare("SELECT id FROM learners").get()?.id);
-  const learner: Learner = { id, displayName: "You", quotaProfile: "local", fundingSource: "byok" };
+  const learner: Learner = { id, displayName: "You", fundingSource: "byok" };
   expect(hasCompletedOnboarding(id)).toBe(true);
   expect(learnerLevel(id)).toBe("B2");
   expect(readCheckLanguages(id)).toEqual(["en", "fr"]);

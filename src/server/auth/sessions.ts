@@ -1,10 +1,9 @@
-import { getConfig, isLocalSignInActive, QuotaProfileNameSchema, type QuotaProfileName } from "../config";
 import type { ServerDeps } from "../deps";
+import { getConfig } from "../config";
 import { getDb, immediate } from "../db";
 import { UnauthorizedError } from "../errors";
 import { hashToken, looksLikeToken } from "./tokens";
 import type { FundingSource } from "../models/access";
-import { isEmbeddedLocalLearner } from "./embedded-local-state";
 
 export const SESSION_COOKIE = "glossy_session";
 export const SESSION_TTL_MS = 365 * 24 * 60 * 60 * 1000;
@@ -46,7 +45,6 @@ function isServedOverHttps(request: Request): boolean {
 export interface Learner {
   id: string;
   displayName: string;
-  quotaProfile: QuotaProfileName;
   fundingSource?: FundingSource;
   translationLanguage?: string | null;
 }
@@ -61,27 +59,15 @@ export function findLearnerBySessionToken(
   const db = deps.db ?? getDb();
   const row = db
     .prepare(
-      `SELECT l.id, l.display_name, l.quota_profile, l.funding_source, l.translation_language
+      `SELECT l.id, l.display_name, l.funding_source, l.translation_language
        FROM sessions s JOIN learners l ON l.id = s.learner_id
        WHERE s.token_hash = ? AND s.expires_at > ? AND l.deleted_at IS NULL`,
     )
     .get(hashToken(token), (deps.now ?? new Date()).toISOString());
   if (!row) return null;
-  let quotaProfile = QuotaProfileNameSchema.parse(row.quota_profile);
-  if (quotaProfile === "guest" || quotaProfile === "local") {
-    const config = getConfig();
-    const embeddedLocal = isEmbeddedLocalLearner(String(row.id), db, config);
-    const localProfile = embeddedLocal || isLocalSignInActive(config) ? "local" : "guest";
-    if (quotaProfile !== localProfile) {
-      db.prepare("UPDATE learners SET quota_profile = ? WHERE id = ? AND quota_profile = ?")
-        .run(localProfile, String(row.id), quotaProfile);
-      quotaProfile = localProfile;
-    }
-  }
   return {
     id: String(row.id),
     displayName: String(row.display_name),
-    quotaProfile,
     fundingSource: row.funding_source === "byok" ? "byok" : "hosted",
     translationLanguage: typeof row.translation_language === "string" ? row.translation_language : null,
   };

@@ -21,7 +21,7 @@ import { createLocalSession } from "@/server/auth/local-session";
 import { proxy } from "@/proxy";
 import { createByokSession } from "@/server/auth/byok";
 import { findLearnerBySessionToken, getSessionCookieName } from "@/server/auth/sessions";
-import { getBudgetStatus, getQuotaUsage, reserve, setAiEnabled, settle } from "@/server/budget";
+import { reserve, setAiEnabled, settle } from "@/server/budget";
 import { PROVIDER_KEY_HEADER, resolveProviderAccess } from "@/server/models/access";
 import { saveProviderKey } from "@/server/models/key-store";
 import { defaultModelPreferences, saveModelPreferences } from "@/server/models/settings";
@@ -80,7 +80,7 @@ describe("access with a key kept in the browser", () => {
     expect(body.quotas.proofread?.unlimited).toBe(true);
     expect(fetchMock).not.toHaveBeenCalled();
     const rows = db().prepare("SELECT * FROM learners WHERE id = ?").all(body.learner.id);
-    expect(rows[0]).toMatchObject({ funding_source: "byok", quota_profile: "pilot" });
+    expect(rows[0]).toMatchObject({ funding_source: "byok", quota_profile: "local" });
     const saved = JSON.stringify([rows, db().prepare("SELECT * FROM sessions WHERE learner_id = ?").all(body.learner.id)]);
     expect(saved).not.toContain(visitorKey);
     expect(saved).not.toContain(session.cookie);
@@ -168,15 +168,14 @@ describe("access with a key kept in the browser", () => {
     });
     expect(session.cookie).toBe(hosted.sessionToken);
     expect(db().prepare("SELECT funding_source, quota_profile FROM learners WHERE id = ?").get(hosted.learner.id))
-      .toEqual({ funding_source: "byok", quota_profile: "judge" });
+      .toEqual({ funding_source: "byok", quota_profile: "local" });
     expect(db().prepare("SELECT COUNT(*) AS n FROM expressions WHERE learner_id = ?").get(hosted.learner.id))
       .toEqual({ n: 1 });
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it("keeps BYOK available when the operator budget is spent, while honoring the kill switch", async () => {
+  it("keeps BYOK available without the operator's key, while honoring the kill switch", async () => {
     await enroll();
-    process.env.DAILY_BUDGET_USD = "0";
     const ownerKey = process.env.OPENROUTER_API_KEY;
     try {
       delete process.env.OPENROUTER_API_KEY;
@@ -198,29 +197,25 @@ describe("access with a key kept in the browser", () => {
 
   it("never substitutes the operator key for missing or invalid visitor credentials", async () => {
     const body = await enroll();
-    const operatorSpendBefore = getBudgetStatus().spentMicros;
     for (const key of [null, "invalid"]) {
       const response = await proofreadRoute(request("/api/proofread", { requestId: requestId(), text: "A short sentence." }, key));
       expect(ApiError.parse(await response.json()).error.code).toBe("provider_key_missing");
     }
     expect(() => resolveProviderAccess(body.learner.id, { provider: "meta" })).toThrow();
     expect(fetchMock).not.toHaveBeenCalled();
-    // A BYOK learner cannot spend the operator's keys or budget.
-    expect(getBudgetStatus().spentMicros).toBe(operatorSpendBefore);
+    // A BYOK learner cannot spend the operator's keys.
     expect(db().prepare("SELECT COUNT(*) AS n FROM usage_reservations WHERE learner_id = ?").get(body.learner.id)?.n).toBe(0);
   });
 
   it.each([null, "invalid"])("starts ready-made practice without using the operator's keys for header %j", async (key) => {
     const body = await enroll();
     seedExpression(body.learner.id);
-    const operatorSpendBefore = getBudgetStatus().spentMicros;
     after.mockClear();
     const response = await prepareRoute(request("/api/practice/sessions", { requestId: requestId(), size: 4 }, key));
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({ canStart: true });
     expect(after).not.toHaveBeenCalled();
     expect(fetchMock).not.toHaveBeenCalled();
-    expect(getBudgetStatus().spentMicros).toBe(operatorSpendBefore);
     expect(db().prepare("SELECT COUNT(*) AS n FROM usage_reservations WHERE learner_id = ?").get(body.learner.id)?.n).toBe(0);
   });
 
@@ -253,8 +248,6 @@ describe("access with a key kept in the browser", () => {
   it("uses the visitor key for proofreading and JSON speech", async () => {
     const body = await enroll();
     saveVisitorKey(body.learner.id);
-    const initialOwnerSpend = getBudgetStatus().spentMicros;
-    process.env.DAILY_BUDGET_USD = "0";
     fetchMock.mockResolvedValueOnce(proofreadReply([]));
     const checked = await proofreadRoute(request("/api/proofread", { requestId: requestId(), text: "A short sentence." }, OWNER_OPENROUTER_KEY));
     expect(ProofreadResponse.parse(await checked.json()).suggestions).toEqual([]);
@@ -284,7 +277,6 @@ describe("access with a key kept in the browser", () => {
       language: "en",
       provider: { data_collection: "deny" },
     });
-    expect(getBudgetStatus().spentMicros).toBe(initialOwnerSpend);
     const reservations = db().prepare("SELECT * FROM usage_reservations WHERE learner_id = ?").all(body.learner.id);
     expect(reservations).toHaveLength(2);
     expect(reservations.every(row => row.funding_source === "byok" && row.status === "settled")).toBe(true);
@@ -395,7 +387,7 @@ describe("accounting of a learner with an own key", () => {
       { now: new Date(now.getTime() + 60_001) })).not.toThrow();
   });
 
-  it("allows every BYOK usage kind beyond the legacy daily allowances", async () => {
+  it("allows every BYOK usage kind without counting a quota", async () => {
     const now = new Date("2026-11-03T01:00:00Z");
     const { learner, sessionToken } = createByokSession({ now });
     for (const kind of ["proofread", "detect", "evaluate", "asrSeconds"] as const) {
@@ -408,7 +400,7 @@ describe("accounting of a learner with an own key", () => {
     for (const quota of Object.values(me.quotas)) expect(quota.unlimited).toBe(true);
   });
 
-  it("switches a local learner in place without an inherited usage cap", async () => {
+  it("switches a local learner in place and keeps the calls already made", async () => {
     const now = new Date();
     const local = createLocalSession({ now });
     const oldReservation = reserve({ learnerId: local.learner.id, kind: "proofread", requestId: requestId(), units: 30, maxCostMicros: 10 }, { now });
@@ -418,8 +410,6 @@ describe("accounting of a learner with an own key", () => {
     expect(upgraded.learner.id).toBe(local.learner.id);
     expect(db().prepare("SELECT quota_profile FROM learners WHERE id = ?").get(local.learner.id)).toEqual({ quota_profile: "local" });
     expect(upgraded.quotas.proofread?.unlimited).toBe(true);
-    // Even a pre-upgrade Learner object must report current persisted funding.
-    expect(getQuotaUsage(local.learner).proofread.unlimited).toBe(true);
     expect(() => reserve({ learnerId: local.learner.id, kind: "proofread", requestId: requestId(), units: 31, maxCostMicros: 10 }, { now })).not.toThrow();
   });
 });

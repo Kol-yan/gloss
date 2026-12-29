@@ -91,7 +91,7 @@ function addSavedWord(db: DatabaseSync, learnerId: string, text: string): string
 describe("rebuildLearningProgress recovery after the cache is deleted", () => {
   it("restores a deleted saved word from the journal and its expression", () => {
     const db = fresh().db;
-    const learnerId = insertLearner(db, "pilot");
+    const learnerId = insertLearner(db);
     const wordId = addSavedWord(db, learnerId, "Resolve");
 
     const before = progressRow(db, learnerId, wordId);
@@ -137,7 +137,7 @@ describe("rebuildLearningProgress recovery after the cache is deleted", () => {
 
   it("restores a deleted word that has no saved expression but whose identity is in the journal", () => {
     const db = fresh().db;
-    const learnerId = insertLearner(db, "pilot");
+    const learnerId = insertLearner(db);
 
     // A fresh learner gets starter words from the real scheduler. These have
     // engine-issued ids and no `expressions` row: the journal is their only
@@ -194,7 +194,7 @@ describe("rebuildLearningProgress recovery after the cache is deleted", () => {
 
   it("keeps the day each starter word was first shown, also for words created after the round began", () => {
     const db = fresh().db;
-    const learnerId = insertLearner(db, "pilot");
+    const learnerId = insertLearner(db);
     pickSessionWords(learnerId, 8, { db, now: new Date(SELECTED_AT) });
     const shown = db.prepare(`SELECT expression_id, introduced_on, created_at FROM word_progress
       WHERE learner_id = ? AND introduced_on IS NOT NULL ORDER BY expression_id`);

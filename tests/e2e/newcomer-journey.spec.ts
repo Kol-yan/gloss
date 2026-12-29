@@ -828,47 +828,6 @@ for (const viewport of VIEWPORTS) {
   });
 }
 
-for (const viewport of VIEWPORTS) {
-  const budget = process.env.GLOSS_E2E_DAILY_BUDGET_USD;
-  test(`@N-preparation-budget practice keeps a way forward when the daily budget cannot cover generation, ${viewport.width}x${viewport.height}`, async () => {
-    test.setTimeout(180_000);
-    // In CI a missing budget must fail loudly, not skip silently: the web-e2e
-    // job runs this test in its own step with GLOSS_E2E_DAILY_BUDGET_USD set.
-    test.skip(!budget && !process.env.CI, "Run with a low GLOSS_E2E_DAILY_BUDGET_USD value.");
-    const { context, profileDir, page, errors } = await launchJourney(viewport);
-    try {
-      await prepareForPractice(page);
-      const startedAt = Date.now();
-      await page.goto("/practice");
-      const session = page.getByRole("region", { name: "Practice session" });
-      const checkAnswer = session.getByRole("button", { name: /^Check/ });
-      await expect(session).toBeVisible();
-      await expect(checkAnswer).toBeVisible({ timeout: 90_000 });
-      const budgetNotice = page.getByRole("status").filter({ hasText: "The free demo is used up" });
-      await expect(budgetNotice).toBeVisible();
-      await expect(budgetNotice).toBeInViewport();
-      expect(await budgetNotice.evaluate((element) => {
-        const rect = element.getBoundingClientRect();
-        const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
-        return hit === element || element.contains(hit);
-      })).toBe(true);
-      const firstTaskWaitMs = Date.now() - startedAt;
-      await shot(page, "preparation-budget-exhausted");
-      await expectNoRawErrorText(page);
-      expect(errors).toEqual([]);
-      const dir = process.env.GLOSS_JOURNEY_SHOTS;
-      if (dir) {
-        mkdirSync(dir, { recursive: true });
-        writeFileSync(path.join(dir, `budget-metrics-${viewport.width}x${viewport.height}.json`),
-          `${JSON.stringify({ dailyBudgetUsd: budget, firstTaskWaitMs }, null, 2)}\n`);
-      }
-    } finally {
-      await closeJourney(context, profileDir);
-    }
-  });
-}
-
-
 test("a Back correction persists on the earlier word check card", async () => {
   test.setTimeout(120_000);
   const { context, profileDir, page, errors } = await launchJourney({ width: 1280, height: 800 });

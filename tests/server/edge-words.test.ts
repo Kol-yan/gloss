@@ -29,7 +29,7 @@ describe("edge words for the line under the writing field", () => {
   });
 
   it("offers at most three words a day, each with progress and a reason", async () => {
-    const { learner } = login("pilot");
+    const { learner } = login();
     savedWords(learner.id, ["reluctant", "meticulous", "bottleneck", "thrive", "candid"]);
     const response = await edgeRoute();
     const result = EdgeWordsResponse.parse(await response.json());
@@ -43,7 +43,7 @@ describe("edge words for the line under the writing field", () => {
   });
 
   it("keeps the same words for the whole day, however often it is asked", () => {
-    const { learner } = login("pilot");
+    const { learner } = login();
     savedWords(learner.id, ["reluctant", "meticulous", "bottleneck", "thrive", "candid"]);
     const now = new Date();
     const first = edgeWords(learner, { now }).words.map((word) => word.id);
@@ -52,7 +52,7 @@ describe("edge words for the line under the writing field", () => {
   });
 
   it("marks a word used today and counts own use toward active", async () => {
-    const { learner } = login("pilot");
+    const { learner } = login();
     const ids = savedWords(learner.id, ["reluctant", "meticulous", "bottleneck"]);
     // The first request of the day stores the list; own use after that keeps the word on it.
     expect(edgeWords(learner, {}).words).toHaveLength(3);
@@ -67,14 +67,14 @@ describe("edge words for the line under the writing field", () => {
   });
 
   it("shows no line when there is no word to try", () => {
-    const { learner } = login("pilot");
+    const { learner } = login();
     expect(edgeWords(learner, {}).words).toEqual([]);
   });
 
   it("never mixes in another learner's words", () => {
-    const first = login("pilot");
+    const first = login();
     savedWords(first.learner.id, ["reluctant", "meticulous", "bottleneck"]);
-    const second = login("judge");
+    const second = login();
     expect(edgeWords(second.learner, {}).words).toEqual([]);
   });
 });

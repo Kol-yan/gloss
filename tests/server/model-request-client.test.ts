@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import { ProofreadResponse } from "@/shared/contracts";
 import { hashText } from "@/lib/text";
-import { reserve } from "@/server/budget";
-import { getConfig, quotaLimits } from "@/server/config";
+import { setAiEnabled } from "@/server/budget";
+import { getConfig } from "@/server/config";
 import { cleanDictationFinal } from "@/server/dictation/service";
 import { readDailyModelUsage, readMonthlyRoleModelUsage } from "@/server/usage/counter";
 import { modelRequestClient } from "@/server/usage/request-telemetry";
@@ -76,17 +76,13 @@ describe("X-Gloss-Client with a version and a platform", () => {
 });
 
 describe("X-Gloss-Client on model-backed routes", () => {
-  it("logs a hosted quota refusal once without adding a provider attempt", async () => {
-    const { learner } = login("pilot");
-    const now = new Date();
-    reserve({
-      learnerId: learner.id, kind: "proofread", role: "proofread", requestId: requestId(),
-      units: quotaLimits("pilot").proofread, maxCostMicros: 0,
-    }, { db: db(), now, config: getConfig() });
+  it("logs a refusal by the AI switch once without adding a provider attempt", async () => {
+    const { learner } = login();
+    setAiEnabled(false);
     const info = vi.spyOn(console, "info").mockImplementation(() => {});
     try {
       const body = { requestId: requestId(), text: "Private test marker. Another sentence." };
-      expect((await send(proofreadRoute, "/api/proofread", body, "desktop")).status).toBe(429);
+      expect((await send(proofreadRoute, "/api/proofread", body, "desktop")).status).toBe(503);
       const events = info.mock.calls.map(([line]) => String(line)).filter((s) => s.startsWith("[gloss] model request "));
       expect(events).toEqual([
         "[gloss] model request role=proofread client=desktop sentences=2 provider=- model=- fallback=0 " +

@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { DetectResponse, ApiError, type DetectRequest as DetectRequestType } from "@/shared/contracts";
+import { DetectResponse, ApiError, type DetectRequest as DetectRequestType, NO_QUOTA } from "@/shared/contracts";
 import { setAiEnabled } from "@/server/budget";
 
 let sessionCookie: string | undefined;
@@ -73,7 +73,7 @@ describe("POST /api/detect", () => {
     expect(db().prepare("SELECT COUNT(*) AS n FROM usage_reservations").get()).toEqual({ n: 0 });
   });
 
-  it("returns only typed probabilities and the detect quota", async () => {
+  it("returns only typed probabilities", async () => {
     login();
     const body = await requestBody("A concise sentence.");
     fetchMock.mockResolvedValueOnce(reply([{
@@ -87,7 +87,7 @@ describe("POST /api/detect", () => {
     expect(DetectResponse.parse(await response.json())).toMatchObject({
       requestId: body.requestId,
       sentences: [{ hash: body.sentences[0].hash, needs_correction: 0.05, needs_clarity: 0.8, needs_word_choice: 0.25 }],
-      quota: { used: 1, limit: expect.any(Number) },
+      quota: NO_QUOTA,
     });
   });
 
@@ -105,17 +105,4 @@ describe("POST /api/detect", () => {
     expect(db().prepare("SELECT 1 FROM detect_runs WHERE request_id = ?").get(body.requestId)).toBeUndefined();
   });
 
-  it("returns budget_exhausted without reserving or calling the provider when the ceiling is spent", async () => {
-    login();
-    const body = await requestBody("A request blocked by the daily ceiling.");
-    process.env.DAILY_BUDGET_USD = "0";
-
-    const response = await post(body);
-
-    expect(response.status).toBe(503);
-    expect(ApiError.parse(await response.json()).error.code).toBe("budget_exhausted");
-    expect(fetchMock).not.toHaveBeenCalled();
-    expect(db().prepare("SELECT 1 FROM usage_reservations WHERE request_id = ?").get(body.requestId)).toBeUndefined();
-    expect(db().prepare("SELECT 1 FROM detect_runs WHERE request_id = ?").get(body.requestId)).toBeUndefined();
-  });
 });

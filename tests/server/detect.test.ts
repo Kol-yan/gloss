@@ -1,11 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 import { hashText } from "@/lib/text";
-import { DetectResponse } from "@/shared/contracts";
-import { getQuotaUsage, reserve, setAiEnabled } from "@/server/budget";
-import { getConfig } from "@/server/config";
+import { DetectResponse, NO_QUOTA } from "@/shared/contracts";
+import { setAiEnabled } from "@/server/budget";
 import { detect } from "@/server/detect/service";
 import { parseDetectOutput } from "@/server/detect/schema";
-import { AiDisabledError, BudgetExhaustedError, ConflictError, InvalidRequestError } from "@/server/errors";
+import { AiDisabledError, ConflictError, InvalidRequestError } from "@/server/errors";
 import { ModelTimeoutError } from "@/server/models/errors";
 import {
   db,
@@ -84,7 +83,7 @@ describe("sentence detector service", () => {
     expect(db().prepare("SELECT COUNT(*) AS n FROM usage_reservations").get()).toEqual({ n: 0 });
   });
 
-  it("blocks reservation when the runtime kill switch or hosted ceiling is closed", async () => {
+  it("blocks reservation when the kill switch is off", async () => {
     const { learner } = login();
     const input = await inputFor("A blocked detector request.");
 
@@ -95,11 +94,8 @@ describe("sentence detector service", () => {
     expect(db().prepare("SELECT 1 FROM detect_runs WHERE request_id = ?").get(input.requestId)).toBeUndefined();
 
     setAiEnabled(true);
-    const zeroCeiling = { ...getConfig(), dailyBudgetMicros: 0 };
-    await expect(detect(learner, input, { config: zeroCeiling })).rejects.toBeInstanceOf(BudgetExhaustedError);
-    expect(fetchMock).not.toHaveBeenCalled();
-    expect(db().prepare("SELECT 1 FROM usage_reservations WHERE request_id = ?").get(input.requestId)).toBeUndefined();
-    expect(db().prepare("SELECT 1 FROM detect_runs WHERE request_id = ?").get(input.requestId)).toBeUndefined();
+    fetchMock.mockResolvedValueOnce(providerReply([decision()]));
+    await expect(detect(learner, input)).resolves.toMatchObject({ quota: NO_QUOTA });
   });
 
   it("reserves the fast role before calling the provider and stores hash-only results with audit data", async () => {
@@ -120,7 +116,7 @@ describe("sentence detector service", () => {
       needs_clarity: 0.3,
       needs_word_choice: 0.4,
     }]);
-    expect(response.quota.used).toBe(1);
+    expect(response.quota).toEqual(NO_QUOTA);
     expect(duringCall).toEqual({ status: "reserved", kind: "detect", actual_cost_micros: null });
 
     const sent = JSON.parse(fetchMock.mock.calls[0][1].body);
@@ -148,27 +144,6 @@ describe("sentence detector service", () => {
     const stored = String((db().prepare("SELECT response_json FROM detect_runs WHERE request_id = ?").get(input.requestId) as { response_json: string }).response_json);
     expect(stored).not.toContain("I has a sentence.");
     expect(stored).toContain(input.sentences[0].hash);
-  });
-
-  it("charges detector operations to their own quota", async () => {
-    const { learner } = login("pilot");
-    reserve({
-      learnerId: learner.id,
-      kind: "proofread",
-      requestId: requestId(),
-      units: 20,
-      maxCostMicros: 0,
-    });
-    const input = await inputFor("A separate detector operation.");
-    fetchMock.mockResolvedValueOnce(providerReply([decision()]));
-
-    const response = DetectResponse.parse(await detect(learner, input));
-
-    expect(response.quota).toEqual({ used: 1, limit: 100 });
-    expect(getQuotaUsage(learner)).toMatchObject({
-      proofread: { used: 20, limit: 20 },
-      detect: { used: 1, limit: 100 },
-    });
   });
 
   it("keeps the detector reservation bound when usage has tokens but no provider cost", async () => {

@@ -45,7 +45,7 @@ describe("what the website says about provider keys", () => {
 
   it("names the key, not a general failure, under the editor", () => {
     const bar = (keyProblem: copy.KeyProblem | null, status: "failed" | "unavailable", keysOnServer = false) =>
-      renderToStaticMarkup(createElement(CheckBar, { keyProblem, status, keysOnServer, checksLeft: null, textIsEmpty: false,
+      renderToStaticMarkup(createElement(CheckBar, { keyProblem, status, keysOnServer, textIsEmpty: false,
         length: 5, suggestionCount: 0, onCheck: () => {}, onOpenSheet: () => {} })).replaceAll("&#x27;", "'");
     expect(bar("provider_key_missing", "unavailable")).toContain("AI checking needs your provider key.");
     expect(bar("provider_key_rejected", "failed")).toContain("Your provider key isn't working.");

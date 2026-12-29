@@ -28,7 +28,7 @@ export function createLocalSession(deps: ServerDeps = {}): NewSession {
   const now = deps.now ?? new Date();
   const nowIso = now.toISOString();
   return immediate((tx) => {
-    const learner: Learner = { id: newId(), displayName: "You", quotaProfile: "local", fundingSource: "hosted" };
+    const learner: Learner = { id: newId(), displayName: "You", fundingSource: "hosted" };
     tx.prepare(
       `INSERT INTO learners (id, display_name, quota_profile, funding_source, created_at)
        VALUES (?, ?, 'local', 'hosted', ?)`,

@@ -1,7 +1,6 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { DemoSpentNotice } from "@/components/workspace-access";
 import {
   changeDictionary,
   createExpression,
@@ -29,7 +28,6 @@ import {
   recordWritingEvidence,
   newRequestId,
 } from "@/features/api/client";
-import { checksRemaining } from "@/features/api/quota";
 import { publishTextPrivacy, rememberTextEpoch, subscribeTextPrivacy } from "@/features/api/text-privacy-events";
 import { getAccessSnapshot } from "@/features/api/access-store";
 import { useLoad } from "@/features/api/use-load";
@@ -42,7 +40,7 @@ import type { GrammarNotice, Suggestion } from "@/shared/contracts";
 import { connectPersonalDictionary } from "@/shared/writing/personal-dictionary";
 import { hasSecret, keepsSecretsFromRevision, withoutSecrets } from "@/shared/writing/secrets";
 import type { WritingRange } from "@/lib/expression-matches";
-import { cloudAiAvailable, keyProblem, serverHasNoKey } from "./cloud-access";
+import { cloudAiAvailable, keyProblem } from "./cloud-access";
 import { EditorScreen } from "./editor-screen";
 import type { AutoCheckSender, CheckMemoryHooks } from "./use-auto-check";
 import { mistakeContext } from "./mistake-context";
@@ -61,7 +59,7 @@ async function safeHash(text: string): Promise<string> {
   }
 }
 
-// Connects the editor to the account: quota, cloud checks, decisions and practice.
+// Connects the editor to the account: cloud checks, decisions and practice.
 // `recheckSentences` receives the sentences an applied cloud suggestion changed;
 // it does nothing until a sentence-level check is plugged in.
 export function EditorSession({ recheckSentences = NO_RECHECK }: { recheckSentences?: RecheckSentences } = {}) {
@@ -152,8 +150,7 @@ export function EditorSession({ recheckSentences = NO_RECHECK }: { recheckSenten
     if (result.ok) {
       setProviderPause(null);
       setLocalModelNote(null);
-      const { quota, suggestions } = result.data;
-      return { ok: true, suggestions, checksLeft: checksRemaining(quota) ?? undefined };
+      return { ok: true, suggestions: result.data.suggestions };
     }
     if (result.code === "rate_limited" && result.retryAt !== undefined
       && result.task !== undefined && result.fallbackConfigured !== undefined) {
@@ -190,7 +187,6 @@ export function EditorSession({ recheckSentences = NO_RECHECK }: { recheckSenten
       return {
         ok: true,
         suggestions: result.data.suggestions,
-        checksLeft: checksRemaining(result.data.quota) ?? undefined,
         ...(result.data.unknown ? { unknown: result.data.unknown } : {}),
       };
     }
@@ -223,7 +219,6 @@ export function EditorSession({ recheckSentences = NO_RECHECK }: { recheckSenten
       return {
         ok: true,
         suggestions: result.data.suggestions,
-        checksLeft: checksRemaining(result.data.quota) ?? undefined,
         ...(result.data.unknown ? { unknown: result.data.unknown } : {}),
       };
     }
@@ -325,7 +320,7 @@ export function EditorSession({ recheckSentences = NO_RECHECK }: { recheckSenten
     if (!request.current()) return { ok: false, reason: "cancelled" };
     if (result.ok) {
       setProviderPause(null);
-      const { sentences: answers, quota } = result.data;
+      const { sentences: answers } = result.data;
       return {
         ok: true,
         results: [...quiet, ...answers.map((answer) => ({
@@ -336,7 +331,6 @@ export function EditorSession({ recheckSentences = NO_RECHECK }: { recheckSenten
             word_choice: answer.needs_word_choice,
           },
         }))],
-        checksLeft: checksRemaining(quota) ?? undefined,
       };
     }
     if (isUnauthorized(result)) void getMe();
@@ -445,17 +439,12 @@ export function EditorSession({ recheckSentences = NO_RECHECK }: { recheckSenten
     [reloadExpressions],
   );
 
-  const quota = me?.ok ? me.data.quotas.proofread : undefined;
-
   return (
     <div className="flex h-full min-h-0 flex-col">
       {capture.result ? (
         <p role="status" className="mx-auto w-full max-w-6xl shrink-0 px-4 pt-2 text-sm text-ink-muted">
           {SELECTION_NOTICE[capture.result.status]}
         </p>
-      ) : null}
-      {me?.ok && !me.data.aiEnabled && me.data.accessMode === "hosted" && !serverHasNoKey(me.data) ? (
-        <div className="mx-auto w-full max-w-6xl shrink-0 px-4 pt-2"><DemoSpentNotice /></div>
       ) : null}
       <div className="min-h-0 flex-1">
         <EditorScreen
@@ -466,8 +455,6 @@ export function EditorSession({ recheckSentences = NO_RECHECK }: { recheckSenten
           learningListFailed={savedExpressions?.ok === false}
           learnWithAi={learnWithAi}
           onIndependentWriting={onIndependentWriting}
-          checksLeft={me?.ok && serverHasNoKey(me.data) ? null : checksRemaining(quota)}
-          unlimitedChecks={quota?.unlimited}
           providerPause={providerPause}
           localModelNote={localModelNote}
           aiAvailable={me?.ok ? cloudAiAvailable(me.data, access.hasKey, "writing") : false}

@@ -16,10 +16,11 @@ export async function joinAsNewLearner(page: Page): Promise<void> {
   await waitForOnboardingHydration(page);
   await expect(page.getByRole("heading", { name: "Nice to meet you." })).toBeVisible();
   // Editor and expression tests work on the editor itself, so open it directly.
+  // It offers AI once it knows the session.
+  const session = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/me");
   await page.goto("/editor");
   await expect(page.getByRole("textbox", { name: "Your text" })).toBeEditable();
-  // The quota line appears once the session is known on the page.
-  await expect(page.getByText(/\d+ checks? left today/)).toBeVisible();
+  expect((await session).status()).toBe(200);
 }
 
 // A server-rendered onboarding button can be visible before React attaches its

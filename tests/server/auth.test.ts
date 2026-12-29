@@ -104,8 +104,8 @@ describe("learner isolation", () => {
   });
 
   it("learnerScope never returns another learner's rows", () => {
-    const a = insertLearner(temp.db, "pilot", "A");
-    const b = insertLearner(temp.db, "pilot", "B");
+    const a = insertLearner(temp.db, "A");
+    const b = insertLearner(temp.db, "B");
     const now = T0.toISOString();
     const addRun = (learner: string, request: string) =>
       temp.db

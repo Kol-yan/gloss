@@ -1,7 +1,7 @@
 "use client";
 
 import { PROVIDER_KEY_MESSAGE } from "@/shared/provider-key";
-import { AI_KEY_MISSING, BROWSER_KEY_READY, BROWSER_KEY_REJECTED, KEY_FORM, SERVER_KEY_HINT, SERVER_KEY_LINK, SERVER_TASK_COPY } from "@/shared/provider-key-copy";
+import { AI_KEY_MISSING, BROWSER_KEY_READY, BROWSER_KEY_REJECTED, AI_SWITCHED_OFF, KEY_FORM, SERVER_KEY_HINT, SERVER_KEY_LINK, SERVER_TASK_COPY } from "@/shared/provider-key-copy";
 import { useId, useState, type FormEvent } from "react";
 import { enrollByok } from "@/features/api/client";
 import { forgetProviderKey, isProviderKey } from "@/features/api/access-store";
@@ -12,7 +12,7 @@ import { Button, buttonClasses } from "./ui/button";
 import { LOCAL_PROVIDER } from "@/shared/ai-settings";
 import type { MeResponse } from "@/shared/contracts";
 
-export function ProviderKeyForm({ onReady, compact = false }: { onReady?: () => void; compact?: boolean }) {
+export function ProviderKeyForm() {
   const inputId = useId();
   const descriptionId = useId();
   const [draft, setDraft] = useState("");
@@ -41,13 +41,11 @@ export function ProviderKeyForm({ onReady, compact = false }: { onReady?: () => 
     }
     setDraft("");
     const doubt = result.data.keyCheck === "unverified" || result.data.keyCheck === "no_credit";
-    setMessage(result.data.accessMode === "byok" ? (doubt ? null : KEY_FORM.ready) : KEY_FORM.notSaved);
-    if (!doubt) onReady?.();
+    setMessage(doubt ? null : KEY_FORM.ready);
   };
 
   return (
     <form onSubmit={(event) => void submit(event)} className="flex flex-col gap-3 text-left">
-      {!compact ? <h2 className="text-xl font-semibold">{KEY_FORM.title}</h2> : null}
       <p id={descriptionId} className="text-sm leading-snug text-ink-muted">
         Your key is stored only in this browser. For cloud requests, it passes temporarily through <BrandName /> to OpenRouter.
         The <BrandName /> server never saves it. OpenRouter charges your account for model use.
@@ -75,7 +73,6 @@ export function ProviderKeyForm({ onReady, compact = false }: { onReady?: () => 
       </Button>
       {visibleMessage ? <p role="status" className="text-sm leading-snug text-ink-muted"><BrandedText text={visibleMessage} /></p> : null}
       {access.keyDoubt ? <p role="status" className="text-sm leading-snug text-caution">{access.keyDoubt === "no_credit" ? KEY_FORM.noCredit : KEY_FORM.unverified}</p> : null}
-      {access.keyDoubt && onReady ? <Button variant="secondary" onClick={onReady}>Continue</Button> : null}
       {access.storageNotice ? <p role="status" className="text-sm leading-snug text-caution">{access.storageNotice}</p> : null}
     </form>
   );
@@ -125,21 +122,19 @@ export function SettingsPanel() {
   // never offer to enter one here.
   if (access.session?.keySource === "server") return <ServerKeysPanel aiTasks={access.session.aiTasks} localDesktop={access.session.localDesktop} />;
 
+  const status = !access.session || access.keyDoubt ? null
+    : byok ? !access.hasKey ? AI_KEY_MISSING : access.keyRejected ? BROWSER_KEY_REJECTED : BROWSER_KEY_READY
+    : serverHasNoKey(access.session) ? AI_KEY_MISSING
+    : access.session.aiEnabled ? null : AI_SWITCHED_OFF;
+
   return (
     <section aria-labelledby="settings-title" className="mx-auto flex w-full max-w-xl flex-col gap-4 rounded-card border border-line bg-card p-5 shadow-card sm:p-7">
       <div>
         <p className="eyebrow">Settings</p>
         <h1 id="settings-title" className="mt-1 text-2xl font-semibold tracking-tight">AI</h1>
       </div>
-      {access.session && !access.keyDoubt ? (
-        <p className="text-sm text-ink-muted">
-          {byok
-            ? !access.hasKey ? AI_KEY_MISSING : access.keyRejected ? BROWSER_KEY_REJECTED : BROWSER_KEY_READY
-            : serverHasNoKey(access.session) ? AI_KEY_MISSING
-            : access.session.aiEnabled ? "The shared demo is active for this workspace." : "The shared demo is paused for this workspace."}
-        </p>
-      ) : null}
-      <ProviderKeyForm compact />
+      {status ? <p className="text-sm text-ink-muted">{status}</p> : null}
+      <ProviderKeyForm />
       {byok && access.hasKey ? (
         <Button variant="secondary" size="sm" onClick={forgetProviderKey}>Forget key</Button>
       ) : null}

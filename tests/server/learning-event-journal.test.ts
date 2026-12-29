@@ -99,7 +99,7 @@ function addWord(db: DatabaseSync, learnerId: string, text: string, wordId = new
 
 // Drives every trigger the migration creates. Returns the ids the assertions need.
 function exerciseTriggers(db: DatabaseSync) {
-  const learnerId = insertLearner(db, "pilot");
+  const learnerId = insertLearner(db);
   const wordId = addWord(db, learnerId, "resolve");
 
   // word_edited: a change to meaning, sourceSentence or familiarity.
@@ -158,9 +158,9 @@ describe("learning event journal (migration 0027)", () => {
     const db = fresh().db;
     const other = createTempDb();
     try {
-      const first = insertLearner(db, "pilot", "First learner");
-      const second = insertLearner(db, "pilot", "Second learner");
-      const firstOther = insertLearner(other.db, "pilot", "Other database learner");
+      const first = insertLearner(db, "First learner");
+      const second = insertLearner(db, "Second learner");
+      const firstOther = insertLearner(other.db, "Other database learner");
       expect(learnerIdentity(db, first).deviceId).toMatch(/^[0-9a-f]{32}$/);
       expect(learnerIdentity(db, first).deviceId).not.toBe(learnerIdentity(db, second).deviceId);
       expect(learnerIdentity(db, first).deviceId).not.toBe(learnerIdentity(other.db, firstOther).deviceId);
@@ -171,8 +171,8 @@ describe("learning event journal (migration 0027)", () => {
 
   it("keeps a separate journal sequence for each learner in one database", () => {
     const db = fresh().db;
-    const first = insertLearner(db, "pilot", "First learner");
-    const second = insertLearner(db, "pilot", "Second learner");
+    const first = insertLearner(db, "First learner");
+    const second = insertLearner(db, "Second learner");
     const firstA = appendLearningEvent(db, first, {
       kind: "level_selected", occurredAt: AT, payload: { level: "B1" },
     });
@@ -216,8 +216,8 @@ describe("learning event journal (migration 0027)", () => {
     db.exec("PRAGMA foreign_keys = ON");
     try {
       migrate(db, legacyMigrations);
-      const first = insertLearner(db, "pilot", "First learner");
-      const second = insertLearner(db, "pilot", "Second learner");
+      const first = insertLearner(db, "First learner");
+      const second = insertLearner(db, "Second learner");
       const legacyDevice = settingValue(db, "learning_device_id");
       const insert = db.prepare(`INSERT INTO learning_events
         (event_id, learner_id, device_id, device_seq, kind, occurred_at, word_id, payload_json, replayable)
@@ -246,7 +246,7 @@ describe("learning event journal (migration 0027)", () => {
       expect(readLearningJournalFile(filePath)).toEqual(firstBefore);
       const destination = createTempDb();
       try {
-        const destinationLearner = insertLearner(destination.db, "pilot", "Destination learner");
+        const destinationLearner = insertLearner(destination.db, "Destination learner");
         expect(importLearningJournal(destination.db, destinationLearner, firstBefore))
           .toEqual({ imported: firstBefore.events.length, alreadyPresent: 0 });
         expect(listLearningEvents(destination.db, destinationLearner)).toEqual(firstBefore.events);
@@ -410,7 +410,7 @@ describe("learning event journal (migration 0027)", () => {
 
   it("records explicit level, Word check and real-use sync events with the same identity contract", () => {
     const db = fresh().db;
-    const learnerId = insertLearner(db, "pilot");
+    const learnerId = insertLearner(db);
     recordChosenLevel(learnerId, "B2", { db, now: new Date(AT) });
     const round = pickWordCheckEntries(learnerId, { db, now: new Date(AT) });
     recordWordCheckAnswers(learnerId, [{ id: round.entries[0].id, answer: "new" }], { db, now: new Date(AT) });
@@ -434,7 +434,7 @@ describe("learning event journal (migration 0027)", () => {
 
   it("journals a scheduler introduction with the device identity contract", () => {
     const db = fresh().db;
-    const learnerId = insertLearner(db, "pilot");
+    const learnerId = insertLearner(db);
     const wordId = addWord(db, learnerId, "resolve");
 
     expect(pickSessionWords(learnerId, 8, { db, now: new Date(AT) }).some((word) => word.expressionId === wordId)).toBe(true);
@@ -449,7 +449,7 @@ describe("learning event journal (migration 0027)", () => {
 
   it("replays shuffled and duplicated events deterministically across an interleaved second device", () => {
     const db = fresh().db;
-    const learnerId = insertLearner(db, "pilot");
+    const learnerId = insertLearner(db);
     const wordId = addWord(db, learnerId, "resolve");
     const answerPayload = {
       sourceEventId: newId(), rung: 1, productive: true, correct: true, usedHint: false, aiVerdict: "pass",
@@ -515,7 +515,7 @@ describe("learning event journal (migration 0027)", () => {
 
     const destination = createTempDb();
     try {
-      const learnerId = insertLearner(destination.db, "pilot");
+      const learnerId = insertLearner(destination.db);
       const localDevice = learnerIdentity(destination.db, learnerId).deviceId;
       const localEvent = parseLearningEvent({
         eventId: `${localDevice}:50`, deviceId: localDevice, deviceSeq: 50,
@@ -556,7 +556,7 @@ describe("learning event journal (migration 0027)", () => {
 
   it("keeps imported own-use history visible to the normal engine read", () => {
     const source = fresh();
-    const learnerId = insertLearner(source.db, "pilot");
+    const learnerId = insertLearner(source.db);
     const wordId = addWord(source.db, learnerId, "resolve");
     insertIndependentUse(source.db, {
       learnerId,
@@ -577,7 +577,7 @@ describe("learning event journal (migration 0027)", () => {
 
     const destination = createTempDb();
     try {
-      const destinationLearner = insertLearner(destination.db, "pilot");
+      const destinationLearner = insertLearner(destination.db);
       addWord(destination.db, destinationLearner, "resolve", wordId);
       importLearningJournal(destination.db, destinationLearner, exported);
 
@@ -592,7 +592,7 @@ describe("learning event journal (migration 0027)", () => {
 
   it("uses imported unhinted answers when scheduling the next ordinary answer", () => {
     const source = fresh();
-    const learnerId = insertLearner(source.db, "pilot");
+    const learnerId = insertLearner(source.db);
     const wordId = addWord(source.db, learnerId, "resolve");
     recordPracticeResult({ learnerId, expressionId: wordId, rung: 1, productive: false, correct: true, usedHint: false },
       { db: source.db, now: new Date("2026-11-17T10:00:00.000Z") });
@@ -602,7 +602,7 @@ describe("learning event journal (migration 0027)", () => {
 
     const destination = createTempDb();
     try {
-      const destinationLearner = insertLearner(destination.db, "pilot");
+      const destinationLearner = insertLearner(destination.db);
       addWord(destination.db, destinationLearner, "resolve", wordId);
       importLearningJournal(destination.db, destinationLearner, exported);
 
@@ -622,7 +622,7 @@ describe("learning event journal (migration 0027)", () => {
 
   it("restores words, progress and practice history when a journal imports into an empty learner", () => {
     const source = fresh();
-    const learnerId = insertLearner(source.db, "pilot");
+    const learnerId = insertLearner(source.db);
     const firstWordId = addWord(source.db, learnerId, "resolve");
     const secondWordId = addWord(source.db, learnerId, "bottle");
     recordPracticeResult({ learnerId, expressionId: firstWordId, rung: 1, productive: false, correct: true, usedHint: false },
@@ -648,7 +648,7 @@ describe("learning event journal (migration 0027)", () => {
     const destination = createTempDb();
     try {
       // Nothing is pre-created: the imported journal alone must restore the words.
-      const destinationLearner = insertLearner(destination.db, "pilot");
+      const destinationLearner = insertLearner(destination.db);
       expect(importLearningJournal(destination.db, destinationLearner, exported))
         .toEqual({ imported: exported.events.length, alreadyPresent: 0 });
 
@@ -671,7 +671,7 @@ describe("learning event journal (migration 0027)", () => {
 
   it("rejects a version 1 journal on an empty learner without importing partial history", () => {
     const source = fresh();
-    const learnerId = insertLearner(source.db, "pilot");
+    const learnerId = insertLearner(source.db);
     const wordId = addWord(source.db, learnerId, "resolve");
     recordPracticeResult({ learnerId, expressionId: wordId, rung: 1, productive: false, correct: true, usedHint: false },
       { db: source.db, now: new Date("2026-11-17T10:00:00.000Z") });
@@ -684,7 +684,7 @@ describe("learning event journal (migration 0027)", () => {
 
     const destination = createTempDb();
     try {
-      const destinationLearner = insertLearner(destination.db, "pilot");
+      const destinationLearner = insertLearner(destination.db);
       expect(() => importLearningJournal(destination.db, destinationLearner, legacyJournal)).toThrow();
       expect(listLearningEvents(destination.db, destinationLearner)).toEqual([]);
       expect(destination.db.prepare("SELECT COUNT(*) AS count FROM word_progress WHERE learner_id = ?")
@@ -698,7 +698,7 @@ describe("learning event journal (migration 0027)", () => {
     "rebuilds an answer with the simultaneous %s reaction exactly",
     (reaction) => {
       const db = fresh().db;
-      const learnerId = insertLearner(db, "pilot");
+      const learnerId = insertLearner(db);
       const wordId = addWord(db, learnerId, "resolve");
       db.prepare("UPDATE word_progress SET status = 'ready', rung = 2 WHERE learner_id = ? AND expression_id = ?")
         .run(learnerId, wordId);
@@ -729,7 +729,7 @@ describe("learning event journal (migration 0027)", () => {
 
   it("replays a reaction added later as a separate transition", () => {
     const db = fresh().db;
-    const learnerId = insertLearner(db, "pilot");
+    const learnerId = insertLearner(db);
     const wordId = addWord(db, learnerId, "resolve");
     db.prepare("UPDATE word_progress SET status = 'ready', rung = 2 WHERE learner_id = ? AND expression_id = ?")
       .run(learnerId, wordId);

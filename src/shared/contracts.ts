@@ -208,16 +208,17 @@ export type DetectRequest = z.infer<typeof DetectRequest>;
 
 // `detect` pays for checking the learner's writing; `practice` for preparing
 // practice (exercises, their checks, translations and word meanings).
-export const QuotaKind = z.enum(["proofread", "detect", "evaluate", "practice", "asrSeconds"]);
-export type QuotaKind = z.infer<typeof QuotaKind>;
+export const UsageKind = z.enum(["proofread", "detect", "evaluate", "practice", "asrSeconds"]);
+export type UsageKind = z.infer<typeof UsageKind>;
 
 export const QuotaState = z.object({
   used: z.number().nonnegative(),
   limit: z.number().nonnegative(),
-  // BYOK has no usage quota; numeric fields remain for older clients.
   unlimited: z.boolean().optional(),
 });
 export type QuotaState = z.infer<typeof QuotaState>;
+// gloss counts no quota. Apps and extensions installed earlier still read one.
+export const NO_QUOTA: QuotaState = { used: 0, limit: Number.MAX_SAFE_INTEGER, unlimited: true };
 
 export const ProofreadResponse = z.object({
   checkRunId: z.string(),
@@ -237,7 +238,7 @@ export const ProofreadResponse = z.object({
   // A sentence stayed out of AI because it has a key or a card number.
   heldBack: z.boolean().optional(),
   ...CheckMemoryState.partial().shape,
-  // Proofread quota after this check, so the editor can show checks left.
+  // Always NO_QUOTA.
   quota: QuotaState,
 });
 export type ProofreadResponse = z.infer<typeof ProofreadResponse>;
@@ -312,8 +313,7 @@ export const MeResponse = z.object({
     practice: z.object({ ready: z.boolean(), provider: z.string().nullable(), model: z.string().nullable(), reason: z.enum(["missing_key", "model_not_selected", "ai_disabled"]).nullable() }),
   }).optional(),
   // Partial: a server one release older or newer may count other kinds.
-  quotas: z.partialRecord(QuotaKind, QuotaState),
-  // AI checking quota for connection-status UIs; always mirrors the detect quota.
+  quotas: z.partialRecord(UsageKind, QuotaState),
   checkQuota: QuotaState.optional(),
 });
 export type MeResponse = z.infer<typeof MeResponse>;

@@ -134,7 +134,7 @@ describe("suggestion rail with flagged sentences", () => {
 });
 
 describe("check bar scanning status", () => {
-  const base = { status: "idle", checksLeft: 5, textIsEmpty: false, length: 40, suggestionCount: 0, onCheck: noop, onOpenSheet: noop } as const;
+  const base = { status: "idle", textIsEmpty: false, length: 40, suggestionCount: 0, onCheck: noop, onOpenSheet: noop } as const;
 
   it("stays silent while it looks for suggestions: nobody has to act on it", () => {
     for (const detectStatus of ["scanning", "idle"] as const) {

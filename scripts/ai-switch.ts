@@ -1,6 +1,5 @@
 // Usage: npm run ai -- on|off|status
-import { getBudgetStatus, setAiEnabled } from "../src/server/budget";
-import { getConfig } from "../src/server/config";
+import { readAiSwitch, setAiEnabled } from "../src/server/budget";
 import { closeDb } from "../src/server/db";
 import { loadLocalEnv } from "./env";
 
@@ -15,15 +14,11 @@ function main() {
   if (command === "on") setAiEnabled(true);
   if (command === "off") setAiEnabled(false);
 
-  const config = getConfig();
-  const status = getBudgetStatus();
+  const status = readAiSwitch();
   const word = (on: boolean) => (on ? "on" : "off");
-  console.log(`AI_ENABLED (env, this shell): ${word(status.envSwitchOn)}`);
-  console.log(`Runtime switch (database):    ${word(status.runtimeSwitchOn)}`);
-  const spent = ((status.spentMicros - status.heldMicros) / 1e6).toFixed(4);
-  const held = (status.heldMicros / 1e6).toFixed(4);
-  console.log(`Spent today (UTC):            $${spent} of $${config.dailyBudgetUsd}, held for unknown outcomes: $${held}`);
-  console.log(`Cloud calls allowed:          ${status.aiAvailable ? "yes" : "no"}`);
+  console.log(`AI_ENABLED (env, this shell): ${word(status.env)}`);
+  console.log(`Runtime switch (database):    ${word(status.runtime)}`);
+  console.log(`Cloud calls allowed:          ${status.env && status.runtime ? "yes" : "no"}`);
   closeDb();
 }
 

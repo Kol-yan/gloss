@@ -208,7 +208,7 @@ describe("request body size limits", () => {
   for (const c of learnerCases()) {
     describe(c.name, () => {
       it("accepts a small body without 413", async () => {
-        login("judge");
+        login();
         const { request, state } = smallRequest(c.url, sameOrigin());
         const response = await c.call(request);
         expect(response.status).not.toBe(413);
@@ -216,7 +216,7 @@ describe("request body size limits", () => {
       });
 
       it("rejects a declared oversize body without pulling the stream", async () => {
-        login("judge");
+        login();
         const { request, state } = declaredRequest(c.url, sameOrigin());
         const response = await c.call(request);
         expect(state.pulls).toBe(0);
@@ -224,7 +224,7 @@ describe("request body size limits", () => {
       });
 
       it("cancels an oversize chunked body early", async () => {
-        login("judge");
+        login();
         const { request, state } = chunkedRequest(c.url, sameOrigin());
         const response = await c.call(request);
         expect(state.emitted).toBeLessThan(OVERSIZE_BYTES);
@@ -237,7 +237,7 @@ describe("request body size limits", () => {
   for (const c of accessCases()) {
     describe(c.name, () => {
       it("accepts a small body without 413", async () => {
-        if (c.name.endsWith("/signout")) login("judge");
+        if (c.name.endsWith("/signout")) login();
         const { request, state } = smallRequest(c.url, sameOrigin());
         const response = await c.call(request);
         expect(response.status).not.toBe(413);
@@ -245,7 +245,7 @@ describe("request body size limits", () => {
       });
 
       it("rejects a declared oversize body without pulling the stream", async () => {
-        if (c.name.endsWith("/signout")) login("judge");
+        if (c.name.endsWith("/signout")) login();
         const { request, state } = declaredRequest(c.url, sameOrigin());
         const response = await c.call(request);
         expect(state.pulls).toBe(0);
@@ -253,7 +253,7 @@ describe("request body size limits", () => {
       });
 
       it("cancels an oversize chunked body early", async () => {
-        if (c.name.endsWith("/signout")) login("judge");
+        if (c.name.endsWith("/signout")) login();
         const { request, state } = chunkedRequest(c.url, sameOrigin());
         const response = await c.call(request);
         expect(state.emitted).toBeLessThan(OVERSIZE_BYTES);

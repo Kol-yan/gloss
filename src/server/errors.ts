@@ -1,22 +1,10 @@
 // Typed server errors. Route handlers map them to ApiError responses in
 // `src/server/http.ts`; none of them carries text meant for learners.
-import type { QuotaKind } from "@/shared/contracts";
 
 export class UnauthorizedError extends Error {
   constructor() {
     super("No valid session");
     this.name = "UnauthorizedError";
-  }
-}
-
-export class QuotaExceededError extends Error {
-  constructor(
-    readonly kind: QuotaKind,
-    readonly used: number,
-    readonly limit: number,
-  ) {
-    super(`Daily quota for ${kind} exceeded (${used}/${limit})`);
-    this.name = "QuotaExceededError";
   }
 }
 
@@ -27,11 +15,11 @@ export class RateLimitedError extends Error {
   }
 }
 
-// The instance-wide daily spend ceiling would be crossed.
-export class BudgetExhaustedError extends Error {
+// The call could cost more than its role allows. Nothing was sent.
+export class CostLimitError extends Error {
   constructor() {
-    super("Daily budget ceiling reached");
-    this.name = "BudgetExhaustedError";
+    super("Call exceeds the cost limit of its role");
+    this.name = "CostLimitError";
   }
 }
 

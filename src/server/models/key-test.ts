@@ -8,7 +8,7 @@ import type { AiKeyResult } from "@/shared/ai-settings";
 import type { KeyCheck } from "@/shared/contracts";
 import { isConnectionKey } from "@/shared/provider-key";
 import { getConfig } from "../config";
-import { AiDisabledError, BudgetExhaustedError, QuotaExceededError } from "../errors";
+import { AiDisabledError } from "../errors";
 import {
   ModelHttpError, ModelNoPrivateServiceError, ModelNotConfiguredError, ModelOutputError, ModelProviderPausedError,
   ModelQuotaError, ModelTimeoutError, ModelUnavailableError,
@@ -28,7 +28,6 @@ export const KEY_RATE_LIMIT_MESSAGE = "This provider is getting too many request
 export const KEY_FORMAT_MESSAGE = "This model does not answer in the format gloss needs.";
 export const KEY_NO_MODEL_MESSAGE = "This provider has no model gloss can test.";
 export const KEY_BYOK_REQUIRED_MESSAGE = "Switch to your provider keys to test this key.";
-export const KEY_BUDGET_MESSAGE = "The gloss model check is currently out of budget.";
 export const KEY_AI_DISABLED_MESSAGE = "AI checks are turned off right now.";
 const TEST_TIMEOUT_MS = 10_000;
 const MAX_CUSTOM_MODELS = 8;
@@ -179,7 +178,6 @@ export function keyCheckFailureMessage(error: unknown): string {
   if (error instanceof ModelNotConfiguredError) return KEY_MODEL_ACCESS_MESSAGE;
   if (error instanceof ModelTimeoutError) return KEY_PROVIDER_UNREACHABLE_MESSAGE;
   if (error instanceof AiDisabledError) return KEY_AI_DISABLED_MESSAGE;
-  if (error instanceof BudgetExhaustedError || error instanceof QuotaExceededError) return KEY_BUDGET_MESSAGE;
   return KEY_UNCHECKED_MESSAGE;
 }
 

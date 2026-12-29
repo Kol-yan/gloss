@@ -21,7 +21,7 @@ const zone = (name: string) => vi.stubEnv("TZ", name);
 beforeEach(() => {
   temp = createTempDb();
   const id = insertLearner(temp.db);
-  learner = { id, displayName: "Learner", quotaProfile: "local", fundingSource: "hosted" } as Learner;
+  learner = { id, displayName: "Learner", fundingSource: "hosted" } as Learner;
 });
 afterEach(() => {
   vi.unstubAllEnvs();

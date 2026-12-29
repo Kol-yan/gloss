@@ -2,40 +2,8 @@
 // this module (for example while Next collects route modules at build time)
 // never reads secrets and never throws.
 import { z } from "zod";
-import type { QuotaKind } from "@/shared/contracts";
 import { FAST_MODEL_DEFAULT } from "./models/prices";
 import { validateLocalAddress } from "./models/local-address";
-
-export const QUOTA_PROFILE_NAMES = ["guest", "local", "pilot", "judge", "owner"] as const;
-export type QuotaProfileName = (typeof QUOTA_PROFILE_NAMES)[number];
-export const QuotaProfileNameSchema = z.enum(QUOTA_PROFILE_NAMES);
-
-export type QuotaLimits = Record<QuotaKind, number>;
-
-// One round prepares at most eight words. A word usually takes three requests
-// (generation, its check, a translation) and up to seven when a candidate is
-// rejected, so this is the most one full round is expected to spend.
-export const PRACTICE_UNITS_PER_ROUND = 56;
-const TASKS_PER_ROUND = 8;
-const practiceRounds = (rounds: number) => rounds * PRACTICE_UNITS_PER_ROUND;
-
-// Daily per-learner limits. proofread/detect/evaluate/practice count
-// operations; asrSeconds counts seconds of audio. Checking the learner's
-// writing (detect) and preparing practice never use each other's allowance.
-export const QUOTA_PROFILES: Record<QuotaProfileName, QuotaLimits> = {
-  guest: { proofread: 30, detect: 30, evaluate: 3, practice: practiceRounds(2), asrSeconds: 300 },
-  // The local-only guest profile is available only on the operator's loopback
-  // server. Its open answers cover the same five rounds as its practice units:
-  // a round holds eight tasks, and any of them can ask for the learner's own words.
-  local: { proofread: 30, detect: 150, evaluate: 5 * TASKS_PER_ROUND, practice: practiceRounds(5), asrSeconds: 300 },
-  pilot: { proofread: 20, detect: 100, evaluate: 12, practice: practiceRounds(5), asrSeconds: 180 },
-  judge: { proofread: 30, detect: 30, evaluate: 30, practice: practiceRounds(5), asrSeconds: 300 },
-  owner: { proofread: 200, detect: 200, evaluate: 100, practice: practiceRounds(10), asrSeconds: 1800 },
-};
-
-export function quotaLimits(profile: QuotaProfileName): QuotaLimits {
-  return QUOTA_PROFILES[profile];
-}
 
 // `KEY=` in an env file means "unset", not "empty string".
 const blankAsUndefined = (value: unknown) =>
@@ -70,11 +38,7 @@ const EnvSchema = z.object({
   OPENROUTER_PROOFREAD_MODEL: optionalModelId,
   OPENROUTER_FAST_PRICE_IN_PER_M: optionalPrice,
   OPENROUTER_FAST_PRICE_OUT_PER_M: optionalPrice,
-  TELEGRAM_BOT_TOKEN: optionalText,
-  TELEGRAM_CHAT_ID: optionalText,
-  GUEST_DAILY_PRACTICE_SESSIONS: z.preprocess(blankAsUndefined, z.coerce.number().int().min(0).max(3).default(3)),
   MODEL_MAX_INPUT_CHARS: z.preprocess(blankAsUndefined, z.coerce.number().int().min(1).max(100_000).default(100_000)),
-  OWNER_FUNDED_UNTIL: z.preprocess(blankAsUndefined, z.iso.datetime({ offset: true }).optional()),
   AI_ENABLED: z.preprocess(blankAsUndefined, z.stringbool().default(true)),
   PRACTICE_GENERATION_TIER: z.preprocess(blankAsUndefined, z.enum(["fast", "smart"]).default("fast")),
   PRACTICE_GENERATION_MAX_COST_MICROS: z.preprocess(
@@ -85,11 +49,6 @@ const EnvSchema = z.object({
     blankAsUndefined,
     z.coerce.number().int().min(1).max(1_000_000).default(50_000),
   ),
-  DAILY_BUDGET_USD: z.preprocess(
-    blankAsUndefined,
-    z.coerce.number().finite().min(0).max(100_000).default(5),
-  ),
-  PERIOD_BUDGET_USD: z.preprocess(blankAsUndefined, z.coerce.number().finite().min(0).max(100_000).default(25)),
   GLOSSY_DATABASE_PATH: z.preprocess(
     blankAsUndefined,
     z.string().trim().default("./data/glossy.db"),
@@ -124,20 +83,12 @@ export interface AppConfig {
     fastPriceInUsdPerM?: number;
     fastPriceOutUsdPerM?: number;
   };
-  guestDailyPracticeSessions: number;
   modelMaxInputChars: number;
-  ownerFundedUntil?: string;
-  // Owner's existing Telegram bot; both values are needed to send an alert.
-  spendAlertTelegram?: { botToken: string; chatId: string };
   // Env-level kill switch. The runtime switch lives in the settings table.
   aiEnabled: boolean;
   practiceGenerationTier: "fast" | "smart";
   practiceGenerationMaxCostMicros: number;
   practiceOutputMaxCostMicros: number;
-  dailyBudgetUsd: number;
-  // Integer micro-dollars; the unit all budget arithmetic uses.
-  dailyBudgetMicros: number;
-  periodBudgetMicros: number;
   databasePath: string;
   // Base URL without a trailing slash.
   publicUrl: string;
@@ -216,19 +167,11 @@ export function loadConfig(env: Record<string, string | undefined>): AppConfig {
       fastPriceInUsdPerM: v.OPENROUTER_FAST_PRICE_IN_PER_M,
       fastPriceOutUsdPerM: v.OPENROUTER_FAST_PRICE_OUT_PER_M,
     },
-    guestDailyPracticeSessions: v.GUEST_DAILY_PRACTICE_SESSIONS,
     modelMaxInputChars: v.MODEL_MAX_INPUT_CHARS,
-    ownerFundedUntil: v.OWNER_FUNDED_UNTIL ? new Date(v.OWNER_FUNDED_UNTIL).toISOString() : undefined,
-    spendAlertTelegram: v.TELEGRAM_BOT_TOKEN && v.TELEGRAM_CHAT_ID
-      ? { botToken: v.TELEGRAM_BOT_TOKEN, chatId: v.TELEGRAM_CHAT_ID }
-      : undefined,
     aiEnabled: v.AI_ENABLED,
     practiceGenerationTier: v.PRACTICE_GENERATION_TIER,
     practiceGenerationMaxCostMicros: v.PRACTICE_GENERATION_MAX_COST_MICROS,
     practiceOutputMaxCostMicros: v.PRACTICE_OUTPUT_MAX_COST_MICROS,
-    dailyBudgetUsd: v.DAILY_BUDGET_USD,
-    dailyBudgetMicros: Math.round(v.DAILY_BUDGET_USD * 1_000_000),
-    periodBudgetMicros: Math.round(v.PERIOD_BUDGET_USD * 1_000_000),
     databasePath: v.GLOSSY_DATABASE_PATH,
     publicUrl: v.GLOSSY_PUBLIC_URL.replace(/\/+$/, ""),
     localSignIn: v.GLOSS_LOCAL_GUEST_ACCESS,

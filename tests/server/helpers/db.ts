@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
-import { loadConfig, type AppConfig, type QuotaProfileName } from "@/server/config";
+import { loadConfig, type AppConfig } from "@/server/config";
 import { openDatabase } from "@/server/db";
 import { newId } from "@/server/ids";
 
@@ -36,16 +36,16 @@ export function createTempDb(): TempDb {
 
 export function insertLearner(
   db: DatabaseSync,
-  profile: QuotaProfileName = "pilot",
   name = "Test learner",
 ): string {
   const id = newId();
+  // The one profile that every version of the schema accepts.
   db.prepare(
-    "INSERT INTO learners (id, display_name, quota_profile, created_at) VALUES (?, ?, ?, ?)",
-  ).run(id, name, profile, new Date().toISOString());
+    "INSERT INTO learners (id, display_name, quota_profile, created_at) VALUES (?, ?, 'pilot', ?)",
+  ).run(id, name, new Date().toISOString());
   return id;
 }
 
 export function testConfig(overrides: Record<string, string> = {}): AppConfig {
-  return loadConfig({ DAILY_BUDGET_USD: "5", AI_ENABLED: "true", ...overrides });
+  return loadConfig({ AI_ENABLED: "true", ...overrides });
 }

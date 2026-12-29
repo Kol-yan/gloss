@@ -64,7 +64,7 @@ const DAY = 86_400_000;
 const SEED = 20261105;
 const mockOpenRouterKey = ["sk", "or", "v1", "abcdefghijklmnop"].join("-");
 const config = loadConfig({ AI_ENABLED: "true", GLOSSY_MODEL_MOCK: "true", META_API_KEY: "placeholder",
-  OPENROUTER_API_KEY: mockOpenRouterKey, DAILY_BUDGET_USD: "1000", PERIOD_BUDGET_USD: "1000" });
+  OPENROUTER_API_KEY: mockOpenRouterKey });
 const probabilities = {
   learning: [0.68, 0.50, 0.43, 0.28],
   ready: [0.94, 0.86, 0.76, 0.61],
@@ -130,11 +130,11 @@ function count(values: string[]) {
   for (const value of values) counts[value] = (counts[value] ?? 0) + 1;
   return counts;
 }
-function newLearner(db: DatabaseSync, persona: Persona, quotaProfile: "pilot" | "owner" = "pilot"): Learner {
+function newLearner(db: DatabaseSync, persona: Persona): Learner {
   const id = newId();
-  db.prepare("INSERT INTO learners (id, display_name, quota_profile, created_at) VALUES (?, ?, ?, ?)")
-    .run(id, persona.id, quotaProfile, START.toISOString());
-  return { id, displayName: persona.id, quotaProfile };
+  db.prepare("INSERT INTO learners (id, display_name, quota_profile, created_at) VALUES (?, ?, 'local', ?)")
+    .run(id, persona.id, START.toISOString());
+  return { id, displayName: persona.id };
 }
 function addSaved(db: DatabaseSync, learnerId: string, text: string, familiar: boolean) {
   const runId = newId(), suggestionId = newId(), expressionId = newId();
@@ -162,8 +162,8 @@ function initialAnswer(entry: StarterEntry, persona: Persona, random: () => numb
   if (draw < weights[0] + weights[1] + weights[2]) return "not_sure";
   return "new";
 }
-function setup(db: DatabaseSync, persona: Persona, seed = SEED, quotaProfile: "pilot" | "owner" = "pilot") {
-  const learner = newLearner(db, persona, quotaProfile);
+function setup(db: DatabaseSync, persona: Persona, seed = SEED) {
+  const learner = newLearner(db, persona);
   recordChosenLevel(learner.id, persona.level, { db, now: START });
   const round = pickWordCheckEntries(learner.id, { db, now: START });
   const random = rng(seed ^ 0xABCDEF);
@@ -202,7 +202,7 @@ async function run(persona: Persona, scenario = "baseline", mode: "quality" | "f
     // The 30-session same-day stress control is meant to exercise the
     // scheduler beyond the hosted pilot evaluation cap. Keep production
     // quotas intact while using the existing owner fixture for mock checks.
-    const { learner, onboarding } = setup(db, persona, seed, sameDay ? "owner" : "pilot");
+    const { learner, onboarding } = setup(db, persona, seed);
     if (profileOverride) recordChosenLevel(learner.id, profileOverride.level, { db, now: START });
     const runOnboarding = { ...onboarding, chosenLevel: profileOverride?.level ?? persona.level,
       measuredLevel: learnerLevel(learner.id, db) };

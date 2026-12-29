@@ -2,7 +2,7 @@ import type { DatabaseSync } from "node:sqlite";
 import type { ModelRequestClient } from "../usage/request-telemetry";
 import { hashToken } from "../auth/tokens";
 import { getSessionCookieName, type Learner } from "../auth/sessions";
-import { getBudgetStatus, getQuotaUsage, isAiEnabled, markUnknown, reserve, settle, settleUnbilled } from "../budget";
+import { isAiEnabled, markUnknown, reserve, settle, settleUnbilled } from "../budget";
 import {
   billsConnectionTime,
   claimSpeechStreamDispatch,
@@ -15,11 +15,9 @@ import { getDb } from "../db";
 import type { DictationEditingResponse } from "@/shared/contracts";
 import {
   AiDisabledError,
-  BudgetExhaustedError,
   ConflictError,
   InvalidRequestError,
   NotFoundError,
-  QuotaExceededError,
   RateLimitedError,
   UnauthorizedError,
 } from "../errors";
@@ -242,9 +240,7 @@ export async function startSpeechStream(
   const capturedTextEpoch = textEpoch(learner.id, db);
   const learnerFunding = fundingSource(learner.id, db);
   if (learnerFunding === "hosted" && !config.meta.apiKey && !config.modelMock) throw new AiDisabledError();
-  const budget = getBudgetStatus({ db, now, config });
-  if (!budget.switchOn) throw new AiDisabledError();
-  if (learnerFunding === "hosted" && budget.expired) throw new BudgetExhaustedError();
+  if (!isAiEnabled({ db, config })) throw new AiDisabledError();
 
   const selection: SpeechStreamProviderSelection = learnerFunding === "hosted"
     ? { provider: "meta", model: SPEECH_STREAM_MODEL, credential: config.meta.apiKey ?? "" }
@@ -252,10 +248,7 @@ export async function startSpeechStream(
       throw new SpeechStreamHttpError("batch_transcription_required", 409);
     })();
 
-  const quota = getQuotaUsage(learner, { db, now, config }).asrSeconds;
-  const remaining = Math.max(0, quota.limit - quota.used);
-  const maxDurationSeconds = Math.min(input.maxDurationSeconds, remaining);
-  if (maxDurationSeconds < 1) throw new QuotaExceededError("asrSeconds", quota.used, quota.limit);
+  const maxDurationSeconds = input.maxDurationSeconds;
   if (!reserveRegistrySlot(registry)) throw new SpeechStreamHttpError("rate_limited", 429);
 
   const sessionId = newId();
@@ -433,17 +426,9 @@ export async function acceptSpeechStreamAudio(
     await state.connection.sendAudio(frame);
   } catch (error) {
     if (error instanceof SpeechStreamHttpError) throw error;
-    if (error instanceof QuotaExceededError) {
-      await failStream(state, "quota_exceeded");
-      throw new SpeechStreamHttpError("quota_exceeded", 429);
-    }
     if (error instanceof AiDisabledError) {
       await failStream(state, "ai_disabled");
       throw new SpeechStreamHttpError("ai_disabled", 503);
-    }
-    if (error instanceof BudgetExhaustedError) {
-      await failStream(state, "budget_exhausted");
-      throw new SpeechStreamHttpError("budget_exhausted", 503);
     }
     if (error instanceof RateLimitedError) {
       await failStream(state, "rate_limited");
@@ -633,22 +618,14 @@ export function sweepSpeechStreamSessions(): void {
 
 async function ensureAudioCoverage(state: StreamState, projectedSeconds: number): Promise<void> {
   assertStreamCanContinue(state);
-  const learner = {
-    id: state.learnerId,
-    displayName: "",
-    quotaProfile: quotaProfileFor(state),
-  } satisfies Learner;
   const now = new Date();
-  const usage = getQuotaUsage(learner, { db: state.db, now, config: state.config }).asrSeconds;
-  let available = Math.max(0, usage.limit - usage.used);
 
   while (projectedSeconds > state.reservedSeconds) {
     const units = Math.min(
       RESERVATION_CHUNK_SECONDS,
       state.maxDurationSeconds - state.reservedSeconds,
-      available,
     );
-    if (units < 1) throw new QuotaExceededError("asrSeconds", usage.used, usage.limit);
+    if (units < 1) throw new ConflictError();
 
     const blockIndex = state.reservations.length;
     const reservation = reserve({
@@ -670,7 +647,6 @@ async function ensureAudioCoverage(state: StreamState, projectedSeconds: number)
     state.connection.extendCoverage(claim);
     state.reservations.push({ id: reservation.id, status: reservation.status, maxCostMicros: reservation.maxCostMicros });
     state.reservedSeconds += units;
-    available -= units;
   }
 }
 
@@ -686,13 +662,6 @@ function assertStreamCanContinue(state: StreamState): void {
   if (fundingSource(state.learnerId, state.db) !== state.fundingSource) {
     void failStream(state, "batch_transcription_required", true);
     throw new SpeechStreamHttpError("batch_transcription_required", 409);
-  }
-  if (state.fundingSource === "hosted") {
-    const status = getBudgetStatus({ db: state.db, now: new Date(), config: state.config });
-    if (status.expired) {
-      void failStream(state, "budget_exhausted", true);
-      throw new SpeechStreamHttpError("budget_exhausted", 503);
-    }
   }
 }
 
@@ -1197,14 +1166,6 @@ function bytesPerSecond(encoding: SpeechStreamAudioEncoding): number {
 
 function streamRequestId(sessionId: string, block: number): string {
   return `speech-stream:${sessionId}:block:${block}`;
-}
-
-function quotaProfileFor(state: StreamState): Learner["quotaProfile"] {
-  const row = state.db.prepare("SELECT quota_profile FROM learners WHERE id = ?").get(state.learnerId);
-  const profile = row?.quota_profile;
-  return profile === "guest" || profile === "pilot" || profile === "judge" || profile === "owner"
-    ? profile
-    : "guest";
 }
 
 function removeState(registry: StreamRegistry, state: StreamState): void {

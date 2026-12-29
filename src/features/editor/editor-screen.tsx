@@ -75,8 +75,6 @@ export type EditorScreenProps = {
   // Must be ranges into initialText; anything that does not fit is dropped.
   initialSuggestions?: Suggestion[];
   // Checks left today; null when unknown. A number reported by a check wins over this.
-  checksLeft?: number | null;
-  unlimitedChecks?: boolean;
   providerPause?: ProviderPause | null;
   localModelNote?: string | null;
   // False when the server says cloud checking is off today. Local checks still work.
@@ -138,8 +136,6 @@ export function EditorScreen({
   initialText = "",
   draftOwner = null,
   initialSuggestions = [],
-  checksLeft: checksLeftProp = null,
-  unlimitedChecks = false,
   providerPause = null,
   localModelNote = null,
   aiAvailable = true,
@@ -174,9 +170,6 @@ export function EditorScreen({
   const [held, dispatch] = useReducer(editorReducer, undefined, () => createDoc(initialText, initialSuggestions));
   const [activeId, setActiveId] = useState<string | null>(null);
   const [status, setStatus] = useState<CheckStatus>(initialCheckStatus);
-  // Set by a finished check; until then the number from the page is used.
-  const [reportedChecksLeft, setReportedChecksLeft] = useState<number | null>(null);
-  const checksLeft = unlimitedChecks ? null : reportedChecksLeft ?? checksLeftProp;
   const [checkedClean, setCheckedClean] = useState(false);
   const [sheetOpen, setSheetOpen] = useState(false);
   const railRef = useRef<HTMLElement>(null);
@@ -294,16 +287,12 @@ export function EditorScreen({
   });
 
   // Stage 1: the detector looks at changed sentences after a typing pause.
-  // Funding changes clear a previous hosted quota stop without discarding the draft.
   // The privacy gate holds every occurrence it has not authorized: without a
   // textIntent (gallery, previews) the detector sends nothing at all.
-  const { detector } = useMemo(() => ({
-    unlimitedChecks,
-    detector: new SentenceDetector({
-      pauseMs: detectPauseMs,
-      isAllowed: textIntent ? (key, text) => textIntent.isAllowed(key, text) : () => false,
-    }),
-  }), [detectPauseMs, unlimitedChecks, textIntent]);
+  const detector = useMemo(() => new SentenceDetector({
+    pauseMs: detectPauseMs,
+    isAllowed: textIntent ? (key, text) => textIntent.isAllowed(key, text) : () => false,
+  }), [detectPauseMs, textIntent]);
   useEffect(() => {
     detector.setDetect(detectSentences);
   }, [detector, detectSentences]);
@@ -876,18 +865,6 @@ export function EditorScreen({
     setActiveTab(tabForSuggestion(target));
   };
 
-  // Prefer the server's number; otherwise count down locally.
-  const noteChecksUsed = useCallback(
-    (reported: number | undefined) => {
-      setReportedChecksLeft((current) => {
-        if (reported !== undefined) return reported;
-        const known = current ?? checksLeftProp;
-        return known === null ? null : Math.max(0, known - 1);
-      });
-    },
-    [checksLeftProp],
-  );
-
   const autoCheck = useAutoCheck({
     enabled: autoCheckEnabled,
     getText: () => docRef.current.text,
@@ -897,7 +874,6 @@ export function EditorScreen({
       if (remoteIds) for (const [local, remote] of remoteIds) remoteIdsRef.current.set(local, remote);
       if (docRef.current.text === text) dispatch({ type: "receive", source: "ai", forText: text, suggestions: withoutOwnWords(suggestions) });
     },
-    onChecksLeft: (n) => { if (n !== undefined) noteChecksUsed(n); },
     onFailure: (reason) => { setStatus(reason === "quota" ? "quota" : reason === "unavailable" ? "unavailable" : "failed"); },
     resolveAllowed,
     sendMemory,
@@ -946,10 +922,6 @@ export function EditorScreen({
         setJob(flag.id, "unavailable");
         return;
       }
-      if (checksLeft !== null && checksLeft <= 0) {
-        setJob(flag.id, "quota");
-        return;
-      }
       setJob(flag.id, "analyzing");
       let outcome: ProofreadOutcome;
       try {
@@ -976,7 +948,6 @@ export function EditorScreen({
         return;
       }
       setJob(flag.id, null);
-      noteChecksUsed(outcome.checksLeft);
       // Whatever came back, this sentence has been looked at.
       detector.markHandled(flag.id);
 
@@ -992,7 +963,7 @@ export function EditorScreen({
         return;
       }
     },
-    [checksLeft, detector, noteChecksUsed, setJob, showNotice, textIntent],
+    [detector, setJob, showNotice, textIntent],
   );
 
   const dismissFlag = (id: string) => {
@@ -1122,7 +1093,6 @@ export function EditorScreen({
       }
       setStatus("idle");
       setCheckedClean(!selection && found.length === 0);
-      noteChecksUsed(outcome.checksLeft);
       // The whole text was just looked at; sentence badges for it would repeat that.
       for (const flag of detector.flagsFor(document, holdRanges, localRanges)) {
         if (!selection || (flag.start >= selection.start && flag.end <= selection.end)) detector.markHandled(flag.id);
@@ -1133,8 +1103,7 @@ export function EditorScreen({
   };
 
   // Without a cloud checker wired in, the button explains instead of pretending.
-  let effectiveStatus: CheckStatus = (checkWithAi || checkSentences) && aiAvailable ? (unlimitedChecks && status === "quota" ? "idle" : status) : "unavailable";
-  if (effectiveStatus === "idle" && checksLeft !== null && checksLeft <= 0) effectiveStatus = "quota";
+  let effectiveStatus: CheckStatus = (checkWithAi || checkSentences) && aiAvailable ? status : "unavailable";
   if (autoCheck.checking && effectiveStatus === "idle") effectiveStatus = "pending";
 
   const textIsEmpty = doc.text.trim() === "";
@@ -1230,7 +1199,6 @@ export function EditorScreen({
           ) : null}
           <CheckBar
             status={effectiveStatus}
-            checksLeft={checksLeft}
             textIsEmpty={textIsEmpty}
             length={doc.text.length}
             suggestionCount={doc.suggestions.length + flags.length + independent.length}

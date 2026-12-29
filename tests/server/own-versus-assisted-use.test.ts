@@ -33,7 +33,7 @@ const DAY_THREE = new Date("2026-11-09T09:00:00.000Z");
 const LATER = new Date("2026-11-12T09:00:00.000Z");
 
 function learnerRow(id: string): Learner {
-  return { id, displayName: "Learner", quotaProfile: "pilot" };
+  return { id, displayName: "Learner" };
 }
 
 function setup() {

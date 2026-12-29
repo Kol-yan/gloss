@@ -339,17 +339,16 @@ describe("mandatory provider budget transport", () => {
     }
   });
 
-  it("rechecks the owner funding expiry against wall clock at send time", async () => {
-    const expiry = new Date("2026-11-04T12:00:00.000Z");
-    const expiringConfig = loadConfig({ META_API_KEY: "meta-test-key", OWNER_FUNDED_UNTIL: expiry.toISOString() });
+  it("sends a call that was reserved just before midnight", async () => {
+    const midnight = new Date("2026-11-04T00:00:00.000Z");
+    const hosted = loadConfig({ META_API_KEY: "meta-test-key" });
     vi.useFakeTimers({ toFake: ["Date"] });
-    vi.setSystemTime(new Date(expiry.getTime() - 1));
-    const fixture = createBudgetedModelFixture(input, expiringConfig, { now: new Date(expiry.getTime() - 1) });
+    vi.setSystemTime(new Date(midnight.getTime() - 1));
+    const fixture = createBudgetedModelFixture(input, hosted, { now: new Date(midnight.getTime() - 1) });
     try {
-      vi.setSystemTime(expiry);
-      await expect(fixture.run(() => metaChat(input, { config: expiringConfig })))
-        .rejects.toMatchObject({ name: "BudgetExhaustedError" });
-      expect(fetchMock).not.toHaveBeenCalled();
+      vi.setSystemTime(midnight);
+      await fixture.run(() => metaChat(input, { config: hosted })).catch(() => undefined);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
     } finally {
       fixture.cleanup();
     }

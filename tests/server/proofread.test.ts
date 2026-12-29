@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { ApiError, ProofreadResponse, SuggestionDecisionResponse } from "@/shared/contracts";
+import { ApiError, ProofreadResponse, SuggestionDecisionResponse, NO_QUOTA } from "@/shared/contracts";
 import plainExpressionResponse from "../fixtures/proofread-plain-expression-response.json";
 
 // Handlers run outside a Next request here; only the cookie reader is
@@ -21,7 +21,7 @@ import { POST as proofreadRoute } from "@/app/api/proofread/route";
 import { POST as decisionRoute } from "@/app/api/suggestions/[id]/route";
 import { createByokSession } from "@/server/auth/byok";
 import { createLocalSession } from "@/server/auth/local-session";
-import { getBudgetStatus, reserve, setAiEnabled } from "@/server/budget";
+import { setAiEnabled } from "@/server/budget";
 import { loadConfig } from "@/server/config";
 import { closeDb, getDb } from "@/server/db";
 import { errorResponse } from "@/server/http";
@@ -40,7 +40,6 @@ const ENV = {
   META_TEXT_MODEL: "muse-spark-1.3",
   OPENROUTER_API_KEY: OWNER_KEY,
   OPENROUTER_FAST_MODEL: "openai/gpt-oss-120b",
-  DAILY_BUDGET_USD: "5",
   AI_ENABLED: "true",
 };
 const OPTIONAL_ENV = ["OPENROUTER_PROOFREAD_MODEL", "OPENROUTER_FAST_PRICE_IN_PER_M", "OPENROUTER_FAST_PRICE_OUT_PER_M"];
@@ -73,9 +72,8 @@ afterEach(() => vi.unstubAllGlobals());
 
 // --- helpers -----------------------------------------------------------
 
-function login(profile: "pilot" | "judge" | "owner" = "judge") {
+function login() {
   const created = createLocalSession();
-  getDb().prepare("UPDATE learners SET quota_profile = ? WHERE id = ?").run(profile, created.learner.id);
   sessionCookie = created.sessionToken;
   return created;
 }
@@ -294,22 +292,14 @@ describe("POST /api/proofread", () => {
     expect(body.suggestions[0].start).toBe(text.indexOf("has"));
   });
 
-  it("returns the proofread quota after the call, also on replay", async () => {
-    login("pilot");
+  it("answers that there is no quota, which installed clients still read", async () => {
+    login();
     fetchMock.mockResolvedValueOnce(modelReply([]));
     const id = requestId();
-    const first = ProofreadResponse.parse(await json(await post({ requestId: id, text: "All good." })));
-    expect(first.quota).toEqual({ used: 1, limit: 20 });
-
-    // A second, different check uses another unit; replaying the first shows the current state.
-    fetchMock.mockResolvedValueOnce(modelReply([]));
-    const second = ProofreadResponse.parse(
-      await json(await post({ requestId: requestId(), text: "Another text." })),
-    );
-    expect(second.quota).toEqual({ used: 2, limit: 20 });
-    const replay = ProofreadResponse.parse(await json(await post({ requestId: id, text: "All good." })));
-    expect(replay.quota).toEqual({ used: 2, limit: 20 });
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    for (let i = 0; i < 2; i++) {
+      expect(ProofreadResponse.parse(await json(await post({ requestId: id, text: "All good." }))).quota).toEqual(NO_QUOTA);
+    }
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   it("keeps a meaning for expression edits only, at most three, and stores it", async () => {
@@ -465,7 +455,6 @@ describe("POST /api/proofread", () => {
 
   it("keeps the reservation bound when the provider reports zero cost", async () => {
     login();
-    const before = getBudgetStatus().spentMicros;
     const id = requestId();
     fetchMock.mockResolvedValueOnce(modelReply([], [], {
       prompt_tokens: 1000,
@@ -479,7 +468,6 @@ describe("POST /api/proofread", () => {
     const run = runFor(id) as { settled_cost_micros: number };
     expect(reservation.actual_cost_micros).toBe(reservation.max_cost_micros);
     expect(run.settled_cost_micros).toBe(reservation.max_cost_micros);
-    expect(getBudgetStatus().spentMicros).toBe(before + reservation.max_cost_micros);
   });
 
   it("reserves a cost upper bound before the call and retains the full bound without a reported cost", async () => {
@@ -632,7 +620,6 @@ describe("POST /api/proofread", () => {
 
   it("keeps an unknown outcome counted when the call times out or the connection drops", async () => {
     login();
-    const before = getBudgetStatus().spentMicros;
     fetchMock.mockRejectedValueOnce(new DOMException("The operation timed out", "TimeoutError"));
     const id = requestId();
     const response = await post({ requestId: id, text: "Some text to check." });
@@ -642,8 +629,6 @@ describe("POST /api/proofread", () => {
     const reservation = reservationFor(id) as Record<string, number | string | null>;
     expect(reservation).toMatchObject({ status: "unknown", actual_cost_micros: null });
     expect(runFor(id)).toMatchObject({ status: "unknown" });
-    // The reservation still counts at its full upper bound.
-    expect(getBudgetStatus().spentMicros).toBe(before + Number(reservation.max_cost_micros));
   });
 
   it("holds the cost as unknown when the provider answers with a server error", async () => {
@@ -662,12 +647,10 @@ describe("POST /api/proofread", () => {
 
   it("costs nothing when the provider refuses the request", async () => {
     login();
-    const { spentMicros, heldMicros } = getBudgetStatus();
     fetchMock.mockResolvedValueOnce(new Response("refused", { status: 400 }));
     const id = requestId();
     await post({ requestId: id, text: "Some text to check." });
     expect(reservationFor(id)).toMatchObject({ status: "settled", actual_cost_micros: 0 });
-    expect(getBudgetStatus()).toMatchObject({ spentMicros, heldMicros });
   });
 
   it("settles at the reported usage when the output is not valid JSON", async () => {
@@ -741,28 +724,6 @@ describe("POST /api/proofread", () => {
     const reservation = reservationFor(id) as Record<string, number | string>;
     expect(reservation.status).toBe("settled");
     expect(reservation.actual_cost_micros).toBe(reservation.max_cost_micros);
-  });
-
-  it("answers 429 without a model call when the daily quota is used up", async () => {
-    const { learner } = login("pilot");
-    for (let i = 0; i < 20; i++) {
-      reserve({ learnerId: learner.id, kind: "proofread", requestId: `pre-${i}`, units: 1, maxCostMicros: 1 });
-    }
-    const id = requestId();
-    const response = await post({ requestId: id, text: "One more check." });
-    expect(response.status).toBe(429);
-    expect(ApiError.parse(await json(response)).error.code).toBe("quota_exceeded");
-    expect(fetchMock).not.toHaveBeenCalled();
-    expect(runFor(id)).toBeUndefined();
-  });
-
-  it("answers budget_exhausted when the daily ceiling cannot cover the call", async () => {
-    login();
-    process.env.DAILY_BUDGET_USD = "0.001";
-    const response = await post({ requestId: requestId(), text: "A short text." });
-    expect(response.status).toBe(503);
-    expect(ApiError.parse(await json(response)).error.code).toBe("budget_exhausted");
-    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it("answers ai_disabled without a call when the kill switch is off", async () => {
@@ -869,8 +830,8 @@ describe("POST /api/proofread", () => {
 });
 
 describe("POST /api/suggestions/[id]", () => {
-  async function suggestionFor(learnerProfile: "pilot" | "judge" = "judge") {
-    login(learnerProfile);
+  async function suggestionFor() {
+    login();
     fetchMock.mockResolvedValueOnce(modelReply([fix(0, "I have a dog.")]));
     const body = ProofreadResponse.parse(
       await json(await post({ requestId: requestId(), text: "I has a dog." })),

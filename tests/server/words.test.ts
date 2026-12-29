@@ -112,7 +112,7 @@ function cacheTranslation(learnerId: string, word: string, meaning: string, tran
 
 describe("GET /api/words", () => {
   it("combines saved expressions with word check progress", async () => {
-    const learner = login("pilot").learner.id;
+    const learner = login().learner.id;
     seedExpression(learner, { text: "resolve", meaning: "to find a solution" });
     const round = pickWordCheckEntries(learner, { db: db(), now: NOW });
     const [edge] = round.entries;
@@ -141,7 +141,7 @@ describe("GET /api/words", () => {
   });
 
   it("shows each word once, preferring the saved expression", async () => {
-    const learner = login("pilot").learner.id;
+    const learner = login().learner.id;
     const round = pickWordCheckEntries(learner, { db: db(), now: NOW });
     const [target] = round.entries;
     recordWordCheckAnswers(learner, [{ id: target.id, answer: "new" }], { db: db(), now: NOW });
@@ -163,7 +163,7 @@ describe("GET /api/words", () => {
   });
 
   it("returns a cached language-specific practice translation and example", async () => {
-    const learner = login("pilot").learner.id;
+    const learner = login().learner.id;
     const saved = seedExpression(learner, { text: "custom expression", meaning: "a stored meaning" });
     const createdAt = NOW.toISOString();
     db().prepare(`INSERT INTO word_progress
@@ -190,7 +190,7 @@ describe("GET /api/words", () => {
   });
 
   it("finds a saved translation when the engine word has a different ID", async () => {
-    const learner = login("pilot").learner.id;
+    const learner = login().learner.id;
     const phrase = "translation test phrase";
     const { saved, engineWordId } = seedSavedPracticeDetailsWithDistinctEngineId(learner, phrase);
     cacheTranslation(learner, phrase, "a stored meaning", "significado compartido");
@@ -202,7 +202,7 @@ describe("GET /api/words", () => {
   });
 
   it("does not expose legacy translations before a learner chooses a language", async () => {
-    const learner = login("pilot").learner.id;
+    const learner = login().learner.id;
     const { saved } = seedSavedPracticeDetailsWithDistinctEngineId(learner, "legacy translated phrase");
     const body = WordsResponse.parse(await (await get()).json());
     const word = body.words.find((entry) => entry.expression.id === saved.expressionId);
@@ -210,7 +210,7 @@ describe("GET /api/words", () => {
   });
 
   it.each(["en", "none"])("does not return a cached translation when the learner chooses %s", async (language) => {
-    const learner = login("pilot").learner.id;
+    const learner = login().learner.id;
     const { saved } = seedSavedPracticeDetailsWithDistinctEngineId(learner, `hidden translation ${language}`);
     cacheTranslation(learner, `hidden translation ${language}`, "a stored meaning", "significado guardado");
     db().prepare("UPDATE learners SET translation_language = ? WHERE id = ?").run(language, learner);
@@ -220,7 +220,7 @@ describe("GET /api/words", () => {
   });
 
   it("finds a saved example when the engine word has a different ID", async () => {
-    const learner = login("pilot").learner.id;
+    const learner = login().learner.id;
     const { saved, engineWordId } = seedSavedPracticeDetailsWithDistinctEngineId(learner, "example test phrase");
 
     expect(engineWordId).not.toBe(saved.expressionId);
@@ -230,7 +230,7 @@ describe("GET /api/words", () => {
   });
 
   it("does not expose saved examples carrying an internal variation marker", async () => {
-    const learner = login("pilot").learner.id;
+    const learner = login().learner.id;
     const { engineWordId } = seedSavedPracticeDetailsWithDistinctEngineId(learner, "custom marker phrase");
     db().prepare("UPDATE practice_exercise_pool SET example = ? WHERE learner_id = ? AND expression_id = ?")
       .run("We used custom marker phrase in a short update for batch abcdef12.", learner, engineWordId);
@@ -241,7 +241,7 @@ describe("GET /api/words", () => {
   });
 
   it("returns stored word details, keeps distinct engine identity and isolates learners", async () => {
-    const first = login("pilot").learner.id;
+    const first = login().learner.id;
     const phrase = "detail test phrase";
     const { saved, engineWordId } = seedSavedPracticeDetailsWithDistinctEngineId(first, phrase);
     expect(engineWordId).not.toBe(saved.expressionId);
@@ -262,7 +262,7 @@ describe("GET /api/words", () => {
       );
     const firstCookie = session.cookie;
 
-    const second = login("pilot").learner.id;
+    const second = login().learner.id;
     expect(second).not.toBe(first);
     seedExpression(second, { text: phrase, meaning: "other meaning" });
 
@@ -288,7 +288,7 @@ describe("GET /api/words", () => {
   });
 
   it("falls back to curated starter details when the engine stored none", async () => {
-    const learner = login("pilot").learner.id;
+    const learner = login().learner.id;
     seedProgress(learner, { text: "resolve" });
     const starter = starterSet().byText.get(normalizeWord("resolve"));
     expect(starter).toBeTruthy();
@@ -304,7 +304,7 @@ describe("GET /api/words", () => {
   });
 
   it("never invents active for a saved word the learner already uses", async () => {
-    const learner = login("pilot").learner.id;
+    const learner = login().learner.id;
     const seeded = seedExpression(learner, { text: "chat", meaning: "to talk" });
     db().prepare("UPDATE expressions SET familiarity = 'used' WHERE id = ?").run(seeded.expressionId);
 
@@ -314,7 +314,7 @@ describe("GET /api/words", () => {
   });
 
   it("keeps hidden words out of My words", async () => {
-    const learner = login("pilot").learner.id;
+    const learner = login().learner.id;
     seedExpression(learner, { text: "visible", meaning: "seen" });
     seedProgress(learner, { text: "buried", status: "hidden" });
     // A saved word the learner hid stays hidden even though the saved
@@ -338,7 +338,7 @@ describe("GET /api/words", () => {
   });
 
   it("searches by meaning and sorts or filters the learner's words", async () => {
-    const learner = login("pilot").learner.id;
+    const learner = login().learner.id;
     seedExpression(learner, { text: "zebra", meaning: "an alpha animal" });
     seedExpression(learner, { text: "alpha", meaning: "a first option" });
     seedProgress(learner, { text: "ready item", status: "ready" });
@@ -358,13 +358,13 @@ describe("GET /api/words", () => {
   });
 
   it("rejects unknown word-list query values", async () => {
-    login("pilot");
+    login();
     expect((await get("?sort=unknown")).status).toBe(400);
     expect((await get("?status=all")).status).toBe(400);
   });
 
   it("isolates learners and never mutates on read", async () => {
-    const learner = login("pilot").learner.id;
+    const learner = login().learner.id;
     seedExpression(learner, { text: "resolve", meaning: "to find a solution" });
     seedProgress(learner, { text: "starter word" });
     const before = rowCounts(learner);
@@ -373,14 +373,14 @@ describe("GET /api/words", () => {
     expect(body.words).toHaveLength(2);
     expect(rowCounts(learner)).toEqual(before);
 
-    const other = login("pilot").learner.id;
+    const other = login().learner.id;
     const alone = WordsResponse.parse(await (await get()).json());
     expect(alone.words).toHaveLength(0);
     expect(rowCounts(other)).toEqual({ progress: 0, expressions: 0 });
   });
 
   it("shows accepted spaced independent uses, not raw journal events", async () => {
-    const learner = login("pilot").learner.id;
+    const learner = login().learner.id;
     const saved = seedExpression(learner, { text: "resolve", meaning: "to find a solution" });
     seedUse(learner, saved.expressionId, "independent_writing", "doc-1", RECENT);
     // The same day and one day short of the gap do not count.
@@ -393,7 +393,7 @@ describe("GET /api/words", () => {
   });
 
   it("counts speech and writing once per document and shares the word identity", async () => {
-    const learner = login("pilot").learner.id;
+    const learner = login().learner.id;
     const saved = seedExpression(learner, { text: "resolve", meaning: "to find a solution" });
     seedUse(learner, saved.expressionId, "independent_writing", "doc-1", RECENT);
     seedUse(learner, saved.expressionId, "independent_speaking", "speech:one", RECENT);
@@ -407,7 +407,7 @@ describe("GET /api/words", () => {
   });
 
   it("caps progress at the two accepted uses even after more spaced use", async () => {
-    const learner = login("pilot").learner.id;
+    const learner = login().learner.id;
     const saved = seedExpression(learner, { text: "resolve", meaning: "to find a solution" });
     for (let index = 0; index < 4; index += 1) {
       seedUse(learner, saved.expressionId, "independent_writing", `doc-${index}`, RECENT + index * 3 * DAY_MS);
@@ -418,7 +418,7 @@ describe("GET /api/words", () => {
   });
 
   it("ignores an unreadable journal timestamp instead of failing the list", async () => {
-    const learner = login("pilot").learner.id;
+    const learner = login().learner.id;
     const saved = seedExpression(learner, { text: "resolve", meaning: "to find a solution" });
     db().prepare(
       `INSERT INTO evidence_events
@@ -432,7 +432,7 @@ describe("GET /api/words", () => {
   });
 
   it("does not let practice attempts or hidden words create active progress", async () => {
-    const learner = login("pilot").learner.id;
+    const learner = login().learner.id;
     const saved = seedExpression(learner, { text: "resolve", meaning: "to find a solution" });
     db().prepare(
       `INSERT INTO evidence_events (id, learner_id, expression_id, kind, verdict, created_at)
@@ -446,7 +446,7 @@ describe("GET /api/words", () => {
   });
 
   it("requires a session", async () => {
-    login("pilot");
+    login();
     session.cookie = undefined;
     expect((await get()).status).toBe(401);
   });
@@ -467,7 +467,7 @@ function progressRow(learnerId: string, expressionId: string) {
 
 describe("word frequency label", () => {
   it("maps the stored bands to three plain labels", async () => {
-    const learner = login("pilot").learner.id;
+    const learner = login().learner.id;
     for (const [text, band] of [["alpha word", "core"], ["beta word", "common"], ["gamma word", "uncommon"], ["delta word", "rare"]] as const) {
       seedProgress(learner, { text });
       db().prepare("UPDATE word_progress SET band = ? WHERE learner_id = ? AND normalized = ?")
@@ -484,7 +484,7 @@ describe("word frequency label", () => {
 
 describe("POST /api/words/{id}", () => {
   it("marks a word as known, hides it, and brings it back to learning", async () => {
-    const learner = login("pilot").learner.id;
+    const learner = login().learner.id;
     seedProgress(learner, { text: "steady pace" });
     const id = (await (await get()).json() as { words: Array<{ expression: { id: string } }> }).words[0].expression.id;
 
@@ -507,7 +507,7 @@ describe("POST /api/words/{id}", () => {
   });
 
   it("keeps a manual move when progress is rebuilt from the journal", async () => {
-    const learner = login("pilot").learner.id;
+    const learner = login().learner.id;
     seedProgress(learner, { text: "steady pace" });
     const id = (await (await get()).json() as { words: Array<{ expression: { id: string } }> }).words[0].expression.id;
     await move(id, "hidden");
@@ -517,7 +517,7 @@ describe("POST /api/words/{id}", () => {
   });
 
   it("never moves an active word and rejects Active as a target", async () => {
-    const learner = login("pilot").learner.id;
+    const learner = login().learner.id;
     const saved = seedExpression(learner, { text: "resolve", meaning: "to find a solution" });
     seedUse(learner, saved.expressionId, "independent_writing", "doc-1", RECENT);
     seedUse(learner, saved.expressionId, "independent_writing", "doc-2", RECENT + 3 * DAY_MS);
@@ -529,10 +529,10 @@ describe("POST /api/words/{id}", () => {
   });
 
   it("only moves the signed-in learner's own words", async () => {
-    const other = login("judge").learner.id;
+    const other = login().learner.id;
     seedProgress(other, { text: "steady pace" });
     const id = (db().prepare("SELECT expression_id FROM word_progress WHERE learner_id = ?").get(other) as { expression_id: string }).expression_id;
-    login("pilot");
+    login();
     expect((await move(id, "hidden")).status).toBe(404);
     expect(progressRow(other, id).status).toBe("learning");
   });
@@ -576,7 +576,7 @@ describe("Undo of a hand move", () => {
 
   for (const [label, from, nextAt, to] of cases) {
     it(`${label}: move then Undo through the routes gives back the same row at rung 3`, async () => {
-      const learner = login("pilot").learner.id;
+      const learner = login().learner.id;
       const id = seedRung3(learner, from, nextAt);
       const rowBefore = fullRow(learner, id);
       const listBefore = WordsResponse.parse(await (await get(`?status=${from}`)).json()).words[0];
@@ -596,14 +596,14 @@ describe("Undo of a hand move", () => {
   }
 
   it("moving to learning on purpose keeps the rung of a word that has one", () => {
-    const learner = login("pilot").learner.id;
+    const learner = login().learner.id;
     const id = seedRung3(learner, "hidden", null);
     setWordStatus({ learnerId: learner, expressionId: id, status: "learning" }, { db: db(), now: NOW });
     expect(progressRow(learner, id)).toMatchObject({ status: "learning", rung: 3 });
   });
 
   it("restores the exact row at the engine level too", () => {
-    const learner = login("pilot").learner.id;
+    const learner = login().learner.id;
     const id = seedRung3(learner, "learning", REVIEW);
     const before = fullRow(learner, id);
     setWordStatus({ learnerId: learner, expressionId: id, status: "ready" }, { db: db(), now: NOW });
@@ -612,7 +612,7 @@ describe("Undo of a hand move", () => {
   });
 
   it("answers a conflict when there is nothing to undo, and once the move was undone", async () => {
-    const learner = login("pilot").learner.id;
+    const learner = login().learner.id;
     const id = seedRung3(learner, "learning", REVIEW);
     expect((await undo(id)).status).toBe(409);
     await move(id, "hidden");
@@ -621,7 +621,7 @@ describe("Undo of a hand move", () => {
   });
 
   it("refuses an Undo that came too late or after the word changed again", () => {
-    const learner = login("pilot").learner.id;
+    const learner = login().learner.id;
     const id = seedRung3(learner, "learning", REVIEW);
     setWordStatus({ learnerId: learner, expressionId: id, status: "hidden" }, { db: db(), now: NOW });
     expect(() => undoWordMove({ learnerId: learner, expressionId: id }, { db: db(), now: new Date(NOW.getTime() + WORD_MOVE_UNDO_MS + 1) })).toThrow();
@@ -634,7 +634,7 @@ describe("Undo of a hand move", () => {
   });
 
   it("keeps the snapshot on the server: the request cannot set a state", async () => {
-    const learner = login("pilot").learner.id;
+    const learner = login().learner.id;
     const id = seedRung3(learner, "learning", REVIEW);
     await move(id, "hidden");
     const forged = await undoRoute(new Request(`http://localhost/api/words/${id}/undo`, {
@@ -647,10 +647,10 @@ describe("Undo of a hand move", () => {
   });
 
   it("only undoes the signed-in learner's own words", async () => {
-    const other = login("judge").learner.id;
+    const other = login().learner.id;
     const id = seedRung3(other, "learning", REVIEW);
     await move(id, "hidden");
-    login("pilot");
+    login();
     expect((await undo(id)).status).toBe(404);
     expect(progressRow(other, id).status).toBe("hidden");
   });

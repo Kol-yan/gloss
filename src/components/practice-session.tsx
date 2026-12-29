@@ -3,8 +3,7 @@
 import Link from "next/link";
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { BrandName } from "@/components/brand";
-import { DemoSpentNotice, SessionRecovery } from "@/components/workspace-access";
-import { serverHasNoKey } from "@/features/editor/cloud-access";
+import { SessionRecovery } from "@/components/workspace-access";
 import { VocabularyPronunciation } from "@/components/vocabulary-pronunciation";
 import { WordReason } from "@/components/word-reason";
 import { PracticeSummary, RoundAdvice } from "@/components/practice-summary";
@@ -29,7 +28,7 @@ import type { GrammarRewriteAnswerResponse, GrammarRewriteTask } from "@/shared/
 import type { VoiceFieldState } from "@/features/speech/voice-answer-state";
 import { setupVoiceReason, type Transcribe } from "@/features/speech/types";
 import { useAccess } from "@/features/api/use-access";
-import { DEMO_USED_UP, NO_SERVER_MODEL, practiceKeyCopy, SERVER_KEY_PLACE, type KeySource } from "@/shared/provider-key-copy";
+import { NO_SERVER_MODEL, practiceKeyCopy, SERVER_KEY_PLACE, type KeySource } from "@/shared/provider-key-copy";
 import { KeyHint } from "./key-hint";
 import { useLoad } from "@/features/api/use-load";
 import {
@@ -789,12 +788,6 @@ export function friendlyFailure(failure: ApiFailure, action: RetryAction, option
       detail: <KeyHint />,
     };
   }
-  if (failure.code === "budget_exhausted") {
-    return {
-      title: DEMO_USED_UP,
-      detail: <KeyHint />,
-    };
-  }
   if (isAiOff(failure)) return { title: "Practice is paused right now.", detail: "Please come back later." };
   if (failure.code === "network") return { title: <>{"We couldn't reach "}<BrandName />.</>, detail: "Check your connection, then try again." };
   if (failure.code === "not_found") return { title: "This practice has ended.", detail: "Start a new round." };
@@ -1119,14 +1112,7 @@ function PracticeSessionAccess({ expressionId, expressionIds }: Pick<PracticeSes
   }
 
   const identity = `${result.data.learner.id}:${result.data.accessMode}:${access.sessionRevision}`;
-  return (
-    <div className="relative h-full">
-      {!result.data.aiEnabled && result.data.accessMode === "hosted" && !serverHasNoKey(result.data) ? (
-        <div className="absolute left-4 right-24 top-2 z-[80]"><DemoSpentNotice className="mx-auto max-w-xl" /></div>
-      ) : null}
-      <PracticeSessionBody key={identity} client={livePracticeSessionClient} expressionId={expressionId} expressionIds={expressionIds} />
-    </div>
-  );
+  return <PracticeSessionBody key={identity} client={livePracticeSessionClient} expressionId={expressionId} expressionIds={expressionIds} />;
 }
 
 function PracticeSessionBody({ client, initialFixture, expressionId, expressionIds }: PracticeSessionProps) {

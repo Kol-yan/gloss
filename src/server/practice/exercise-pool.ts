@@ -3,7 +3,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { getConfig, type AppConfig } from "../config";
 import { getDb, immediate } from "../db";
 import type { ServerDeps } from "../deps";
-import { BudgetExhaustedError, ConflictError, NotFoundError } from "../errors";
+import { CostLimitError, ConflictError, NotFoundError } from "../errors";
 import { newId } from "../ids";
 import { staleBefore } from "../stale";
 import { parseModelJson } from "../models/json";
@@ -739,7 +739,7 @@ export async function takePoolExercise(
     let value: ExerciseBundle | undefined;
     for (let attempt = 0; attempt < 2; attempt++) {
       const maxCostMicros = estimateMaxCostMicros(route.model, messages.reduce((n, m) => n + m.content.length, 0) + JSON.stringify(jsonSchema).length, PRACTICE_GENERATION_ROLE.maxTokens, route.price);
-      if (maxCostMicros > appConfig.practiceGenerationMaxCostMicros) throw new BudgetExhaustedError();
+      if (maxCostMicros > appConfig.practiceGenerationMaxCostMicros) throw new CostLimitError();
       const reservation = immediate((tx) => {
         assertLease(tx, learnerId, expressionId, generationId);
         return reserve({ learnerId, kind: "practice", role: "practice_pool", requestId: `practice-pool:${generationId}:${attempt}`, units: 1, maxCostMicros }, { db: tx, now, config: appConfig });
@@ -763,7 +763,7 @@ export async function takePoolExercise(
         break;
       } catch (error) {
         logPracticeFailure("generate_exercises", error, deps.failureIds);
-        // Only unusable output warrants a correction; transport and budget failures stop.
+        // Only unusable output warrants a correction; transport failures and limits stop.
         if (!(error instanceof ModelOutputError) || attempt === 1) throw error;
         messages.push({ role: "user", content: `The bundle was unusable. Follow every rule for this kind of exercise and return ${practicePoolBatch(rung)} new, different exercises. Return JSON only.` });
       }

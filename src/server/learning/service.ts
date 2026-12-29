@@ -3,9 +3,8 @@ import { normalizeText, splitSentences } from "@/lib/text";
 import { checkedText, forOwnUse, mayChange, onlyChecked } from "@/shared/writing/checked-text";
 import { withoutSecrets } from "@/shared/writing/secrets";
 import { matchExpressions, unassistedMatches } from "@/lib/expression-matches";
-import { MAX_LEARNING_EXPRESSIONS, type AppLearningEvent, type AppLearningEventsRequest, type AppLearningEventsResponse, type DictationWordUse, type Expression, type LearningRequest, type LearningResponse, type WritingEvidenceRequest } from "@/shared/contracts";
+import { MAX_LEARNING_EXPRESSIONS, NO_QUOTA, type AppLearningEvent, type AppLearningEventsRequest, type AppLearningEventsResponse, type DictationWordUse, type Expression, type LearningRequest, type LearningResponse, type WritingEvidenceRequest } from "@/shared/contracts";
 import type { Learner } from "../auth/sessions";
-import { getQuotaUsage } from "../budget";
 import { getDb, immediate, learnerScope } from "../db";
 import type { ServerDeps } from "../deps";
 import { InvalidRequestError } from "../errors";
@@ -100,9 +99,9 @@ export async function learning(learner: Learner, input: LearningRequest, deps: P
   // The rest turns into spaces: offsets in the answer still fit the full text.
   // The whole text is searched for keys first, before any of it is taken out.
   const english = onlyChecked(keepsSecrets(learner.id, deps.db) ? withoutSecrets(text) : text);
-  if (!expressions.length || !english.trim()) return { suggestions: [], quota: getQuotaUsage(learner, deps).detect };
+  if (!expressions.length || !english.trim()) return { suggestions: [], quota: NO_QUOTA };
   const result = await runCheckJob(learner, { ...input, text }, {
-    purpose: "learning", quotaKind: "detect", role: LEARNING_ROLE,
+    purpose: "learning", kind: "detect", role: LEARNING_ROLE,
     messages: buildLearningMessages(english, expressions), jsonSchema: LEARNING_JSON_SCHEMA,
     parse: (content) => {
       const checked = checkedText(english);

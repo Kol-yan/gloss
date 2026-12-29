@@ -14,7 +14,6 @@
     "check:providers": "tsx scripts/check-providers.ts",
     "test:e2e": "playwright test --config tests/e2e/playwright.config.ts",
     "ai": "tsx scripts/ai-switch.ts",
-    "spend:report": "tsx scripts/spend-report.ts",
     "learning:journal": "tsx scripts/learning-journal.ts",
     "extension:zip": "tsx extension/packaging/zip.ts",
     "extension:package": "tsx extension/packaging/build.ts",

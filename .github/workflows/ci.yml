@@ -71,9 +71,7 @@ jobs:
           tests/e2e/expressions.spec.ts
           tests/e2e/onboarding.spec.ts
           tests/e2e/newcomer-journey.spec.ts
-          --grep-invert "preparation-fault|preparation-budget"
-      # A step of its own starts with a fresh database, so the simulated daily
-      # budget of the step above does not run out here.
+          --grep-invert "preparation-fault"
       - name: Web end-to-end tests (editor)
         run: >-
           npm run test:e2e --
@@ -88,12 +86,6 @@ jobs:
         run: >-
           npm run test:e2e --
           tests/e2e/newcomer-journey.spec.ts -g preparation-fault
-      - name: Web E2E preparation budget (daily budget exhausted)
-        env:
-          GLOSS_E2E_DAILY_BUDGET_USD: "0"
-        run: >-
-          npm run test:e2e --
-          tests/e2e/newcomer-journey.spec.ts -g preparation-budget
 
   # The whole extension suite, on Linux. The same suite runs on a Mac every
   # night and before a release (see extension-macos.yml), because free Mac

@@ -69,7 +69,7 @@ export function followWord(input: { familiarity: Familiarity; answers: readonly 
     for (const [index, given] of input.answers.entries()) {
       const now = new Date(START.getTime() + index * DAYS_BETWEEN * DAY_MS);
       const round = preparePracticeSession(
-        { id: learnerId, displayName: "Simulated", quotaProfile: "pilot" } as Parameters<typeof preparePracticeSession>[0],
+        { id: learnerId, displayName: "Simulated" } as Parameters<typeof preparePracticeSession>[0],
         { requestId: newId(), size: 8 }, { db, now, config },
       );
       for (const word of words) {

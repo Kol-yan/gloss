@@ -126,9 +126,7 @@ import { getConfig } from "@/server/config";
 import { containsPhrase } from "@/server/practice/text";
 import { starterSet } from "@/server/learning/starter";
 import { FIRST_SAVED_WAIT_DAYS } from "@/server/learning/priority/settings";
-import { BudgetExhaustedError, QuotaExceededError, RateLimitedError } from "@/server/errors";
-import { reserve } from "@/server/budget";
-import { TODAY_FREE_CHECKS_USED_UP } from "@/shared/quota-messages";
+import { CostLimitError, RateLimitedError } from "@/server/errors";
 import { ModelHttpError, ModelOutputError, ModelTimeoutError } from "@/server/models/errors";
 import { newId } from "@/server/ids";
 import {
@@ -315,8 +313,7 @@ describe("practice session API", () => {
     ["model request refused", new ModelHttpError(500, 1)],
     ["unusable model content", new ModelOutputError("invalid_output", null, 1)],
     ["dropped model connection", new ModelTimeoutError("network", 1)],
-    ["daily model budget used up", new BudgetExhaustedError()],
-    ["daily model quota used up", new QuotaExceededError("detect", 1, 1)],
+    ["a call above its cost limit", new CostLimitError()],
     ["model request rate limited", new RateLimitedError()],
   ])("uses the existing local exercise when %s", async (_scenario, error) => {
     const learner = login();
@@ -333,34 +330,6 @@ describe("practice session API", () => {
       status: "ready", exercise: expect.objectContaining({ exerciseId: expect.any(String), isFallback: true }),
     });
     expect(JSON.stringify(practiceSessionReadiness(learner.learner.id, session.sessionId))).not.toMatch(/ModelHttpError|ModelOutputError|RAW_MODEL/);
-  });
-
-  it("answers at once when the output evaluation quota is exhausted", async () => {
-    const prepared = await prepareOutputExercise();
-    db().prepare("UPDATE learners SET quota_profile = 'local' WHERE id = ?").run(prepared.learner.learner.id);
-    for (let used = 0; used < 40; used += 1) {
-      reserve({
-        learnerId: prepared.learner.learner.id,
-        kind: "evaluate",
-        requestId: `practice-evaluate-limit-${used}`,
-        units: 1,
-        maxCostMicros: 0,
-      });
-    }
-
-    const response = await answerRoute(post({
-      exerciseId: prepared.exercise.exerciseId,
-      answer: "I resolve a difficult problem.",
-      usedHint: false,
-    }), params(prepared.sessionId));
-    const body = await responseJson<{ answer: { aiVerdict: string; feedback: string } }>(response);
-
-    expect(response.status).toBe(200);
-    expect(body.answer).toMatchObject({
-      aiVerdict: "unavailable",
-      feedback: `${TODAY_FREE_CHECKS_USED_UP} Your answer wasn't checked.`,
-    });
-    expect(body.answer.feedback).not.toContain("try again in a moment");
   });
 
   it("takes an extension-captured word into its first mock-backed task and My words", async () => {

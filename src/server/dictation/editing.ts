@@ -8,7 +8,7 @@ import { closeFailedCall, reserve } from "../budget";
 import { getConfig, type AppConfig } from "../config";
 import { getDb } from "../db";
 import {
-  AiDisabledError, BudgetExhaustedError, HeldBackError, QuotaExceededError, RateLimitedError, TextsForgottenError,
+  AiDisabledError, CostLimitError, HeldBackError, RateLimitedError, TextsForgottenError,
 } from "../errors";
 import { newId } from "../ids";
 import { resolveProviderAccess, type ProviderAccess } from "../models/access";
@@ -88,7 +88,7 @@ function failureReason(error: unknown): string {
   if (error instanceof HeldBackError) return "private_text";
   if (error instanceof AiDisabledError) return "ai_disabled";
   if (error instanceof TextsForgottenError) return "texts_forgotten";
-  if (error instanceof BudgetExhaustedError || error instanceof QuotaExceededError ||
+  if (error instanceof CostLimitError ||
     error instanceof RateLimitedError || error instanceof ModelQuotaError) return "limit";
   if (error instanceof TaskModelUnavailableError) return "model_unavailable";
   if (error instanceof ModelNotConfiguredError) return "no_model";

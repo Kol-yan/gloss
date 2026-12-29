@@ -4,7 +4,6 @@ import { PRODUCT_SITE } from "@/lib/public-url";
 import { isPresetModel } from "@/shared/ai-settings";
 import type { DatabaseSync, SQLOutputValue } from "node:sqlite";
 import {
-  BudgetExhaustedError,
   HeldBackError,
   AiDisabledError,
   RateLimitedError,
@@ -18,7 +17,7 @@ import { namesDataPolicy, outboundSchema, schemaInstruction } from "../models/ch
 import { overOpenConnection } from "../models/connection";
 import { answeredStatus, documentedAvailabilityAnswer, documentedQuotaAnswer } from "../models/provider-answers";
 import type { BudgetDeps, Reservation } from "./index";
-import { getBudgetStatus, readFundedUntilMs, recordProviderReportedCost } from "./index";
+import { isAiEnabled, recordProviderReportedCost } from "./index";
 import { immediate } from "../db";
 import { requireTextEpoch } from "../privacy/text-epoch";
 import type { AppConfig } from "../config";
@@ -1033,15 +1032,7 @@ function claimReservation(context: BudgetedCallContext, outbound: InspectedReque
     if (row.status !== "reserved") throw new ProviderRequestBlockedError();
     const createdAt = new Date(String(row.created_at));
     if (!Number.isFinite(createdAt.getTime())) throw new ProviderRequestBlockedError();
-    const sendDay = new Date(Date.UTC(sendTime.getUTCFullYear(), sendTime.getUTCMonth(), sendTime.getUTCDate())).toISOString();
-    if (createdAt.toISOString().slice(0, 10) !== sendDay.slice(0, 10)) throw new BudgetExhaustedError();
-
-    const status = getBudgetStatus({ db: tx, now: sendTime, config });
-    if (!status.switchOn) throw new AiDisabledError();
-    if (row.funding_source === "hosted") {
-      if (sendTime.getTime() >= readFundedUntilMs(config) || status.spentMicros > status.ceilingMicros ||
-        status.periodSpentMicros > status.periodCeilingMicros) throw new BudgetExhaustedError();
-    }
+    if (!isAiEnabled({ db: tx, config })) throw new AiDisabledError();
 
     const previous = tx.prepare("SELECT * FROM budget_dispatches WHERE reservation_id = ?")
       .get(context.reservationId);
