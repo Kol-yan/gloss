@@ -24,7 +24,7 @@ describe("The line at the bottom of the window", () => {
 
   it("says a new version in the shared words, before anything else", () => {
     expect(notice("Update gloss for Mac.")).toMatchObject({ severity: "warn", text: "Update gloss for Mac", action: { label: "Check again" } });
-    expect(notice("Update your gloss server.")?.text).toBe("Update your gloss server");
+    expect(notice("Update gloss at the address in use.")?.text).toBe("Update gloss for Mac");
     const newer = "A newer version of gloss created your saved data. Install the latest gloss to open it. Nothing was changed.";
     expect(notice(newer, newer)).toEqual({ severity: "error", text: "Update gloss for Mac", action: null, reason: newer, autoHideMs: null });
   });

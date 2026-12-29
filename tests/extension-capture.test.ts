@@ -330,7 +330,7 @@ describe("extension background wiring", () => {
     get.mockImplementationOnce(async (defaults: Record<string, unknown>) => ({ ...defaults, appOrigin: "http://remote.example" }));
     clicked({ menuItemId: ADD_MENU_ID, selectionText: "word" }, tab);
     await vi.waitFor(() => expect(sendToTab).toHaveBeenCalledTimes(4));
-    expect(sendToTab.mock.calls[3][1].toast.text).toContain("server address");
+    expect(sendToTab.mock.calls[3][1].toast.text).toContain("address under Advanced");
     expect(fetchMock).not.toHaveBeenCalled();
   });
 

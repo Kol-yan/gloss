@@ -174,7 +174,7 @@ describe("the dictation pill maps raw text to one safe line", () => {
     ["Microphone permission is denied", "Microphone off", "microphone"],
     ["Add the provider key in gloss Settings, Providers.", "Key not working", "settings-page"],
     ["Choose a model in gloss Settings, Models.", "No model chosen", "settings-page"],
-    ["Can't reach the gloss server. Check your connection and try again.", "Offline", "retry"],
+    ["Can't reach gloss. Quit it and open it again.", "Offline", "retry"],
     ["The clipboard is not available.", "Not copied", null],
     ["Something odd happened", "Didn't finish", "retry"],
   ] as const)("%s", (raw, text, kind) => {

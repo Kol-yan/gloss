@@ -291,7 +291,7 @@ pub fn valid_dictation_max_duration(minutes: u16) -> bool {
 pub fn parse_server_url(input: &str) -> Result<Url, String> {
     let trimmed = input.trim();
     if trimmed.is_empty() {
-        return Err("Enter the address of your gloss server.".into());
+        return Err("Enter the address of gloss.".into());
     }
     let url = Url::parse(trimmed).map_err(|_| "Enter a full address, such as http://localhost:3000.".to_string())?;
     match url.scheme() {

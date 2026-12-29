@@ -1172,7 +1172,7 @@ describe("extension toasts and status lines", () => {
     expect(saveToast({ ok: true, created: false, word: { text: "Word", meaning: "m" } }, "word")).toEqual({
       tone: "info", text: "“Word” is already in My words.", word: "Word", canAddMeaning: false,
     });
-    expect(saveToast({ ok: false, error: "unreachable" }, "word").text).toContain("Could not reach");
+    expect(saveToast({ ok: false, error: "unreachable" }, "word").text).toContain("not answering");
     expect(saveToast({ ok: false, error: "whatever" }, "word")).toEqual({ tone: "error", text: "Could not save the word. Please try again." });
     expect(selectionToast("empty").text).toBe("Select a word or a short phrase to add.");
   });

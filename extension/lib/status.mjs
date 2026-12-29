@@ -4,10 +4,10 @@ import { UPDATE_MESSAGES } from "./compat.mjs";
 
 const ACCOUNT_ERRORS = {
   ...UPDATE_MESSAGES,
-  settings: "Set your gloss server address in Settings.",
-  not_allowed: "Allow gloss to reach your server in Settings.",
-  unreachable: "Your gloss server is not answering. Check that it is running.",
-  unavailable: "Not connected. Your gloss server is not answering.",
+  settings: "The address under Advanced in Settings is not valid.",
+  not_allowed: "Allow gloss to reach websites in your browser's extension settings.",
+  unreachable: "gloss is not answering. Check that it is running.",
+  unavailable: "Not connected. gloss is not answering.",
   app_closed: "Not connected. Open gloss for Mac.",
   signed_out: "Open gloss to start writing.",
 };
@@ -36,7 +36,7 @@ export function accountLines(status, checksOn = true) {
     };
   }
   // An own-key learner on this computer is the Mac app's engine; a local
-  // server with daily checks is a self-hosted one.
+  // server with daily checks is one run from source.
   const macApp = Boolean(status.byok) && isThisComputer(status.origin);
   const who = macApp ? "Connected to gloss for Mac" : "Connected to gloss";
   const left = status.checks && !status.byok ? Math.max(0, status.checks.limit - status.checks.used) : null;
@@ -50,7 +50,7 @@ export function accountLines(status, checksOn = true) {
 export function connectionProblem(status, usesMac) {
   if (status?.ok) {
     if (accountLines(status).text === "Connected to gloss for Mac") return { kind: "connected", to: "mac" };
-    let host = "your gloss server";
+    let host = "the address under Advanced";
     try {
       host = new URL(status.origin).host;
     } catch {
@@ -76,9 +76,9 @@ const HIGHLIGHT_ERRORS = {
   ...UPDATE_MESSAGES,
   unsupported: "This browser cannot highlight words yet.",
   signed_out: "Open gloss in this browser to see My words here.",
-  settings: "Set your gloss server address in Settings.",
-  not_allowed: "Allow gloss to reach your server in Settings.",
-  unreachable: "Your gloss server is not answering.",
+  settings: "The address under Advanced in Settings is not valid.",
+  not_allowed: "Allow gloss to reach websites in your browser's extension settings.",
+  unreachable: "gloss is not answering.",
 };
 
 export function highlightLine(state) {

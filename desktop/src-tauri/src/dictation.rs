@@ -480,7 +480,7 @@ fn start_worker(app: &AppHandle, generation: u64, cancellation: Arc<AtomicBool>,
 
     let Some(session) = tauri::async_runtime::block_on(state::working_session(&state)) else {
         trace.failed("no_session");
-        sink.error("Can't reach the gloss server. Check your connection and try again.");
+        sink.error("Can't reach gloss. Quit it and open it again.");
         finish_generation(app, generation, &cancellation);
         return;
     };

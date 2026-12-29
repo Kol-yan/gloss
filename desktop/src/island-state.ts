@@ -209,7 +209,7 @@ export function pillProblem(text: string): { problem: StatusProblem; page: "prov
   if (/provider key|api key|providers/u.test(normalized)) {
     return { problem: { kind: "key_rejected" }, page: "providers" };
   }
-  if (/connection|server|network|offline/u.test(normalized)) return { problem: { kind: "offline" }, page: null };
+  if (/connection|server|network|offline|reach gloss/u.test(normalized)) return { problem: { kind: "offline" }, page: null };
   return { problem: { kind: "failed" }, page: null };
 }
 

@@ -222,7 +222,7 @@ async function loadConnection() {
     $("#get-mac").hidden = problem.kind !== "not_connected" || !problem.canOpen;
     help($("#checks-help"), mac
       ? "When you pause typing, the text of that field goes to gloss on this Mac. Password fields are never checked."
-      : "When you pause typing, the text of that field goes to your gloss server. Password fields are never checked.");
+      : "When you pause typing, the text of that field goes to the address under Advanced. Password fields are never checked.");
     help($("#dictionary-help"), mac
       ? "gloss does not mark these words, on this Mac and in your browser."
       : "gloss does not mark these words in this browser.");

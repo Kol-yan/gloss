@@ -118,7 +118,7 @@ describe("what the person sees", () => {
     expect(status).toMatchObject({ ok: false, error: "update_extension" });
     expect(accountLines(status)).toEqual({ text: "Update the gloss extension", note: "", openApp: false });
     expect(accountLines({ ok: false, error: "update_app" }).text).toBe("Update gloss for Mac");
-    expect(accountLines({ ok: false, error: "update_server" }).text).toBe("Update your gloss server");
+    expect(accountLines({ ok: false, error: "update_server" }).text).toBe("Update gloss for Mac");
     for (const target of ["update_extension", "update_app", "update_server"]) {
       expect(statusLineFor({ kind: "update", target })?.text).toBe(accountLines({ ok: false, error: target }).text);
     }

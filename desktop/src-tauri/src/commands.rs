@@ -92,7 +92,7 @@ pub async fn ensure_local_session(app: &AppHandle) {
     // changed its cookie name or the session expired) a new local session is created.
     if state.session_or_local_session().await.is_none() {
         *lock(&state.account) = state::AccountView {
-            notice: Some("Can't reach the gloss server. Check your connection and try again.".into()),
+            notice: Some("Can't reach gloss. Quit it and open it again.".into()),
             remembered: state.credentials.is_persistent(),
             ..state::AccountView::default()
         };

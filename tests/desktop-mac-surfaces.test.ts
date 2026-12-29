@@ -292,7 +292,7 @@ describe("Accept and Dismiss keep the Mac rules", () => {
       [{ kind: "quota" }, "Checks used up"],
       [{ kind: "no_model" }, "No model chosen"],
       [{ kind: "key_rejected", provider: "Groq" }, "Groq key not working"],
-      [{ kind: "update", target: "update_server" }, "Update your gloss server"],
+      [{ kind: "update", target: "update_server" }, "Update gloss for Mac"],
       [{ kind: "update", target: "update_app" }, "Update gloss for Mac"],
     ] as const) {
       const failed = mount(model({ items: [], total: 0, problem }));

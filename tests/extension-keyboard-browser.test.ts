@@ -562,7 +562,7 @@ async function assertPopupAndOptions(context: BrowserContext, shotsDirectory: st
             && (document.querySelector("#new-site") as HTMLInputElement | null)?.getAttribute("aria-label") === "Add a site", theme);
           assert.equal(await options.getByRole("checkbox", { name: "Check my writing on all sites" }).count(), 1);
           assert.equal(await options.getByRole("button", { name: "Why: The text you check goes to this server." }).count(), 1);
-          assert.equal(await options.getByRole("note", { name: "When you pause typing, the text of that field goes to your gloss server. Password fields are never checked." }).count(), 1);
+          assert.equal(await options.getByRole("note", { name: "When you pause typing, the text of that field goes to the address under Advanced. Password fields are never checked." }).count(), 1);
           assert.equal(await options.getByRole("button", { name: "Remove Spanish" }).count(), 1);
           assert.equal(await options.getByRole("combobox", { name: "Add a language to check" }).count(), 1);
           assert.equal(await options.getByRole("textbox", { name: "Add a site" }).count(), 1);

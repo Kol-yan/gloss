@@ -46,7 +46,7 @@ export function outdatedSide(meta, clientVersion, kind = "extension") {
 export const UPDATE_MESSAGES = Object.freeze({
   update_extension: "Update the gloss extension",
   update_app: "Update gloss for Mac",
-  update_server: "Update your gloss server",
+  update_server: "Update gloss for Mac",
   mac_unlinked: "This browser can't connect to gloss for Mac. Use Chrome, Edge, Brave, Arc, Dia, Vivaldi or Firefox.",
 });
 

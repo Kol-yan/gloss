@@ -339,7 +339,7 @@ describe("dictation island states", () => {
     expect(island.elements.get("island-status")?.textContent).toBe("No model chosen");
     action.dispatch("click");
     expect(island.calls).toContainEqual({ command: "open_settings_page", args: { page: "models" } });
-    island.receive(islandState(8, "error", { text: "Can't reach the gloss server. Check your connection and try again." }));
+    island.receive(islandState(8, "error", { text: "Can't reach gloss. Quit it and open it again." }));
     expect(island.elements.get("island-status")?.textContent).toBe("Offline");
     expect(action.textContent).toBe("Try again");
     expect(island.elements.get("island-status-why")?.hidden).toBe(false);

@@ -60,9 +60,9 @@ function nextUtcMidnight(now) {
 }
 
 const SAVE_ERRORS = {
-  settings: { text: "Set your gloss server address in the extension settings.", action: "options" },
-  not_allowed: { text: "Allow gloss to reach your server in the extension settings.", action: "options" },
-  unreachable: { text: "Could not reach your gloss server. Check that it is running." },
+  settings: { text: "The address under Advanced in the extension settings is not valid.", action: "options" },
+  not_allowed: { text: "Allow gloss to reach websites in your browser's extension settings.", action: "options" },
+  unreachable: { text: "gloss is not answering. Check that it is running." },
   signed_out: { text: "The word was not saved. Open gloss in this browser first, then add it again.", action: "app" },
   app_closed: { text: "The word was not saved. Open gloss for Mac, then add it again." },
   no_app: { text: "Saving a word needs gloss for Mac.", action: "get-mac" },
@@ -101,7 +101,7 @@ const CHECK_NOTICES = {
   signed_out: "Open gloss in this browser to start.",
   quota: "Today's writing checks are used up. They start again at midnight UTC.",
   paused: "Cloud writing checks are paused right now.",
-  not_allowed: "Allow gloss to reach your server in the extension settings.",
+  not_allowed: "Allow gloss to reach websites in your browser's extension settings.",
   texts_forgotten: "Writing checks were cleared. Check your text again to refresh them.",
   ...UPDATE_MESSAGES,
 };

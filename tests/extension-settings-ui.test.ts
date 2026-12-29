@@ -318,7 +318,7 @@ describe("the connection line", () => {
   it("never says Mac about another server", async () => {
     const options = await createOptionsHarness([], [], false, { ok: true, origin: "https://gloss.example" });
     expect(line(options).words).toContain("Connected to gloss.example");
-    expect(options.elements.get("#checks-help")!.attributes.get("aria-label")).toContain("goes to your gloss server");
+    expect(options.elements.get("#checks-help")!.attributes.get("aria-label")).toContain("goes to the address under Advanced");
     expect(options.elements.get("#dictionary-help")!.attributes.get("aria-label")).toBe("gloss does not mark these words in this browser.");
     expect(connectionProblem({ ok: false, error: "unreachable" }, false)).toEqual({ kind: "offline" });
     expect(connectionProblem({ ok: false, error: "update_app" }, true)).toEqual({ kind: "update", target: "update_app" });

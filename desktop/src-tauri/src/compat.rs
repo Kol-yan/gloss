@@ -9,7 +9,7 @@ use serde::Deserialize;
 const SUPPORTED_API: std::ops::RangeInclusive<u64> = 1..=1;
 
 pub const UPDATE_APP_NOTICE: &str = "Update gloss for Mac.";
-pub const UPDATE_SERVER_NOTICE: &str = "Update your gloss server.";
+pub const UPDATE_SERVER_NOTICE: &str = "Update gloss at the address in use.";
 
 /// `GET /api/meta`.
 #[derive(Debug, Clone, Deserialize)]

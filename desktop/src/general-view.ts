@@ -14,7 +14,7 @@ export function hiddenGeneralNotice(notice: string): boolean {
 
 const UPDATE_TARGETS: Record<string, string> = {
   "Update gloss for Mac.": "update_app",
-  "Update your gloss server.": "update_server",
+  "Update gloss at the address in use.": "update_server",
 };
 
 // The one line at the bottom of the window. It is only for what has no row of
