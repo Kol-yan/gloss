@@ -89,9 +89,9 @@ export interface AiProviderView {
   more: boolean;
   // The provider's page for creating a key, as host and path without a scheme.
   keyPage: string;
-  // Only for the local model: the addresses offered in its form, and the one
-  // in use now.
+  // Only for the local model: the addresses offered in its form.
   addresses?: AiLocalAddress[];
+  // The address in use now, for a server of the person's own.
   address?: string;
   // Both absent on older servers.
   data?: AiDataPolicy;

@@ -56,7 +56,7 @@ const CATALOG_TASK = {
 
 export function providerName(provider: string): string {
   return PROVIDER_CATALOG.find((item) => item.id === provider)?.name ??
-    (provider === CUSTOM_PROVIDER ? "OpenAI-compatible" : provider === LOCAL_PROVIDER ? LOCAL_NAME : provider === UNKNOWN_PROVIDER ? "Unknown provider" : provider);
+    (provider === CUSTOM_PROVIDER ? "OpenAI Compatible" : provider === LOCAL_PROVIDER ? LOCAL_NAME : provider === UNKNOWN_PROVIDER ? "Unknown provider" : provider);
 }
 
 export interface ProviderSettingsModels {
@@ -166,15 +166,16 @@ function providerViews(
   }));
   views.push({
     id: CUSTOM_PROVIDER,
-    name: custom?.label || "OpenAI-compatible",
+    name: custom?.label || "OpenAI Compatible",
     recommended: false,
     ...kindsView(CUSTOM_PROVIDER),
-    phrase: "Your own address",
+    phrase: "Any address",
     tooltip: "Your own address and its models.",
     keyAdded: Boolean(custom),
     more: true,
     keyPage: "",
     data: { text: ownServerRetention(undefined), page: "" },
+    ...(custom?.address ? { address: custom.address } : {}),
   });
   if (localModelsAllowed(getConfig())) {
     views.push({

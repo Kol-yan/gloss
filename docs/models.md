@@ -22,7 +22,7 @@ What gloss can do with each key:
 | Vercel AI Gateway | yes | live and after you stop |
 | Soniox, ElevenLabs | no | live and after you stop |
 | Cerebras, DeepSeek | yes | no |
-| Local model, OpenAI-compatible server | yes | no |
+| Local model, OpenAI Compatible server | yes | no |
 
 ## Recommended for each job
 

@@ -418,7 +418,7 @@ const PROVIDER_SCREEN: Readonly<Record<ProviderId, ProviderScreenInfo>> = {
     }],
   },
   meta: {
-    visible: false, phrase: "Muse models", tooltip: "Meta's usage policy prohibits use in Russia and Belarus.", keyPage: "dev.meta.ai", testPath: "/models",
+    visible: true, phrase: "Muse models", tooltip: "Meta's usage policy prohibits use in Russia and Belarus.", keyPage: "dev.meta.ai", testPath: "/models",
     data: { text: "Meta says it doesn\u2019t train on your text. We could not confirm how long it keeps text.", page: "dev.meta.ai/legal/terms-of-service", checkedAt: "2026-12-25" },
   },
   "gemini-compatible": {
