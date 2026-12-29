@@ -217,7 +217,9 @@ export async function mockProviderFetch(url: string, init: RequestInit = {}): Pr
 
   const schema = String(record(record(request.response_format).json_schema).name ??
     textOf("system").match(/(?:^|\n)Return a valid JSON object matching this JSON Schema \(([^)\n]{1,80})\): /)?.[1] ?? "");
-  const answer = answerFor(schema, user, textOf("system"));
+  const answer = !request.response_format && request.reasoning_effort === "none"
+    ? correctionsIn(user).reduce((text, fix) => text.replace(wordPattern(fix.wrong), fix.right), user)
+    : answerFor(schema, user, textOf("system"));
   if (answer === null) {
     console.warn("[gloss] model mock has no answer for schema", schema);
     return new Response("Unsupported request", { status: 400 });

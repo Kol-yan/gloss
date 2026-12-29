@@ -26,6 +26,7 @@ export interface MetaChatInput {
   // Keep the schema flat: the provider rejects recursive schemas.
   jsonSchema: { name: string; schema: Record<string, unknown> };
   maxTokens: number;
+  localProofread?: boolean;
   reasoningEffort?: ReasoningEffort;
   temperature?: number;
   signal?: AbortSignal;

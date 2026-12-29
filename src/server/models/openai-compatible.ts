@@ -10,6 +10,7 @@ import { PRODUCT_SITE } from "@/lib/public-url";
 import { localAuthorization, LOCAL_PROVIDER } from "./local-model";
 import { getProviderDescriptor } from "./catalog";
 import { buildChatRequest, knownRefusals, rememberRefusals, settingsToDrop, type ChatSetting } from "./chat-request";
+import { localProofreadPayload } from "./local-proofread-request";
 
 /** Shared OpenAI chat-completions adapter for providers with verified compatible routes. */
 export async function openAiCompatibleChat(
@@ -17,12 +18,13 @@ export async function openAiCompatibleChat(
   route: TextRoute,
   config: AppConfig,
 ): Promise<MetaChatResult> {
-  if (!Number.isInteger(input.maxTokens) || input.maxTokens < MIN_MAX_TOKENS) {
+  if (!Number.isInteger(input.maxTokens) || (!input.localProofread && input.maxTokens < MIN_MAX_TOKENS)) {
     throw new RangeError("Output token budget is too small");
   }
   const descriptor = getProviderDescriptor(route.provider);
   const custom = route.provider === "custom" && Boolean(route.baseUrl && route.custom?.baseUrl === route.baseUrl);
   const local = route.provider === LOCAL_PROVIDER && Boolean(route.baseUrl && route.local?.baseUrl === route.baseUrl);
+  if (input.localProofread && !local) throw new ModelNotConfiguredError();
   const ownAddress = custom || local;
   if (!ownAddress && (!descriptor?.enabled || !descriptor.verified ||
     (descriptor.protocol !== "openai-compatible" && descriptor.protocol !== "openrouter-compatible"))) {
@@ -36,7 +38,9 @@ export async function openAiCompatibleChat(
 
   const isOpenRouter = descriptor?.protocol === "openrouter-compatible";
   const isPreset = isPresetModel(input.model);
-  const bodyWithout = (without: ReadonlySet<ChatSetting>) => JSON.stringify({
+  const bodyWithout = (without: ReadonlySet<ChatSetting>) => input.localProofread
+    ? JSON.stringify(localProofreadPayload(input.model, input.messages[1]?.content ?? ""))
+    : JSON.stringify({
     ...buildChatRequest(route.provider, input, without),
     // OpenRouter routing is the person's own presets, never gloss's choice:
     // the request carries only require_parameters so providers honour the
@@ -77,6 +81,7 @@ export async function openAiCompatibleChat(
     // One repeat, in the same reservation, without the setting the model refused.
     // The person's own server gets a second one: it may refuse without a name.
     repeatWith: (status, errorText) => {
+      if (input.localProofread) return null;
       if (repeated && !custom) return null;
       repeated = settingsToDrop(route.provider, input.model, status, errorText, repeated ?? refused);
       return repeated && { body: bodyWithout(repeated), without: [...repeated] };
@@ -93,10 +98,14 @@ export async function openAiCompatibleChat(
     usagePriceForProviderModel(route.provider, input.model)) as TokenUsage | null;
   const choices = Array.isArray(envelope.choices) ? envelope.choices : [];
   const choice = isRecord(choices[0]) ? choices[0] : {};
-  if (choice.finish_reason === "length") {
+  if (choice.finish_reason === "length" ||
+    (input.localProofread && choice.finish_reason != null && choice.finish_reason !== "stop")) {
     throw new ModelOutputError("truncated", usage, response.latencyMs, undefined, route.provider);
   }
   const message = isRecord(choice.message) ? choice.message : {};
+  if (input.localProofread && (message.reasoning || message.reasoning_content)) {
+    throw new ModelOutputError("reasoning_content", usage, response.latencyMs, undefined, route.provider);
+  }
   const content = readContent(message.content);
   if (!content) throw new ModelOutputError("empty_content", usage, response.latencyMs, undefined, route.provider);
   const servingProvider = isOpenRouter && typeof envelope.provider === "string" ? envelope.provider : undefined;

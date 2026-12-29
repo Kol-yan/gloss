@@ -28,6 +28,7 @@ import { listStoredKeys } from "../models/key-store";
 import { mustHoldBack } from "../privacy/secret-filter";
 import { wantsZeroRetention } from "../models/provider-options";
 import { allowedLocalAddress, createLocalFetcher, LOCAL_PROVIDER, localAuthorization, localRoute } from "../models/local-model";
+import { LOCAL_PROOFREAD_MAX_CHARS, localProofreadPayload } from "../models/local-proofread-request";
 import {
   asrCostMicros,
   asrPrice,
@@ -75,6 +76,7 @@ export interface ProviderCallPolicy {
   // refuses a request whose policy does not say.
   speechPurpose?: SpeechPurpose;
   jsonSchema?: { name: string; schema: Record<string, unknown> };
+  localProofread?: boolean;
   // A just-entered custom model list is accepted only by the text-key-check role.
   keyCheckModels?: readonly string[];
 }
@@ -617,20 +619,31 @@ async function inspectRequest(
     }
     const payload = parseJsonRecord(init.body);
     const role = context.deps.reservation.role ?? "";
-    validateChatPayload(payload, policy, role, context.zeroRetention);
+    if (policy.localProofread) {
+      const user = Array.isArray(payload.messages) ? payload.messages[1] : undefined;
+      const text = isRecord(user) ? user.content : undefined;
+      if (policy.provider !== LOCAL_PROVIDER || role !== "proofread" ||
+        context.deps.reservation.fundingSource !== "byok" || context.deps.reservation.maxCostMicros !== 0 ||
+        typeof text !== "string" || !text.trim() || text.length > LOCAL_PROOFREAD_MAX_CHARS ||
+        JSON.stringify(payload) !== JSON.stringify(localProofreadPayload(policy.model, text))) {
+        throw new ProviderRequestBlockedError();
+      }
+    } else {
+      validateChatPayload(payload, policy, role, context.zeroRetention);
+    }
     const messages = payload.messages as { role: string; content: string }[];
     // The last look before any text leaves. Every service holds such text back
     // earlier, so this one only catches a path that forgot to. Learner text may
     // sit inside JSON, where a line break is written as an escape.
     if (mustHoldBack(context.deps.reservation.learnerId, messages.flatMap(({ content }) =>
       [content, content.replace(/\\[nrt"\\/]/gu, "  ")]), context.deps.db)) throw new HeldBackError();
-    const responseFormat = payload.response_format as Record<string, unknown>;
-    const requestSchema = isRecord(responseFormat.json_schema) ? responseFormat.json_schema : undefined;
+    const responseFormat = payload.response_format as Record<string, unknown> | undefined;
+    const requestSchema = isRecord(responseFormat?.json_schema) ? responseFormat.json_schema : undefined;
     const schema = policy.jsonSchema?.schema ?? requestSchema?.schema;
     const name = policy.jsonSchema?.name ?? requestSchema?.name;
-    if (typeof name !== "string" || !isRecord(schema)) throw new ProviderRequestBlockedError();
+    if (!policy.localProofread && (typeof name !== "string" || !isRecord(schema))) throw new ProviderRequestBlockedError();
     const inputChars = messages.reduce((n, message) => n + message.content.length, 0) +
-      (responseFormat.type === "json_object" ? 0 : JSON.stringify({ name, schema }).length);
+      (!responseFormat || responseFormat.type === "json_object" ? 0 : JSON.stringify({ name, schema }).length);
     if (!Number.isSafeInteger(inputChars) || inputChars < 1 || inputChars > config.modelMaxInputChars) {
       throw new ProviderRequestBlockedError();
     }
@@ -1104,7 +1117,9 @@ function validateReservation(
     Number(row.max_cost_micros) !== reservation.maxCostMicros || String(row.role) !== reservation.role ||
     !contract || String(row.kind) !== contract.kind || policy.operation !== contract.operation ||
     Number(row.max_cost_micros) < outbound.maxCostMicros) throw new ProviderRequestBlockedError();
-  if (policy.operation === "chat" && contract.maxTokens !== outbound.units) throw new ProviderRequestBlockedError();
+  if (policy.operation === "chat" && !policy.localProofread && contract.maxTokens !== outbound.units) {
+    throw new ProviderRequestBlockedError();
+  }
   if (policy.operation === "asr" && (Number(row.units) < outbound.units || Number(row.units) > MAX_AUDIO_SECONDS)) {
     throw new ProviderRequestBlockedError();
   }

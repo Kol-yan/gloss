@@ -72,6 +72,7 @@ export async function chatWithRoute(
       ...(candidate.baseUrl ? { baseUrl: candidate.baseUrl } : {}),
       task: reportedTask(selection.task),
       jsonSchema: input.jsonSchema,
+      ...(input.localProofread ? { localProofread: true } : {}),
     };
     return withBudgetedCall(budget.reservation.id, {
       ...budget,
@@ -93,6 +94,9 @@ export async function chatWithRoute(
   try {
     return await invoke(selection.primary, "primary");
   } catch (error) {
+    // The proofreading job owns this same-address protocol downgrade. Its
+    // explicitly configured provider fallback still receives the JSON path.
+    if (input.localProofread) throw error;
     if (budget.reservation.role === "dictation_cleanup" && input.signal?.aborted) throw error;
     const local = selection.primary.provider === LOCAL_PROVIDER && !(error instanceof ModelOutputError)
       ? localProblemOf(error) : null;
