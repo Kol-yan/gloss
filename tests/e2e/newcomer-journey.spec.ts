@@ -630,7 +630,7 @@ for (const viewport of VIEWPORTS) {
       });
       await page.goto("/onboarding");
       await waitForSignInHydration(page);
-      await expect(page.getByRole("alert").filter({ hasText: "Your workspace is not ready yet." })).toBeVisible();
+      await expect(page.getByRole("heading", { name: "Your workspace is not ready yet." })).toBeVisible();
       expect(secondSignInStatus).toBeNull();
       expect(await page.evaluate(async () => (await fetch("/api/me")).status)).toBe(401);
       await shot(page, "cookie-lost-start-over-prompt");

@@ -4,12 +4,12 @@ test.describe("practice answer mock trace", () => {
   for (const viewport of VIEWPORTS) {
     test(`a generated distractor reveals the saved target (${viewport.name})`, async ({ freshPage: page }, testInfo) => {
       await page.setViewportSize({ width: viewport.width, height: viewport.height });
-      await createStandaloneWordPractice(page, "how many", "asking about a count", "new");
+      await createStandaloneWordPractice(page, "how often", "asking about frequency", "new");
       const current = await activeExercise(page);
       const saved = savedPracticeItem(current.sessionId, current.exercise.exerciseId);
 
       expect(current.exercise.answerMode).toBe("choice");
-      expect(saved).toEqual({ word: "how many", meaning: "asking about a count" });
+      expect(saved).toEqual({ word: "how often", meaning: "asking about frequency" });
 
       const distractor = current.exercise.options?.find((option) => option !== saved.word && option !== saved.meaning);
       if (!distractor) throw new Error("The exercise has no other option");
@@ -22,8 +22,8 @@ test.describe("practice answer mock trace", () => {
       const body = await response.json() as { answer: { word: string; meaning: string; correct: boolean } };
       expect(body.answer).toMatchObject({ word: saved.word, meaning: saved.meaning, correct: false });
       const session = page.getByRole("region", { name: "Practice session" });
-      await expect(session.getByRole("heading", { name: "how many", exact: true })).toBeVisible();
-      await expect(session).toContainText("asking about a count");
+      await expect(session.getByRole("heading", { name: "how often", exact: true })).toBeVisible();
+      await expect(session).toContainText("asking about frequency");
       await screenshot(page, testInfo, `mock-answer-trace-${viewport.name}.png`);
     });
   }
