@@ -20,7 +20,7 @@ function word(over: Partial<StoredWord>): StoredWord {
 }
 const NOW = new Date("2026-11-04T09:00:00.000Z");
 
-describe("transparent seed filtering (wave119 L)", () => {
+describe("transparent seed filtering", () => {
   it("excludes brand-new B1 transparent seeds for B2/C1 but keeps saved/due", () => {
     expect(isBelowLevelTransparentSeed(word({}), "B2")).toBe(true);
     expect(isBelowLevelTransparentSeed(word({}), "C1")).toBe(true);
@@ -37,7 +37,7 @@ describe("transparent seed filtering (wave119 L)", () => {
   });
 });
 
-describe("senses (wave119 L)", () => {
+describe("senses", () => {
   it("go off / reflect carry distinct senses; in the meantime gloss is the agreed one", () => {
     const go = starterEntry("go off"); expect(go?.senses?.map((s) => s.id)).toEqual(["ring", "explode", "spoil", "power-off"]);
     const ref = starterEntry("reflect"); expect(ref?.senses?.map((s) => s.id)).toContain("mirror");
@@ -47,7 +47,7 @@ describe("senses (wave119 L)", () => {
   });
 });
 
-describe("curated My words path senses (wave119 L attempt 3)", () => {
+describe("curated My words path senses", () => {
   it("otherSensesFor/contextualMeaning pin one sense and list the rest; old words yield undefined", async () => {
     const { otherSensesFor, contextualMeaning } = await import("@/server/practice/senses");
     const ring = otherSensesFor("go off", starterEntry("go off")!.senses![0].gloss);
@@ -61,7 +61,7 @@ describe("curated My words path senses (wave119 L attempt 3)", () => {
   });
 });
 
-describe("example safety (wave119 L)", () => {
+describe("example safety", () => {
   it("rejects definitional examples, keeps valid sentences containing means", () => {
     expect(isDefinitionalExample("Wait for means to stay until someone arrives.", "wait for")).toBe(true);
     expect(isDefinitionalExampleText("To wait for someone means to stay.", "wait for")).toBe(true);
@@ -75,7 +75,7 @@ describe("example safety (wave119 L)", () => {
   });
 });
 
-describe("choice ambiguity find out / look up (wave119 L)", () => {
+describe("choice ambiguity find out / look up", () => {
   it("detects the reported ambiguous definition set", () => {
     expect(hasAmbiguousDefinitionOptions("To learn a fact you did not know", ["find out", "look up", "guess", "ignore"], "find out")).toBe(true);
     expect(hasAmbiguousDefinitionOptions("To learn a fact you did not know", ["find out", "guess", "ignore", "forget"], "find out")).toBe(false);
@@ -88,7 +88,7 @@ describe("choice ambiguity find out / look up (wave119 L)", () => {
   });
 });
 
-describe("choice ambiguity beyond find out/look up (wave119 L review)", () => {
+describe("choice ambiguity beyond find out/look up", () => {
   it("rejects synonym rivals for definitions and completed gaps", () => {
     expect(hasAmbiguousChoiceOptions({ sentence: "To invent a story that is not true", options: ["make up", "invent", "tell", "hide"], answer: "make up" })).toBe(true);
     expect(hasAmbiguousChoiceOptions({ sentence: "They decided to put off the meeting until tomorrow.", options: ["put off", "postpone", "keep", "cancel"], answer: "put off" })).toBe(true);
@@ -104,7 +104,7 @@ describe("choice ambiguity beyond find out/look up (wave119 L review)", () => {
   });
 });
 
-describe("general level policy (wave123 L)", () => {
+describe("general level policy", () => {
   const reported = ["of course", "wait for", "how many", "how much", "all right"];
   const extraBasic = ["thank you", "hold on"];
   it("excludes untouched below-level seeds for B2/C1 without any exception list, keeps them at their level", () => {
@@ -137,7 +137,7 @@ describe("general level policy (wave123 L)", () => {
   });
 });
 
-describe("polysemous sense context and hint validation (wave123 L)", () => {
+describe("polysemous sense context and hint validation", () => {
   it("go on carries senses; a separate unambiguous context sentence is required", () => {
     const go = starterEntry("go on")!;
     expect(go.senses?.map((x) => x.id)).toEqual(["continue", "happen", "proceed-encourage"]);

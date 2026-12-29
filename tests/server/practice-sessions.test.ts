@@ -823,7 +823,7 @@ describe("practice session API", () => {
     }
   });
 
-  it("counts an Almost attempt but not as correct in the finish summary (wave123 S)", async () => {
+  it("counts an Almost attempt but not as correct in the finish summary", async () => {
     const learner = login();
     const { expressionId } = seedExpression(learner.learner.id, { text: "adapt", meaning: "change to fit a new situation" });
     seedEngineWord(learner.learner.id, expressionId, "adapt", "learning", 1);

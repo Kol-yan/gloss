@@ -30,7 +30,7 @@ function singleModelView(): AiSettingsView {
   } as unknown as AiSettingsView;
 }
 
-describe("wave120 N: model names and fallback", () => {
+describe("model names and fallback", () => {
   it("humanizes a raw model id for display", () => {
     expect(humanModelName("llama-3.3-70b-versatile")).toBe("Llama 3.3 70b Versatile");
     expect(humanModelName("openai/gpt-oss-120b")).toBe("Gpt Oss 120b");
@@ -61,7 +61,7 @@ describe("wave120 N: model names and fallback", () => {
   });
 });
 
-describe("wave120 N: build channel", () => {
+describe("build channel", () => {
   it("reads alpha/preview from the version suffix only", () => {
     expect(versionLine({ version: "0.1.0-alpha.3", build: "12" })).toBe("gloss 0.1.0 Alpha (build 12)");
     expect(versionLine({ version: "0.1.0-alpha.3", build: null })).toBe("gloss 0.1.0 Alpha");
@@ -75,7 +75,7 @@ describe("wave120 N: build channel", () => {
   });
 });
 
-describe("wave120 N: usage labels and same-filter totals", () => {
+describe("usage labels and same-filter totals", () => {
   it("names the month and the attempt denominator in the copied details", () => {
     const text = usageDetails({
       month: "2026-11",

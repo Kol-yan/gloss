@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { practiceReturnText } from "@/server/practice/sessions";
 
-// Deterministic wave123 S checks: fixed instants, two zones, hour/day
+// Deterministic checks: fixed instants, two zones, hour/day
 // boundaries. No learner timezone is stored server-side, so the helper takes
 // the zone explicitly (UTC default) and the promise is proven per zone.
-describe("practice return text (wave123 S)", () => {
+describe("practice return text", () => {
   it("never calls a return minutes away 'tomorrow', even across a UTC midnight", () => {
     const now = new Date("2026-12-21T23:58:00.000Z");
     expect(practiceReturnText("2026-12-22T00:00:00.000Z", now)).toBe("later today");

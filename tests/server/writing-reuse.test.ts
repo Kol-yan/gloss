@@ -188,7 +188,7 @@ function viWaitForCalls(count: number) {
   return vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(count));
 }
 
-// --- settings saves and the upgrade from build b7af8d8 (wave 109 A) -----------
+// --- settings saves and the upgrade from build b7af8d8 -----------
 
 const SITE = "http://localhost:3000";
 const KEY_SECRET = "wave109 legacy fixture secret 0001";
