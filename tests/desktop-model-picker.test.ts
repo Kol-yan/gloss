@@ -584,3 +584,17 @@ describe("a language the maker does not list", () => {
     expect(count(renderModelPicker([other], "", "", "pick-model", "p", false, null, [], true))).toBe(0);
   });
 });
+
+describe("a server the person named", () => {
+  it("shows the newest versions first", () => {
+    const view = writingView();
+    view.providers = [{ ...view.providers[0]!, id: "custom", name: "Inception", recommended: false }];
+    const own = ["mercury-2", "mercury-2.5", "mercury-3", "mercury-edit-2"].map((model) => ({
+      ...catalog, provider: "custom", providerName: "Inception", model, name: model, checked: false,
+    }));
+    view.tasks.writing = { ...view.tasks.writing, models: own, allModels: own, selected: { provider: "custom", model: "mercury-3" } };
+    const page = renderModels(view, "writing");
+    const shown = [...page.matchAll(/mercury-[\w.-]+/g)].map((match) => match[0]).filter((name, i, all) => all.indexOf(name) === i);
+    expect(shown).toEqual(["mercury-3", "mercury-2.5"]);
+  });
+});

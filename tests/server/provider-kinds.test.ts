@@ -265,7 +265,7 @@ describe("a key that is already saved", () => {
 const LISTS: Readonly<Record<string, { body: unknown; text: string[]; speech: string[] }>> = {
   vercel: {
     body: { data: [
-      { id: "meta/muse-ember-1.1", type: "language" }, { id: "openai/gpt-transcribe", type: "transcription", tags: ["websocket-transcription"] },
+      { id: "meta/muse-ember-1.1", type: "language" }, { id: "meta/llama-guard-4", type: "language" }, { id: "openai/gpt-transcribe", type: "transcription", tags: ["websocket-transcription"] },
       { id: "microsoft/mai-transcribe-2.5", type: "transcription" }, { id: "microsoft/mai-transcribe-2-streaming", type: "transcription" },
       { id: "assemblyai/stt-3.7-realtime", type: "transcription" }, { id: "deepgram/flux-general-en", type: "transcription" },
       { id: "google/gemini-transcribe-live-1", type: "transcription" }, { id: "openai/gpt-live-1", type: "realtime" },
@@ -281,11 +281,12 @@ const LISTS: Readonly<Record<string, { body: unknown; text: string[]; speech: st
     text: ["gpt-6-luna", "gpt-oss-120b"], speech: ["gpt-transcribe"],
   },
   groq: {
-    body: { data: ["openai/gpt-oss-120b", "whisper-large-v3", "whisper-large-v3-turbo"].map((id) => ({ id })) },
+    body: { data: ["openai/gpt-oss-120b", "whisper-large-v3", "whisper-large-v3-turbo",
+      "meta-llama/llama-prompt-guard-2-86m", "openai/gpt-oss-safeguard-20b"].map((id) => ({ id })) },
     text: ["openai/gpt-oss-120b"], speech: ["whisper-large-v3", "whisper-large-v3-turbo"],
   },
   meta: {
-    body: { data: ["muse-ember-1.1", "muse-voice-transcribe-1.0", "muse-realtime-voice-1.0"].map((id) => ({ id })) },
+    body: { data: ["muse-ember-1.1", "muse-voice-transcribe-1.0", "muse-realtime-voice-1.0", "muse-video-2.0"].map((id) => ({ id })) },
     text: ["muse-ember-1.1"], speech: ["muse-voice-transcribe-1.0"],
   },
   mistral: {
@@ -312,6 +313,8 @@ const LISTS: Readonly<Record<string, { body: unknown; text: string[]; speech: st
       { id: "openai/gpt-transcribe", architecture: { output_modalities: ["transcription"] } },
       { id: "meta/muse-ember-1.1:batch", architecture: { output_modalities: ["text"] }, endpoints: ["/api/v1/batches"] },
       { id: "mistralai/voxtral-mini-transcribe-3-1:batch", architecture: { output_modalities: ["transcription"] }, endpoints: ["/api/v1/batches"] },
+      { id: "meta-llama/llama-guard-4-12b", architecture: { output_modalities: ["text"] } },
+      { id: "google/gemini-omni-1.2-flash", architecture: { output_modalities: ["text", "video"] } },
     ] },
     text: ["meta/muse-ember-1.1"], speech: ["openai/gpt-transcribe"],
   },

@@ -96,7 +96,10 @@ export const MODEL_ID_PATTERN = /^[A-Za-z0-9@._:/-]{1,160}$/;
 const NONCHAT_FAMILY = /^(?:whisper(?:-|$)|(?:text-)?embedding(?:s)?(?:-|$)|text-embedding-|tts(?:-|$)|dall-e(?:-|$)|(?:omni-)?moderation(?:-|$)|sora(?:-|$)|gpt-image(?:-|$)|muse-voice-|stt-|scribe(?:_|-)|gpt-realtime(?:-|$))/i;
 // The same by a word inside the name: gpt-4o-transcribe, gpt-audio-1.5,
 // gemini-3.8-flash-tts, gemini-4-live.
-const NONCHAT_WORD = /(?:^|-)(?:transcribe|transcription|whisper|tts|audio|live|realtime|translate|embedding|image)(?:-|$)/i;
+const NONCHAT_WORD = /(?:^|-)(?:transcribe|transcription|whisper|tts|audio|live|realtime|translate|embedding|image|video)(?:-|$)/i;
+// Classifiers that answer with a label, not with text: prompt-guard-2-86m,
+// gpt-oss-safeguard-20b. Every provider lists them as ordinary text models.
+const CLASSIFIER_WORD = /(?:^|[/-])(?:guard|safeguard|moderation|rerank|reranker)(?:-|$)/i;
 // Google's families with other jobs, all listed with generateContent.
 const GEMINI_NONCHAT = /nano-banana|robotics|computer-use|omni|lyria|veo|imagen|genie|deep-research|antigravity|gemini-decision/i;
 
@@ -180,13 +183,13 @@ function boundedName(id: string, name: unknown): string {
 
 function hasNonchatFamily(id: string): boolean {
   const name = id.split("/").pop() ?? id;
-  return NONCHAT_FAMILY.test(name) || NONCHAT_WORD.test(name);
+  return NONCHAT_FAMILY.test(name) || NONCHAT_WORD.test(name) || CLASSIFIER_WORD.test(name);
 }
 
 function nonTextFamily(modality: string, out: readonly string[]): boolean {
   return modality === "text->image" || modality === "text->audio" ||
     modality === "text->embeddings" || modality === "text->embedding" ||
-    out.includes("image") || out.includes("audio");
+    out.includes("image") || out.includes("audio") || out.includes("video");
 }
 
 // OpenRouter: endpoints is an array of path strings. Speech-to-text is ONLY
@@ -207,7 +210,7 @@ function readOpenRouterEntry(raw: unknown): DiscoveredModel | null {
   return {
     ...entry,
     speechExplicit,
-    textExplicit: !speechExplicit && !nonTextFamily(modality, out) &&
+    textExplicit: !speechExplicit && !nonTextFamily(modality, out) && !CLASSIFIER_WORD.test(id) &&
       (out.includes("text") || modality === "text->text" || modality === ""),
   };
 }
@@ -255,6 +258,7 @@ function readVercelEntry(raw: unknown): DiscoveredModel | null {
     return { ...entry, speechExplicit: known || !STREAM_ONLY.test(id), textExplicit: false };
   }
   if (type === "language" || type === "text" || type === "chat") {
+    if (CLASSIFIER_WORD.test(id)) return null;
     return { ...entry, speechExplicit: false, textExplicit: true };
   }
   return null;

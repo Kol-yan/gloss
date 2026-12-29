@@ -213,12 +213,22 @@ export interface ModelsPage {
 const SHOWN_MODELS = 2;
 
 // The one or two models of a provider the page shows. A server the person
-// named has no suggestions, so it shows the first ones it lists.
+// named has no suggestions, so it shows the newest versions of the first family it lists.
 function suggested(models: PickerModel[]): PickerModel[] {
   const placed = models.filter((model) => model.recommendedPlace !== undefined)
     .sort((left, right) => left.recommendedPlace! - right.recommendedPlace!);
   const marked = placed.length ? placed : models.filter((model) => model.recommended);
-  return (marked.length ? marked : models).slice(0, SHOWN_MODELS);
+  return (marked.length ? marked : newestFirst(models)).slice(0, SHOWN_MODELS);
+}
+
+// "mercury-2, mercury-2.5, mercury-3" reads mercury-3 first; other families keep their order.
+function newestFirst(models: PickerModel[]): PickerModel[] {
+  const parts = (model: PickerModel) => /^(.*?)[-\s]?v?(\d+(?:\.\d+)*)$/i.exec(model.name);
+  const family = models[0] && parts(models[0])?.[1];
+  if (!family) return models;
+  const same = models.filter((model) => parts(model)?.[1] === family)
+    .sort((left, right) => parts(right)![2]!.localeCompare(parts(left)![2]!, "en", { numeric: true }));
+  return [...same, ...models.filter((model) => !same.includes(model))];
 }
 
 // Under the provider's name: the way to its whole list, or why there is none.
