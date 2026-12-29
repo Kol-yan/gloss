@@ -32,7 +32,7 @@ import { GET as eventsRoute } from "@/app/api/speech/stream/[sessionId]/events/r
 import { POST as stopRoute } from "@/app/api/speech/stream/[sessionId]/stop/route";
 import { POST as cancelRoute } from "@/app/api/speech/stream/[sessionId]/cancel/route";
 import { db, fetchMock, installApp, login, seedExpression, session } from "./helpers/app";
-import { openMetaRealtimeSession } from "@/server/models/meta-realtime-asr";
+import { metaRealtimeSpeechProvider, openMetaRealtimeSession } from "@/server/models/meta-realtime-asr";
 import { vercelRealtimeSpeechProvider } from "@/server/models/vercel-realtime-asr";
 import { sonioxRealtimeSpeechProvider } from "@/server/models/soniox-realtime-asr";
 import { ModelHttpError } from "@/server/models/errors";
@@ -643,6 +643,46 @@ describe("realtime speech stream bridge", () => {
     expect(finals).toHaveLength(1);
     expect(finals[0]).toMatchObject({ rawText: MAI_COMPLETE_TRANSCRIPT });
     expect(finals[0].text).toBe(MAI_COMPLETE_TRANSCRIPT);
+  });
+
+  it("streams Muse Voice live with the person's own Meta key", async () => {
+    const byok = createByokSession({ db: db() });
+    session.cookie = byok.sessionToken;
+    const { saveProviderKey } = await import("@/server/models/key-store");
+    saveProviderKey(byok.learner.id, "meta", "meta-live-test-credential-123456789", {}, { db: db() });
+    saveDictationChoice(byok.learner.id, "meta", "muse-voice-transcribe-1.0");
+    installSpeechStreamTestRuntime({
+      openProvider: (_selection, input) => metaRealtimeSpeechProvider.open(input, {
+        createSocket: (url) => {
+          const socket = new FakeMetaSocket(url, plan);
+          sockets.push(socket);
+          return socket;
+        },
+      }),
+    });
+
+    const response = await start();
+
+    expect(response.status).toBe(201);
+    const { sessionId } = await response.json();
+    expect((await sendAudio(sessionId, 0, new Uint8Array(1024))).status).toBe(202);
+    await waitFor(() => sockets.length === 1);
+    expect(db().prepare("SELECT funding_source, max_cost_micros FROM usage_reservations WHERE learner_id = ?").get(byok.learner.id))
+      .toMatchObject({ funding_source: "byok", max_cost_micros: 0 });
+  });
+
+  it("can stream every model the catalog calls live", async () => {
+    const { MODEL_CATALOG } = await import("@/server/models/catalog");
+    const { liveDictationSelection } = await import("@/server/models/access");
+    const { saveProviderKey } = await import("@/server/models/key-store");
+    const { learner } = createByokSession({ db: db() });
+    const live = MODEL_CATALOG.filter((model) => model.tasks.includes("Dictation") && model.features.includes("live"));
+    expect(live.length).toBeGreaterThan(3);
+    for (const { provider, model } of live) {
+      saveProviderKey(learner.id, provider, `${provider}-live-test-credential-123456789`, {}, { db: db() });
+      saveDictationChoice(learner.id, provider, model);
+      expect(liveDictationSelection(learner.id, db()), `${provider} ${model}`).toMatchObject({ provider, model });
+    }
   });
 
   it("keeps after-stop models on the batch transcription path", async () => {

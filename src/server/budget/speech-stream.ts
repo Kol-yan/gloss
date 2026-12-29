@@ -95,6 +95,7 @@ export function claimSpeechStreamDispatch(
   const hostedRoute = fundingSource === "hosted" && provider === "meta" && model === SPEECH_STREAM_MODEL &&
     reservation.maxCostMicros === asrCostMicros(SPEECH_STREAM_MODEL, reservation.units);
   const byokRoute = fundingSource === "byok" && reservation.maxCostMicros === 0 && (
+    (provider === "meta" && model === SPEECH_STREAM_MODEL) ||
     (provider === "soniox" && model === "stt-rt-v6") ||
     (provider === "elevenlabs" && model === "scribe_v3_live") ||
     (provider === "vercel" && model === "microsoft/mai-transcribe-2-streaming")

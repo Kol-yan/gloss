@@ -53,8 +53,7 @@ export async function openMetaRealtimeSession(
     learnerId: input.learnerId,
   } as const;
   const initialClaim = consumeProviderDispatchClaim(input.initialClaim, selection);
-  if (selection.provider !== "meta" || selection.model !== META_REALTIME_MODEL ||
-    selection.fundingSource !== "hosted") throw new Error("Meta realtime selection is invalid");
+  if (selection.provider !== "meta" || selection.model !== META_REALTIME_MODEL) throw new Error("Meta realtime selection is invalid");
   if ((!input.apiKey && !options.mock) || !input.sessionId) {
     throw new Error("Meta realtime configuration is incomplete");
   }
