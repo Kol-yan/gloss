@@ -310,10 +310,11 @@ describe("model entries", () => {
     expect(getModelScreenInfo("openrouter", "meta/muse-ember-1.1").name).toBe("Muse Ember 1.1");
   });
 
-  it("retires Muse Spark 1.3 on OpenRouter for Writing and the OpenAI model that is being shut down", () => {
+  it("retires Muse Spark 1.3 on OpenRouter for Writing, the older Ember and the OpenAI model that is being shut down", () => {
     expect(MODEL_CATALOG.filter((model) => model.retiredFor)
       .map((model) => [model.provider, model.model, model.retiredFor])).toEqual([
       ["openrouter", "meta/muse-spark-1.3", ["Writing"]],
+      ["meta", "muse-ember-1.0", ["Writing", "Practice"]],
       ["openai", "gpt-4.1-mini", ["Writing", "Practice"]],
     ]);
     expect(modelFor("openrouter", "meta/muse-spark-1.3").tasks).toEqual(["Writing", "Practice"]);

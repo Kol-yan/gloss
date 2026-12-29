@@ -773,6 +773,8 @@ export const MODEL_CATALOG: readonly ModelDescriptor[] = [
     provider: "meta",
     model: "muse-ember-1.0",
     tasks: ["Writing", "Practice"],
+    // Meta recommends Ember 1.1 for new work.
+    retiredFor: ["Writing", "Practice"],
     effort: { light: "minimal", full: "low" },
     recommended: false,
     badge: "For latency-sensitive turns",
@@ -791,9 +793,9 @@ export const MODEL_CATALOG: readonly ModelDescriptor[] = [
     badge: "Live speech to text",
     tooltip: "It streams for up to 60 minutes per session.",
     features: ["live", "after-stop"],
+    languages: MUSE_LANGUAGES,
     sourceUrl: "https://dev.meta.ai/docs/speech-to-text",
     verifiedAt: CATALOG_VERIFIED_AT,
-    languages: MUSE_LANGUAGES,
     verified: true,
   },
   {
