@@ -93,13 +93,13 @@ export const MODEL_ID_PATTERN = /^[A-Za-z0-9@._:/-]{1,160}$/;
 
 // Non-chat families in providers' OpenAI-style lists without capabilities:
 // excluded by id, never offered as text.
-const NONCHAT_FAMILY = /^(?:whisper(?:-|$)|(?:text-)?embedding(?:s)?(?:-|$)|text-embedding-|tts(?:-|$)|dall-e(?:-|$)|(?:omni-)?moderation(?:-|$)|sora(?:-|$)|gpt-image(?:-|$)|muse-voice-|stt-|scribe(?:_|-)|gpt-realtime(?:-|$))/i;
+const NONCHAT_FAMILY = /^(?:whisper(?:-|$)|orpheus(?:-|$)|(?:text-)?embedding(?:s)?(?:-|$)|text-embedding-|tts(?:-|$)|dall-e(?:-|$)|(?:omni-)?moderation(?:-|$)|sora(?:-|$)|gpt-image(?:-|$)|muse-voice-|stt-|scribe(?:_|-)|gpt-realtime(?:-|$))/i;
 // The same by a word inside the name: gpt-4o-transcribe, gpt-audio-1.5,
 // gemini-3.8-flash-tts, gemini-4-live.
 const NONCHAT_WORD = /(?:^|-)(?:transcribe|transcription|whisper|tts|audio|live|realtime|translate|embedding|image|video)(?:-|$)/i;
 // Classifiers that answer with a label, not with text: prompt-guard-2-86m,
 // gpt-oss-safeguard-20b. Every provider lists them as ordinary text models.
-const CLASSIFIER_WORD = /(?:^|[/-])(?:guard|safeguard|moderation|rerank|reranker)(?:-|$)/i;
+const CLASSIFIER_WORD = /(?:^|[/-])(?:guard|safeguard|moderation|decisions?|rerank|reranker|embed)(?:-|$)/i;
 // Google's families with other jobs, all listed with generateContent.
 const GEMINI_NONCHAT = /nano-banana|robotics|computer-use|omni|lyria|veo|imagen|genie|deep-research|antigravity|gemini-decision/i;
 

@@ -275,14 +275,14 @@ const LISTS: Readonly<Record<string, { body: unknown; text: string[]; speech: st
     speech: ["microsoft/mai-transcribe-2-streaming", "microsoft/mai-transcribe-2.5", "openai/gpt-transcribe"],
   },
   openai: {
-    body: { data: ["gpt-6-luna", "gpt-oss-120b", "gpt-transcribe", "whisper-1", "gpt-4o-transcribe", "gpt-4o-transcribe-diarize", "gpt-live-transcribe",
+    body: { data: ["gpt-6-luna", "gpt-6-luna-decisions", "gpt-oss-120b", "gpt-transcribe", "whisper-1", "gpt-4o-transcribe", "gpt-4o-transcribe-diarize", "gpt-live-transcribe",
       "gpt-realtime-whisper", "gpt-audio-1.5", "gpt-4o-mini-tts", "tts-1", "gpt-live-1.2", "gpt-image-2.6-flare",
       "chatgpt-image-latest", "omni-moderation-latest", "text-embedding-3-small"].map((id) => ({ id })) },
     text: ["gpt-6-luna", "gpt-oss-120b"], speech: ["gpt-transcribe"],
   },
   groq: {
     body: { data: ["openai/gpt-oss-120b", "whisper-large-v3", "whisper-large-v3-turbo",
-      "meta-llama/llama-prompt-guard-2-86m", "openai/gpt-oss-safeguard-20b"].map((id) => ({ id })) },
+      "meta-llama/llama-prompt-guard-2-86m", "openai/gpt-oss-safeguard-20b", "canopylabs/orpheus-v1-english"].map((id) => ({ id })) },
     text: ["openai/gpt-oss-120b"], speech: ["whisper-large-v3", "whisper-large-v3-turbo"],
   },
   meta: {
