@@ -1,0 +1,110 @@
+import { isEmbeddedLocalLearner } from "@/server/auth/embedded-local-state";
+import { isAllowedSender, isEmbeddedLocalRequestAllowed } from "@/server/auth/origin";
+import { requireLearner } from "@/server/auth/request";
+import { readBoundedJson } from "@/server/bounded-body";
+import { getConfig } from "@/server/config";
+import { getDb } from "@/server/db";
+import { UnauthorizedError } from "@/server/errors";
+import { errorResponse, jsonError, jsonOk, requestBodyErrorResponse } from "@/server/http";
+import { BUILTIN_MODELS, recommendBuiltinModels } from "@/server/models/builtin/catalog";
+import { builtinModelMachine, builtinModelStore } from "@/server/models/builtin/store";
+import { ALL_MODEL_TASKS, choiceForTask, readModelPreferences } from "@/server/models/settings";
+import { BuiltinModelAction, MODEL_DOWNLOAD_ERROR_MESSAGES, type ModelDownloadStatus } from "@/shared/contracts";
+
+function selectedBuiltinModels(learnerId: string): Set<string> {
+  const preferences = readModelPreferences(learnerId);
+  const selected = new Set<string>();
+  for (const task of ALL_MODEL_TASKS) {
+    const { primary, fallback } = choiceForTask(preferences, task);
+    if (primary.provider === "builtin") selected.add(primary.model);
+    if (fallback?.provider === "builtin") selected.add(fallback.model);
+  }
+  return selected;
+}
+
+async function embeddedLearnerId() {
+  const learner = await requireLearner();
+  if (!isEmbeddedLocalLearner(learner.id, getDb(), getConfig())) throw new UnauthorizedError();
+  return learner.id;
+}
+
+function statusWithMessage(status: ModelDownloadStatus) {
+  return status.state === "error" ? { ...status, message: MODEL_DOWNLOAD_ERROR_MESSAGES[status.error] } : status;
+}
+
+export async function GET(request: Request) {
+  try {
+    const config = getConfig();
+    if (!isEmbeddedLocalRequestAllowed(request, config) || config.databasePath === ":memory:") return jsonError("not_found");
+    const learnerId = await embeddedLearnerId();
+    const machine = await builtinModelMachine(config.databasePath);
+    const support = recommendBuiltinModels(machine);
+    if (!support.supported) return jsonOk(support);
+    const store = builtinModelStore(config.databasePath);
+    const statuses = await Promise.all(BUILTIN_MODELS.map((model) => store.status(model)));
+    const local = Object.fromEntries(BUILTIN_MODELS.map((model, index) => {
+      const status = statuses[index];
+      const installed = status.state === "ready" || status.state === "unverified";
+      return [model.id, { installed, downloadedBytes: status.bytes }];
+    }));
+    const recommendation = recommendBuiltinModels(machine, local);
+    const selected = selectedBuiltinModels(learnerId);
+    const models = BUILTIN_MODELS.map((model, index) => ({
+      ...recommendation.models[index],
+      id: model.id,
+      name: model.name,
+      label: model.label,
+      bytes: model.bytes,
+      memoryBytes: model.memoryBytes,
+      license: model.license,
+      selected: selected.has(model.id),
+      download: statusWithMessage(statuses[index]),
+    }));
+    return jsonOk({ ...recommendation, models });
+  } catch (error) {
+    return errorResponse(error);
+  }
+}
+
+export async function POST(request: Request) {
+  try {
+    if (!isAllowedSender(request)) return jsonError("invalid_request", 403);
+    const config = getConfig();
+    if (!isEmbeddedLocalRequestAllowed(request, config) || config.databasePath === ":memory:") return jsonError("not_found");
+    const learnerId = await embeddedLearnerId();
+    const body = await readBoundedJson(request, 1_024).catch((error: unknown) => requestBodyErrorResponse(error));
+    if (body instanceof Response) return body;
+    const parsed = BuiltinModelAction.safeParse(body);
+    if (!parsed.success) return jsonError("invalid_request");
+    const action = parsed.data;
+    const model = BUILTIN_MODELS.find(({ id }) => id === action.modelId);
+    if (!model) return jsonError("not_found");
+    const machine = await builtinModelMachine(config.databasePath);
+    if (!recommendBuiltinModels(machine).supported) return jsonError("not_found");
+    const store = builtinModelStore(config.databasePath);
+
+    if (action.action === "download") {
+      if (!store.start(model)) return jsonError("conflict", 409, "Another model download is in progress.");
+      return jsonOk({ download: statusWithMessage(await store.status(model)) }, 202);
+    }
+    if (action.action === "pause") {
+      await store.pause(model);
+    } else {
+      const result = await store.remove(model, {
+        confirm: action.confirm,
+        isSelected: () => selectedBuiltinModels(learnerId).has(model.id),
+      }).catch(() => "storage-error" as const);
+      if (result === "storage-error") return jsonError("internal", 500, MODEL_DOWNLOAD_ERROR_MESSAGES.storage);
+      if (result === "busy") return jsonError("conflict");
+      if (result === "confirmation-required") {
+        return jsonOk({
+          confirmationRequired: true,
+          message: "AI checks that use this model will stop. Remove the model?",
+        }, 409);
+      }
+    }
+    return jsonOk({ download: statusWithMessage(await store.status(model)) });
+  } catch (error) {
+    return errorResponse(error);
+  }
+}

@@ -1345,6 +1345,31 @@ export const MetaResponse = z.object({
 });
 export type MetaResponse = z.infer<typeof MetaResponse>;
 
+export const BuiltinModelAction = z.discriminatedUnion("action", [
+  z.object({ action: z.literal("download"), modelId: z.string().min(1).max(64) }).strict(),
+  z.object({ action: z.literal("pause"), modelId: z.string().min(1).max(64) }).strict(),
+  z.object({ action: z.literal("delete"), modelId: z.string().min(1).max(64), confirm: z.boolean().optional() }).strict(),
+]);
+export type BuiltinModelAction = z.infer<typeof BuiltinModelAction>;
+
+export type ModelDownloadStatus =
+  | { state: "missing" | "paused" | "unverified" | "ready"; bytes: number }
+  | { state: "downloading" | "checking"; bytes: number }
+  | {
+      state: "error";
+      bytes: number;
+      error: "not-enough-space" | "interrupted" | "integrity" | "storage";
+      requiredBytes?: number;
+      availableBytes?: number;
+    };
+
+export const MODEL_DOWNLOAD_ERROR_MESSAGES = {
+  "not-enough-space": "Free up disk space, then try again.",
+  interrupted: "The download stopped. You can resume it.",
+  integrity: "The model file could not be verified. Download it again.",
+  storage: "gloss could not access the model file. Try again.",
+} as const satisfies Record<Extract<ModelDownloadStatus, { state: "error" }>["error"], string>;
+
 // ---------------------------------------------------------------------------
 
 export const ApiErrorCode = z.enum([

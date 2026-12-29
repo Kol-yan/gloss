@@ -19,9 +19,16 @@ function relative(file: string): string {
 describe("provider budget architecture", () => {
   it("keeps provider fetch and provider-reported cost behind the budget transport", () => {
     const files = sourceFiles(serverRoot);
+    const allowedFetch = [
+      "src/server/budget/provider-request.ts",
+      "src/server/budget/alerts.ts",
+      "src/server/releases/latest.ts",
+      // Downloads pinned artifacts by GET before any inference can run.
+      "src/server/models/builtin/download.ts",
+    ];
     const directFetch = files.filter((file) => {
       const name = relative(file);
-      return !["src/server/budget/provider-request.ts", "src/server/budget/alerts.ts", "src/server/releases/latest.ts"].includes(name) &&
+      return !allowedFetch.includes(name) &&
         /\bfetch\s*\(/.test(readFileSync(file, "utf8"));
     });
     expect(directFetch).toEqual([]);

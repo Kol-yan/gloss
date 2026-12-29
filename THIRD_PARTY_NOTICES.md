@@ -22,6 +22,19 @@ packages or derived bundles.
 The Mac app carries an official Node.js runtime. Its license, with the notices of
 the software Node.js includes, is in the app at `engine/runtime/LICENSE`.
 
+## Built-in local models
+
+The optional local models are downloaded on request. gloss distributions ship
+without the weights. Both listed model artifacts are licensed under Apache-2.0.
+
+- **Qwen3.5 4B Q4_K_M**: GGUF artifact from
+  [ggml-org/Qwen3.5-4B-GGUF at the pinned revision](https://huggingface.co/ggml-org/Qwen3.5-4B-GGUF/tree/8d43d974efc48399cb58957ad49c8b26bf5a109c),
+  based on Alibaba's [Qwen3.5-4B model](https://huggingface.co/Qwen/Qwen3.5-4B).
+- **Gemma 4 E2B Q4_0 IT**: GGUF artifact from
+  [google/gemma-4-E2B-it-qat-q4_0-gguf at the pinned revision](https://huggingface.co/google/gemma-4-E2B-it-qat-q4_0-gguf/tree/675cff42a74c774d6cb76f76d8eacb49b48c9b93).
+  Google's [Gemma 4 licensing information](https://ai.google.dev/gemma/docs/gemma_4_license)
+  accompanies the model card.
+
 ## Image processing
 
 The Next.js server uses sharp (Apache-2.0) and, on supported platforms, the

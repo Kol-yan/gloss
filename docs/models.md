@@ -49,6 +49,17 @@ and press **Connect**. When you run gloss from source, see
   [other devices](https://lmstudio.ai/docs/lmlink) use the same address, and then
   your text leaves the computer.
 
+### Built-in model benchmarks
+
+The built-in model catalog is in development. These proofreading results are
+from one Apple M3 Mac with 24 GB of memory, using the same 140 texts and one
+request at a time. Each model ran the full set three times.
+
+| Model | Expected mistakes corrected | Clean texts changed | Median / 95th-percentile response |
+|---|---:|---:|---:|
+| Qwen3.5 4B, Q4_K_M | 110 of 131 | 1 of 28 | 618 / 806 ms |
+| Gemma 4 E2B, Q4_0 | 98 of 131 | 0 of 28 | 273 / 373 ms |
+
 ## What is sent where
 
 - **Without a key** nothing is sent: checks run on your device.
