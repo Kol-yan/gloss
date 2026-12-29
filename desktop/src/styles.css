@@ -1900,6 +1900,14 @@ html:has(body.dictation-island) {
   color: var(--ink-muted);
 }
 
+/* Moves to the next line as a whole when the row is too narrow for it. */
+.settings .model-text .languages {
+  display: inline-block;
+  font-size: 12.5px;
+  font-weight: 400;
+  color: var(--ink-muted);
+}
+
 .settings .model-text .mid {
   display: block;
   font-size: 12px;

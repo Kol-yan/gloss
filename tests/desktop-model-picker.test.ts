@@ -562,3 +562,25 @@ describe("usage month", () => {
     expect(html).toContain("Copy details");
   });
 });
+
+describe("a language the maker does not list", () => {
+  const note = { label: "Russian not listed", about: "Meta doesn\u2019t list Russian for this model. It may still work." };
+  const voice: PickerModel = { provider: "meta", providerName: "Meta", recommended: false, phrase: "", tooltip: "", preview: false,
+    model: "muse-voice", name: "Muse Voice", mode: "Live", recommendedPlace: 1, languageNote: note };
+  const other: PickerModel = { ...voice, model: "other", name: "Other", recommendedPlace: 2, languageNote: undefined };
+  const said = `<span class="languages" title="${note.about}">${note.label}</span>`;
+  const count = (html: string) => html.split(said).length - 1;
+
+  it("is said in the row, the full list, a search and the fallback, and the row can still be chosen", () => {
+    const view = writingView();
+    view.tasks.dictation = { models: [voice, other], allModels: [voice, other], fallbackModels: [{ ...voice, sameModel: false }],
+      selected: { provider: "meta", model: "other" }, backup: { provider: "meta", model: "muse-voice" } };
+    // Once in its row and once in the closed Fallback field.
+    const page = renderModels(view, "dictation");
+    expect(count(page)).toBe(2);
+    expect(page).toContain('data-action="choose" data-choice="meta|muse-voice"');
+    expect(count(renderModelPicker([voice, other], "", "", "pick-model", "p", false, null, [], true))).toBe(1);
+    expect(count(renderModelPicker([voice, other], "", "muse", "pick-model", "p", false, null, [], true))).toBe(1);
+    expect(count(renderModelPicker([other], "", "", "pick-model", "p", false, null, [], true))).toBe(0);
+  });
+});

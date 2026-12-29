@@ -236,11 +236,15 @@ function highlight(text: string, query: string): string {
 }
 
 // The model name, with "Preview" as quiet grey words inside the name and the
-// model id on a second line only when the name alone cannot tell it apart.
+// model id on a second line only when the name alone cannot tell it apart. A
+// language the maker does not list is said in the same grey words; the sentence
+// behind them shows on hover, because a row of the picker is a button itself.
 export function modelText(model: PickerModel, query = "", showId = false): string {
   const preview = model.preview ? ` <span class="preview">Preview</span>` : "";
+  const languages = model.languageNote
+    ? `&nbsp; <span class="languages" title="${esc(model.languageNote.about)}">${esc(model.languageNote.label)}</span>` : "";
   const id = showId ? `<span class="mid mono">${highlight(model.model, query)}</span>` : "";
-  return `<span class="model-text"><span class="mname-text">${highlight(model.name, query)}${preview}</span>${id}</span>`;
+  return `<span class="model-text"><span class="mname-text">${highlight(model.name, query)}${preview}${languages}</span>${id}</span>`;
 }
 
 /** The mark of a live model, on Dictation only. Other models carry none. */

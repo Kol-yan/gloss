@@ -9,6 +9,8 @@ import path from "node:path";
 
 import { createRequire } from "node:module";
 import { PROVIDER_CATALOG, providerKinds } from "../src/server/models/catalog";
+import { speechLanguageNote } from "../src/server/models/speech-languages";
+import { MODEL_CATALOG } from "../src/server/models/catalog";
 import { ownServerRetention } from "../src/shared/ai-settings";
 import { resolveDictationMode } from "../src/server/dictation/cleanup-guard";
 const require = createRequire(import.meta.url);
@@ -57,6 +59,12 @@ const POLICY = Object.fromEntries(PROVIDER_CATALOG.map(({ id, screen }) =>
 
 const KINDS = Object.fromEntries(PROVIDER_CATALOG.map(({ id }) => [id, providerKinds(id)]));
 
+// The notes of the speech models once Russian is added to "Languages to check".
+const LANGUAGE_NOTES = Object.fromEntries(MODEL_CATALOG.flatMap((item) => {
+  const note = speechLanguageNote(item.languages, ["en", "ru"]);
+  return note ? [[`${item.provider}|${item.model}`, note]] : [];
+}));
+
 // The fixture script is injected into the page; it builds the same data.
 const FIXTURE_SCRIPT = `
 const OR_VENDORS = ${JSON.stringify(OR_VENDORS)};
@@ -64,6 +72,7 @@ const FILL = ${JSON.stringify(FILL)};
 const FILLM = ${JSON.stringify(FILLM)};
 const POLICY = ${JSON.stringify(POLICY)};
 const KINDS = ${JSON.stringify(KINDS)};
+const LANGUAGE_NOTES = ${JSON.stringify(LANGUAGE_NOTES)};
 const OWN_SERVER = ${JSON.stringify(ownServerRetention(""))};
 const DICTATION_DEFAULTS = ${JSON.stringify(Object.fromEntries((["clean", "grammar", "rephrase"] as const).map((id) => [id, resolveDictationMode(id).defaultText])))};
 function buildFixtures(fix) {
@@ -145,6 +154,16 @@ function buildFixtures(fix) {
     mk("groq", "Groq", "whisper-large-v3-turbo", "Whisper Large v3 Turbo", { mode: "After you stop" }),
     mk("groq", "Groq", "whisper-large-v3", "Whisper Large v3", { mode: "After you stop" }),
   ];
+  if (fix.speechLanguages) {
+    dict.push(mk("openrouter", "OpenRouter", "meta/muse-voice-transcribe-1.0", "Muse Voice Transcribe", { recommendedPlace: 1, mode: "After you stop" }),
+      mk("meta", "Meta", "muse-voice-transcribe-1.0", "Muse Voice Transcribe", { recommendedPlace: 1, mode: "Live" }));
+    for (const item of dict) {
+      const note = LANGUAGE_NOTES[item.provider + "|" + item.model];
+      if (note) item.languageNote = note;
+    }
+    providers.find((item) => item.id === "meta").keyAdded = true;
+  }
+  const speech = fix.speechLanguages ? { provider: "meta", model: "muse-voice-transcribe-1.0" } : { provider: "soniox", model: "stt-rt-v6" };
   const sel = fix.noKeys ? null : fix.needsProvider ? { provider: "groq", model: "openai/gpt-oss-120b" } : { provider: "groq", model: "openai/gpt-oss-120b" };
   const task = (models, all2, s) => ({
     models, allModels: all2,
@@ -153,7 +172,8 @@ function buildFixtures(fix) {
   });
   const chosen = fix.noPrivateService ? { provider: "openrouter", model: or[0].model } : fix.preset ? { provider: "openrouter", model: "@preset/my-writing" } : sel;
   return { overview, providers,
-    tasks: { writing: task(short, all, chosen), practice: task(short, all, sel), answers: task(short, all, sel), dictation: task(dict, dict, fix.noKeys ? null : { provider: "soniox", model: "stt-rt-v6" }) } };
+    tasks: { writing: task(short, all, chosen), practice: task(short, all, sel), answers: task(short, all, sel), dictation: Object.assign(task(dict, dict, fix.noKeys ? null : speech),
+      fix.speechLanguages ? { backup: { provider: "openrouter", model: "meta/muse-voice-transcribe-1.0" } } : {}) } };
 }
 `;
 
@@ -528,7 +548,7 @@ async function main(): Promise<void> {
       "dictionary", "dictionary-empty", "dictionary-not-a-word", "dictionary-not-saved", "dictionary-tip", "shortcuts-taken", "shortcuts-taken-both",
       "picker-open", "picker-scrolled", "picker-search", "picker-search-empty", "picker-long-name",
       "picker-loading", "picker-failed", "picker-preset-row", "picker-preset-field", "picker-preset-error",
-      "picker-dictation", "fallback-set", "fallback-open", "fallback-tip", "fallback-needs-provider", "models-empty", "models-tab-keyboard-focus",
+      "picker-dictation", "models-languages", "picker-languages", "fallback-languages", "fallback-set", "fallback-open", "fallback-tip", "fallback-needs-provider", "models-empty", "models-tab-keyboard-focus",
       "general", "general-languages", "general-languages-all", "general-languages-tip", "general-language-focused", "general-advanced-bottom", "general-accessibility-off", "general-access-some", "general-access-tip", "general-microphone-off", "general-microphone-not-asked", "general-advanced", "general-forget", "general-forget-confirm", "general-extension-reconnecting", "general-extension-none", "general-advanced-tip", "general-tip",
       "general-newer-data", "models-newer-data",
       "dictation-page", "dictation-editing-picker", "dictation-editing-picker-long", "dictation-prompt-clean", "dictation-prompt-grammar", "dictation-prompt-rephrase",
@@ -546,6 +566,7 @@ async function main(): Promise<void> {
     for (const vp of viewports) {
       for (const state of states) {
         const fix: Record<string, unknown> = {};
+        if (state.endsWith("-languages") && state !== "general-languages") fix.speechLanguages = true;
         if (state === "general-languages") fix.languages = ["en", "de", "es"];
         if (state === "general-languages-all") fix.languages = ["en", "fr", "de", "it", "pt", "ru", "es"];
         if (state === "general-accessibility-off") fix.accessibility = "missing";
@@ -891,6 +912,13 @@ async function interact(page: import("playwright").Page, state: string): Promise
       await page.locator('#ai-model-picker [data-action="apply-preset"]').click();
       await page.locator("#ai-model-picker .preset-error").waitFor({ timeout: 10000 });
       break;
+    case "models-languages": await models("dictation"); break;
+    case "fallback-languages":
+      await models("dictation");
+      await page.locator("#ai-fallback").click();
+      await page.locator("#ai-fallback-picker").waitFor();
+      break;
+    case "picker-languages":
     case "picker-dictation":
       await models("dictation");
       await page.locator('[data-action="toggle-models"]').click();
