@@ -1,4 +1,4 @@
-import { appUrl, expect, joinAsNewLearner, screenshot, test, VIEWPORTS } from "./fresh-profile";
+import { expect, joinAsNewLearner, screenshot, test, VIEWPORTS } from "./fresh-profile";
 
 test.describe("sample notice lifecycle", () => {
   for (const viewport of VIEWPORTS) {

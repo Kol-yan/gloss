@@ -1,7 +1,5 @@
 import { createGateway } from "@ai-sdk/gateway";
 import { NoTranscriptGeneratedError, experimental_streamTranscribe as streamTranscribe } from "ai";
-import type { SpeechStreamAudioEncoding } from "@/shared/contracts";
-import type { SpeechStreamDispatchClaim } from "../budget/speech-stream";
 import {
   consumeProviderDispatchClaim,
   speechFailureReason,

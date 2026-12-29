@@ -139,12 +139,10 @@ export const MODEL_CHECK_MAX_COST_MICROS = 10_000;
 const ROLE_CONTRACTS: Record<string, { kind: string; operation: ModelOperation; maxTokens?: number; maxCostMicros?: number }> = {
   proofread: { kind: "proofread", operation: "chat", maxTokens: 4096 },
   learning: { kind: "detect", operation: "chat", maxTokens: 2048 },
-  build_practice: { kind: "evaluate", operation: "chat", maxTokens: 4096 },
   practice_pool: { kind: "practice", operation: "chat", maxTokens: 4096 },
   practice_quality: { kind: "practice", operation: "chat", maxTokens: 2048 },
   practice_translation: { kind: "practice", operation: "chat", maxTokens: 2048, maxCostMicros: PRACTICE_TRANSLATION_MAX_COST_MICROS },
   word_meaning: { kind: "practice", operation: "chat", maxTokens: 2048, maxCostMicros: WORD_MEANING_MAX_COST_MICROS },
-  evaluate_attempt: { kind: "evaluate", operation: "chat", maxTokens: 4096 },
   practice_output: { kind: "evaluate", operation: "chat", maxTokens: 4096 },
   dictation_cleanup: { kind: "proofread", operation: "chat", maxTokens: DICTATION_CLEANUP_ROLE.maxTokens,
     maxCostMicros: DICTATION_CLEANUP_MAX_COST_MICROS },

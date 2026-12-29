@@ -94,13 +94,6 @@ function sentence(text: string): string {
   return !trimmed || /[.!?]$/u.test(trimmed) ? trimmed : `${trimmed}.`;
 }
 
-export const STATUS_DOT_COLORS: Record<StatusSeverity, string> = {
-  warn: "#b7791f",
-  error: "#a03a26",
-  good: "#0a665f",
-  info: "transparent",
-};
-
 function wordCount(text: string): number {
   return text.trim().split(/\s+/u).filter(Boolean).length;
 }

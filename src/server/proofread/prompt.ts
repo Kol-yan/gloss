@@ -77,8 +77,6 @@ export function proofreadSystemPrompt(mode: ProofreadMode = "check", withWords =
   return [INTRO, ...(mode === "verify" ? [VERIFY_IMPROVEMENTS] : [REWRITES, IMPROVEMENTS, ...(withWords ? [WORDS] : [])]), RULES].join("\n\n");
 }
 
-export const PROOFREAD_SYSTEM_PROMPT = proofreadSystemPrompt("check");
-
 // A learner's text could contain the closing tag. Break that one sequence so
 // the data block cannot be closed from inside. The server puts it back into
 // corrected sentences (see resolveCorrections), and an improvement that spans

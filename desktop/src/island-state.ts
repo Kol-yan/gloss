@@ -70,10 +70,6 @@ export function formatDuration(milliseconds: number): string {
   return `${String(minutes).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`;
 }
 
-export function lastTranscriptLines(text: string): string {
-  return text.split(/\r?\n/).slice(-3).join("\n");
-}
-
 /**
  * Geometry of the dictation pill, in CSS pixels (macOS points). The native
  * window keeps one frame for a whole dictation (windows.rs ISLAND_WINDOW_*);

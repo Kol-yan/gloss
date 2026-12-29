@@ -1,7 +1,6 @@
 import { z } from "zod";
 import type { Suggestion } from "../../shared/contracts";
 import { parseModelJson } from "../models/json";
-import { PROOFREAD_ROLE } from "../models/roles";
 
 // Limits on what one check can turn into suggestions.
 // - Error fixes come from whole corrected sentences. A sentence is kept with
@@ -14,8 +13,6 @@ export const MAX_IMPROVEMENTS = 8;
 export const MAX_EXPRESSION_EDITS = 3;
 export const MAX_REASON_LENGTH = 120;
 export const MAX_MEANING_LENGTH = 100;
-// Reasoning and visible JSON share this output budget.
-export const PROOFREAD_MAX_TOKENS = PROOFREAD_ROLE.maxTokens;
 
 // "style" is optional polish, "expression" is a personal vocabulary
 // suggestion. Definite mistakes never travel as improvements.

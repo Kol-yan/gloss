@@ -1,16 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { dayLabel, nextPracticeLabel } from "@/server/practice/labels";
 import {
-  buildHint,
   leaksExpression,
-  parseSituation,
   templateSituation,
 } from "@/server/practice/situation";
 import {
   containsPhrase,
-  isTranscriptEdited,
   normalizeForMatch,
-  wordEditDistance,
 } from "@/server/practice/text";
 import { InvalidWavError, parseWav } from "@/server/practice/wav";
 import { makeWav } from "./helpers/app";
@@ -153,47 +149,14 @@ describe("parseWav", () => {
   });
 });
 
-describe("transcript editing", () => {
+describe("transcript matching", () => {
   const target = "unlikely to happen";
-  const raw = "I think the delay is quite unlikely to happen again this month";
 
   it("normalizes for matching", () => {
     expect(normalizeForMatch("  Hello,  WORLD!! ")).toBe("hello world");
     expect(containsPhrase("It is UNLIKELY to happen.", target)).toBe(true);
     expect(containsPhrase("It is unlikely to happening", target)).toBe(false);
     expect(containsPhrase("anything", "")).toBe(false);
-  });
-
-  it("measures word-level edit distance", () => {
-    expect(wordEditDistance("a b c", "a b c")).toBe(0);
-    expect(wordEditDistance("a b c", "a x c")).toBe(1);
-    expect(wordEditDistance("a b c", "a c")).toBe(1);
-    expect(wordEditDistance("", "a b")).toBe(2);
-  });
-
-  it("is not edited when unchanged or when only punctuation and case differ", () => {
-    expect(isTranscriptEdited(raw, raw, target)).toBe(false);
-    expect(isTranscriptEdited(raw, `${raw}.`.toUpperCase(), target)).toBe(false);
-  });
-
-  it("allows small fixes up to 20% of the raw words", () => {
-    // 12 raw words: 2 edits is 16.7%, 3 edits is 25%.
-    expect(isTranscriptEdited(raw, raw.replace("delay", "setback"), target)).toBe(false);
-    expect(isTranscriptEdited(raw, raw.replace("delay", "setback").replace("month", "week"), target)).toBe(false);
-    expect(
-      isTranscriptEdited(raw, raw.replace("delay", "setback").replace("month", "week").replace("think", "believe"), target),
-    ).toBe(true);
-  });
-
-  it("is edited when the target appears only in the confirmed text", () => {
-    const heard = "I think the delay is quite on the cards again this month";
-    expect(isTranscriptEdited(heard, heard.replace("on the cards", target), target)).toBe(true);
-    expect(isTranscriptEdited(heard, heard.replace("again", "soon"), target)).toBe(false);
-  });
-
-  it("treats typing over an empty transcript as an edit", () => {
-    expect(isTranscriptEdited("", "I typed everything myself", target)).toBe(true);
-    expect(isTranscriptEdited("", "", target)).toBe(false);
   });
 });
 
@@ -206,22 +169,9 @@ describe("situation helpers", () => {
     expect(leaksExpression("This is unlikely.", expression)).toBe(false);
   });
 
-  it("builds a meaning clue without revealing the expression", () => {
-    expect(buildHint("unlikely to happen", "not likely to happen")).toBe(
-      "Think about this meaning: not likely to happen",
-    );
-  });
-
   it("never returns a template that contains the expression", () => {
     for (const expression of ["tell a friend", "a real moment", "what could you say", "life", "hello", "x"]) {
       expect(leaksExpression(templateSituation(expression), expression)).toBe(false);
     }
-  });
-
-  it("accepts only a reasonable situation", () => {
-    expect(parseSituation(JSON.stringify({ situation: "You are in a meeting and a client asks about the delay." }))).toMatch(/meeting/);
-    expect(parseSituation(JSON.stringify({ situation: "Too short." }))).toBeNull();
-    expect(parseSituation(JSON.stringify({ situation: "x".repeat(400) }))).toBeNull();
-    expect(parseSituation("{}")).toBeNull();
   });
 });

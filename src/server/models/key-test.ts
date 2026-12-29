@@ -4,7 +4,6 @@ import { lookup as dnsLookup } from "node:dns/promises";
 import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
 import { isIP } from "node:net";
-import type { AiKeyResult } from "@/shared/ai-settings";
 import type { KeyCheck } from "@/shared/contracts";
 import { isConnectionKey } from "@/shared/provider-key";
 import { getConfig } from "../config";
@@ -258,9 +257,4 @@ export async function checkOpenRouterKey(key: string, options: TestOptions = {})
   if (outcome.ok) return "valid";
   if (outcome.message === KEY_FAILED_MESSAGE) return "rejected";
   return outcome.message === KEY_CREDIT_MESSAGE ? "no_credit" : "unverified";
-}
-
-export async function testProviderKey(provider: string, key: string, options: TestOptions = {}): Promise<AiKeyResult> {
-  const outcome = await testProviderKeyDetailed(provider, key, options);
-  return outcome.ok ? { ok: true } : { ok: false, message: outcome.message ?? KEY_FAILED_MESSAGE };
 }

@@ -1010,28 +1010,6 @@ export function recordPracticeFamiliarity(
   }, db);
 }
 
-export function getPracticeOutputContext(
-  learnerId: string,
-  sessionId: string,
-  exerciseId: string,
-  deps: ServerDeps = {},
-) {
-  const db = deps.db ?? getDb();
-  const item = getItem(db, learnerId, sessionId, exerciseId);
-  if (item.status !== "issued") return null;
-  const exercise = parseStoredExercise(item, db);
-  if (exercise.answerMode !== "output" ||
-    (exercise.taskType !== "define_in_own_words" && exercise.taskType !== "use_in_sentence")) return null;
-  const data = readPracticeWordData(db, learnerId, String(item.expression_id), String(item.word_text), String(item.meaning));
-  return {
-    learnerId,
-    taskType: exercise.taskType,
-    target: String(item.word_text),
-    meaning: String(item.meaning),
-    partOfSpeech: data.partOfSpeech,
-  };
-}
-
 export type PracticeOutputClaim =
   | { kind: "not_required" | "skip" | "busy" }
   | {

@@ -40,7 +40,6 @@ const EnvSchema = z.object({
   OPENROUTER_FAST_PRICE_OUT_PER_M: optionalPrice,
   MODEL_MAX_INPUT_CHARS: z.preprocess(blankAsUndefined, z.coerce.number().int().min(1).max(100_000).default(100_000)),
   AI_ENABLED: z.preprocess(blankAsUndefined, z.stringbool().default(true)),
-  PRACTICE_GENERATION_TIER: z.preprocess(blankAsUndefined, z.enum(["fast", "smart"]).default("fast")),
   PRACTICE_GENERATION_MAX_COST_MICROS: z.preprocess(
     blankAsUndefined,
     z.coerce.number().int().min(1).max(1_000_000).default(50_000),
@@ -86,7 +85,6 @@ export interface AppConfig {
   modelMaxInputChars: number;
   // Env-level kill switch. The runtime switch lives in the settings table.
   aiEnabled: boolean;
-  practiceGenerationTier: "fast" | "smart";
   practiceGenerationMaxCostMicros: number;
   practiceOutputMaxCostMicros: number;
   databasePath: string;
@@ -169,7 +167,6 @@ export function loadConfig(env: Record<string, string | undefined>): AppConfig {
     },
     modelMaxInputChars: v.MODEL_MAX_INPUT_CHARS,
     aiEnabled: v.AI_ENABLED,
-    practiceGenerationTier: v.PRACTICE_GENERATION_TIER,
     practiceGenerationMaxCostMicros: v.PRACTICE_GENERATION_MAX_COST_MICROS,
     practiceOutputMaxCostMicros: v.PRACTICE_OUTPUT_MAX_COST_MICROS,
     databasePath: v.GLOSSY_DATABASE_PATH,

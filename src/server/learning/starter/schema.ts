@@ -14,7 +14,6 @@ import {
 
 export const MAX_DEFINITION_WORDS = 12;
 export const MIN_DEFINITION_WORDS = 2;
-export const MIN_EXAMPLE_WORDS = 4;
 export const MAX_WORDS_PER_ENTRY = 5;
 
 const Text = z

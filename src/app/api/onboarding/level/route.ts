@@ -1,7 +1,7 @@
 import { CefrLevel, OnboardingLevelRequest } from "@/shared/contracts";
 import { readBoundedText } from "@/server/bounded-body";
 import { requireLearner } from "@/server/auth/request";
-import { errorResponse, jsonError, jsonOk, requestBodyErrorResponse } from "@/server/http";
+import { errorResponse, jsonOk, requestBodyErrorResponse } from "@/server/http";
 import { recordChosenLevel } from "@/server/learning/onboarding/word-check";
 
 // The Level step of onboarding: the learner picks a starting level, either a

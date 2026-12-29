@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest";
-import { readFileSync } from "node:fs";
 import { renderCardLine, renderSentenceLine, type CardHandlers } from "@/shared/suggestions/ui/card";
 import type { ListHandlers } from "@/shared/suggestions/ui/list";
 import { renderCompact } from "@/shared/suggestions/ui/compact";

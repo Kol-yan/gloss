@@ -121,8 +121,8 @@ Money is stored in micro-dollars (integers). Dates are UTC ISO strings. The lear
 
 Tables and columns of features that are gone stay in the database, because they may
 hold what a person did: `practice_tasks`, `attempts`, `evaluations`, `detect_runs`,
-`invites`, `invite_redemptions`, `guest_enrollments` and `learners.quota_profile`. Nothing
-reads them except export and erasure.
+`invites`, `invite_redemptions`, `guest_enrollments` and `learners.quota_profile`. Only
+the usage count, export and erasure still read them.
 
 ## API (stage 1)
 

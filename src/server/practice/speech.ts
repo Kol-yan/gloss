@@ -9,11 +9,6 @@ import { getDb, immediate } from "../db";
 import type { ServerDeps } from "../deps";
 import { ConflictError, InvalidRequestError, NotFoundError } from "../errors";
 import { newId } from "../ids";
-import {
-  ModelHttpError,
-  ModelOutputError,
-  UnknownModelError,
-} from "../models/errors";
 import { resolveProviderAccess, speechModel } from "../models/access";
 import { transcribeWithAccess } from "../models/dispatch";
 import { asrCostMicros } from "../models/prices";

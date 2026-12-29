@@ -59,7 +59,7 @@ export function createBudgetedModelFixture(
     ? input.maxTokens === 2048 ? "learning" : "proofread"
     : "dictation_asr");
   const kind = isChat ? (role === "proofread" || role === "dictation_cleanup" ? "proofread" :
-    role === "build_practice" || role === "evaluate_attempt" ? "evaluate" : "detect") : "asrSeconds";
+    role === "practice_output" ? "evaluate" : "detect") : "asrSeconds";
   const textPricing = isChat ? textPrice(model) : undefined;
   const asrPricing = isChat ? undefined : asrPrice(model);
   const inputChars = isChat

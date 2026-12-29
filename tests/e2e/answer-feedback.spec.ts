@@ -1,4 +1,4 @@
-import { activeExercise, appUrl, createStandaloneWordPractice, expect, savedPracticeItem, screenshot, test, VIEWPORTS } from "./fresh-profile";
+import { activeExercise, createStandaloneWordPractice, expect, savedPracticeItem, screenshot, test, VIEWPORTS } from "./fresh-profile";
 
 test.describe("practice answer mock trace", () => {
   for (const viewport of VIEWPORTS) {

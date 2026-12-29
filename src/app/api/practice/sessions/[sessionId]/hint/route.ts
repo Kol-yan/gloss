@@ -1,7 +1,7 @@
 import { PracticeSessionHintRequest, PracticeSessionHintResponse } from "@/shared/contracts";
 import { readBoundedJson } from "@/server/bounded-body";
 import { requireLearner } from "@/server/auth/request";
-import { errorResponse, jsonError, jsonOk, requestBodyErrorResponse } from "@/server/http";
+import { errorResponse, jsonOk, requestBodyErrorResponse } from "@/server/http";
 import { getPracticeHint } from "@/server/practice/sessions";
 
 export async function POST(request: Request, context: { params: Promise<{ sessionId: string }> }) {

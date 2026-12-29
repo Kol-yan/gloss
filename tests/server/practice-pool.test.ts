@@ -77,7 +77,7 @@ function setup() {
     VALUES (?, ?, ?, ?, 'saved', 'learning', 'common', 1, ?, ?)`)
     .run(expressionId, learnerId, TARGET, normalizeWord(TARGET), AT.toISOString(), AT.toISOString());
   return { ...temp, learnerId, expressionId, config: loadConfig({
-    OPENROUTER_API_KEY: ["sk", "or", "v1", "1234567890123456"].join("-"), PRACTICE_GENERATION_TIER: "fast",
+    OPENROUTER_API_KEY: ["sk", "or", "v1", "1234567890123456"].join("-"),
   }) };
 }
 
@@ -665,7 +665,7 @@ describe("practice exercise pool", () => {
     }), { status: 200 }));
     try {
       await takePoolExercise(state.learnerId, state.expressionId, 1, {
-        db: state.db, now: AT, config: { ...state.config, practiceGenerationTier: "smart" },
+        db: state.db, now: AT, config: state.config,
       });
       expect(fetchMock).toHaveBeenCalledTimes(2);
       const requests = fetchMock.mock.calls.map(call => JSON.parse(String(call[1]?.body)));

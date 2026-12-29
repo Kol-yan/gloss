@@ -63,11 +63,6 @@ export function clampRung(rung: number): number {
   return Math.min(RUNG_MAX, Math.max(RUNG_MIN, Math.round(rung)));
 }
 
-// Active words have a fixed maintenance interval; success never shortens it.
-export function activeCheckDays(): number {
-  return ACTIVE_SUCCESS_INTERVAL_DAYS;
-}
-
 export interface Outcome {
   status: WordStatus;
   rung: number;

@@ -120,7 +120,3 @@ export function replayHash(legacyDigestHex: string, kId: Buffer): string {
 export function replayHashForDb(legacyDigestHex: string, db: DatabaseSync): string {
   return replayHash(legacyDigestHex, cacheKeysForDb(db).kId);
 }
-
-export function isReplayHash(value: string): boolean {
-  return /^[0-9a-f]{64}$/.test(value);
-}

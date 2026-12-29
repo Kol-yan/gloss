@@ -398,25 +398,6 @@ export function usdValuesToMicros(values: readonly number[]): number | null {
   }
 }
 
-export function roundMicroDollarsUp(value: number): number {
-  const decimal = decimalValue(value);
-  return toSafeInteger(ceilDivide(decimal.coefficient, BigInt(10) ** BigInt(decimal.scale)));
-}
-
-export function tokenCostMicros(
-  parts: readonly { tokens: number; microsPerMillionTokens: number }[],
-): number {
-  let numerator = BigInt(0);
-  for (const { tokens, microsPerMillionTokens } of parts) {
-    if (!Number.isSafeInteger(tokens) || tokens < 0 ||
-      !Number.isSafeInteger(microsPerMillionTokens) || microsPerMillionTokens < 0) {
-      throw new RangeError("token counts and rates must be non-negative safe integers");
-    }
-    numerator += BigInt(tokens) * BigInt(microsPerMillionTokens);
-  }
-  return toSafeInteger(ceilDivide(numerator, BigInt(1_000_000)));
-}
-
 export function usdPerMillionTokenCostMicros(
   parts: readonly { tokens: number; usdPerMillionTokens: number }[],
 ): number {

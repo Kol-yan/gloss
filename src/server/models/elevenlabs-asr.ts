@@ -15,7 +15,6 @@ import {
 import { providerKey } from "./access";
 import { ASR_TIMEOUT_MS, type MetaTranscribeInput, type MetaTranscribeResult } from "./meta-asr";
 
-export const ELEVENLABS_BATCH_MODEL = "scribe_v3";
 const TRANSCRIPTION_URL = "https://api.elevenlabs.io/v1/speech-to-text";
 
 interface ElevenLabsTranscribeOptions {

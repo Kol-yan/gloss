@@ -68,10 +68,6 @@ export function filterModels(models: PickerModel[], query: string): PickerModel[
       field.toLowerCase().includes(needle)));
 }
 
-export function flattenGroups(groups: PickerGroup[]): PickerModel[] {
-  return groups.flatMap((group) => group.models);
-}
-
 // The picker is as wide as the model card and starts at its left edge, so the
 // main picker and the Fallback picker always have the same width. It opens
 // below the button when there is room, else above it, else over the page

@@ -303,52 +303,6 @@ label {
   gap: 0.55rem;
 }
 
-.settings .permission-row {
-  display: flex;
-  justify-content: space-between;
-  align-items: baseline;
-  gap: 0.75rem;
-  padding-top: 0.55rem;
-  border-top: 1px solid color-mix(in srgb, var(--line) 55%, transparent);
-}
-
-.settings .permission-text {
-  display: grid;
-  gap: 0.05rem;
-}
-
-.settings .permission-name {
-  font-weight: 600;
-}
-
-.settings .permission-status {
-  display: inline-block;
-  margin-left: 0.45rem;
-  padding: 0.05rem 0.5rem;
-  border-radius: 999px;
-  font-size: 0.78rem;
-  font-weight: 700;
-  vertical-align: baseline;
-  color: var(--ink-muted);
-  background: color-mix(in srgb, var(--line) 45%, transparent);
-}
-
-.settings .permission-status[data-state="on"] {
-  color: var(--accent-strong);
-  background: var(--accent-soft);
-}
-
-.settings .permission-status[data-state="off"] {
-  color: var(--caution);
-  background: var(--caution-soft);
-}
-
-@media (max-width: 560px) {
-  .settings .permission-row {
-    flex-wrap: wrap;
-  }
-}
-
 .settings .subtle {
   font-size: 0.82rem;
 }
@@ -534,17 +488,6 @@ label {
   gap: 0.5rem;
 }
 
-.settings .learning-journal-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.5rem;
-}
-
-.settings .learning-journal-actions button {
-  padding: 0.35rem 0.85rem;
-  font-size: 0.92rem;
-}
-
 .settings .learning-journal-status {
   color: var(--ink-muted);
   font-size: 0.85rem;
@@ -593,10 +536,6 @@ label {
 }
 
 @media (max-width: 380px) {
-  .settings .learning-journal-actions button {
-    flex: 1 1 auto;
-  }
-
   .settings .learning-dialog-actions button {
     flex: 1 1 auto;
   }

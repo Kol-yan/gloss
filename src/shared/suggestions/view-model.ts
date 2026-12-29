@@ -61,13 +61,6 @@ export type SuggestionLike = {
   [key: string]: unknown;
 };
 
-export type CompactItemLike = {
-  id: string;
-  tab?: string;
-  suggestion: SuggestionLike;
-  [key: string]: unknown;
-};
-
 /** Finds one compact item by id. Hosts use it to map an applied or dismissed
  * suggestion back to the row the compact window shows. */
 export function suggestionById<T extends { id: string }>(items: readonly T[] | null | undefined, id: string): T | null {

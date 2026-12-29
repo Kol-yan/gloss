@@ -2,7 +2,7 @@ import { requireTextEpoch } from "@/server/privacy/text-epoch";
 import { LearningRequest, LearningResponse, MAX_TEXT_LENGTH } from "@/shared/contracts";
 import { readBoundedText } from "@/server/bounded-body";
 import { requireLearner } from "@/server/auth/request";
-import { errorResponse, jsonError, jsonOk, requestBodyErrorResponse } from "@/server/http";
+import { errorResponse, jsonOk, requestBodyErrorResponse } from "@/server/http";
 import { learning } from "@/server/learning/service";
 import { providerAccessForRequest } from "@/server/models/access";
 import { modelRequestClient } from "@/server/usage/request-telemetry";

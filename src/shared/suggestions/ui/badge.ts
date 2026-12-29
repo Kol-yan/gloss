@@ -18,10 +18,6 @@ export const BADGE_CSS = [
  * (the Mac app's level C). No other text is shown there. */
 export const NO_TEXT_LABEL = "No text available";
 
-/** Fill of the brand mark: teal normally, gray on the unavailable badge. */
-export const BADGE_MARK_FILL = "#0d7a72";
-export const BADGE_MARK_FILL_UNAVAILABLE = "#8a9aa0";
-
 export const BADGE_BRAND_MARK_PATH =
   "M35.5841 69.1198V48.6398H32.0001C28.501 48.64 24.875 48.17 21.12 47.232C17.451 46.208 13.995 44.714 " +
   "10.752 42.752C7.595 40.704 4.992 38.144 2.944 35.072C0.981412 31.9144 0 28.2024 0 23.9358C0 19.4984 " +
@@ -56,39 +52,4 @@ export function badgeDragDelta(
   const dy = Math.round(end.y - start.y);
   if (Math.abs(dx) < threshold && Math.abs(dy) < threshold) return null;
   return { dx, dy };
-}
-
-export type BadgeElements = {
-  widget: {
-    classList: { add(name: string): void; remove(name: string): void };
-    setAttribute(name: string, value: string): void;
-  };
-  showCount(total: number): void;
-  showBrand(markSvg: string): void;
-  clearOverlays(): void;
-};
-
-export type BadgeState = {
-  total: number;
-  scanning: boolean;
-  accessibleName: string;
-};
-
-/** The badge state the renderer draws: ring, count and announcement. */
-export function badgeState(total: number, scanning: boolean, accessibleName: string): BadgeState {
-  return { total, scanning, accessibleName };
-}
-
-/** Applies the ring state and announcement to the badge button. The caller
- * owns the count glyph versus brand mark swap through the callbacks. */
-export function renderBadge(elements: BadgeElements, state: BadgeState, brandMarkSvg: string): void {
-  const { widget } = elements;
-  if (state.total > 0) widget.classList.add("has-count");
-  else widget.classList.remove("has-count");
-  if (state.scanning) widget.classList.add("scanning");
-  else widget.classList.remove("scanning");
-  elements.clearOverlays();
-  if (state.total > 0) elements.showCount(state.total);
-  else elements.showBrand(brandMarkSvg);
-  widget.setAttribute("aria-label", state.accessibleName);
 }

@@ -7,7 +7,7 @@ import {
   claimAndVacuum, ERASE_RETRY_MS, ERASE_SWEEP_INTERVAL_MS, forgetTexts, getForgetStatus,
   startTextStorage, SUGGESTION_TEXT_TTL_MS, sweepExpiredText, textEpoch, upgradeTextStorage,
 } from "@/server/privacy/text-storage";
-import { cacheKeysForDb, isReplayHash, replayHash, replayHashForDb } from "@/server/privacy/replay-crypto";
+import { cacheKeysForDb, replayHash, replayHashForDb } from "@/server/privacy/replay-crypto";
 import { createTempDb, insertLearner, type TempDb } from "./helpers/db";
 
 let temp: TempDb | undefined;

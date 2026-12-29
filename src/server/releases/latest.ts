@@ -36,10 +36,6 @@ const PRODUCTS: Record<Product, { tagPrefix: string; pick: (names: string[]) => 
   },
 };
 
-export function isProduct(value: string): value is Product {
-  return value === "mac" || value === "extension";
-}
-
 let cache: { at: number; releases: Release[] } | null = null;
 let failedAt: number | null = null;
 

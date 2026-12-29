@@ -7,8 +7,6 @@ import { cacheKeysForDb } from "../privacy/replay-crypto";
 import { textEpoch } from "../privacy/text-epoch";
 
 export const SENTENCE_MEMORY_MAX_ANSWERS = 50000;
-/** @deprecated alias kept for existing imports; answers are no longer time-expired. */
-export const SENTENCE_CACHE_MAX_PER_LEARNER = SENTENCE_MEMORY_MAX_ANSWERS;
 export const SENTENCE_CACHE_WAIT_MS = 10_000;
 
 export interface SentenceContextParts {

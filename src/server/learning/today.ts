@@ -22,7 +22,6 @@ import { learnerLevel } from "./onboarding/word-check";
 import { dayIn, dayStart, learningDay, shiftDay, type LearningDay } from "./day";
 import { chooseDailyWords, utcDay, type DailyHistoryEntry } from "./priority/daily";
 import { readWordsForDailyChoice } from "./priority/engine";
-import { normalizeWord } from "./priority/intake";
 import { DAILY_WORD_HISTORY_DAYS, DAILY_WORD_REST_AFTER_USE_DAYS, WORDS_OF_THE_DAY } from "./priority/settings";
 
 interface StoredDailyRow {
@@ -191,11 +190,4 @@ export function recordOwnUse(learner: Learner, input: OwnUseRequest, deps: Serve
     }
     return { day, recorded, words: todayWords(tx, learner.id, learningDay(tx, learner.id, now), now, words, level) };
   }, db);
-}
-
-// Exposed for tests and the simulation: the normalized texts used on a day.
-export function usedOnDay(learnerId: string, day: string, deps: ServerDeps = {}): string[] {
-  const db = deps.db ?? getDb();
-  const end = new Date(dayStart(shiftDay(day, 1)).getTime() - 1);
-  return [...usedToday(db, learnerId, dayStart(day), end)].map(normalizeWord).sort();
 }

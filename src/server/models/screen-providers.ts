@@ -71,10 +71,6 @@ export const SCREEN_MODELS: readonly ScreenModel[] = MODEL_CATALOG.flatMap((mode
   });
 });
 
-export function screenProviderAddress(provider: string): string | undefined {
-  return PROVIDER_CATALOG.find((item) => item.id === provider)?.baseUrl;
-}
-
 export function screenProviderTestPath(provider: string): string {
   return PROVIDER_CATALOG.find((item) => item.id === provider)?.screen.testPath ?? "/models";
 }

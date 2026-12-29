@@ -1,4 +1,3 @@
-import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { renderSentenceLine } from "@/shared/suggestions/ui/card";
 import { renderCompact } from "@/shared/suggestions/ui/compact";

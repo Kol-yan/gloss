@@ -188,10 +188,6 @@ function orderedLabels(signals: NextUpSignals, word: StoredWord, facts?: NextUpF
   return out;
 }
 
-export function nextUpLabel(_signal: NextUpSignal, signals: NextUpSignals, word: StoredWord): NextUpText {
-  return trueNextUpLabels(signals, word)[0] ?? TEXT_USEFUL;
-}
-
 // The ordered Next up list, at most `size` words. Order: higher combined
 // score first; ties go to the more common word, then to the word the person
 // saved earlier, then to the id so the order never flickers.
