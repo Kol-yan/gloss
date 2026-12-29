@@ -2,9 +2,10 @@
 import { providersToLoad } from "./provider-load";
 import { aiApi, type AiProviderModelsView } from "./ai-api";
 import {
-  TASKS, esc, failedAddKeyState, modelsHaveProblem, moreProviders, providerProblem, renderAddKey, renderDictationModel, renderModels, renderMore, renderOnboarding, renderOnboardingMore, renderProviders, renderUsage,
-  testResultKey, usageDetails, usesPreset, type AddKeyState, type ModelPlace, type ModelStatus, type ProviderProblem,
+  TASKS, failedAddKeyState, modelsHaveProblem, renderAddKey, renderDictationModel, renderModels, renderOnboarding, renderProviders, renderUsage,
+  testResultKey, usageDetails, usesPreset, type AddKeyState, type ModelPlace, type ModelStatus, type ModelsVisit,
 } from "./ai-view";
+import { CUSTOM_PROVIDER, esc, providerProblem, renderProviderWindow, windowProviders, type ProviderProblem, type ProviderWindow } from "./provider-rows";
 import { errorMessage, invoke, listen } from "./bridge";
 import { createDictationSettings } from "./dictation-settings";
 import { focusFallbackField } from "./fallback-field";
@@ -57,6 +58,10 @@ let refusalSettled = false;
 let unsavedChoice: { primary: { provider: string; model: string }; backup: { provider: string; model: string } | null } | null = null;
 let fallbackOpen = false;
 let modelsOpen = false;
+// The provider whose whole list is open, or null for the list of all of them.
+let pickerOnly: string | null = null;
+// What Models keeps in place until the page is opened again, by task.
+const visits = new Map<AiTask, ModelsVisit>();
 let pickerQuery = "";
 let pickerActive = 0;
 // Where the open picker sits stays fixed while it is open, so typing a search
@@ -79,8 +84,10 @@ let focusTrigger: string | null = null;
 let chooseGeneration = 0;
 let focusFallback = false;
 let settingsLoadRevision = 0;
-let dialog: { kind: "add"; state: AddKeyState } | { kind: "more"; group: "Dictation" | "Text" } | { kind: "more-all" } | null = null;
-let dialogReturn: { action: string; provider?: string; group?: string } | null = null;
+// A key window opened from a list of providers goes back to that list.
+let dialog:
+  { kind: "add"; state: AddKeyState; from?: ProviderWindow } | { kind: "list"; window: ProviderWindow } | null = null;
+let dialogReturn: { action: string; provider?: string } | null = null;
 let loadError: string | null = null;
 let dictationEditing: Pick<DictationEditingResponse, "enabled" | "model" | "modelCheck"> | null = null;
 let editingModelSaving = false;
@@ -130,7 +137,7 @@ function rememberDialogReturn(target: HTMLElement) {
   if ((action === "add-key" || action === "replace-key") && target.closest(".menu-wrap") && provider) {
     dialogReturn = { action: "menu", provider };
   } else {
-    dialogReturn = { action, ...(provider ? { provider } : {}), ...(target.dataset.group ? { group: target.dataset.group } : {}) };
+    dialogReturn = { action, ...(provider ? { provider } : {}) };
   }
 }
 
@@ -140,12 +147,42 @@ function restoreDialogReturn() {
   if (!saved || !root) return;
   const target = Array.from(root.querySelectorAll<HTMLElement>("[data-action]")).find((candidate) =>
     candidate.dataset.action === saved.action &&
-    (saved.provider === undefined || candidate.dataset.provider === saved.provider) &&
-    (saved.group === undefined || candidate.dataset.group === saved.group));
-  const fallback = saved.provider
-    ? Array.from(root.querySelectorAll<HTMLElement>('[data-action="menu"]')).find((candidate) => candidate.dataset.provider === saved.provider)
-    : null;
-  (target ?? fallback)?.focus();
+    (saved.provider === undefined || candidate.dataset.provider === saved.provider));
+  (target ?? providerControl(saved.provider) ?? firstControl())?.focus();
+}
+
+// The button of a provider's row, wherever the row stands now: its menu, the
+// button that adds its key, or the way to the window it moved into.
+function providerControl(provider: string | undefined): HTMLElement | undefined {
+  if (!provider || !root) return undefined;
+  return Array.from(root.querySelectorAll<HTMLElement>('.pa [data-action]')).find((item) => item.dataset.provider === provider)
+    ?? root.querySelector<HTMLElement>('[data-action="more"]') ?? undefined;
+}
+
+// The page changed so much that the button is gone: its first control.
+function firstControl(): HTMLElement | null {
+  return root?.querySelector<HTMLElement>('.htab.on, .pa [data-action]') ?? null;
+}
+
+// Closes the open window. A key window that came from a list returns to it.
+function dismissDialog() {
+  const back = dialog?.kind === "add" ? dialog.from : undefined;
+  const provider = dialog?.kind === "add" ? dialog.state.provider : "";
+  closeDialog();
+  if (back) dialog = { kind: "list", window: back };
+  render();
+  if (!back) { restoreDialogReturn(); return; }
+  Array.from(root?.querySelectorAll<HTMLElement>(".scrim [data-provider]") ?? [])
+    .find((item) => item.dataset.provider === provider)?.focus();
+}
+
+function openProviderWindow(window: ProviderWindow, target: HTMLElement) {
+  if (!view || !windowProviders(view.providers, window).length) return;
+  rememberDialogReturn(target);
+  menu = null;
+  closePickers();
+  dialog = { kind: "list", window };
+  render();
 }
 
 function trapDialogTab(event: KeyboardEvent) {
@@ -294,8 +331,7 @@ function restoreFocus(snapshot: FocusSnapshot | null): boolean {
   }
   // Adding or removing a key swaps the row's button for its menu, or back.
   if (!target && snapshot.data.provider && !snapshot.inDialog) {
-    target = Array.from(root.querySelectorAll<HTMLElement>('[data-action="menu"], [data-action="add-key"]'))
-      .find((item) => item.dataset.provider === snapshot.data.provider);
+    target = providerControl(snapshot.data.provider);
   }
   if (!target) return false;
   target.focus();
@@ -354,6 +390,7 @@ function markSections() {
 // A new, removed or working key starts with a clean slate.
 function forgetProvider(provider: string) {
   delete providerProblems[provider];
+  for (const results of providerModelsByTask.values()) results.delete(provider);
   if (view?.providers.find((item) => item.id === provider)?.name === refusedProvider) refusalSettled = true;
   for (const key of testResults.keys()) if (key.split("|")[1] === provider) testResults.delete(key);
 }
@@ -425,6 +462,11 @@ function show(next: Page) {
     closeDialog();
     dialogReturn = null;
   }
+  if (next === "models" || next === "dictation") {
+    visits.clear();
+    providerModelsByTask.clear();
+    providerStatesByTask.clear();
+  }
   page = next;
   root = next === "dictation" ? dictationModels : aiRoot;
   menu = null;
@@ -449,6 +491,7 @@ function show(next: Page) {
 function closePickers() {
   fallbackOpen = false;
   modelsOpen = false;
+  pickerOnly = null;
   pickerQuery = "";
   pickerActive = 0;
   pickerPlacement = null;
@@ -458,6 +501,41 @@ function closePickers() {
   presetValue = "";
   presetError = null;
   focusPreset = null;
+}
+
+// The button that opened the main list; a closed picker gives the focus back.
+function mainTrigger(): string {
+  return pickerOnly ? `[data-action="provider-models"][data-provider="${CSS.escape(pickerOnly)}"]` : '[data-action="toggle-models"]';
+}
+
+function leavePicker() {
+  focusTrigger = modelsOpen ? mainTrigger() : "#ai-fallback";
+  closePickers();
+  render();
+}
+
+function openMainPicker(only: string | null) {
+  const open = !modelsOpen || pickerOnly !== only;
+  closePickers();
+  if (open) {
+    modelsOpen = true;
+    pickerOnly = only;
+    revealSelected = true;
+    focusSearch = "main";
+    searchCaret = 0;
+  }
+  render();
+}
+
+// The provider of the chosen model leads its page, and a chosen model keeps
+// its row, until the page is opened again: no row moves under the pointer.
+function visitOf(taskId: AiTask): ModelsVisit | undefined {
+  const selected = view?.tasks[taskId]?.selected ?? null;
+  const key = selected ? pickerKey(selected) : null;
+  const visit = visits.get(taskId) ?? { lead: selected?.provider ?? null, chosen: [] };
+  const next = key && !visit.chosen.includes(key) ? { ...visit, chosen: [...visit.chosen, key] } : visit;
+  visits.set(taskId, next);
+  return next;
 }
 
 // The visible picker choices in actual rendered DOM order, so keyboard
@@ -493,8 +571,11 @@ async function refresh() {
   if (revision !== settingsLoadRevision || choiceRevision !== chooseGeneration) return;
   if (nextView) {
     modelBaseView = nextView;
-    providerModelsByTask.clear();
-    providerStatesByTask.clear();
+    // Lists that arrived stay while the page is open, so no row changes its
+    // height after a choice; the ones that failed are asked for again.
+    for (const results of providerModelsByTask.values()) {
+      for (const [provider, result] of results) if (result.status === "failed") results.delete(provider);
+    }
     view = withProviderModels(nextView);
     loadError = null;
   }
@@ -590,20 +671,22 @@ function placePicker() {
   if (!root || (!modelsOpen && !fallbackOpen)) return;
   const id = modelsOpen ? "ai-model-picker" : "ai-fallback-picker";
   const popover = root.querySelector<HTMLElement>(`#${id}`);
-  const trigger = root.querySelector<HTMLElement>(modelsOpen ? '[data-action="toggle-models"]' : "#ai-fallback");
+  const trigger = root.querySelector<HTMLElement>(modelsOpen ? mainTrigger() : "#ai-fallback");
   const card = root.querySelector<HTMLElement>("#ai-model-card");
   const head = root.querySelector<HTMLElement>(".models-head");
   if (!popover || !trigger || !card) return;
   if (pickerPlacement === null && head && head.getBoundingClientRect().top < 0) head.scrollIntoView?.({ block: "start" });
   const box = trigger.getBoundingClientRect();
   const column = card.getBoundingClientRect();
+  // Measured at its real width: narrower rows wrap and look too tall to fit.
+  popover.style.width = `${column.width}px`;
   const geometry = positionPicker(
     { top: box.top, bottom: box.bottom },
     { left: column.left, width: column.width },
     head ? head.getBoundingClientRect().bottom : 0,
     { width: window.innerWidth, height: window.innerHeight },
     popover.offsetHeight || 400,
-    { placement: pickerPlacement, keepTrigger: fallbackOpen });
+    { placement: pickerPlacement, keepTrigger: fallbackOpen || pickerOnly !== null });
   pickerPlacement = geometry.placement;
   popover.style.top = geometry.top === null ? "auto" : `${geometry.top}px`;
   popover.style.bottom = geometry.bottom === null ? "auto" : `${geometry.bottom}px`;
@@ -631,7 +714,7 @@ function render(options: { preserveDialogDraft?: boolean } = {}) {
   if (onboarding) root.hidden = false;
   if (root.hidden) return;
   let html = "";
-  if (onboarding && view) html = renderOnboarding(view, { menu, notes });
+  if (onboarding && view) html = renderOnboarding(view, { menu, notes, problems: shownProviderProblems() });
   else if (loadError) html = `<p class="error" role="alert">${esc(loadError)}</p>`;
   else if (page === "usage") html = usage ? renderUsage(usage) : "";
   else if (!view) html = "";
@@ -647,13 +730,12 @@ function render(options: { preserveDialogDraft?: boolean } = {}) {
   else if (page === "models") {
     html = renderModels(view, task, modelStatus, fallbackOpen, modelsOpen, pickerQuery,
       presetOpen || presetValue || presetError ? { open: presetOpen, value: presetValue, error: presetError } : { open: false, value: "", error: null },
-      providerStatesByTask.get(task) ?? [], testResults);
+      providerStatesByTask.get(task) ?? [], testResults, { visit: visitOf(task), only: pickerOnly });
   }
   else html = renderProviders(view, { menu, notes, problems: shownProviderProblems() });
   if (dialog && view) {
     const current = dialog;
-    if (current.kind === "more") html += renderMore(view, current.group);
-    else if (current.kind === "more-all") html += renderOnboardingMore(view);
+    if (current.kind === "list") html += renderProviderWindow(view.providers, current.window);
     else {
       const provider = view.providers.find((item) => item.id === current.state.provider);
       if (provider) html += renderAddKey(provider, current.state, usesPreset(view, provider.id));
@@ -727,7 +809,7 @@ function chooseMain(choice: AiChoice | null) {
     void chooseEditingModel(choice);
   } else if (choice) {
     const backup = nextBackupForPrimary(view?.tasks[task]?.backup ?? null, choice);
-    void choose(choice, backup, '[data-action="toggle-models"]');
+    void choose(choice, backup, mainTrigger());
   }
 }
 
@@ -828,23 +910,23 @@ async function submitKey(form: HTMLFormElement) {
   const data = new FormData(form);
   const text = (name: string) => String(data.get(name) ?? "");
   const local = state.provider === LOCAL_PROVIDER;
+  const custom = state.provider === CUSTOM_PROVIDER;
   const known = view.providers.find((provider) => provider.id === state.provider);
   const options = known?.options?.length
     ? Object.fromEntries(known.options.map(({ id }) => [id, data.getAll("option").includes(id)])) : undefined;
   const fields: Parameters<typeof aiApi.addKey>[1] = {
     ...(options ? { options } : {}),
     key: text("key"),
-    ...(state.provider === "custom" ? { name: text("name"), address: text("address") } : {}),
+    ...(custom ? { name: text("name"), address: text("address") } : {}),
     ...(local ? { address: text("address"), ...(text("model").trim() ? { model: text("model").trim() } : {}) } : {}),
   };
   state.key = fields.key;
   state.options = options;
   // An empty key field in Edit keeps the key: only the switches are saved.
   const keepsKey = Boolean(options && known?.keyAdded && !fields.key.trim());
-  if (local) {
-    state.address = fields.address;
-    state.model = fields.model;
-  }
+  if (local || custom) state.address = fields.address;
+  if (custom) state.name = fields.name;
+  if (local) state.model = fields.model;
   state.busy = true;
   state.error = null;
   render();
@@ -869,6 +951,12 @@ async function submitKey(form: HTMLFormElement) {
     }
     closeDialog();
     notes[provider] = keepsKey ? "Saved" : works(provider);
+    // The row moves to Connected at once, not when the page is read again. The
+    // focus goes with it.
+    if (known && !known.keyAdded && page !== "models") {
+      view = { ...view, providers: view.providers.map((item) => item.id === provider ? { ...item, keyAdded: true } : item) };
+      dialogReturn = { action: "menu", provider };
+    }
     render();
     restoreDialogReturn();
     const reload = refresh();
@@ -878,13 +966,9 @@ async function submitKey(form: HTMLFormElement) {
     return;
   }
   if (dialog?.kind !== "add" || dialog.state !== state) return;
+  // Keep the failed key only while this dialog stays open.
   Object.assign(state, failedAddKeyState(state, fields.key, result.message));
   render();
-  // Keep the failed key only while this dialog stays open.
-  const name = root?.querySelector<HTMLInputElement>("#ai-name");
-  const address = root?.querySelector<HTMLInputElement>("#ai-address");
-  if (name) name.value = String(fields.name ?? "");
-  if (address) address.value = String(fields.address ?? "");
 }
 
 // Not every model has a service that keeps nothing. The chosen ones are tried
@@ -972,6 +1056,7 @@ function onClick(event: Event) {
     }
     case "toggle-fallback":
       modelsOpen = false;
+      pickerOnly = null;
       fallbackOpen = !fallbackOpen;
       pickerQuery = "";
       pickerActive = 0;
@@ -982,15 +1067,9 @@ function onClick(event: Event) {
       break;
     case "toggle-models":
       if (page === "dictation" && editingModelSaving) break;
-      fallbackOpen = false;
-      modelsOpen = !modelsOpen;
-      pickerQuery = "";
-      pickerActive = 0;
-      pickerPlacement = null;
-      revealSelected = modelsOpen;
-      if (modelsOpen) { focusSearch = "main"; searchCaret = 0; }
-      render();
+      openMainPicker(null);
       break;
+    case "provider-models": openMainPicker(provider ?? null); break;
     case "pick-model": {
       chooseMain(choiceFrom(target.dataset.choice));
       break;
@@ -1054,7 +1133,6 @@ function onClick(event: Event) {
       } else if (unsavedChoice) void choose(unsavedChoice.primary, unsavedChoice.backup);
       break;
     case "copy-usage": void copyUsage(target); break;
-    case "go": show(pageAttr as Page); break;
     case "choose": {
       const primary = choiceFrom(target.dataset.choice);
       const backup = nextBackupForPrimary(view?.tasks[task]?.backup ?? null, primary ?? { provider: "", model: "" });
@@ -1066,7 +1144,8 @@ function onClick(event: Event) {
     case "replace-key":
       if (!dialog) rememberDialogReturn(target);
       menu = null;
-      dialog = { kind: "add", state: { provider: provider ?? "", error: null, busy: false } };
+      dialog = { kind: "add", state: { provider: provider ?? "", error: null, busy: false },
+        ...(dialog?.kind === "list" ? { from: dialog.window } : {}) };
       render();
       break;
     case "local-address": {
@@ -1080,27 +1159,14 @@ function onClick(event: Event) {
     case "test-key": menu = null; void testKey(provider ?? ""); break;
     case "remove-key":
       menu = null;
+      if (dialog) { closeDialog(); render(); restoreDialogReturn(); }
       void aiApi.removeKey(provider ?? "").then((next) => { forgetProvider(provider ?? ""); view = next; render(); },
         (failure) => { loadError = errorMessage(failure); render(); });
       break;
-    case "more": {
-      const group = target.dataset.group === "Dictation" ? "Dictation" : "Text";
-      if (view && moreProviders(view, group).length) {
-        rememberDialogReturn(target);
-        dialog = { kind: "more", group };
-        render();
-      }
-      break;
-    }
-    case "more-all":
-      if (view) {
-        rememberDialogReturn(target);
-        dialog = { kind: "more-all" };
-        render();
-      }
-      break;
+    case "more": openProviderWindow({ from: "providers" }, target); break;
+    case "add-provider": openProviderWindow({ from: "models", kind: task === "dictation" ? "Dictation" : "Text" }, target); break;
     case "onb-continue": leaveStep(); break;
-    case "close": closeDialog(); render(); restoreDialogReturn(); break;
+    case "close": dismissDialog(); break;
     case "open-page": {
       const page = pageAttr ?? "";
       const owner = dialog?.kind === "add" ? dialog.state : null;
@@ -1182,9 +1248,7 @@ for (const host of [aiRoot, dictationModels]) {
       if (visibleTip) return;
       event.preventDefault();
       event.stopPropagation();
-      closeDialog();
-      render();
-      restoreDialogReturn();
+      dismissDialog();
       return;
     }
     if (dialog && event.key === "Tab") {
@@ -1249,10 +1313,7 @@ for (const host of [aiRoot, dictationModels]) {
       }
       if (action.kind === "close") {
         event.preventDefault();
-        const wasMain = modelsOpen;
-        closePickers();
-        render();
-        host.querySelector<HTMLElement>(wasMain ? '[data-action="toggle-models"]' : "#ai-fallback")?.focus();
+        leavePicker();
         return;
       }
       if (event.key === "Enter") event.preventDefault();
@@ -1262,10 +1323,7 @@ for (const host of [aiRoot, dictationModels]) {
       .closest<HTMLElement>('[data-action="pick-model"], [data-action="set-fallback"]');
     if (pickerOption && event.key === "Escape") {
       event.preventDefault();
-      const wasMain = pickerOption.dataset.action === "pick-model";
-      closePickers();
-      render();
-      host.querySelector<HTMLElement>(wasMain ? '[data-action="toggle-models"]' : "#ai-fallback")?.focus();
+      leavePicker();
       return;
     }
     if (pickerOption && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
@@ -1276,18 +1334,12 @@ for (const host of [aiRoot, dictationModels]) {
       return;
     }
     if (event.key === "Escape" && (fallbackOpen || modelsOpen)) {
-      const wasMain = modelsOpen;
-      closePickers();
-      render();
-      host.querySelector<HTMLElement>(wasMain ? '[data-action="toggle-models"]' : "#ai-fallback")?.focus();
+      leavePicker();
       return;
     }
     if (event.key === "Escape" && (event.target as HTMLElement).closest(".model-picker")) {
       event.preventDefault();
-      const wasMain = modelsOpen;
-      closePickers();
-      render();
-      host.querySelector<HTMLElement>(wasMain ? '[data-action="toggle-models"]' : "#ai-fallback")?.focus();
+      leavePicker();
       return;
     }
     const menuWrap = menu ? (event.target as HTMLElement).closest<HTMLElement>(".menu-wrap") : null;

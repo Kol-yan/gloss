@@ -44,8 +44,9 @@ describe("wave120 N: model names and fallback", () => {
 
   it("explains a missing fallback when only the main model exists", () => {
     const html = renderModels(singleModelView(), "writing");
-    expect(html).toContain("No other model with your connected providers can do");
-    expect(html).toContain("serve the same task and be a different model");
+    expect(html).toContain("Needs a second model.");
+    // The only provider is connected, so there is nowhere to add one from here.
+    expect(html).not.toContain('data-action="add-provider" aria-haspopup="dialog">Add provider</button></p>');
   });
 
   it("shows a humanized name for a saved model outside the lists", () => {

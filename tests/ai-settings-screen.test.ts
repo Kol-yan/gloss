@@ -13,7 +13,8 @@ import { SCREEN_PROVIDERS } from "@/server/models/screen-providers";
 import * as mockProvider from "@/server/models/mock-provider";
 import { readProviderKey } from "@/server/models/key-store";
 import type { AiSettingsView } from "@/shared/ai-settings";
-import { renderAddKey, renderModels, renderMore, renderProviders, renderUsage, TASKS, usageDetails } from "../desktop/src/ai-view";
+import { renderAddKey, renderModels, renderProviders, renderUsage, TASKS, usageDetails } from "../desktop/src/ai-view";
+import { renderProviderWindow } from "../desktop/src/provider-rows";
 import { createTempDb } from "./server/helpers/db";
 
 const KEY = `fake-key-${"z".repeat(14)}`;
@@ -46,7 +47,9 @@ function screens(view: AiSettingsView): string[] {
   const all: string[] = [
     ...TASKS.map((task) => renderModels(view, task.id)),
     renderProviders(view, { menu: view.providers.find((p) => p.keyAdded)?.id ?? null, notes: {} }),
-    renderMore(view, "Text"), renderMore(view, "Dictation"),
+    renderProviderWindow(view.providers, { from: "providers" }),
+    renderProviderWindow(view.providers, { from: "models", kind: "Text" }),
+    renderProviderWindow(view.providers, { from: "models", kind: "Dictation" }),
     renderUsage({ month: "2026-11", rows: [{ provider: "groq", providerName: "Groq", costMicros: null, requests: 2,
       priceUnknown: true, unpricedRequests: null }] }),
   ];
@@ -89,14 +92,18 @@ describe("the real settings screen", () => {
         }
       }
     }
-    // The same words stay available in a tooltip.
-    expect(renderProviders(full, { menu: null, notes: {} })).toContain("Free plan without a card");
+    // The same words stay available in a tooltip: the provider's description
+    // stands behind the "?" of its key window.
+    const groq = full.providers.find((p) => p.id === "groq")!;
+    expect(renderAddKey(groq, { provider: "groq", error: null, busy: false })).toContain("Free plan without a card");
   });
 
   it("the check fails when a forbidden word reaches a visible string", async () => {
     const { full } = await realViews();
     const mutated: AiSettingsView = structuredClone(full);
-    mutated.providers[0]!.phrase = "free";
+    // A provider name stands in its row, so a forbidden word there reaches a
+    // visible string.
+    mutated.providers.find((p) => p.id === "custom")!.name = "free";
     expect(screens(mutated).some((html) => FORBIDDEN_WORDS.test(visibleText(html)))).toBe(true);
     const model = structuredClone(full);
     model.tasks.writing.models[0]!.name = "Disconnect";
@@ -108,8 +115,8 @@ describe("the real settings screen", () => {
     const names = (group: string, more: boolean) => empty.providers
       .filter((p) => p.group === group && p.more === more).map((p) => p.name);
     expect(names("Dictation", false)).toEqual(["Soniox", "ElevenLabs"]);
-    expect(names("Text", false)).toEqual(["Groq", "OpenRouter", "Vercel AI Gateway"]);
-    expect(names("Text", true)).toEqual(["OpenAI", "Google Gemini", "Cerebras", "Mistral AI", "DeepSeek", "Meta", "OpenAI-compatible"]);
+    expect(names("Text", false)).toEqual(["Groq", "OpenRouter", "Vercel AI Gateway", "Meta"]);
+    expect(names("Text", true)).toEqual(["OpenAI", "Google Gemini", "Cerebras", "Mistral AI", "DeepSeek", "OpenAI Compatible"]);
     expect(names("Dictation", true)).toEqual([]);
     expect(empty.providers.find((p) => p.name === "Soniox")).toMatchObject({ recommended: true, phrase: "Live + after-stop" });
     expect(empty.providers.find((p) => p.name === "ElevenLabs")).toMatchObject({ recommended: false, phrase: "Live + after-stop" });
@@ -144,12 +151,14 @@ describe("the real settings screen", () => {
     expect(writing.fallbackModels.every((model) => model.sameModel || model.model !== writing.selected?.model)).toBe(true);
 
     const singleProvider = structuredClone(full);
+    // One provider is still unconnected, so the page offers to add it.
+    singleProvider.providers.find((p) => p.id === "deepseek")!.keyAdded = false;
     singleProvider.tasks.writing.models = singleProvider.tasks.writing.models.slice(0, 1);
     singleProvider.tasks.writing.fallbackModels = [];
     singleProvider.tasks.writing.allModels = singleProvider.tasks.writing.models;
     const html = renderModels(singleProvider, "writing");
     expect(html).toContain("Needs a second model.");
-    expect(html).toContain('data-page="providers"');
+    expect(html).toContain('data-action="add-provider"');
   });
 });
 
@@ -234,7 +243,7 @@ describe("custom address", () => {
       expect(view.tasks.dictation.models).toEqual([]);
       expect(view.providers.filter((provider) => provider.id === "custom")).toHaveLength(1);
       const custom = renderModels(view, "writing");
-      expect(custom).toContain("<span class=\"gname\">Mine</span>");
+      expect(custom).toContain('<b title="Mine">Mine</b>');
       expect(custom).toContain("data-choice=\"custom|alpha-1\"");
       const extra = await handleSaveChoice(put({
         task: "writing", primary: { provider: "custom", model: "not-listed" }, backup: null,

@@ -2,8 +2,9 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import type { AiSettingsView } from "@/shared/ai-settings";
 import {
-  onboardingMore, renderOnboarding, renderOnboardingMore, renderProviders,
+  renderOnboarding, renderProviders,
 } from "../desktop/src/ai-view";
+import { providerLists, renderProviderWindow } from "../desktop/src/provider-rows";
 import { createApi } from "../extension/lib/api.mjs";
 import {
   MAC_APP_DOWNLOAD_URL,
@@ -28,7 +29,7 @@ const view = (keyAdded = false): AiSettingsView => ({
     provider({ id: "soniox", name: "Soniox", serves: "Dictation", recommended: true, phrase: "Fast and cheap" }),
     provider({ id: "vercel", name: "Vercel AI Gateway", serves: "Text \u00b7 Dictation", more: false }),
     provider({ id: "mistral", name: "Mistral AI", more: true, phrase: "Mistral models" }),
-    provider({ id: "custom", name: "OpenAI-compatible", more: true, phrase: "Your own address" }),
+    provider({ id: "custom", name: "OpenAI Compatible", more: true, phrase: "Your own address" }),
   ],
   tasks: {
     dictation: { models: [], fallbackModels: [], selected: null, backup: null },
@@ -42,19 +43,26 @@ function visibleText(html: string): string {
 }
 
 describe("first-launch keys step", () => {
-  it("lists the recommended providers of each group, then More providers, Back and Continue", () => {
+  it("lists the available providers, then More providers, Back and Continue", () => {
     const html = renderOnboarding(view(), { menu: null, notes: {} });
     const text = visibleText(html).replace(/\s+/g, " ");
     expect(text).toContain("Add your API keys");
     expect(text).toContain("Keys stay on this Mac. You can change them later in Settings.");
-    // Text group comes first, as in the picture; only recommended providers are listed.
-    expect(text.indexOf("Text")).toBeLessThan(text.indexOf("Dictation"));
+    // The second recommended providers are on the page; the rest sit behind More providers.
+    expect(text.indexOf("Groq")).toBeLessThan(text.indexOf("Soniox"));
     expect(text).toContain("Groq");
     expect(text).toContain("Soniox");
-    expect(text).not.toContain("OpenRouter");
-    expect(text).not.toContain("Vercel");
-    expect(html.match(/data-action="add-key"/g)).toHaveLength(2);
-    expect(html).toContain('data-action="more-all"');
+    expect(text).toContain("OpenRouter");
+    expect(text).toContain("Vercel");
+    expect(text).toContain("Recommended");
+    expect(html).toContain('aria-label="Text models"');
+    expect(html).toContain('aria-label="Dictation models"');
+    expect(text).not.toContain("Mistral AI");
+    expect(text).not.toContain("OpenAI Compatible");
+    expect(html.match(/data-action="add-key"/g)).toHaveLength(4);
+    expect(html).toContain('data-action="more"');
+    expect(html).not.toContain("data-group=");
+    expect(text).toContain("More providers");
     expect(html).toContain('<button type="button" class="btn ghost" disabled>Back</button>');
     expect(html).toContain('data-action="onb-continue"');
     expect(html).not.toMatch(/\sstyle=/);
@@ -63,23 +71,27 @@ describe("first-launch keys step", () => {
   it("uses the same provider rows as the Providers page", () => {
     const onboarding = renderOnboarding(view(), { menu: null, notes: {} });
     const page = renderProviders(view(), { menu: null, notes: {} });
-    const row = onboarding.match(/<div class="row prow">[\s\S]*?Groq[\s\S]*?<\/div><\/div>/)![0];
+    const row = onboarding.match(/<div class="pr" data-row="groq">[\s\S]*?<\/div><\/div>/)![0];
     expect(page).toContain(row);
   });
 
-  it("shows a provider as added once its key is in, and never forces a key", () => {
+  it("shows a provider as connected once its key is in, and never forces a key", () => {
     const html = renderOnboarding(view(true), { menu: null, notes: {} });
-    expect(html).toContain("Key added");
+    expect(html).toContain(">Connected<");
+    expect(html).not.toContain("Key added");
+    expect(html).not.toContain('aria-label="Add key: Groq"');
+    expect(html).toContain('data-action="menu" data-provider="groq"');
     expect(html).toContain('data-action="onb-continue"');
     expect(html).not.toMatch(/data-action="onb-continue"[^>]*disabled/);
   });
 
-  it("puts every other provider under More providers, Custom last", () => {
-    expect(onboardingMore(view()).map((item) => item.id)).toEqual(["openrouter", "vercel", "mistral", "custom"]);
-    const html = renderOnboardingMore(view());
+  it("puts every other provider under More providers, the own server last under its heading", () => {
+    expect(providerLists(view().providers).more.map((item) => item.id)).toEqual(["mistral", "custom"]);
+    const html = renderProviderWindow(view().providers, { from: "providers" });
     expect(html).toContain("More providers");
-    expect(html.indexOf("Mistral AI")).toBeLessThan(html.indexOf("OpenAI-compatible"));
-    expect(html).toContain('<div class="grp">Custom</div>');
+    expect(html.indexOf("Mistral AI")).toBeLessThan(html.indexOf("OpenAI Compatible"));
+    expect(html.indexOf("Your own server")).toBeLessThan(html.indexOf("OpenAI Compatible"));
+    expect(html.indexOf("Mistral AI")).toBeLessThan(html.indexOf("Your own server"));
   });
 
   it("keeps the words free, paid, card, connect and disconnect off the step", () => {

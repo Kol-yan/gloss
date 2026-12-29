@@ -149,12 +149,12 @@ describe("Usage: the month in one figure and what it is made of", () => {
       const learnerId = createByokSession({ db: temp.db }).learner.id;
       const now = new Date("2026-12-18T12:00:00.000Z");
       recordModelUsage({ learnerId, provider: "custom", task: "writing", model: "m", usage: null, now, db: temp.db });
-      expect(buildUsageView(learnerId, now, temp.db).rows[0]!.providerName).toBe("OpenAI-compatible");
+      expect(buildUsageView(learnerId, now, temp.db).rows[0]!.providerName).toBe("OpenAI Compatible");
       saveProviderKey(learnerId, "custom", "example", { label: "Studio in the attic", address: "https://models.example.com/v1" },
         { db: temp.db, secret: Buffer.alloc(32, 7) });
       const view = buildUsageView(learnerId, now, temp.db);
       expect(renderUsage(view)).toContain("Studio in the attic");
-      expect(usageDetails(view, null)).toContain("OpenAI-compatible: Unknown, 1 request, 1 without a price (Writing)");
+      expect(usageDetails(view, null)).toContain("OpenAI Compatible: Unknown, 1 request, 1 without a price (Writing)");
       expect(usageDetails(view, null)).not.toContain("attic");
     } finally {
       temp.cleanup();

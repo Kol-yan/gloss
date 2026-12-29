@@ -380,7 +380,7 @@ describe.runIf(browserAvailable)("Mac settings in headless Chromium", { timeout:
   it("puts the Models tabs under the title, smaller and on its line", async () => {
     const page = await open("models");
     const facts = await page.locator(".htab").first().evaluate((tab) => {
-      const title = document.querySelector("#ai-root > .title")!;
+      const title = document.querySelector("#ai-root .title")!;
       return { size: parseFloat(getComputedStyle(tab).fontSize), title: parseFloat(getComputedStyle(title).fontSize),
         shift: tab.getBoundingClientRect().left - title.getBoundingClientRect().left, text: title.firstChild!.textContent };
     });
@@ -443,9 +443,9 @@ describe.runIf(browserAvailable)("Mac settings in headless Chromium", { timeout:
 
   it("keeps provider dialogs modal and returns focus to the opener on Escape", async () => {
     const page = await open("providers");
-    const opener = page.getByRole("button", { name: /More text providers/i });
+    const opener = page.getByRole("button", { name: /More providers/i });
     await opener.click();
-    const dialog = page.getByRole("dialog", { name: "More text providers" });
+    const dialog = page.getByRole("dialog", { name: "More providers" });
     await expectBrowser(dialog).toBeVisible();
     const close = dialog.getByRole("button", { name: "Close" });
     await close.focus();
@@ -455,7 +455,7 @@ describe.runIf(browserAvailable)("Mac settings in headless Chromium", { timeout:
     expect(await page.evaluate(() => (document.activeElement as HTMLElement | null)?.getAttribute("aria-label"))).toBe("Close");
     await page.keyboard.press("Escape");
     await expectBrowser(dialog).toBeHidden();
-    expect(await page.evaluate(() => document.activeElement?.textContent?.trim())).toContain("More text providers");
+    expect(await page.evaluate(() => document.activeElement?.textContent?.trim())).toContain("More providers");
 
     await opener.click();
     await page.getByRole("button", { name: "Meta" }).click();
@@ -471,15 +471,20 @@ describe.runIf(browserAvailable)("Mac settings in headless Chromium", { timeout:
     expect(await tip.evaluate((node) => document.activeElement === node)).toBe(true);
     await page.keyboard.press("Escape");
     await expectBrowser(keyDialog).toBeHidden();
-    expect(await page.evaluate(() => document.activeElement?.textContent?.trim())).toContain("More text providers");
+    // Closing the key window returns to the list it came from, focus on its row.
+    await expectBrowser(page.getByRole("dialog", { name: "More providers" })).toBeVisible();
+    expect(await page.evaluate(() => document.activeElement?.textContent?.trim())).toBe("Meta");
     await page.close();
   });
 
   it("does not let an old provider save close or steal focus from a newer dialog", async () => {
     const page = await open("providers");
-    const openMore = page.getByRole("button", { name: /More text providers/i });
+    const openMore = page.getByRole("button", { name: /More providers/i });
     const openMeta = async () => {
-      await openMore.click();
+      // Closing a key window returns to the More providers list, which is
+      // then already open for the next round.
+      const more = page.getByRole("dialog", { name: "More providers" });
+      if (!(await more.isVisible().catch(() => false))) await openMore.click();
       await page.getByRole("button", { name: "Meta" }).click();
       await expectBrowser(page.getByRole("dialog", { name: "Meta" })).toBeVisible();
     };

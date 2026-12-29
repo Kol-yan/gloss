@@ -66,7 +66,7 @@ describe("model choice acceptance", () => {
       view.tasks.writing.selected = null;
       view.tasks.writing.allModels = [{ provider: "vercel", providerName: "Vercel", model: "new-text-model", name: "New text model", recommended: false, phrase: "", tooltip: "", preview: false, mode: null, checked: false }];
       const html = renderModels(view, "writing", null, false, true);
-      expect(html).toContain("Browse all models <span class=\"count\">(1)</span>");
+      expect(html).toMatch(/Browse all 1<\/button>/);
       expect(html).toContain("New text model");
       expect(html).not.toContain("No models are available");
     } finally { f.temp.cleanup(); }

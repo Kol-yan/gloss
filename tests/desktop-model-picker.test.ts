@@ -58,11 +58,12 @@ function sampleModels(): PickerModel[] {
 }
 
 describe("model picker groups", () => {
-  it("groups by provider with recommended groups first then A to Z, deduped", () => {
+  it("groups by provider in the fixed provider order, deduped, suggested models first inside a group", () => {
     const groups = groupModels(sampleModels());
-    expect(groups.map((group) => group.title)).toEqual(["Groq", "OpenRouter"]);
-    expect(groups[0]!.models[0]!.recommended).toBe(true);
-    expect(groups[0]!.models.map((model) => model.model))
+    expect(groups.map((group) => group.provider)).toEqual(["openrouter", "groq"]);
+    const groq = groups.find((group) => group.provider === "groq")!;
+    expect(groq.models[0]!.recommended).toBe(true);
+    expect(groq.models.map((model) => model.model))
       .toEqual(["openai/gpt-oss-120b", "openai/gpt-oss-20b"]);
   });
 
@@ -80,7 +81,7 @@ describe("model picker groups", () => {
       .toEqual(["groq", "openrouter"]);
   });
 
-  it("orders groups with a recommended model first, then A to Z by title", () => {
+  it("orders unnamed providers A to Z by title, whatever models they carry", () => {
     const models: PickerModel[] = [
       { provider: "zeta", providerName: "Zeta", model: "z-1", name: "Z One",
         recommended: false, phrase: "", tooltip: "", preview: false, mode: null },
@@ -89,7 +90,7 @@ describe("model picker groups", () => {
       { provider: "mid", providerName: "Mid", model: "m-1", name: "M One",
         recommended: true, phrase: "Fast", tooltip: "", preview: false, mode: null },
     ];
-    expect(groupModels(models).map((group) => group.title)).toEqual(["Mid", "Alpha", "Zeta"]);
+    expect(groupModels(models).map((group) => group.title)).toEqual(["Alpha", "Mid", "Zeta"]);
   });
 
   it("puts the count right after the group name", () => {
@@ -118,7 +119,8 @@ describe("model picker keyboard", () => {
     expect(picker.indexOf('data-choice=""')).toBeLessThan(picker.indexOf('role="group"'));
     const keys = [...picker.matchAll(/data-choice="([^"]*)"/g)].map((match) => match[1]!);
     expect(keys[0]).toBe("");
-    expect(keys[1]).toBe("groq|openai/gpt-oss-20b");
+    // OpenRouter groups come before Groq in the fixed provider order.
+    expect(keys[1]).toBe("openrouter|openai/gpt-oss-120b");
     expect(keys).toContain("groq|llama-3.3-70b");
     expect(keys).not.toContain("groq|openai/gpt-oss-120b");
     const ordered = orderedChoiceKeys(keys.map((key) => ({ dataset: { choice: key } })));
@@ -127,7 +129,7 @@ describe("model picker keyboard", () => {
     expect(action).toEqual({ kind: "select", active: 1 });
     if (action.kind !== "select") throw new Error("expected a select action");
     const [provider, model] = ordered[action.active]!.split("|");
-    expect({ provider, model }).toEqual({ provider: "groq", model: "openai/gpt-oss-20b" });
+    expect({ provider, model }).toEqual({ provider: "openrouter", model: "openai/gpt-oss-120b" });
   });
 
   it("width equals the column width for the main and the Fallback picker", () => {
@@ -308,11 +310,12 @@ describe("preset paste field", () => {
 });
 
 describe("model picker rendering", () => {
-  it("reads Browse all models (N) inside the same element with the full count", () => {
+  it("reads Browse all N inside the same element with the full count", () => {
     const html = renderModels(writingView(), "writing");
     expect(html).toContain('data-action="toggle-models"');
-    const browse = html.slice(html.indexOf('data-action="toggle-models"'));
-    expect(browse).toMatch(/Browse all models <span class="count">\(4\)<\/span>/);
+    const at = html.indexOf('data-action="toggle-models"');
+    const browse = html.slice(at, html.indexOf("</button>", at));
+    expect(browse).toMatch(/Browse all 4$/);
   });
 
   it("shows a chosen model outside the short list as a selected row", () => {
@@ -333,12 +336,14 @@ describe("model picker rendering", () => {
 
   it("disables the Fallback section while one model is available", () => {
     const single = writingView();
+    // One provider is still unconnected, so the empty fallback offers to add it.
+    single.providers.find((provider) => provider.id === "openrouter")!.keyAdded = false;
     (single.tasks.writing as unknown as { allModels: PickerModel[] }).allModels =
       (single.tasks.writing as unknown as { allModels: PickerModel[] }).allModels.slice(0, 1);
     const html = renderModels(single, "writing");
     expect(html).toContain("is-disabled");
     expect(html).toContain("Needs a second model.");
-    expect(html).toContain('data-page="providers"');
+    expect(html).toContain('data-action="add-provider"');
   });
 
   it("renders grouped provider headers under short-list rows, no provider names in rows", () => {
@@ -348,8 +353,9 @@ describe("model picker rendering", () => {
     expect(html).not.toContain("Not checked");
     expect(html).not.toContain("Same model");
     expect(html).not.toContain("OpenRouter \u00b7");
-    const browse = html.slice(html.indexOf('id="ai-model-card"'), html.indexOf("Browse all models"));
-    expect(browse).toContain('class="ghead"');
+    const browse = html.slice(html.indexOf('id="ai-model-card"'), html.indexOf('id="ai-model-picker"'));
+    expect(browse).toContain('class="mb"');
+    expect(browse).toContain('<b title="Groq">Groq</b>');
   });
 
   it("filters by search and wraps the first match in mark", () => {
@@ -408,10 +414,12 @@ describe("model picker rendering", () => {
     expect(failed).toContain("Try again");
   });
 
-  it("ticks the selected option", () => {
+  it("marks the selected option with a radio and aria-selected", () => {
     const html = renderModels(writingView(), "writing", null, false, true, "");
     const picker = html.slice(html.indexOf('id="ai-model-picker"'));
-    expect(picker).toContain('<span class="tick" aria-hidden="true">\u2713</span>');
+    expect(picker).toContain('aria-selected="true"');
+    expect(picker).toContain('<span class="radio" aria-hidden="true"></span>');
+    expect(picker).not.toContain('class="tick"');
     const fallback = renderModels(writingView(), "writing", null, true, false, "");
     expect(fallback.slice(fallback.indexOf('id="ai-fallback-picker"')))
       .toContain("No fallback");
@@ -420,7 +428,7 @@ describe("model picker rendering", () => {
   // The HTML of one model's row, and of the Fallback field.
   const rowOf = (html: string, key: string) => {
     const at = html.indexOf(`data-choice="${key}"`);
-    return at < 0 ? "" : html.slice(html.lastIndexOf('<div class="row mrow', at), html.indexOf("</span></div>", at));
+    return at < 0 ? "" : html.slice(html.lastIndexOf('<div class="m mrow', at), html.indexOf("</span></div>", at));
   };
   const fallbackOf = (html: string) => html.slice(html.indexOf('id="ai-fallback-field"'));
   const MAIN = "groq|openai/gpt-oss-120b";
@@ -498,7 +506,12 @@ describe("model picker rendering", () => {
     expect(html).toContain("Dictation");
     expect(html).toContain("Writing");
     expect(html).toContain("Practice");
-    expect(html).toContain("+ Add provider");
+    // With every provider connected there is nothing to add; unconnect one
+    // and the title line offers it again.
+    expect(html).not.toContain('data-action="add-provider"');
+    const addable = writingView();
+    addable.providers.find((provider) => provider.id === "openrouter")!.keyAdded = false;
+    expect(renderModels(addable, "writing")).toContain('data-action="add-provider" aria-haspopup="dialog">Add provider</button>');
     expect(html).not.toContain("<p class=\"sub\">");
     const empty = writingView();
     empty.providers.forEach((provider) => { provider.keyAdded = false; });

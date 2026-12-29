@@ -10,7 +10,8 @@ import { LocalModelView, type LocalModelViewProps } from "@/features/settings/lo
 import { SCREEN_PROVIDERS } from "@/server/models/screen-providers";
 import type { AiModelView, AiProviderView, AiSettingsView } from "@/shared/ai-settings";
 import { LOCAL_PROBLEM_MESSAGES } from "@/shared/local-model-copy";
-import { renderAddKey, renderModels, renderMore, renderProviders } from "../desktop/src/ai-view";
+import { renderAddKey, renderModels, renderProviders } from "../desktop/src/ai-view";
+import { renderProviderWindow } from "../desktop/src/provider-rows";
 import { providersToLoad } from "../desktop/src/provider-load";
 
 const ADDRESSES = [
@@ -35,7 +36,9 @@ const view = (keyAdded: boolean, answers = true): AiSettingsView => {
 
 describe("a local model in the Mac app", () => {
   it("is listed behind More until it is connected, then on the page without key wording", () => {
-    expect(renderMore(view(false), "Text")).toContain("Local model");
+    const more = renderProviderWindow(view(false).providers, { from: "providers" });
+    expect(more).toContain("Local model");
+    expect(more.indexOf("Your own server")).toBeLessThan(more.indexOf("Local model"));
     const connected = renderProviders(view(true), { menu: "local", notes: {} });
     expect(connected).toContain("Connected");
     expect(connected).toContain(">Edit</button>");

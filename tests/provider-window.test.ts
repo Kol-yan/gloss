@@ -1,6 +1,7 @@
 // A provider's own window: what it keeps, and the switches only it has.
 import { describe, expect, it } from "vitest";
-import { providerRow, renderAddKey, usesPreset } from "../desktop/src/ai-view";
+import { renderAddKey, usesPreset } from "../desktop/src/ai-view";
+import { providerRow } from "../desktop/src/provider-rows";
 import { PROVIDER_CATALOG } from "@/server/models/catalog";
 import { ownServerRetention, type AiProviderView, type AiSettingsView } from "@/shared/ai-settings";
 
@@ -20,11 +21,14 @@ describe("what a provider keeps", () => {
     expect(data.text).not.toMatch(/nobody|never stores|zero data retention/i);
   });
 
-  it("stands in the Add key window, and behind the ? once the key is there", () => {
+  it("stands in the Add key window, also once the key is there", () => {
     expect(form(provider("groq"))).toContain("Groq normally doesn\u2019t store your text.");
     expect(form(provider("groq"))).toContain('data-page="console.groq.com/docs/your-data"');
     expect(providerRow(provider("groq"), false, null)).not.toContain("Data policy");
-    expect(providerRow(provider("groq", true), false, null)).toContain("Data policy");
+    // The row no longer carries it: the same window, reopened, still does.
+    expect(providerRow(provider("groq", true), false, null)).not.toContain("Data policy");
+    expect(form(provider("groq", true))).toContain("Groq normally doesn\u2019t store your text.");
+    expect(form(provider("groq", true))).toContain('data-page="console.groq.com/docs/your-data"');
   });
 
   it("never promises that text stays here, because a local server can pass it on", () => {
@@ -49,7 +53,8 @@ describe("the OpenRouter window", () => {
     expect(html).toContain("Key added. Paste a new one to replace it");
     expect(html).toContain(">Save<");
     expect(html).toContain(" checked");
-    expect(html).not.toContain("Get a key on");
+    expect(html).toContain("Get a key on openrouter.ai");
+    expect(html).toContain(">Remove key</button>");
     expect(providerRow(provider("openrouter", true), true, null)).toMatch(/>Edit</);
     expect(providerRow(provider("groq", true), true, null)).toMatch(/>Replace key</);
     expect(form(provider("groq", true))).toContain(">Add<");

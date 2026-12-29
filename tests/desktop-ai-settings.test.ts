@@ -4,9 +4,10 @@ import { describe, expect, it, vi } from "vitest";
 import type { AiSettingsView, AiUsageOperationRow, AiUsageView } from "@/shared/ai-settings";
 import { PROVIDER_ICONS } from "../desktop/src/ai-icons";
 import {
-  failedAddKeyState, logo, providerProblem, providerRow, renderAddKey, renderDictationModel, renderModels, renderMore, renderProviders,
+  failedAddKeyState, renderAddKey, renderDictationModel, renderModels, renderProviders,
   renderUsage, speechLength, TASKS, usageDetails,
 } from "../desktop/src/ai-view";
+import { logo, providerProblem, providerRow, renderProviderWindow } from "../desktop/src/provider-rows";
 import { dedupeModels, handlePickerKey, isPresetValue, planProbe, renderModelPicker } from "../desktop/src/model-picker";
 import { SCREEN_PROVIDERS } from "../src/server/models/screen-providers";
 import { focusFallbackField } from "../desktop/src/fallback-field";
@@ -22,7 +23,7 @@ const view: AiSettingsView = {
       tooltip: "One key reaches many models.", keyAdded: false, more: false, keyPage: "openrouter.ai/settings/keys" },
     { id: "gemini-compatible", name: "Google Gemini", group: "Text", recommended: false, serves: "", phrase: "",
       tooltip: "Gemini.", keyAdded: false, more: true, keyPage: "aistudio.google.com/apikey" },
-    { id: "custom", name: "OpenAI-compatible", group: "Text", recommended: false, serves: "Text", phrase: "Your own address",
+    { id: "custom", name: "OpenAI Compatible", group: "Text", recommended: false, serves: "Text", phrase: "Your own address",
       tooltip: "Your own address.", keyAdded: false, more: true, keyPage: "" },
   ],
   tasks: {
@@ -34,9 +35,9 @@ const view: AiSettingsView = {
     },
     writing: {
       models: [
-        { provider: "groq", providerName: "Groq", model: "openai/gpt-oss-120b", name: "GPT-OSS 120B", recommended: true,
+        { provider: "groq", providerName: "Groq", model: "openai/gpt-oss-120b", name: "GPT-OSS 120B", recommended: true, recommendedPlace: 0,
           phrase: "500 tokens per second", tooltip: "", preview: false, mode: null },
-        { provider: "groq", providerName: "Groq", model: "openai/gpt-oss-20b", name: "GPT-OSS 20B", recommended: false,
+        { provider: "groq", providerName: "Groq", model: "openai/gpt-oss-20b", name: "GPT-OSS 20B", recommended: false, recommendedPlace: 1,
           phrase: "", tooltip: "", preview: false, mode: null },
       ],
       fallbackModels: [
@@ -91,7 +92,8 @@ function everyScreen(): string[] {
     renderProviders(view, { menu: "groq", notes: {} }),
     renderAddKey(view.providers[1]!, { provider: "groq", error: "That key did not work.", busy: false, key: "temporary-invalid-entry" }),
     renderAddKey(view.providers[4]!, { provider: "custom", error: null, busy: false }),
-    renderMore(view, "Text"),
+    renderProviderWindow(view.providers, { from: "providers" }),
+    renderProviderWindow(view.providers, { from: "models", kind: "Text" }),
     renderUsage(usage),
     renderUsage(withOperations),
   ];
@@ -151,10 +153,14 @@ describe("AI pages of the settings window", () => {
       expect(text).not.toMatch(/\b(free|paid|card)\b/i);
       expect(text).not.toMatch(/\bdisconnect\b/i);
     }
-    // The same words stay available in a tooltip.
-    expect(renderProviders(view, { menu: null, notes: {} })).toContain("Free plan without a card");
-    // The single OpenRouter row shows what it serves, under its name.
-    expect(renderProviders(view, { menu: null, notes: {} })).toContain("Text · Dictation");
+    // The same words stay available in a tooltip: the provider's description
+    // stands behind the "?" of its key window.
+    expect(renderAddKey(view.providers[1]!, { provider: "groq", error: null, busy: false })).toContain("Free plan without a card");
+    // The OpenRouter row shows what it serves with the two kind icons.
+    const page = renderProviders(view, { menu: null, notes: {} });
+    expect(page).toContain('aria-label="Text models"');
+    expect(page).toContain('aria-label="Dictation models"');
+    expect(page).not.toContain("Text \u00b7 Dictation");
     for (const file of ["ai-view.ts", "ai-settings.ts", "ai-api.ts", "ai-icons.ts"]) {
       // The stylesheet classes "card", "model-card" and "usage-card" are not words on the screen.
       const source = readFileSync(`desktop/src/${file}`, "utf8").replace(/card/g, "");
@@ -216,7 +222,7 @@ describe("AI pages of the settings window", () => {
     expect(dictation).not.toContain(">Answers<");
     expect(dictation).toContain("models-head");
     // One title with one "?" that explains every tab that is shown.
-    expect(dictation).toMatch(/^<h2 class="title">Models<span class="q below"/);
+    expect(dictation).toMatch(/^<div class="top"><h2 class="title">Models<span class="q below"/);
     const about = /aria-label="([^"]+)"/.exec(dictation)![1]!.split("\n");
     expect(about.map((line) => line.split(" ")[0])).toEqual(["Dictation", "Writing", "Practice"]);
     const answers = structuredClone(view);
@@ -229,20 +235,25 @@ describe("AI pages of the settings window", () => {
     expect(dictation).toContain("Live");
     expect(dictation).toContain("Test");
     expect(dictation).not.toContain("OpenRouter \u00b7");
-    expect(dictation).toContain("+ Add provider");
+    expect(dictation).toContain('data-action="add-provider" aria-haspopup="dialog">Add provider</button>');
     expect(dictation).toContain("Fallback");
     expect(dictation).toContain("Used when the main model hits a limit or stops answering.");
     const writing = renderModels(view, "writing");
     expect(writing).not.toContain("Test");
     expect(writing).toContain("Recommended");
-    expect(writing).toContain("Browse all models");
+    expect(writing).toContain(">Browse all 2</button>");
     expect(writing.match(/role="radio"/g)).toHaveLength(2);
     expect(writing.match(/aria-checked="true"/g)).toHaveLength(1);
     expect(writing).toContain("No fallback");
     const selected = structuredClone(view);
     selected.tasks.writing.backup = { provider: "openrouter", model: "openai/gpt-oss-120b" };
     expect(renderModels(selected, "writing")).toContain("GPT-OSS 120B");
-    expect(renderModels(view, "practice")).toContain("No Practice models yet");
+    // No connected provider serves Practice: the empty card names the task.
+    const emptyPractice = structuredClone(view);
+    emptyPractice.providers.find((provider) => provider.id === "groq")!.keyAdded = false;
+    const practice = renderModels(emptyPractice, "practice");
+    expect(practice).toContain("No Practice models yet");
+    expect(practice).toContain('data-action="add-provider" aria-haspopup="dialog">Add provider</button>');
   });
 
   it("routes Test through the selected provider's key test with the model name", () => {
@@ -256,15 +267,19 @@ describe("AI pages of the settings window", () => {
     const groq = { ...view.providers.find((provider) => provider.id === "groq")!, keyAdded: true };
     const refused = providerRow(groq, false, null, providerProblem("That key did not work."));
     expect(refused).toContain('data-severity="error"');
-    expect(refused).toContain("Key not working");
-    expect(refused).toContain('data-action="replace-key" data-provider="groq">Update key</button>');
+    expect(refused).toContain('<span class="st-text">Key not accepted</span>');
+    expect(refused).toContain('data-action="replace-key"');
+    expect(refused).toContain('aria-label="Replace the Groq key">Replace</button>');
     expect(refused).not.toContain("Key added");
-    // One "?" per row, and the name is not repeated.
-    expect(refused.match(/class="q"/g)).toHaveLength(1);
-    expect(refused).not.toContain("Groq key not working");
+    // No menu and no "?" in a refused row: Replace says what to do.
+    expect(refused).not.toContain('data-action="menu"');
+    expect(refused.match(/class="q"/g)).toBeNull();
     const unfinished = providerRow(groq, false, null, providerProblem("This provider is unreachable right now."));
     expect(unfinished).toContain('data-severity="warn"');
+    expect(unfinished).toContain('<span class="st-text">Test didn\'t finish</span>');
     expect(unfinished).toContain('data-action="test-key" data-provider="groq">Try again</button>');
+    // An unfinished test keeps the menu.
+    expect(unfinished).toContain('data-action="menu" data-provider="groq"');
     const source = readFileSync("desktop/src/ai-settings.ts", "utf8");
     // A refusal in a real check reaches the row through the app's own record.
     expect(source).toContain('overview.problem?.kind === "key_rejected"');
@@ -381,33 +396,45 @@ describe("AI pages of the settings window", () => {
     expect(fallbackTaskFromSettingsPage(page)).toBe(task);
   });
 
-  it("builds Providers with groups, badges, key states, a key menu and the More link", () => {
-    const html = renderProviders(view, { menu: "groq", notes: {} });
-    expect(html).toContain(">Dictation<");
-    expect(html).toContain(">Text<");
+  it("builds Providers with Connected and Available, badges, key states, a key menu and the More link", () => {
+    // A recommended provider without a key carries the badge on the page.
+    const flagged = structuredClone(view);
+    flagged.providers.find((provider) => provider.id === "openrouter")!.recommended = true;
+    const html = renderProviders(flagged, { menu: "groq", notes: {} });
+    expect(html).toContain(">Connected<");
+    expect(html).toContain(">Available<");
     expect(html).toContain("Recommended");
-    expect(html.match(/Key added/g)).toHaveLength(2);
+    // A saved key stands in Connected with its menu, never as "Key added".
+    expect(html).not.toContain("Key added");
+    expect(html).toContain('data-action="menu" data-provider="groq"');
+    expect(html).toContain('data-action="menu" data-provider="meta"');
     expect(html).toContain(">Add key<");
     expect(html).toContain(">Test<");
     expect(html).toContain(">Replace key<");
     expect(html).toContain(">Remove<");
-    expect(html).toContain("More text providers");
+    expect(html).toContain('data-action="more" aria-haspopup="dialog"');
+    expect(html).toContain("<b>More providers</b>");
+    expect(html).not.toContain("data-group=");
+    expect(html).not.toContain("More text providers");
     expect(html).not.toContain("More dictation providers");
-    expect(html).toContain("Add your API keys. Their models appear in Models.");
-    const more = renderMore(view, "Text");
-    expect(more).toContain("More text providers");
+    const more = renderProviderWindow(view.providers, { from: "providers" });
+    expect(more).toContain("<span id=\"pop-title\">More providers</span>");
     expect(more).toContain("Google Gemini");
-    expect(more).toContain(">Custom<");
-    expect(more).toContain("OpenAI-compatible");
+    expect(more).toContain(">Your own server<");
+    expect(more).toContain("OpenAI Compatible");
+    expect(more.indexOf("Google Gemini")).toBeLessThan(more.indexOf("Your own server"));
+    expect(more.indexOf("Your own server")).toBeLessThan(more.indexOf("OpenAI Compatible"));
   });
 
-  it("shows what a provider serves under its name, once per row", () => {
+  it("shows what a provider serves with the kind icons, once per row", () => {
     const openrouter = view.providers.find((provider) => provider.id === "openrouter")!;
     const row = providerRow(openrouter, false, null);
-    expect(row).toContain('<span class="d">Text · Dictation</span>');
-    expect(row.split("Text · Dictation")).toHaveLength(2);
+    expect(row).toContain('aria-label="Text models"');
+    expect(row).toContain('aria-label="Dictation models"');
+    expect(row).not.toContain('Text · Dictation');
     const html = renderProviders(view, { menu: null, notes: {} });
-    expect(html.split("Text · Dictation")).toHaveLength(2);
+    expect(html.split('aria-label="Text models"')).toHaveLength(3);
+    expect(html.split('aria-label="Dictation models"')).toHaveLength(3);
   });
 
   it("emits no inline styles, which the app's content policy blocks, and escapes text", () => {
@@ -421,17 +448,17 @@ describe("AI pages of the settings window", () => {
   it("gives every listed provider a vendored logo or an explicit letter-tile fallback", () => {
     const expectedIcons: Record<string, (typeof PROVIDER_ICONS)[string]> = {
       "cerebras": { kind: "logo", variant: "color", file: "cerebras-color.svg" },
-      "custom": { kind: "tile", glyph: "{ }", small: true },
+      "custom": { kind: "line", icon: "link" },
       "deepseek": { kind: "logo", variant: "color", file: "deepseek-color.svg" },
-      "elevenlabs": { kind: "tile", glyph: "E", small: false },
+      "elevenlabs": { kind: "tile", glyph: "E" },
       "gemini-compatible": { kind: "logo", variant: "color", file: "gemini-color.svg" },
       "groq": { kind: "logo", variant: "monochrome", file: "groq.svg" },
-      "local": { kind: "tile", glyph: "L", small: false },
+      "local": { kind: "line", icon: "computer" },
       "meta": { kind: "logo", variant: "color", file: "meta-color.svg" },
       "mistral": { kind: "logo", variant: "color", file: "mistral-color.svg" },
       "openai": { kind: "logo", variant: "monochrome", file: "openai.svg" },
       "openrouter": { kind: "logo", variant: "color", file: "openrouter-color.svg" },
-      "soniox": { kind: "tile", glyph: "S", small: false },
+      "soniox": { kind: "tile", glyph: "S" },
       "vercel": { kind: "logo", variant: "monochrome", file: "vercel.svg" },
     };
     const css = readFileSync("desktop/src/styles.css", "utf8");
@@ -451,6 +478,10 @@ describe("AI pages of the settings window", () => {
         } else {
           expect(markup, id).toContain(`/provider-logos/lobe-icons/${icon.file}`);
         }
+      } else if (icon.kind === "line") {
+        // The own server has no brand: a line drawing in a shared style.
+        expect(markup, id).toContain(`class="logo p-${id} own"`);
+        expect(css, id).toContain(".logo.own");
       } else {
         expect(icon.glyph, id).not.toBe("");
         expect(markup, id).toContain(icon.glyph);

@@ -2,8 +2,8 @@
 // section. Rendering stays a pure function of the data; keyboard and geometry
 // are small pure helpers so the wired controller in ai-settings.ts and the
 // tests use the same code path. The short list on the Models page and both
-// pickers draw the same row and the same group header.
-import { esc, logo } from "./ai-view";
+// pickers name a model the same way.
+import { esc, logo, providerRank, RECOMMENDED, SEARCH } from "./provider-rows";
 import type { AiModelView } from "../../src/shared/ai-settings";
 
 // The server may add these fields; the UI treats every one as optional so an
@@ -34,9 +34,15 @@ export function dedupeModels(models: PickerModel[]): PickerModel[] {
   });
 }
 
-// One group per provider. Providers that hold a recommended model come first,
-// then the rest from A to Z, so groups never move between openings. Inside a
-// group the recommended models lead and the provider's own order stays.
+// A model gloss suggests for its provider and the open task. A server from
+// before the suggestions marks its few models as recommended.
+export function isSuggested(model: PickerModel): boolean {
+  return model.recommendedPlace !== undefined || model.recommended;
+}
+
+// One group per provider, in the order of every settings screen, so groups
+// never move between openings. Inside a group the suggested models lead and
+// the provider's own order stays.
 export function groupModels(models: PickerModel[]): PickerGroup[] {
   const byProvider = new Map<string, PickerGroup>();
   for (const model of dedupeModels(models)) {
@@ -47,10 +53,10 @@ export function groupModels(models: PickerModel[]): PickerGroup[] {
   }
   const groups = [...byProvider.values()].map((group) => ({
     ...group,
-    models: [...group.models.filter((model) => model.recommended), ...group.models.filter((model) => !model.recommended)],
+    models: [...group.models.filter(isSuggested).sort((left, right) => (left.recommendedPlace ?? 9) - (right.recommendedPlace ?? 9)),
+      ...group.models.filter((model) => !isSuggested(model))],
   }));
-  const leads = (group: PickerGroup) => group.models.some((model) => model.recommended);
-  return groups.sort((left, right) => Number(leads(right)) - Number(leads(left)) ||
+  return groups.sort((left, right) => providerRank(left.provider) - providerRank(right.provider) ||
     left.title.localeCompare(right.title, "en", { sensitivity: "base" }));
 }
 
@@ -237,14 +243,16 @@ export function modelText(model: PickerModel, query = "", showId = false): strin
   return `<span class="model-text"><span class="mname-text">${highlight(model.name, query)}${preview}</span>${id}</span>`;
 }
 
-// Recommended with its short phrase, and Live on Dictation models only. Other
-// dictation models carry no mark.
-export function modelTags(model: PickerModel, dictation: boolean): string {
-  const live = dictation && model.mode === "Live";
-  const phrase = model.phrase && !(live && model.phrase.trim().toLowerCase() === "live")
-    ? `<span class="tag">${esc(model.phrase)}</span>` : "";
-  const recommended = model.recommended ? `<span class="rec">Recommended</span>${phrase}` : "";
-  return `${recommended}${live ? `<span class="live">Live</span>` : ""}`;
+/** The mark of a live model, on Dictation only. Other models carry none. */
+export function modelLive(model: PickerModel, dictation: boolean): string {
+  return dictation && model.mode === "Live" ? `<span class="live">Live</span>` : "";
+}
+
+// In a long list the suggested models say so, with their short phrase.
+function modelTags(model: PickerModel, dictation: boolean): string {
+  const live = modelLive(model, dictation);
+  const phrase = model.phrase && !live ? `<span class="note">${esc(model.phrase)}</span>` : "";
+  return `${isSuggested(model) ? RECOMMENDED : ""}${phrase}${live}`;
 }
 
 // A display name for a model gloss has no catalog name for: the id's last
@@ -269,7 +277,7 @@ export function modelTitle(model: PickerModel): string {
 
 // A group header: the provider's logo and name, and in the picker the number
 // of models right after the name.
-export function groupHead(provider: string, title: string, count: number | null = null): string {
+function groupHead(provider: string, title: string, count: number | null = null): string {
   return `<div class="ghead">${logo(provider)}<span class="gname">${esc(title)}</span>` +
     `${count === null ? "" : `<span class="count">${count.toLocaleString("en-US")}</span>`}</div>`;
 }
@@ -279,8 +287,8 @@ export function groupHead(provider: string, title: string, count: number | null 
 function noneRow(selectedKey: string, action: string, label: string): string {
   const selected = selectedKey === "";
   return `<button type="button" role="option" aria-selected="${selected}" class="model-option" data-action="${action}" data-choice="">` +
-    `<span class="tick" aria-hidden="true">${selected ? "✓" : ""}</span>` +
-    `<span class="model-text"><span class="mname-text">${esc(label)}</span></span><span class="tags"></span></button>`;
+    `<span class="radio" aria-hidden="true"></span>` +
+    `<span class="model-text"><span class="mname-text">${esc(label)}</span></span><span class="mt"></span></button>`;
 }
 
 function pickerRow(model: PickerModel, selectedKey: string, action: string, query: string, showId: boolean,
@@ -289,8 +297,8 @@ function pickerRow(model: PickerModel, selectedKey: string, action: string, quer
   const selected = key === selectedKey;
   return `<button type="button" role="option" aria-selected="${selected}" class="model-option" data-action="${action}" ` +
     `data-choice="${esc(key)}" title="${esc(modelTitle(model))}">` +
-    `<span class="tick" aria-hidden="true">${selected ? "✓" : ""}</span>` +
-    modelText(model, query, showId) + `<span class="tags">${modelTags(model, dictation)}</span></button>`;
+    `<span class="radio" aria-hidden="true"></span>` +
+    modelText(model, query, showId) + `<span class="mt">${modelTags(model, dictation)}</span></button>`;
 }
 
 // The id shows under the name when two models of one group share a name, or
@@ -325,7 +333,7 @@ function presetRow(): string {
   // No data-choice: the row opens the field and stays out of the arrow-key list.
   return `<button type="button" class="model-option preset-row" data-action="toggle-preset">` +
     `<span class="tick" aria-hidden="true">+</span><span class="model-text"><span class="mname-text">Use a preset…</span></span>` +
-    `<span class="tags"></span></button>`;
+    `<span class="mt"></span></button>`;
 }
 
 function providerStateRow(item: PickerProviderState): string {
@@ -339,11 +347,13 @@ function providerStateRow(item: PickerProviderState): string {
 
 export function renderModelPicker(models: PickerModel[], selectedKey: string, query: string,
   action: string, id: string, noneFirst: boolean | string = false, preset: PresetField | null = null,
-  providerStates: PickerProviderState[] = [], dictation = false): string {
+  providerStates: PickerProviderState[] = [], dictation = false, only = ""): string {
   if (preset?.open) {
     return `<div class="model-picker" id="${esc(id)}">${presetField(preset)}</div>`;
   }
   const searching = query.trim().length > 0;
+  // The list of one provider says whose models it searches.
+  const search = only ? `Search ${only} models` : "Search models";
   // While searching, the preset row stays only for a query that asks for it.
   const showPreset = preset !== null && (!searching || PRESET_QUERY.test(query));
   const filtered = filterModels(models, query);
@@ -377,7 +387,7 @@ export function renderModelPicker(models: PickerModel[], selectedKey: string, qu
       (showPreset && group.provider === "openrouter" ? presetRow() : "") +
     `</div>`).join("");
   return `<div class="model-picker" id="${esc(id)}">` +
-    `<div class="model-search-wrap"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>` +
-    `<input class="model-search" type="search" placeholder="Search models" value="${esc(query)}" aria-label="Search models" /></div>` +
+    `<div class="model-search-wrap">${SEARCH}` +
+    `<input class="model-search" type="search" placeholder="${esc(search)}" value="${esc(query)}" aria-label="${esc(search)}" /></div>` +
     `<div class="model-list" role="listbox" aria-label="Models">${none}${empty}${body}</div></div>`;
 }
