@@ -287,9 +287,9 @@ async function main(): Promise<void> {
           // Several fallback paragraphs share the class; the one carrying
           // the second-model message is the one with the Add provider button.
           const paragraphs = Array.from(document.querySelectorAll("#ai-fallback-field .fallback-empty"));
-          const empty = paragraphs.find((el) => el.querySelector('[data-action="go"]') && /Needs a second model/.test(el.textContent || "")) || null;
+          const empty = paragraphs.find((el) => el.querySelector('[data-action="add-provider"]') && /Needs a second model/.test(el.textContent || "")) || null;
           out.needsSecondModel = empty && /Needs a second model/.test(empty.textContent || "") ? true : "fail:" + (empty ? (empty.textContent || "").slice(0, 40) : "-1");
-          out.addProviderVisible = seen(empty && empty.querySelector('[data-action="go"]'), null);
+          out.addProviderVisible = seen(empty && empty.querySelector('[data-action="add-provider"]'), null);
           out.fallbackPickerAbsent = document.querySelector("#ai-fallback") ? "fail" : true;
         }
         if (state === "models-chosen-failed" || state === "models-failed-long-name") {
@@ -333,8 +333,8 @@ async function main(): Promise<void> {
         out.tipsUncut = Array.from(document.querySelectorAll(".q .tb")).every((el) => el.scrollWidth <= el.clientWidth + 1);
         out.linesClear = Array.from(document.querySelectorAll(".st-line")).every((line) => {
           const a = line.getBoundingClientRect();
-          const near = line.closest(".prow, .mrow, .setting-row, .fallback-picker");
-          return !a.width || !near || Array.from(near.querySelectorAll(".pname, .d, .mname-text, .setting-title")).every((el) => {
+          const near = line.closest(".pr, .mrow, .setting-row, .fallback-picker");
+          return !a.width || !near || Array.from(near.querySelectorAll(".pn b, .mname-text, .setting-title")).every((el) => {
             const b = el.getBoundingClientRect();
             return a.right <= b.left + 1 || b.right <= a.left + 1 || a.bottom <= b.top + 1 || b.bottom <= a.top + 1;
           });
@@ -359,7 +359,7 @@ async function main(): Promise<void> {
             out.browseCount = state === "models-empty" ? "none" : "fail:-1";
           } else {
             const text = browse ? browse.textContent : "";
-            const m = /Browse all models \\(\\s*([\\d,]+)\\s*\\)/.exec(text);
+            const m = /Browse all ([\\d,]+)/.exec(text);
             out.browseCount = m ? m[1] : "fail:" + text.slice(0, 60);
           }
         }
@@ -536,7 +536,7 @@ async function main(): Promise<void> {
       "usage", "usage-all-priced", "usage-no-price", "usage-empty", "usage-one-provider", "usage-own-server", "usage-large-sums",
       "usage-old-engine", "usage-copied", "providers",
       "providers-add-groq", "providers-add-openrouter", "providers-edit-openrouter", "providers-edit-openrouter-preset", "providers-zero-retention-tip", "providers-more-dialog-focus", "blocklist-focus-next",
-      "providers-policy-tip", "providers-edit-menu", "providers-local", "providers-local-elsewhere", "providers-custom", "models-no-private-service", "general-secrets-off", "general-secrets-tip",
+      "providers-edit-menu", "providers-local", "providers-local-elsewhere", "providers-custom", "models-no-private-service", "general-secrets-off", "general-secrets-tip",
     ].filter((s) => !args.only || args.only.has(s));
 
     const viewports = [{ w: 920, h: 680 }, { w: 390, h: 844 }].filter((vp) => args.width === null || vp.w === args.width);
@@ -647,7 +647,7 @@ async function interact(page: import("playwright").Page, state: string): Promise
   switch (state) {
     case "providers":
       await page.locator('[data-nav="providers"]').click();
-      await page.locator(".prow").first().waitFor();
+      await page.locator(".pr").first().waitFor();
       break;
     case "dictation-page":
       await page.locator('[data-nav="dictation"]').click();
@@ -675,7 +675,7 @@ async function interact(page: import("playwright").Page, state: string): Promise
     }
     case "providers-more-dialog-focus":
       await page.locator('[data-nav="providers"]').click();
-      await page.locator('[data-action="more"][data-group="Text"]').click();
+      await page.locator('[data-action="more"]').click();
       await page.locator('.scrim [role="dialog"]').waitFor();
       await page.keyboard.press("Tab");
       break;
@@ -698,15 +698,11 @@ async function interact(page: import("playwright").Page, state: string): Promise
     case "providers-edit-openrouter-preset":
     case "providers-zero-retention-tip":
       await page.locator('[data-nav="providers"]').click();
-      await page.locator('.prow:has-text("OpenRouter") [aria-haspopup="menu"]').click();
+      await page.locator('.pr:has-text("OpenRouter") [aria-haspopup="menu"]').click();
       if (state === "providers-edit-menu") break;
       await page.locator('[data-action="replace-key"][data-provider="openrouter"]').click();
       await page.locator("#ai-key").waitFor();
       if (state === "providers-zero-retention-tip") await page.locator(".opt-row .q").focus();
-      break;
-    case "providers-policy-tip":
-      await page.locator('[data-nav="providers"]').click();
-      await page.locator('.prow:has-text("Soniox") .q').focus();
       break;
     case "models-no-private-service":
       await models("writing");
@@ -714,7 +710,7 @@ async function interact(page: import("playwright").Page, state: string): Promise
       break;
     case "providers-key-refused":
       await page.locator('[data-nav="providers"]').click();
-      await page.locator(".prow .st-line").first().waitFor();
+      await page.locator(".pr .st-line").first().waitFor();
       break;
     case "shortcuts":
     case "shortcuts-off":
@@ -798,7 +794,7 @@ async function interact(page: import("playwright").Page, state: string): Promise
     case "models-dictation": await models("dictation"); break;
     case "models-tab-tip":
       await models("writing");
-      await page.locator("#ai-root > .title .q").focus();
+      await page.locator("#ai-root .title .q").focus();
       break;
     case "models-chosen-failed": {
       await models("writing");
