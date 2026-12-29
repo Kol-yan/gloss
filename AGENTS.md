@@ -38,8 +38,8 @@ versions and write each product's `CHANGELOG.md`.
   work users do not see; those stay out of the changelog.
 - Mark a breaking change with `!` (`feat(desktop)!: …`) and explain it in a
   `BREAKING CHANGE:` footer. It raises the major version. It is breaking when:
-  - **web**: an operator must act by hand to upgrade (a new required setting,
-    a manual migration step), or released extension or desktop versions stop
+  - **web**: the site needs a manual step to upgrade (a new required setting,
+    a manual migration), or released extension or desktop versions stop
     working with the server;
   - **extension**: the manifest asks for a new permission or host access, so
     browsers prompt the user again or disable the extension until they accept;

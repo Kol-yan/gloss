@@ -82,8 +82,3 @@ installed version supports.
 
 Moving gloss to the Trash leaves the database, settings, logs and Keychain keys on the
 Mac. [Remove](help.md#remove) says how to delete them.
-
-## Self-hosted servers
-
-For a self-hosted server, follow the manual backup and restore steps in
-[Back up](../SELF_HOSTING.md#5-back-up).

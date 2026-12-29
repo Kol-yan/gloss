@@ -30,7 +30,7 @@ Sets one alarm for the moment a pause of the AI checks ends, for example after t
 ## contextMenus
 
 ```text
-Adds two items to the right-click menu when text is selected: "Add to My words", which saves the selected word or short phrase to the user's gloss word list, and "Check with gloss", which opens the selected text in the editor of gloss for Mac or of the user's own server. The items appear only for a text selection and do nothing until the user clicks one.
+Adds two items to the right-click menu when text is selected: "Add to My words", which saves the selected word or short phrase to the user's gloss word list, and "Check with gloss", which opens the selected text in the editor of gloss for Mac. The items appear only for a text selection and do nothing until the user clicks one.
 ```
 
 ## nativeMessaging
@@ -48,13 +48,13 @@ Starts the extension's own packaged content scripts, the same files the manifest
 ## storage
 
 ```text
-Stores the extension's own settings on this device with chrome.storage.local: the gloss server address, whether writing checks are on, the list of sites where the user turned checks off, the user's dictionary of words not to mark, light or dark as set in gloss for Mac, and keyed hashes of the on-device suggestions the user dismissed, so they stay dismissed after a reload. No page text, typed text or page address is stored. The dictionary stays on this computer. With gloss for Mac installed it is one list with that app, and no other server receives it.
+Stores the extension's own settings on this device with chrome.storage.local: the address under Advanced, whether writing checks are on, the list of sites where the user turned checks off, the user's dictionary of words not to mark, light or dark as set in gloss for Mac, and keyed hashes of the on-device suggestions the user dismissed, so they stay dismissed after a reload. No page text, typed text or page address is stored. The dictionary stays on this computer. With gloss for Mac installed it is one list with that app, and no other server receives it.
 ```
 
 ## Host permissions (`http://*/*`, `https://*/*`)
 
 ```text
-The extension's single purpose is to check English writing in text fields on the websites where the user writes, so its content script runs in matching HTTP and HTTPS frames. It checks supported fields in the top-level tab's site setting. On focus and edits it runs device-local Harper checks. After the user edits a field it sends only the sentences the user changed to the gloss server for proofreading; the rest of the field is sent only when the user chooses "Check all text". The extension also marks the user's saved words on a page after the user switches highlighting on in the popup, and shows a confirmation after "Add to My words". The background service worker calls the gloss for Mac app on the same computer, or a self-hosted gloss server the user enters in settings, with the user's gloss session. Without either, it falls back to the default address https://gloss.li, which offers no accounts, so only the checks inside the extension work. It does not send page addresses or titles, and sends field text only for the cloud features described in the data disclosure. Checks can be turned off per site in the popup or for all sites in settings. Password fields, structured fields with autocomplete hints, read-only fields, and fields that opt out are never read.
+The extension's single purpose is to check English writing in text fields on the websites where the user writes, so its content script runs in matching HTTP and HTTPS frames. It checks supported fields in the top-level tab's site setting. On focus and edits it runs device-local Harper checks. After the user edits a field it sends only the sentences the user changed to gloss for Mac for proofreading; the rest of the field is sent only when the user chooses "Check all text". The extension also marks the user's saved words on a page after the user switches highlighting on in the popup, and shows a confirmation after "Add to My words". The background service worker calls the gloss for Mac app on the same computer, or an address the user enters under Advanced in settings, with the user's gloss session. Without either, it sends no request, and only the checks inside the extension work. It does not send page addresses or titles, and sends field text only for the cloud features described in the data disclosure. Checks can be turned off per site in the popup or for all sites in settings. Password fields, structured fields with autocomplete hints, read-only fields, and fields that opt out are never read.
 ```
 
 ### Why `http://*/*` stays, and why there is no separate localhost entry
@@ -65,7 +65,7 @@ but it is there for ordinary sites:
 - **Checks on HTTP pages.** People still write on plain-HTTP sites (intranets,
   older forums, router and NAS admin pages). Dropping `http://*/*` would turn
   checks off there without telling the user, against the single purpose.
-- **Self-hosted servers on this computer.** The settings accept an HTTPS
+- **gloss on this computer.** The settings accept an HTTPS
   server, or HTTP only on `localhost`/`127.0.0.1` (`parseAppOrigin` in
   `capture.mjs`). The extension calls a server only after
   `chrome.permissions.contains` confirms access to it.
@@ -84,5 +84,5 @@ All JavaScript the extension runs is in the package: the service worker (backgro
 ## Notes for the reviewer (optional "Additional information" or test instructions)
 
 ```text
-No account is needed. On any HTTP or HTTPS page with a plain textarea, type "He go to school every day." and pause; "go" is underlined. Point at it to see the card, then click the green text to accept the fix, or Dismiss. This check runs inside the extension and needs no server. AI suggestions, "Add to My words" and "Highlight My words" need the gloss for Mac app (Apple silicon, macOS 13.5 or later, https://gloss.li/install) running on the same computer, or a self-hosted gloss server. Without one of them, "Add to My words" says that saving a word needs gloss for Mac.
+No account is needed. On any HTTP or HTTPS page with a plain textarea, type "He go to school every day." and pause; "go" is underlined. Point at it to see the card, then click the green text to accept the fix, or Dismiss. This check runs inside the extension and needs no server. AI suggestions, "Add to My words" and "Highlight My words" need the gloss for Mac app (Apple silicon, macOS 13.5 or later, https://gloss.li/install) running on the same computer. Without it, "Add to My words" says that saving a word needs gloss for Mac.
 ```

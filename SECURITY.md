@@ -21,6 +21,3 @@ Leave out real API keys and other people's text.
 
 gloss is in alpha. Security fixes go into the newest release of each product and
 the `main` branch. Older releases get no fixes, so please update first.
-
-If you run your own server, [SELF_HOSTING.md](SELF_HOSTING.md) explains how to set
-it up safely and update it.

@@ -57,8 +57,7 @@ minutes apart. A replenishment diagnostic observes the bounded additions made
 by the normal production picker. Two alternative seeds vary both synthetic
 initial knowledge and answer draws. The settings metadata records that saved
 words come first, the current first-task target is seven days, and reason data
-is returned by APIs only. These are provisional agent-selected settings, not
-owner approvals.
+is returned by APIs only. These settings are provisional.
 
 Correct-answer probabilities depend on stored knowledge status and actual
 exercise rung. Output tasks use the repository mock provider's deterministic

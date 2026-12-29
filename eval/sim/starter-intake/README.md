@@ -10,8 +10,8 @@ The script reports the fourteen-day below-level share and the first-day starter
 words for an Intermediate B1 and Advanced B2 guest. The fourteen-day share keeps
 the original measured scenario. The first-day comparison completes a real
 production Word check round with 24 `know_unused` answers, then calls the
-production `pickSessionWords` path. The before values come from wave 23
-acceptance; after values are live. No server, real database, model, network,
+production `pickSessionWords` path. The before values were recorded before the level rule
+changed; after values are live. No server, real database, model, network,
 browser, credentials or learner data is used, and nothing is written to a file
 or cache.
 
@@ -39,10 +39,9 @@ many of them are strictly below the learner's level:
 
 ## Baseline and live numbers
 
-The **Before (baseline)** column is a fixed reference measured by the parent
-session with the production `pickSessionWords` on the unchanged commit:
+The **Before (baseline)** column is a fixed reference measured
+with the production `pickSessionWords` on the unchanged commit:
 
-- source: parent run of production `pickSessionWords`
 - commit: `5f3cff34d70e02c7381f664142d79fda18781bfe`
 - start day: 2026-11-17 UTC, 14 days, same daily drain loop
 - values: Beginner 0/70, Intermediate 35/70, Advanced 53/70,

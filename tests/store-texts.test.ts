@@ -19,8 +19,14 @@ describe("store texts", () => {
     }
   });
 
+  it("send nobody to a server of their own", () => {
+    for (const file of ["listing", "permissions", "screenshots", "data-disclosure"]) {
+      expect(flat(`extension/store/${file}.md`), file).not.toMatch(/self-hosted|own server|server you run/iu);
+    }
+  });
+
   it("say what needs the Mac app, and which Mac", () => {
-    expect(listing).toContain("need the free gloss app for Mac running on the same computer, or a gloss server you run yourself");
+    expect(listing).toContain("need the free gloss app for Mac running on the same computer:");
     expect(listing).toContain(`macOS ${MACOS_MINIMUM} or later`);
     expect(permissions).toContain(`macOS ${MACOS_MINIMUM} or later`);
   });

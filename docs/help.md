@@ -55,8 +55,8 @@ AI suggestions, dictation and practice also need a provider key or a local model
 
 Open the gloss icon in the browser toolbar. It says **Connected to gloss for Mac** when
 the app is running. With the default connection, the extension checks spelling and
-grammar while the app is closed. If you set a server address in extension Settings,
-the extension uses that server for AI checks when AI is available there.
+grammar while the app is closed. If you changed the server address under
+**Advanced** in the extension settings, choose **Use the default** there.
 
 ### Something else
 

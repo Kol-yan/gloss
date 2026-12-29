@@ -8,7 +8,7 @@ export const metadata: Metadata = {
   description: "What the gloss website, browser extension and desktop app send, keep and never do with your text.",
 };
 
-const UPDATED = "27 December 2026";
+const UPDATED = "29 December 2026";
 const ISSUES = "https://github.com/Kol-yan/gloss/issues";
 
 function Section({ id, title, children }: { id: string; title: string; children: ReactNode }) {
@@ -84,10 +84,12 @@ export default function PrivacyPage() {
         <List>
           <li>Spelling, grammar and punctuation checks run inside the extension and make no network request.</li>
           <li>For AI and your words, the extension sends the sentences you changed after you pause typing, and the whole
-            field only when you choose Check all text. They go to the Mac app, or to the saved server address, which defaults to gloss.li, if the app is not found. Page addresses and
+            field only when you choose Check all text. They go to the Mac app on the same computer, or to the address you set under Advanced. Page addresses and
             titles are not sent.</li>
+          <li>Without the app the extension sends nothing: only the checks inside the browser work, and Add to My words
+            says that it needs the app.</li>
           <li><strong>Add to My words</strong> sends the word and, when available, the surrounding sentence (up to 200
-            characters). The server can save both and ask an AI model for a meaning. A sentence that looks like it has a key
+            characters). The app can save both and ask an AI model for a meaning. A sentence that looks like it has a key
             or a card number is left out.</li>
           <li><strong>Apply</strong> and <strong>Dismiss</strong> on an AI suggestion send your choice.</li>
           <li><strong>Check with gloss</strong> puts the selected text in the address of a new tab, so your browser
@@ -103,8 +105,8 @@ export default function PrivacyPage() {
         </List>
       </Section>
 
-      <Section id="server" title="What a gloss server keeps">
-        <p>This is the engine inside the Mac app, or a server you run. Other operators decide for themselves.</p>
+      <Section id="server" title="What the Mac app keeps">
+        <p>Its engine stores this on your Mac.</p>
         <List>
           <li>For each check: a hash and the length of the text, the model, the time and cost, whether it came from the
             website, the extension or the Mac app, and each suggestion with your choice.</li>
@@ -113,9 +115,7 @@ export default function PrivacyPage() {
           <li>With dictation history on, the Mac app keeps the original and inserted text and the editing level until you
             delete them.</li>
           <li>Your words, their meanings and your practice progress stay until you delete them.</li>
-          <li>The apps also tell the server their version and system or browser. The server does not save that.</li>
-          <li>A guest session lasts 365 days. To limit new ones, a server keeps a one-way hash of the visitor&apos;s network
-            address and the time.</li>
+          <li>The app and the extension also tell the engine their version and system or browser. The engine does not save that.</li>
         </List>
       </Section>
 
@@ -125,7 +125,7 @@ export default function PrivacyPage() {
           <li>Remove a provider key in the app&apos;s settings.</li>
           <li>Use Forget my texts to delete saved check text, the sentences behind your corrections and dictation
             history, or remove the app&apos;s data folder to delete everything it holds.</li>
-          <li>For anything else, or to have data on a gloss server we run deleted, open an issue at{" "}
+          <li>For anything else, open an issue at{" "}
             <a href={ISSUES} className="font-semibold text-accent-strong underline underline-offset-3">github.com/Kol-yan/gloss/issues</a>{" "}
             without posting any of your text.</li>
         </List>

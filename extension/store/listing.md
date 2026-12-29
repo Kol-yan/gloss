@@ -24,7 +24,7 @@ Checks your English as you type in text fields on any website, and saves words y
 Write in any supported text field: an email, a comment, a form, a chat message. gloss underlines spelling, grammar and punctuation mistakes. Point at one to see the fix, then click the green text to accept it or choose Dismiss. These checks run inside the extension, without an account or a key.
 
 More with gloss for Mac
-These parts need the free gloss app for Mac running on the same computer, or a gloss server you run yourself:
+These parts need the free gloss app for Mac running on the same computer:
 - AI suggestions, with your own AI provider key or a local model. A provider may charge you for use.
 - My words: select a word on a page, right-click and choose Add to My words.
 - Highlight My words: mark your saved words on the page you are reading.
@@ -37,15 +37,15 @@ You stay in control
 - No page address or page title is sent anywhere.
 
 What gloss sends
-Checks inside the extension make no network request. When gloss for Mac or your own server is connected, the extension sends it the sentences you changed, the words you add with the sentence around them, and your choice on AI suggestions. For AI suggestions, the app or server passes text to the AI provider set up there. The whole field is sent only when you choose Check all text. Privacy policy: https://gloss.li/privacy
+Checks inside the extension make no network request. When gloss for Mac is connected, the extension sends it the sentences you changed, the words you add with the sentence around them, and your choice on AI suggestions. For AI suggestions, the app passes text to the AI provider set up there. The whole field is sent only when you choose Check all text. Privacy policy: https://gloss.li/privacy
 
 Open source under the Apache License 2.0: https://github.com/Kol-yan/gloss
 ```
 
 ## Category
 
-**Productivity › Education.** gloss is a tool for learning to write in English
-(corrections with reasons, My words).
+**Productivity › Education.** gloss checks writing for everyone who writes in
+English and helps those who want to learn (corrections with reasons, My words).
 
 ## Language
 

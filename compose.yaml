@@ -1,6 +1,6 @@
-# Run with the standalone `docker-compose` (v2): docker-compose up -d --build
+# Serves the public site, gloss.li. Run with the standalone `docker-compose` (v2): docker-compose up -d --build
 # Public traffic is expected to arrive from a reverse proxy or tunnel on the
-# host at 127.0.0.1:3200. Put your settings in .env.production (see SELF_HOSTING.md).
+# host at 127.0.0.1:3200. Put the settings in .env.production.
 services:
   gloss:
     build: .

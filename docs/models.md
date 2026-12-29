@@ -39,8 +39,8 @@ turn speech into text.
 | [LM Studio](https://lmstudio.ai) | `http://127.0.0.1:1234/v1` | **Developer** tab, or `lms server start` |
 
 In the Mac app, open **Settings → Providers → More text providers → Local model**
-and press **Connect**. On your own server, list the address in
-`GLOSS_LOCAL_MODEL_ADDRESSES`; see [Self-hosting](../SELF_HOSTING.md).
+and press **Connect**. When you run gloss from source, see
+[development](development.md#local-models).
 
 - Give the model at least 8,192 tokens of context. Ollama may start with 4,096:
   `OLLAMA_CONTEXT_LENGTH=8192 ollama serve`.
@@ -57,7 +57,7 @@ and press **Connect**. On your own server, list the address in
 - **Dictation:** the audio goes to the speech provider. With editing on, the text
   and related words from your dictionary go to the text model. Audio is not saved.
 - **Route:** the Mac app calls the provider directly with your key, kept in the
-  macOS Keychain. The web app goes through your gloss server.
+  macOS Keychain.
 - **Hide sensitive data** (on by default) keeps a sentence with a key or card
   number away from AI. It can miss some. Dictation audio is not checked.
 - **Storage** differs by provider: see [Providers and keys](providers.md), or the

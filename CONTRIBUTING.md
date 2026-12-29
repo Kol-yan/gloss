@@ -20,7 +20,7 @@ One repository holds three products. Each has its own version and changelog.
 | `desktop` | Mac app: Rust in `src-tauri`, windows in `src` | `src/shared`, and a build of the web server that it runs on the Mac |
 | `tests` | Tests for all three products | Everything |
 | `eval` | Model quality runs and learning simulations | `src` |
-| `scripts` | Command-line tools for development and servers | `src`, `extension` |
+| `scripts` | Command-line tools for development | `src`, `extension` |
 
 A change in `src/shared` can affect all three products. `npm run lint` fails when
 the Mac app, the extension or `src/shared` imports anything else from `src`. The

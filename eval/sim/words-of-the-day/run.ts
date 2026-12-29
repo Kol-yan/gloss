@@ -131,7 +131,7 @@ function scenarioPool(level: CefrLevel): LevelledWord[] {
 }
 
 console.log("");
-console.log("Wave 12 real guest reproduction: Advanced B2–C1 received loss (B1), wait for (B1), make sense (B2); Intermediate B1 received give in, get across, bring in.");
+console.log("Before the level rule: Advanced B2–C1 received loss (B1), wait for (B1), make sense (B2); Intermediate B1 received give in, get across, bring in.");
 console.log("Production chooseDailyWords simulation before and after level-aware selection");
 console.log("| Guest | Level | Before | After |");
 console.log("|---|---|---|---|");

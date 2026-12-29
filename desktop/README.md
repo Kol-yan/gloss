@@ -1,13 +1,11 @@
 # gloss desktop
 
-Status: early alpha, released for Macs with Apple silicon (M1 or newer).
+Status: early alpha for Macs with Apple silicon (M1 or newer).
 
-A menu-bar app (tray icon on Windows and Linux) that brings gloss to every app
-on your computer:
+A menu-bar app that brings gloss to the other apps on your Mac:
 
 - **Check selected text.** Select text anywhere and press **⌃⌥G**
-  (Control+Option+G; Ctrl+Alt+G on Windows and Linux). A small panel shows the
-  suggestions from your gloss server; **Apply** pastes the corrected text over
+  (Control+Option+G). A small panel shows the suggestions; **Apply** pastes the corrected text over
   your selection.
 - **Dictionary.** Words gloss must not mark, on this Mac and in your browser:
   **Settings → Dictionary**, or **Add to dictionary** on a spelling fix.
@@ -20,7 +18,7 @@ on your computer:
   instructions (**Settings → Dictation**). A quick tap starts hands-free
   recording; tap again to stop. Recordings end at
   15 minutes by default; choose 5, 15 or 30 minutes under
-  **Settings → Shortcuts**. On Windows and Linux, hold **Ctrl+Alt+D** instead.
+  **Settings → Shortcuts**.
 - **Check as you type.** While you type in another app, gloss checks after a
   short pause and shows a small badge with the number of mistakes beside the
   field; a blue dot on it means that only advice waits. Click it to open the
@@ -144,8 +142,7 @@ repository secrets `APPLE_CERTIFICATE` (base64 `.p12`),
 
 The desktop app creates one stable local learner in the embedded server's
 app-data database. Each computer has its own learner; the app does not create
-guest enrollment rows, ask for a bot check, or apply guest daily quotas. Shared
-hosted-spend ceilings and the AI switch still apply.
+an account, and gloss sets no daily limits or spending caps: your provider does.
 
 - On first launch it calls the embedded local-session route and keeps the
   session cookie the server sets in memory and a user-only session file in the
@@ -195,7 +192,7 @@ A browser file that stays behind does nothing: there is no program to start.
 
 ## Privacy
 
-- Local session tokens are stored per server in `guest-sessions.json` in the
+- The local session token is stored in `guest-sessions.json` in the
   app config directory, atomically replaced with Unix permissions `0600`.
   macOS attempts one silent migration of each old Keychain session, skipping
   anything that requires a prompt. Provider keys are stored separately in Keychain.
@@ -203,16 +200,17 @@ A browser file that stays behind does nothing: there is no program to start.
 - The gloss extension gets the address and session of the local engine only
   through the browser, over the [link above](#browser-extension), and keeps them in
   memory. No page address or text passes over the link.
-- With **Check as I type** enabled, the focused editable field is sent to
-  your gloss server after a typing pause. The check shortcut sends the selected
+- With **Check as I type** enabled, the text of the focused field goes to
+  the engine on this Mac after a typing pause. For AI checks the engine sends
+  sentences to the provider you connected. The check shortcut sends the selected
   text. Applied suggestions are recorded as accepted, as in the web editor.
 - To read a selection that an app does not expose through Accessibility, gloss
   sends Copy, reads the clipboard and puts your previous clipboard back. To
   insert text it does the same with Paste. On macOS every representation on
   the clipboard (text, rich text, images, files) is restored, and the temporary
   text is marked so clipboard history tools skip it.
-- Audio is recorded only while dictation runs, kept in memory, sent to your
-  server as a WAV file (16 kHz mono) and never written to disk.
+- Audio is recorded only while dictation runs, kept in memory, sent through
+  the engine to your speech provider and never written to disk.
 - With **Keep dictation history** on, the original and the inserted text stay on
   this Mac; **Forget my texts** deletes them.
 - Once a day, while **Check for updates** is on, the Mac app asks GitHub for the
@@ -245,7 +243,7 @@ desktop/
         │   └── portable.rs       Windows and Linux: clipboard copy and paste
         ├── audio.rs, wav.rs      microphone capture and the WAV the server accepts
         ├── text.rs               NFC normalization and UTF-16 ranges, as in src/lib/text
-        ├── credentials.rs        per-server session tokens in a user-only file
+        ├── credentials.rs        session tokens in a user-only file
         ├── settings.rs           settings file and server address rules
         ├── shortcuts.rs          global shortcuts and their labels
         ├── browser_link/         the link to the browser extension and its browser files
@@ -294,9 +292,11 @@ desktop/
   and to the file of each window that calls it.
   `tests/desktop-window-commands.test.ts` fails when these lists and the
   window code differ.
-- **Platforms.** `Platform` covers focus tracking, reading the selection,
+- **Other platforms.** Only the macOS app is built and released; Windows and
+  Linux are on the [roadmap](../ROADMAP.md). The code keeps them apart:
+  `Platform` covers focus tracking, reading the selection,
   sending Copy and Paste, the clipboard and permissions. macOS implements all
-  of it natively. Windows and Linux use the portable fallback (clipboard copy
+  of it natively. The untested fallback for Windows and Linux is portable (clipboard copy
   and paste through synthesized Ctrl+C and Ctrl+V, plain text only); their
   native implementations (UI Automation, AT-SPI, foreground-window tracking)
   can replace it piece by piece. Linux needs an X11 session or XWayland for

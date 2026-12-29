@@ -38,7 +38,7 @@ Get the Mac app and the Chrome extension on the [install page](https://gloss.li/
 |---|---|
 | [Mac app](desktop/README.md) | Early alpha for Apple silicon, macOS 13.5 or later. |
 | [Browser extension](extension/README.md) | Early alpha for Chrome and other Chromium browsers. Firefox 140 or newer is a preview you build yourself. |
-| Web app | Runs on your own computer or server; gloss.li does not host the editor. |
+| Web app | The editor and practice inside the Mac app. You can also run it from source; gloss.li does not host it. |
 
 ## Run it locally
 
@@ -68,8 +68,8 @@ Grammar checks need no key. For AI checks, dictation and practice made from your
 they list and what they do with your data.
 
 In the Mac app, add the key under **Settings → Providers**; it is kept in the macOS
-Keychain. In the web app, paste an OpenRouter key in **Settings**; it stays in your
-browser. For a shared server, see [SELF_HOSTING.md](SELF_HOSTING.md).
+Keychain. When you run the web app from source, paste an OpenRouter key in **Settings**;
+it stays in your browser.
 [docs/models.md](docs/models.md) says which model does which job. To try the
 screens with simulated answers, see [development](docs/development.md#simulated-answers).
 
@@ -81,9 +81,8 @@ your text leaves your computer.
 1. Install [Ollama](https://ollama.com/download) and run `ollama pull gemma4`, or load
    a model in [LM Studio](https://lmstudio.ai) and start its server.
 2. In the Mac app, open **Settings → Providers → More text providers → Local
-   model** and press **Connect**. On your own server, start gloss with
-   `GLOSS_LOCAL_MODEL_ADDRESSES=http://127.0.0.1:11434/v1` (LM Studio: port 1234),
-   then open **Settings → More: use a local model**.
+   model** and press **Connect**. When you run gloss from source, see
+   [local models in development](docs/development.md#local-models).
 
 ## Browser extension
 
@@ -96,8 +95,7 @@ GLOSS_EXTENSION_PACKAGE_OUT="$HOME/gloss-extension" npm run extension:package
 Load that folder as the [install page](https://gloss.li/install#extension) shows. For
 Firefox, see the [extension guide](extension/README.md#install).
 
-AI suggestions and My words need the Mac app running, or
-[your own server](extension/README.md#set-up).
+AI suggestions and My words need the Mac app running.
 
 ## Mac app
 
@@ -110,7 +108,7 @@ To build it yourself, follow the [build guide](desktop/README.md#run-it-on-macos
 - **Mac app:** Rust and Tauri.
 - **Extension:** Manifest V3, no framework.
 
-Read more: [architecture, privacy and budget rules](ARCHITECTURE.md),
+Read more: [architecture and privacy rules](ARCHITECTURE.md),
 [how a word becomes active](docs/learning-loop.md),
 [development](docs/development.md) and the [roadmap](ROADMAP.md).
 

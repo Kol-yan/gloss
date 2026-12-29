@@ -4,9 +4,9 @@
 
 - Node 26 (`.nvmrc`; `package.json` requires `>=26 <27`). The database uses
   the built-in `node:sqlite`.
-- To use the cloud features: an OpenRouter API key, and optionally a Meta API key for
-  answer evaluation and speech-to-text. The
-  editor and its local checks run without either.
+- For AI features: an OpenRouter API key, and optionally a Meta API key for
+  speech-to-text, or a [local model](#local-models). The editor and its local
+  checks run without any.
 
 ## Run locally
 
@@ -24,13 +24,8 @@ Fill in `.env.local`, then start the app:
 npm run dev
 ```
 
-The first visit starts a guest session automatically in development. For a
-larger allowance, create an invite, open the printed `/join/…` link and press
-**Continue**:
-
-```bash
-npm run invite -- --label dev --uses 1 --profile pilot
-```
+The first visit signs you in automatically. Calls paid with a key from `.env.local`
+have daily limits (`src/server/config.ts`); a key added in **Settings** has none.
 
 Migrations are applied when the database is first opened. The session cookie
 is `Secure` in production only, so plain `http://localhost` works in
@@ -48,36 +43,54 @@ GLOSSY_MODEL_MOCK=true GLOSSY_MODEL_MOCK_CLEAN=true META_API_KEY=simulated OPENR
 
 Then open <http://127.0.0.1:3000/practice>.
 
+## Local models
+
+Name the address of Ollama or LM Studio when you start gloss, then open
+**Settings → More: use a local model**:
+
+```bash
+GLOSS_LOCAL_MODEL_ADDRESSES=http://127.0.0.1:11434/v1 GLOSS_LOCAL_GUEST_ACCESS=true GLOSSY_PUBLIC_URL=http://127.0.0.1:3000 npm run dev -- --hostname 127.0.0.1 --port 3000
+```
+
+LM Studio uses port 1234. Separate several addresses with commas.
+
+## A production build on this computer
+
+```bash
+npm run start:local
+```
+
+It builds the app and serves it on <http://127.0.0.1:4173>, with the database in
+`data/glossy.db`. Set `GLOSS_LOCAL_GUEST_ACCESS=true` in `.env.local` to sign in.
+This signs in anyone who can reach the address: never put it behind a proxy or a
+tunnel. The command stops when it uses more than 4 GiB of memory.
+
 ## Configuration
 
-`.env.example` lists every variable. Never commit real values.
+`.env.example` lists the variables you may need. Never commit real values.
 
 | Variable | Purpose |
 |---|---|
 | `META_API_KEY` | Meta API key: speech-to-text. |
 | `META_API_BASE_URL` | Meta API base URL. |
-| `META_TEXT_MODEL` | Meta text model for the smart tier, which no job uses now. |
 | `META_ASR_MODEL` | Meta speech-to-text model. |
-| `OPENROUTER_API_KEY` | The hosted OpenRouter key: sentence detection, proofreading and practice situations. |
-| `OPENROUTER_FAST_MODEL` | Optional hosted fast-tier text model from the local price table, or the supported `openai/gpt-oss-120b:floor` and `openai/gpt-oss-120b:nitro` routes; unknown IDs and unpriced presets are refused. |
+| `OPENROUTER_API_KEY` | OpenRouter key for text checks, practice and tidying up dictation. |
+| `OPENROUTER_FAST_MODEL` | Optional text model from the local price table, or the supported `openai/gpt-oss-120b:floor` and `openai/gpt-oss-120b:nitro` routes; unknown IDs and unpriced presets are refused. |
 | `OPENROUTER_FAST_PRICE_IN_PER_M`, `OPENROUTER_FAST_PRICE_OUT_PER_M` | Optional USD-per-million price overrides. Listed-model prices apply when omitted; each override must be at least its local table price and does not enable an unknown model. |
-| `TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET_KEY` | Cloudflare Turnstile keys for guest enrollment; both are required in production. |
-| `BYOK_TRUST_PROXY_HEADERS` | Trust the proxy's client-IP header for visitor enrollment limits. Only behind a proxy that overwrites it. |
 | `AI_ENABLED` | Kill switch for every cloud model call. |
-| `DAILY_BUDGET_USD`, `PERIOD_BUDGET_USD` | Daily and period spend ceilings for the whole instance. |
-| `OWNER_FUNDED_UNTIL` | Optional end time for hosted-funded demo access. |
-| `GLOSSY_DATABASE_PATH` | SQLite file. Use a persistent disk outside development. |
-| `GLOSSY_PUBLIC_URL` | Base URL printed in invite links and allowed to post the invite form. |
-| `TURNSTILE_ACTION`, `TURNSTILE_HOSTNAME` | Optional constraints on Turnstile verification. |
-| `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | Optional hosted spend and enrollment alerts. |
+| `DAILY_BUDGET_USD`, `PERIOD_BUDGET_USD` | Spending caps, per UTC day and in total, for calls paid with a key from `.env.local`. |
+| `GLOSSY_DATABASE_PATH` | SQLite file, `./data/glossy.db` by default. |
+| `GLOSSY_PUBLIC_URL` | Address of this copy. Sign-in without a key needs a loopback address here. |
+| `GLOSS_LOCAL_GUEST_ACCESS` | Sign in without a key on this computer only. |
+| `GLOSS_LOCAL_MODEL_ADDRESSES` | Addresses of [local models](#local-models) this copy may call. |
 
 What works without keys:
 
 | Keys set | Available |
 |---|---|
-| none | Editor with local grammar and punctuation checks, invites, history pages |
-| `OPENROUTER_API_KEY` | Adds sentence badges, **Check with AI** and expression suggestions |
-| both | Adds word-engine practice with generated exercises and evaluation of open-ended answers, the separate saved-expression voice path, and dictation |
+| none | Editor with local grammar and punctuation checks, history pages |
+| `OPENROUTER_API_KEY` | Adds AI checks and practice with generated tasks and reviewed answers |
+| both | Adds dictation and answering aloud |
 
 The runtime kill switch needs no restart:
 
@@ -86,9 +99,6 @@ npm run ai -- status
 ```
 
 Use `npm run ai -- off` and `npm run ai -- on` to switch it.
-
-For Docker, HTTPS, backups and invite profiles, see
-[SELF_HOSTING.md](../SELF_HOSTING.md).
 
 ## Checks
 
@@ -173,7 +183,7 @@ folder, `GLOSS_SCREENSHOTS_PORT` changes the port (3741).
 |---|---|
 | `eval/run-proofread.ts` | Planted errors found, false errors, unflagged meaning changes |
 | `eval/run-evaluation.ts` | Practice answer verdicts and the feedback a learner reads (bench role `practice-output`) |
-| `eval/run-detect-bench.ts` | Sentence-detector precision, recall and latency |
+| `eval/run-detect-bench.ts` | The older sentence detector: precision, recall and latency |
 | `eval/run-languagetool-bakeoff.ts` | LanguageTool and Harper against earlier cloud proofreading results on the same corpus |
 
 The runners refuse to make network calls unless you pass `--live`. Paid runs

@@ -57,17 +57,17 @@ npx tsx eval/bench/run.ts --role rewrite --model meta/muse-ember-1.1 --replay ev
 Live runs read keys from the environment only. Run one role at a time; each
 command below is one full run of that role.
 
-**gpt-oss-120b preset on OpenRouter** (production fast tier):
+**gpt-oss-120b preset on OpenRouter** (the maintainer's own preset; the default of the
+bench, not of the app):
 
 ```bash
 OPENROUTER_API_KEY=sk-or-v1-... npx tsx eval/bench/run.ts --role proofread --provider openrouter --model @preset/gpt-oss-120b-balanced --max-usd 1
 ```
 
-Use `--role dictation` for the other fast role. The preset
-belongs to the owner's OpenRouter account, so it needs that account's key.
+The preset belongs to the maintainer's OpenRouter account and works only with that
+account's key.
 
-**gpt-oss-120b without the preset** (the app's default routing for a plain
-model id):
+**gpt-oss-120b without the preset** (what the app uses as the fallback):
 
 ```bash
 OPENROUTER_API_KEY=sk-or-v1-... npx tsx eval/bench/run.ts --role dictation --provider openrouter --model openai/gpt-oss-120b --max-usd 1

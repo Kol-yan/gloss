@@ -15,7 +15,7 @@ body:
       options:
         - Mac app
         - Browser extension
-        - Web app or my own server
+        - Website, or the web app from source
     validations:
       required: true
   - type: input

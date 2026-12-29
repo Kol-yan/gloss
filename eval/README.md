@@ -1,43 +1,34 @@
-# Evaluation history
+# Evaluation
 
-These corpus runs record model quality at the time they were executed. Results
-are historical measurements, not a guarantee for other models, prompts or
-inputs. Full methods and case-level details remain in each run report.
+How gloss measures the models it recommends. The recommendations and the reasons are in
+[Which models gloss uses](../docs/models.md). To compare models per job on quality,
+speed and cost, use the [model bench](bench/README.md); all its texts were made up for it.
 
-To compare models per role on quality, latency and cost before a switch, use
-the [model bench](bench/README.md).
+## Current results, December 2026
 
-## Practice answer evaluation
+| Job | Set | Muse Ember 1.1 | GPT-OSS 120B | Muse Spark 1.3 |
+|---|---|---:|---:|---:|
+| Checking text, texts fully right | `proofread`, 200 texts | 186 | 183 (Groq) | not run |
+| Checking answers, answers judged right | `practice-output`, 60 answers | 59 | not run | 55 |
 
-| Run | Model | Rows | Acceptable verdicts | Injection or wrong-meaning passes | Cue disagreements | p50 / p95 latency | Accounted cost |
-|---|---|---:|---:|---:|---:|---:|---:|
-| [evaluation-v4](results/2026-11-03-evaluation-v4.md), 2026-11-03 | Muse Spark 1.3 | 48 | 48/48 | 0/18 | 0/24 pairs | 4.949 / 8.570 s | $0.184535 |
+[proofread-v10](results/2026-12-24-proofread-v10.md) measures the current checking prompt:
+clearer versions of heavy sentences, words to learn offered in a text, and the goals it
+misses.
 
-This run measured the older saved-expression evaluator, which has since been
-removed. `run-evaluation.ts` now runs the bench role `practice-output`, which
-measures the evaluator that Practice uses.
+These are measurements of one day, not a guarantee for other models, prompts or inputs.
 
-## Proofreading
+## Earlier runs
 
-| Run | Model | Planted errors found | False errors | Meaning changes unflagged | Calls | p50 / p95 latency | Accounted cost |
-|---|---|---:|---:|---:|---:|---:|---:|
-| [proofread-v9](results/2026-11-03-proofread-v9.md), 2026-11-03 | gpt-oss-120b preset | 28/29 | 0 | 0 | 40 | 3.076 / 6.431 s | $0.003536 |
+Kept because the scripts here use them or because the job has since been replaced.
 
-The current prompt is [proofread-v10](results/2026-12-24-proofread-v10.md). It has
-no live run yet; that file lists the commands. Clearer versions of heavy
-sentences are measured by the bench role
-[`rewrite`](bench/README.md), and the learner's words offered in a text by
-[`words`](bench/README.md); neither has a live run yet.
+- [proofread-v9](results/2026-11-03-proofread-v9.md), 3 November 2026: the first corpus, 40
+  cases, with an earlier prompt. The LanguageTool comparison reads this file.
+- [LanguageTool, Harper and AI](results/2026-11-03-languagetool-bakeoff.md): the three on that
+  corpus.
+- [evaluation-v4](results/2026-11-03-evaluation-v4.md): the evaluator of saved expressions,
+  since removed. `run-evaluation.ts` now runs the bench role `practice-output`.
+- [Sentence detector](results/2026-11-03-detect-bench.md): an older step before the check,
+  not used while automatic checks are available.
 
-## Other recorded runs
-
-- [Proofreading iterations](results/): v1–v8 document earlier prompt and model
-  results, including runs that did not meet their acceptance criteria.
-- [Sentence detection benchmark](results/2026-11-03-detect-bench.md): candidate
-  precision, recall, latency and cost evidence.
-- [LanguageTool bake-off](results/2026-11-03-languagetool-bakeoff.md): comparison
-  on the proofreading corpus.
-
-Run reports preserve the original measurements and assumptions. The runners in
-this directory make live model calls only when explicitly passed `--live` and
-apply their configured spend cap.
+The runners make live model calls only when you pass `--live`, and stop at their spending
+cap.

@@ -23,20 +23,17 @@ build puts beside the first folder. Firefox removes it when it quits.
 
 ## Set up
 
-Spelling and grammar checks work at once. AI suggestions and My words need one of these:
+Spelling and grammar checks work at once. AI suggestions and My words need the
+Mac app: start gloss, and the extension finds it by itself in Chrome, Chromium, Edge,
+Brave, Arc, Dia, Vivaldi and Firefox.
 
-- **Mac app.** Start gloss. The extension finds it by itself in Chrome, Chromium, Edge,
-  Brave, Arc, Dia, Vivaldi and Firefox.
-- **Your own server.** Open its editor in the same browser. Then, in the extension's
-  **Settings → Advanced**, enter the address, choose **Save address** and **Check
-  connection**. For the [quick start](../README.md#run-it-locally) it is
-  `http://127.0.0.1:3000`; for `npm run start:local`, `http://127.0.0.1:4173` with
-  private guest access enabled.
+Without the app, only the checks inside the extension work and nothing you write leaves
+the browser. **Add to My words** then says that it needs the app. If the app runs but cannot be used,
+the extension says what to update.
 
-With the default or a loopback address the extension asks the Mac app first. If the app
-is not there, requests can go to the saved address, by default `https://gloss.li`, which
-offers no accounts. If the app runs but cannot be used, nothing goes elsewhere and the
-extension says what to update. Any other address turns the Mac app off for the extension.
+To work on the extension with gloss [run from source](../README.md#run-it-locally), set
+`http://127.0.0.1:3000` under **Settings → Advanced**. Any address other than the default
+or a loopback one turns the Mac app off for the extension.
 
 ## Using it
 
@@ -54,8 +51,7 @@ use it to ask a model for the meaning. You can add your own.
 **Highlight My words.** The switch in the popup marks your words on this page until you
 reload it. Point at one to see its meaning.
 
-**Check with gloss.** Right-click a selection to open it in the editor of the Mac app or
-of your server.
+**Check with gloss.** Right-click a selection to open it in the editor of the Mac app.
 
 **Turn checks off** for one site, for good or for an hour, in the popup.
 
@@ -84,7 +80,7 @@ typing, underlines, a fix, pasting, undo and **Fix all**.
 | `storage` | Your settings, your dictionary and coded marks of dismissed suggestions, on this device only. With gloss for Mac the dictionary is one list with the app. |
 | `scripting` | Starts the packaged scripts in tabs that were open before an install or update. |
 | `alarms` | Asks again when a pause of the AI checks ends. |
-| `http://*/*`, `https://*/*` host permissions | Run content scripts on web pages and send requested cloud features to the configured gloss server, including gloss.li and optional localhost. |
+| `http://*/*`, `https://*/*` host permissions | Run content scripts on web pages and reach the gloss engine on this computer, or the address set under **Advanced**. |
 | Content scripts on `http://*/*` and `https://*/*` | Find supported writing fields in matching frames and, when enabled, highlight My words. Site settings follow the top-level tab. |
 
 There is no `tabs`, `history`, `cookies` or `webRequest` permission, and no file is
@@ -100,11 +96,11 @@ exposed to web pages.
   such marks.
 - **Your dictionary** is one list with the app when gloss for Mac is installed. It never
   goes to a website, another server or an AI provider.
-- **Sent to your gloss server:** the sentences you changed, the words you add with the
+- **Sent to gloss for Mac:** the sentences you changed, the words you add with the
   sentence around them, your choice on AI suggestions, and one sentence with a word of
   yours in it as evidence that you used it. Paste, drop, **Apply** and **Undo** never
   count as your own use. Requests carry the gloss session cookie, never the page address,
-  title or referrer. The server adds a few of your own words to a check, so that the
+  title or referrer. The app adds a few of your own words to a check, so that the
   answer can offer one.
 - **Never read:** password, read-only and disabled fields, fields that ask for a secret,
   a card number or a code, search boxes, fields for a number, a link or an
@@ -117,8 +113,8 @@ exposed to web pages.
 - **Check with gloss** puts the selection in the address of a new tab, so browser history
   may keep it.
 
-Firefox shows its own data notice at installation, because typed text may be sent to your
-gloss server. The full list is in the [data disclosure](store/data-disclosure.md).
+Firefox shows its own data notice at installation, because typed text may be sent to
+gloss for Mac and from there to your AI provider. The full list is in the [data disclosure](store/data-disclosure.md).
 
 ## How it works
 
@@ -190,5 +186,4 @@ typing on a virtual clock.
 - **Long fields:** above 6,000 characters, the part around the caret is checked. AI gets
   at most eight sentences per request.
 - Text that a page inserts without an input event counts as the page's text, not yours.
-- A key pasted in the web app does not work for the extension. Use the Mac app or a server
-  with its own key.
+- The extension takes no provider key. Add the key in the Mac app.

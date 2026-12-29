@@ -7,8 +7,8 @@ desktop app have their own changelogs in
 
 ## 0.1.0-alpha.1
 
-The first alpha. You run gloss on your own computer or server, or inside the
-Mac app; [gloss.li](https://gloss.li) has the downloads and install steps.
+The first alpha. The web app runs inside the Mac app, or from source on your own
+computer; [gloss.li](https://gloss.li) has the downloads and install steps.
 
 ### Features
 
@@ -35,13 +35,8 @@ Mac app; [gloss.li](https://gloss.li) has the downloads and install steps.
 * **Getting started.** Pick your English level (A2 to C1), take a short word
   check and choose a language for translations.
 * **Your own AI key.** Add your OpenRouter key in **Settings**: one key covers
-  checks, dictation and a whole practice round. Or set provider keys on your
-  server.
-* **Local models.** On your own server, use a model from Ollama or LM Studio for
-  checking text, preparing practice and checking answers. It needs no key and
-  does not count towards spend caps. The server's owner lists the allowed
-  addresses.
+  checks, dictation and a whole practice round.
+* **Local models.** Use a model from Ollama or LM Studio for checking text,
+  preparing practice and checking answers. It needs no key.
 * **Forget my texts.** Delete stored writing checks, suggestions and dictation
   history in **Settings**.
-* **Self-hosting.** Build one Docker image with a SQLite database, daily and
-  period spend caps, and optional Telegram alerts as spending nears the cap.

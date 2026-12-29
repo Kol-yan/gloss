@@ -6,7 +6,7 @@ Run from the repository root:
 ./node_modules/.bin/tsx eval/sim/frequency-bands/run.ts
 ```
 
-The script compares the wave 23 acceptance labels with current production
+The script compares earlier wrong labels with current production
 lookup for the affected words, then prints at least 300 base-like words chosen
 from their own `core` or `common` table rows, plus direct-row probes for words
 whose spellings resemble suffix forms and `bring in`. It asserts that lookup

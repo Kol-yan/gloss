@@ -51,7 +51,6 @@ macOS Keychain. The database's pre-migration copies and the manual restore
 steps are described in [Restore a backup on a Mac](restore-a-backup.md).
 The same guide explains what remains when you
 [remove the Mac app](help.md#remove).
-For a self-hosted server, follow [Back up](../SELF_HOSTING.md#5-back-up).
 
 ## Set up GitHub once
 
@@ -187,8 +186,8 @@ If the Mac app got a new setting, add it to `settings.json` in the same folder.
 
 ## When a change breaks older apps
 
-Installed apps and self-hosted servers are updated at different times. New
-fields and new endpoints are always fine. When a change breaks an endpoint that
+The Mac app, with the server inside it, and the extension are updated at
+different times. New fields and new endpoints are always fine. When a change breaks an endpoint that
 the Mac app or the extension uses, edit `src/server/version.ts`:
 
 - raise `MIN_CLIENT_VERSIONS` when the server no longer works with older apps;

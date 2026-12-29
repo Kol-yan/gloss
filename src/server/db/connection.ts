@@ -93,7 +93,7 @@ export function getDb(): DatabaseSync {
   if (!globalForDb.__glossyDb) {
     const config = getConfig();
     // Inside the Mac app nobody else backs the database up before an update;
-    // the operator of a server does (see SELF_HOSTING.md).
+    // a copy run from source leaves backups to its user.
     globalForDb.__glossyDb = openDatabase(config.databasePath,
       isEmbeddedLocalModeActive(config) ? { backupVersion: SERVER_VERSION } : {});
   }

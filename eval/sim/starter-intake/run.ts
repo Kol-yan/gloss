@@ -26,12 +26,12 @@ import type { CefrLevel } from "@/server/learning/starter/entries";
 const START_DAY = new Date("2026-11-17T00:00:00.000Z");
 const DAYS = 14;
 
-// Values measured before task S by the parent session: a production
+// Values measured before the level rule changed: a production
 // pickSessionWords run on the unchanged commit below, with the same four
 // profiles, start day and fourteen-day drain loop. They are fixed reference
 // numbers, not recomputed here.
 const BASELINE = {
-  source: "parent run of production pickSessionWords",
+  source: "production pickSessionWords",
   commit: "5f3cff34d70e02c7381f664142d79fda18781bfe",
   startDay: "2026-11-17",
   days: DAYS,
@@ -184,8 +184,8 @@ function main(): void {
 
   console.log("");
   console.log("First-day starter words from production pickSessionWords (current checkout)");
-  console.log("Wave 23 reported the before values from real guests; after values run the full production Word check and starter-intake path.");
-  console.log("| Profile | Level | Before (wave 23 acceptance) | After (production code) |");
+  console.log("The before values were recorded before the level rule changed; after values run the full production Word check and starter-intake path.");
+  console.log("| Profile | Level | Before | After (production code) |");
   console.log("|---|---|---|---|");
   for (const profile of PROFILES.filter(({ id }) => id === "intermediate" || id === "advanced")) {
     const result = runProfile(profile, true);

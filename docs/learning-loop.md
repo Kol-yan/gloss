@@ -58,9 +58,8 @@ eight exercises, two for each served rung from 1–4: identify a shown word's
 meaning; choose a word for a meaning; fill a sentence gap; then recall the word
 from a situation. Engine rungs 5–6 use the rung-4 recall exercise. When generated
 exercises are unavailable, code can use a constrained fallback task. The main
-word-engine session uses on-screen choices and text fields. A separate
-expression-practice path accepts written and spoken responses; spoken audio is
-transcribed before that path's evaluation.
+session uses on-screen choices and text fields. The last task of a round, when it
+is an own sentence, can also be answered aloud; the speech is transcribed first.
 
 ### Which task a word gets
 
@@ -142,10 +141,9 @@ use remains visible.
 ## 4. Daily words and lesson composition
 
 A learning day starts at the person's midnight, in the time zone of the computer
-gloss runs on (`src/server/learning/day.ts`; a self-hosted server can set `TZ`).
+gloss runs on (`src/server/learning/day.ts`).
 After a move to another zone a day that has begun is never given again: it lasts
-until the next local midnight, or gives way to the new day at once. Quotas and
-spending keep the UTC day.
+until the next local midnight, or gives way to the new day at once.
 
 The daily list offers up to three words the learner understands but does not use
 yet. Saved words come first, then Word Check words, then starter words; the list
@@ -166,10 +164,7 @@ that was just missed, or is still only recognized, keeps its easier task.
 
 ## 5. Dictation and the learning journal
 
-Batch speech counts the recording duration rounded up to whole seconds against
-the learner's `asrSeconds` quota. Realtime dictation reserves and counts audio
-in blocks of up to 10 seconds, capped by the remaining daily quota. Cleaning up
-the transcript counts as one `proofread` operation. When dictated words are
+When dictated words are
 accepted as independent spoken use, the learning record keeps the word, event
 type, document identity and time, not the transcript or audio.
 
@@ -189,9 +184,8 @@ The result is cached and can appear as a meaning cue in practice.
 
 ## 7. Text sent for learning features
 
-The web editor runs Harper checks locally. After a typing pause it can send
-changed sentence text, its hash, and local check ranges for detection. Proofreading
-sends the text the learner asks to check; the server adds up to eight of the
+The web editor runs Harper checks locally. With a model connected, changed
+sentences are sent for proofreading after a pause in typing; the server adds up to eight of the
 learner's words with their meanings, so that the answer can offer one of them
 where it says what the learner wrote. Opening Learning in the web editor sends
 qualifying current text for expression suggestions; the server also supplies up
@@ -199,21 +193,20 @@ to 30 of the learner's words and meanings to that provider. Independent-writing 
 send the text and ranges needed to exclude assisted wording. These requests are
 learner-bound. An extension selection arrives in a URL fragment, which the
 editor consumes and clears. The fragment is not an HTTP request, but after it
-loads, the text follows the editor's usual flows: it can be sent for automatic
-detection when cloud detection is available, and it can be sent as evidence of
+loads, the text follows the editor's usual flows: its sentences can be sent for
+a check when a model is connected, and it can be sent as evidence of
 independent writing if it matches a saved expression.
 
-The extension runs local checks on the device. Its cloud detection and
+The extension runs local checks on the device. Its
 proofreading requests send eligible changed sentence text; words to learn come
 back with the proofreading answer, without a request of their own. Opening the
 extension's Learning view can send qualifying typed text and assisted ranges to
 record independent-use evidence. The extension API sends the gloss session cookie and
 learner binding; it does not include the page address, page title, or referrer.
-The extension does not store provider keys and does not support visitor BYOK.
+The extension does not store provider keys.
 
 For models see [Models](models.md); for provider routes, storage and quotas see
-[Architecture](../ARCHITECTURE.md#models-quotas-and-cost-accounting). For hosted setup, see
-[Self-hosting](../SELF_HOSTING.md).
+[Architecture](../ARCHITECTURE.md#models-and-cost-accounting).
 
 ## 8. Grammar mistakes, the editor Learning tab, and the starter set
 

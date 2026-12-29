@@ -9,7 +9,7 @@ describe("privacy page", () => {
 
   it("covers the website, the extension and the desktop app", () => {
     expect(metadata.title).toBe("Privacy");
-    for (const heading of ["In short", "Website", "Mac app", "Browser extension", "What a gloss server keeps", "Your choices"]) {
+    for (const heading of ["In short", "Website", "Mac app", "Browser extension", "What the Mac app keeps", "Your choices"]) {
       expect(html).toContain(`>${heading}</h2>`);
     }
   });
@@ -23,9 +23,9 @@ describe("privacy page", () => {
     expect(html.replace(/\s+/gu, " ")).toContain("It excludes checked text, sentences you corrected, dictation transcripts and your keys.");
     expect(html.replace(/\s+/gu, " ")).toContain("original and inserted text and the editing level until you delete them");
     expect(html).toContain("whether it came from the website, the extension or the Mac app");
-    expect(html).toContain("The server does not save that.");
+    expect(html).toContain("The engine does not save that.");
     expect(html).toContain("surrounding sentence (up to 200 characters)");
-    expect(html).toContain("saved server address, which defaults to gloss.li");
+    expect(html.replace(/\s+/gu, " ")).toContain("Without the app the extension sends nothing");
     expect(html.replace(/\s+/gu, " ")).toContain("the whole field only when you choose Check all text");
     expect(html).toContain("github.com/Kol-yan/gloss/issues");
   });
@@ -43,7 +43,7 @@ describe("privacy page", () => {
   });
 
   it("makes no claim about the hosted demo and links nowhere into it", () => {
-    expect(html).not.toMatch(/guest workspace|Free guest access|glossy_session|Turnstile/);
+    expect(html).not.toMatch(/guest session|other operators|server you run|guest workspace|Free guest access|glossy_session|Turnstile/);
     expect(html).not.toMatch(/href="\/(onboarding|editor|practice|settings)/);
   });
 

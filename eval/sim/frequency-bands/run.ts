@@ -53,7 +53,7 @@ for (const word of required) {
 }
 assert.equal(frequencyBandFromTable("bring in"), "core");
 
-console.log("Wave 23 real-guest acceptance labels before and current production lookup after");
+console.log("Earlier labels and current production lookup");
 console.log("| Word | Before | After |");
 console.log("|---|---|---|");
 for (const [word, priorBand] of Object.entries(before)) {

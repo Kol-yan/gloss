@@ -1,9 +1,10 @@
 # Data usage disclosure
 
 Answers for **Privacy practices → Data usage**. The extension connects to the
-gloss for Mac app on the same computer, or to a self-hosted server the user sets
-up. Without either, the saved address is `https://gloss.li`, which offers no
-accounts, so only the checks inside the extension work.
+gloss for Mac app on the same computer. A developer can set another address under
+**Advanced**; the table calls either one the configured gloss server. Without the
+app the extension sends no request: only its own checks work, and **Add to My words**
+says that it needs the app.
 
 ## What the extension does with data
 
