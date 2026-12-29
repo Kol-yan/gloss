@@ -205,7 +205,11 @@ describe("the order of first words", () => {
   it("puts common words first, mixes topics, and follows the Word check answers", () => {
     temp = createTempDb();
     const { db } = temp;
-    const learner = insertLearner(db);
+    // The order and the Word check depend on the id: a random one now and then
+    // draws a check without any "work" word, which changes nothing.
+    const learner = "first-words-learner";
+    db.prepare("INSERT INTO learners (id, display_name, quota_profile, created_at) VALUES (?, 'Test learner', 'pilot', ?)")
+      .run(learner, NOW.toISOString());
     const b2 = starterSet().entries.filter((entry) => entry.level === "B2");
     const order = usefulnessOrder(b2, learner);
     expect(new Set(order.slice(0, 15).map((entry) => entry.tags[0])).size).toBeGreaterThanOrEqual(5);
