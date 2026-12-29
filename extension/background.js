@@ -156,6 +156,9 @@ async function resolveOrigin(expectedOrigin) {
       const effective = engine.origin ?? configured;
       // A request started for one server keeps that server for the operation.
       if (expectedOrigin && expectedOrigin !== effective) return { error: "settings" };
+      // gloss.li has no accounts and no API. Without the app nothing is sent
+      // there: no word, no sentence, not even the question who is signed in.
+      if (effective === DEFAULT_ORIGIN) return { error: "signed_out" };
       target = effective;
       if (engine.origin && target === engine.origin) sessionToken = engine.sessionToken;
     } else if (expectedOrigin && expectedOrigin !== configured) {

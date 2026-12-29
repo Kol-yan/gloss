@@ -45,3 +45,25 @@ test("Check with gloss stays on the page and offers the Mac app", async () => {
     await harness?.close();
   }
 });
+
+test("Add to My words sends nothing without the Mac app", async () => {
+  let harness: Harness | null = null;
+  try {
+    harness = await startHarness();
+    const { page, worker } = harness;
+    await expect(page.locator("textarea").first()).toBeVisible();
+    await worker.evaluate(async () => {
+      const { chrome } = globalThis as unknown as { chrome: Extension };
+      await chrome.storage.local.set({ appOrigin: "https://gloss.li" });
+      const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+      chrome.contextMenus.onClicked.dispatch({ menuItemId: "gloss-add-word", selectionText: "reluctant", frameId: 0 }, tab!);
+    });
+    await expect.poll(() => page.evaluate(() => {
+      const { innerWidth, innerHeight } = window;
+      return document.elementFromPoint(innerWidth - 40, innerHeight - 40)?.tagName ?? "";
+    }), { timeout: 10_000 }).not.toMatch(/^(?:HTML|BODY|)$/u);
+    expect(harness.deniedRequests.filter((request) => request.url.startsWith("https://gloss.li"))).toEqual([]);
+  } finally {
+    await harness?.close();
+  }
+});

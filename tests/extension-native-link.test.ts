@@ -64,6 +64,12 @@ async function settle(ms = 0): Promise<void> {
   for (let turn = 0; turn < 5; turn += 1) await vi.advanceTimersByTimeAsync(0);
 }
 
+/** Without the app the extension has nobody to ask and leaves gloss.li alone. */
+function expectNothingSent(answer: unknown): void {
+  expect(answer).toMatchObject({ ok: false });
+  expect(mocks.fetch.mock.calls.filter(([url]) => String(url).startsWith(HOSTED))).toEqual([]);
+}
+
 async function loadBackground(): Promise<void> {
   vi.resetModules();
   await import("../extension/background.js");
@@ -169,14 +175,12 @@ describe("the engine for one operation", () => {
     expect(asked47931()).toEqual([]);
   });
 
-  it("is the saved server at once when the app is closed", async () => {
+  it("is nobody at once when the app is closed: nothing goes to gloss.li", async () => {
     await loadBackground();
     latest().say({ type: "app", running: false });
     const status = send({ type: "status" });
     await settle();
-    expect(status.answer).toMatchObject({ ok: true, origin: HOSTED });
-    const [, init] = requested("/api/me")[0] as [string, RequestInit];
-    expect(new Headers(init.headers).has("X-Gloss-Session")).toBe(false);
+    expectNothingSent(status.answer);
   });
 
   it("changes as soon as the app starts or quits", async () => {
@@ -187,7 +191,8 @@ describe("the engine for one operation", () => {
       await settle();
       if (running) latest().say({ type: "engine", ready: true, ...ENGINE });
       await settle();
-      expect(status.answer).toMatchObject({ ok: true, origin: running ? ENGINE.origin : HOSTED });
+      if (running) expect(status.answer).toMatchObject({ ok: true, origin: ENGINE.origin });
+      else expect(status.answer).toMatchObject({ ok: false });
     }
     expect(FakePort.opened).toHaveLength(1);
   });
@@ -196,7 +201,7 @@ describe("the engine for one operation", () => {
     await loadBackground();
     const first = send({ type: "status" });
     await settle(ENGINE_WAIT_MS);
-    expect(first.answer).toMatchObject({ ok: true, origin: HOSTED });
+    expectNothingSent(first.answer);
     latest().appRuns();
     await settle(6_000);
     const second = send({ type: "status" });
@@ -299,7 +304,7 @@ describe("when the app and the extension do not fit", () => {
     latest().drop();
     const status = send({ type: "status" });
     await settle();
-    expect(status.answer).toMatchObject({ ok: true, origin: HOSTED });
+    expectNothingSent(status.answer);
   });
 });
 
@@ -416,7 +421,7 @@ describe("connecting again", () => {
     await loadBackground();
     const status = send({ type: "status" });
     await settle(60_000);
-    expect(status.answer).toMatchObject({ ok: true, origin: HOSTED });
+    expectNothingSent(status.answer);
     expect(FakePort.opened).toHaveLength(0);
     expect(asked47931()).toEqual([]);
   });
@@ -426,7 +431,7 @@ describe("connecting again", () => {
     await loadBackground();
     const status = send({ type: "status" });
     await settle();
-    expect(status.answer).toMatchObject({ ok: true, origin: HOSTED });
+    expectNothingSent(status.answer);
   });
 });
 
