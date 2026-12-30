@@ -29,6 +29,7 @@ mod island;
 mod learning_journal;
 mod logging;
 mod login_item;
+mod microphone_gate;
 mod platform;
 mod problem;
 mod provider_keys;
@@ -284,6 +285,7 @@ fn start_accessibility_monitor(app: &AppHandle) {
     let monitor_for_thread = monitor.clone();
     thread::spawn(move || {
         let mut secure_input = crate::platform::secure_input_enabled();
+        let mut microphone = None;
         loop {
             thread::sleep(Duration::from_secs(2));
             if handle.try_state::<AppState>().is_none() {
@@ -293,6 +295,12 @@ fn start_accessibility_monitor(app: &AppHandle) {
             if current_secure_input != secure_input {
                 secure_input = current_secure_input;
                 tray::refresh(&handle);
+            }
+            // Allowed or taken away in System Settings: General and the first
+            // launch say so without a restart.
+            let current_microphone = handle.state::<AppState>().platform.microphone();
+            if microphone.replace(current_microphone).is_some_and(|before| before != current_microphone) {
+                dictation::microphone_access_changed(&handle);
             }
             let monitor = monitor_for_thread.clone();
             if let Err(error) = handle.run_on_main_thread(move || {

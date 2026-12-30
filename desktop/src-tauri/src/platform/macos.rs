@@ -89,14 +89,29 @@ unsafe extern "C" {
 
 /// `AVCaptureDevice.authorizationStatus(for: .audio)` without a prompt:
 /// 0 not determined, 1 restricted, 2 denied, 3 authorized.
-fn microphone_access() -> MicrophoneAccess {
+pub(super) fn microphone_access() -> MicrophoneAccess {
     // SAFETY: a constant string exported by AVFoundation, linked above.
     let Some(audio) = (unsafe { AVMediaTypeAudio }) else { return MicrophoneAccess::NotAsked };
     let Some(class) = AnyClass::get(c"AVCaptureDevice") else { return MicrophoneAccess::NotAsked };
     // SAFETY: a documented class method that only reads the stored decision
     // and answers an NSInteger; it never shows the system prompt.
     let status: isize = unsafe { msg_send![class, authorizationStatusForMediaType: audio] };
-    microphone_from_status(status)
+    crate::microphone_gate::with_last_answer(microphone_from_status(status))
+}
+
+/// `AVCaptureDevice.requestAccess(for: .audio)`: the system's question, once.
+/// Already answered, it only repeats the answer.
+fn request_microphone_access() {
+    // SAFETY: a constant string exported by AVFoundation, linked above.
+    let Some(audio) = (unsafe { AVMediaTypeAudio }) else { return };
+    let Some(class) = AnyClass::get(c"AVCaptureDevice") else { return };
+    let answered = block2::RcBlock::new(|allowed: objc2::runtime::Bool| {
+        log::info!("[gloss] microphone: {}", if allowed.as_bool() { "allowed" } else { "refused" });
+        crate::microphone_gate::answered(allowed.as_bool());
+    });
+    // SAFETY: the documented class method; it copies the block and calls it
+    // once, on a queue of its own.
+    let () = unsafe { msg_send![class, requestAccessForMediaType: audio, completionHandler: &*answered] };
 }
 
 fn microphone_from_status(status: isize) -> MicrophoneAccess {
@@ -964,6 +979,10 @@ impl Platform for MacPlatform {
 
     fn microphone(&self) -> MicrophoneAccess {
         microphone_access()
+    }
+
+    fn request_microphone(&self) {
+        request_microphone_access();
     }
 
     fn request_accessibility(&self) {

@@ -18,6 +18,7 @@ use crate::api::{self, ApiError, Session, SpeechStreamSession};
 use crate::audio::{AudioError, AudioStopHandle, StreamingRecorder};
 use crate::dictation_state::{DictationMachine, DictationStatus, Effect, Phase, TAP_THRESHOLD};
 use crate::island::{IslandAnchor, IslandMode, IslandPhase, IslandState};
+use crate::microphone_gate::{self, Answer, Start};
 use crate::selection::{self, DeliveryOutcome, DeliveryTarget};
 use crate::state::{self, AppState, lock};
 use crate::tray::{self, Activity};
@@ -218,6 +219,9 @@ pub fn on_press_with_chord(app: &AppHandle, modifier_chord: bool) {
     let (effect, pending_generation, stale) = {
         let state = app.state::<AppState>();
         let limit = early_audio_limit(&state);
+        // A press can still become a shortcut of another app. It must not
+        // bring up the question about the microphone.
+        let allowed = microphone_gate::start(state.platform.microphone()) == Start::Record;
         let mut session = lock(&state.dictation);
         let pressed = Instant::now();
         let effect = session.machine.key_down(pressed, modifier_chord);
@@ -227,8 +231,9 @@ pub fn on_press_with_chord(app: &AppHandle, modifier_chord: bool) {
             Phase::Pending { generation, suppressed: false, .. } => Some(generation),
             _ => None,
         };
-        let stale =
-            generation.and_then(|generation| session.early_audio.replace(EarlyAudio::open(generation, pressed, limit)));
+        let stale = generation
+            .filter(|_| allowed)
+            .and_then(|generation| session.early_audio.replace(EarlyAudio::open(generation, pressed, limit)));
         (effect, generation, stale)
     };
     if let Some(stale) = stale {
@@ -346,16 +351,69 @@ fn perform(app: &AppHandle, effect: Effect) {
     }
 }
 
+/// Nothing shows time or "Listening" before macOS allows the microphone.
 fn start(app: &AppHandle, generation: u64) {
+    match microphone_gate::start(app.state::<AppState>().platform.microphone()) {
+        Start::Record => start_recording(app, generation),
+        Start::Refuse => refuse(app, generation),
+        Start::Ask => {
+            app.state::<AppState>().platform.request_microphone();
+            let app = app.clone();
+            thread::spawn(move || wait_for_answer(&app, generation));
+        }
+    }
+}
+
+fn wait_for_answer(app: &AppHandle, generation: u64) {
+    let asked = Instant::now();
     let state = app.state::<AppState>();
-    let configured_seconds = u64::from(state.settings().dictation_max_duration_minutes) * 60;
-    let initial = IslandState {
+    loop {
+        thread::sleep(microphone_gate::ANSWER_POLL);
+        let access = state.platform.microphone();
+        let phase = lock(&state.dictation).machine.phase();
+        let answer = microphone_gate::answer(access, phase, generation, asked.elapsed());
+        match answer {
+            Answer::Wait => continue,
+            Answer::Record => start_recording(app, generation),
+            Answer::Refuse => return refuse(app, generation),
+            Answer::End => {
+                lock(&state.dictation).machine.failed_to_start(generation);
+            }
+            Answer::Gone => {}
+        }
+        return microphone_access_changed(app);
+    }
+}
+
+/// Ends a dictation macOS gives no microphone to, and says so with Allow.
+fn refuse(app: &AppHandle, generation: u64) {
+    let state = app.state::<AppState>();
+    if !lock(&state.dictation).machine.failed_to_start(generation) {
+        return;
+    }
+    log::info!("[gloss] dictation {generation}: the microphone is not allowed");
+    drop_stale_early_audio(&state);
+    let mut ui = initial_island(&state, generation);
+    apply_error(&mut ui, runtime::MICROPHONE_OFF);
+    crate::island::publish(app, &ui);
+    set_activity_for_generation(app, generation, Activity::Idle, false);
+    microphone_access_changed(app);
+}
+
+/// General and the steps of the first launch show the access as it is now.
+pub fn microphone_access_changed(app: &AppHandle) {
+    state::publish(app);
+    crate::windows::emit_first_run_if_visible(app);
+}
+
+fn initial_island(state: &AppState, generation: u64) -> IslandState {
+    IslandState {
         recording_id: generation,
         phase: IslandPhase::Starting,
         text: String::new(),
         level: 0.0,
         elapsed_ms: 0,
-        max_duration_seconds: configured_seconds,
+        max_duration_seconds: u64::from(state.settings().dictation_max_duration_minutes) * 60,
         app_name: String::new(),
         app_icon: None,
         mode: IslandMode::Stream,
@@ -364,7 +422,12 @@ fn start(app: &AppHandle, generation: u64) {
         unedited: false,
         today_words: None,
         error_detail: String::new(),
-    };
+    }
+}
+
+fn start_recording(app: &AppHandle, generation: u64) {
+    let state = app.state::<AppState>();
+    let initial = initial_island(&state, generation);
     let cancellation = Arc::new(AtomicBool::new(false));
     let limit = early_audio_limit(&state);
     let (stale, trace) = {

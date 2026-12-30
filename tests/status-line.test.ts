@@ -171,6 +171,7 @@ describe("the Mac windows map their view model to the line", () => {
 describe("the dictation pill maps raw text to one safe line", () => {
   it.each([
     ["Microphone permission is denied", "Microphone off", "microphone"],
+    ["The microphone is off for gloss.", "Microphone off", "microphone"],
     ["Add the provider key in gloss Settings, Providers.", "Key not working", "settings-page"],
     ["Choose a model in gloss Settings, Models.", "No model chosen", "settings-page"],
     ["Can't reach gloss. Quit it and open it again.", "Offline", "retry"],

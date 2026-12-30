@@ -39,6 +39,8 @@ pub enum AudioError {
     Conversion,
     #[error("the recording limit is not supported")]
     InvalidDuration,
+    #[error("the system does not allow the microphone")]
+    NotAllowed,
     #[error("recording was cancelled")]
     Cancelled,
 }
@@ -113,7 +115,16 @@ impl StreamingRecorder {
         let worker = thread::Builder::new()
             .name("gloss-microphone-stream".into())
             .spawn(move || {
-                record_stream(stop_rx, ready_tx, frame_tx, callback_stop, worker_error, worker_end_reason, limit)
+                record_stream(
+                    stop_rx,
+                    ready_tx,
+                    frame_tx,
+                    callback_stop,
+                    worker_error,
+                    worker_end_reason,
+                    limit,
+                    crate::platform::microphone_refused,
+                )
             })
             .map_err(|_| AudioError::Unavailable)?;
 
@@ -195,6 +206,7 @@ impl StreamingRecorder {
             1 => Some(AudioError::DeviceError),
             2 => Some(AudioError::QueueOverflow),
             3 => Some(AudioError::Conversion),
+            4 => Some(AudioError::NotAllowed),
             _ => None,
         }
     }
@@ -213,6 +225,9 @@ impl Drop for StreamingRecorder {
     }
 }
 
+/// `refused` is asked before the device opens and while it records: without
+/// access macOS goes on delivering silence instead of an error.
+#[expect(clippy::too_many_arguments, reason = "the worker owns every end of the stream")]
 fn record_stream(
     stop: mpsc::Receiver<()>,
     ready: mpsc::SyncSender<Result<(), AudioError>>,
@@ -221,7 +236,12 @@ fn record_stream(
     error: Arc<AtomicU8>,
     end_reason: Arc<AtomicU8>,
     limit: Duration,
+    refused: impl Fn() -> bool,
 ) {
+    if refused() {
+        let _ = ready.send(Err(AudioError::NotAllowed));
+        return;
+    }
     let host = cpal::default_host();
     let Some(device) = host.default_input_device() else {
         let _ = ready.send(Err(AudioError::NoDevice));
@@ -316,6 +336,9 @@ fn record_stream(
     let _ = ready.send(Ok(()));
 
     let reason = loop {
+        if refused() {
+            mark_stream_error(&error, &callback_stop, 4);
+        }
         if error.load(Ordering::Acquire) != 0 {
             break StreamEndReason::Stopped;
         }
@@ -465,6 +488,28 @@ mod stream_tests {
 
     fn frame(value: i16) -> Pcm16Frame {
         Pcm16Frame { samples: vec![value; FRAME_SAMPLES], level: 0.5 }
+    }
+
+    #[test]
+    fn a_refused_microphone_never_opens() {
+        let (_stop, stopped) = mpsc::channel();
+        let (ready, opened) = mpsc::sync_channel(1);
+        let (frames, _received) = mpsc::sync_channel(1);
+        let (again, _) = mpsc::channel();
+        let zero = || Arc::new(AtomicU8::new(0));
+        record_stream(stopped, ready, frames, again, zero(), zero(), Duration::from_secs(60), || true);
+        assert_eq!(opened.recv(), Ok(Err(AudioError::NotAllowed)));
+    }
+
+    #[test]
+    fn access_taken_away_ends_the_recording_with_its_own_reason() {
+        let (_frame_tx, frames) = mpsc::sync_channel(1);
+        let (stop, _stopped) = mpsc::channel();
+        let error = Arc::new(AtomicU8::new(0));
+        mark_stream_error(&error, &stop, 4);
+        let mut recorder =
+            StreamingRecorder { frames, stop, worker: None, error, end_reason: Arc::new(AtomicU8::new(0)) };
+        assert_eq!(recorder.recv_timeout(Duration::from_millis(1)), Err(AudioError::NotAllowed));
     }
 
     #[test]

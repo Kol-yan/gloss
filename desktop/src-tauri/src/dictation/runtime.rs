@@ -493,12 +493,16 @@ fn sample_level(samples: &[i16]) -> f32 {
     mean_square.sqrt() as f32
 }
 
+/// The pill turns this into "Microphone off" with Allow.
+pub(crate) const MICROPHONE_OFF: &str = "The microphone is off for gloss.";
+
 pub(crate) fn audio_error_message(error: &AudioError) -> String {
     match error {
         AudioError::NoDevice => "No microphone was found. Connect one and try again.".into(),
         AudioError::QueueOverflow => "Audio could not keep up with the connection. Please try again.".into(),
         AudioError::DeviceError => "The microphone stopped working. Please try again.".into(),
         AudioError::InvalidDuration => "This dictation time limit is not supported.".into(),
+        AudioError::NotAllowed => MICROPHONE_OFF.into(),
         AudioError::Cancelled => "Dictation was cancelled.".into(),
         AudioError::Unavailable | AudioError::Conversion => {
             "The microphone could not be used. Check its privacy permission and try again.".into()

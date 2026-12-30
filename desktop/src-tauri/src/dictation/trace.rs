@@ -162,6 +162,7 @@ pub(crate) fn audio_error_class(error: &AudioError) -> &'static str {
         AudioError::QueueOverflow => "queue_overflow",
         AudioError::Conversion => "conversion",
         AudioError::InvalidDuration => "invalid_duration",
+        AudioError::NotAllowed => "not_allowed",
         AudioError::Cancelled => "cancelled",
     }
 }

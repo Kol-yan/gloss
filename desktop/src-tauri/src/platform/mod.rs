@@ -16,6 +16,14 @@ pub fn secure_input_enabled() -> bool {
     #[cfg(not(target_os = "macos"))]
     false
 }
+
+/// macOS refuses the microphone, now. Cheap enough to ask while recording.
+pub fn microphone_refused() -> bool {
+    #[cfg(target_os = "macos")]
+    return macos::microphone_access() == MicrophoneAccess::Missing;
+    #[cfg(not(target_os = "macos"))]
+    false
+}
 #[cfg(target_os = "macos")]
 pub mod observer;
 #[cfg(target_os = "macos")]
@@ -80,7 +88,7 @@ impl Permission {
 }
 
 /// What the system says about microphone access. Reading it never shows a
-/// prompt; macOS asks by itself the first time dictation opens the microphone.
+/// prompt; the first dictation asks (`request_microphone`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum MicrophoneAccess {
@@ -327,6 +335,9 @@ pub trait Platform: Send + Sync {
     fn microphone(&self) -> MicrophoneAccess {
         MicrophoneAccess::NotRequired
     }
+    /// Shows the system's question about the microphone. Returns at once;
+    /// `microphone` tells the answer when there is one.
+    fn request_microphone(&self) {}
     fn open_privacy_settings(&self, pane: PrivacyPane) -> bool;
 }
 
