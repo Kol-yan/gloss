@@ -17,7 +17,7 @@ type FixtureWindow = {
     setEnabled(value: boolean): void;
     setField(field: HTMLElement | null): void;
     render(model: unknown, handlers?: unknown): void;
-    showCompact(id: string): void;
+    showInList(id: string): void;
     widgetElement(): HTMLButtonElement;
     isOpen(): boolean;
   };
@@ -108,7 +108,7 @@ async function assertPanelEscape(context: BrowserContext): Promise<void> {
   page.on("pageerror", (error) => pageErrors.push(error.message));
   try {
     await installSurface(page, "light");
-    await page.evaluate(() => (globalThis as unknown as FixtureWindow).glossPanel.showCompact("fix-somthing"));
+    await page.evaluate(() => (globalThis as unknown as FixtureWindow).glossPanel.showInList("fix-somthing"));
     const other = page.locator("#host-input");
     await other.focus();
     await other.evaluate((node) => (node as HTMLInputElement).setSelectionRange(2, 7));
@@ -136,7 +136,7 @@ async function assertPanelEscape(context: BrowserContext): Promise<void> {
       active: "host-input", selection: [2, 7], hostEscape: true, defaultPrevented: false, open: false,
     });
 
-    await page.evaluate(() => (globalThis as unknown as FixtureWindow).glossPanel.showCompact("fix-somthing"));
+    await page.evaluate(() => (globalThis as unknown as FixtureWindow).glossPanel.showInList("fix-somthing"));
     await page.evaluate(() => (globalThis as unknown as FixtureWindow).glossPanel.widgetElement().focus());
     await page.keyboard.press("Tab");
     await page.keyboard.press("Escape");
@@ -157,7 +157,7 @@ async function assertCardEscapeKeepsWindow(context: BrowserContext): Promise<voi
   page.on("pageerror", (error) => pageErrors.push(error.message));
   try {
     await installSurface(page, "dark");
-    await page.evaluate(() => (globalThis as unknown as FixtureWindow).glossPanel.showCompact("fix-somthing"));
+    await page.evaluate(() => (globalThis as unknown as FixtureWindow).glossPanel.showInList("fix-somthing"));
     const showCard = () => page.evaluate(() => {
       const scope = globalThis as unknown as FixtureWindow;
       scope.__cardCloseRequests = [];
@@ -190,7 +190,7 @@ async function assertCardEscapeKeepsWindow(context: BrowserContext): Promise<voi
       active: "host-input", selection: [2, 7], panelOpen: false, closeRequests: [false],
     });
 
-    await page.evaluate(() => (globalThis as unknown as FixtureWindow).glossPanel.showCompact("fix-somthing"));
+    await page.evaluate(() => (globalThis as unknown as FixtureWindow).glossPanel.showInList("fix-somthing"));
     await showCard();
     await page.evaluate(() => (globalThis as unknown as FixtureWindow).glossUi.focusCard());
     await page.keyboard.press("Escape");
@@ -349,7 +349,7 @@ async function captureFocusShots(context: BrowserContext, shotsDirectory: string
           clip: { x: 0, y: 0, width: Math.min(viewport.width, 420), height: 180 },
         });
 
-        await page.evaluate(() => (globalThis as unknown as FixtureWindow).glossPanel.showCompact("fix-somthing"));
+        await page.evaluate(() => (globalThis as unknown as FixtureWindow).glossPanel.showInList("fix-somthing"));
         await page.evaluate(() => (globalThis as unknown as FixtureWindow).glossPanel.widgetElement().focus());
         await page.keyboard.press("Tab");
         const windowFocus = await page.evaluate(() => {

@@ -38,7 +38,8 @@ or a loopback one turns the Mac app off for the extension.
 ## Using it
 
 **Writing suggestions.** Type in a field and pause. Point at an underlined word, or open
-the gloss button, to see the fix. AI gets only the sentences you changed; a quoted letter,
+the gloss button, to see the fix. **See more** opens the whole list on the same
+suggestion. AI gets only the sentences you changed; a quoted letter,
 a prefilled form and text you did not touch stay on the page. **Check all text** sends the
 rest of the field once. A paste of more than 2000 characters waits for **Check with AI**.
 A dismissed suggestion stays dismissed; **Show dismissed** brings

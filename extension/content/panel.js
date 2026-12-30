@@ -9,6 +9,8 @@
   const FIX_ALL_MIN = 2;
   // Space between the badge and the window opened from it.
   const WINDOW_GAP = 12;
+  // Room for the header and one open suggestion with its buttons.
+  const LIST_MIN_HEIGHT = 300;
   // Only placement lives here; the look of the badge and the window comes
   // from the one shared stylesheet appended below.
   const STYLE = `
@@ -50,6 +52,8 @@
   let compactView = true;
   let compactIndex = 0;
   let compactId = null;
+  // The suggestion See more was pressed on: the window keeps off its words.
+  let askedId = null;
   // Where keyboard focus goes back to once an action started from the window
   // has finished and moved focus into the field on the way.
   let pendingFocus = null;
@@ -438,11 +442,37 @@
         top = fieldBox.top;
       }
       left = Math.max(margin, Math.min(left, window.innerWidth - bounds.width - margin));
+      let height = Math.min(bounds.height, parseInt(maxHeight, 10));
+      top = Math.max(margin, Math.min(top, window.innerHeight - height - margin));
+      const clear = offAskedWords({ left, top, width: bounds.width, height }, bounds.height);
+      if (clear) {
+        top = clear.top;
+        height = clear.height;
+        maxHeight = `${height}px`;
+      }
       rail.style.maxHeight = maxHeight;
-      top = Math.max(margin, Math.min(top, window.innerHeight - Math.min(bounds.height, parseInt(maxHeight, 10)) - margin));
       rail.style.left = `${left}px`;
       rail.style.top = `${top}px`;
     }
+  }
+
+  // The words See more was pressed on stay readable: a window over them goes
+  // under or above them, shorter if it must. The open suggestion with its
+  // buttons matters more, so where neither side has room for it, it stays.
+  function offAskedWords(box, wanted) {
+    const words = askedId === null || askedId !== compactId ? null : handlers.wordsRect?.(askedId);
+    if (!words) return null;
+    const over = box.left < words.right && box.left + box.width > words.left
+      && box.top < words.bottom && box.top + box.height > words.top;
+    if (!over) return null;
+    const margin = 8;
+    const under = words.bottom + margin;
+    const roomUnder = Math.floor(window.innerHeight - margin - under);
+    const roomOver = Math.floor(words.top - margin * 2);
+    const room = Math.max(roomUnder, roomOver);
+    if (room < Math.min(wanted, LIST_MIN_HEIGHT)) return null;
+    const height = Math.min(wanted, room);
+    return { top: roomUnder >= height ? under : words.top - margin - height, height };
   }
 
   function widgetBounds() {
@@ -452,13 +482,14 @@
   }
 
   // A fresh badge click always restarts the window on its first suggestion,
-  // one at a time; showCompact reopens it on a specific suggestion instead.
+  // one at a time; showInList opens it on a specific suggestion instead.
   function openRail(reset = true) {
     if (!enabled || !activeField) return;
     if (reset) {
       compactView = true;
       compactIndex = 0;
       compactId = null;
+      askedId = null;
     }
     const tree = root();
     if (!rail) {
@@ -475,17 +506,19 @@
     position();
   }
 
-  // Opens the window on one suggestion (e.g. from a card's See more).
-  function showCompact(id) {
-    if (!enabled || !activeField) return;
-    if (!rail) openRail(false);
-    if (!rail || !model) return;
-    compactView = true;
+  // See more on a card: the whole list, with the same suggestion open.
+  function showInList(id) {
+    if (!enabled || !activeField || !model) return;
     const items = windowItems();
     const index = items.findIndex((item) => item.id === id);
+    compactView = false;
     compactIndex = index >= 0 ? index : 0;
     compactId = items[compactIndex]?.id ?? null;
-    render();
+    askedId = compactId;
+    // Drawn anew, the list starts from the asked row.
+    rail?.replaceChildren();
+    drawn = null;
+    openRail(false);
   }
 
   function close(restoreFocus = false) {
@@ -863,7 +896,7 @@
     },
     close,
     isOpen: () => Boolean(rail),
-    showCompact,
+    showInList,
     canPronounce,
     pronounce,
   });

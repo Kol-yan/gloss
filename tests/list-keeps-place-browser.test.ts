@@ -130,8 +130,7 @@ describe.runIf(context !== null)("the list of suggestions keeps its place", { ti
       glossPanel.setField(document.querySelector("#field"));
     });
     await draw(texts);
-    await page.evaluate((id) => (globalThis as unknown as { glossPanel: { showCompact: (id: string) => void } }).glossPanel.showCompact(id), texts[0].id);
-    await page.evaluate(() => (window as unknown as Scope).__root!.querySelector<HTMLElement>('[data-focus="more"]')!.click());
+    await page.evaluate((id) => (globalThis as unknown as { glossPanel: { showInList: (id: string) => void } }).glossPanel.showInList(id), texts[0].id);
     return { page, draw, list: ".gs-list", row: "[data-id]" };
   }
 

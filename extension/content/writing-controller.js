@@ -1983,6 +1983,7 @@
       },
       onOpenWords: () => void sender({ type: "open", target: "words" }),
       onCompactPreview: (id) => previewCompactItem(state, id),
+      wordsRect: (id) => rowWordsRect(state, id),
       onAddToDictionary: (id) => void addToDictionary(state, id),
       onFixAll: (ids) => void fixAll(state, ids),
       onUndoFixAll: () => void undoFixAll(state),
@@ -2355,10 +2356,29 @@
       ui.hideSentenceHighlight?.();
       return;
     }
+    ui.showSentenceHighlight?.(rowRects(state, item), G.suggestionKind(target));
+  }
+
+  // The box around the words of one row, or null while they are not on screen.
+  function rowWordsRect(state, id) {
+    if (!fieldStillValid(state)) return null;
+    const rects = rowRects(state, compactItemById(state, id)) ?? [];
+    if (!rects.length) return null;
+    return {
+      left: Math.min(...rects.map((rect) => rect.left)),
+      top: Math.min(...rects.map((rect) => rect.top)),
+      right: Math.max(...rects.map((rect) => rect.left + rect.width)),
+      bottom: Math.max(...rects.map((rect) => rect.top + rect.height)),
+    };
+  }
+
+  function rowRects(state, item) {
+    const target = item?.suggestion;
+    if (!target) return null;
     const range = item.group && target.sentenceStart !== undefined
       ? { start: target.sentenceStart, end: target.sentenceEnd }
       : { start: target.start, end: target.end };
-    ui.showSentenceHighlight?.(Geometry.measure(state.field, state.snapshot, range) ?? null, G.suggestionKind(target));
+    return Geometry.measure(state.field, state.snapshot, range) ?? null;
   }
 
   function openCard(state, suggestion, rect, { focus = false } = {}) {
@@ -2388,6 +2408,11 @@
         try { state.element.focus({ preventScroll: true }); } catch { /* The page may refuse focus. */ }
       },
     };
+    const seeMore = () => {
+      closeCard({ restoreFocus: false });
+      updatePanel(state);
+      panel.showInList?.(opened.suggestion.id);
+    };
     let handlers;
     if (suggestion.checking === true) {
       // The model answer for this sentence is on its way: nothing to accept.
@@ -2403,6 +2428,7 @@
         openWords: () => void sender({ type: "open", target: "words" }),
         listen: (button) => panel.pronounce?.(word, button),
         listenAvailable: panel.canPronounce?.(word) === true,
+        seeMore,
       };
     } else {
       handlers = {
@@ -2413,11 +2439,7 @@
         },
         addToDictionary: () => void addToDictionary(state, opened.suggestion.id),
         dismiss: () => dismissDecision(state, grouped.sentenceGroup ? grouped.memberIds : [opened.suggestion.id]),
-        seeMore: () => {
-          closeCard({ restoreFocus: false });
-          updatePanel(state);
-          panel.showCompact?.(opened.suggestion.id);
-        },
+        seeMore,
       };
     }
     ui.showCard(rect, grouped, handlers, { focus, avoid: () => panel.widgetBounds?.() });

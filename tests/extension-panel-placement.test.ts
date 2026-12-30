@@ -37,7 +37,8 @@ type PlacementScope = {
     setEnabled(value: boolean): void;
     setField(field: HTMLTextAreaElement | null): void;
     render(model: unknown): void;
-    showCompact(id: string): void;
+    showInList(id: string): void;
+    widgetElement(): HTMLElement;
   };
   __panelRoot: () => ShadowRoot | null;
   __cardRoot: () => ShadowRoot | null;
@@ -96,7 +97,7 @@ async function installPanel(page: Page, viewport: { width: number; height: numbe
         meaningChange: false,
       },
     })), canCheckAll: false });
-    scope.glossPanel.showCompact("finding-0");
+    scope.glossPanel.widgetElement().click();
   }, field);
 }
 

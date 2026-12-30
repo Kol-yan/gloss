@@ -649,7 +649,7 @@ describe("badge and suggestion window", () => {
     expect(h.byClass("gs-title").map((node) => node.textContent)).toContain("Review suggestions");
     const count = h.byClass("gs-count")[0];
     expect(count?.textContent).toBe("3");
-    expect(count?.getAttribute("aria-label")).toBe("3 corrections");
+    expect(count?.getAttribute("aria-label")).toBe("3 suggestions");
     expect(h.byClass("gs-item")).toHaveLength(1);
     expect(h.byClass("gs-item")[0].getAttribute("data-id")).toBe("ai-0");
     const accept = h.buttonByText("Accept");
@@ -801,17 +801,19 @@ describe("sentence groups in the suggestion window", () => {
     expect(h.byClass("gs-list")).toHaveLength(0);
   });
 
-  it("shows two items after one Accept and opens the window on that item", () => {
+  it("shows two items after one Accept, and See more opens the list on its item", () => {
     const opened = grouped(3);
     (opened.h.panel.widgetElement as () => El)().click();
     opened.h.buttonByText("Accept")?.click();
     const { h, previews } = grouped(2);
     (h.panel.widgetElement as () => El)().click();
     expect(h.byClass("gs-count")[0]?.textContent).toBe("2");
-    (h.panel.showCompact as (id: string) => void)("sentence:50:94");
+    (h.panel.showInList as (id: string) => void)("sentence:50:94");
     expect(h.byClass("gs-count")[0]?.textContent).toBe("2");
     expect(previews.at(-1)).toBe("sentence:50:94");
     expect(h.byClass("gs-item")[0]?.getAttribute("data-id")).toBe("sentence:50:94");
+    expect(h.byClass("gs-window")[0].classList.contains("is-list")).toBe(true);
+    expect(h.byClass("gs-row")).toHaveLength(1);
   });
 
   it("Escape closes the sentence view without dismissing", () => {
@@ -862,13 +864,13 @@ describe("kind counters and Undo in the extension window", () => {
     expect(h.byClass("gs-item")[0]?.getAttribute("data-id")).toBe("a3");
   });
 
-  it("shows the same number of mistakes in the header and on the badge, and counts every row by kind", () => {
+  it("counts every row in the header and by kind, and only mistakes on the badge", () => {
     const { h } = openMixed();
     const pill = h.byClass("gs-count")[0]?.textContent;
     const widget = (h.panel.widgetElement as () => El)();
     const badge = widget.querySelectorAll(".gs-badge-num")[0]?.textContent;
     const numbers = h.byClass("gs-kind").map((node) => Number(node.textContent.match(/\d+/u)?.[0] ?? "0"));
-    expect(pill).toBe("3");
+    expect(pill).toBe("5");
     expect(badge).toBe("3");
     expect(numbers.reduce((sum, value) => sum + value, 0)).toBe(5);
   });
