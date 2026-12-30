@@ -62,6 +62,7 @@ pub fn settings_page_from_url(link: &str) -> Option<&'static str> {
         "providers" => Some("providers"),
         "models" => Some("models"),
         "models-dictation-fallback" => Some("models-dictation-fallback"),
+        "models-writing" => Some("models-writing"),
         "models-writing-fallback" => Some("models-writing-fallback"),
         "models-practice-fallback" => Some("models-practice-fallback"),
         "usage" => Some("usage"),
@@ -2346,6 +2347,7 @@ mod link_tests {
             settings_page_from_url("gloss://settings/models-dictation-fallback"),
             Some("models-dictation-fallback")
         );
+        assert_eq!(settings_page_from_url("gloss://settings/models-writing"), Some("models-writing"));
         assert_eq!(settings_page_from_url("gloss://settings/models-writing-fallback"), Some("models-writing-fallback"));
         assert_eq!(
             settings_page_from_url("gloss://settings/models-practice-fallback"),

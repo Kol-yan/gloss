@@ -165,7 +165,7 @@ export function EditorSession() {
       && result.task !== undefined && result.fallbackConfigured !== undefined) {
       setProviderPause({ retryAt: result.retryAt, task: result.task, fallbackConfigured: result.fallbackConfigured });
     }
-    setLocalModelNote(result.localProblem ? result.message : null);
+    setLocalModelNote(result.localProblem || result.code === "builtin_model_unavailable" ? result.message : null);
     if (isUnauthorized(result)) void getMe();
     if (isTextsForgotten(result)) {
       intentGate.observeConflict(result.textEpoch);
@@ -202,7 +202,7 @@ export function EditorSession() {
       && result.task !== undefined && result.fallbackConfigured !== undefined) {
       setProviderPause({ retryAt: result.retryAt, task: result.task, fallbackConfigured: result.fallbackConfigured });
     }
-    setLocalModelNote(result.localProblem ? result.message : null);
+    setLocalModelNote(result.localProblem || result.code === "builtin_model_unavailable" ? result.message : null);
     if (isUnauthorized(result)) void getMe();
     if (isTextsForgotten(result)) {
       intentGate.observeConflict(result.textEpoch);

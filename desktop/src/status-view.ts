@@ -11,10 +11,12 @@ import {
 export type ProblemView = {
   /** A problem that lasts until it is fixed, as Rust reports it. */
   problem?: {
-    kind: "key_rejected" | "key_missing" | "offline" | "no_model" | "check_failed" | "update";
+    kind: "key_rejected" | "key_missing" | "offline" | "no_model" | "mac_model" | "check_failed" | "update";
     provider?: string | null;
     /** Which side is too old, for "update". */
     target?: string | null;
+    /** Why the model on this Mac cannot answer. */
+    reason?: string | null;
   } | null;
   providerPauseUntil?: number | null;
   providerPauseFallbackConfigured?: boolean | null;
@@ -28,6 +30,8 @@ export function lastingProblem(view: ProblemView): StatusProblem | null {
     case "key_rejected":
     case "key_missing":
       return { kind: problem.kind, provider: problem.provider ?? null };
+    case "mac_model":
+      return { kind: "mac_model", reason: problem.reason ?? "" };
     case "update":
       return { kind: "update", target: problem.target ?? "update_app" };
     default:

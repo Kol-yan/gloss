@@ -16,6 +16,8 @@ pub enum Kind {
     KeyRejected,
     KeyMissing,
     NoModel,
+    /// The model on this Mac cannot answer, for example its disk is away.
+    MacModel,
     Offline,
     CheckFailed,
     UpdateApp,
@@ -28,6 +30,7 @@ impl Kind {
             Kind::KeyRejected => "key_rejected",
             Kind::KeyMissing => "key_missing",
             Kind::NoModel => "no_model",
+            Kind::MacModel => "mac_model",
             Kind::Offline => "offline",
             Kind::CheckFailed => "check_failed",
             Kind::UpdateApp | Kind::UpdateServer => "update",
@@ -55,6 +58,8 @@ pub struct Problem {
     pub kind: Kind,
     /// The provider's display name when the server named it.
     pub provider: Option<String>,
+    /// The server's own sentence, kept only for a model on this Mac.
+    pub reason: Option<String>,
 }
 
 static CURRENT: Mutex<Option<Problem>> = Mutex::new(None);
@@ -89,15 +94,18 @@ pub fn classify(error: &ApiError) -> Option<Problem> {
         ApiError::Server { code, message } => match code.as_str() {
             "writing_paused" | "ai_disabled" => return None,
             "provider_key_rejected" => {
-                return Some(Problem { kind: Kind::KeyRejected, provider: provider_name(message) });
+                return Some(Problem { kind: Kind::KeyRejected, provider: provider_name(message), reason: None });
             }
             "provider_key_missing" => Kind::KeyMissing,
             "model_not_selected" => Kind::NoModel,
+            "builtin_model_unavailable" => {
+                return Some(Problem { kind: Kind::MacModel, provider: None, reason: Some(message.clone()) });
+            }
             _ => Kind::CheckFailed,
         },
         _ => Kind::CheckFailed,
     };
-    Some(Problem { kind, provider: None })
+    Some(Problem { kind, provider: None, reason: None })
 }
 
 fn lock() -> std::sync::MutexGuard<'static, Option<Problem>> {
@@ -120,7 +128,7 @@ pub fn note_update(notice: Option<&str>) {
     let mut current = lock();
     if let Some(notice) = notice {
         let kind = if notice == crate::compat::UPDATE_SERVER_NOTICE { Kind::UpdateServer } else { Kind::UpdateApp };
-        *current = Some(Problem { kind, provider: None });
+        *current = Some(Problem { kind, provider: None, reason: None });
     } else if current.as_ref().is_some_and(|problem| problem.kind.target().is_some()) {
         *current = None;
     }
@@ -165,14 +173,15 @@ pub fn set_local_failed(failed: bool) -> bool {
 }
 
 /// The view-model field the card and window read: null or {kind, provider,
-/// target}.
+/// target, reason}.
 pub fn json() -> serde_json::Value {
     match lock().as_ref() {
         Some(problem) => serde_json::json!({
             "kind": problem.kind.as_str(), "provider": problem.provider, "target": problem.kind.target(),
+            "reason": problem.reason,
         }),
         None if local_failed() => serde_json::json!({
-            "kind": Kind::CheckFailed.as_str(), "provider": null, "target": null,
+            "kind": Kind::CheckFailed.as_str(), "provider": null, "target": null, "reason": null,
         }),
         None => serde_json::Value::Null,
     }
@@ -216,6 +225,14 @@ mod tests {
         let plain =
             classify(&server("provider_key_rejected", "Check the provider key in gloss Settings, Providers.")).unwrap();
         assert_eq!(plain.provider, None);
+    }
+
+    #[test]
+    fn a_model_on_this_mac_says_why_it_cannot_answer() {
+        let away = classify(&server("builtin_model_unavailable", "Disk is not connected.")).unwrap();
+        assert_eq!(away.kind, Kind::MacModel);
+        assert_eq!(away.reason.as_deref(), Some("Disk is not connected."));
+        assert!(away.kind.needs_dot());
     }
 
     #[test]

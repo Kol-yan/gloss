@@ -759,6 +759,7 @@ fn linked_settings_page(page: &str) -> &'static str {
     match page {
         "models" => "models",
         "models-dictation-fallback" => "models-dictation-fallback",
+        "models-writing" => "models-writing",
         "models-writing-fallback" => "models-writing-fallback",
         "models-practice-fallback" => "models-practice-fallback",
         _ => "providers",
@@ -1089,6 +1090,7 @@ mod tests {
     fn settings_command_keeps_generic_settings_and_all_fallback_tasks() {
         assert_eq!(linked_settings_page("models"), "models");
         assert_eq!(linked_settings_page("models-dictation-fallback"), "models-dictation-fallback");
+        assert_eq!(linked_settings_page("models-writing"), "models-writing");
         assert_eq!(linked_settings_page("models-writing-fallback"), "models-writing-fallback");
         assert_eq!(linked_settings_page("models-practice-fallback"), "models-practice-fallback");
         assert_eq!(linked_settings_page("providers"), "providers");

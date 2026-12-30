@@ -29,8 +29,11 @@ export type StatusProblem =
   | { kind: "not_checked" }
   | { kind: "microphone" }
   | { kind: "no_model" }
-  // Dictation is edited by a text model, and none is connected.
-  | { kind: "no_text_model"; canChoose: boolean }
+  // The model on this Mac cannot answer; the reason is the engine's sentence.
+  | { kind: "mac_model"; reason: string }
+  // Dictation is edited by a text model, and none is connected. "onMac": the
+  // Writing model runs on this Mac and does not edit dictation.
+  | { kind: "no_text_model"; canChoose: boolean; onMac?: boolean }
   | { kind: "signed_out" }
   | { kind: "update"; target: string }
   | { kind: "check_failed" }
@@ -158,7 +161,7 @@ export function statusLineFor(problem: StatusProblem, nowMs: number = Date.now()
         severity: name ? "warn" : "info",
         text: name ? `${name} key missing` : "AI is off",
         action: { id: "update-key", label: "Add key" },
-        reason: "Spelling and grammar checks work without a key. AI needs one; add it in Settings.",
+        reason: "Spelling and basic grammar checks work without AI. Add a key or a model in Settings.",
         autoHideMs: null,
       };
     }
@@ -226,12 +229,22 @@ export function statusLineFor(problem: StatusProblem, nowMs: number = Date.now()
         reason: "Choose a model in Settings, Models.",
         autoHideMs: null,
       };
+    case "mac_model":
+      return {
+        severity: "warn",
+        text: "Model not available",
+        action: { id: "open-models", label: "Open Models" },
+        reason: `${sentence(problem.reason)} Spelling and basic grammar checks still work.`.trim(),
+        autoHideMs: null,
+      };
     case "no_text_model":
       return {
         severity: "error",
         text: "No text model",
         action: { id: "open-models", label: problem.canChoose ? "Choose" : "Add provider" },
-        reason: "Dictation is inserted as you said it. Editing starts when a text model is connected.",
+        reason: problem.onMac
+          ? "Dictation is inserted as you said it. The model on this Mac only checks writing."
+          : "Dictation is inserted as you said it. Editing starts when a text model is connected.",
         autoHideMs: null,
       };
     case "copy_failed":

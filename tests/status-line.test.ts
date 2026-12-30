@@ -33,6 +33,8 @@ const ALL: StatusProblem[] = [
   { kind: "no_model" },
   { kind: "no_text_model", canChoose: true },
   { kind: "no_text_model", canChoose: false },
+  { kind: "no_text_model", canChoose: false, onMac: true },
+  { kind: "mac_model", reason: "Studio SSD is not connected." },
   { kind: "copy_failed" },
   { kind: "failed" },
   { kind: "signed_out" },
@@ -153,6 +155,14 @@ describe("the Mac windows map their view model to the line", () => {
     const both = { ...paused, problem: { kind: "key_rejected" as const, provider: "Groq" } };
     expect(windowStatus(both, NOW)?.text).toBe("Groq key not working");
     expect(windowStatus({ problem: { kind: "offline" as const } }, NOW)?.text).toBe("Offline");
+  });
+
+  it("says why the model on this Mac does not answer and where to look", () => {
+    const line = windowStatus({ problem: { kind: "mac_model", reason: "Studio SSD is not connected." } }, NOW)!;
+    expect(line).toMatchObject({
+      text: "Model not available", reason: "Studio SSD is not connected. Spelling and basic grammar checks still work.", severity: "warn",
+    });
+    expect(line.action).toEqual({ id: "open-models", label: "Open Models" });
   });
 
   it("gives the badge the same words, so a calm badge is not read as no mistakes", () => {
