@@ -51,6 +51,24 @@ and on again in that section of System Settings.
 AI suggestions, dictation and practice also need a provider key or a local model in
 **Settings → Providers**.
 
+### Dictated text comes out exactly as I said it
+
+Editing needs a text model, and a key for speech alone (Soniox, ElevenLabs) has none.
+**Edit dictated text** in **Settings → Dictation** is off until there is one and turns
+on by itself when you add a key for text or a local model. If you set the switch
+yourself, it stays where you put it. **No text model** beside **Model for editing**
+means that editing is on without a model: choose one there.
+
+If the note says **Inserted without editing**, the model was too slow or changed too
+much this time, and you got your own words.
+
+### What the colors in a suggestion mean
+
+Red struck words go, green bold words come, and the rest of the sentence stays. When
+almost all of it changes, the old sentence stands above the new one. Accepting writes
+only the new words. **See more** on a card opens the list of all suggestions with the
+same one open.
+
 ### The extension does not connect to the Mac app
 
 Open the gloss icon in the browser toolbar. It says **Connected to gloss for Mac** when
