@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { CaptureHandoff } from "./capture-handoff";
 
 // Shown at "/" only when this copy is the desktop app's local engine
 // (embedded local mode on a loopback address). The public gloss.li root
@@ -13,6 +14,8 @@ const LOCAL_LINKS = [
 export function LocalRoot() {
   return (
     <main className="landing">
+      {/* "Check with gloss" in the browser extension opens this address with the text. */}
+      <CaptureHandoff />
       <section className="landing-hero" aria-labelledby="local-root-title">
         <div className="landing-inner">
           <h1 id="local-root-title">gloss on this computer</h1>

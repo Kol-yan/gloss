@@ -1,11 +1,18 @@
 import { readFileSync } from "node:fs";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { LocalRoot } from "@/features/landing/local-root";
 import { loadConfig, isEmbeddedLocalModeActive } from "@/server/config";
 
+vi.mock("@/features/landing/capture-handoff", () => ({ CaptureHandoff: () => createElement("i", { "data-handoff": "" }) }));
+
 describe("local engine root", () => {
+  // The extension's "Check with gloss" opens this address with the text in the fragment.
+  it("hands selected text on to the editor", () => {
+    expect(renderToStaticMarkup(createElement(LocalRoot))).toContain("data-handoff");
+  });
+
   it("links to Editor, Practice, My words and Settings", () => {
     const html = renderToStaticMarkup(createElement(LocalRoot));
     expect(html).toContain('href="/editor"');
