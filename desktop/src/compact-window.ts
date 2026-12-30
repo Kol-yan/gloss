@@ -64,13 +64,14 @@ function focusedControl(host: Element): string | null {
 function refocus(host: Element, name: string): void {
   const controls = [...host.querySelectorAll<HTMLButtonElement>("button")].filter((item) => !item.disabled);
   const find = (wanted: string) => controls.find((item) => item.getAttribute("data-focus") === wanted);
-  ((name && find(name)) || find("accept") || find("undo") || find("close") || controls[0])?.focus();
+  ((name && find(name)) || find("accept") || find("undo") || find("close") || controls[0])?.focus({ preventScroll: true });
 }
 
 export function createCompactWindow(env: CompactEnv): CompactWindow {
   const setTimer = env.setTimer ?? ((run: () => void, ms: number) => setTimeout(run, ms));
   const clearTimer = env.clearTimer ?? ((handle: unknown) => clearTimeout(handle as ReturnType<typeof setTimeout>));
   let model: MacCompactModel | null = null;
+  let shownModel = "";
   let view: "one" | "list" = "one";
   let selectedId: string | null = null;
   let index = 0;
@@ -211,15 +212,21 @@ export function createCompactWindow(env: CompactEnv): CompactWindow {
     }, undoable ? handlers : { ...handlers, onUndo: undefined });
     appendWindowStatus(env.host, model, env.send);
     markDragRegion(env.host);
-    if (focused !== null) refocus(env.host, focused);
+    // A row of the list has its keyboard back already.
+    if (focused !== null && focusedControl(env.host) === null) refocus(env.host, focused);
     env.fit();
   }
 
   return {
     show(next) {
       if (!next || !Array.isArray(next.items)) return;
+      const same = JSON.stringify(next);
+      // Rust sends the window again for every look at the field. The same
+      // content leaves the page alone and only fits the window to it.
+      if (model && same === shownModel) return env.fit();
       if (model && model.token !== next.token) clearStatus();
       model = next;
+      shownModel = same;
       draw();
     },
     result(result) {

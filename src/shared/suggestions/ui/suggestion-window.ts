@@ -27,6 +27,7 @@ import {
   type SuggestionView,
 } from "./suggestion-card";
 import { kindOf, shorten } from "./card";
+import { focusedRow, listOf, nameRow, rememberPlace, returnToPlace } from "./keep-place";
 import { HELD_BACK_MESSAGE } from "../../writing/secrets";
 import { renderStatusLine as renderProblemLine, statusLineFor } from "./status-line";
 
@@ -310,6 +311,21 @@ function listRow(item: WindowItem, position: string, onSelect: () => void): Elem
   return row;
 }
 
+/** Puts the new window on screen. An open list keeps its own scrolling box: a
+ * new one would end the scrolling under the person's fingers. */
+function show(root: Element, nodes: Element[]): void {
+  const was = listOf(root);
+  const at = nodes.findIndex((node) => node.getAttribute("class") === "gs-list");
+  if (!was || at < 0) {
+    root.replaceChildren(...nodes);
+    return;
+  }
+  was.replaceChildren(...nodes[at].children);
+  for (const child of [...root.children]) if (child !== was) root.removeChild(child);
+  for (const node of nodes.slice(0, at)) root.insertBefore(node, was);
+  root.append(...nodes.slice(at + 1));
+}
+
 /** Renders the window into `root`. */
 export function renderSuggestionWindow(root: Element, model: WindowModel, handlers: WindowHandlers = {}): void {
   const items = Array.isArray(model.items) ? model.items : [];
@@ -325,13 +341,20 @@ export function renderSuggestionWindow(root: Element, model: WindowModel, handle
     if (typeof handlers.onToggleView === "function") handlers.onToggleView(next);
     else rerender({ view: next });
   };
-  root.replaceChildren();
-  setClass(root, view);
-  root.append(header(handlers));
+  const place = rememberPlace(root);
+  const focused = focusedRow(root);
+  const page = document.createElement("div");
+  page.append(header(handlers));
+  const finish = (shown: string | null) => {
+    show(root, [...page.children]);
+    setClass(root, view);
+    returnToPlace(root, place, shown, focused);
+    handlers.onPreview?.(shown);
+  };
   if (!items.length && view === "one") {
-    if (model.status) root.append(renderStatusLine(model.status, handlers.onUndo));
-    root.append(emptyState(model, handlers, toggle));
-    handlers.onPreview?.(null);
+    if (model.status) page.append(renderStatusLine(model.status, handlers.onUndo));
+    page.append(emptyState(model, handlers, toggle));
+    finish(null);
     return;
   }
   const title = el("div", "gs-titlerow");
@@ -351,14 +374,15 @@ export function renderSuggestionWindow(root: Element, model: WindowModel, handle
     more.append(uiIcon("chevronUpDown", "gs-ic"));
     title.append(more);
   }
-  root.append(title);
-  if (model.status) root.append(renderStatusLine(model.status, handlers.onUndo));
+  page.append(title);
+  if (model.status) page.append(renderStatusLine(model.status, handlers.onUndo));
   if (view === "list") {
     const list = el("div", "gs-list");
     list.setAttribute("role", "list");
     list.setAttribute("aria-label", "Suggestions");
     items.forEach((item, at) => {
       const position = `${at + 1} of ${items.length}`;
+      const says = [item.sentenceOriginal, item.original, item.replacement].join("\n");
       if (at === index) {
         const open = el("div", "gs-item");
         open.setAttribute("role", "listitem");
@@ -367,19 +391,21 @@ export function renderSuggestionWindow(root: Element, model: WindowModel, handle
         const actions = el("div", "gs-actions");
         actions.append(...decisionButtons(item, handlers, position));
         open.append(actions, ...dictionaryLink(item, handlers));
+        nameRow(open, says);
         list.append(open);
       } else {
         const holder = el("div", "gs-rowholder");
         holder.setAttribute("role", "listitem");
         holder.append(listRow(item, position, () => select(at)));
+        nameRow(holder, says);
         list.append(holder);
       }
     });
-    if (items.length) root.append(list);
-    root.append(...checkingLine(model, items[index]), ...heldBackLine(model), ...checkAiButton(model, handlers));
-    if (typeof handlers.renderExtras === "function") handlers.renderExtras(root);
-    appendRefusedWrite(root, items[index], model, handlers);
-    handlers.onPreview?.(items[index]?.id ?? null);
+    if (items.length) page.append(list);
+    page.append(...checkingLine(model, items[index]), ...heldBackLine(model), ...checkAiButton(model, handlers));
+    if (typeof handlers.renderExtras === "function") handlers.renderExtras(page);
+    appendRefusedWrite(page, items[index], model, handlers);
+    finish(items[index]?.id ?? null);
     return;
   }
   const item = items[index];
@@ -388,7 +414,7 @@ export function renderSuggestionWindow(root: Element, model: WindowModel, handle
   slot.setAttribute("data-id", item.id);
   slot.setAttribute("aria-label", `Suggestion ${position}`);
   slot.append(...renderSuggestionBody(item, itemActions(item, handlers)));
-  root.append(slot);
+  page.append(slot);
   const actions = el("div", "gs-actions");
   actions.append(...decisionButtons(item, handlers, position));
   if (items.length > 1) {
@@ -402,11 +428,11 @@ export function renderSuggestionWindow(root: Element, model: WindowModel, handle
     );
     actions.append(arrows);
   }
-  root.append(actions, ...dictionaryLink(item, handlers));
+  page.append(actions, ...dictionaryLink(item, handlers));
   const counters = renderKindCounters(items, index, select);
-  if (counters) root.append(counters);
-  root.append(...checkingLine(model, item), ...heldBackLine(model), ...checkAiButton(model, handlers));
-  appendRefusedWrite(root, item, model, handlers);
-  handlers.onPreview?.(item.id);
+  if (counters) page.append(counters);
+  page.append(...checkingLine(model, item), ...heldBackLine(model), ...checkAiButton(model, handlers));
+  appendRefusedWrite(page, item, model, handlers);
+  finish(item.id);
 }
 

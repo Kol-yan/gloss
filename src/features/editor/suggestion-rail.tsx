@@ -1,11 +1,12 @@
 "use client";
 
-import { useEffect, useId, useRef, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useRef, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { CloseIcon, UndoIcon } from "@/components/ui/icons";
 import { VocabularyPronunciation } from "@/components/vocabulary-pronunciation";
 import type { Expression, Suggestion } from "@/shared/contracts";
 import { isSentenceRewrite, splitSentences } from "@/shared/writing/text";
+import { KeepListPlace } from "./keep-list-place";
 import { SuggestionCard } from "./suggestion-card";
 import { nextRailTab, RAIL_LABEL, RAIL_TABS, railIndicators, tabForSuggestion, type RailTab } from "./rail-state";
 
@@ -58,7 +59,8 @@ export function SuggestionRail({
   onUndo: () => void;
   onClose?: () => void;
 }) {
-  const scrollRef = useRef<HTMLDivElement>(null);
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const setScrollBox = useCallback((box: HTMLDivElement | null) => { scrollRef.current = box; }, []);
   const tabsRef = useRef<HTMLDivElement>(null);
   const panelId = useId();
   const counts = railIndicators(suggestions, learningExpressions.length + (slot ? 1 : 0));
@@ -134,7 +136,8 @@ export function SuggestionRail({
       ) : null}
       <p role="status" aria-live="polite" className={notice ? "px-3 pb-2 text-sm font-semibold text-success" : "sr-only"}>{notice?.text ?? ""}</p>
       {grammarNote}
-      <div ref={scrollRef} id={`${panelId}-panel`} role="tabpanel" aria-labelledby={`${panelId}-${activeTab}`} tabIndex={0}
+      <KeepListPlace onBox={setScrollBox} list={activeTab}
+        items={visible.map(({ id, original, replacement }) => ({ id, key: `${original}\n${replacement}` }))} id={`${panelId}-panel`} role="tabpanel" aria-labelledby={`${panelId}-${activeTab}`} tabIndex={0}
         className="min-h-0 flex-1 overflow-y-auto px-3 pb-3">
         {visible.length ? <p className="mb-2 hidden text-xs leading-snug text-ink-muted @3xl:block">Click an underline, or press Alt+Enter in the text, to review it where it is.</p> : null}
         {activeTab !== "learning" ? languageNote : null}
@@ -164,7 +167,7 @@ export function SuggestionRail({
         ))}</ul> : !busy && !(activeTab === "learning" && (slot || learningExpressions.length || learningListFailed)) && !(activeTab !== "learning" && languageNote) ? (
           <p className="py-5 text-center text-sm leading-relaxed text-ink-muted">{empty}</p>
         ) : null}
-      </div>
+      </KeepListPlace>
       {activeTab === "learning" ? <a href={practiceHref} className="mx-3 shrink-0 border-t border-line py-3 text-sm font-semibold text-accent-strong underline underline-offset-4">Open practice on the website</a> : null}
     </div>
   );

@@ -79,6 +79,14 @@ class El {
     this.children.push(...nodes);
   }
 
+  removeChild(node: El): void {
+    this.children = this.children.filter((child) => child !== node);
+  }
+
+  insertBefore(node: El, next: El): void {
+    this.children.splice(this.children.indexOf(next), 0, node);
+  }
+
   replaceChildren(...nodes: Array<El | string>): void {
     this.children = [...nodes];
     this.text = "";

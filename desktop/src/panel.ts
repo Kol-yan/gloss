@@ -2,6 +2,7 @@ import { byId, errorMessage, invoke, listen, payloadOf } from "./bridge";
 import type { PanelAction, PanelView, Suggestion } from "./types";
 import { brandFragment } from "./brand";
 import { createCompactWindow } from "./compact-window";
+import { keepScroll } from "../../src/shared/suggestions/ui/keep-place";
 import { HELD_BACK_MESSAGE } from "../../src/shared/writing/secrets";
 import type { CardResult, MacCompactModel } from "./window-model";
 
@@ -295,11 +296,14 @@ const COMPACT_MAX_HEIGHT = 560;
 // Sizes the compact window to its content; Rust keeps the compact width and
 // places it again off the caret line.
 function fitCompact() {
-  compactHost.classList.remove("is-tall");
-  compactHost.classList.add("measure");
-  const height = Math.ceil(compactHost.getBoundingClientRect().height);
-  compactHost.classList.remove("measure");
-  compactHost.classList.toggle("is-tall", height > COMPACT_MAX_HEIGHT);
+  const height = keepScroll(compactHost, () => {
+    compactHost.classList.remove("is-tall");
+    compactHost.classList.add("measure");
+    const full = Math.ceil(compactHost.getBoundingClientRect().height);
+    compactHost.classList.remove("measure");
+    compactHost.classList.toggle("is-tall", full > COMPACT_MAX_HEIGHT);
+    return full;
+  });
   void invoke("compact_fit", { height }).catch(() => undefined);
 }
 

@@ -43,6 +43,9 @@
   // the same pointer id.
   let panelPress = null;
   let panelRenderPending = false;
+  // What the open window shows, so an update that changes nothing leaves the
+  // page alone. Null: the next render draws.
+  let drawn = null;
   // One suggestion at a time ("one") or the expanded list ("list").
   let compactView = true;
   let compactIndex = 0;
@@ -362,7 +365,16 @@
     if (widget) widget.hidden = widgetSuppressed;
   }
 
+  // Placing the window tries it at its full height first, and a list that has
+  // room for more rows scrolls towards its top. The person stays where they were.
   function position() {
+    const list = rail?.querySelector?.(".gs-list") ?? null;
+    const top = list?.scrollTop ?? 0;
+    place();
+    if (list && list.scrollTop !== top) list.scrollTop = top;
+  }
+
+  function place() {
     if (!host?.isConnected || !activeField?.isConnected) return;
     if (widget?.isConnected) {
       const box = activeField.getBoundingClientRect();
@@ -479,6 +491,7 @@
   function close(restoreFocus = false) {
     rail?.remove();
     rail = null;
+    drawn = null;
     pendingFocus = null;
     widget?.setAttribute("aria-expanded", "false");
     if (widget) widget.hidden = widgetSuppressed;
@@ -639,11 +652,11 @@
     const pick = (where) => (descriptor.focus ? where?.querySelector(`[data-focus="${escapeValue(descriptor.focus)}"]`) : null);
     const same = pick(scope) ?? pick(rail);
     if (same && !same.disabled) {
-      same.focus();
+      same.focus({ preventScroll: true });
       return true;
     }
     const first = rail.querySelector('[data-focus="accept"]:not(:disabled), [data-focus="fix"]:not(:disabled), [data-focus="undo"], button:not(:disabled)');
-    first?.focus();
+    first?.focus({ preventScroll: true });
     return Boolean(first);
   }
 
@@ -671,6 +684,15 @@
       ? shared.compactIndexFor(items, compactId, compactIndex)
       : Math.max(0, Math.min(compactIndex, Math.max(0, items.length - 1)));
     compactId = items[compactIndex]?.id ?? null;
+    const content = JSON.stringify([model, compactIndex, compactView]);
+    if (content === drawn) {
+      // Only the place on the page may differ.
+      handlers.onCompactPreview?.(compactId);
+      returnPendingFocus();
+      position();
+      return;
+    }
+    drawn = content;
     const voiceWord = (item) => item.replacement || item.original;
     shared.renderSuggestionWindow(rail, {
       items,
@@ -716,19 +738,21 @@
     statusLineBlock(rail);
     if (focused) {
       pendingFocus = null;
-      refocus(focused);
-    } else if (pendingFocus && !model.applying) {
-      if (Date.now() > pendingFocus.until) pendingFocus = null;
-      else {
-        const target = pendingFocus;
-        pendingFocus = null;
-        refocus(target);
-      }
-    }
+      // A row of the list has its keyboard back already.
+      if (!focusDescriptor(shadow?.activeElement)) refocus(focused);
+    } else returnPendingFocus();
     position();
   }
 
+  function returnPendingFocus() {
+    if (!pendingFocus || model.applying) return;
+    const target = pendingFocus;
+    pendingFocus = null;
+    if (Date.now() <= target.until) refocus(target);
+  }
+
   function refreshVoiceControls() {
+    drawn = null;
     if (rail) render();
   }
 
