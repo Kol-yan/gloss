@@ -20,6 +20,34 @@
       || globalThis.glossUi?.isOwnNode(element) === true;
   }
 
+  // The gray text of an empty editor ("Type a message") is not the person's.
+  // Most editors draw it in CSS, which is never read here. Some put it into the
+  // field as an element of its own, marked by its class or attribute. The same
+  // rule as in the Mac app (platform/field_hint.rs).
+  const HINT_CLASS = /(?:^|[-_:])placeholder(?:[-_]+[a-z0-9]{5,8})?$/i;
+  const NOT_A_HINT = /(?:^|[-_:])(?:no|not|without|hide|hidden)[-_]placeholder/i;
+
+  function isHint(element) {
+    if (element.getAttribute("data-slate-placeholder") === "true") return true;
+    const classes = (element.getAttribute("class") ?? "").split(/\s+/);
+    return classes.some((name) => HINT_CLASS.test(name) && !NOT_A_HINT.test(name));
+  }
+
+  // An editor drops its hint with the first letter. One that lets the person
+  // type inside the marked element has their caret in it.
+  function caretInside(element) {
+    const selection = element.ownerDocument?.getSelection?.();
+    return Boolean(selection?.focusNode) && selection.focusOffset > 0
+      && selection.focusNode !== element && element.contains(selection.focusNode);
+  }
+
+  function hintAround(node, root) {
+    for (let current = node.parentElement; current && current !== root; current = current.parentElement) {
+      if (isHint(current)) return !caretInside(current);
+    }
+    return false;
+  }
+
   function insideHidden(root) {
     for (let current = root.parentElement; current; current = current.parentElement) {
       if (hiddenItself(current)) return true;
@@ -82,6 +110,9 @@
     }
 
     visit(root, isBarrier(root) || insideHidden(root));
+    // Only a field without any other text shows its hint.
+    const written = segments.filter(({ node }) => node.data.trim());
+    if (written.length > 0 && written.every(({ node }) => hintAround(node, root))) return { rawText: "", segments: [] };
     return { rawText, segments };
   }
 
