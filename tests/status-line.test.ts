@@ -31,6 +31,8 @@ const ALL: StatusProblem[] = [
   { kind: "not_checked" },
   { kind: "microphone" },
   { kind: "no_model" },
+  { kind: "no_text_model", canChoose: true },
+  { kind: "no_text_model", canChoose: false },
   { kind: "copy_failed" },
   { kind: "failed" },
   { kind: "signed_out" },

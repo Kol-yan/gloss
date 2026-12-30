@@ -180,8 +180,12 @@ export function renderDictationModel(
       ? { ok: savedCheck.result.ok, reason: savedCheck.result.message } : undefined);
   const failure = tested ? (!tested.ok ? tested.reason : null)
     : row && row.checkResult?.ok === false ? row.checkResult.message : null;
+  // The app needs a key for the model it would use, its own or the Writing one.
+  const missing = !selected || !view.providers.some((provider) => provider.id === selected.provider && provider.keyAdded);
   const problem = status?.kind === "unsaved" ? modelProblem(status.key, "main", status, null)
-    : modelProblem(key, "main", status, failure);
+    : missing ? rowProblem({ kind: "no_text_model", canChoose: models.length > 0 },
+      { action: models.length ? "toggle-models" : "add-provider" })
+      : modelProblem(key, "main", status, failure);
   const pickable = choice && row && !models.some((model) => pickerKey(model) === key) ? [...models, row] : models;
   const presetField = view.providers.some((provider) => provider.id === "openrouter" && provider.keyAdded) ? preset : null;
   return `<section class="fallback-section dictation-editing-model" id="ai-model-card" aria-labelledby="dictation-model-title">

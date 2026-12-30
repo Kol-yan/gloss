@@ -10,6 +10,7 @@ import type {
   SpeechStreamProviderOpenInput,
   SpeechStreamProviderSelection,
 } from "@/server/models/speech-stream-provider";
+import { saveDictationEditing } from "@/server/dictation/settings";
 import { defaultModelPreferences, saveModelPreferences } from "@/server/models/settings";
 import { LOCAL_NO_KEY } from "@/shared/ai-settings";
 import { SpeechStreamStartRequest } from "@/shared/contracts";
@@ -219,6 +220,37 @@ describe("dictation uses the selected Writing model", () => {
     });
   });
 
+  it("gives the words as said, at once and without a complaint, while there is no text model", async () => {
+    const byok = createByokSession({ db: db() });
+    session.cookie = byok.sessionToken;
+    const { saveProviderKey } = await import("@/server/models/key-store");
+    saveProviderKey(byok.learner.id, "soniox", "soniox-live-test-key", {}, { db: db() });
+    const preferences = defaultModelPreferences();
+    preferences.tasks.dictation.primary = { provider: "soniox", model: "stt-rt-v6" };
+    saveModelPreferences(byok.learner.id, preferences, { db: db() });
+    const dictate = async () => {
+      const { sessionId } = await (await start()).json();
+      await sendAudio(sessionId);
+      await stop(sessionId);
+      return (await (await poll(sessionId)).json()).events.at(-1);
+    };
+
+    const plain = await dictate();
+    expect(plain).toMatchObject({ type: "Final", text: rawText, rawText, cleaned: false });
+    expect(plain).not.toHaveProperty("unedited");
+    expect(fetchMock, "no request is tried").not.toHaveBeenCalled();
+
+    // Turned on by the person it stays quiet too: Settings show what is missing.
+    saveDictationEditing(byok.learner.id, { enabled: true }, db());
+    expect(await dictate()).not.toHaveProperty("unedited");
+    db().prepare("UPDATE learners SET dictation_editing_json = NULL WHERE id = ?").run(byok.learner.id);
+
+    // A text key is all it takes: editing starts by itself.
+    saveProviderKey(byok.learner.id, "openrouter", OPENROUTER_KEY, {}, { db: db() });
+    fetchMock.mockResolvedValueOnce(chatReply({ text: cleanedText }));
+    expect(await dictate()).toMatchObject({ type: "Final", text: cleanedText, cleaned: true });
+  });
+
   it("uses the saved Writing fallback after the primary provider fails", async () => {
     const byok = createByokSession({ db: db() });
     session.cookie = byok.sessionToken;
@@ -279,5 +311,25 @@ describe("dictation after you stop for the web editor", () => {
     ]);
     expect((fetchMock.mock.calls[0]?.[1]?.body as FormData).get("model")).toBe("whisper-large-v3-turbo");
     expect(JSON.parse(String(fetchMock.mock.calls[1]?.[1]?.body)).model).toBe("openai/gpt-oss-120b");
+  });
+
+  it("does not call a dictation without a text model unedited", async () => {
+    const byok = createByokSession({ db: db() });
+    session.cookie = byok.sessionToken;
+    const { saveProviderKey } = await import("@/server/models/key-store");
+    saveProviderKey(byok.learner.id, "soniox", "soniox-speech-test-key", {}, { db: db() });
+    saveProviderKey(byok.learner.id, "groq", "groq-speech-test-key", {}, { db: db() });
+    const preferences = defaultModelPreferences();
+    preferences.tasks.dictation.primary = { provider: "groq", model: "whisper-large-v3-turbo" };
+    // The chosen text model belongs to a provider without a key.
+    preferences.tasks.writing.primary = { provider: "openrouter", model: "openai/gpt-oss-120b" };
+    saveModelPreferences(byok.learner.id, preferences, { db: db() });
+    saveDictationEditing(byok.learner.id, { enabled: true }, db());
+    fetchMock.mockResolvedValueOnce(Response.json({ text: rawText, duration: 2 }));
+
+    const body = await (await uploadAfterStop(makeWav({ seconds: 2 }))).json();
+    expect(body).toMatchObject({ text: rawText, cleaned: false });
+    expect(body).not.toHaveProperty("unedited");
+    expect(fetchMock, "only the speech request").toHaveBeenCalledOnce();
   });
 });

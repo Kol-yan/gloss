@@ -116,7 +116,7 @@ function model(id: string, name: string, failed = false) {
 
 function fixture(options: { changed?: Partial<Record<ModeFixture["id"], string>>; enabled?: boolean; level?: ModeFixture["id"];
   keepHistory?: boolean; model?: { provider: string; model: string } | null; modelCheck?: boolean; failedProbe?: boolean;
-  backup?: boolean } = {}) {
+  backup?: boolean; textModel?: "none" | "without_key" } = {}) {
   const selected = { provider: "groq", model: "openai/gpt-oss-120b" };
   const second = { provider: "groq", model: "openai/gpt-oss-20b" };
   const primaryModel = model(selected.model, "GPT-OSS 120B", options.modelCheck);
@@ -140,6 +140,10 @@ function fixture(options: { changed?: Partial<Record<ModeFixture["id"], string>>
   if (options.modelCheck) {
     dictation.modelCheck = { choice: options.model ?? selected, result: { ok: false, message: "The provider did not answer." } };
   }
+  const listed = options.textModel === "none" ? [] : [primaryModel, secondModel];
+  const writing = options.textModel
+    ? { ...task(false), models: listed, allModels: listed, fallbackModels: [], ...(listed.length ? {} : { selected: null }) }
+    : task(options.backup ?? false);
   return {
     dictation,
     probeResult: options.failedProbe ? { ok: false, message: "The provider did not answer." } : { ok: true, message: "" },
@@ -155,9 +159,9 @@ function fixture(options: { changed?: Partial<Record<ModeFixture["id"], string>>
     },
     aiSettings: {
       providers: [
-        { id: "groq", name: "Groq", group: "Text", recommended: true, serves: "Text", phrase: "Fast", tooltip: "Fixture provider", keyAdded: true, more: false, keyPage: "" },
+        { id: "groq", name: "Groq", group: "Text", recommended: true, serves: "Text", phrase: "Fast", tooltip: "Fixture provider", keyAdded: !options.textModel, more: false, keyPage: "" },
       ],
-      tasks: { dictation: task(false), writing: task(options.backup ?? false), practice: task(false), answers: task(false) },
+      tasks: { dictation: task(false), writing, practice: task(false), answers: task(false) },
     },
   };
 }
@@ -294,6 +298,33 @@ describe.runIf(browserAvailable)("Mac Dictation settings in headless Chromium", 
     expect(saves.at(-1)?.body).toEqual({ level: "custom", prompt: { id: "custom", text: "Use short paragraphs and keep my words." } });
     await expectBrowser(mode(page, "custom")).toBeChecked();
     await page.close();
+  });
+
+  it("marks the editing model when the person turned editing on without one, with the way to the choice in the row", async () => {
+    const row = (page: Page) => page.locator("#ai-model-card");
+    const none = await open("dictation", { textModel: "none" });
+    await expectBrowser(row(none).locator('[data-severity="error"] .st-dot')).toBeVisible();
+    await expectBrowser(row(none)).toContainText("No text model");
+    await row(none).getByRole("button", { name: "Add provider", exact: true }).click();
+    await expectBrowser(none.getByRole("dialog")).toContainText("Groq");
+    await none.close();
+
+    // The chosen model has lost its key; there are models to choose from.
+    const lost = await open("dictation", { textModel: "without_key" });
+    await expectBrowser(row(lost)).toContainText("No text model");
+    await row(lost).getByRole("button", { name: "Choose", exact: true }).click();
+    await expectBrowser(row(lost).getByRole("option").first()).toBeVisible();
+    await lost.close();
+
+    // Editing that is off is no problem, and neither is a model that works.
+    const off = await open("dictation", { textModel: "none", enabled: false });
+    await expectBrowser(off.locator("#dictation-edit-enabled")).not.toBeChecked();
+    await expectBrowser(off.getByText("No text model")).toHaveCount(0);
+    await off.close();
+    const fine = await open("dictation");
+    await expectBrowser(row(fine)).toBeVisible();
+    await expectBrowser(fine.getByText("No text model")).toHaveCount(0);
+    await fine.close();
   });
 
   it("stages each built-in reset until Save and has no reset for Custom", async () => {

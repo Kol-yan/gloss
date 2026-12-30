@@ -4,7 +4,7 @@ import { getConfig } from "@/server/config";
 import { cleanDictationFinal } from "@/server/dictation/editing";
 import { providerAccessForLearner } from "@/server/models/access";
 import { rememberCheckResult } from "@/server/models/check-results";
-import { saveProviderKey } from "@/server/models/key-store";
+import { removeProviderKey, saveProviderKey } from "@/server/models/key-store";
 import { keyFingerprint } from "@/server/models/provider-model-list";
 import { defaultModelPreferences, saveModelPreferences } from "@/server/models/settings";
 import type { DictationEditingResponse } from "@/shared/contracts";
@@ -22,6 +22,7 @@ const settings = (values: unknown) => new Request("http://localhost:3000/api/ai-
   body: JSON.stringify(values),
 });
 
+const TEXT_KEY = `sk-or-v1-${"a".repeat(64)}`;
 const MODE_IDS = ["clean", "grammar", "rephrase", "custom"] as const;
 type ModeId = typeof MODE_IDS[number];
 const readSettings = async () => await (await GET()).json() as DictationEditingResponse;
@@ -56,6 +57,52 @@ describe("dictation editing settings", () => {
     await PUT(settings({ model: dedicated }));
     expect((await readSettings()).modelCheck).toBeUndefined();
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("follows the text model until the person sets the switch", async () => {
+    const { learner, sessionToken } = createByokSession({ db: db() });
+    session.cookie = sessionToken;
+    saveProviderKey(learner.id, "soniox", "soniox-speech-test-key", {}, { db: db() });
+    expect((await readSettings()).enabled, "speech only").toBe(false);
+    // Other changes are not a choice about the switch.
+    expect(await (await PUT(settings({ level: "grammar", keepHistory: false }))).json()).toMatchObject({ enabled: false, level: "grammar" });
+    saveProviderKey(learner.id, "openrouter", TEXT_KEY, {}, { db: db() });
+    expect(await readSettings(), "a text key").toMatchObject({ enabled: true, level: "grammar", keepHistory: false });
+    removeProviderKey(learner.id, "openrouter", { db: db() });
+    expect((await readSettings()).enabled, "the key is gone").toBe(false);
+    // A model for editing alone is enough too, once its provider has a key.
+    await PUT(settings({ model: { provider: "groq", model: "openai/gpt-oss-20b" } }));
+    expect((await readSettings()).enabled).toBe(false);
+    saveProviderKey(learner.id, "groq", "groq-writing-test-credential", {}, { db: db() });
+    expect((await readSettings()).enabled).toBe(true);
+  });
+
+  it("never changes what the person chose", async () => {
+    const { learner, sessionToken } = createByokSession({ db: db() });
+    session.cookie = sessionToken;
+    expect(await (await PUT(settings({ enabled: true }))).json(), "on without a model").toMatchObject({ enabled: true });
+    await PUT(settings({ level: "grammar" }));
+    expect((await readSettings()).enabled).toBe(true);
+    await PUT(settings({ enabled: false }));
+    saveProviderKey(learner.id, "openrouter", TEXT_KEY, {}, { db: db() });
+    await PUT(settings({ level: "clean" }));
+    expect((await readSettings()).enabled, "off with a model").toBe(false);
+  });
+
+  it("reads a row of an earlier version: on was the default, off was a choice", async () => {
+    const { learner, sessionToken } = createByokSession({ db: db() });
+    session.cookie = sessionToken;
+    saveProviderKey(learner.id, "soniox", "soniox-speech-test-key", {}, { db: db() });
+    const store = (enabled: boolean) => db().prepare("UPDATE learners SET dictation_editing_json = ? WHERE id = ?")
+      .run(JSON.stringify({ enabled, model: null, level: "clean", keepHistory: true }), learner.id);
+    store(true);
+    expect((await readSettings()).enabled).toBe(false);
+    saveProviderKey(learner.id, "openrouter", TEXT_KEY, {}, { db: db() });
+    expect((await readSettings()).enabled).toBe(true);
+    store(false);
+    expect((await readSettings()).enabled).toBe(false);
+    await PUT(settings({ level: "grammar" }));
+    expect((await readSettings()).enabled).toBe(false);
   });
 
   it("returns the four modes and keeps partial setting updates independent", async () => {

@@ -17,6 +17,15 @@ const add = (page: Page) => page.locator('[data-action="add-provider"]').click()
 const browse = (page: Page) => page.locator('[data-action="toggle-models"]').click();
 const search = async (page: Page, text: string) => { await browse(page); await page.locator(".model-search").fill(text); };
 
+const key = (...providers: string[]) => async (page: Page) => {
+  for (const provider of providers) {
+    await page.locator(`[data-action="add-key"][data-provider="${provider}"]`).click();
+    await page.locator(".pop input").first().fill("x".repeat(24));
+    await page.locator(".pop .btn.pri").click();
+    await page.locator(`.onb [data-action="menu"][data-provider="${provider}"]`).waitFor();
+  }
+};
+
 const STATES: Record<string, State> = {
   "1-providers": { page: "providers", keys: FOUR, height: 540, phone: true },
   "2-more-window": { page: "providers", keys: FOUR, height: 640, then: more, phone: true },
@@ -28,7 +37,10 @@ const STATES: Record<string, State> = {
   "8-window-dark": { page: "providers", keys: FOUR, dark: true, height: 640, then: more },
   "9-legend": { page: "providers", keys: FOUR, height: 540, then: (page) => page.locator("#ai-root .title .q").hover() },
   "10-add-from-models": { page: "models", ...dictation, height: 740, then: add, phone: true },
-  "first-launch": { page: "step", firstLaunch: true, phone: true },
+  "first-launch": { page: "step", firstLaunch: true, height: 700, phone: true },
+  "first-launch-text-key": { page: "step", firstLaunch: true, height: 700, phone: true, then: key("groq") },
+  "first-launch-speech-key": { page: "step", firstLaunch: true, height: 700, then: key("soniox") },
+  "first-launch-both": { page: "step", firstLaunch: true, height: 700, phone: true, then: key("groq", "soniox") },
   "test-unfinished": { page: "providers", keys: FOUR, tests: { groq: "This provider is unreachable right now." }, phone: true, then: async (page) => {
     await page.locator('[data-action="menu"][data-provider="groq"]').click();
     await page.locator('[data-action="test-key"]').click();
@@ -54,6 +66,8 @@ const STATES: Record<string, State> = {
     await page.locator(".model-option").first().click();
     await page.locator(".m.sel", { hasText: "480B" }).waitFor();
   } },
+  "dictation-no-text-model": { page: "dictation", keys: ["soniox"], phone: true },
+  "dictation-no-text-model-dark": { page: "dictation", keys: ["soniox"], dark: true },
   "dictation-page": { page: "dictation", ...writing, phone: true, then: (page) => page.locator("#ai-model-card").scrollIntoViewIfNeeded() },
 };
 

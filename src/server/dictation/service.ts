@@ -6,7 +6,7 @@ import { closeFailedCall, reserve, settle } from "../budget";
 import { getConfig, type AppConfig } from "../config";
 import { getDb, immediate } from "../db";
 import { speechDocumentId } from "./evidence";
-import { cleanDictationFinal } from "./editing";
+import { cleanDictationFinal, editingFailed } from "./editing";
 import type { ServerDeps } from "../deps";
 import { InvalidRequestError } from "../errors";
 import { newId } from "../ids";
@@ -93,16 +93,17 @@ export async function dictate(
   const cleanupStarted = performance.now();
   let settings: DictationEditingResponse | undefined;
   try {
-    settings = readDictationEditing(learner.id, db);
+    settings = readDictationEditing(learner.id, db, access);
   } catch {
     console.info("[gloss] dictation editing fallback code=settings_unavailable");
   }
   let text: string | null = null;
+  let reason: string | null = null;
   if (settings) {
     try {
       text = await cleanDictationFinal(learner.id, rawText, access, {
         config, db, now: deps.now ?? new Date(), signal: deps.signal,
-        textEpoch: textEpochAtStart, settings,
+        textEpoch: textEpochAtStart, settings, onFallback: (why) => { reason = why; },
         ...(deps.client ? { client: deps.client } : {}),
       });
     } catch {
@@ -127,5 +128,5 @@ export async function dictate(
     }
   }
   return { text: finalText, rawText, cleaned: text !== null,
-    ...(settings?.enabled && text === null ? { unedited: true } : {}), durationSeconds, countedWords: [], evidence: { rawText, documentId } };
+    ...(settings?.enabled && text === null && editingFailed(reason) ? { unedited: true } : {}), durationSeconds, countedWords: [], evidence: { rawText, documentId } };
 }

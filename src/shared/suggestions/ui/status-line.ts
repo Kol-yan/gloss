@@ -29,6 +29,8 @@ export type StatusProblem =
   | { kind: "not_checked" }
   | { kind: "microphone" }
   | { kind: "no_model" }
+  // Dictation is edited by a text model, and none is connected.
+  | { kind: "no_text_model"; canChoose: boolean }
   | { kind: "signed_out" }
   | { kind: "update"; target: string }
   | { kind: "check_failed" }
@@ -222,6 +224,14 @@ export function statusLineFor(problem: StatusProblem, nowMs: number = Date.now()
         text: "No model chosen",
         action: { id: "open-models", label: "Choose" },
         reason: "Choose a model in Settings, Models.",
+        autoHideMs: null,
+      };
+    case "no_text_model":
+      return {
+        severity: "error",
+        text: "No text model",
+        action: { id: "open-models", label: problem.canChoose ? "Choose" : "Add provider" },
+        reason: "Dictation is inserted as you said it. Editing starts when a text model is connected.",
         autoHideMs: null,
       };
     case "copy_failed":

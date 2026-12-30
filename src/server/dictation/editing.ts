@@ -77,9 +77,17 @@ interface CleanupDeps {
   instructions?: string;
   settings?: DictationEditingResponse;
   textEpoch?: number;
+  /** Hears why the words stay as heard. */
+  onFallback?: (reason: string) => void;
 }
 
-function fallback(reason: string): null {
+/** The person turned editing on and has no text model. That lasts, and Settings
+ * show it on the Dictation page, so a dictation does not report it each time. */
+export function editingFailed(reason: string | null): boolean {
+  return reason !== "no_model";
+}
+
+function logged(reason: string): null {
   console.info(`[gloss] dictation editing fallback code=${reason}`);
   return null;
 }
@@ -106,6 +114,19 @@ export async function cleanDictationFinal(
   access: ProviderAccess | (() => ProviderAccess),
   deps: CleanupDeps,
 ): Promise<string | null> {
+  return edit(learnerId, transcript, access, deps, (reason) => {
+    deps.onFallback?.(reason);
+    return logged(reason);
+  });
+}
+
+async function edit(
+  learnerId: string,
+  transcript: string,
+  access: ProviderAccess | (() => ProviderAccess),
+  deps: CleanupDeps,
+  fallback: (reason: string) => null,
+): Promise<string | null> {
   if (!transcript.trim()) return null;
   if (transcript.length > MAX_TRANSCRIPT_CHARS) return fallback("input_limit");
   const { db, config, now } = deps;
@@ -126,7 +147,7 @@ export async function cleanDictationFinal(
     return !signal.aborted;
   };
   try {
-    const settings = deps.settings ?? readDictationEditing(learnerId, db);
+    const settings = deps.settings ?? readDictationEditing(learnerId, db, access);
     const level = deps.level ?? settings.level;
     if (!settings.enabled) return fallback("disabled");
     const mode = deps.instructions === undefined

@@ -24,7 +24,7 @@ import {
 import { newId } from "../ids";
 import { fundingSource, liveDictationSelection, providerAccessForLearner } from "../models/access";
 import { errorResponse } from "../http";
-import { cleanDictationFinal } from "./editing";
+import { cleanDictationFinal, editingFailed } from "./editing";
 import { saveDictationHistory } from "./history";
 import { readDictationEditing } from "./settings";
 import { isProviderKeyRejected } from "../models/speech-stream-provider";
@@ -811,13 +811,14 @@ async function emitFinalTranscript(state: StreamState): Promise<void> {
     }
   }
   let cleanedText: string | null = null;
+  let reason: string | null = null;
   if (rawText && settings && sessionStillActive(state)) {
     const custom = getRegistry().cleanFinal;
     const abort = new AbortController();
     state.cleanupAbort = abort;
     const deps = {
       config: state.config, db: state.db, now: new Date(), client: state.client, signal: abort.signal,
-      textEpoch: state.textEpoch, settings,
+      textEpoch: state.textEpoch, settings, onFallback: (why: string) => { reason = why; },
     };
     try {
       cleanedText = custom
@@ -867,7 +868,7 @@ async function emitFinalTranscript(state: StreamState): Promise<void> {
     text: cleanedText ?? rawText,
     rawText,
     cleaned: cleanedText !== null,
-    ...(rawText && settings?.enabled && cleanedText === null ? { unedited: true } : {}),
+    ...(rawText && settings?.enabled && cleanedText === null && editingFailed(reason) ? { unedited: true } : {}),
     durationSeconds: Math.min(state.maxDurationSeconds, state.audioBytes / bytesPerSecond(state.audioEncoding)),
     countedWords: [],
   };

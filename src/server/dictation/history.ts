@@ -4,7 +4,7 @@ import type { AppConfig } from "../config";
 import { getConfig, isEmbeddedLocalModeActive } from "../config";
 import { getDb } from "../db/connection";
 import { runImmediate } from "../db/transaction";
-import { readDictationEditing } from "./settings";
+import { keepsDictationHistory } from "./settings";
 
 export interface DictationHistoryEntry {
   recordingId: string;
@@ -38,7 +38,7 @@ export function saveDictationHistory(
       "SELECT text_epoch FROM learners WHERE id = ? AND deleted_at IS NULL",
     ).get(input.learnerId) as { text_epoch: number } | undefined;
     if (!learner || Number(learner.text_epoch) !== input.textEpoch) return false;
-    if (!readDictationEditing(input.learnerId, tx).keepHistory) return false;
+    if (!keepsDictationHistory(input.learnerId, tx)) return false;
 
     const inserted = tx.prepare(`
       INSERT INTO dictation_history
