@@ -31,6 +31,7 @@ pub const APP_COMMANDS: &[&str] = &[
     "check_memory_state",
     "choose_app",
     "choose_learning_journal",
+    "choose_model_folder",
     "compact_fit",
     "compact_preview",
     "complete_auto_check",

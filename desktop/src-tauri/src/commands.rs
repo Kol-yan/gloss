@@ -855,6 +855,33 @@ pub async fn ai_settings_request(
     }
 }
 
+/// "Change" in Model storage. The window names no path: it gets the engine's
+/// answer about the folder the person picked, or nothing when they cancel.
+#[cfg(target_os = "macos")]
+#[tauri::command]
+pub async fn choose_model_folder(app: AppHandle) -> CommandResult<Option<String>> {
+    let path = crate::model_folder::choose(&app)?;
+    let Some(path) = path else { return Ok(None) };
+    let Some(path) = path.to_str() else {
+        return Err("gloss cannot use this folder. Choose another one.".into());
+    };
+
+    let state = app.state::<AppState>();
+    let Some(session) = state::working_session(&state).await else {
+        return Err(state.error_message(&crate::api::ApiError::Unauthorized));
+    };
+    let Some(launch_secret) = state::lock(&state.embedded_local_secret).clone() else {
+        return Err(crate::api::ApiError::BadResponse.learner_message(&state.origin()));
+    };
+    match state.client.propose_model_folder(&session, &launch_secret, path).await {
+        Ok(text) => Ok(Some(text)),
+        Err(error) => {
+            state::forget_session_if_unauthorized(&app, &error);
+            Err(error.learner_message(&state.origin()))
+        }
+    }
+}
+
 /// A successful write to the writing model choice or to any provider key
 /// changes the answers the model gives. The desktop writing context is a
 /// fixed English role, so the key is the sentence text plus a fixed context
@@ -867,7 +894,9 @@ fn writing_context_changed(method: &str, path: &str, body: Option<&str>) -> bool
             .and_then(|body| serde_json::from_str::<serde_json::Value>(body).ok())
             .and_then(|body| body.get("task").and_then(serde_json::Value::as_str).map(str::to_owned))
             .is_some_and(|task| task == "writing");
-    provider_key || writing_choice
+    // Selecting, deleting or moving a downloaded model.
+    let model_on_this_mac = method == "POST" && path == "/api/desktop/builtin-models";
+    provider_key || writing_choice || model_on_this_mac
 }
 
 fn provider_key_provider(path: &str) -> Option<String> {
@@ -1189,5 +1218,7 @@ mod tests {
         assert!(writing_context_changed("DELETE", "/api/ai-settings/keys/groq", None));
         assert!(!writing_context_changed("POST", "/api/ai-settings/keys/groq/test", Some("{}")));
         assert!(!writing_context_changed("GET", "/api/ai-settings", None));
+        assert!(writing_context_changed("POST", "/api/desktop/builtin-models", Some("{}")));
+        assert!(!writing_context_changed("GET", "/api/desktop/builtin-models", None));
     }
 }

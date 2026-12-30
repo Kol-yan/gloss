@@ -1,5 +1,7 @@
 import type { AiKeyResult, AiModelView, AiSettingsView, AiTask, AiTestKeyRequest, AiUsageView } from "../../src/shared/ai-settings";
-import type { DictationEditingRequest, DictationEditingResponse, DictionaryRequest, DictionaryResponse } from "../../src/shared/contracts";
+import type {
+  DictationEditingRequest, DictationEditingResponse, DictionaryRequest, DictionaryResponse, ModelStorage,
+} from "../../src/shared/contracts";
 import { invoke } from "./bridge";
 // The page has no network access of its own; the app forwards these calls to
 // the settings routes of the server and hands back the JSON text.
@@ -68,5 +70,11 @@ export const aiApi = {
   dictionary: () => call<DictionaryResponse>("GET", "/api/ai-settings/dictionary"),
   changeDictionary: (change: DictionaryRequest) =>
     call<DictionaryResponse>("POST", "/api/ai-settings/dictionary", change),
+  // Opens the macOS folder panel. The app sends the path to the engine itself;
+  // this page only gets the result, or null when the person cancels.
+  chooseModelFolder: async (): Promise<ModelStorage | null> => {
+    const text = await invoke<string | null>("choose_model_folder");
+    return text === null ? null : (JSON.parse(text) as { storage: ModelStorage }).storage;
+  },
   openKeyPage: (page: string) => invoke<boolean>("open_key_page", { page }),
 };

@@ -983,12 +983,13 @@ impl Client {
         launch_secret: &str,
     ) -> ApiResult<Vec<ProviderKeyCredential>> {
         let bytes = self
-            .embedded_provider_key_request(
+            .embedded_local_request(
                 session,
                 launch_secret,
                 Method::GET,
                 "api/desktop/provider-keys/migration",
                 None,
+                QUICK_TIMEOUT,
             )
             .await?;
         #[derive(Deserialize)]
@@ -1008,12 +1009,13 @@ impl Client {
     ) -> ApiResult<()> {
         let body =
             serde_json::to_vec(&serde_json::json!({ "providers": providers })).map_err(|_| ApiError::BadResponse)?;
-        self.embedded_provider_key_request(
+        self.embedded_local_request(
             session,
             launch_secret,
             Method::PUT,
             "api/desktop/provider-keys/migration",
             Some(body),
+            QUICK_TIMEOUT,
         )
         .await
         .map(|_| ())
@@ -1027,12 +1029,13 @@ impl Client {
     ) -> ApiResult<()> {
         let body = serde_json::to_vec(&serde_json::json!({ "credentials": credentials }))
             .map_err(|_| ApiError::BadResponse)?;
-        self.embedded_provider_key_request(
+        self.embedded_local_request(
             session,
             launch_secret,
             Method::PUT,
             "api/desktop/provider-keys",
             Some(body),
+            QUICK_TIMEOUT,
         )
         .await?;
         *crate::state::lock(&self.provider_keys) = Some(!credentials.is_empty());
@@ -1044,13 +1047,29 @@ impl Client {
         *crate::state::lock(&self.provider_keys) == Some(false)
     }
 
-    async fn embedded_provider_key_request(
+    pub async fn propose_model_folder(&self, session: &Session, launch_secret: &str, path: &str) -> ApiResult<String> {
+        let body = serde_json::to_vec(&serde_json::json!({ "path": path })).map_err(|_| ApiError::BadResponse)?;
+        let bytes = self
+            .embedded_local_request(
+                session,
+                launch_secret,
+                Method::PUT,
+                "api/desktop/model-folder",
+                Some(body),
+                MODEL_TIMEOUT,
+            )
+            .await?;
+        String::from_utf8(bytes).map_err(|_| ApiError::BadResponse)
+    }
+
+    async fn embedded_local_request(
         &self,
         session: &Session,
         launch_secret: &str,
         method: Method,
         path: &str,
         body: Option<Vec<u8>>,
+        timeout: Duration,
     ) -> ApiResult<Vec<u8>> {
         if !is_embedded_local_server(&session.server) || !(16..=512).contains(&launch_secret.len()) {
             return Err(ApiError::BadResponse);
@@ -1061,7 +1080,7 @@ impl Client {
             .header(COOKIE, session.cookie()?)
             .header("X-Gloss-Local-Secret", launch_secret)
             .header("Cache-Control", "no-store")
-            .timeout(QUICK_TIMEOUT);
+            .timeout(timeout);
         if let Some(body) = body {
             request = request.header(CONTENT_TYPE, "application/json").body(body);
         }
@@ -1567,7 +1586,7 @@ fn speech_error_from_body(status: StatusCode, body: &[u8]) -> ApiError {
 
 /// The settings page may only reach the settings routes, by plain path segments.
 pub fn ai_settings_path_allowed(path: &str) -> bool {
-    (path == "/api/ai-settings" || path.starts_with("/api/ai-settings/"))
+    (path == "/api/desktop/builtin-models" || path == "/api/ai-settings" || path.starts_with("/api/ai-settings/"))
         && !path.contains("//")
         && !path.contains("..")
         && path.len() <= 128
@@ -2675,6 +2694,7 @@ mod tests {
         assert!(ai_settings_path_allowed("/api/ai-settings"));
         assert!(ai_settings_path_allowed("/api/ai-settings/keys/groq/test"));
         assert!(ai_settings_path_allowed("/api/ai-settings/models/openrouter/writing/100"));
+        assert!(ai_settings_path_allowed("/api/desktop/builtin-models"));
         for bad in [
             "/api/me",
             "/api/ai-settings/../me",
@@ -2683,6 +2703,9 @@ mod tests {
             "api/ai-settings",
             "/api/ai-settings?x=1",
             "/api/ai-settings/models/openrouter/writing?offset=100",
+            "/api/desktop/model-folder",
+            "/api/desktop/provider-keys",
+            "/api/desktop/builtin-models/extra",
         ] {
             assert!(!ai_settings_path_allowed(bad), "{bad}");
         }
@@ -2707,5 +2730,44 @@ mod tests {
             )),
             Err(ApiError::BadResponse),
         ));
+    }
+
+    #[test]
+    fn model_folder_proposal_refuses_missing_secret_or_hosted_server_before_network_access() {
+        let client = Client::new();
+        let local = test_session(Url::parse("http://127.0.0.1:43180").unwrap());
+        assert!(matches!(
+            tauri::async_runtime::block_on(client.propose_model_folder(&local, "", "/models")),
+            Err(ApiError::BadResponse),
+        ));
+        let hosted = test_session(Url::parse("https://gloss.example").unwrap());
+        assert!(matches!(
+            tauri::async_runtime::block_on(client.propose_model_folder(&hosted, "test-only-launch-secret", "/models")),
+            Err(ApiError::BadResponse),
+        ));
+    }
+
+    #[test]
+    fn model_folder_proposal_sends_exact_path_and_local_secret_without_origin() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let server = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+        let worker = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let request = read_stub_request(&mut stream);
+            assert_eq!(request.line, "PUT /api/desktop/model-folder HTTP/1.1");
+            assert_eq!(request.headers.get("x-gloss-local-secret"), Some(&"test-only-launch-secret".to_owned()));
+            assert!(!request.headers.contains_key("origin"));
+            let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
+            assert_eq!(body, serde_json::json!({ "path": "/disk/gloss models" }));
+            write_stub_response(&mut stream, "200 OK", r#"{"accepted":true}"#);
+        });
+        let result = tauri::async_runtime::block_on(Client::new().propose_model_folder(
+            &test_session(server),
+            "test-only-launch-secret",
+            "/disk/gloss models",
+        ))
+        .unwrap();
+        worker.join().unwrap();
+        assert_eq!(result, r#"{"accepted":true}"#);
     }
 }

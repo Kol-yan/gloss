@@ -2521,7 +2521,7 @@ mod window_permission_tests {
     ];
 
     /// Keys, learning data and preferences: the settings window's alone.
-    const SETTINGS_ONLY: [&str; 22] = [
+    const SETTINGS_ONLY: [&str; 23] = [
         "set_check_for_updates",
         "ai_settings_request",
         "open_key_page",
@@ -2529,6 +2529,7 @@ mod window_permission_tests {
         "export_learning_journal",
         "choose_app",
         "choose_learning_journal",
+        "choose_model_folder",
         "import_learning_journal",
         "get_overview",
         "refresh_account",

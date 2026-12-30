@@ -32,6 +32,8 @@ mod login_item;
 #[cfg(target_os = "macos")]
 mod memory_pressure;
 mod microphone_gate;
+#[cfg(target_os = "macos")]
+mod model_folder;
 mod platform;
 mod problem;
 mod provider_keys;
@@ -740,6 +742,8 @@ pub fn run() {
             commands::open_practice,
             commands::copy_practice_signin_link,
             commands::ai_settings_request,
+            #[cfg(target_os = "macos")]
+            commands::choose_model_folder,
             commands::open_key_page,
             commands::take_pending_settings_page,
             commands::panel_state,

@@ -6,6 +6,10 @@
 	<true/>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>gloss records your voice while you hold the dictation shortcut and turns it into text.</string>
+	<key>NSRemovableVolumesUsageDescription</key>
+	<string>gloss keeps the models you download in the folder you chose on this disk.</string>
+	<key>NSNetworkVolumesUsageDescription</key>
+	<string>gloss keeps the models you download in the folder you chose on this disk.</string>
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>
