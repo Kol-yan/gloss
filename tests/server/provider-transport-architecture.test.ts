@@ -25,6 +25,8 @@ describe("provider budget architecture", () => {
       "src/server/releases/latest.ts",
       // Downloads pinned artifacts by GET before any inference can run.
       "src/server/models/builtin/download.ts",
+      // Polls the owned loopback process with an empty GET /v1/health request.
+      "src/server/models/builtin/server.ts",
     ];
     const directFetch = files.filter((file) => {
       const name = relative(file);

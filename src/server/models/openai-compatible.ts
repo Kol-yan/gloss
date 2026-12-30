@@ -8,6 +8,7 @@ import { usagePriceForProviderModel } from "../usage/prices";
 import type { TextRoute } from "./access";
 import { PRODUCT_SITE } from "@/lib/public-url";
 import { localAuthorization, LOCAL_PROVIDER } from "./local-model";
+import { BUILTIN_PROVIDER } from "./builtin/catalog";
 import { getProviderDescriptor } from "./catalog";
 import { buildChatRequest, knownRefusals, rememberRefusals, settingsToDrop, type ChatSetting } from "./chat-request";
 import { localProofreadPayload } from "./local-proofread-request";
@@ -24,8 +25,9 @@ export async function openAiCompatibleChat(
   const descriptor = getProviderDescriptor(route.provider);
   const custom = route.provider === "custom" && Boolean(route.baseUrl && route.custom?.baseUrl === route.baseUrl);
   const local = route.provider === LOCAL_PROVIDER && Boolean(route.baseUrl && route.local?.baseUrl === route.baseUrl);
-  if (input.localProofread && !local) throw new ModelNotConfiguredError();
-  const ownAddress = custom || local;
+  const builtin = route.provider === BUILTIN_PROVIDER && Boolean(route.baseUrl && route.apiKey);
+  if (input.localProofread && !local && !builtin) throw new ModelNotConfiguredError();
+  const ownAddress = custom || local || builtin;
   if (!ownAddress && (!descriptor?.enabled || !descriptor.verified ||
     (descriptor.protocol !== "openai-compatible" && descriptor.protocol !== "openrouter-compatible"))) {
     throw new ModelNotConfiguredError();
@@ -93,7 +95,7 @@ export async function openAiCompatibleChat(
   try { json = JSON.parse(response.bodyText); }
   catch { throw new ModelOutputError("envelope_not_json", null, response.latencyMs, undefined, route.provider); }
   const envelope = isRecord(json) ? json : {};
-  const format = local ? "openai" : descriptor?.usageFormat;
+  const format = local || builtin ? "openai" : descriptor?.usageFormat;
   const usage = !format || format === "unknown" ? null : normalizeProviderUsage(format, envelope,
     usagePriceForProviderModel(route.provider, input.model)) as TokenUsage | null;
   const choices = Array.isArray(envelope.choices) ? envelope.choices : [];

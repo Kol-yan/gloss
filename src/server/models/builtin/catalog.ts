@@ -5,6 +5,8 @@ const QWEN_ID = "qwen3.5-4b";
 const GEMMA_ID = "gemma-4-e2b";
 const MINIMUM_MACOS = { major: 13, minor: 5 };
 
+export const BUILTIN_PROVIDER = "builtin";
+
 export interface BuiltinModel extends ModelArtifact {
   name: string;
   label: string;

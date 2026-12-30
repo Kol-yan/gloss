@@ -1349,6 +1349,8 @@ export const BuiltinModelAction = z.discriminatedUnion("action", [
   z.object({ action: z.literal("download"), modelId: z.string().min(1).max(64) }).strict(),
   z.object({ action: z.literal("pause"), modelId: z.string().min(1).max(64) }).strict(),
   z.object({ action: z.literal("delete"), modelId: z.string().min(1).max(64), confirm: z.boolean().optional() }).strict(),
+  z.object({ action: z.literal("select"), modelId: z.string().min(1).max(64) }).strict(),
+  z.object({ action: z.literal("retry"), modelId: z.string().min(1).max(64) }).strict(),
 ]);
 export type BuiltinModelAction = z.infer<typeof BuiltinModelAction>;
 

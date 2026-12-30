@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { arch, platform, totalmem } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, isAbsolute, normalize, sep } from "node:path";
 import { promisify } from "node:util";
 import { getConfig } from "@/server/config";
 import { availableModelBytes, ModelDownloadService } from "./download";
@@ -9,7 +9,8 @@ const exec = promisify(execFile);
 const engine = globalThis as typeof globalThis & { glossModelStores?: Map<string, ModelDownloadService> };
 
 export function builtinModelDirectory(databasePath: string): string {
-  return join(dirname(resolve(/*turbopackIgnore: true*/ databasePath)), "models");
+  const path = isAbsolute(databasePath) ? databasePath : `${process.cwd()}${sep}${databasePath}`;
+  return normalize(`${dirname(path)}${sep}models`);
 }
 
 export function builtinModelStore(databasePath = getConfig().databasePath): ModelDownloadService {

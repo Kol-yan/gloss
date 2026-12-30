@@ -29,7 +29,7 @@ import { newId } from "../ids";
 import { staleBefore } from "../stale";
 import { ModelHttpError, ModelNotConfiguredError, ModelOutputError, ModelTimeoutError } from "../models/errors";
 import { estimateMaxCostMicros, type MetaChatResult } from "../models/meta";
-import { resolveProviderAccess, resolveTextRoute } from "../models/access";
+import { fundingSource, resolveProviderAccess, resolveTextRoute } from "../models/access";
 import { chatWithRoute, selectTextModelRoute } from "../models/dispatch";
 import { settledTextCostMicros, type TextPrice } from "../models/prices";
 import { PROOFREAD_ROLE } from "../models/roles";
@@ -189,9 +189,10 @@ async function memoryOnlyProofread(
   try {
     const access = resolveProviderAccess(learner.id, deps.providerAccess, db);
     const route = resolveTextRoute(access, config, PROOFREAD_ROLE.tier, db);
-    const selection = selectTextModelRoute(route, "proofread", access.apiKey === undefined ? "hosted" : "byok", db);
+    const byok = fundingSource(learner.id, db) === "byok";
+    const selection = selectTextModelRoute(route, "proofread", byok ? "byok" : "hosted", db);
     planned = selection.primary;
-    contexts = proofreadContexts(db, learner.id, access.apiKey !== undefined, planned, mode);
+    contexts = proofreadContexts(db, learner.id, byok, planned, mode);
   } catch (error) {
     if (!(error instanceof ModelNotConfiguredError)) throw error;
   }
@@ -327,10 +328,10 @@ export async function runCheckJob(
   if (job.purpose === "learning" && (/spark/i.test(route.model) || isPresetModel(route.model))) {
     throw new ModelNotConfiguredError("model_not_selected");
   }
-  const selection = job.reuse ? selectTextModelRoute(route, job.purpose,
-    access.apiKey === undefined ? "hosted" : "byok", db) : undefined;
+  const byok = fundingSource(learner.id, db) === "byok";
+  const selection = job.reuse ? selectTextModelRoute(route, job.purpose, byok ? "byok" : "hosted", db) : undefined;
   const planned = selection?.primary ?? route;
-  const contexts = job.reuse && proofreadContexts(db, learner.id, access.apiKey !== undefined, planned, job.reuse.mode);
+  const contexts = job.reuse && proofreadContexts(db, learner.id, byok, planned, job.reuse.mode);
   const covered = job.reuse && coveredSentences(db, learner.id, text, job.reuse.sentences, input.sentences !== undefined);
   const words = job.reuse ? wordsToOffer(db, learner.id, job.reuse.mode, now) : [];
   const reuse = covered && contexts && planSentenceResults<ProofreadOutput>({

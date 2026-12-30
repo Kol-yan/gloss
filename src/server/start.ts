@@ -14,6 +14,14 @@ export function startupExitCode(error: unknown): number | null {
 // Opens the database before the first request. When this version must not use
 // it, the server says why and stops instead of answering without its data.
 export function startServer(): void {
+  if (process.env.GLOSSY_EMBEDDED_PARENT_PIPE === "1") {
+    // The desktop supervisor retains the write end. Even a desktop crash
+    // closes it and makes the model watcher's IPC channel close with Node.
+    const quit = () => process.exit(0);
+    process.stdin.once("end", quit);
+    process.stdin.once("error", quit);
+    process.stdin.resume();
+  }
   try {
     startTextStorage();
   } catch (error) {

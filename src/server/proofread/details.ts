@@ -7,11 +7,12 @@ import { getConfig, type AppConfig } from "@/server/config";
 import { getDb, immediate } from "@/server/db";
 import { ConflictError, HeldBackError, InvalidRequestError } from "@/server/errors";
 import { newId } from "@/server/ids";
-import { resolveProviderAccess, resolveTextRoute, type ProviderAccess } from "@/server/models/access";
+import { fundingSource, resolveProviderAccess, resolveTextRoute, type ProviderAccess } from "@/server/models/access";
 import { selectTextModelRoute } from "@/server/models/dispatch";
 import { ModelNotConfiguredError } from "@/server/models/errors";
 import { runReservedChat } from "@/server/models/reserved-chat";
 import { LOCAL_PROVIDER } from "@/server/models/local-model";
+import { BUILTIN_PROVIDER } from "@/server/models/builtin/catalog";
 import { PROOFREAD_ROLE } from "@/server/models/roles";
 import { requireTextEpoch } from "@/server/privacy/text-epoch";
 import { mustHoldBack } from "@/server/privacy/secret-filter";
@@ -110,10 +111,10 @@ export async function proofreadDetails(
 
   const supplied = typeof suppliedAccess === "function" ? suppliedAccess() : suppliedAccess;
   const access = resolveProviderAccess(learnerId, supplied, db);
-  if (access.apiKey === undefined) throw new ModelNotConfiguredError("model_not_selected");
+  if (fundingSource(learnerId, db) !== "byok") throw new ModelNotConfiguredError("model_not_selected");
   const route = resolveTextRoute(access, config, PROOFREAD_ROLE.tier, db);
   const selection = selectTextModelRoute(route, "proofread", "byok", db);
-  if (selection.primary.provider !== LOCAL_PROVIDER) {
+  if (selection.primary.provider !== LOCAL_PROVIDER && selection.primary.provider !== BUILTIN_PROVIDER) {
     throw new ModelNotConfiguredError("model_not_selected");
   }
   // This card request is local-only. Keep the resolved Writing primary and omit

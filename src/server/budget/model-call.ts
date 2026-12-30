@@ -3,6 +3,7 @@ import type { ModelRequestTelemetry } from "../usage/request-telemetry";
 import type { Reservation } from "./index";
 import { withBudgetedCall, type ProviderCallPolicy } from "./provider-request";
 import { getConfig, type AppConfig } from "../config";
+import { isEmbeddedLocalLearner } from "../auth/embedded-local-state";
 import { resolveByokTextRoute, resolveSpeechAccess, resolveTextRoute, type ByokProvider, type ProviderAccess, type TextRoute } from "../models/access";
 import type { MetaChatInput } from "../models/meta";
 import { metaTranscribe, type MetaTranscribeInput } from "../models/meta-asr";
@@ -24,6 +25,8 @@ import { forgetPrivacyFailure, rememberCheckResult } from "../models/check-resul
 import { validateCustomAddress } from "../models/key-test";
 import { keyFingerprint } from "../models/provider-model-list";
 import { LOCAL_MODEL_TIMEOUT_MS, LOCAL_PROVIDER, localProblemOf, storedLocalRoute } from "../models/local-model";
+import { BUILTIN_MODELS, BUILTIN_PROVIDER } from "../models/builtin/catalog";
+import { BuiltinModelError, withBuiltinModel } from "../models/builtin/server";
 import { defaultTaskForRole, DICTATION_CLEANUP_ROLE, reportedTask } from "../models/roles";
 import { choiceForTask, hasSavedModelPreferences, readModelPreferences, type ModelChoice, type ModelTask } from "../models/settings";
 import { TextsForgottenError } from "../errors";
@@ -59,35 +62,48 @@ export async function chatWithRoute(
   budget: ModelCallReservationContext,
 ) {
   const selection = budget.textSelection ?? selectTextModelRoute(route, budget.reservation.role, budget.reservation.fundingSource, budget.db);
-  const total = input.totalTimeoutMs === undefined || selection.primary.provider === LOCAL_PROVIDER
+  const total = input.totalTimeoutMs === undefined || selection.primary.provider === LOCAL_PROVIDER ||
+    selection.primary.provider === BUILTIN_PROVIDER
     ? undefined : AbortSignal.timeout(input.totalTimeoutMs);
+  const signal = total && input.signal ? AbortSignal.any([input.signal, total]) : total ?? input.signal;
   const invoke = (candidate: TextRoute, dispatchKind: "primary" | "fallback") => {
-    const providerCall: ProviderCallPolicy = {
-      provider: candidate.provider,
-      operation: "chat",
-      model: candidate.model,
-      apiKey: candidate.apiKey ?? config.meta.apiKey ?? "",
-      price: candidate.price,
-      priceKnown: candidate.priceKnown,
-      ...(candidate.baseUrl ? { baseUrl: candidate.baseUrl } : {}),
-      task: reportedTask(selection.task),
-      jsonSchema: input.jsonSchema,
-      ...(input.localProofread ? { localProofread: true } : {}),
+    const send = (connectionRoute: TextRoute, callSignal?: AbortSignal) => {
+      const providerCall: ProviderCallPolicy = {
+        provider: connectionRoute.provider,
+        operation: "chat",
+        model: connectionRoute.model,
+        apiKey: connectionRoute.apiKey ?? config.meta.apiKey ?? "",
+        price: connectionRoute.price,
+        priceKnown: connectionRoute.priceKnown,
+        ...(connectionRoute.baseUrl ? { baseUrl: connectionRoute.baseUrl } : {}),
+        task: reportedTask(selection.task),
+        jsonSchema: input.jsonSchema,
+        ...(input.localProofread ? { localProofread: true } : {}),
+      };
+      return withBudgetedCall(budget.reservation.id, {
+        ...budget,
+        config,
+        providerCall,
+        dispatchKind,
+      }, () => openAiCompatibleChat({
+        ...input, model: connectionRoute.model,
+        timeoutMs: timeoutFor(connectionRoute, input, budget.reservation.role),
+        ...(callSignal ? { signal: callSignal } : {}),
+      }, connectionRoute, config));
     };
-    return withBudgetedCall(budget.reservation.id, {
-      ...budget,
-      config,
-      providerCall,
-      dispatchKind,
-    }, () => openAiCompatibleChat({
-      ...input, model: candidate.model,
-      timeoutMs: timeoutFor(candidate, input, budget.reservation.role),
-      ...(total ? { signal: input.signal ? AbortSignal.any([input.signal, total]) : total } : {}),
-    }, candidate, config))
+    const builtin = candidate.provider === BUILTIN_PROVIDER;
+    if (builtin && budget.reservation.role !== "proofread") throw new ModelNotConfiguredError("model_not_selected");
+    const pending = builtin
+      ? withBuiltinModel(candidate.model, ({ baseUrl, apiKey, signal: ownedSignal }) =>
+        send({ ...candidate, baseUrl, apiKey }, ownedSignal), signal)
+      : send(candidate, signal);
+    return pending
       .then((result) => { notePrivacy(budget, candidate); return result; }, (error: unknown) => {
+        const safeError = builtin && (error instanceof ModelTimeoutError || (signal?.aborted && error === signal.reason))
+          ? new BuiltinModelError("failed") : error;
         notePrivacy(budget, candidate, error);
-        logModelFailure(selection.task, dispatchKind, candidate.provider, error);
-        throw error;
+        logModelFailure(selection.task, dispatchKind, candidate.provider, safeError);
+        throw safeError;
       });
   };
 
@@ -97,6 +113,7 @@ export async function chatWithRoute(
     // The proofreading job owns this same-address protocol downgrade. Its
     // explicitly configured provider fallback still receives the JSON path.
     if (input.localProofread) throw error;
+    if (selection.primary.provider === BUILTIN_PROVIDER) throw error;
     if (budget.reservation.role === "dictation_cleanup" && input.signal?.aborted) throw error;
     const local = selection.primary.provider === LOCAL_PROVIDER && !(error instanceof ModelOutputError)
       ? localProblemOf(error) : null;
@@ -159,7 +176,7 @@ function notePrivacy(
 // text is the exception. The person waits to see it, and it is inserted as
 // spoken when the clean-up is late.
 function timeoutFor(route: TextRoute, input: MetaChatInput, role: Reservation["role"]): number | undefined {
-  return route.provider === LOCAL_PROVIDER && role !== "dictation_cleanup"
+  return (route.provider === LOCAL_PROVIDER || route.provider === BUILTIN_PROVIDER) && role !== "dictation_cleanup"
     ? Math.max(input.timeoutMs ?? 0, LOCAL_MODEL_TIMEOUT_MS) : input.timeoutMs;
 }
 
@@ -200,6 +217,7 @@ export function selectTextModelRoute(
   if (!primaryChoice) throw new ModelNotConfiguredError("model_not_selected");
   const primary = routeForChoice(primaryChoice, route, task, defaultTask, false, db);
   if (!primary) throw new ModelNotConfiguredError("model_not_selected");
+  if (primary.provider === BUILTIN_PROVIDER) return { task, primary };
   const fallbackChoice = choiceForTask(preferences, task).fallback;
   // The fallback may live on the same provider (per-model limits make that a
   // real fallback); only the exact same model is excluded.
@@ -218,6 +236,17 @@ function routeForChoice(
   db: DatabaseSync,
 ): TextRoute | undefined {
   const provider = choice.provider as ProviderId;
+  if (provider === BUILTIN_PROVIDER) {
+    const validModel = BUILTIN_MODELS.some((model) => model.id === choice.model);
+    if (task !== "writing" || !current.learnerId || !isEmbeddedLocalLearner(current.learnerId, db, getConfig()) ||
+      !validModel || optional) {
+      if (optional) return undefined;
+      throw new ModelNotConfiguredError("model_not_selected");
+    }
+    return { tier: current.tier, provider: BUILTIN_PROVIDER, model: choice.model,
+      price: { kind: "text", inputUsdPerMTok: 0, outputUsdPerMTok: 0 }, priceKnown: true,
+      learnerId: current.learnerId };
+  }
   const currentByok = current as TextRoute & {
     provider: ByokProvider; apiKey: string; connections?: Partial<Record<ByokProvider, string>>;
   };
@@ -375,6 +404,7 @@ const SAFE_LABEL = /^[a-z][a-z0-9_-]{0,31}$/;
 const safeLabel = (value: string, fallback: string) => SAFE_LABEL.test(value) ? value : fallback;
 
 function failureCode(error: unknown): string | null {
+  if (error instanceof BuiltinModelError) return `builtin_${error.reason}`;
   if (error instanceof ModelQuotaError || error instanceof ModelUnavailableError) return safeLabel(error.answerCode, "provider_answer");
   if (error instanceof ModelProviderPausedError) return error.status === undefined ? "paused" : `http_${error.status}`;
   if (error instanceof ModelTimeoutError) return error.reason;
@@ -401,7 +431,8 @@ export function logModelFailure(
     ? (error.status === undefined ? "-" : String(error.status)) : "-";
   const retryAtMs = routeRetryAtMs(error);
   const retry = retryAtMs === undefined ? "-" : String(Math.max(0, Math.ceil((retryAtMs - now) / 1000)));
-  const label = provider === LOCAL_PROVIDER ? provider : getProviderDescriptor(provider)?.id ?? "-";
+  const label = provider === LOCAL_PROVIDER || provider === BUILTIN_PROVIDER
+    ? provider : getProviderDescriptor(provider)?.id ?? "-";
   const key = `${task}|${route}|${label}|${status}|${code}`;
   const seen = failureLog.get(key);
   if (seen && now - seen.at < MODEL_FAILURE_LOG_WINDOW_MS) {

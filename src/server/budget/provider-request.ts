@@ -29,6 +29,9 @@ import { mustHoldBack } from "../privacy/secret-filter";
 import { wantsZeroRetention } from "../models/provider-options";
 import { allowedLocalAddress, createLocalFetcher, LOCAL_PROVIDER, localAuthorization, localRoute } from "../models/local-model";
 import { LOCAL_PROOFREAD_MAX_CHARS, localProofreadPayload } from "../models/local-proofread-request";
+import { BUILTIN_MODELS, BUILTIN_PROVIDER } from "../models/builtin/catalog";
+import { ownsBuiltinConnection } from "../models/builtin/server";
+import { isEmbeddedLocalLearner } from "../auth/embedded-local-state";
 import {
   asrCostMicros,
   asrPrice,
@@ -41,6 +44,7 @@ import {
   hostedFastRoute,
   providerKey,
 } from "../models/access";
+import { hasSavedModelPreferences, readModelPreferences } from "../models/settings";
 import { InvalidWavError, parseWav } from "../practice/wav";
 import { normalizeProviderAudioUsage, normalizeProviderUsage, reportedUsageCostMicros, type UsageRecord } from "../usage";
 import {
@@ -493,7 +497,8 @@ function recordTransportUsage(
   let envelope: unknown;
   try { envelope = JSON.parse(bodyText); } catch { /* Count an unmetered successful response as unknown. */ }
   const policy = context.deps.providerCall;
-  const format = policy.provider === LOCAL_PROVIDER ? "openai" : getProviderDescriptor(policy.provider)?.usageFormat;
+  const format = policy.provider === LOCAL_PROVIDER || policy.provider === BUILTIN_PROVIDER
+    ? "openai" : getProviderDescriptor(policy.provider)?.usageFormat;
   const price = usagePriceForProviderModel(policy.provider, policy.model);
   let usage: UsageRecord | null = null;
   if (options.answered && policy.operation === "asr") {
@@ -622,7 +627,7 @@ async function inspectRequest(
     if (policy.localProofread) {
       const user = Array.isArray(payload.messages) ? payload.messages[1] : undefined;
       const text = isRecord(user) ? user.content : undefined;
-      if (policy.provider !== LOCAL_PROVIDER || role !== "proofread" ||
+      if ((policy.provider !== LOCAL_PROVIDER && policy.provider !== BUILTIN_PROVIDER) || role !== "proofread" ||
         context.deps.reservation.fundingSource !== "byok" || context.deps.reservation.maxCostMicros !== 0 ||
         typeof text !== "string" || !text.trim() || text.length > LOCAL_PROOFREAD_MAX_CHARS ||
         JSON.stringify(payload) !== JSON.stringify(localProofreadPayload(policy.model, text))) {
@@ -1015,6 +1020,11 @@ function expectedProviderUrl(policy: ProviderCallPolicy, config: AppConfig, fund
     if (policy.operation !== "chat" || !baseUrl || baseUrl !== policy.baseUrl) throw new ProviderRequestBlockedError();
     return `${baseUrl}/chat/completions`;
   }
+  if (policy.provider === BUILTIN_PROVIDER) {
+    const baseUrl = ownedBuiltinBaseUrl(policy.model, policy.baseUrl, policy.apiKey);
+    if (policy.operation !== "chat" || !baseUrl) throw new ProviderRequestBlockedError();
+    return `${baseUrl}/chat/completions`;
+  }
   const baseUrl = getProviderDescriptor(policy.provider)?.baseUrl;
   if (!baseUrl || !getProviderDescriptor(policy.provider)?.enabled) throw new ProviderRequestBlockedError();
   if (policy.operation === "chat") return `${baseUrl}/chat/completions`;
@@ -1126,6 +1136,9 @@ function validateReservation(
   if (role === "practice_output" && Number(row.max_cost_micros) > config.practiceOutputMaxCostMicros) {
     throw new ProviderRequestBlockedError();
   }
+  if (policy.provider === BUILTIN_PROVIDER && Number(row.max_cost_micros) !== 0) {
+    throw new ProviderRequestBlockedError();
+  }
   if (role === "practice_quality" && Number(row.max_cost_micros) > PRACTICE_QUALITY_MAX_COST_MICROS) {
     throw new ProviderRequestBlockedError();
   }
@@ -1146,6 +1159,21 @@ function resolveCanonicalPolicy(
   db: DatabaseSync,
   learnerId: string,
 ): TextPrice | AsrPrice {
+  if (policy.provider === BUILTIN_PROVIDER) {
+    const choice = hasSavedModelPreferences(learnerId, db)
+      ? readModelPreferences(learnerId, db).tasks.writing.primary : undefined;
+    const modelIsBuiltIn = BUILTIN_MODELS.some((model) => model.id === policy.model);
+    const zeroCost: TextPrice = { kind: "text", inputUsdPerMTok: 0, outputUsdPerMTok: 0 };
+    if (fundingSource !== "byok" || role !== "proofread" || policy.operation !== "chat" || policy.task !== "writing" ||
+      policy.priceKnown !== true || policy.price.kind !== "text" || policy.price.inputUsdPerMTok !== 0 ||
+      policy.price.outputUsdPerMTok !== 0 || !modelIsBuiltIn || choice?.provider !== BUILTIN_PROVIDER ||
+      choice.model !== policy.model || !isEmbeddedLocalLearner(learnerId, db, config) ||
+      !ownedBuiltinBaseUrl(policy.model, policy.baseUrl, policy.apiKey)) {
+      throw new ProviderRequestBlockedError();
+    }
+    return zeroCost;
+  }
+
   if (policy.provider === "meta") {
     if (fundingSource === "hosted") {
       if (policy.apiKey !== config.meta.apiKey) throw new ProviderRequestBlockedError();
@@ -1244,6 +1272,22 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 // settings save validates: no secrets, paths or control characters.
 function isModelName(value: unknown): value is string {
   return typeof value === "string" && /^[A-Za-z0-9@._:/-]{1,160}$/.test(value);
+}
+
+function ownedBuiltinBaseUrl(model: string, baseUrl: string | undefined, apiKey: string): string | null {
+  if (!baseUrl || !apiKey) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(baseUrl);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== "http:" || parsed.hostname !== "127.0.0.1" || !parsed.port || parsed.pathname !== "/v1" ||
+    parsed.username || parsed.password ||
+    parsed.search || parsed.hash || parsed.href !== baseUrl || !ownsBuiltinConnection(model, baseUrl, apiKey)) {
+    return null;
+  }
+  return baseUrl;
 }
 
 function freezeConfig(config: AppConfig): AppConfig {

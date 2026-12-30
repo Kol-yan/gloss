@@ -1,4 +1,5 @@
 import { getModelDescriptor, getProviderDescriptor } from "../models/catalog";
+import { BUILTIN_MODELS, BUILTIN_PROVIDER } from "../models/builtin/catalog";
 import { MODEL_CHECK_SPEECH_ROLE_NAME, ROLE_DEFAULT_TASK } from "../models/roles";
 
 export const MODEL_REQUEST_CLIENTS = ["desktop", "extension", "web", "unknown"] as const;
@@ -57,12 +58,14 @@ export function sanitizeModelRequestRole(role: string | null | undefined): strin
 }
 
 function sanitizeModelRequestProvider(provider: string): string {
+  if (provider === BUILTIN_PROVIDER) return BUILTIN_PROVIDER;
   return getProviderDescriptor(provider)?.id ?? "-";
 }
 
 // The exact routed model is kept in the learner's aggregate. Diagnostic
 // logs reuse only verified catalog labels, including for configured models.
 export function sanitizeModelRequestModel(provider: string, model: string): string {
+  if (provider === BUILTIN_PROVIDER) return BUILTIN_MODELS.some(({ id }) => id === model) ? model : "unlisted";
   return MODEL_PATTERN.test(model) && getModelDescriptor(provider, model)?.verified ? model : "unlisted";
 }
 

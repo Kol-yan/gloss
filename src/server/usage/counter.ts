@@ -1,5 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import { getDb, immediate } from "../db";
+import { BUILTIN_PROVIDER } from "../models/builtin/catalog";
 import type { UsageRecord } from "./index";
 
 export interface DailyModelUsage {
@@ -59,7 +60,7 @@ export function recordModelUsage(input: ModelUsageInput): void {
   const measuredUsage = measured ? usage : null;
   const fallback = input.fallback ?? false;
   // A model on the person's own computer is never billed.
-  const unbilled = input.provider === "local";
+  const unbilled = input.provider === "local" || input.provider === BUILTIN_PROVIDER;
   const unknown = !unbilled && (!usage || usage.costMicros === null);
   const estimated = usage?.costSource === "computed" && usage.priceStatus === "estimated";
   const cost = unbilled ? 0 : usage?.costMicros ?? 0;

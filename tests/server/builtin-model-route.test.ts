@@ -10,6 +10,18 @@ const machine = vi.hoisted(() => ({
   platform: "darwin", arch: "arm64", macOSVersion: "13.5", memoryBytes: 24 * 2 ** 30, freeDiskBytes: 20 * 2 ** 30,
 }));
 const contents = vi.hoisted(() => "A small model download fixture.");
+const runtime = vi.hoisted(() => ({
+  available: true,
+  retry: vi.fn(async (_id: string) => {}),
+  stop: vi.fn(async (_id: string) => {}),
+}));
+
+vi.mock("@/server/models/builtin/availability", () => ({ hasBuiltinRuntime: () => runtime.available }));
+vi.mock("@/server/models/builtin/server", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/server/models/builtin/server")>(),
+  retryBuiltinModel: runtime.retry,
+  stopBuiltinModel: runtime.stop,
+}));
 
 vi.mock("@/server/models/builtin/store", async (importOriginal) => ({
   ...await importOriginal<typeof import("@/server/models/builtin/store")>(),
@@ -48,6 +60,9 @@ beforeEach(async () => {
   vi.stubEnv("GLOSSY_EMBEDDED_LOCAL_MODE", "true");
   vi.stubEnv("GLOSSY_PUBLIC_URL", base);
   machine.arch = "arm64";
+  runtime.available = true;
+  runtime.retry.mockClear();
+  runtime.stop.mockClear();
   await builtinModelStore().remove(model);
 });
 afterEach(() => vi.unstubAllEnvs());
@@ -79,7 +94,7 @@ async function download() {
 }
 
 describe("embedded model download route", () => {
-  it.each(["download", "pause", "delete"])("refuses a cross-site or extension %s before touching the store", async (action) => {
+  it.each(["download", "pause", "delete", "select", "retry"])("refuses a cross-site or extension %s before touching the store", async (action) => {
     signIn();
     const senders: Record<string, string>[] = [
       { origin: "https://other.example", "sec-fetch-site": "cross-site" },
@@ -94,7 +109,57 @@ describe("embedded model download route", () => {
       expect((await POST(attempt)).status).toBe(403);
     }
     expect(fetchMock).not.toHaveBeenCalled();
+    expect(runtime.retry).not.toHaveBeenCalled();
+    expect(runtime.stop).not.toHaveBeenCalled();
     expect(await builtinModelStore().status(model)).toEqual({ state: "missing", bytes: 0 });
+  });
+
+  it("hides built-in models when the installed engine does not have the runtime", async () => {
+    signIn();
+    runtime.available = false;
+    expect(await (await GET(request())).json()).toMatchObject({ supported: false, recommendedId: null, models: [] });
+    expect((await POST(request({ action: "retry", modelId: model.id }, { origin: base }))).status).toBe(404);
+    expect(runtime.retry).not.toHaveBeenCalled();
+  });
+
+  it("keeps weights in place until the owned server has exited", async () => {
+    signIn();
+    await download();
+    const store = builtinModelStore();
+    const verified = await store.verifiedPath(model);
+    const { promise, resolve } = Promise.withResolvers<void>();
+    runtime.stop.mockReturnValueOnce(promise);
+    const deletion = POST(request({ action: "delete", modelId: model.id, confirm: true }, { origin: base }));
+    try {
+      await vi.waitFor(() => expect(runtime.stop).toHaveBeenCalledWith(model.id));
+      expect((await stat(verified!)).isFile()).toBe(true);
+      expect(await store.verifiedPath(model)).toBeNull();
+    } finally {
+      resolve();
+      expect((await deletion).status).toBe(200);
+    }
+    await expect(stat(verified!)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("lets the embedded learner retry with a same-origin request", async () => {
+    signIn();
+    const response = await POST(request({ action: "retry", modelId: model.id }, { origin: base }));
+    expect(response.status).toBe(200);
+    expect(runtime.retry).toHaveBeenCalledExactlyOnceWith(model.id);
+  });
+
+  it("selects verified built-in weights for Writing without launching a model", async () => {
+    const learnerId = signIn();
+    const previous = readModelPreferences(learnerId);
+    const select = () => POST(request({ action: "select", modelId: model.id }, { origin: base }));
+    expect((await select()).status).toBe(409);
+    expect(readModelPreferences(learnerId)).toEqual(previous);
+    await download();
+    expect((await select()).status).toBe(200);
+    const saved = readModelPreferences(learnerId);
+    expect(saved.tasks.writing).toEqual({ primary: { provider: "builtin", model: model.id } });
+    expect(saved.tasks.practice).toEqual(previous.tasks.practice);
+    expect(runtime.retry).not.toHaveBeenCalled();
   });
 
   it("requires the embedded learner and ignores client-provided artifact data", async () => {

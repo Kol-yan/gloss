@@ -6,9 +6,11 @@ import { getConfig } from "@/server/config";
 import { getDb } from "@/server/db";
 import { UnauthorizedError } from "@/server/errors";
 import { errorResponse, jsonError, jsonOk, requestBodyErrorResponse } from "@/server/http";
-import { BUILTIN_MODELS, recommendBuiltinModels } from "@/server/models/builtin/catalog";
+import { BUILTIN_MODELS, BUILTIN_PROVIDER, recommendBuiltinModels } from "@/server/models/builtin/catalog";
+import { hasBuiltinRuntime } from "@/server/models/builtin/availability";
+import { BuiltinModelError, retryBuiltinModel, stopBuiltinModel } from "@/server/models/builtin/server";
 import { builtinModelMachine, builtinModelStore } from "@/server/models/builtin/store";
-import { ALL_MODEL_TASKS, choiceForTask, readModelPreferences } from "@/server/models/settings";
+import { ALL_MODEL_TASKS, choiceForTask, readModelPreferences, saveModelPreferences } from "@/server/models/settings";
 import { BuiltinModelAction, MODEL_DOWNLOAD_ERROR_MESSAGES, type ModelDownloadStatus } from "@/shared/contracts";
 
 function selectedBuiltinModels(learnerId: string): Set<string> {
@@ -16,8 +18,8 @@ function selectedBuiltinModels(learnerId: string): Set<string> {
   const selected = new Set<string>();
   for (const task of ALL_MODEL_TASKS) {
     const { primary, fallback } = choiceForTask(preferences, task);
-    if (primary.provider === "builtin") selected.add(primary.model);
-    if (fallback?.provider === "builtin") selected.add(fallback.model);
+    if (primary.provider === BUILTIN_PROVIDER) selected.add(primary.model);
+    if (fallback?.provider === BUILTIN_PROVIDER) selected.add(fallback.model);
   }
   return selected;
 }
@@ -39,7 +41,9 @@ export async function GET(request: Request) {
     const learnerId = await embeddedLearnerId();
     const machine = await builtinModelMachine(config.databasePath);
     const support = recommendBuiltinModels(machine);
-    if (!support.supported) return jsonOk(support);
+    if (!support.supported || !hasBuiltinRuntime()) {
+      return jsonOk({ ...support, supported: false, recommendedId: null, models: [] });
+    }
     const store = builtinModelStore(config.databasePath);
     const statuses = await Promise.all(BUILTIN_MODELS.map((model) => store.status(model)));
     const local = Object.fromEntries(BUILTIN_MODELS.map((model, index) => {
@@ -80,9 +84,27 @@ export async function POST(request: Request) {
     const model = BUILTIN_MODELS.find(({ id }) => id === action.modelId);
     if (!model) return jsonError("not_found");
     const machine = await builtinModelMachine(config.databasePath);
-    if (!recommendBuiltinModels(machine).supported) return jsonError("not_found");
+    if (!recommendBuiltinModels(machine).supported || !hasBuiltinRuntime()) return jsonError("not_found");
     const store = builtinModelStore(config.databasePath);
 
+    if (action.action === "select") {
+      if (!await store.verifiedPath(model)) {
+        return jsonError("conflict", 409, "Download this model in Models to use it.");
+      }
+      const preferences = readModelPreferences(learnerId);
+      preferences.tasks.writing = { primary: { provider: BUILTIN_PROVIDER, model: model.id } };
+      saveModelPreferences(learnerId, preferences);
+      return jsonOk({ selected: true });
+    }
+    if (action.action === "retry") {
+      try {
+        await retryBuiltinModel(model.id);
+        return jsonOk({ ready: true });
+      } catch (error) {
+        if (error instanceof BuiltinModelError) return jsonError("conflict", 409, error.message);
+        throw error;
+      }
+    }
     if (action.action === "download") {
       if (!store.start(model)) return jsonError("conflict", 409, "Another model download is in progress.");
       return jsonOk({ download: statusWithMessage(await store.status(model)) }, 202);
@@ -93,6 +115,7 @@ export async function POST(request: Request) {
       const result = await store.remove(model, {
         confirm: action.confirm,
         isSelected: () => selectedBuiltinModels(learnerId).has(model.id),
+        beforeRemove: () => stopBuiltinModel(model.id),
       }).catch(() => "storage-error" as const);
       if (result === "storage-error") return jsonError("internal", 500, MODEL_DOWNLOAD_ERROR_MESSAGES.storage);
       if (result === "busy") return jsonError("conflict");

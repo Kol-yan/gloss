@@ -25,10 +25,12 @@ import {
   ModelQuotaError,
   ModelOutputError,
   ModelTimeoutError,
+  ModelUnavailableError,
   localModelProblem,
   TaskModelUnavailableError,
   UnknownModelError,
 } from "./models/errors";
+import { BuiltinModelError } from "./models/builtin/server";
 
 const DEFAULT_STATUS: Record<ApiErrorCode, number> = {
   unauthorized: 401,
@@ -121,6 +123,12 @@ export function errorResponse(error: unknown): Response {
       fallbackConfigured: error.fallbackConfigured,
     });
   }
+  if (error instanceof BuiltinModelError) {
+    return jsonError("model_unavailable", 503, error.message);
+  }
+  if (error instanceof ModelQuotaError && error.provider === "builtin") {
+    return jsonError("model_unavailable", 503, new BuiltinModelError("failed").message);
+  }
   if (error instanceof RateLimitedError) {
     return jsonError("rate_limited", 429, undefined, error.retryAtMs);
   }
@@ -158,6 +166,9 @@ export function errorResponse(error: unknown): Response {
     return jsonError("rate_limited", 429, undefined, error.retryAtMs);
   }
   if (error instanceof ModelHttpError) {
+    if (error.providerId === "builtin" || error instanceof ModelUnavailableError && error.provider === "builtin") {
+      return jsonError("model_unavailable", 503, new BuiltinModelError("failed").message);
+    }
     console.warn("[gloss] model provider status:", error.status);
     const code = modelSetupErrorCode(error);
     if (code) {
@@ -170,6 +181,9 @@ export function errorResponse(error: unknown): Response {
     return jsonError("model_unavailable", 503);
   }
   if (error instanceof ModelOutputError) {
+    if (error.providerId === "builtin") {
+      return jsonError("model_unavailable", 503, new BuiltinModelError("failed").message);
+    }
     const reasons = new Set(["truncated", "empty_content", "envelope_not_json", "invalid_output"]);
     console.warn("[gloss] model output rejected:", reasons.has(error.reason) ? error.reason : "invalid_output");
     return jsonError("model_unavailable", 502);

@@ -9,6 +9,7 @@ import { newId } from "../ids";
 import { canApply } from "../../shared/writing/text";
 import { LOCAL_CORRECTION_REASON } from "@/shared/suggestions/local-details";
 import { LOCAL_PROVIDER } from "../models/local-model";
+import { BUILTIN_PROVIDER } from "../models/builtin/catalog";
 import { LOCAL_PROOFREAD_INSTRUCTION } from "../models/local-proofread-request";
 
 /** The memory of checked sentences for one learner, route and prompt, with the
@@ -17,7 +18,7 @@ export function proofreadContexts(
   db: DatabaseSync, learnerId: string, byok: boolean,
   route: { provider: string; model: string; baseUrl?: string }, mode: ProofreadMode,
 ) {
-  if (route.provider === LOCAL_PROVIDER) {
+  if (route.provider === LOCAL_PROVIDER || route.provider === BUILTIN_PROVIDER) {
     return sentenceContexts(db, learnerId, "proofread", byok, { provider: route.provider, model: route.model, mode },
       ["local-proofread", 1, LOCAL_PROOFREAD_INSTRUCTION, route.baseUrl]);
   }

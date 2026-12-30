@@ -2,6 +2,7 @@ import { isConnectionKey, isProviderKey } from "@/shared/provider-key";
 import { getModelDescriptor, getProviderDescriptor, MODEL_CATALOG, type ProviderId } from "./catalog";
 import type { DatabaseSync } from "node:sqlite";
 import type { Learner } from "../auth/sessions";
+import { isEmbeddedLocalLearner } from "../auth/embedded-local-state";
 import { getConfig, isEmbeddedLocalModeActive, type AppConfig } from "../config";
 import { getDb } from "../db";
 import { AiDisabledError, UnauthorizedError } from "../errors";
@@ -11,6 +12,7 @@ import { validateCustomAddress } from "./key-test";
 import { isLocalKey, LOCAL_PROVIDER, storedLocalRoute } from "./local-model";
 import { FAST_MODEL_DEFAULT, FAST_PRICE_DEFAULT, MODEL_PRICES, textPrice, type TextPrice } from "./prices";
 import { hasSavedModelPreferences, readModelPreferences } from "./settings";
+import { BUILTIN_MODELS, BUILTIN_PROVIDER } from "./builtin/catalog";
 
 export type FundingSource = "hosted" | "byok";
 export type ByokProvider = ProviderId;
@@ -29,6 +31,8 @@ export interface CustomProviderRoute {
 export type ProviderAccess =
   | { provider: "meta"; learnerId?: string; apiKey?: string; connections?: Partial<Record<ByokProvider, string>>;
       custom?: CustomProviderRoute; local?: CustomProviderRoute; fromBrowser?: boolean }
+  | { provider: "builtin"; learnerId: string; apiKey?: never; connections?: never; custom?: never; local?: never;
+      fromBrowser?: never }
   | { provider: ByokProvider; apiKey: string; connections?: Partial<Record<ByokProvider, string>>;
       learnerId?: string; custom?: CustomProviderRoute; local?: CustomProviderRoute;
       // The key came with this request (see providerAccessForRequest). Model
@@ -68,9 +72,19 @@ export function resolveProviderAccess(
   db: DatabaseSync = getDb(),
 ): ProviderAccess {
   if (fundingSource(learnerId, db) === "hosted") return { provider: "meta", learnerId };
+  if (supplied?.provider === BUILTIN_PROVIDER) {
+    if (!builtinChoiceAllowed(learnerId, db) || "apiKey" in supplied || "connections" in supplied ||
+      "custom" in supplied || "local" in supplied || "fromBrowser" in supplied) {
+      throw new ModelNotConfiguredError("model_not_selected");
+    }
+    return { provider: BUILTIN_PROVIDER, learnerId };
+  }
   const storedCustom = customRouteFromStored(learnerId, db);
   const storedLocal = storedLocalRoute(learnerId, db, getConfig());
-  if (!supplied) throw new ModelNotConfiguredError("missing_key");
+  if (!supplied) {
+    if (builtinChoiceAllowed(learnerId, db)) return { provider: BUILTIN_PROVIDER, learnerId };
+    throw new ModelNotConfiguredError("missing_key");
+  }
   if ((!getProviderDescriptor(supplied.provider) && !OWN_ADDRESS_PROVIDERS.has(supplied.provider)) ||
     (supplied.provider === "custom" && !storedCustom) || (supplied.provider === LOCAL_PROVIDER && !storedLocal)) {
     throw new ModelNotConfiguredError("model_not_selected");
@@ -161,7 +175,10 @@ export function providerAccessForLearner(
   }
   const provider = (Object.keys(connections).filter((id) => !OWN_ADDRESS_PROVIDERS.has(id)).sort()[0] ??
     ["custom", LOCAL_PROVIDER].find((id) => connections[id])) as ByokProvider | undefined;
-  if (!provider) throw new ModelNotConfiguredError("missing_key");
+  if (!provider) {
+    if (builtinChoiceAllowed(learner.id, db)) return { provider: BUILTIN_PROVIDER, learnerId: learner.id };
+    throw new ModelNotConfiguredError("missing_key");
+  }
   const apiKey = connections[provider];
   if (!apiKey) throw new ModelNotConfiguredError("missing_key");
   return resolveProviderAccess(learner.id, {
@@ -223,6 +240,9 @@ export type TextRoute =
   | { tier: ModelTier; provider: "meta"; model: string; price: TextPrice; priceKnown?: boolean;
       apiKey?: string; connections?: Partial<Record<ByokProvider, string>>; learnerId?: string;
       custom?: CustomProviderRoute; local?: CustomProviderRoute; baseUrl?: string; singleUpstream?: boolean; fromBrowser?: boolean }
+  | { tier: ModelTier; provider: "builtin"; model: string; price: TextPrice; priceKnown?: boolean; learnerId?: string;
+      apiKey?: string; baseUrl?: string; connections?: never; custom?: never; local?: never;
+      singleUpstream?: never; fromBrowser?: never }
   | { tier: ModelTier; provider: ByokProvider; model: string; price: TextPrice; priceKnown?: boolean;
       apiKey: string; connections?: Partial<Record<ByokProvider, string>>; learnerId?: string;
       custom?: CustomProviderRoute; local?: CustomProviderRoute; baseUrl?: string; singleUpstream?: boolean; fromBrowser?: boolean };
@@ -282,6 +302,14 @@ function savedPrimaryRoute(
 export function resolveTextRoute(
   access: ProviderAccess, config: AppConfig, tier: ModelTier, db?: DatabaseSync,
 ): TextRoute {
+  if (access.provider === BUILTIN_PROVIDER) {
+    const store = db ?? getDb();
+    if (!access.learnerId || !builtinChoiceAllowed(access.learnerId, store, config) || tier !== "fast") {
+      throw new ModelNotConfiguredError("model_not_selected");
+    }
+    const model = readModelPreferences(access.learnerId, store).tasks.writing.primary.model;
+    return { tier, provider: BUILTIN_PROVIDER, model, price: ZERO_COST_PRICE, priceKnown: true, learnerId: access.learnerId };
+  }
   if (access.apiKey) {
     const task = tier === "fast" ? "Writing" : "Practice";
     // The learner's saved primary wins over the catalog default: with only a
@@ -357,6 +385,14 @@ function byokPrice(model: string): { price: TextPrice; priceKnown: boolean } {
   return { price: UNKNOWN_PRICE_BOUND, priceKnown: false };
 }
 
+function builtinChoiceAllowed(learnerId: string, db: DatabaseSync, config: AppConfig = getConfig()): boolean {
+  if (!isEmbeddedLocalLearner(learnerId, db, config) || !hasSavedModelPreferences(learnerId, db)) return false;
+  const choice = readModelPreferences(learnerId, db).tasks.writing.primary;
+  return choice.provider === BUILTIN_PROVIDER && BUILTIN_MODELS.some((model) => model.id === choice.model);
+}
+
+const ZERO_COST_PRICE: TextPrice = Object.freeze({ kind: "text", inputUsdPerMTok: 0, outputUsdPerMTok: 0 });
+
 export function resolveByokTextRoute(
   provider: ByokProvider,
   model: string,
@@ -366,7 +402,7 @@ export function resolveByokTextRoute(
   learnerId: string | undefined,
   // The saved address of a "custom" or "local" provider.
   own?: CustomProviderRoute,
-): TextRoute {
+): Extract<TextRoute, { apiKey: string }> {
   return {
     tier, provider, model, ...byokPrice(model), apiKey, connections, learnerId,
     ...(own ? { [provider === LOCAL_PROVIDER ? "local" : "custom"]: own, baseUrl: own.baseUrl } : {}),

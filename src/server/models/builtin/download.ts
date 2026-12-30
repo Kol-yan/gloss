@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { constants, type BigIntStats } from "node:fs";
 import { lstat, mkdir, open, rename, rm, statfs } from "node:fs/promises";
-import { join } from "node:path";
+import { normalize, sep } from "node:path";
 import type { ModelDownloadStatus } from "@/shared/contracts";
 
 export interface ModelArtifact {
@@ -33,13 +33,13 @@ class TransferError extends Error {
 }
 
 export async function availableModelBytes(directory: string): Promise<number> {
-  const volume = await statfs(directory, { bigint: true });
+  const volume = await statfs(/*turbopackIgnore: true*/ directory, { bigint: true });
   return Number(volume.bsize * volume.bavail);
 }
 
 async function fileStats(path: string): Promise<BigIntStats | null> {
   try {
-    const stats = await lstat(path, { bigint: true });
+    const stats = await lstat(/*turbopackIgnore: true*/ path, { bigint: true });
     if (!stats.isFile()) throw new TransferError("storage");
     return stats;
   } catch (error) {
@@ -53,7 +53,7 @@ function fingerprint(stats: BigIntStats): string {
 }
 
 async function verifyFile(path: string, model: ModelArtifact, signal?: AbortSignal): Promise<BigIntStats | null> {
-  const file = await open(path, READ_FILE);
+  const file = await open(/*turbopackIgnore: true*/ path, READ_FILE);
   try {
     const before = await file.stat({ bigint: true });
     if (!before.isFile() || before.size !== BigInt(model.bytes)) return null;
@@ -96,12 +96,14 @@ export class ModelDownloadService {
 
   private pathFor(model: ModelArtifact): string {
     // Pin the on-disk identity too, so a catalog update cannot resume old bytes.
-    return join(this.directory, `${model.id}-${model.sha256}-${model.fileName}`);
+    // These paths belong to the app's data directory at runtime.
+    const name = `${model.id}-${model.sha256}-${model.fileName}`;
+    return normalize(this.directory ? `${this.directory}${sep}${name}` : name);
   }
 
   private async directoryExists(): Promise<boolean> {
     try {
-      if (!(await lstat(this.directory)).isDirectory()) throw new TransferError("storage");
+      if (!(await lstat(/*turbopackIgnore: true*/ this.directory)).isDirectory()) throw new TransferError("storage");
       return true;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
@@ -160,6 +162,7 @@ export class ModelDownloadService {
   async remove(model: ModelArtifact, options: {
     isSelected?: () => boolean;
     confirm?: boolean;
+    beforeRemove?: () => Promise<void>;
   } = {}): Promise<"removed" | "confirmation-required" | "busy"> {
     const path = this.pathFor(model);
     if (this.removing.has(path)) return "busy";
@@ -168,9 +171,10 @@ export class ModelDownloadService {
     try {
       await this.pause(model);
       if (!options.confirm && options.isSelected?.()) return "confirmation-required";
+      await options.beforeRemove?.();
       if (await this.directoryExists()) {
-        await rm(`${path}.part`, { force: true });
-        await rm(path, { force: true });
+        await rm(/*turbopackIgnore: true*/ `${path}.part`, { force: true });
+        await rm(/*turbopackIgnore: true*/ path, { force: true });
       }
       this.verified.delete(path);
       this.errors.delete(path);
@@ -221,13 +225,13 @@ export class ModelDownloadService {
     const { path, transport } = job;
     const partial = `${path}.part`;
     try {
-      await mkdir(this.directory, { recursive: true, mode: 0o700 });
+      await mkdir(/*turbopackIgnore: true*/ this.directory, { recursive: true, mode: 0o700 });
       if (!await this.directoryExists()) throw new TransferError("storage");
       if (await fileStats(path)) {
         job.status = { state: "checking", bytes: model.bytes };
         if (await this.verifyInstalled(model, path, false, transport.signal)) return;
         transport.signal.throwIfAborted();
-        await rm(path);
+        await rm(/*turbopackIgnore: true*/ path);
       }
       const stored = Number((await fileStats(partial))?.size ?? 0);
       const offset = stored <= model.bytes ? stored : 0;
@@ -241,7 +245,7 @@ export class ModelDownloadService {
       const verified = await verifyFile(partial, model, transport.signal);
       if (!verified) throw new TransferError("integrity");
       transport.signal.throwIfAborted();
-      await rename(partial, path);
+      await rename(/*turbopackIgnore: true*/ partial, path);
       const installed = await fileStats(path);
       if (installed && installed.ino === verified.ino && installed.dev === verified.dev &&
           installed.size === verified.size && installed.mtimeNs === verified.mtimeNs) {
@@ -257,7 +261,7 @@ export class ModelDownloadService {
       }
       if (code === "integrity") {
         try {
-          await rm(partial, { force: true });
+          await rm(/*turbopackIgnore: true*/ partial, { force: true });
         } catch {
           code = "storage";
         }
@@ -308,7 +312,7 @@ export class ModelDownloadService {
       if (!validLength(response, model.bytes - offset)) throw new TransferError("integrity");
       clearTimeout(timer);
       signal.throwIfAborted();
-      const file = await open(partial, WRITE_FILE | (offset > 0 ? constants.O_APPEND : constants.O_TRUNC), 0o600);
+      const file = await open(/*turbopackIgnore: true*/ partial, WRITE_FILE | (offset > 0 ? constants.O_APPEND : constants.O_TRUNC), 0o600);
       const reader = response.body.getReader();
       try {
         if ((await file.stat()).size !== offset) throw new TransferError("storage");

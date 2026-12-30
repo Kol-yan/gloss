@@ -8,6 +8,7 @@ import { type TextRoute } from "../models/access";
 import { chatWithRoute, type ModelCallReservationContext } from "../models/dispatch";
 import { LocalModelError, ModelHttpError, ModelOutputError, ModelProviderPausedError, ModelTimeoutError } from "../models/errors";
 import { LOCAL_MODEL_TIMEOUT_MS, LOCAL_PROVIDER, localProblemOf } from "../models/local-model";
+import { BUILTIN_PROVIDER } from "../models/builtin/catalog";
 import {
   LOCAL_PROOFREAD_MAX_CHARS, localProofreadMessages, localProofreadOutputLimit,
 } from "../models/local-proofread-request";
@@ -36,7 +37,8 @@ export function rememberLegacyLocalProofread(route: TextRoute): void {
 }
 
 export function canTryLocalProofread(route: TextRoute, misses: readonly string[]): boolean {
-  return route.provider === LOCAL_PROVIDER && Boolean(route.baseUrl)
+  return (route.provider === LOCAL_PROVIDER || route.provider === BUILTIN_PROVIDER) &&
+    (route.provider === BUILTIN_PROVIDER || Boolean(route.baseUrl))
     && (legacyUntil.get(routeKey(route)) ?? 0) <= Date.now()
     && misses.every((text) => text.length <= LOCAL_PROOFREAD_MAX_CHARS);
 }
