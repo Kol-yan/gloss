@@ -76,7 +76,7 @@ export function Landing({ opensEditor = false }: { opensEditor?: boolean }) {
             <Link href="/install#mac" className={buttonClasses("primary", "md")}>Get gloss for Mac</Link>
             <a href="#tools" className={buttonClasses("quiet", "md", "landing-scroll")}>All downloads</a>
           </div>
-          <p className="landing-quiet">Free grammar checks on your device · Open source · Your own AI key for suggestions, dictation and practice</p>
+          <p className="landing-quiet">Free grammar checks on your device · Open source · Your own AI key, or a local model for suggestions and practice</p>
         </div>
         <HeroLoop />
       </section>

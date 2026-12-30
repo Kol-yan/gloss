@@ -60,7 +60,7 @@ export default function PrivacyPage() {
             gives it the text you selected. To read a selection or paste a fix, the app may use the clipboard for a moment
             and then puts your previous clipboard back.</li>
           <li>AI checks go straight to the provider you set up, with your own key and only the text or audio they need. Keys
-            are kept in the macOS Keychain.</li>
+            are kept in the macOS Keychain. With a local model the text goes to the address of that model instead.</li>
           <li>Each provider has its own rules for keeping text. The window where you add its key says what the provider
             states and links to its policy. For OpenRouter you can ask for services that do not store your text; some
             may still keep text flagged as unsafe.</li>
@@ -92,8 +92,8 @@ export default function PrivacyPage() {
             characters). The app can save both and ask an AI model for a meaning. A sentence that looks like it has a key
             or a card number is left out.</li>
           <li><strong>Apply</strong> and <strong>Dismiss</strong> on an AI suggestion send your choice.</li>
-          <li><strong>Check with gloss</strong> puts the selected text in the address of a new tab, so your browser
-            history may keep it.</li>
+          <li><strong>Check with gloss</strong> opens the editor of the Mac app, or of the address you set under
+            Advanced, with the selected text in the address of the new tab. Your browser history may keep it.</li>
           <li>Skipped fields: those whose name, id, aria-label, placeholder or label marks a password, token, secret, API key,
             one-time or verification code, card number, CVV, IBAN, SSN or PIN; search boxes and fields for a number, a link
             or an address; fields with an autocomplete hint other than on or off, such as names and emails; read-only and
@@ -109,7 +109,7 @@ export default function PrivacyPage() {
         <p>Its engine stores this on your Mac.</p>
         <List>
           <li>For each check: a hash and the length of the text, the model, the time and cost, whether it came from the
-            website, the extension or the Mac app, and each suggestion with your choice.</li>
+            editor, the extension or the Mac app, and each suggestion with your choice.</li>
           <li>The readable text of a suggestion is erased after 24 hours. Results for checked sentences are kept encrypted until
             you choose Forget my texts, so that they need not be sent again.</li>
           <li>With dictation history on, the Mac app keeps the original and inserted text and the editing level until you

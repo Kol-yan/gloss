@@ -26,6 +26,8 @@ describe("install page", () => {
     const mac = html.slice(html.indexOf('id="mac"'), html.indexOf('id="extension"'));
     expect(mac).toContain('href="/download/mac"');
     expect(mac).toContain(`macOS ${MACOS_MINIMUM} or later, Apple silicon`);
+    // The button has another name on older systems; the help page says the same.
+    expect(mac).toContain("<strong>Done</strong> (<strong>Cancel</strong> on macOS 13 and 14)");
     expect(mac).toContain("System Settings \u2192 Privacy &amp; Security and choose <strong class=\"whitespace-nowrap\">Open Anyway</strong> at the bottom");
   });
 

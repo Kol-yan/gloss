@@ -63,7 +63,7 @@ describe("landing", () => {
   it("carries the approved copy, the product stage with a poster and the learning heading", () => {
     const html = renderToStaticMarkup(createElement(Landing));
     expect(html).toContain("turns words from your own writing into practice.");
-    expect(html).toContain("Free grammar checks on your device · Open source · Your own AI key for suggestions, dictation and practice");
+    expect(html).toContain("Free grammar checks on your device · Open source · Your own AI key, or a local model for suggestions and practice");
     expect(html).toContain("Turn the words you know into words you use.");
     expect(html).toContain("For everyone who writes in English.");
     expect(html).toContain('href="/install"');

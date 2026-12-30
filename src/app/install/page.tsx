@@ -29,7 +29,7 @@ export default function InstallPage() {
         <a href="/download/mac" className={buttonClasses("primary")}>Download for Mac</a>
         <p className="text-ink-muted">macOS {MACOS_MINIMUM} or later, Apple silicon</p>
         <p>
-          macOS blocks the first launch. Choose <strong>Done</strong>, then go to System Settings → Privacy &amp; Security and choose <strong className="whitespace-nowrap">Open Anyway</strong> at the bottom.
+          macOS blocks the first launch. Choose <strong>Done</strong> (<strong>Cancel</strong> on macOS 13 and 14), then go to System Settings → Privacy &amp; Security and choose <strong className="whitespace-nowrap">Open Anyway</strong> at the bottom.
         </p>
       </Section>
 

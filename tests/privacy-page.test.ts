@@ -22,7 +22,9 @@ describe("privacy page", () => {
     expect(html.replace(/\s+/gu, " ")).toContain("kept encrypted until you choose Forget my texts");
     expect(html.replace(/\s+/gu, " ")).toContain("It excludes checked text, sentences you corrected, dictation transcripts and your keys.");
     expect(html.replace(/\s+/gu, " ")).toContain("original and inserted text and the editing level until you delete them");
-    expect(html).toContain("whether it came from the website, the extension or the Mac app");
+    expect(html).toContain("whether it came from the editor, the extension or the Mac app");
+    expect(html.replace(/\s+/gu, " ")).toContain("With a local model the text goes to the address of that model instead.");
+    expect(html.replace(/\s+/gu, " ")).toContain("opens the editor of the Mac app, or of the address you set under Advanced");
     expect(html).toContain("The engine does not save that.");
     expect(html).toContain("surrounding sentence (up to 200 characters)");
     expect(html.replace(/\s+/gu, " ")).toContain("Without the app the extension sends nothing");
