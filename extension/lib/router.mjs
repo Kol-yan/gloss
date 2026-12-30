@@ -1556,6 +1556,14 @@ export function createRouter({
         if (!isCurrent(identity) || epochFor(identity) !== epoch) return stale();
         return result?.error === "texts_forgotten" ? forgotten(identity, result) : result;
       }
+      case "warm-writing-model": {
+        if (!message.expectedIdentity) return { ok: false, error: "invalid" };
+        const identity = await currentIdentity(message.expectedIdentity, sender, true);
+        if (!identity.ok) return identity;
+        if (identity.localDesktop !== true || message.knownEpoch !== epochFor(identity)) return stale();
+        const result = await api.warmWritingModel(requestContext(identity, sender, true));
+        return isCurrent(identity) && message.knownEpoch === epochFor(identity) ? result : stale();
+      }
       case "decide":
         return decide(message, sender);
       case "forget-texts":

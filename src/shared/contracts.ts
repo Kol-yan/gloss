@@ -1345,7 +1345,11 @@ export const MetaResponse = z.object({
 });
 export type MetaResponse = z.infer<typeof MetaResponse>;
 
+export const BuiltinIdleMinutes = z.union([z.literal(5), z.literal(15), z.literal(60), z.literal("never")]);
+export type BuiltinIdleMinutes = z.infer<typeof BuiltinIdleMinutes>;
+
 export const BuiltinModelAction = z.discriminatedUnion("action", [
+  z.object({ action: z.literal("set-idle"), idleMinutes: BuiltinIdleMinutes }).strict(),
   z.object({ action: z.literal("download"), modelId: z.string().min(1).max(64) }).strict(),
   z.object({ action: z.literal("pause"), modelId: z.string().min(1).max(64) }).strict(),
   z.object({ action: z.literal("delete"), modelId: z.string().min(1).max(64), confirm: z.boolean().optional() }).strict(),

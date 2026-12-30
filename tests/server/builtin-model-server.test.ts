@@ -1,14 +1,16 @@
 import { mkdtemp, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { PassThrough } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { BUILTIN_MODELS } from "@/server/models/builtin/catalog";
 import { launchBuiltinProcess, type BuiltinConnection } from "@/server/models/builtin/process";
 import { BuiltinModelServer } from "@/server/models/builtin/server";
+import { readBuiltinPressure } from "@/server/models/builtin/pressure";
 
 const [qwen, gemma] = BUILTIN_MODELS;
 
-function fixture() {
+function fixture(options: Partial<ConstructorParameters<typeof BuiltinModelServer>[0]> = {}) {
   const children: Array<{ die(): void; stop: ReturnType<typeof vi.fn>; signal: AbortSignal }> = [];
   const verifiedPath = vi.fn(async () => "/verified.gguf" as string | null);
   const healthy = vi.fn<(connection: BuiltinConnection, signal: AbortSignal) => Promise<boolean>>(async () => true);
@@ -32,6 +34,7 @@ function fixture() {
   const server = new BuiltinModelServer({
     launch, verifiedPath, healthy, healthIntervalMs: 10_000, startupTimeoutMs: 1_000,
     now: () => Date.now(),
+    ...options,
   });
   const call = () => server.use(qwen, async ({ apiKey }) => apiKey);
   return { server, children, launch, verifiedPath, healthy, call };
@@ -154,6 +157,110 @@ describe("owned built-in model process", () => {
     await vi.advanceTimersByTimeAsync(10 * 60_000);
     children[2].die();
     expect(await call()).toBe("4");
+    await server.stop(qwen.id);
+  });
+
+  it.each([5, 15, 60] as const)("sleeps after %i idle minutes and wakes for the next check", async (idleMinutes) => {
+    vi.useFakeTimers();
+    const { server, call, children, launch } = fixture({ idleMinutes });
+    expect(launch).not.toHaveBeenCalled();
+    expect(await server.warm(qwen, new AbortController().signal)).toBe(true);
+    expect(await call()).toBe("1");
+    await vi.advanceTimersByTimeAsync(idleMinutes * 60_000 - 1);
+    expect(children[0].stop).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(children[0].stop).toHaveBeenCalledOnce();
+    expect(await call()).toBe("2");
+    await server.stop(qwen.id);
+  });
+
+  it("applies a shorter saved delay to an already idle process", async () => {
+    vi.useFakeTimers();
+    const { server, call, children } = fixture({ idleMinutes: "never" });
+    await call();
+    await vi.advanceTimersByTimeAsync(61 * 60_000);
+    expect(children[0].signal.aborted).toBe(false);
+    server.setIdleMinutes(5);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(children[0].signal.aborted).toBe(true);
+  });
+
+  it("reads the system pipe and lets recovering memory cancel a warning", async () => {
+    vi.useFakeTimers();
+    const { server, call, children } = fixture({ idleMinutes: "never" });
+    const pipe = new PassThrough();
+    readBuiltinPressure(pipe, (pressure) => server.setMemoryPressure(pressure));
+    await call();
+    pipe.write("memory-pressure warn");
+    pipe.write("ing\n");
+    await vi.advanceTimersByTimeAsync(59_999);
+    expect(children[0].signal.aborted).toBe(false);
+    pipe.write("memory-pressure normal\nunknown\n");
+    await vi.advanceTimersByTimeAsync(1);
+    expect(children[0].signal.aborted).toBe(false);
+    pipe.end("memory-pressure warning\n");
+    await vi.advanceTimersByTimeAsync(1);
+    expect(children[0].signal.aborted).toBe(true);
+  });
+
+  it("starts the critical countdown after the last check finishes", async () => {
+    vi.useFakeTimers();
+    const { server, call, children } = fixture();
+    await call();
+    const holds = [Promise.withResolvers<string>(), Promise.withResolvers<string>()];
+    const checks = holds.map((hold) => server.use(qwen, () => hold.promise));
+    await vi.advanceTimersByTimeAsync(0);
+    server.setMemoryPressure("critical");
+    await expect(server.stop(qwen.id)).rejects.toMatchObject({ reason: "busy" });
+    await vi.advanceTimersByTimeAsync(20_000);
+    holds[0].resolve("first");
+    await checks[0];
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(children[0].signal.aborted).toBe(false);
+    holds[1].resolve("latest");
+    await expect(checks[1]).resolves.toBe("latest");
+    await vi.advanceTimersByTimeAsync(9_999);
+    expect(children[0].signal.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(children[0].signal.aborted).toBe(true);
+    expect(await call()).toBe("2");
+    await server.stop(qwen.id);
+  });
+
+  it("keeps the shared load when the first text-free wait disconnects", async () => {
+    const { server, verifiedPath, launch, call } = fixture();
+    const verification = Promise.withResolvers<string>();
+    verifiedPath.mockReturnValueOnce(verification.promise);
+    const first = new AbortController();
+    const waiting = server.warm(qwen, first.signal);
+    const cancelled = expect(waiting).rejects.toMatchObject({ name: "AbortError" });
+    await vi.waitFor(() => expect(verifiedPath).toHaveBeenCalledOnce());
+    first.abort();
+    await cancelled;
+    const second = server.warm(qwen, new AbortController().signal);
+    verification.resolve("/verified.gguf");
+    await expect(second).resolves.toBe(true);
+    expect(await call()).toBe("1");
+    expect(launch).toHaveBeenCalledOnce();
+    await server.stop(qwen.id);
+  });
+
+  it("runs the first measurement after the waiting check and at most once for a load", async () => {
+    vi.useFakeTimers();
+    const measurement = vi.fn(async () => {});
+    const { server, call } = fixture({ measure: measurement });
+    const check = Promise.withResolvers<void>();
+    await server.warm(qwen, new AbortController().signal);
+    const held = server.use(qwen, () => check.promise);
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(measurement).not.toHaveBeenCalled();
+    check.resolve();
+    await held;
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(measurement).toHaveBeenCalledExactlyOnceWith(qwen, expect.any(AbortSignal));
+    await call();
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(measurement).toHaveBeenCalledOnce();
     await server.stop(qwen.id);
   });
 });

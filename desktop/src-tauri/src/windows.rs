@@ -2521,7 +2521,7 @@ mod window_permission_tests {
     ];
 
     /// Keys, learning data and preferences: the settings window's alone.
-    const SETTINGS_ONLY: [&str; 21] = [
+    const SETTINGS_ONLY: [&str; 22] = [
         "set_check_for_updates",
         "ai_settings_request",
         "open_key_page",
@@ -2540,6 +2540,7 @@ mod window_permission_tests {
         "suspend_shortcuts",
         "resume_shortcuts",
         "proofread_auto_check",
+        "warm_writing_model",
         "complete_auto_check",
         "report_local_check",
         "copy_practice_signin_link",

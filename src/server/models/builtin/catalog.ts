@@ -4,6 +4,7 @@ const GIB = 1024 ** 3;
 const QWEN_ID = "qwen3.5-4b";
 const GEMMA_ID = "gemma-4-e2b";
 const MINIMUM_MACOS = { major: 13, minor: 5 };
+const MEMORY_WARNING_FRACTION = 0.45;
 
 export const BUILTIN_PROVIDER = "builtin";
 
@@ -95,7 +96,7 @@ export interface BuiltinModelRecommendationResult {
   supported: boolean;
   recommendedId: BuiltinModelId | null;
   models: BuiltinModelRecommendation[];
-  idleMinutes: number;
+  idleMinutes: 5 | 15;
 }
 
 function supportsMacOS(version: string): boolean {
@@ -109,7 +110,7 @@ function supportsMacOS(version: string): boolean {
 function availableForUse(
   model: (typeof BUILTIN_MODELS)[number],
   state: LocalBuiltinModelState | undefined,
-  freeDiskBytes: number,
+  machine: BuiltinMachine,
 ): BuiltinModelRecommendation {
   const installed = state?.installed === true;
   const storedBytes = state?.downloadedBytes ?? 0;
@@ -118,11 +119,15 @@ function availableForUse(
   const remainingBytes = model.bytes - downloadedBytes;
   const requiredDiskBytes = installed || remainingBytes === 0 ? 0 : remainingBytes + MODEL_DISK_RESERVE_BYTES;
   const medianMs = state?.medianMs;
-  const slowHere = typeof medianMs === "number" && Number.isFinite(medianMs) && medianMs > 1500;
+  const slowHere = typeof medianMs === "number" && Number.isFinite(medianMs) && medianMs > 1500 &&
+    BUILTIN_MODELS.some((other) => other.memoryBytes < model.memoryBytes);
+  const warn = model.memoryBytes > machine.memoryBytes * MEMORY_WARNING_FRACTION ||
+    (model.id === QWEN_ID && machine.memoryBytes <= 8 * GIB);
 
   return {
     id: model.id,
-    canDownload: installed || freeDiskBytes >= requiredDiskBytes,
+    canDownload: installed || machine.freeDiskBytes >= requiredDiskBytes,
+    ...(warn ? { warning: "May slow down this Mac" } : {}),
     ...(slowHere ? { slowHere: true } : {}),
     requiredDiskBytes,
   };
@@ -136,11 +141,8 @@ export function recommendBuiltinModels(
   const supported = machine.platform === "darwin" && machine.arch === "arm64" && supportsMacOS(machine.macOSVersion);
   if (!supported) return { supported: false, recommendedId: null, models: [], idleMinutes };
 
-  const qwenStatus = availableForUse(QWEN_MODEL, local[QWEN_ID], machine.freeDiskBytes);
-  const gemmaStatus = availableForUse(GEMMA_MODEL, local[GEMMA_ID], machine.freeDiskBytes);
-  const qwen = machine.memoryBytes <= 8 * GIB
-    ? { ...qwenStatus, warning: "May slow down this Mac" }
-    : qwenStatus;
+  const qwen = availableForUse(QWEN_MODEL, local[QWEN_ID], machine);
+  const gemmaStatus = availableForUse(GEMMA_MODEL, local[GEMMA_ID], machine);
   const models: BuiltinModelRecommendation[] = [qwen, gemmaStatus];
   const preferredId: BuiltinModelId = machine.memoryBytes >= 24 * GIB ? QWEN_ID : GEMMA_ID;
   const preferred = preferredId === QWEN_ID ? qwen : gemmaStatus;
@@ -154,7 +156,7 @@ export function recommendBuiltinModels(
     recommendedId = GEMMA_ID;
   } else {
     const qwenInstalled = local[QWEN_ID]?.installed === true;
-    if (preferredId === GEMMA_ID && qwenStatus.canDownload && qwenInstalled) recommendedId = QWEN_ID;
+    if (preferredId === GEMMA_ID && qwen.canDownload && qwenInstalled) recommendedId = QWEN_ID;
   }
 
   return { supported: true, recommendedId, models, idleMinutes };

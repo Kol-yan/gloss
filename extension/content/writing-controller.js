@@ -84,6 +84,7 @@
   let statusRequest = 0;
   let identity = null;
   let identityFresh = false;
+  let localDesktop = false;
   // The account before a status answer that failed, until the next answer.
   let interruptedIdentity = null;
   let pointer = null;
@@ -446,6 +447,8 @@
       settledTimers: new Set(),
       composing: null,
       pendingInput: null,
+      warmingModel: false,
+      warmedAt: -Infinity,
       pendingApply: null,
       applying: false,
       fixingAll: false,
@@ -753,12 +756,34 @@
       state.explicitCheck = false;
       return;
     }
+    warmWritingModel(state);
     const now = Date.now();
     const wait = Math.max(0, state.checkDue - now, checkPausedUntil - now);
     state.checkTimer = scheduleManaged(() => {
       state.checkTimer = 0;
       void runAutoCheck(state);
     }, wait, () => { state.checkTimer = 0; });
+  }
+
+  function warmWritingModel(state) {
+    if (!localDesktop || state.warmingModel || Date.now() - state.warmedAt < G.WRITING_MODEL_WARM_TTL_MS) return;
+    const expectedIdentity = { learnerId: identity.learnerId, origin: identity.origin };
+    const knownEpoch = textEpoch;
+    const current = () => active === state && fieldStillValid(state) && identityFresh &&
+      sameIdentity(identity, expectedIdentity) && textEpoch === knownEpoch;
+    state.warmingModel = true;
+    void G.waitForWritingModel(async () => {
+      const answer = await sender({ type: "warm-writing-model", expectedIdentity, knownEpoch });
+      return answer?.ok === true && answer.loading === true;
+    }, current).catch(() => undefined).finally(() => {
+      state.warmingModel = false;
+      if (current()) {
+        state.warmedAt = Date.now();
+        scheduleAutoCheck(state);
+      } else if (state === active && fieldStillValid(state)) {
+        scheduleAutoCheck(state);
+      }
+    });
   }
 
   function unknownIndices(value, count) {
@@ -850,7 +875,8 @@
   }
 
   async function runAutoCheck(state) {
-    if (flights.size >= MAX_CHECKS_IN_FLIGHT || state !== active || !identityFresh || !identity || !fieldStillValid(state)) return;
+    if (state.warmingModel || flights.size >= MAX_CHECKS_IN_FLIGHT || state !== active ||
+      !identityFresh || !identity || !fieldStillValid(state)) return;
     if (readCurrent(state, true)?.text !== state.text) return;
     const explicit = state.explicitCheck;
     const dueAtSend = state.checkDue;
@@ -1683,6 +1709,7 @@
     try { answer = await sender({ type: "status" }); } catch { answer = EMPTY(); }
     if (request !== statusRequest || enabledGeneration !== generation || !fieldStillValid(state)) return null;
     const observed = identityFrom(answer);
+    localDesktop = observed !== null && answer?.localDesktop === true;
     if (observed) {
       if (!sameIdentity(identity, observed)) clearPersonalState(observed);
       // The status answer carries the text epoch; a newer one drops every

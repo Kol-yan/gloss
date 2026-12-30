@@ -1080,6 +1080,26 @@ impl Client {
         self.proofread_request(session, text, None, meta).await
     }
 
+    #[cfg(target_os = "macos")]
+    pub async fn writing_model_loading(&self, session: &Session) -> ApiResult<bool> {
+        if !is_embedded_local_server(&session.server) {
+            return Ok(false);
+        }
+        #[derive(Deserialize)]
+        struct Readiness {
+            loading: bool,
+        }
+        let response = self
+            .http
+            .post(session.url("api/proofread/warm")?)
+            .header(COOKIE, session.cookie()?)
+            .timeout(Duration::from_secs(14))
+            .send()
+            .await
+            .map_err(|_| ApiError::Network)?;
+        Ok(parse::<Readiness>(response).await?.loading)
+    }
+
     pub async fn proofread_details(
         &self, session: &Session, original: &str, corrected: &str, epoch: u64,
     ) -> ApiResult<serde_json::Value> {

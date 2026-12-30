@@ -8,7 +8,13 @@ import { UnauthorizedError } from "@/server/errors";
 import { errorResponse, jsonError, jsonOk, requestBodyErrorResponse } from "@/server/http";
 import { BUILTIN_MODELS, BUILTIN_PROVIDER, recommendBuiltinModels } from "@/server/models/builtin/catalog";
 import { hasBuiltinRuntime } from "@/server/models/builtin/availability";
-import { BuiltinModelError, retryBuiltinModel, stopBuiltinModel } from "@/server/models/builtin/server";
+import {
+  BuiltinModelError,
+  reconcileBuiltinIdleMinutes,
+  retryBuiltinModel,
+  stopBuiltinModel,
+} from "@/server/models/builtin/server";
+import { readBuiltinIdleMinutes, readBuiltinMedianMs, writeBuiltinIdleMinutes } from "@/server/models/builtin/preferences";
 import { builtinModelMachine, builtinModelStore } from "@/server/models/builtin/store";
 import { ALL_MODEL_TASKS, choiceForTask, readModelPreferences, saveModelPreferences } from "@/server/models/settings";
 import { BuiltinModelAction, MODEL_DOWNLOAD_ERROR_MESSAGES, type ModelDownloadStatus } from "@/shared/contracts";
@@ -41,15 +47,16 @@ export async function GET(request: Request) {
     const learnerId = await embeddedLearnerId();
     const machine = await builtinModelMachine(config.databasePath);
     const support = recommendBuiltinModels(machine);
+    const idleMinutes = readBuiltinIdleMinutes(support.idleMinutes);
     if (!support.supported || !hasBuiltinRuntime()) {
-      return jsonOk({ ...support, supported: false, recommendedId: null, models: [] });
+      return jsonOk({ ...support, idleMinutes, supported: false, recommendedId: null, models: [] });
     }
     const store = builtinModelStore(config.databasePath);
     const statuses = await Promise.all(BUILTIN_MODELS.map((model) => store.status(model)));
     const local = Object.fromEntries(BUILTIN_MODELS.map((model, index) => {
       const status = statuses[index];
       const installed = status.state === "ready" || status.state === "unverified";
-      return [model.id, { installed, downloadedBytes: status.bytes }];
+      return [model.id, { installed, downloadedBytes: status.bytes, medianMs: readBuiltinMedianMs(model) }];
     }));
     const recommendation = recommendBuiltinModels(machine, local);
     const selected = selectedBuiltinModels(learnerId);
@@ -64,7 +71,7 @@ export async function GET(request: Request) {
       selected: selected.has(model.id),
       download: statusWithMessage(statuses[index]),
     }));
-    return jsonOk({ ...recommendation, models });
+    return jsonOk({ ...recommendation, idleMinutes, models });
   } catch (error) {
     return errorResponse(error);
   }
@@ -81,10 +88,15 @@ export async function POST(request: Request) {
     const parsed = BuiltinModelAction.safeParse(body);
     if (!parsed.success) return jsonError("invalid_request");
     const action = parsed.data;
-    const model = BUILTIN_MODELS.find(({ id }) => id === action.modelId);
-    if (!model) return jsonError("not_found");
     const machine = await builtinModelMachine(config.databasePath);
     if (!recommendBuiltinModels(machine).supported || !hasBuiltinRuntime()) return jsonError("not_found");
+    if (action.action === "set-idle") {
+      writeBuiltinIdleMinutes(action.idleMinutes);
+      reconcileBuiltinIdleMinutes(action.idleMinutes);
+      return jsonOk({ idleMinutes: action.idleMinutes });
+    }
+    const model = BUILTIN_MODELS.find(({ id }) => id === action.modelId);
+    if (!model) return jsonError("not_found");
     const store = builtinModelStore(config.databasePath);
 
     if (action.action === "select") {
@@ -116,7 +128,9 @@ export async function POST(request: Request) {
         confirm: action.confirm,
         isSelected: () => selectedBuiltinModels(learnerId).has(model.id),
         beforeRemove: () => stopBuiltinModel(model.id),
-      }).catch(() => "storage-error" as const);
+      }).catch((error: unknown) => error instanceof BuiltinModelError && error.reason === "busy"
+        ? "busy" as const
+        : "storage-error" as const);
       if (result === "storage-error") return jsonError("internal", 500, MODEL_DOWNLOAD_ERROR_MESSAGES.storage);
       if (result === "busy") return jsonError("conflict");
       if (result === "confirmation-required") {

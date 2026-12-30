@@ -10,6 +10,7 @@ import { AdviceCheck } from "../../src/shared/writing/advice-check";
 import {
   CHECK_BATCH_MAX_TEXT_LENGTH,
   MAX_CHECKS_IN_FLIGHT,
+  WRITING_MODEL_WARM_TTL_MS,
   SentenceCheckSession,
   buildCheckRows,
   firstPause,
@@ -19,6 +20,7 @@ import {
   nextPause,
   sentenceReady,
   sentencesGone,
+  waitForWritingModel,
   type CheckBatch,
   type CheckRow,
   type CheckSuggestion,
@@ -650,6 +652,7 @@ export type AutomaticCheckDeps = {
   timers?: Partial<CheckTimers>;
   /** The learner's dictionary as gloss on this Mac has it; null when it did not answer. */
   readDictionary?: () => Promise<readonly string[] | null>;
+  modelLoading?: () => Promise<boolean>;
 };
 
 const browserTimers: CheckTimers = {
@@ -680,6 +683,8 @@ type Scope = {
   // written while it was out: its answer is moved through them, so a corrected
   // sentence needs no request of its own.
   flights: Set<Flight>;
+  warmingModel: boolean;
+  warmedAt: number;
   // Null when no paid model check is armed: focus and refocus never set it.
   dueAt: number | null;
   editedAt: number;
@@ -920,6 +925,8 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): {
       ticket: 0,
       attached: true,
       flights: new Set(),
+      warmingModel: false,
+      warmedAt: -Infinity,
       dueAt: null,
       editedAt: 0,
       caret: null,
@@ -1096,7 +1103,8 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): {
    * request on its way does not hold back the next sentence. `dueAt` stays set
    * while a request is out: its answer looks again for what is left to send. */
   function drain(target: Scope): void {
-    while (scope === target && target.attached && target.text !== null && target.dueAt !== null && flying < MAX_CHECKS_IN_FLIGHT) {
+    while (scope === target && target.attached && target.text !== null && target.dueAt !== null &&
+      !target.warmingModel && flying < MAX_CHECKS_IN_FLIGHT) {
       const now = timers.now();
       if (now < Math.max(target.dueAt, pausedUntil)) break;
       const text = target.text;
@@ -1208,6 +1216,19 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): {
     }, delay);
   }
 
+  function warmModel(target: Scope, text: string): void {
+    if (!deps.modelLoading || aiOff || target.warmingModel ||
+      timers.now() - target.warmedAt < WRITING_MODEL_WARM_TTL_MS || session.pending(text).length === 0) return;
+    const epoch = target.epoch;
+    const current = () => !disposed && scope === target && target.attached && target.epoch === epoch;
+    target.warmingModel = true;
+    void waitForWritingModel(deps.modelLoading, current).catch(() => undefined).finally(() => {
+      target.warmingModel = false;
+      target.warmedAt = timers.now();
+      if (!disposed && scope === target && target.attached) scheduleModel(target);
+    });
+  }
+
   function resetSession(next: number): void {
     if (generation === next) return;
     if (scope) {
@@ -1300,6 +1321,7 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): {
       memoryLookups.delete(target.token);
       target.editedAt = timers.now() - request.elapsedMs;
       target.dueAt = target.editedAt + firstPause(request.text, target.caret);
+      warmModel(target, request.text);
       scheduleModel(target);
     } else if (stillDue) {
       scheduleModel(target);

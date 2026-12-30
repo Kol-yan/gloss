@@ -1,4 +1,6 @@
+import { createHash } from "node:crypto";
 import { readdir, stat } from "node:fs/promises";
+import { cpus, totalmem } from "node:os";
 import { dirname } from "node:path";
 import { NextRequest } from "next/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -14,12 +16,14 @@ const runtime = vi.hoisted(() => ({
   available: true,
   retry: vi.fn(async (_id: string) => {}),
   stop: vi.fn(async (_id: string) => {}),
+  reconcile: vi.fn((_minutes: 5 | 15 | 60 | "never") => {}),
 }));
 
 vi.mock("@/server/models/builtin/availability", () => ({ hasBuiltinRuntime: () => runtime.available }));
 vi.mock("@/server/models/builtin/server", async (importOriginal) => ({
   ...await importOriginal<typeof import("@/server/models/builtin/server")>(),
   retryBuiltinModel: runtime.retry,
+  reconcileBuiltinIdleMinutes: runtime.reconcile,
   stopBuiltinModel: runtime.stop,
 }));
 
@@ -46,6 +50,14 @@ import { proxy } from "@/proxy";
 import { createEmbeddedLocalSession } from "@/server/auth/embedded-local-session";
 import { getConfig } from "@/server/config";
 import { backUpDatabase } from "@/server/db/backup";
+import { getDb } from "@/server/db";
+import { BuiltinModelError } from "@/server/models/builtin/server";
+import {
+  readBuiltinIdleMinutes,
+  readBuiltinMedianMs,
+  writeBuiltinIdleMinutes,
+  writeBuiltinMedianMs,
+} from "@/server/models/builtin/preferences";
 import { builtinModelDirectory, builtinModelStore } from "@/server/models/builtin/store";
 import { BUILTIN_MODELS } from "@/server/models/builtin/catalog";
 import { defaultModelPreferences, readModelPreferences, saveModelPreferences } from "@/server/models/settings";
@@ -62,7 +74,9 @@ beforeEach(async () => {
   machine.arch = "arm64";
   runtime.available = true;
   runtime.retry.mockClear();
+  runtime.reconcile.mockClear();
   runtime.stop.mockClear();
+  getDb().prepare("DELETE FROM settings WHERE key = 'builtin_idle_minutes' OR key LIKE 'builtin_median_ms_%'").run();
   await builtinModelStore().remove(model);
 });
 afterEach(() => vi.unstubAllEnvs());
@@ -94,7 +108,7 @@ async function download() {
 }
 
 describe("embedded model download route", () => {
-  it.each(["download", "pause", "delete", "select", "retry"])("refuses a cross-site or extension %s before touching the store", async (action) => {
+  it.each(["download", "pause", "delete", "select", "retry", "set-idle"])("refuses a cross-site or extension %s before touching the store", async (action) => {
     signIn();
     const senders: Record<string, string>[] = [
       { origin: "https://other.example", "sec-fetch-site": "cross-site" },
@@ -104,12 +118,16 @@ describe("embedded model download route", () => {
       { "x-forwarded-host": "other.example" },
     ];
     for (const headers of senders) {
-      const attempt = request({ action, modelId: model.id, ...(action === "delete" ? { confirm: true } : {}) }, headers);
+      const body = action === "set-idle"
+        ? { action, idleMinutes: 15 }
+        : { action, modelId: model.id, ...(action === "delete" ? { confirm: true } : {}) };
+      const attempt = request(body, headers);
       expect(proxy(attempt)?.status).toBe(403);
       expect((await POST(attempt)).status).toBe(403);
     }
     expect(fetchMock).not.toHaveBeenCalled();
     expect(runtime.retry).not.toHaveBeenCalled();
+    expect(runtime.reconcile).not.toHaveBeenCalled();
     expect(runtime.stop).not.toHaveBeenCalled();
     expect(await builtinModelStore().status(model)).toEqual({ state: "missing", bytes: 0 });
   });
@@ -139,6 +157,75 @@ describe("embedded model download route", () => {
       expect((await deletion).status).toBe(200);
     }
     await expect(stat(verified!)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("keeps the model file when an active built-in check makes removal busy", async () => {
+    signIn();
+    await download();
+    const verified = await builtinModelStore().verifiedPath(model);
+    runtime.stop.mockRejectedValueOnce(new BuiltinModelError("busy"));
+
+    const response = await POST(request({ action: "delete", modelId: model.id, confirm: true }, { origin: base }));
+
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ error: { code: "conflict" } });
+    expect(await builtinModelStore().verifiedPath(model)).toBe(verified);
+    expect((await stat(verified!)).isFile()).toBe(true);
+  });
+
+  it.each([5, 15, 60, "never"] as const)("stores and reconciles the built-in idle setting %s", async (idleMinutes) => {
+    signIn();
+    const response = await POST(request({ action: "set-idle", idleMinutes }, { origin: base }));
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ idleMinutes });
+    expect(readBuiltinIdleMinutes(15)).toBe(idleMinutes);
+    expect(runtime.reconcile).toHaveBeenCalledExactlyOnceWith(idleMinutes);
+  });
+
+  it("rejects invalid idle values and model IDs on set-idle", async () => {
+    signIn();
+    expect((await POST(request({ action: "set-idle", idleMinutes: 30 }, { origin: base }))).status).toBe(400);
+    expect((await POST(request({ action: "set-idle", idleMinutes: 15, modelId: model.id }, { origin: base }))).status).toBe(400);
+    expect(runtime.reconcile).not.toHaveBeenCalled();
+  });
+
+  it("returns only local recommendation state from a local median", async () => {
+    const learner = signIn();
+    await download();
+    const select = await POST(request({ action: "select", modelId: model.id }, { origin: base }));
+    expect(select.status).toBe(200);
+    const first = await (await GET(request())).json();
+    expect(first.idleMinutes).toBe(15);
+    expect(first.recommendedId).toBe(model.id);
+    expect(first.models[0]).not.toHaveProperty("medianMs");
+    expect(first.models[0]).not.toHaveProperty("evidence");
+    expect(first.models[0]).not.toHaveProperty("runs");
+
+    writeBuiltinMedianMs(model, 10_000);
+    const configKey = createHash("sha256")
+      .update(JSON.stringify([cpus()[0]?.model ?? "unknown", totalmem()]))
+      .digest("hex");
+    const storedMedian = getDb().prepare(
+      "SELECT key FROM settings WHERE key LIKE 'builtin_median_ms_%'",
+    ).get();
+    expect(storedMedian?.key).toBe(`builtin_median_ms_${configKey}_${model.id}_${model.sha256}`);
+
+    const measured = await (await GET(request())).json();
+    const measuredModel = measured.models.find((entry: { id: string }) => entry.id === model.id);
+    expect(measuredModel).not.toHaveProperty("medianMs");
+    expect(measuredModel).toMatchObject({ slowHere: true, selected: true, download: { state: "ready" } });
+    expect(measured.recommendedId).toBe("gemma-4-e2b");
+    expect(readModelPreferences(learner).tasks.writing.primary).toEqual({ provider: "builtin", model: model.id });
+    expect(readBuiltinMedianMs({ ...model, sha256: "a".repeat(64) })).toBeUndefined();
+  });
+
+  it("returns the existing stored idle value on GET", async () => {
+    signIn();
+    writeBuiltinIdleMinutes("never");
+    const response = await GET(request());
+
+    expect((await response.json()).idleMinutes).toBe("never");
   });
 
   it("lets the embedded learner retry with a same-origin request", async () => {

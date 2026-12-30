@@ -29,6 +29,8 @@ mod island;
 mod learning_journal;
 mod logging;
 mod login_item;
+#[cfg(target_os = "macos")]
+mod memory_pressure;
 mod microphone_gate;
 mod platform;
 mod problem;
@@ -686,6 +688,8 @@ pub fn run() {
             commands::report_local_check,
             #[cfg(target_os = "macos")]
             commands::proofread_auto_check,
+            #[cfg(target_os = "macos")]
+            commands::warm_writing_model,
             #[cfg(target_os = "macos")]
             commands::check_memory_state,
             #[cfg(target_os = "macos")]

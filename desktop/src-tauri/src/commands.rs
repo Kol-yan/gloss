@@ -399,6 +399,17 @@ pub async fn proofread_auto_check(
     .await)
 }
 
+/// A text-free wait for the selected built-in writing model.
+#[cfg(target_os = "macos")]
+#[tauri::command]
+pub async fn warm_writing_model(state: tauri::State<'_, AppState>) -> Result<bool, ()> {
+    let Some(session) = state.session().filter(|session| session.owned) else {
+        return Ok(false);
+    };
+    Ok(state.client.writing_model_loading(&session).await.unwrap_or(false)
+        && crate::text_epoch::session_is_current(&state, &session))
+}
+
 /// "Forget my texts" for Mac settings. Without `operation_id` it clears the
 /// current cloud work first (in-flight automatic checks, session answers,
 /// automatic panel results), then asks the server to erase and bump the text

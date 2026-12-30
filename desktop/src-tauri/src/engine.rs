@@ -7,6 +7,8 @@
 //! later, move into a portable core.
 
 use crate::logging::{self, EngineOutputLog};
+#[cfg(target_os = "macos")]
+use crate::memory_pressure;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use ring::hmac;
@@ -271,13 +273,19 @@ impl EngineProcess {
     fn state(&self) -> ProcessState {
         let mut slot = self.slot();
         let Some(child) = slot.child.as_mut() else { return ProcessState::Gone };
+        #[cfg(target_os = "macos")]
+        let child_id = child.id();
         match child.try_wait() {
             Ok(None) => ProcessState::Running,
             Ok(Some(status)) => {
+                #[cfg(target_os = "macos")]
+                memory_pressure::detach_stdin(child_id);
                 slot.child = None;
                 ProcessState::Exited(status)
             }
             Err(_) => {
+                #[cfg(target_os = "macos")]
+                memory_pressure::detach_stdin(child_id);
                 slot.child = None;
                 ProcessState::Gone
             }
@@ -527,6 +535,20 @@ impl EmbeddedEngine {
             .cloned()
             .ok_or_else(|| EngineError::Log(io::Error::other("engine output log was not initialized")))?;
         let mut child = command.spawn().map_err(EngineError::Spawn)?;
+        if owns_model_runtime {
+            #[cfg(target_os = "macos")]
+            {
+                if memory_pressure::initialize() {
+                    if let Some(stdin) = child.stdin.as_ref() {
+                        if let Err(error) = memory_pressure::attach_stdin(child.id(), stdin) {
+                            log::warn!("[gloss] memory pressure channel unavailable: {error}");
+                        }
+                    }
+                } else {
+                    log::warn!("[gloss] memory pressure source unavailable");
+                }
+            }
+        }
         if let Some(stdout) = child.stdout.take() {
             let _ = logging::capture_engine_output(stdout, output_log.clone(), "stdout");
         }

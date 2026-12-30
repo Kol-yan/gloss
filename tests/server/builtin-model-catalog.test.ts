@@ -99,6 +99,17 @@ describe("built-in model catalog", () => {
     expect(result.idleMinutes).toBe(5);
   });
 
+  it("warns strictly above 45 percent without disabling download", () => {
+    const gemma = model("gemma-4-e2b");
+    const boundary = Math.ceil(gemma.memoryBytes / 0.45);
+    const at = recommendBuiltinModels({ ...BASE_MACHINE, memoryBytes: boundary });
+    const below = recommendBuiltinModels({ ...BASE_MACHINE, memoryBytes: boundary - 1 });
+    expect(status(at, gemma.id).warning).toBeUndefined();
+    expect(status(below, gemma.id)).toMatchObject({ canDownload: true, warning: "May slow down this Mac" });
+    expect(recommendBuiltinModels({ ...BASE_MACHINE, memoryBytes: 16 * GIB }).models.every((model) => !model.warning)).toBe(true);
+    expect(status(recommendBuiltinModels(BASE_MACHINE, { [gemma.id]: { medianMs: 2500 } }), gemma.id).slowHere).toBeUndefined();
+  });
+
   it("hides the catalog on Intel and macOS versions below 13.5", () => {
     for (const machine of [
       { ...BASE_MACHINE, arch: "x64" },

@@ -63,6 +63,7 @@ pub const APP_COMMANDS: &[&str] = &[
     "panel_preview",
     "panel_state",
     "proofread_auto_check",
+    "warm_writing_model",
     "refresh_account",
     "resume_shortcuts",
     "retry_dictation",

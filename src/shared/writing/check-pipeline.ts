@@ -38,6 +38,19 @@ export const MAX_CHECKS_IN_FLIGHT = 2;
 /** Sentences shorter than this are never sent to the model; local checks still run. */
 export const MIN_MODEL_WORDS = 3;
 
+// A load can outlive a field. Wait in short requests so the browser service
+// worker stays reachable, and consult the current field before asking again.
+export const WRITING_MODEL_WARM_TTL_MS = 5_000;
+const WRITING_MODEL_WARM_ATTEMPTS = 28;
+
+export async function waitForWritingModel(
+  isLoading: () => Promise<boolean>, isCurrent: () => boolean,
+): Promise<void> {
+  for (let attempt = 0; attempt < WRITING_MODEL_WARM_ATTEMPTS && isCurrent(); attempt++) {
+    if (!await isLoading()) return;
+  }
+}
+
 // The ending of a sentence as the conservative segmenter in text.ts sees it:
 // terminal punctuation with optional closing quotes or brackets after it.
 const TERMINAL_PUNCTUATION = /[.!?]+["')\]]*$/u;

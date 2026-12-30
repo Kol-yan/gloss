@@ -295,6 +295,14 @@ export function createApi({ fetch, resolveOrigin, randomId, version = "", platfo
       return result.ok ? { ok: true, details: result.data } : result;
     },
 
+    async warmWritingModel(context) {
+      if (!isLoopbackOrigin(context?.origin)) return { ok: false, error: "unavailable" };
+      const result = await call("/api/proofread/warm", {
+        method: "POST", timeoutMs: 14_000, context, learnerBound: true,
+      });
+      return result.ok ? { ok: true, loading: result.data?.loading === true } : result;
+    },
+
     async me(context) {
       // The version check leaves together with this request, once the access
       // checks have passed, so it does not delay the answer.
@@ -314,6 +322,7 @@ export function createApi({ fetch, resolveOrigin, randomId, version = "", platfo
         learnerId,
         origin: context?.origin ?? result.origin,
         aiEnabled: result.data.aiEnabled === true,
+        ...(result.data.localDesktop === true ? { localDesktop: true } : {}),
         byok: result.data.accessMode === "byok",
         ...(Number.isInteger(epoch) && epoch >= 0 ? { textEpoch: epoch } : {}),
         ...readRevisions(result.data),

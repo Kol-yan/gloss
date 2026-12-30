@@ -14,6 +14,7 @@ export const automaticCheck = startAutomaticCheck({
   createWorker: () =>
     new Worker(new URL("./local-checker.worker.ts", import.meta.url), { type: "module" }) as unknown as CheckWorker,
   readDictionary: () => aiApi.dictionary().then(({ words }) => words, () => null),
+  modelLoading: () => invoke<boolean>("warm_writing_model"),
 });
 
 // "Add to dictionary" on a card: the app saved the word and sends the new list.

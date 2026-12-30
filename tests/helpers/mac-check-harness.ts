@@ -14,6 +14,7 @@ export function macCheck(options: {
   lookupMs?: number;
   answer?: (asked: AskedCheck) => unknown;
   local?: (text: string) => Suggestion[];
+  modelLoading?: () => Promise<boolean>;
 } = {}) {
   const { answerMs = 2000, lookupMs = 50 } = options;
   const asked: AskedCheck[] = [];
@@ -29,6 +30,7 @@ export function macCheck(options: {
     return lastTimer;
   };
   const check = startAutomaticCheck({
+    modelLoading: options.modelLoading,
     createWorker: () => {
       const worker: CheckWorker = {
         postMessage: ({ id, text }) => queueMicrotask(() => worker.onmessage?.({ data: { id, suggestions: options.local?.(text) ?? [] } })),

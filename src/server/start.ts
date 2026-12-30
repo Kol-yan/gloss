@@ -1,4 +1,6 @@
 import { DatabaseBackupError, NewerDatabaseError } from "./db";
+import { readBuiltinPressure } from "./models/builtin/pressure";
+import { applyBuiltinMemoryPressure } from "./models/builtin/server";
 import { startTextStorage } from "./privacy/text-storage";
 
 // Exit codes the Mac app turns into a sentence (desktop/src-tauri/src/engine.rs).
@@ -20,7 +22,7 @@ export function startServer(): void {
     const quit = () => process.exit(0);
     process.stdin.once("end", quit);
     process.stdin.once("error", quit);
-    process.stdin.resume();
+    readBuiltinPressure(process.stdin, applyBuiltinMemoryPressure);
   }
   try {
     startTextStorage();
