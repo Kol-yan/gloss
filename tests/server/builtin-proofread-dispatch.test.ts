@@ -147,7 +147,7 @@ describe("saved builtin Writing proofread dispatch", () => {
     vi.stubEnv("GLOSSY_EMBEDDED_LOCAL_MODE", "false");
     vi.stubEnv("GLOSSY_PUBLIC_URL", "https://gloss.example");
 
-    const hosted = login("judge");
+    const hosted = login();
     saveModelPreferences(hosted.learner.id, preferences());
     const hostedAccess = resolveProviderAccess(hosted.learner.id, {
       provider: BUILTIN_PROVIDER, learnerId: hosted.learner.id,
