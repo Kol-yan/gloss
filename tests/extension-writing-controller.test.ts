@@ -1165,6 +1165,21 @@ describe("active writing controller", () => {
     }
   });
 
+  it("says why the model on this Mac does not answer, and opens its place in Settings", async () => {
+    const h = harness({ handler: (request) => request.type === "check"
+      ? { ok: false, error: "builtin_model_unavailable", reason: "Studio SSD is not connected." } : undefined });
+    const input = h.field("A typed sentence.");
+    await h.flush();
+    h.change(input, "A typed sentence changed.");
+    await h.advance(2500);
+    h.panel.openRail();
+    h.panel.tab("ai");
+    await h.flush();
+    await h.advance(16);
+    expect(h.panel.model?.statusLine).toMatchObject({ text: "Model not available",
+      reason: "Studio SSD is not connected. Spelling and basic grammar checks still work.", action: { label: "Open Models" } });
+  });
+
   it("keeps setup causes from the batch in the AI tab without displaying provider text", async () => {
     for (const [error, message] of [
       ["provider_key_missing", "AI is off"],

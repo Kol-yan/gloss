@@ -41,6 +41,8 @@ const FAMILIARITIES = new Set(["new", "known_unused", "used"]);
 //   no longer fit together; the code names which one to update.
 // - mac_unlinked: gloss for Mac runs, but this browser cannot connect to it.
 // - setup error codes: add, choose, or replace the configured model credentials.
+// - builtin_model_unavailable: the model on this Mac cannot answer; the reason
+//   says why.
 // - rate_limited, invalid, unavailable: try again later, or never for this input.
 export function errorFromResponse(status, body) {
   const code = body?.error?.code;
@@ -51,6 +53,7 @@ export function errorFromResponse(status, body) {
     case "ai_disabled": return "paused";
     case "provider_key_missing":
     case "model_not_selected":
+    case "builtin_model_unavailable":
     case "provider_key_rejected": return code;
     case "invalid_request": return "invalid";
     default: return status === 401 ? "signed_out" : "unavailable";
@@ -73,6 +76,12 @@ function providerPauseFromResponse(body) {
 function providerNameFromResponse(body) {
   const name = body?.error?.provider;
   return typeof name === "string" && name.length > 0 && name.length <= 40 ? name : null;
+}
+
+// Why the model on this Mac cannot answer. gloss writes the sentence itself.
+function modelReasonFromResponse(body) {
+  const message = body?.error?.message;
+  return typeof message === "string" && message.length > 0 && message.length <= 200 ? message : null;
 }
 
 const isText = (value) => typeof value === "string";
@@ -278,10 +287,11 @@ export function createApi({ fetch, resolveOrigin, randomId, version = "", platfo
       const error = errorFromResponse(response.status, json);
       const providerPause = error === "rate_limited" ? providerPauseFromResponse(json) : null;
       const provider = error === "provider_key_rejected" ? providerNameFromResponse(json) : null;
+      const reason = error === "builtin_model_unavailable" ? modelReasonFromResponse(json) : null;
       const epoch = Number.isSafeInteger(json?.error?.textEpoch) && json.error.textEpoch >= 0
         ? { textEpoch: json.error.textEpoch }
         : {};
-      return { ok: false, error, ...(providerPause ?? {}), ...(provider ? { provider } : {}), ...epoch };
+      return { ok: false, error, ...(providerPause ?? {}), ...(provider ? { provider } : {}), ...(reason ? { reason } : {}), ...epoch };
     }
     if (json === null || typeof json !== "object") return { ok: false, error: "unavailable" };
     return { ok: true, data: json, origin: target.origin };

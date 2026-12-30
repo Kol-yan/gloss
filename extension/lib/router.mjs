@@ -871,8 +871,10 @@ export function createRouter({
     }
     const provider = error === "provider_key_rejected" && typeof result?.provider === "string" && result.provider.length <= 40
       ? { provider: result.provider } : {};
+    const reason = error === "builtin_model_unavailable" && typeof result?.reason === "string" && result.reason.length <= 200
+      ? { reason: result.reason } : {};
     const epoch = Number.isInteger(result?.textEpoch) && result.textEpoch >= 0 ? { textEpoch: result.textEpoch } : {};
-    return { ok: false, error, notice: notice(error), ...(providerPause ?? {}), ...provider, ...epoch };
+    return { ok: false, error, notice: notice(error), ...(providerPause ?? {}), ...provider, ...reason, ...epoch };
   }
 
   function takeCloudSlot() {

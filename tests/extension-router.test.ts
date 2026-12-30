@@ -66,6 +66,13 @@ describe("extension API client", () => {
     expect(await other.api.check("A sentence to check.")).toEqual({ ok: false, error: "provider_key_missing" });
   });
 
+  it("keeps the reason of the model on this Mac, and only a short one", async () => {
+    const away = (message: unknown) => setup(json({ error: { code: "builtin_model_unavailable", message } }, 503)).api.check("A sentence to check.");
+    expect(await away("Studio SSD is not connected.")).toEqual({ ok: false, error: "builtin_model_unavailable", reason: "Studio SSD is not connected." });
+    expect(await away("x".repeat(201))).toEqual({ ok: false, error: "builtin_model_unavailable" });
+    expect(await away({ text: "x" })).toEqual({ ok: false, error: "builtin_model_unavailable" });
+  });
+
   it("keeps validated pause details from a task rate limit", async () => {
     const retryAt = Date.UTC(2026, 10, 4, 12, 1);
     const { api } = setup(json({ error: {

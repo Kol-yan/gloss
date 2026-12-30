@@ -16,6 +16,7 @@ import {
   MAC_APP_GENERAL_URL,
   MAC_APP_PROVIDERS_URL,
   MAC_APP_WRITING_FALLBACK_URL,
+  MAC_APP_WRITING_MODELS_URL,
   macAppResponding,
   macAppWithoutLink,
   resolveSettingsTarget,
@@ -312,7 +313,7 @@ async function closeLaunchTab(tab) {
 }
 
 async function openSettings(target = "settings") {
-  const appUrl = { fallback: MAC_APP_WRITING_FALLBACK_URL, mac: MAC_APP_GENERAL_URL }[target] ?? MAC_APP_PROVIDERS_URL;
+  const appUrl = { fallback: MAC_APP_WRITING_FALLBACK_URL, "writing-models": MAC_APP_WRITING_MODELS_URL, mac: MAC_APP_GENERAL_URL }[target] ?? MAC_APP_PROVIDERS_URL;
   const appWasRunning = await macAppResponding();
   let handoffTab;
   try {
@@ -489,6 +490,7 @@ async function respond(message, sender) {
     if (message.target === "options") await showOptions();
     else if (message.target === "settings") await openSettings();
     else if (message.target === "fallback") await openSettings("fallback");
+    else if (message.target === "writing-models") await openSettings("writing-models");
     else if (message.target === "mac") await openSettings("mac");
     else if (message.target === "get-mac") await ext.tabs.create({ url: MAC_APP_DOWNLOAD_URL });
     else if (message.target === "app") await openApp("/");

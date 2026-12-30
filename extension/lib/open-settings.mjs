@@ -7,6 +7,8 @@ export const MAC_APP_PROVIDERS_URL = "gloss://settings/providers";
 // Providers. The extension only pauses writing checks, so it always targets
 // the Writing tab; other tasks keep their own surfaces.
 export const MAC_APP_WRITING_FALLBACK_URL = "gloss://settings/models-writing-fallback";
+// Where the model on this Mac says what it needs.
+export const MAC_APP_WRITING_MODELS_URL = "gloss://settings/models-writing";
 // "Open gloss" on the extension settings page only starts the app.
 export const MAC_APP_GENERAL_URL = "gloss://settings/general";
 export const MAC_APP_PRESENCE_URL = "http://127.0.0.1:47931/";

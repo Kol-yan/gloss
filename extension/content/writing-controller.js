@@ -71,6 +71,7 @@
   const SETUP_ERROR_MESSAGES = Object.freeze({
     provider_key_missing: "Add the provider key in gloss Settings, Providers.",
     model_not_selected: "Choose a model in gloss Settings, Models.",
+    builtin_model_unavailable: "The model on this Mac is not available. Open gloss Settings, Models.",
     provider_key_rejected: "Check the provider key in gloss Settings, Providers.",
   });
   let sender = async () => EMPTY();
@@ -408,6 +409,7 @@
       providerPause: null,
       aiSetupFailure: null,
       aiSetupProvider: null,
+      aiSetupReason: null,
       problemDot: false,
       learningGeneration: 0,
       evidenceTried: new Set(),
@@ -980,6 +982,7 @@
         }
         state.aiSetupFailure = setupFailureMessage(error) ? error : null;
         state.aiSetupProvider = typeof answer?.provider === "string" ? answer.provider : null;
+        state.aiSetupReason = typeof answer?.reason === "string" ? answer.reason : null;
         scheduleAutoCheck(active);
       }
     }
@@ -1856,6 +1859,7 @@
       if (code === "provider_key_rejected") problemLine({ kind: "key_rejected", provider: state.aiSetupProvider }, null, "settings");
       else if (code === "provider_key_missing") problemLine({ kind: "key_missing" }, null, "settings");
       else if (code === "model_not_selected") problemLine({ kind: "no_model" }, null, "settings");
+      else if (code === "builtin_model_unavailable") problemLine({ kind: "mac_model", reason: state.aiSetupReason ?? "" }, null, "writing-models");
     };
     // Why AI does not answer now; true when there is such a line.
     const aiProblem = () => {

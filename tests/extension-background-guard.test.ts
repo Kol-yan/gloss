@@ -118,6 +118,8 @@ describe("extension background guarded operations", () => {
     mocks.create.mockResolvedValue({ id: 21 });
     expect(await send({ type: "open", target: "fallback" }, own)).toEqual({ ok: true });
     expect(mocks.create).toHaveBeenCalledWith({ url: "gloss://settings/models-writing-fallback" });
+    expect(await send({ type: "open", target: "writing-models" }, own)).toEqual({ ok: true });
+    expect(mocks.create).toHaveBeenLastCalledWith({ url: "gloss://settings/models-writing" });
   });
 
   it("routes a permitted local check to the packaged checker without network access", async () => {
