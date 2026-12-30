@@ -166,11 +166,12 @@ describe("release dry run", () => {
     expect(read(".github/workflows/release.yml")).toMatch(/\n {2}publish:\n(?: {4}.*\n)*? {4}environment: release\n/);
   });
 
-  it("asks for approval only when something was released and no job failed", () => {
+  it("asks for approval only when something was released and every build succeeded", () => {
     const condition = /\n {2}publish:\n[\s\S]*?\n {4}if: (.*)/.exec(read(".github/workflows/release.yml"))?.[1] ?? "";
     expect(condition).toContain("needs.plan.outputs.released == 'true'");
-    expect(condition).toContain("!contains(needs.*.result, 'failure')");
-    expect(condition).toContain("!contains(needs.*.result, 'cancelled')");
+    expect(condition).toContain("needs.desktop.result == 'success'");
+    expect(condition).toContain("needs.extension-macos.result == 'success'");
+    expect(condition).toContain("needs.extension.result == 'skipped'");
   });
 
   // The whole alpha up to the approval: drafts, the real extension package and
