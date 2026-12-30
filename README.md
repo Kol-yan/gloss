@@ -17,13 +17,14 @@ without a key or an account. AI suggests clearer wording and can check six more
 languages. Code, logs, tables and quoted emails are left alone.
 
 **Takes dictation on the Mac.** Hold a key, speak, and clean text lands where you were
-typing. Choose how it is edited: Clean up, Fix grammar, Rephrase or Custom.
+typing. Choose how it is edited: Clean up, Fix grammar, Rephrase or Custom. Dictation
+needs a key for speech, and editing a model for text.
 
 <img src="public/landing/tile-dictate.png" alt="The dictation bar: the words as you say them, the time and the sound level" width="380">
 
 **Helps you learn, if you want.** In short rounds you recognize a saved word, recall it,
 then use it in your own sentence. It becomes Active after you use it yourself twice, at
-least 3 days apart.
+least 3 days apart. Practice needs a model for text.
 
 <img src="docs/screenshots/practice.png" alt="A practice card marked Almost: what was right, what to fix, then the word with its meaning, sound and an example" width="830">
 
@@ -56,7 +57,9 @@ never put it behind a proxy or tunnel.
 
 ### Which key to take
 
-Grammar checks need no key. For AI checks, dictation and practice made from your own words, take one:
+Spelling and basic grammar checks need no key. AI checks and practice need a key for
+text or a [local model](docs/models.md#local-models); dictation needs a key for speech.
+One key can do both:
 
 - **[OpenRouter](https://openrouter.ai/settings/keys):** for checking text every day. Paid
   by use. Our pick there, Muse Ember 1.1, costs little.

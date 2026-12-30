@@ -46,7 +46,7 @@ export function ToolsSection() {
       title: "Desktop app",
       icon: "laptop",
       description: "Keep gloss beside your work in every app on your Mac, with dictation that writes down what you say.",
-      points: ["Checks in every app", "Dictation, tidied up"],
+      points: ["Checks in every app", "Dictation with your own key"],
       href: DESKTOP_APP_URL,
       action: "Download for Mac",
       inUseNote: null,

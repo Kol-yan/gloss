@@ -8,7 +8,7 @@ export const metadata: Metadata = {
   description: "What the gloss website, browser extension and desktop app send, keep and never do with your text.",
 };
 
-const UPDATED = "29 December 2026";
+const UPDATED = "30 December 2026";
 const ISSUES = "https://github.com/Kol-yan/gloss/issues";
 
 function Section({ id, title, children }: { id: string; title: string; children: ReactNode }) {
@@ -40,7 +40,7 @@ export default function PrivacyPage() {
       <Section id="short" title="In short">
         <List>
           <li>Spelling, grammar and punctuation checks run on your device.</li>
-          <li>When you use a feature that needs AI, the text it needs goes to the provider you chose.</li>
+          <li>When you use a feature that needs AI, the text it needs goes to the provider or the model you chose.</li>
           <li>We do not sell your data or show ads.</li>
         </List>
       </Section>
@@ -60,7 +60,8 @@ export default function PrivacyPage() {
             gives it the text you selected. To read a selection or paste a fix, the app may use the clipboard for a moment
             and then puts your previous clipboard back.</li>
           <li>AI checks go straight to the provider you set up, with your own key and only the text or audio they need. Keys
-            are kept in the macOS Keychain. With a local model the text goes to the address of that model instead.</li>
+            are kept in the macOS Keychain. With a local model the text goes to the address of that model instead. When gloss runs
+            the model on your Mac, the text stays there; only a fallback you set can send it to a provider.</li>
           <li>Each provider has its own rules for keeping text. The window where you add its key says what the provider
             states and links to its policy. For OpenRouter you can ask for services that do not store your text; some
             may still keep text flagged as unsafe.</li>

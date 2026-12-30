@@ -11,13 +11,13 @@ A menu-bar app that brings gloss to the other apps on your Mac:
   **Settings → Dictionary**, or **Add to dictionary** on a spelling fix.
 - **Appearance.** System, Light or Dark for every window, and for Practice in
   the browser (**Settings → General**).
-- **Push-to-talk dictation.** Hold the **right Command** key (`⌘` on the right
-  of the keyboard), speak, and let go. The edited text is pasted where you are
+- **Push-to-talk dictation.** With a key for speech, hold the **right Command**
+  key (`⌘` on the right of the keyboard), speak, and let go. The edited text is pasted where you are
   typing: **Clean up** adds punctuation and drops fillers, **Fix grammar** also
   corrects grammar, **Rephrase** smooths the wording and **Custom** follows your
   instructions (**Settings → Dictation**). Editing turns on when there is a text
-  model; without one your words are pasted as you said them. A quick tap starts hands-free
-  recording; tap again to stop. Recordings end at
+  model from a provider; without one your words are pasted as you said them.
+  A quick tap starts hands-free recording; tap again to stop. Recordings end at
   15 minutes by default; choose 5, 15 or 30 minutes under
   **Settings → Shortcuts**.
 - **Check as you type.** While you type in another app, gloss checks after a
@@ -106,8 +106,9 @@ You need macOS 13.5 or later, the Xcode command line tools
    for microphone access the first time; recording starts after you answer.
 
 The engine starts with a clean environment. It does not load provider
-keys from `.env.local` or the build terminal. Configure your provider in the
-app for model-backed features. macOS Keychain stores provider keys.
+keys from `.env.local` or the build terminal. Spelling and basic grammar checks
+work without one. Add a provider in the app for AI checks, dictation and
+practice. macOS Keychain stores provider keys.
 
 ### Build a bundle
 
@@ -203,8 +204,8 @@ A browser file that stays behind does nothing: there is no program to start.
   memory. No page address or text passes over the link.
 - With **Check as I type** enabled, the text of the focused field goes to
   the engine on this Mac after a typing pause. For AI checks the engine sends
-  sentences to the provider you connected. The check shortcut sends the selected
-  text. Applied suggestions are recorded as accepted, as in the web editor.
+  sentences to the model you chose for Writing. The check shortcut sends the
+  selected text. Applied suggestions are recorded as accepted, as in the web editor.
 - To read a selection that an app does not expose through Accessibility, gloss
   sends Copy, reads the clipboard and puts your previous clipboard back. To
   insert text it does the same with Paste. On macOS every representation on

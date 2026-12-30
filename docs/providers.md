@@ -1,8 +1,9 @@
 # Providers and keys
 
 gloss is free, and you bring your own key. Without one, spelling, grammar and punctuation
-are checked on your device. For AI checks, dictation and practice, connect a provider
-below. You pay the provider, not gloss, and several of them give something for free.
+are checked on your device. For AI checks and practice, connect a provider with **Text**
+below; for dictation, one with **Dictation**. Some have both. You pay the provider,
+not gloss, and several of them give something for free.
 
 Limits, prices and data rules checked on December 29, 2026. Providers change them, so
 follow the links for the current numbers. How many checks a limit covers is our own count.

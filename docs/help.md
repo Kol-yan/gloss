@@ -48,14 +48,14 @@ In gloss, open **Settings → General**. If **Access to your apps** says **Off**
 **Allow**. If it says **All apps** but nothing happens after an update, turn gloss off
 and on again in that section of System Settings.
 
-AI suggestions, dictation and practice also need a provider key or a local model in
-**Settings → Providers**.
+AI suggestions and practice also need a key for text or a local model, and dictation a
+key for speech: **Settings → Providers**.
 
 ### Dictated text comes out exactly as I said it
 
 Editing needs a text model, and a key for speech alone (Soniox, ElevenLabs) has none.
 **Edit dictated text** in **Settings → Dictation** is off until there is one and turns
-on by itself when you add a key for text or a local model. If you set the switch
+on by itself when you add a key for text or a local model there. If you set the switch
 yourself, it stays where you put it. **No text model** beside **Model for editing**
 means that editing is on without a model: choose one there.
 

@@ -2,8 +2,8 @@
 
 Spelling, grammar and punctuation are checked on your device and need no model.
 AI checks, dictation and practice use the model you choose: in the Mac app, add a
-key under **Settings → Providers** and pick a model per job under **Settings →
-Models**.
+key or a [local model](#local-models) under **Settings → Providers** and pick a
+model per job under **Settings → Models**.
 
 [Providers and keys](providers.md) helps you choose a key: what each one can do, what
 is free, which languages it lists and what happens to your data.
@@ -29,9 +29,9 @@ limit or stops answering.
 
 ## Local models
 
-A model on your own computer needs no key and costs nothing per request. It
-checks text, prepares practice, reviews answers and tidies dictation; it cannot
-turn speech into text.
+A model in a program such as Ollama or LM Studio on your own computer needs no
+key and costs nothing per request. It checks text, prepares practice, reviews
+answers and tidies dictation; it cannot turn speech into text.
 
 | Program | Address | Start it |
 |---|---|---|
@@ -49,11 +49,25 @@ and press **Connect**. When you run gloss from source, see
   [other devices](https://lmstudio.ai/docs/lmlink) use the same address, and then
   your text leaves the computer.
 
-### Built-in model benchmarks
+## Models on this Mac
 
-The built-in model catalog is in development. These proofreading results are
-from one Apple M3 Mac with 24 GB of memory, using the same 140 texts and one
-request at a time. Each model ran the full set three times.
+This part is in development and not in the alpha you can download yet.
+
+The Mac app can download a model and run it itself, without another program or a
+key. It checks writing and nothing else. Practice and editing dictation still
+need a provider or a local model from the section above, and dictation a provider.
+It needs Apple silicon and macOS 13.5 or later.
+
+- **Choose it** in **Settings → Models → Writing**, under **On this Mac**. gloss
+  recommends the one that fits your Mac. If you have no other model for text, it
+  starts to work by itself after the download.
+- **Storage…** says where the models are and what they take. You can move them to
+  another folder or disk; they keep working while gloss moves them.
+- **When the disk is away**, Writing says so. Only then a **Fallback** you set
+  checks your text instead, and the text goes to that provider.
+
+These proofreading results are from one Apple M3 Mac with 24 GB of memory, using
+the same 140 texts and one request at a time. Each model ran the full set three times.
 
 | Model | Expected mistakes corrected | Clean texts changed | Median / 95th-percentile response |
 |---|---:|---:|---:|
@@ -68,7 +82,7 @@ request at a time. Each model ran the full set three times.
 - **Dictation:** the audio goes to the speech provider. With editing on, the text
   and related words from your dictionary go to the text model. Audio is not saved.
 - **Route:** the Mac app calls the provider directly with your key, kept in the
-  macOS Keychain.
+  macOS Keychain. Text for a model on this Mac stays on it.
 - **Hide sensitive data** (on by default) keeps a sentence with a key or card
   number away from AI. It can miss some. Dictation audio is not checked.
 - **Storage** differs by provider: see [Providers and keys](providers.md), or the
