@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
-import { readdir, stat } from "node:fs/promises";
-import { cpus, totalmem } from "node:os";
-import { dirname } from "node:path";
+import { mkdir, mkdtemp, readdir, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { cpus, tmpdir, totalmem } from "node:os";
+import { dirname, join } from "node:path";
 import { NextRequest } from "next/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fetchMock, installApp, login, requestHeaders } from "./helpers/app";
@@ -46,6 +46,7 @@ vi.mock("@/server/models/builtin/catalog", async (importOriginal) => {
 });
 
 import { GET, POST } from "@/app/api/desktop/builtin-models/route";
+import { PUT } from "@/app/api/desktop/model-folder/route";
 import { proxy } from "@/proxy";
 import { createEmbeddedLocalSession } from "@/server/auth/embedded-local-session";
 import { getConfig } from "@/server/config";
@@ -58,7 +59,8 @@ import {
   writeBuiltinIdleMinutes,
   writeBuiltinMedianMs,
 } from "@/server/models/builtin/preferences";
-import { builtinModelDirectory, builtinModelStore } from "@/server/models/builtin/store";
+import { defaultModelDirectory } from "@/server/models/builtin/folder";
+import { builtinModelFolders, builtinModelStore } from "@/server/models/builtin/store";
 import { BUILTIN_MODELS } from "@/server/models/builtin/catalog";
 import { defaultModelPreferences, readModelPreferences, saveModelPreferences } from "@/server/models/settings";
 
@@ -270,11 +272,11 @@ describe("embedded model download route", () => {
     expect(fetchMock).toHaveBeenCalledExactlyOnceWith(model.url, expect.objectContaining({ cache: "no-store" }));
     const databasePath = getConfig().databasePath;
     const installed = await builtinModelStore().verifiedPath(model);
-    expect(dirname(installed!)).toBe(builtinModelDirectory(databasePath));
+    expect(dirname(installed!)).toBe(defaultModelDirectory(databasePath));
     expect(dirname(dirname(installed!))).toBe(dirname(databasePath));
     const copy = backUpDatabase(databasePath, "0.0.0", "1_fixture");
     expect((await stat(copy)).isFile()).toBe(true);
-    expect(await readdir(builtinModelDirectory(databasePath))).toHaveLength(1);
+    expect(await readdir(defaultModelDirectory(databasePath))).toHaveLength(1);
 
     const preferences = defaultModelPreferences();
     preferences.tasks.writing.primary = { provider: "builtin", model: model.id };
@@ -286,7 +288,7 @@ describe("embedded model download route", () => {
     expect(await builtinModelStore().verifiedPath(model)).toBe(installed);
     const removed = await POST(request({ ...command, confirm: true }));
     expect(await removed.json()).toEqual({ download: { state: "missing", bytes: 0 } });
-    expect(await readdir(builtinModelDirectory(databasePath))).toEqual([]);
+    expect(await readdir(defaultModelDirectory(databasePath))).toEqual([]);
     expect(readModelPreferences(learnerId)).toEqual(preferences);
   });
 
@@ -299,5 +301,97 @@ describe("embedded model download route", () => {
     expect((await GET(request())).status).toBe(404);
     expect((await POST(request({ action: "download", modelId: model.id }))).status).toBe(404);
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  describe("the folder of the models", () => {
+    const launch = "fixture-launch-".repeat(3);
+    let folder = "";
+    beforeEach(async () => {
+      vi.stubEnv("GLOSSY_EMBEDDED_LOCAL_SECRET", launch);
+      folder = await realpath(await mkdtemp(join(tmpdir(), "gloss-chosen-")));
+    });
+    afterEach(async () => {
+      await builtinModelFolders().settled();
+      getDb().prepare("DELETE FROM settings WHERE key LIKE 'builtin_model_folder%'").run();
+      await rm(folder, { recursive: true, force: true });
+    });
+
+    function choose(headers: Record<string, string> = {}, path = folder) {
+      return new NextRequest(`${base}/api/desktop/model-folder`, {
+        method: "PUT",
+        headers: { host: new URL(base).host, "x-gloss-local-secret": launch, ...headers },
+        body: JSON.stringify({ path }),
+      });
+    }
+
+    it("takes a path only from the Mac app's own panel", async () => {
+      expect((await PUT(choose())).status).toBe(401);
+      login();
+      expect((await PUT(choose())).status).toBe(401);
+      signIn();
+      const senders: Record<string, string>[] = [
+        { "x-gloss-local-secret": "" }, { "x-gloss-local-secret": "another-launch-value" },
+        // A page or an extension that somehow knew the secret still names itself.
+        { origin: base, "sec-fetch-site": "same-origin" }, { "sec-fetch-site": "same-origin" },
+        { origin: "chrome-extension://abcdefghijklmnopabcdefghijklmnop" }, { origin: "https://other.example" },
+      ];
+      for (const headers of senders) expect((await PUT(choose(headers))).status).toBe(403);
+      expect((await POST(request({ action: "move-models", changeId: crypto.randomUUID(), path: folder }, { origin: base }))).status).toBe(400);
+      expect((await PUT(choose({}, "relative/folder"))).status).toBe(409);
+      expect(builtinModelFolders().current().isDefault).toBe(true);
+      expect((await PUT(choose())).status).toBe(200);
+      expect(builtinModelFolders().current().path).toBe(folder);
+    });
+
+    it("reports the folder, asks before a move and shows the move to its end", async () => {
+      signIn();
+      await download();
+      const before = (await (await GET(request())).json()).storage;
+      expect(before).toMatchObject({
+        folder: { isDefault: true, state: "ready", name: "models" }, change: null,
+        usedBytes: model.bytes, downloaded: [{ id: model.id, name: model.name, task: "writing", bytes: model.bytes }],
+      });
+      expect(before.folder.freeBytes).toBeGreaterThan(0);
+      expect(before.folder.volumeName).not.toBe("");
+
+      const { storage } = await (await PUT(choose())).json();
+      expect(storage).toMatchObject({
+        folder: { isDefault: true }, change: { state: "proposed", path: folder, models: 1, totalBytes: model.bytes, bytes: 0 },
+      });
+      expect((await POST(request({ action: "move-models", changeId: crypto.randomUUID() }, { origin: base }))).status).toBe(409);
+      const move = await POST(request({ action: "move-models", changeId: storage.change.id }, { origin: base }));
+      expect(move.status).toBe(202);
+      await builtinModelFolders().settled();
+      const after = (await (await GET(request())).json()).storage;
+      expect(after).toMatchObject({ folder: { path: folder, isDefault: false, state: "ready" }, change: null, usedBytes: model.bytes });
+
+      const back = (await (await POST(request({ action: "use-default-folder" }, { origin: base }))).json()).storage;
+      expect(back.change).toMatchObject({ state: "proposed", name: "models" });
+      const cancelled = await POST(request({ action: "cancel-move", changeId: back.change.id }, { origin: base }));
+      expect((await cancelled.json()).storage).toMatchObject({ change: null, folder: { path: folder } });
+    });
+
+    it("refuses every model action while the folder is gone and does not make it again", async () => {
+      signIn();
+      const chosen = join(folder, "models of mine");
+      await mkdir(chosen);
+      expect((await PUT(choose({}, chosen))).status).toBe(200);
+      await rm(chosen, { recursive: true });
+      const view = await (await GET(request())).json();
+      expect(view.storage).toMatchObject({
+        folder: { state: "missing", freeBytes: null, message: expect.stringContaining("models of mine") }, usedBytes: 0,
+      });
+      expect(view.models[0]).toMatchObject({ download: { state: "unavailable" } });
+      for (const action of ["download", "select", "delete", "retry", "pause"]) {
+        const refused = await POST(request({ action, modelId: model.id }, { origin: base }));
+        expect(refused.status).toBe(409);
+        expect((await refused.json()).error.message).toBe(view.storage.folder.message);
+      }
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(await readdir(folder)).toEqual([]);
+      await mkdir(chosen);
+      await writeFile(join(chosen, `${model.id}-${model.sha256}-${model.fileName}`), contents);
+      expect((await (await GET(request())).json()).storage.downloaded).toHaveLength(1);
+    });
   });
 });

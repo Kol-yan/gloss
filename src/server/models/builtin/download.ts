@@ -19,6 +19,7 @@ const WRITE_FILE = constants.O_WRONLY | constants.O_CREAT | constants.O_NOFOLLOW
 
 type DownloadError = Extract<ModelDownloadStatus, { state: "error" }>;
 type ActiveDownload = {
+  model: ModelArtifact;
   path: string;
   transport: AbortController;
   paused: boolean;
@@ -26,7 +27,7 @@ type ActiveDownload = {
   done: Promise<void>;
 };
 
-class TransferError extends Error {
+export class TransferError extends Error {
   constructor(readonly error: DownloadError["error"]) {
     super(error);
   }
@@ -58,6 +59,8 @@ async function verifyFile(path: string, model: ModelArtifact, signal?: AbortSign
     const before = await file.stat({ bigint: true });
     if (!before.isFile() || before.size !== BigInt(model.bytes)) return null;
     const hash = createHash("sha256");
+    // A stream made with an aborted signal throws outside this call.
+    signal?.throwIfAborted();
     for await (const chunk of file.createReadStream({ autoClose: false, highWaterMark: 1024 * 1024, signal })) {
       hash.update(chunk);
     }
@@ -70,6 +73,38 @@ async function verifyFile(path: string, model: ModelArtifact, signal?: AbortSign
   }
 }
 
+// Copies one file and returns the hash of what was read. The source is only read.
+async function copyFile(
+  source: string, target: string, signal: AbortSignal, onBytes: (bytes: number) => void,
+): Promise<{ bytes: number; sha256: string }> {
+  const input = await open(/*turbopackIgnore: true*/ source, READ_FILE);
+  try {
+    const output = await open(/*turbopackIgnore: true*/ target, WRITE_FILE | constants.O_TRUNC, 0o600);
+    try {
+      const hash = createHash("sha256");
+      let bytes = 0;
+      signal.throwIfAborted();
+      for await (const chunk of input.createReadStream({ autoClose: false, highWaterMark: 4 * 1024 * 1024, signal })) {
+        const data = chunk as Buffer;
+        hash.update(data);
+        for (let written = 0; written < data.length;) {
+          const { bytesWritten } = await output.write(data, written, data.length - written);
+          if (bytesWritten === 0) throw new TransferError("storage");
+          written += bytesWritten;
+        }
+        bytes += data.length;
+        onBytes(data.length);
+      }
+      await output.sync();
+      return { bytes, sha256: hash.digest("hex") };
+    } finally {
+      await output.close();
+    }
+  } finally {
+    await input.close();
+  }
+}
+
 function validLength(response: Response, bytes: number): boolean {
   const length = response.headers.get("content-length");
   const encoding = response.headers.get("content-encoding");
@@ -77,16 +112,22 @@ function validLength(response: Response, bytes: number): boolean {
 }
 
 // Only the engine owns this store. HTTP clients supply a catalog ID, never an
-// artifact URL, filename or checksum. There is one writer per data directory.
+// artifact URL, filename or checksum. There is one writer per folder. Every file
+// name it touches carries the model's own checksum, so files of other programs
+// in the same folder are never read, replaced or removed.
 export class ModelDownloadService {
   private active?: ActiveDownload;
+  private frozen = false;
   private readonly removing = new Set<string>();
   private readonly verified = new Map<string, string>();
   private readonly errors = new Map<string, DownloadError>();
   private readonly freeBytes: (directory: string) => Promise<number>;
   private readonly idleTimeoutMs: number;
 
-  constructor(private readonly directory: string, options: {
+  constructor(readonly directory: string, private readonly options: {
+    // For a folder the person chose: whether it can be used right now. Such a
+    // folder is never created here, because its disk may be missing.
+    ready?: () => Promise<boolean>;
     freeBytes?: (directory: string) => Promise<number>;
     idleTimeoutMs?: number;
   } = {}) {
@@ -102,6 +143,7 @@ export class ModelDownloadService {
   }
 
   private async directoryExists(): Promise<boolean> {
+    if (this.options.ready) return this.options.ready();
     try {
       if (!(await lstat(/*turbopackIgnore: true*/ this.directory)).isDirectory()) throw new TransferError("storage");
       return true;
@@ -114,6 +156,11 @@ export class ModelDownloadService {
   async status(model: ModelArtifact): Promise<ModelDownloadStatus> {
     const path = this.pathFor(model);
     if (this.active?.path === path) return this.active.status;
+    if (this.options.ready && !await this.options.ready()) {
+      // The disk may come back with the file intact.
+      if (this.errors.get(path)?.error === "storage") this.errors.delete(path);
+      return { state: "unavailable", bytes: 0 };
+    }
     const error = this.errors.get(path);
     if (error) return error;
     try {
@@ -132,11 +179,11 @@ export class ModelDownloadService {
 
   start(model: ModelArtifact): boolean {
     const path = this.pathFor(model);
-    if (this.removing.has(path)) return false;
+    if (this.frozen || this.removing.has(path)) return false;
     if (this.active) return this.active.path === path;
     this.errors.delete(path);
     const job: ActiveDownload = {
-      path, transport: new AbortController(), paused: false,
+      model, path, transport: new AbortController(), paused: false,
       status: { state: "downloading", bytes: 0 },
       done: Promise.resolve(),
     };
@@ -165,13 +212,14 @@ export class ModelDownloadService {
     beforeRemove?: () => Promise<void>;
   } = {}): Promise<"removed" | "confirmation-required" | "busy"> {
     const path = this.pathFor(model);
-    if (this.removing.has(path)) return "busy";
+    if (this.frozen || this.removing.has(path)) return "busy";
     if (!options.confirm && options.isSelected?.()) return "confirmation-required";
     this.removing.add(path);
     try {
       await this.pause(model);
       if (!options.confirm && options.isSelected?.()) return "confirmation-required";
       await options.beforeRemove?.();
+      if (this.options.ready && !await this.options.ready()) throw new TransferError("storage");
       if (await this.directoryExists()) {
         await rm(/*turbopackIgnore: true*/ `${path}.part`, { force: true });
         await rm(/*turbopackIgnore: true*/ path, { force: true });
@@ -181,6 +229,115 @@ export class ModelDownloadService {
       return "removed";
     } finally {
       this.removing.delete(path);
+    }
+  }
+
+  // While models move, their files stay readable here and nothing changes them.
+  // Returns the download that was running, so the caller can continue it.
+  async freeze(): Promise<ModelArtifact | null> {
+    if (this.frozen || this.removing.size) throw new TransferError("storage");
+    this.frozen = true;
+    const model = this.active?.model ?? null;
+    if (model) await this.pause(model);
+    return model;
+  }
+
+  unfreeze(): void {
+    this.frozen = false;
+  }
+
+  get busy(): boolean {
+    return this.frozen || this.removing.size > 0;
+  }
+
+  get downloading(): boolean {
+    return this.active !== undefined;
+  }
+
+  async storedBytes(model: ModelArtifact): Promise<{ installed: number; partial: number }> {
+    if (!await this.directoryExists()) return { installed: 0, partial: 0 };
+    const path = this.pathFor(model);
+    const [installed, partial] = await Promise.all([fileStats(path), fileStats(`${path}.part`)]);
+    return { installed: Number(installed?.size ?? 0), partial: Number(partial?.size ?? 0) };
+  }
+
+  // Takes a copy of what another folder holds of this model. The copy gets its
+  // final name only after it was read back from this folder and matched.
+  async receive(model: ModelArtifact, from: ModelDownloadService, options: {
+    signal: AbortSignal;
+    onBytes: (bytes: number) => void;
+    onCheck: () => void;
+  }): Promise<"copied" | "kept"> {
+    const { signal } = options;
+    const path = this.pathFor(model);
+    const source = from.pathFor(model);
+    const copy = `${path}.moving`;
+    const [installed, partial] = await Promise.all([fileStats(source), fileStats(`${source}.part`)]);
+    if (!installed && !partial) return "kept";
+    if (await fileStats(path)) {
+      options.onCheck();
+      if (await this.verifyInstalled(model, path, false, signal)) return "kept";
+      signal.throwIfAborted();
+    }
+    if (installed) {
+      const read = await copyFile(source, copy, signal, options.onBytes);
+      if (read.bytes !== model.bytes || read.sha256 !== model.sha256) {
+        // The old file itself is damaged. It stays where it is.
+        await rm(/*turbopackIgnore: true*/ copy, { force: true });
+        return "kept";
+      }
+      options.onCheck();
+      const verified = await verifyFile(copy, model, signal);
+      if (!verified) throw new TransferError("integrity");
+      signal.throwIfAborted();
+      await rename(/*turbopackIgnore: true*/ copy, path);
+      await this.rememberVerified(path, verified);
+      this.errors.delete(path);
+      return "copied";
+    }
+    const stored = Number((await fileStats(`${path}.part`))?.size ?? 0);
+    if (stored >= Number(partial!.size)) return "kept";
+    const read = await copyFile(`${source}.part`, copy, signal, options.onBytes);
+    options.onCheck();
+    if (!await verifyFile(copy, { ...model, ...read }, signal)) throw new TransferError("integrity");
+    signal.throwIfAborted();
+    await rename(/*turbopackIgnore: true*/ copy, `${path}.part`);
+    return "copied";
+  }
+
+  // Removes an unfinished copy of a move.
+  async dropCopy(model: ModelArtifact): Promise<void> {
+    if (await this.directoryExists()) {
+      await rm(/*turbopackIgnore: true*/ `${this.pathFor(model)}.moving`, { force: true });
+    }
+  }
+
+  // Removes this folder's files of a model that the other folder holds in full.
+  async dropWhatIsIn(other: ModelDownloadService, model: ModelArtifact): Promise<void> {
+    if (!await this.directoryExists()) return;
+    const path = this.pathFor(model);
+    const kept = other.pathFor(model);
+    const [installed, partial] = await Promise.all([fileStats(path), fileStats(`${path}.part`)]);
+    if (!installed && !partial) return;
+    const verified = await other.verifiedPath(model);
+    const [keptFile, keptPartial] = await Promise.all([fileStats(kept), fileStats(`${kept}.part`)]);
+    const same = (left: BigIntStats | null, right: BigIntStats | null) =>
+      Boolean(left && right && left.dev === right.dev && left.ino === right.ino);
+    if (installed && verified && !same(installed, keptFile)) {
+      await rm(/*turbopackIgnore: true*/ path, { force: true });
+      this.verified.delete(path);
+    }
+    if (partial && !same(partial, keptPartial) && (verified || (keptPartial && keptPartial.size >= partial.size))) {
+      await rm(/*turbopackIgnore: true*/ `${path}.part`, { force: true });
+    }
+    this.errors.delete(path);
+  }
+
+  private async rememberVerified(path: string, verified: BigIntStats): Promise<void> {
+    const installed = await fileStats(path);
+    if (installed && installed.ino === verified.ino && installed.dev === verified.dev &&
+        installed.size === verified.size && installed.mtimeNs === verified.mtimeNs) {
+      this.verified.set(path, fingerprint(installed));
     }
   }
 
@@ -225,7 +382,7 @@ export class ModelDownloadService {
     const { path, transport } = job;
     const partial = `${path}.part`;
     try {
-      await mkdir(/*turbopackIgnore: true*/ this.directory, { recursive: true, mode: 0o700 });
+      if (!this.options.ready) await mkdir(/*turbopackIgnore: true*/ this.directory, { recursive: true, mode: 0o700 });
       if (!await this.directoryExists()) throw new TransferError("storage");
       if (await fileStats(path)) {
         job.status = { state: "checking", bytes: model.bytes };
@@ -246,19 +403,18 @@ export class ModelDownloadService {
       if (!verified) throw new TransferError("integrity");
       transport.signal.throwIfAborted();
       await rename(/*turbopackIgnore: true*/ partial, path);
-      const installed = await fileStats(path);
-      if (installed && installed.ino === verified.ino && installed.dev === verified.dev &&
-          installed.size === verified.size && installed.mtimeNs === verified.mtimeNs) {
-        this.verified.set(path, fingerprint(installed));
-      }
+      await this.rememberVerified(path, verified);
       this.errors.delete(path);
     } catch (error) {
-      let code = error instanceof TransferError ? error.error : "storage";
+      let code = error instanceof TransferError ? error.error
+        : (error as NodeJS.ErrnoException).code === "ENOSPC" ? "not-enough-space" : "storage";
       const partialBytes = Number((await fileStats(partial).catch(() => null))?.size ?? 0);
       if (job.paused) {
         this.errors.delete(path);
         return;
       }
+      // Not a fault of the download: it goes on when the disk is back.
+      if (this.options.ready && !await this.options.ready()) return;
       if (code === "integrity") {
         try {
           await rm(/*turbopackIgnore: true*/ partial, { force: true });

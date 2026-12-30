@@ -142,7 +142,7 @@ describe("built-in model downloads", { timeout: 30_000 }, () => {
     const partial = await waitForPartial(root, prefix.length);
     await originalService.pause(model);
 
-    const paused = await waitForState(originalService, model, "paused");
+    const paused: DownloadStatus = await waitForState(originalService, model, "paused");
     expect(paused.bytes).toBeGreaterThanOrEqual(prefix.length);
     expect(await readFile(partial.path)).toEqual(prefix);
 
@@ -476,7 +476,7 @@ type StatusFor<State extends DownloadStatus["state"]> = State extends "error"
   ? Extract<DownloadStatus, { state: "error" }>
   : State extends "downloading" | "checking"
     ? Extract<DownloadStatus, { state: "downloading" | "checking" }>
-    : Extract<DownloadStatus, { state: "missing" | "paused" | "unverified" | "ready" }>;
+    : Extract<DownloadStatus, { state: "missing" | "paused" | "unverified" | "ready" | "unavailable" }>;
 
 async function waitForState<State extends DownloadStatus["state"]>(
   service: ModelDownloadService,

@@ -10,12 +10,13 @@ export const BUILTIN_PARALLEL_REQUESTS = 2;
 const WATCH_CHILD = String.raw`
 const { execFileSync, spawn } = require("node:child_process");
 const { mkdirSync, realpathSync } = require("node:fs");
-const { dirname, join } = require("node:path");
+const { join } = require("node:path");
 const { createInterface } = require("node:readline");
 
 const executable = realpathSync(process.argv[1]);
-const dataDirectory = dirname(dirname(process.argv[2]));
-const modelDirectory = join(dataDirectory, "engine", "builtin-model");
+// The data directory of gloss, never the folder of the weights: that one can
+// be on a disk of the person's choice.
+const modelDirectory = join(process.argv[2], "engine", "builtin-model");
 mkdirSync(modelDirectory, { recursive: true, mode: 0o700 });
 const cwd = realpathSync(modelDirectory);
 
@@ -89,10 +90,12 @@ export interface BuiltinProcess {
   stop(): Promise<void>;
 }
 
-export function launchBuiltinProcess(executable: string, weights: string, id: string): BuiltinProcess {
+export function launchBuiltinProcess(
+  executable: string, weights: string, id: string, dataDirectory: string,
+): BuiltinProcess {
   const apiKey = randomBytes(32).toString("hex");
   const lifetime = new AbortController();
-  const watcher = ["-e", WATCH_CHILD, "--", executable, weights];
+  const watcher = ["-e", WATCH_CHILD, "--", executable, dataDirectory];
   const env = { NODE_ENV: "production" as const };
   const child = spawn(process.execPath, [
     ...watcher,

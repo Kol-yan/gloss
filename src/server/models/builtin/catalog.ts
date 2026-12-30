@@ -12,6 +12,8 @@ export interface BuiltinModel extends ModelArtifact {
   name: string;
   label: string;
   license: "Apache-2.0";
+  // What the model is for. Every task keeps its models in the same folder.
+  task: "writing";
   memoryBytes: number;
   evidence: {
     measuredOn: { chip: "Apple M3"; memoryBytes: number };
@@ -33,6 +35,7 @@ const QWEN_MODEL = {
   name: "Qwen3.5 4B",
   label: "More thorough",
   license: "Apache-2.0",
+  task: "writing",
   memoryBytes: 3_400_000_000,
   evidence: {
     measuredOn: { chip: "Apple M3", memoryBytes: 24 * GIB },
@@ -54,6 +57,7 @@ const GEMMA_MODEL = {
   name: "Gemma 4 E2B",
   label: "Faster, lighter",
   license: "Apache-2.0",
+  task: "writing",
   memoryBytes: 1_700_000_000,
   evidence: {
     measuredOn: { chip: "Apple M3", memoryBytes: 24 * GIB },

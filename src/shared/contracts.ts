@@ -1355,11 +1355,55 @@ export const BuiltinModelAction = z.discriminatedUnion("action", [
   z.object({ action: z.literal("delete"), modelId: z.string().min(1).max(64), confirm: z.boolean().optional() }).strict(),
   z.object({ action: z.literal("select"), modelId: z.string().min(1).max(64) }).strict(),
   z.object({ action: z.literal("retry"), modelId: z.string().min(1).max(64) }).strict(),
+  // The folder itself never comes from a page: only the Mac app's folder panel
+  // names one (PUT /api/desktop/model-folder).
+  z.object({ action: z.literal("move-models"), changeId: z.uuid() }).strict(),
+  z.object({ action: z.literal("cancel-move"), changeId: z.uuid() }).strict(),
+  z.object({ action: z.literal("use-default-folder") }).strict(),
 ]);
 export type BuiltinModelAction = z.infer<typeof BuiltinModelAction>;
 
+export const ModelFolderRequest = z.object({ path: z.string().min(1).max(4_096) }).strict();
+
+// "disconnected": the disk is away. "missing": the disk is there, the folder is not.
+export type ModelFolderState = "ready" | "disconnected" | "missing" | "no-access";
+export type ModelFolderErrorCode = "busy" | "disconnected" | "read-only" | "no-access" | "not-enough-space" |
+  "interrupted" | "integrity" | "storage";
+
+// A new folder the person chose while models are downloaded. It waits for a
+// yes ("proposed"), moves, and disappears when the old files are gone.
+export interface ModelFolderChange {
+  id: string;
+  state: "proposed" | "copying" | "checking" | "finishing" | "failed";
+  path: string;
+  name: string;
+  volumeName: string;
+  models: number;
+  totalBytes: number;
+  bytes: number;
+  error?: ModelFolderErrorCode;
+  message?: string;
+}
+
+export interface ModelStorage {
+  folder: {
+    path: string;
+    name: string;
+    volumeName: string;
+    isDefault: boolean;
+    state: ModelFolderState;
+    message?: string;
+    freeBytes: number | null;
+  };
+  // Unfinished downloads count too.
+  usedBytes: number;
+  downloaded: { id: string; name: string; task: "writing"; bytes: number }[];
+  change: ModelFolderChange | null;
+}
+
 export type ModelDownloadStatus =
-  | { state: "missing" | "paused" | "unverified" | "ready"; bytes: number }
+  // "unavailable": the folder with the models cannot be used now, see ModelStorage.
+  | { state: "missing" | "paused" | "unverified" | "ready" | "unavailable"; bytes: number }
   | { state: "downloading" | "checking"; bytes: number }
   | {
       state: "error";

@@ -49,7 +49,7 @@ describe("owned built-in model process", () => {
     await writeFile(binary, "#!/bin/sh\nprintf 'listening on http://127.0.0.1:45000\\n'\nexec /bin/sleep 60\n", {
       mode: 0o700,
     });
-    const watcher = launchBuiltinProcess(binary, join(directory, "models", "fixture.gguf"), qwen.id);
+    const watcher = launchBuiltinProcess(binary, join(directory, "models", "fixture.gguf"), qwen.id, directory);
     try {
       const connection = await watcher.connection;
       expect(connection.baseUrl).toBe("http://127.0.0.1:45000/v1");

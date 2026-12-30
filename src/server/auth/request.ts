@@ -2,7 +2,9 @@
 // route handlers and server components; scripts and tests use sessions.ts.
 import { cookies, headers } from "next/headers";
 import { requireLearnerFromToken, getSessionCookieName, renewSessionExpiry, type Learner } from "./sessions";
+import { getDb } from "../db";
 import { UnauthorizedError } from "../errors";
+import { isEmbeddedLocalLearner } from "./embedded-local-state";
 import { EMBEDDED_SESSION_HEADER } from "./embedded-local-secret";
 import { getConfig, isEmbeddedLocalModeActive, servesApp } from "../config";
 
@@ -24,5 +26,13 @@ export async function requireLearner(): Promise<Learner> {
   const expectedLearnerId = requestHeaders.get("x-gloss-learner");
   if (expectedLearnerId !== null && expectedLearnerId !== learner.id) throw new UnauthorizedError();
   renewSessionExpiry(token);
+  return learner;
+}
+
+// For what belongs to this Mac and not to a learner's texts: the models on its
+// disk and their folder.
+export async function requireEmbeddedLearner(): Promise<Learner> {
+  const learner = await requireLearner();
+  if (!isEmbeddedLocalLearner(learner.id, getDb(), getConfig())) throw new UnauthorizedError();
   return learner;
 }

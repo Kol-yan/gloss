@@ -210,6 +210,24 @@ private addresses, and link-local and cloud metadata addresses are refused. No
 `Authorization` header is sent without a key. `AI_ENABLED=false` still applies. gloss waits up to 75 seconds; dictation editing
 keeps its short limit.
 
+### Models on this Mac
+
+The Mac app's engine can download a model and run it itself
+(`src/server/models/builtin`). Only the engine's own learner reaches these models
+(`isEmbeddedLocalLearner`). All downloaded models share one folder, `models` beside
+the database until the person chooses another; the choice is a row in `settings`.
+
+- **Who names a folder.** Only the folder panel of the Mac app. Its native code sends
+  the path to `PUT /api/desktop/model-folder` with the launch secret. Pages answer a
+  proposed move by its ID and never send a path.
+- **Moving.** Copy, compare size and SHA-256 with a second read, switch the setting,
+  then remove the old files (`move.ts`). The old folder answers until the switch, and
+  each step is saved first, so a move that was cut off leaves the old folder in use.
+- **Whose files.** gloss touches only names that carry a catalog model's checksum. A
+  whole disk, or a folder with other files in it, gets a `gloss models` folder inside.
+- **A missing disk.** The folder is looked at before every use. While it is away
+  nothing is created or downloaded, and a check goes to the fallback if one is chosen.
+
 ### Practice answers
 
 Open answers go to `src/server/practice/output-evaluation.ts`; the model returns a

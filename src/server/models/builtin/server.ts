@@ -1,11 +1,13 @@
+import { dirname } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { getConfig, isEmbeddedLocalModeActive } from "@/server/config";
 import type { BuiltinIdleMinutes } from "@/shared/contracts";
 import { builtinExecutable } from "./availability";
 import { BUILTIN_MODELS, type BuiltinModel, recommendBuiltinModels } from "./catalog";
+import { defaultModelDirectory, modelFolderStateMessage } from "./folder";
 import { launchBuiltinProcess, type BuiltinConnection, type BuiltinProcess } from "./process";
 import { readBuiltinIdleMinutes } from "./preferences";
-import { builtinModelMachine, builtinModelStore } from "./store";
+import { builtinModelFolders, builtinModelMachine, builtinModelStore } from "./store";
 
 const STARTUP_TIMEOUT_MS = 90_000;
 const HEALTH_INTERVAL_MS = 10_000;
@@ -23,13 +25,19 @@ const messages = {
   missing: "Download this model in Models to use it.",
   failed: "The built-in model stopped. Try again in Models.",
   busy: "Wait for the current built-in check to finish.",
+  // The folder with the models cannot be used now; its disk may be away.
+  unavailable: "gloss cannot open the folder with this model.",
 };
 
 export class BuiltinModelError extends Error {
-  constructor(readonly reason: keyof typeof messages) {
-    super(messages[reason]);
+  constructor(readonly reason: keyof typeof messages, message = messages[reason]) {
+    super(message);
     this.name = "BuiltinModelError";
   }
+}
+
+export function isBuiltinFolderAway(error: unknown): boolean {
+  return error instanceof BuiltinModelError && error.reason === "unavailable";
 }
 
 interface RuntimeOptions {
@@ -346,13 +354,16 @@ async function runtime(id: string) {
   if (!model || !executable || !isEmbeddedLocalModeActive(config) || config.databasePath === ":memory:") {
     throw new BuiltinModelError("unsupported");
   }
+  builtinModelFolders().resume();
+  await requireModelFolder(id);
   if (!engine.glossBuiltinServer) {
     const machine = await builtinModelMachine(config.databasePath);
     const recommendation = recommendBuiltinModels(machine);
     if (!recommendation.supported) throw new BuiltinModelError("unsupported");
     engine.glossBuiltinServer ??= new BuiltinModelServer({
       verifiedPath: (artifact, options) => builtinModelStore().verifiedPath(artifact, options),
-      launch: (path, alias) => launchBuiltinProcess(executable, path, alias),
+      launch: (path, alias) => launchBuiltinProcess(executable, path, alias,
+        dirname(defaultModelDirectory(config.databasePath))),
       healthy,
       idleMinutes: readBuiltinIdleMinutes(recommendation.idleMinutes),
       measure: async (artifact, signal) => {
@@ -363,6 +374,17 @@ async function runtime(id: string) {
     engine.glossBuiltinServer.setMemoryPressure(engine.glossBuiltinMemoryPressure ?? "normal");
   }
   return { server: engine.glossBuiltinServer, model };
+}
+
+// A model already in memory reads its file from the disk as it works, so it
+// cannot answer without the disk. It is stopped, and the next check after the
+// disk is back starts it again.
+async function requireModelFolder(id: string): Promise<void> {
+  const folders = builtinModelFolders();
+  const state = await folders.currentState();
+  if (state === "ready") return;
+  void engine.glossBuiltinServer?.stop(id).catch(() => undefined);
+  throw new BuiltinModelError("unavailable", modelFolderStateMessage(folders.current(), state));
 }
 
 export async function warmBuiltinModel(id: string, signal: AbortSignal): Promise<boolean> {
@@ -383,7 +405,13 @@ export async function withBuiltinModel<T>(
   id: string, use: (connection: BuiltinConnection) => Promise<T>, signal?: AbortSignal,
 ): Promise<T> {
   const { server, model } = await runtime(id);
-  return server.use(model, use, signal);
+  try {
+    return await server.use(model, use, signal);
+  } catch (error) {
+    // The disk can go away in the middle of a check.
+    if (!signal?.aborted) await requireModelFolder(id);
+    throw error;
+  }
 }
 
 export async function retryBuiltinModel(id: string): Promise<void> {
