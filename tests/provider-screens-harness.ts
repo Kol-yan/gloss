@@ -15,6 +15,8 @@ import {
   type HandlerOptions,
 } from "@/server/models/screen-handlers";
 import type { AiModelView, AiSettingsView, AiTask } from "@/shared/ai-settings";
+import { BUILTIN_PROVIDER } from "@/shared/ai-settings";
+import { macEngine, type MacEngine, type MacSetup } from "./mac-models-fixture";
 import { createTempDb } from "./server/helpers/db";
 
 const ROOT = process.cwd();
@@ -38,6 +40,8 @@ export interface Setup {
   /** What a key test answers, by provider. */
   tests?: Record<string, string>;
   ownName?: string;
+  /** The models on this Mac. Without it the app has none, as on an Intel Mac. */
+  mac?: MacSetup;
   firstLaunch?: boolean;
   width?: number;
   height?: number;
@@ -49,6 +53,7 @@ export interface Setup {
 export interface Screen {
   page: Page;
   view(): AiSettingsView;
+  mac: MacEngine;
   close(): Promise<void>;
 }
 
@@ -93,7 +98,17 @@ export async function startScreens() {
       const result = await (await handleAddKey(put({ key: provider === "local" ? "" : keyOf(provider), ...own }), learner, provider, options)).json() as { ok: boolean; message?: string };
       if (!result.ok) throw new Error(`${provider}: ${result.message}`);
     }
-    const settings = async () => await handleGetSettings(learner, options).json() as AiSettingsView;
+    const mac = macEngine(setup.mac ?? { supported: false });
+    // The routes know a model on this Mac only inside the Mac app, so its choice
+    // is put over their answer here. Its rules have their own server tests.
+    const withMac = (next: AiSettingsView): AiSettingsView => {
+      const model = mac.selected();
+      if (!model) return next;
+      const { writing } = next.tasks;
+      return { ...next, tasks: { ...next.tasks, writing: { ...writing!, selected: { provider: BUILTIN_PROVIDER, model },
+        fallbackModels: writing!.models.map((item) => ({ ...item, sameModel: false })) } } };
+    };
+    const settings = async () => withMac(await handleGetSettings(learner, options).json() as AiSettingsView);
     for (const [task, choice] of Object.entries(setup.choose ?? {})) {
       const saved = await handleSaveChoice(put({ task, primary: choiceOf(choice.primary), backup: choice.backup ? choiceOf(choice.backup) : null }), learner, options);
       if (!saved.ok) throw new Error(`could not choose ${choice.primary}`);
@@ -120,6 +135,11 @@ export async function startScreens() {
     };
 
     const native = async (command: string, args: Record<string, unknown> | null): Promise<unknown> => {
+      if (command === "choose_model_folder") {
+        if (!mac.panel) return null;
+        mac.panel();
+        return JSON.stringify({ storage: mac.view.storage });
+      }
       if (command !== "ai_settings_request") return null;
       const { method, path } = args as { method: string; path: string };
       const body: unknown = args!.body ? JSON.parse(args!.body as string) : null;
@@ -129,8 +149,18 @@ export async function startScreens() {
       let answer: unknown = {};
       if (path === "/api/ai-settings") answer = latest = await settings();
       else if (list) answer = await listOf(decodeURIComponent(list[1]!), list[2] as AiTask);
-      else if (path === "/api/ai-settings/choice") answer = latest = await (await handleSaveChoice(put(body), learner, options)).json() as AiSettingsView;
-      else if (path === "/api/ai-settings/check") answer = { ok: true };
+      else if (path === "/api/desktop/builtin-models") {
+        if (method === "GET") answer = mac.view;
+        else mac.act(body as Parameters<MacEngine["act"]>[0]);
+      } else if (path === "/api/ai-settings/choice" && (body as { primary: { provider: string } }).primary.provider === BUILTIN_PROVIDER) {
+        const { backup } = body as { backup: { provider: string; model: string } | null };
+        latest = withMac(latest);
+        latest = { ...latest, tasks: { ...latest.tasks, writing: { ...latest.tasks.writing!, backup } } };
+        answer = latest;
+      } else if (path === "/api/ai-settings/choice") {
+        if ((body as { task: AiTask }).task === "writing") for (const model of mac.view.models) model.selected = false;
+        answer = latest = await (await handleSaveChoice(put(body), learner, options)).json() as AiSettingsView;
+      } else if (path === "/api/ai-settings/check") answer = { ok: true };
       else if (key?.[2]) answer = setup.tests?.[key[1]!] ? { ok: false, message: setup.tests[key[1]!] } : { ok: true };
       else if (key && method === "PUT") answer = await (await handleAddKey(put(body), learner, key[1]!, options)).json();
       else if (key) answer = latest = await (handleRemoveKey(learner, key[1]!, options)).json() as AiSettingsView;
@@ -164,12 +194,17 @@ export async function startScreens() {
         if (command === "take_pending_settings_page") return null;
         if (command === "login_item_state") return "off";
         if (command === "open_key_page") return true;
-        if (command === "ai_settings_request") return await window.__native(command, args);
+        if (command === "ai_settings_request" || command === "choose_model_folder") {
+          // The app itself rejects with the sentence, not with an Error.
+          const answer = await window.__native(command, args).catch((error) => { throw error.message; });
+          if (args && args.path === "/api/desktop/builtin-models") window.__asked = (window.__asked ?? 0) + 1;
+          return answer;
+        }
         return ${JSON.stringify(overview)};
       } }, event: { listen: async () => () => {} } };` });
     const page = await context.newPage();
     await page.goto(origin);
-    return { page, view: () => latest, async close() { await context.close(); temp.cleanup(); } };
+    return { page, mac, view: () => latest, async close() { await context.close(); temp.cleanup(); } };
   }
 
   return {

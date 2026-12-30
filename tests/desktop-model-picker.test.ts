@@ -354,7 +354,7 @@ describe("model picker rendering", () => {
     expect(html).not.toContain("Same model");
     expect(html).not.toContain("OpenRouter \u00b7");
     const browse = html.slice(html.indexOf('id="ai-model-card"'), html.indexOf('id="ai-model-picker"'));
-    expect(browse).toContain('class="mb"');
+    expect(browse).toContain('class="mb one"');
     expect(browse).toContain('<b title="Groq">Groq</b>');
   });
 

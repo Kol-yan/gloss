@@ -1,6 +1,6 @@
 import type { AiKeyResult, AiModelView, AiSettingsView, AiTask, AiTestKeyRequest, AiUsageView } from "../../src/shared/ai-settings";
 import type {
-  DictationEditingRequest, DictationEditingResponse, DictionaryRequest, DictionaryResponse, ModelStorage,
+  BuiltinModelAction, BuiltinModelsView, DictationEditingRequest, DictationEditingResponse, DictionaryRequest, DictionaryResponse, ModelStorage,
 } from "../../src/shared/contracts";
 import { invoke } from "./bridge";
 // The page has no network access of its own; the app forwards these calls to
@@ -70,6 +70,9 @@ export const aiApi = {
   dictionary: () => call<DictionaryResponse>("GET", "/api/ai-settings/dictionary"),
   changeDictionary: (change: DictionaryRequest) =>
     call<DictionaryResponse>("POST", "/api/ai-settings/dictionary", change),
+  // The models this Mac runs itself. Fails in an app without them.
+  builtinModels: () => call<BuiltinModelsView>("GET", "/api/desktop/builtin-models"),
+  builtinModelAction: (action: BuiltinModelAction) => call<unknown>("POST", "/api/desktop/builtin-models", action),
   // Opens the macOS folder panel. The app sends the path to the engine itself;
   // this page only gets the result, or null when the person cancels.
   chooseModelFolder: async (): Promise<ModelStorage | null> => {

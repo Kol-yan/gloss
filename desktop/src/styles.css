@@ -1634,23 +1634,75 @@ html:has(body.dictation-island) {
 }
 
 /* One provider on the left, its models on the right. */
+/* The logo, the name with the link below it, the models. The link shares the
+   last baseline of the models, so it stands on the line of the last one. */
 .settings .mb {
   display: grid;
-  grid-template-columns: 184px minmax(0, 1fr);
+  grid-template-columns: 32px 152px minmax(0, 1fr);
   padding: 6px 6px 6px 14px;
   border-top: 1px solid var(--line-soft);
 }
 
 .settings .mp {
-  display: flex;
-  gap: 10px;
-  min-width: 0;
-  padding-top: 7px;
+  display: contents;
   font-size: 14px;
 }
 
+.settings .mp > .logo {
+  grid-column: 1;
+}
+
+.settings .mp > .logo,
 .settings .mw {
+  grid-row: 1;
+  align-self: start;
+  margin-top: 7px;
+}
+
+.settings .mw {
+  grid-column: 2;
   min-width: 0;
+  padding-right: 10px;
+}
+
+.settings .ml,
+.settings .ms {
+  grid-row: 1;
+  align-self: end;
+  align-self: last baseline;
+  min-width: 0;
+}
+
+.settings .ml {
+  grid-column: 2;
+}
+
+.settings .ms {
+  grid-column: 3;
+}
+
+/* One model leaves no line of its own for the link: it follows the name. */
+.settings .mb.one {
+  grid-template-rows: auto 1fr;
+}
+
+.settings .mb.one .ml {
+  grid-row: 2;
+  align-self: start;
+}
+
+.settings .mb.one .ms {
+  grid-row: 1 / -1;
+  align-self: start;
+}
+
+/* The words of a row give it its baseline, also when a name takes two lines. */
+.settings .ms .m {
+  align-content: center;
+}
+
+.settings .ms .m > :is(.model-text, .mt, .lo-text) {
+  align-self: last baseline;
 }
 
 .settings .mp b {
@@ -2002,9 +2054,15 @@ html:has(body.dictation-island) {
   flex: none;
 }
 
+/* In the gap between two tabs, so a problem moves no tab. */
+.settings .ai-page button.htab {
+  position: relative;
+}
+
 .settings .ai-page button.htab .st-dot {
-  margin-left: 6px;
-  vertical-align: middle;
+  position: absolute;
+  top: 8px;
+  left: calc(100% + 5px);
 }
 
 /* Only what has no row of its own, one line at a time. */
@@ -2812,6 +2870,244 @@ html:has(body.dictation-island) {
   margin-left: auto;
 }
 
+/* The models on this Mac: a card of its own, in the columns of the other one. */
+.settings .model-cards {
+  display: grid;
+  gap: 14px;
+  max-width: 580px;
+}
+
+.settings .all.quiet {
+  color: var(--ink-muted);
+}
+
+.settings .ai-page button.all.bad {
+  color: var(--error);
+}
+
+/* Every state of a model has the same measures: the row, one line under the
+   name, the bar in the free space below it, and one width for all buttons. */
+.settings .m.lo {
+  grid-template-columns: 18px minmax(0, 1fr) 104px;
+  height: 54px;
+  padding: 5px 10px;
+}
+
+.settings .m.lo:not(.mrow) {
+  cursor: default;
+}
+
+.settings .lo-text {
+  position: relative;
+  min-width: 0;
+}
+
+.settings .lo-name {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 8px;
+  min-width: 0;
+}
+
+.settings .lo-name .mname-text {
+  flex: 0 1 auto;
+}
+
+.settings .m.lo .mname-text {
+  font-weight: 500;
+}
+
+.settings .m.lo .rec {
+  padding: 1px 7px;
+  font-size: 11px;
+}
+
+.settings .lo-line {
+  display: block;
+  margin-top: 1px;
+  min-width: 0;
+}
+
+/* Clipped and not hidden: hidden text has no baseline for the link beside it. */
+.settings .lo-line .note {
+  display: block;
+  overflow: clip;
+  font-size: 12.5px;
+  line-height: 18px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The windows about the folder have room for whole sentences. */
+.settings .st .lo-line .note {
+  overflow: visible;
+  white-space: normal;
+}
+
+.settings .lo-line em {
+  color: var(--caution);
+  font-style: normal;
+}
+
+.settings .lo-line :is(.bad, .wait) {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.settings .lo-line .wait {
+  align-items: center;
+}
+
+.settings .lo-line .bad > span {
+  overflow: clip;
+  min-width: 0;
+  text-overflow: ellipsis;
+}
+
+.settings .lo-line :is(.bad, .wait) {
+  max-width: 100%;
+  vertical-align: top;
+}
+
+.settings .lo-line .bad {
+  color: var(--error);
+}
+
+.settings .lo-line .st-dot {
+  width: 7px;
+  height: 7px;
+}
+
+.settings .load-bar {
+  display: block;
+  position: absolute;
+  bottom: -5px;
+  left: 1.5px;
+  width: calc(100% - 3px);
+  overflow: visible;
+  stroke: var(--line-soft);
+  stroke-width: 3;
+  stroke-linecap: round;
+}
+
+.settings .load-bar .fill {
+  stroke: var(--accent);
+}
+
+.settings .load-bar.paused .fill {
+  stroke: var(--ink-muted);
+}
+
+.settings .lo-act {
+  display: grid;
+  align-content: center;
+  height: 30px;
+}
+
+.settings .ai-page .m.lo .lo-act .btn,
+.settings .ai-page .setup-mac .lo-act .btn {
+  width: 104px;
+  padding-inline: 0;
+  text-align: center;
+}
+
+.settings .lo-act .ready {
+  display: block;
+  color: var(--accent-strong);
+  font-size: 13px;
+  text-align: center;
+}
+
+.settings .ai-page :is(.lo-act, .pa) .btn {
+  padding: 4px 11px;
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+/* Too narrow for one line: every state has room for two. */
+@media (max-width: 560px) {
+  .settings .m.lo {
+    height: 92px;
+  }
+
+  .settings .m.lo .lo-line .note,
+  .settings .setup-mac .lo-line .note {
+    display: block;
+    height: 36px;
+    white-space: normal;
+  }
+}
+
+/* The one model of the first launch, above the keys. */
+.settings .ai-page .setup-mac {
+  margin-bottom: 14px;
+}
+
+.settings .setup-mac .pr {
+  grid-template-columns: 28px minmax(0, 1fr) 84px 104px;
+  height: 70px;
+  padding: 0 14px;
+}
+
+.settings .setup-mac .stor {
+  justify-self: end;
+}
+
+.settings :is(.setup-mac, .st) b {
+  display: block;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+@media (max-width: 560px) {
+  .settings .setup-mac .pr {
+    grid-template-columns: 28px minmax(0, 1fr) 104px;
+    height: 116px;
+    align-content: center;
+    row-gap: 6px;
+  }
+
+  .settings .setup-mac .lo-text {
+    grid-column: 2 / -1;
+  }
+
+  .settings .setup-mac .stor {
+    grid-column: 2;
+    justify-self: start;
+  }
+}
+
+/* Model storage. */
+.settings .st {
+  grid-template-columns: minmax(0, 1fr) auto;
+  min-height: 56px;
+  padding-block: 8px;
+}
+
+.settings .st b {
+  overflow-wrap: anywhere;
+}
+
+.settings .st .pa {
+  gap: 8px;
+}
+
+.settings .ai-page button.default-folder {
+  margin: 8px 0 0 14px;
+}
+
+.settings .pop .say {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.45;
+}
+
+.settings .storage .error {
+  margin-top: 10px;
+}
+
 /* A narrow picker puts the marks under the model name. */
 .settings .model-picker {
   container-type: inline-size;
@@ -2865,14 +3161,21 @@ html:has(body.dictation-island) {
 
   /* A model stands under its provider. */
   .settings .mb {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 4px;
-    padding: 6px;
+    grid-template-columns: 32px minmax(0, 1fr);
+    padding: 6px 6px 6px 14px;
   }
 
-  .settings .mp {
-    padding-left: 8px;
+  .settings .mb:is(*, .one) .ml {
+    grid-row: 2;
+    align-self: start;
   }
+
+  .settings .mb:is(*, .one) .ms {
+    grid-row: 3;
+    grid-column: 1 / -1;
+    margin: 4px 0 0 -8px;
+  }
+
 
   .settings .pr {
     gap: 0 10px;

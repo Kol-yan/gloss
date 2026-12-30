@@ -109,7 +109,7 @@ describe("first-launch keys step", () => {
       expect(button).not.toContain("disabled");
       return [note.replace("<br>", " "), button.replace(/<[^>]+>/g, "")];
     };
-    expect(foot()).toEqual(["Spelling and grammar checks work without a key. A key adds Style, dictation and practice.", "Not now"]);
+    expect(foot()).toEqual(["Spelling and basic grammar checks work without a key.", "Not now"]);
     expect(foot("groq")).toEqual(["Dictation needs a speech model.", "Done"]);
     expect(foot("soniox")).toEqual(["Style and practice need a text model.", "Done"]);
     expect(foot("groq", "soniox")).toEqual(["", "Done"]);
@@ -120,9 +120,9 @@ describe("first-launch keys step", () => {
     const source = readFileSync("desktop/src/ai-settings.ts", "utf8");
     expect(source).toMatch(/case "onb-done": leaveStep\(\)/);
     expect(source).toMatch(/function leaveStep\(\) \{\s*markStepSeen\(\);[\s\S]*?show\("general"\)/);
-    // A key already added, or a step already seen, skips it.
+    // A key already added, a model on this Mac, or a step already seen, skips it.
     expect(source).toMatch(/if \(stepSeen\(\) \|\| stepAsking\) return;/);
-    expect(source).toMatch(/some\(\(provider\) => provider\.keyAdded\)\) \{ markStepSeen\(\); return; \}/);
+    expect(source).toMatch(/some\(\(provider\) => provider\.keyAdded\) \|\| macModelTaken\(mac\.view\(\)\)\) \{ markStepSeen\(\); return; \}/);
     // The button never waits for a key: leaveStep makes no key call.
     const leave = source.match(/function leaveStep\(\) \{[\s\S]*?\n\}/)![0];
     expect(leave).not.toMatch(/aiApi|await/);

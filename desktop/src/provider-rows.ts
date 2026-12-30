@@ -2,7 +2,7 @@
 // Providers page, the first-launch step, and the window of more providers.
 // Every list is worked out from the same view, so a provider is always in
 // exactly one of them.
-import { LOCAL_PROVIDER, providerKinds, type AiProviderKind, type AiProviderView } from "../../src/shared/ai-settings";
+import { BUILTIN_PROVIDER, LOCAL_PROVIDER, providerKinds, type AiProviderKind, type AiProviderView } from "../../src/shared/ai-settings";
 import { statusLineFor, statusRowHtml, type StatusProblem } from "../../src/shared/suggestions/ui/status-line";
 import { providerIcon } from "./ai-icons";
 
@@ -19,7 +19,27 @@ const NEXT = icon('<path d="m10 7 5 5-5 5"/>');
 const LINES = {
   computer: icon('<rect x="4" y="5" width="16" height="11" rx="2"/><path d="M2.5 19.5h19"/>'),
   link: icon('<path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3A4 4 0 0 0 11 18.7l1-1"/>'),
+  chip: icon('<rect x="6" y="6" width="12" height="12" rx="2.5"/><path d="M9.5 3v3M14.5 3v3M9.5 18v3M14.5 18v3M3 9.5h3M3 14.5h3M18 9.5h3M18 14.5h3"/>'),
 } as const;
+
+export interface ModelBlock {
+  id: string;
+  name: string;
+  /** A quiet line under the name. */
+  about?: string;
+  /** The link of the block: its other models, or their folder. */
+  link: string;
+  rows: string[];
+  /** The link has more than one line and always follows the name. */
+  tall?: boolean;
+}
+
+/** A provider, or this Mac, beside its models. The link stands on the last line
+ * of the models, or right under the name when there is only one. */
+export function modelBlock({ id, name, about = "", link, rows, tall = false }: ModelBlock): string {
+  return `<div class="mb${rows.length < 2 || tall ? " one" : ""}" role="group" aria-label="${esc(name)}"><div class="mp">${logo(id)}<div class="mw"><b title="${esc(name)}">${esc(name)}</b>${about}</div></div>` +
+    `${link ? `<div class="ml">${link}</div>` : ""}<div class="ms">${rows.join("")}</div></div>`;
+}
 
 export function logo(provider: string): string {
   const mark = providerIcon(provider);
@@ -62,8 +82,9 @@ export const CUSTOM_PROVIDER = "custom";
 const OWN_SERVER: ReadonlySet<string> = new Set([LOCAL_PROVIDER, CUSTOM_PROVIDER]);
 
 // The order of providers on every settings screen. One that is not named here
-// follows in the order the server sends.
-const ORDER = ["openrouter", "groq", "soniox", "meta", "vercel", "elevenlabs",
+// follows in the order the server sends. The models on this Mac are few, so the
+// long list of all models starts with them.
+const ORDER = [BUILTIN_PROVIDER, "openrouter", "groq", "soniox", "meta", "vercel", "elevenlabs",
   "openai", "gemini-compatible", "cerebras", "mistral", "deepseek", LOCAL_PROVIDER, CUSTOM_PROVIDER];
 
 export function providerRank(id: string): number {

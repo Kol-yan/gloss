@@ -367,7 +367,7 @@ describe("AI pages of the settings window", () => {
     expect(settings).toContain("fallbackTaskFromSettingsPage(name)");
     expect(settings).toContain("fallbackOpen = true");
     expect(settings).toContain("focusFallbackField(root)");
-    expect(settings).toMatch(/async function refresh\(\)[\s\S]*?render\([^)]*\);[\s\S]*?focusFallback = false;/);
+    expect(settings).toMatch(/async function refresh\([^)]*\)[\s\S]*?render\([^)]*\);[\s\S]*?focusFallback = false;/);
 
     const focus = vi.fn();
     const scrollIntoView = vi.fn();

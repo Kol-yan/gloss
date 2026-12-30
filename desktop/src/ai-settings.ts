@@ -8,6 +8,8 @@ import {
 import { CUSTOM_PROVIDER, esc, providerProblem, renderProviderWindow, windowProviders, type ProviderProblem, type ProviderWindow } from "./provider-rows";
 import { errorMessage, invoke, listen } from "./bridge";
 import { createDictationSettings } from "./dictation-settings";
+import { isDownloading, liveMacLines, macModelOrder, macModelTaken, renderStorage, type StorageWindow } from "./mac-models";
+import { createMacModels } from "./mac-models-control";
 import { focusFallbackField } from "./fallback-field";
 import { versionDetails } from "./general-view";
 import { markSection } from "./section-dots";
@@ -16,7 +18,7 @@ import { dedupeModels, handlePickerKey, isPresetValue, nextBackupForPrimary, ord
   type PickerModel, type PickerPlacement, type PickerProviderState } from "./model-picker";
 import { fallbackTaskFromSettingsPage } from "../../src/shared/suggestions/ui/fallback-link";
 import { STATUS_GOOD_NEWS_MS } from "../../src/shared/suggestions/ui/status-line";
-import { isPresetModel, LOCAL_NO_KEY, LOCAL_PROVIDER, ownServerRetention, sameModelId, type AiChoice, type AiSettingsView, type AiTask, type AiUsageView } from "../../src/shared/ai-settings";
+import { BUILTIN_PROVIDER, isPresetModel, LOCAL_NO_KEY, LOCAL_PROVIDER, ownServerRetention, sameModelId, type AiChoice, type AiSettingsView, type AiTask, type AiUsageView } from "../../src/shared/ai-settings";
 import type { DictationEditingResponse } from "../../src/shared/contracts";
 
 type Page = "general" | "shortcuts" | "dictation" | "dictionary" | "blocklist" | "models" | "providers" | "usage";
@@ -86,8 +88,9 @@ let focusFallback = false;
 let settingsLoadRevision = 0;
 // A key window opened from a list of providers goes back to that list.
 let dialog:
-  { kind: "add"; state: AddKeyState; from?: ProviderWindow } | { kind: "list"; window: ProviderWindow } | null = null;
-let dialogReturn: { action: string; provider?: string } | null = null;
+  { kind: "add"; state: AddKeyState; from?: ProviderWindow } | { kind: "list"; window: ProviderWindow } |
+  { kind: "storage"; state: StorageWindow } | null = null;
+let dialogReturn: { action: string; provider?: string; model?: string } | null = null;
 let loadError: string | null = null;
 let dictationEditing: Pick<DictationEditingResponse, "enabled" | "model" | "modelCheck"> | null = null;
 let editingModelSaving = false;
@@ -100,6 +103,77 @@ const dictationSettings = dictationModels ? createDictationSettings({
     render();
   },
 }) : null;
+
+// The choice the engine last named for Writing, so that one it made itself is
+// read once and not in a circle.
+let macChoiceRead: string | null = null;
+const mac = createMacModels({
+  watching: () => !document.hidden && (onboarding || (page === "models" && task === "writing") || dialog?.kind === "storage"),
+  changed(what) {
+    markSections();
+    const shown = onboarding || page === "models";
+    if (!shown) return;
+    if (what === "progress") { stepMacLines(); return; }
+    render({ preserveDialogDraft: true });
+    const chosen = mac.view()?.models.find((model) => model.selected)?.id ?? "";
+    const writing = view?.tasks.writing.selected;
+    const known = writing?.provider === BUILTIN_PROVIDER ? writing.model : "";
+    if (!view || chosen === known) macChoiceRead = null;
+    else if (macChoiceRead !== chosen) { macChoiceRead = chosen; void refresh(false); }
+  },
+});
+
+// Numbers move once a second. Only their lines are drawn again, so nothing
+// under the pointer or the keyboard changes.
+function stepMacLines() {
+  const state = mac.view();
+  if (!state?.supported || !root) return;
+  const lines = liveMacLines(state, mac.ui, onboarding);
+  for (const element of root.querySelectorAll<HTMLElement>("[data-live]")) {
+    const html = lines.get(element.dataset.live ?? "");
+    if (html !== undefined && element.innerHTML !== html) element.innerHTML = html;
+  }
+}
+
+const macPage = () => { const state = mac.view(); return state ? { view: state, ui: mac.ui } : null; };
+
+async function chooseMacModel(id: string) {
+  const model = mac.view()?.models.find((item) => item.id === id);
+  if (!model || model.selected) return;
+  const state = model.download.state;
+  if (state !== "ready" && state !== "unverified") {
+    if (!isDownloading(model) && state !== "unavailable") void mac.act({ action: "download", modelId: id }, "Starting\u2026");
+    return;
+  }
+  ++chooseGeneration;
+  modelStatus = null;
+  unsavedChoice = null;
+  const failure = await mac.act({ action: "select", modelId: id }, "Checking the file\u2026");
+  if (!failure) await refresh(false);
+}
+
+async function changeModelFolder() {
+  const direct = dialog?.kind !== "storage";
+  if (dialog?.kind === "storage") { dialog.state.busy = true; dialog.state.error = null; render(); }
+  const result = await mac.chooseFolder();
+  if ("error" in result) dialog = { kind: "storage", state: { error: result.error } };
+  // Models are there to move: the question comes at once.
+  else if (direct && result.storage?.change?.state === "proposed") dialog = { kind: "storage", state: { direct } };
+  else if (dialog?.kind === "storage") dialog.state.busy = false;
+  render();
+}
+
+async function storageAction(action: Parameters<typeof mac.act>[0], after?: () => void) {
+  if (dialog?.kind !== "storage") return;
+  const state = dialog.state;
+  state.busy = true;
+  state.error = null;
+  render();
+  state.error = await mac.act(action);
+  state.busy = false;
+  if (!state.error) after?.();
+  render();
+}
 
 function modelTask(): AiTask {
   return page === "dictation" ? "writing" : task;
@@ -133,11 +207,12 @@ function closeDialog() {
 
 function rememberDialogReturn(target: HTMLElement) {
   const action = target.dataset.action ?? "";
-  const provider = target.dataset.provider;
+  const { provider, model } = target.dataset;
   if ((action === "add-key" || action === "replace-key") && target.closest(".menu-wrap") && provider) {
     dialogReturn = { action: "menu", provider };
   } else {
-    dialogReturn = { action, ...(provider ? { provider } : {}) };
+    dialogReturn = action === "delete-model" && target.closest(".menu-wrap") ? { action: "menu", provider: `${BUILTIN_PROVIDER}:${model}` }
+      : { action, ...(provider ? { provider } : {}), ...(model ? { model } : {}) };
   }
 }
 
@@ -147,7 +222,8 @@ function restoreDialogReturn() {
   if (!saved || !root) return;
   const target = Array.from(root.querySelectorAll<HTMLElement>("[data-action]")).find((candidate) =>
     candidate.dataset.action === saved.action &&
-    (saved.provider === undefined || candidate.dataset.provider === saved.provider));
+    (saved.provider === undefined || candidate.dataset.provider === saved.provider) &&
+    (saved.model === undefined || candidate.dataset.model === saved.model));
   (target ?? providerControl(saved.provider) ?? firstControl())?.focus();
 }
 
@@ -166,6 +242,17 @@ function firstControl(): HTMLElement | null {
 
 // Closes the open window. A key window that came from a list returns to it.
 function dismissDialog() {
+  if (dialog?.kind === "storage") {
+    const { state } = dialog;
+    if (state.busy) return;
+    const change = mac.view()?.storage?.change;
+    // A question closes first; the folder stands behind it.
+    if (state.confirm && !state.direct) { dialog.state = {}; render(); return; }
+    if (!state.confirm && change?.state === "proposed") {
+      void storageAction({ action: "cancel-move", changeId: change.id }, () => { if (state.direct) { closeDialog(); render(); restoreDialogReturn(); } });
+      return;
+    }
+  }
   const back = dialog?.kind === "add" ? dialog.from : undefined;
   const provider = dialog?.kind === "add" ? dialog.state.provider : "";
   closeDialog();
@@ -362,7 +449,8 @@ async function askForStep() {
       await new Promise((resolve) => setTimeout(resolve, 1500));
       continue;
     }
-    if (view.providers.some((provider) => provider.keyAdded)) { markStepSeen(); return; }
+    await mac.load();
+    if (view.providers.some((provider) => provider.keyAdded) || macModelTaken(mac.view())) { markStepSeen(); return; }
     // A link that named a page came first: that page stays.
     if (linked) { render(); return; }
     onboarding = true;
@@ -370,6 +458,7 @@ async function askForStep() {
     document.body.classList.add("onboarding");
     for (const section of plainPages) section.hidden = true;
     render();
+    void mac.load();
     return;
   }
 }
@@ -381,7 +470,7 @@ function shownProviderProblems(): Record<string, ProviderProblem> {
 }
 
 function markSections() {
-  markSection("models", view !== null && modelsHaveProblem(view, testResults));
+  markSection("models", view !== null && modelsHaveProblem(view, testResults, mac.view()));
   const problems = shownProviderProblems();
   markSection("providers", view !== null && view.providers.some((provider) =>
     provider.keyAdded && problems[provider.id]?.kind === "key_rejected"));
@@ -414,6 +503,7 @@ async function refreshSections() {
     if (revision !== settingsLoadRevision) return;
     modelBaseView = next;
     view = withProviderModels(next);
+    await mac.load();
   } catch { /* the page itself says why once it is opened */ }
   markSections();
 }
@@ -533,7 +623,9 @@ function visitOf(taskId: AiTask): ModelsVisit | undefined {
   const selected = view?.tasks[taskId]?.selected ?? null;
   const key = selected ? pickerKey(selected) : null;
   const visit = visits.get(taskId) ?? { lead: selected?.provider ?? null, chosen: [] };
-  const next = key && !visit.chosen.includes(key) ? { ...visit, chosen: [...visit.chosen, key] } : visit;
+  const added = key && selected?.provider !== BUILTIN_PROVIDER && !visit.chosen.includes(key) ? { ...visit, chosen: [...visit.chosen, key] } : visit;
+  const models = mac.view();
+  const next = taskId === "writing" && !added.mac && models?.supported ? { ...added, mac: macModelOrder(models) } : added;
   visits.set(taskId, next);
   return next;
 }
@@ -557,12 +649,15 @@ async function loadProblem(): Promise<string> {
   }
 }
 
-async function refresh() {
+async function refresh(withMac = true) {
+  // The first answers come together, so the page is not drawn twice.
+  const macModels = withMac && (page === "models" || page === "dictation") ? mac.load() : null;
   const revision = ++settingsLoadRevision;
   const choiceRevision = chooseGeneration;
   let nextView: AiSettingsView | null = null;
   try {
     nextView = await aiApi.load();
+    await macModels;
   } catch {
     const problem = await loadProblem();
     if (revision !== settingsLoadRevision || choiceRevision !== chooseGeneration) return;
@@ -714,7 +809,7 @@ function render(options: { preserveDialogDraft?: boolean } = {}) {
   if (onboarding) root.hidden = false;
   if (root.hidden) return;
   let html = "";
-  if (onboarding && view) html = renderOnboarding(view, { menu, notes, problems: shownProviderProblems() });
+  if (onboarding && view) html = renderOnboarding(view, { menu, notes, problems: shownProviderProblems() }, macPage());
   else if (loadError) html = `<p class="error" role="alert">${esc(loadError)}</p>`;
   else if (page === "usage") html = usage ? renderUsage(usage) : "";
   else if (!view) html = "";
@@ -730,12 +825,15 @@ function render(options: { preserveDialogDraft?: boolean } = {}) {
   else if (page === "models") {
     html = renderModels(view, task, modelStatus, fallbackOpen, modelsOpen, pickerQuery,
       presetOpen || presetValue || presetError ? { open: presetOpen, value: presetValue, error: presetError } : { open: false, value: "", error: null },
-      providerStatesByTask.get(task) ?? [], testResults, { visit: visitOf(task), only: pickerOnly });
+      providerStatesByTask.get(task) ?? [], testResults, { visit: visitOf(task), only: pickerOnly, mac: macPage(), macPending: mac.view() === undefined, menu });
   }
   else html = renderProviders(view, { menu, notes, problems: shownProviderProblems() });
   if (dialog && view) {
     const current = dialog;
-    if (current.kind === "list") html += renderProviderWindow(view.providers, current.window);
+    if (current.kind === "storage") {
+      const state = mac.view();
+      if (state?.supported) html += renderStorage(state, current.state);
+    } else if (current.kind === "list") html += renderProviderWindow(view.providers, current.window);
     else {
       const provider = view.providers.find((item) => item.id === current.state.provider);
       if (provider) html += renderAddKey(provider, current.state, usesPreset(view, provider.id));
@@ -807,6 +905,11 @@ function submitPreset(kind: "main" | "fallback") {
 function chooseMain(choice: AiChoice | null) {
   if (page === "dictation") {
     void chooseEditingModel(choice);
+  } else if (choice?.provider === BUILTIN_PROVIDER) {
+    focusTrigger = mainTrigger();
+    closePickers();
+    render();
+    void chooseMacModel(choice.model);
   } else if (choice) {
     const backup = nextBackupForPrimary(view?.tasks[task]?.backup ?? null, choice);
     void choose(choice, backup, mainTrigger());
@@ -1033,6 +1136,8 @@ function selectTask(next: AiTask, keepFocus: boolean) {
   }
   render();
   if (keepFocus) root?.querySelector<HTMLElement>(`[data-action="task"][data-task="${next}"]`)?.focus();
+  // This tab follows the models on this Mac while it is open.
+  if (next === "writing") void mac.load();
 }
 
 function onClick(event: Event) {
@@ -1135,6 +1240,7 @@ function onClick(event: Event) {
     case "copy-usage": void copyUsage(target); break;
     case "choose": {
       const primary = choiceFrom(target.dataset.choice);
+      if (primary?.provider === BUILTIN_PROVIDER) { menu = null; void chooseMacModel(primary.model); break; }
       const backup = nextBackupForPrimary(view?.tasks[task]?.backup ?? null, primary ?? { provider: "", model: "" });
       if (primary) void choose(primary, backup, `[data-choice="${target.dataset.choice}"]`);
       break;
@@ -1163,6 +1269,47 @@ function onClick(event: Event) {
       void aiApi.removeKey(provider ?? "").then((next) => { forgetProvider(provider ?? ""); view = next; render(); },
         (failure) => { loadError = errorMessage(failure); render(); });
       break;
+    case "download-model": {
+      const model = target.dataset.model ?? "";
+      menu = null;
+      void mac.act({ action: "download", modelId: model }, "Starting\u2026");
+      break;
+    }
+    case "pause-model": void mac.act({ action: "pause", modelId: target.dataset.model ?? "" }, "Pausing\u2026"); break;
+    case "retry-mac-model": void mac.act({ action: "retry", modelId: target.dataset.model ?? "" }, "Starting\u2026"); break;
+    case "change-folder": if (dialog?.kind !== "storage") rememberDialogReturn(target); void changeModelFolder(); break;
+    case "storage":
+      rememberDialogReturn(target);
+      menu = null;
+      closePickers();
+      dialog = { kind: "storage", state: {} };
+      render();
+      void mac.load();
+      break;
+    case "delete-model": {
+      const direct = dialog?.kind !== "storage";
+      if (direct) rememberDialogReturn(target);
+      menu = null;
+      dialog = { kind: "storage", state: { confirm: target.dataset.model, direct } };
+      render();
+      break;
+    }
+    case "confirm-delete": {
+      if (dialog?.kind !== "storage") break;
+      const { direct } = dialog.state;
+      void storageAction({ action: "delete", modelId: target.dataset.model ?? "", confirm: true }, () => {
+        if (direct) { closeDialog(); render(); restoreDialogReturn(); } else dialog = { kind: "storage", state: {} };
+        if (!onboarding) void refresh(false);
+      });
+      break;
+    }
+    case "move-models":
+    case "cancel-move": {
+      const change = mac.view()?.storage?.change;
+      if (change) void storageAction({ action, changeId: change.id });
+      break;
+    }
+    case "default-folder": void storageAction({ action: "use-default-folder" }); break;
     case "more": openProviderWindow({ from: "providers" }, target); break;
     case "add-provider": openProviderWindow({ from: "models", kind: modelTask() === "dictation" ? "Dictation" : "Text" }, target); break;
     case "onb-done": leaveStep(); break;
@@ -1410,6 +1557,7 @@ void listen<Overview>("overview", hearOverview).catch(() => {});
 window.addEventListener("focus", () => {
   if (page === "dictation" || page === "general") void dictationSettings?.load();
   if (page === "dictation") void refresh();
+  else if (page === "models" || onboarding) void mac.load();
   else void refreshSections();
   void invoke<Overview>("get_overview").then(hearOverview).catch(() => {});
 });
@@ -1421,6 +1569,11 @@ function openLinkedPage(name: string | null) {
   const fallbackTask = fallbackTaskFromSettingsPage(name);
   if (fallbackTask) {
     task = fallbackTask;
+    name = "models";
+  }
+  // The model on this Mac says what it needs on the Writing tab.
+  if (name === "models-writing") {
+    task = "writing";
     name = "models";
   }
   if (!name || !PAGES.includes(name as Page)) return;

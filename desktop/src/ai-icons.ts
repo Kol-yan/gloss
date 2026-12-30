@@ -1,8 +1,10 @@
+import { BUILTIN_PROVIDER } from "../../src/shared/ai-settings";
+
 export type ProviderIcon =
   | { kind: "logo"; file: string; variant: "color" | "monochrome" }
   | { kind: "tile"; glyph: string }
   // A line drawing for the person's own server, which has no brand.
-  | { kind: "line"; icon: "computer" | "link" };
+  | { kind: "line"; icon: "computer" | "link" | "chip" };
 
 // A settings provider must have a deliberate local logo, letter tile or line drawing.
 // The coverage test compares these keys with the provider catalog.
@@ -22,6 +24,10 @@ export const PROVIDER_ICONS: Readonly<Record<string, ProviderIcon>> = {
   custom: { kind: "line", icon: "link" },
 };
 
+// The models on this Mac are no provider, but stand in the same lists.
+const MAC_ICON: ProviderIcon = { kind: "line", icon: "chip" };
+
 export function providerIcon(provider: string): ProviderIcon {
+  if (provider === BUILTIN_PROVIDER) return MAC_ICON;
   return PROVIDER_ICONS[provider] ?? { kind: "tile", glyph: provider.slice(0, 1).toUpperCase() || "?" };
 }

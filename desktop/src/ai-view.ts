@@ -4,16 +4,20 @@
 import type {
   AiChoice, AiProviderView, AiSettingsView, AiTask, AiUsageOperationRow, AiUsageRow, AiUsageView,
 } from "../../src/shared/ai-settings";
-import { isPresetModel, LOCAL_PROVIDER, ownServerRetention, providerKinds } from "../../src/shared/ai-settings";
-import type { DictationEditingResponse } from "../../src/shared/contracts";
+import { BUILTIN_PROVIDER, isPresetModel, LOCAL_PROVIDER, ownServerRetention, providerKinds } from "../../src/shared/ai-settings";
+import type { BuiltinModelsView, DictationEditingResponse } from "../../src/shared/contracts";
 import { PROBLEM_DOT_HTML, statusLineFor, statusRowHtml, type StatusProblem } from "../../src/shared/suggestions/ui/status-line";
 import {
   humanModelName, modelLive, modelText, modelTitle, pickerKey, renderModelPicker,
   type PickerModel, type PickerProviderState, type PresetField,
 } from "./model-picker";
+import {
+  macChoices, macModelOrder, macModelReady, macModelsHaveProblem, macModelTaken, macPickerModels, renderMacCard, renderMacSetup,
+  type MacModelsUi,
+} from "./mac-models";
 import { providersToLoad } from "./provider-load";
 import {
-  CUSTOM_PROVIDER, esc, legendTip, logo, MIC, providerRank, RECOMMENDED, renderProviderLists, SEARCH, tip,
+  CUSTOM_PROVIDER, esc, legendTip, logo, MIC, modelBlock, providerRank, RECOMMENDED, renderProviderLists, SEARCH, tip,
   type ProvidersState,
 } from "./provider-rows";
 
@@ -52,6 +56,9 @@ export function testResultKey(task: AiTask, modelKey: string): string {
 }
 
 const FALLBACK_ABOUT = "Used when the main model hits a limit or stops answering.";
+// A model on this Mac has no limits, and its other faults never send text away.
+const MAC_FALLBACK_ABOUT = "Used only while gloss cannot open the folder with your model. Your text then goes to this provider.";
+const MAC_ABOUT = "A model on this Mac only checks writing.";
 
 function rowProblem(problem: StatusProblem, actionData: Record<string, string>): string {
   const line = statusLineFor(problem);
@@ -117,12 +124,12 @@ function selectedBeyondList(data: AiTaskViewOf, selected: { provider: string; mo
   };
 }
 
-function tabs(view: AiSettingsView, task: AiTask, results: TestResults, canAdd: boolean): string {
+function tabs(view: AiSettingsView, task: AiTask, results: TestResults, canAdd: boolean, mac: MacModelsPage | null): string {
   const shown = TASKS.filter((item) => view.tasks[item.id]);
   const add = canAdd ? `<button type="button" class="btn" data-action="add-provider" aria-haspopup="dialog">Add provider</button>` : "";
-  return `<div class="top"><h2 class="title">Models${tip(shown.map((item) => item.about).join("\n"), true)}</h2>${add}</div>` +
+  return `<div class="top"><h2 class="title">Models${tip([...shown.map((item) => item.about), ...(mac ? [MAC_ABOUT] : [])].join("\n"), true)}</h2>${add}</div>` +
     `<div class="head models-head"><div class="htabs" role="tablist">${shown.map((item) =>
-    `<button type="button" role="tab" class="htab${item.id === task ? " on" : ""}" aria-selected="${item.id === task}" tabindex="${item.id === task ? "0" : "-1"}" data-action="task" data-task="${item.id}">${item.label}${hasFailure(view, item.id, results) ? PROBLEM_DOT_HTML : ""}</button>`).join("")}</div></div>`;
+    `<button type="button" role="tab" class="htab${item.id === task ? " on" : ""}" aria-selected="${item.id === task}" tabindex="${item.id === task ? "0" : "-1"}" data-action="task" data-task="${item.id}">${item.label}${hasFailure(view, item.id, results) || (item.id === "writing" && macModelsHaveProblem(mac?.view)) ? PROBLEM_DOT_HTML : ""}</button>`).join("")}</div></div>`;
 }
 
 // Why the chosen main model and fallback did not answer, or null. A test of
@@ -148,8 +155,8 @@ function hasFailure(view: AiSettingsView, task: AiTask, results: TestResults): b
 
 /** Whether Models gets the dot in the sidebar: a chosen model of any task did
  * not answer. */
-export function modelsHaveProblem(view: AiSettingsView, results: TestResults = NO_RESULTS): boolean {
-  return TASKS.some((item) => hasFailure(view, item.id, results));
+export function modelsHaveProblem(view: AiSettingsView, results: TestResults = NO_RESULTS, mac: BuiltinModelsView | null | undefined = null): boolean {
+  return macModelsHaveProblem(mac) || TASKS.some((item) => hasFailure(view, item.id, results));
 }
 
 const SAME_AS_WRITING = "Same as Writing";
@@ -165,7 +172,9 @@ export function renderDictationModel(
   savedCheck?: DictationEditingResponse["modelCheck"],
 ): string {
   const writing = view.tasks.writing;
-  const selected = choice ?? writing.selected;
+  // A model on this Mac does not edit dictation, so Writing gives none here.
+  const onMac = !choice && writing.selected?.provider === BUILTIN_PROVIDER;
+  const selected = choice ?? (onMac ? null : writing.selected);
   const key = selected ? pickerKey(selected) : "";
   const models = fullList(writing);
   const row = selected &&
@@ -183,7 +192,7 @@ export function renderDictationModel(
   // The app needs a key for the model it would use, its own or the Writing one.
   const missing = !selected || !view.providers.some((provider) => provider.id === selected.provider && provider.keyAdded);
   const problem = status?.kind === "unsaved" ? modelProblem(status.key, "main", status, null)
-    : missing ? rowProblem({ kind: "no_text_model", canChoose: models.length > 0 },
+    : missing ? rowProblem({ kind: "no_text_model", canChoose: models.length > 0, ...(onMac ? { onMac } : {}) },
       { action: models.length ? "toggle-models" : "add-provider" })
       : modelProblem(key, "main", status, failure);
   const pickable = choice && row && !models.some((model) => pickerKey(model) === key) ? [...models, row] : models;
@@ -206,12 +215,24 @@ export function renderDictationModel(
 export interface ModelsVisit {
   lead: string | null;
   chosen: readonly string[];
+  /** The rows of the models on this Mac, from the first look at them. */
+  mac?: readonly string[];
+}
+
+/** The models on this Mac, when it can run them. */
+export interface MacModelsPage {
+  view: BuiltinModelsView;
+  ui: MacModelsUi;
 }
 
 export interface ModelsPage {
   visit?: ModelsVisit;
   // The provider whose full list is open; null is the list of all of them.
   only?: string | null;
+  mac?: MacModelsPage | null;
+  /** The engine has not answered yet about the models on this Mac. */
+  macPending?: boolean;
+  menu?: string | null;
 }
 
 const SHOWN_MODELS = 2;
@@ -264,17 +285,27 @@ export function renderModels(
   const current = TASKS.find((item) => item.id === task)!;
   const data = view.tasks[task]!;
   const dictation = task === "dictation";
+  // They check writing and do nothing else, so the other tabs do not name them.
+  const mac = task === "writing" && page.mac?.view.supported ? page.mac : null;
+  const allMac = page.mac?.view.supported ? page.mac : null;
   const providerName = (id: string) => view.providers.find((provider) => provider.id === id)?.name ?? id;
   const canAdd = view.providers.some((provider) => !provider.keyAdded);
   const full = fullList(data);
   const selectedKey = data.selected ? pickerKey(data.selected) : "";
   const lead = page.visit ? page.visit.lead : data.selected?.provider ?? null;
   const ids = [...new Set([...providersToLoad(view.providers, task).map((provider) => provider.id),
-    ...full.map((model) => model.provider), ...(data.selected ? [data.selected.provider] : [])])]
+    ...full.map((model) => model.provider), ...(data.selected ? [data.selected.provider] : [])])].filter((id) => id !== BUILTIN_PROVIDER)
     .sort((left, right) => Number(right === lead) - Number(left === lead) || providerRank(left) - providerRank(right));
+  if (!ids.length && mac) {
+    const order = page.visit?.mac ?? macModelOrder(mac.view);
+    return `${tabs(view, task, results, canAdd, allMac)}<div class="sh"><h3 class="sec">Recommended models</h3></div>` +
+      `<div class="model-cards" id="ai-model-card" role="radiogroup" aria-label="${current.label} model">` +
+      `${renderMacCard(mac.view, mac.ui, { order, tabStop: macTabStop(mac.view, order, selectedKey), menu: page.menu ?? null, hasOther: false })}</div>`;
+  }
+  if (!ids.length && task === "writing" && page.macPending) return tabs(view, task, results, canAdd, null);
   if (!ids.length) {
     const title = view.providers.some((provider) => provider.keyAdded) ? `No ${current.label} models yet` : "No models yet";
-    return `${tabs(view, task, results, false)}<div class="card model-card" id="ai-model-card"><div class="empty"><b>${title}</b>` +
+    return `${tabs(view, task, results, false, allMac)}<div class="card model-card" id="ai-model-card"><div class="empty"><b>${title}</b>` +
       `<button type="button" class="btn pri" data-action="add-provider" aria-haspopup="dialog">Add provider</button></div></div>`;
   }
   // Presets belong to OpenRouter: the row only exists while that key is added.
@@ -288,6 +319,8 @@ export function renderModels(
     const choice = choiceOf(key);
     return selectedBeyondList(data, choice, providerName) ?? (data.models as PickerModel[]).find((model) => pickerKey(model) === key)!;
   };
+  const macRows = mac ? page.visit?.mac ?? macModelOrder(mac.view) : [];
+  const macFirst = lead === BUILTIN_PROVIDER;
   const wanted = [...(page.visit?.chosen ?? []), ...(selectedKey ? [selectedKey] : []), ...(unsaved ? [unsaved] : [])];
   const groups = ids.map((id) => {
     const models = full.filter((model) => model.provider === id);
@@ -299,27 +332,38 @@ export function renderModels(
     return { id, name: providerName(id), rows, count: models.length, suggestions,
       state: providerStates.find((item) => item.provider === id)?.state };
   });
-  const shown = groups.flatMap((group) => group.rows.map(pickerKey));
+  const macKeys = mac ? macChoices(mac.view, macRows) : [];
+  const cloudKeys = groups.flatMap((group) => group.rows.map(pickerKey));
+  const shown = macFirst ? [...macKeys, ...cloudKeys] : [...cloudKeys, ...macKeys];
   const tabStop = selectedKey && shown.includes(selectedKey) ? selectedKey : shown[0];
-  const card = groups.map((group) => `<div class="mb" role="group" aria-label="${esc(group.name)}"><div class="mp">${logo(group.id)}<div class="mw">` +
-    `<b title="${esc(group.name)}">${esc(group.name)}</b>${listLine(group.id, group.name, group.count, group.suggestions, group.state, modelsOpen && page.only === group.id)}</div></div><div class="ms">` +
-    (group.rows.length ? group.rows.map((model) => {
+  const card = groups.map((group) => modelBlock({
+    id: group.id, name: group.name, tall: group.state === "failed",
+    link: listLine(group.id, group.name, group.count, group.suggestions, group.state, modelsOpen && page.only === group.id),
+    rows: group.rows.length ? group.rows.map((model) => {
       const key = pickerKey(model);
       return modelRow(task, model, key === selectedKey, modelProblem(key, "main", status, key === selectedKey ? failures.main : null), key === tabStop);
-    }).join("") : group.state ? "" : `<div class="m none"><span class="note">No models yet</span></div>`) +
-    `</div></div>`).join("");
+    }) : group.state ? [] : [`<div class="m none"><span class="note">No models yet</span></div>`],
+  })).join("");
   // The number comes once every list is in, so it never counts up.
-  const total = providerStates.some((item) => item.state === "loading") ? "" : ` ${full.length.toLocaleString("en-US")}`;
+  const total = providerStates.some((item) => item.state === "loading") ? "" : ` ${(full.length + macPickerModels(mac?.view).length).toLocaleString("en-US")}`;
   const browse = `<button type="button" class="find" data-action="toggle-models" aria-haspopup="listbox" aria-expanded="${modelsOpen && !page.only}">${SEARCH}Browse all${total}</button>`;
-  const listed = page.only ? full.filter((model) => model.provider === page.only) : full;
+  const listed = page.only ? full.filter((model) => model.provider === page.only) : [...macPickerModels(mac?.view), ...full];
+  const cloudCard = `<div class="card model-card">${card}</div>`;
+  const macCard = mac ? renderMacCard(mac.view, mac.ui, { order: macRows, tabStop, menu: page.menu ?? null,
+    hasOther: Boolean(data.selected && data.selected.provider !== BUILTIN_PROVIDER) }) : "";
   const mainPicker = modelsOpen
     ? `<div class="model-picker-wrap">${renderModelPicker(listed, selectedKey, query, "pick-model", "ai-model-picker", false,
       presetField, providerStates.filter((item) => !page.only || item.provider === page.only), dictation, page.only ? providerName(page.only) : "")}</div>`
     : "";
-  return `${tabs(view, task, results, canAdd)}
+  return `${tabs(view, task, results, canAdd, allMac)}
     <div class="sh"><h3 class="sec">Recommended models</h3>${browse}</div>
-    <div class="card model-card" id="ai-model-card" role="radiogroup" aria-label="${current.label} model">${card}</div>${mainPicker}
+    <div class="model-cards" id="ai-model-card" role="radiogroup" aria-label="${current.label} model">${macFirst ? macCard + cloudCard : cloudCard + macCard}</div>${mainPicker}
     ${fallbackField(view, task, status, fallbackOpen, query, presetField, providerStates, failures.fallback, canAdd)}`;
+}
+
+function macTabStop(view: BuiltinModelsView, order: readonly string[], selectedKey: string): string | undefined {
+  const keys = macChoices(view, order);
+  return keys.includes(selectedKey) ? selectedKey : keys[0];
 }
 
 function fallbackField(view: AiSettingsView, task: AiTask, status: ModelStatus | null, open: boolean, query: string,
@@ -345,7 +389,7 @@ function fallbackField(view: AiSettingsView, task: AiTask, status: ModelStatus |
     : key ? modelProblem(key, "fallback", status, failure) : "";
   const ready = Boolean(data.selected) && (Boolean(data.backup) || models.length > 0);
   const value = chosen ? chosenModel(chosen) : `<span class="model-text"><span class="mname-text">No fallback</span></span>`;
-  const title = `<h3 class="fallback-title" id="ai-fallback-title">Fallback${tip(FALLBACK_ABOUT)}</h3>`;
+  const title = `<h3 class="fallback-title" id="ai-fallback-title">Fallback${tip(data.selected?.provider === BUILTIN_PROVIDER ? MAC_FALLBACK_ABOUT : FALLBACK_ABOUT)}</h3>`;
   const field = (disabled: boolean, body: string) => `<section class="fallback-section${disabled ? " is-disabled" : ""}" id="ai-fallback-field" ` +
     `tabindex="-1" aria-labelledby="ai-fallback-title">${title}${body}</section>`;
   if (!data.selected) return field(true, `<button type="button" class="fallback-trigger" disabled>${value}${SELECT_CHEVRON}</button>`);
@@ -474,20 +518,25 @@ function renderLocalModel(provider: AiProviderView, state: AddKeyState): string 
     </form></div></div>`;
 }
 
-// The "Add your API keys" step of the first launch: the lists of the Providers
-// page under a title of its own.
-export function renderOnboarding(view: AiSettingsView, state: ProvidersState): string {
+// The AI step of the first launch: the model for this Mac when it can run one,
+// then the lists of the Providers page.
+export function renderOnboarding(view: AiSettingsView, state: ProvidersState, page: MacModelsPage | null = null): string {
+  const mac = page?.view.supported ? page : null;
   const kinds = new Set(view.providers.filter((provider) => provider.keyAdded).flatMap(providerKinds));
-  const added = kinds.size > 0;
-  // What still does not work with the keys there are. With both kinds nothing.
-  const note = !added ? "Spelling and grammar checks work without a key.<br>A key adds Style, dictation and practice."
-    : !kinds.has("Text") ? "Style and practice need a text model."
-      : !kinds.has("Dictation") ? "Dictation needs a speech model." : "";
+  const ready = macModelReady(mac?.view);
+  const done = kinds.size > 0 || macModelTaken(mac?.view);
+  // What still does not work with what there is. With both kinds of key nothing.
+  const note = kinds.has("Text") ? kinds.has("Dictation") ? "" : "Dictation needs a speech model."
+    : kinds.has("Dictation") ? ready ? "Style and practice need a key for text." : "Style and practice need a text model."
+      : ready ? "Style, dictation and practice need a key."
+        : mac ? "Spelling and basic grammar checks work without AI." : "Spelling and basic grammar checks work without a key.";
+  const [title, sub] = mac ? ["Choose how gloss uses AI", "Use a model on this Mac, a key, or both. You can change this later in Settings."]
+    : ["Add your API keys", "Keys stay on this Mac. You can change them later in Settings."];
   return `<div class="onb">
-    <h2 class="title">Add your API keys${legendTip()}</h2><p class="sub">Keys stay on this Mac. You can change them later in Settings.</p>
-    ${renderProviderLists(view.providers, state, null)}
+    <h2 class="title">${title}${legendTip()}</h2><p class="sub">${sub}</p>
+    ${mac ? renderMacSetup(mac.view, mac.ui) : ""}${renderProviderLists(view.providers, state, null)}
     <div class="onb-foot"><p class="sub">${note}</p>
-      <button type="button" class="btn ${added ? "pri" : "ghost"}" data-action="onb-done">${added ? "Done" : "Not now"}</button></div></div>`;
+      <button type="button" class="btn ${done ? "pri" : "ghost"}" data-action="onb-done">${done ? "Done" : "Not now"}</button></div></div>`;
 }
 
 // ------------------------------------------------------------------- Usage
