@@ -24,6 +24,7 @@ use objc2_core_foundation::{CGPoint, CGSize};
 use objc2_core_graphics::{CGEvent, CGEventFlags, CGEventSource, CGEventSourceStateID, CGEventTapLocation};
 use objc2_foundation::{NSArray, NSData, NSDictionary, NSPoint, NSRect, NSSize, NSString, NSURL};
 
+use super::field_hint;
 use super::writing_guard::{self, ReasonLog, SurfaceMeta};
 use super::{
     AppPresentation, ClipItem, ClipSnapshot, Clipboard, DictationAccess, EditKey, FocusedApp, MicrophoneAccess,
@@ -1018,6 +1019,8 @@ struct RegisteredElement {
     /// The source app pid the field was read from, when known. A metadata
     /// lease that never read a field carries `None`.
     pid: Option<i32>,
+    /// What the person was last seen to have here, when it was short.
+    typed: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -1127,9 +1130,91 @@ fn insert_registered(
             raw: CFRetained::into_raw(element).as_ptr(),
             lease: std::sync::Arc::downgrade(&lease),
             pid,
+            typed: None,
         },
     );
     lease
+}
+
+/// The text and the caret of a field without its gray hint: a field that
+/// shows only its hint is empty. Every reader of a field's text goes through
+/// here, so the hint is neither checked nor sent, whoever asks.
+unsafe fn without_hint(
+    element: &AXUIElement,
+    token: u64,
+    value: String,
+    selection: Option<(usize, usize)>,
+) -> (String, Option<(usize, usize)>) {
+    let short = !value.trim().is_empty() && value.encode_utf16().count() <= field_hint::MAX_HINT;
+    let typed = with_typed(token, |typed| typed.clone());
+    // SAFETY: attribute reads on a retained element.
+    let hint = short && unsafe { shows_hint(element, &value, selection, typed.as_deref()) };
+    let now = (short && !hint).then(|| value.clone());
+    if typed != now {
+        with_typed(token, |typed| *typed = now);
+    }
+    if hint { (String::new(), Some((0, 0))) } else { (value, selection) }
+}
+
+fn with_typed<T: Default>(token: u64, change: impl FnOnce(&mut Option<String>) -> T) -> T {
+    let mut registry = ELEMENTS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    registry.elements.get_mut(&token).map(|element| change(&mut element.typed)).unwrap_or_default()
+}
+
+unsafe fn shows_hint(
+    element: &AXUIElement,
+    value: &str,
+    selection: Option<(usize, usize)>,
+    typed: Option<&str>,
+) -> bool {
+    // SAFETY: attribute reads on retained elements; statuses are checked.
+    unsafe {
+        let own_hint = copy_attribute(element, "AXPlaceholderValue")
+            .and_then(|hint| hint.downcast::<CFString>().ok())
+            .map(|hint| hint.to_string());
+        if field_hint::repeats_hint(value, own_hint.as_deref(), selection, typed) {
+            return true;
+        }
+        // Only web content marks its elements with classes.
+        let Some(classes) = dom_class_list(element) else { return false };
+        let root = field_hint::Node { classes, children: children_of(element), text: None };
+        field_hint::only_marked_text(root, |child| hint_node(child))
+    }
+}
+
+unsafe fn children_of(element: &AXUIElement) -> Vec<CFRetained<AXUIElement>> {
+    // SAFETY: an element without children answers with an error, ignored.
+    unsafe {
+        let Some(children) = copy_attribute(element, "AXChildren").and_then(|value| value.downcast::<CFArray>().ok())
+        else {
+            return Vec::new();
+        };
+        // One more than is looked at tells that there are too many.
+        (0..children.count().min(field_hint::MAX_NODES as isize + 1))
+            .filter_map(|index| {
+                let pointer = NonNull::new(children.value_at_index(index).cast_mut())?;
+                CFRetained::retain(pointer.cast::<CFType>()).downcast::<AXUIElement>().ok()
+            })
+            .collect()
+    }
+}
+
+unsafe fn hint_node(element: &AXUIElement) -> field_hint::Node<CFRetained<AXUIElement>> {
+    // SAFETY: attribute reads on a retained element; statuses are checked.
+    unsafe {
+        let children = children_of(element);
+        let (role, subrole) = child_role(element);
+        let text = if children.is_empty() {
+            read_value_if_safe(&role, subrole.as_deref(), || {
+                copy_attribute(element, "AXValue")
+                    .and_then(|value| value.downcast::<CFString>().ok())
+                    .map(|value| value.to_string())
+            })
+        } else {
+            None
+        };
+        field_hint::Node { classes: dom_class_list(element).unwrap_or_default(), children, text }
+    }
 }
 
 pub(super) fn matches_registered_element(token: u64, notified: &AXUIElement) -> Option<bool> {
@@ -1244,7 +1329,8 @@ unsafe fn read_field(element: CFRetained<AXUIElement>, pid: Option<i32>) -> Opti
             .map(|((x, y), (width, height))| (x, y, width, height));
         let editable = is_true(&element, "AXEditable") || value_is_settable(&element);
         let dom_backed = dom_class_list(&element).is_some();
-        let lease = register(element, pid);
+        let lease = register(element.clone(), pid);
+        let (value, selection) = without_hint(&element, lease.token, value, selection);
         Some(TextField {
             value,
             selection,
@@ -1389,7 +1475,7 @@ pub fn reread_field(token: u64) -> Option<(String, Option<(usize, usize)>)> {
             .and_then(|value| value.downcast::<AXValue>().ok())
             .and_then(|value| ax_range(&value))
             .map(|range| (range.location.max(0) as usize, range.length.max(0) as usize));
-        Some((value, selection))
+        Some(without_hint(&element, token, value, selection))
     }
 }
 
@@ -1746,7 +1832,13 @@ pub(crate) mod text_geometry {
                 let dom_backed = dom_class_list(&element).is_some();
                 // The exact pid `read_focus` selected, never a fresh
                 // frontmost query that could have moved on meanwhile.
-                let lease = register(element, Some(pid));
+                let lease = register(element.clone(), Some(pid));
+                // A slice is a part of a long text, never a hint.
+                let (value, selection) = if slice.is_none() {
+                    super::without_hint(&element, lease.token, value, selection)
+                } else {
+                    (value, selection)
+                };
                 Focus::Field(TextField {
                     value,
                     selection,

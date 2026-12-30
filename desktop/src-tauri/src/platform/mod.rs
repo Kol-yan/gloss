@@ -5,6 +5,8 @@
 #[cfg(target_os = "macos")]
 pub mod events;
 #[cfg(target_os = "macos")]
+mod field_hint;
+#[cfg(target_os = "macos")]
 mod macos;
 
 /// True while the system blocks keyboard event interception for secure entry.
