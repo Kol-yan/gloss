@@ -5,6 +5,7 @@ import { expect, test } from "./fixtures";
 // is found on this device and by the cloud checker; the correct sentence
 // gets no synonym; the heavy one gets a clearer version in the AI tab.
 const HEAVY_SENTENCE = "I am writing to you in order to inform you that the meeting that was planned for Tuesday has been moved to Thursday.";
+const CLEAR_SENTENCE = "The meeting planned for Tuesday has been moved to Thursday.";
 const TEXT_WITH_A_REWRITE = `I will recieve the report tomorrow. We need to fix the problem soon. ${HEAVY_SENTENCE}`;
 const CORRECTED_TEXT = `I will receive the report tomorrow. We need to fix the problem soon. ${HEAVY_SENTENCE}`;
 
@@ -14,9 +15,11 @@ test("shows each fix once and offers clarity without replacing synonyms", async 
   // included; its rewrite card proves the cloud answer has arrived.
   await editor.checkButton.click();
 
-  const rewrite = editor.aiCard(HEAVY_SENTENCE);
+  const rewrite = editor.styleCard(CLEAR_SENTENCE);
   await expect(rewrite).toBeVisible();
   await expect(rewrite).toContainText("Style");
+  // The words that go stand in the same sentence, struck out.
+  await expect(rewrite.locator("del").first()).toBeVisible();
   await expect(rewrite).toContainText("The long opening hides the news, so the reader has to look for it.");
   // The correct sentence keeps its wording: no synonym is offered for "fix".
   await expect(editor.aiCard("fix")).toHaveCount(0);
@@ -34,7 +37,7 @@ test("shows each fix once and offers clarity without replacing synonyms", async 
 test("applies one suggestion and dismisses another", async ({ editor }) => {
   await editor.write(TEXT_WITH_A_REWRITE);
   await editor.checkButton.click();
-  const rewrite = editor.aiCard(HEAVY_SENTENCE);
+  const rewrite = editor.styleCard(CLEAR_SENTENCE);
   await expect(rewrite).toBeVisible();
 
   await editor.page.getByRole("tab", { name: /^Checks/ }).click();

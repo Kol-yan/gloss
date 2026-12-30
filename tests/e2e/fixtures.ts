@@ -85,6 +85,13 @@ export class Editor {
     await this.page.getByRole("tab", { name: /^AI/ }).click();
   }
 
+  // A Style card in the rail. Its button names only the new sentence.
+  styleCard(rewritten: string): Locator {
+    return this.rail
+      .locator("li[data-suggestion-id]")
+      .filter({ has: this.page.getByRole("button", { name: `Apply: ${rewritten}`, exact: true }) });
+  }
+
   // A cloud suggestion card in the rail, found by the words it changes.
   aiCard(original: string): Locator {
     return this.rail
