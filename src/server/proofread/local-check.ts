@@ -9,6 +9,7 @@ import { chatWithRoute, type ModelCallReservationContext } from "../models/dispa
 import { LocalModelError, ModelHttpError, ModelOutputError, ModelProviderPausedError, ModelTimeoutError } from "../models/errors";
 import { LOCAL_MODEL_TIMEOUT_MS, LOCAL_PROVIDER, localProblemOf } from "../models/local-model";
 import { BUILTIN_PROVIDER } from "../models/builtin/catalog";
+import { isBuiltinFolderAway } from "../models/builtin/server";
 import {
   LOCAL_PROOFREAD_MAX_CHARS, localProofreadMessages, localProofreadOutputLimit,
 } from "../models/local-proofread-request";
@@ -95,7 +96,7 @@ export async function runLocalProofread(
           return { legacy: true, remember: true };
         }
         const problem = localProblemOf(error);
-        if (selection.fallback && (problem || error instanceof ModelProviderPausedError)) {
+        if (selection.fallback && (problem || error instanceof ModelProviderPausedError || isBuiltinFolderAway(error))) {
           return { legacy: true, remember: false };
         }
         if (problem) {

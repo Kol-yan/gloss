@@ -26,7 +26,7 @@ import { validateCustomAddress } from "../models/key-test";
 import { keyFingerprint } from "../models/provider-model-list";
 import { LOCAL_MODEL_TIMEOUT_MS, LOCAL_PROVIDER, localProblemOf, storedLocalRoute } from "../models/local-model";
 import { BUILTIN_MODELS, BUILTIN_PROVIDER } from "../models/builtin/catalog";
-import { BuiltinModelError, withBuiltinModel } from "../models/builtin/server";
+import { BuiltinModelError, isBuiltinFolderAway, withBuiltinModel } from "../models/builtin/server";
 import { defaultTaskForRole, DICTATION_CLEANUP_ROLE, reportedTask } from "../models/roles";
 import { choiceForTask, hasSavedModelPreferences, readModelPreferences, type ModelChoice, type ModelTask } from "../models/settings";
 import { TextsForgottenError } from "../errors";
@@ -66,8 +66,10 @@ export async function chatWithRoute(
     selection.primary.provider === BUILTIN_PROVIDER
     ? undefined : AbortSignal.timeout(input.totalTimeoutMs);
   const signal = total && input.signal ? AbortSignal.any([input.signal, total]) : total ?? input.signal;
+  let dispatched = false;
   const invoke = (candidate: TextRoute, dispatchKind: "primary" | "fallback") => {
     const send = (connectionRoute: TextRoute, callSignal?: AbortSignal) => {
+      dispatched = true;
       const providerCall: ProviderCallPolicy = {
         provider: connectionRoute.provider,
         operation: "chat",
@@ -113,7 +115,19 @@ export async function chatWithRoute(
     // The proofreading job owns this same-address protocol downgrade. Its
     // explicitly configured provider fallback still receives the JSON path.
     if (input.localProofread) throw error;
-    if (selection.primary.provider === BUILTIN_PROVIDER) throw error;
+    if (selection.primary.provider === BUILTIN_PROVIDER) {
+      // Only a missing folder hands the check to the fallback the person chose.
+      // Nothing was sent yet, so this is the first request of the reservation.
+      if (!selection.fallback || dispatched || !isBuiltinFolderAway(error)) throw error;
+      try {
+        const result = await invoke(selection.fallback, "primary");
+        logFallback(selection.task, selection.fallback.provider, "unavailable");
+        return result;
+      } catch (fallbackError) {
+        if (fallbackError instanceof TextsForgottenError) throw fallbackError;
+        throw error;
+      }
+    }
     if (budget.reservation.role === "dictation_cleanup" && input.signal?.aborted) throw error;
     const local = selection.primary.provider === LOCAL_PROVIDER && !(error instanceof ModelOutputError)
       ? localProblemOf(error) : null;
@@ -217,7 +231,6 @@ export function selectTextModelRoute(
   if (!primaryChoice) throw new ModelNotConfiguredError("model_not_selected");
   const primary = routeForChoice(primaryChoice, route, task, defaultTask, false, db);
   if (!primary) throw new ModelNotConfiguredError("model_not_selected");
-  if (primary.provider === BUILTIN_PROVIDER) return { task, primary };
   const fallbackChoice = choiceForTask(preferences, task).fallback;
   // The fallback may live on the same provider (per-model limits make that a
   // real fallback); only the exact same model is excluded.

@@ -35,7 +35,7 @@ import { BUILTIN_MODELS, BUILTIN_PROVIDER } from "@/server/models/builtin/catalo
 import { saveProviderKey } from "@/server/models/key-store";
 import { defaultModelPreferences, saveModelPreferences } from "@/server/models/settings";
 import { selectTextModelRoute } from "@/server/models/dispatch";
-import { fetchMock, installApp, login, requestHeaders, session, chatReply } from "./helpers/app";
+import { fetchMock, installApp, login, requestHeaders, session, chatReply, proofreadReply } from "./helpers/app";
 
 installApp();
 
@@ -140,6 +140,32 @@ describe("saved builtin Writing proofread dispatch", () => {
     expect(await response.json()).toMatchObject({
       error: { code: "model_unavailable", message: "Download this model in Models to use it." },
     });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("asks the chosen fallback while the disk with the models is away", async () => {
+    const redemption = createEmbeddedLocalSession({ config: getConfig() });
+    session.cookie = redemption.sessionToken;
+    saveProviderKey(redemption.learner.id, "openrouter", CLOUD_KEY);
+    saveModelPreferences(redemption.learner.id, preferences());
+    const { BuiltinModelError } = await import("@/server/models/builtin/server");
+    const away = new BuiltinModelError("unavailable", "Disk is not connected.");
+    runtime.withBuiltinModel.mockRejectedValue(away);
+
+    fetchMock.mockResolvedValueOnce(proofreadReply([{ sentence_index: 0, corrected: "We have five chairs in the office.", changes: [] }]));
+    const checked = await post(proofreadRoute, { text: "We has five chairs in the office.", requestId: crypto.randomUUID() });
+    expect(checked.status).toBe(200);
+    expect((await checked.json()).suggestions).toMatchObject([{ replacement: "have" }]);
+    expect(fetchMock.mock.calls.map(([url]) => String(url))).toEqual(["https://openrouter.ai/api/v1/chat/completions"]);
+
+    // Without a fallback the person reads what to do, and nothing is sent.
+    fetchMock.mockClear();
+    const alone = preferences();
+    delete (alone.tasks.writing as { fallback?: unknown }).fallback;
+    saveModelPreferences(redemption.learner.id, alone);
+    const refused = await post(proofreadRoute, { text: "We has six chairs in the office.", requestId: crypto.randomUUID() });
+    expect(refused.status).toBe(503);
+    expect((await refused.json()).error.message).toBe("Disk is not connected.");
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
