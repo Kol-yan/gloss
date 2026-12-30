@@ -31,6 +31,9 @@ export type MacCompactModel = ProblemView & {
   total: number;
   counts?: { checks: number; ai: number; learning: number };
   failed?: string | null;
+  /** The row the person asked to see from its card: the window opens as the
+   * list with this row open. Sent once, with the opening. */
+  open?: string | null;
   /** Row ids of the device-local single fixes Rust still finds valid. Fix all
    * sends them back; Rust revalidates them against its own list. */
   fixAll?: string[];

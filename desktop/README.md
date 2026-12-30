@@ -15,14 +15,16 @@ A menu-bar app that brings gloss to the other apps on your Mac:
   of the keyboard), speak, and let go. The edited text is pasted where you are
   typing: **Clean up** adds punctuation and drops fillers, **Fix grammar** also
   corrects grammar, **Rephrase** smooths the wording and **Custom** follows your
-  instructions (**Settings → Dictation**). A quick tap starts hands-free
+  instructions (**Settings → Dictation**). Editing turns on when there is a text
+  model; without one your words are pasted as you said them. A quick tap starts hands-free
   recording; tap again to stop. Recordings end at
   15 minutes by default; choose 5, 15 or 30 minutes under
   **Settings → Shortcuts**.
 - **Check as you type.** While you type in another app, gloss checks after a
   short pause and shows a small badge with the number of mistakes beside the
   field; a blue dot on it means that only advice waits. Click it to open the
-  suggestions and apply them in place. Where the
+  suggestions and apply them in place; **See more** on the card under a word
+  opens the whole list on the same suggestion. Where the
   app tells the place of its words, they are underlined too, on every line a
   fix covers. When the place is not certain (a very large document, or an
   editor that reports another text than it shows), only the badge stays.

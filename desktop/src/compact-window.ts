@@ -218,13 +218,22 @@ export function createCompactWindow(env: CompactEnv): CompactWindow {
   }
 
   return {
-    show(next) {
-      if (!next || !Array.isArray(next.items)) return;
+    show(sent) {
+      if (!sent || !Array.isArray(sent.items)) return;
+      const { open, ...next } = sent;
       const same = JSON.stringify(next);
       // Rust sends the window again for every look at the field. The same
       // content leaves the page alone and only fits the window to it.
-      if (model && same === shownModel) return env.fit();
+      if (model && same === shownModel && !open) return env.fit();
       if (model && model.token !== next.token) clearStatus();
+      if (open) {
+        view = "list";
+        selectedId = open;
+        // The card took its highlight away with it.
+        previewed = null;
+        // Drawn anew, the list starts from the asked row.
+        env.host.replaceChildren();
+      }
       model = next;
       shownModel = same;
       draw();

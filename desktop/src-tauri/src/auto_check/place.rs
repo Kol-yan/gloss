@@ -14,6 +14,9 @@ use super::underlines::Rect;
 pub const GAP: f64 = 6.0;
 /// Smallest distance from the panel to the screen edge, in points.
 pub const MARGIN: f64 = 8.0;
+/// The least height of a list that still shows its header and one open
+/// suggestion with its buttons, in points.
+const LIST_MIN_HEIGHT: f64 = 300.0;
 /// Approximate height of two default macOS text lines, in points. A field
 /// shorter than this is treated as one line for badge placement.
 pub const TWO_LINE_HEIGHT: f64 = 48.0;
@@ -193,7 +196,8 @@ fn same_rect(a: Rect, b: Rect) -> bool {
 /// there is room, above it otherwise, clamped inside `screen`, and never
 /// covering the caret line `caret`. When the first choice overlaps the
 /// caret line, the same fallbacks as the extension's `place` are tried in
-/// order: right of the caret line, left of it, below it, above it.
+/// order: right of the caret line, left of it, below it, above it. A list too
+/// tall for all of them is made shorter, because it scrolls.
 pub fn compact_frame(badge: Rect, window_size: (f64, f64), caret: Rect, screen: Rect) -> Rect {
     let (width, height) = bounded_size(window_size, screen);
     let room_above = badge.y - GAP - (screen.y + MARGIN);
@@ -219,6 +223,16 @@ pub fn compact_frame(badge: Rect, window_size: (f64, f64), caret: Rect, screen: 
         {
             return candidate;
         }
+    }
+    let under = caret.y + caret.height + MARGIN;
+    let floor = if badge.y >= under { badge.y - GAP } else { screen.y + screen.height - MARGIN };
+    let ceiling = if badge.y + badge.height <= caret.y { badge.y + badge.height + GAP } else { screen.y + MARGIN };
+    let (room_under, room_over) = (floor - under, caret.y - MARGIN - ceiling);
+    let room = room_under.max(room_over);
+    if room >= LIST_MIN_HEIGHT && room < height {
+        let top = if room_under >= room_over { under } else { ceiling };
+        let left = clamp(frame.x, screen.x + MARGIN, screen.x + screen.width - width - MARGIN);
+        return Rect { x: left, y: top, width, height: room };
     }
     frame.y = clamp(frame.y, screen.y + MARGIN, screen.y + screen.height - height - MARGIN);
     frame.x = clamp(frame.x, screen.x + MARGIN, screen.x + screen.width - width - MARGIN);
@@ -312,6 +326,29 @@ mod tests {
             && frame.y < caret.y + caret.height
             && frame.y + frame.height > caret.y;
         assert!(!covered, "the caret line stays visible: {frame:?}");
+    }
+
+    /// See more on a sentence low in a tall window near the Dock: the list is
+    /// made shorter instead of lying over the words it is about.
+    #[test]
+    fn a_tall_list_gets_shorter_to_keep_off_the_words() {
+        let usable = Rect { x: 0.0, y: 38.0, width: 1440.0, height: 780.0 };
+        let badge = Rect { x: 1100.0, y: 770.0, width: 28.0, height: 28.0 };
+        let low = Rect { x: 200.0, y: 480.0, width: 940.0, height: 60.0 };
+        let frame = compact_frame(badge, (300.0, 560.0), low, usable);
+        assert!(frame.y + frame.height <= low.y, "above the words");
+        assert!(frame.y >= usable.y && frame.height >= LIST_MIN_HEIGHT);
+        let high = Rect { y: 120.0, ..low };
+        let frame = compact_frame(badge, (300.0, 640.0), high, usable);
+        assert!(frame.y >= high.y + high.height, "under the words");
+        assert!(frame.y + frame.height <= badge.y, "and clear of the badge");
+        // No side has room for a whole suggestion: its buttons matter more.
+        let small = Rect { height: 420.0, ..usable };
+        let badge = Rect { y: 410.0, ..badge };
+        let middle = Rect { y: 200.0, ..low };
+        let frame = compact_frame(badge, (300.0, 560.0), middle, small);
+        assert!(frame.height >= LIST_MIN_HEIGHT);
+        assert!(frame.y >= small.y && frame.y + frame.height <= small.y + small.height);
     }
 
     #[test]

@@ -364,7 +364,10 @@ enum CardIntent {
     /// Take back the last Accept or Dismiss made from the card or the
     /// compact window (the quiet "Undo" link).
     Undo,
-    SeeMore {
+    /// The badge was clicked: the window opens on the first suggestion.
+    SeeMore,
+    /// See more on a card: the whole list, with the same suggestion open.
+    SeeInList {
         token: u64,
     },
     /// The learner asked for the corrected sentence on the clipboard after
@@ -564,6 +567,19 @@ fn compact_json_with_pause(
     if let Some(failed) = failed {
         model["failed"] = serde_json::Value::String(failed.to_owned());
     }
+    model.to_string()
+}
+
+/// The window model with the row the person asked to see (`open`). It goes out
+/// once, with the opening, so a later update never moves the reader.
+fn open_on_row(view: String, row: Option<usize>) -> String {
+    let Some(row) = row else { return view };
+    let Ok(mut model) = serde_json::from_str::<serde_json::Value>(&view) else { return view };
+    let id = model["items"][row]["id"].clone();
+    if !id.is_string() {
+        return view;
+    }
+    model["open"] = id;
     model.to_string()
 }
 
@@ -1349,6 +1365,11 @@ struct Reader {
     /// and late notices from another pid never close it.
     compact_source_pid: Option<i32>,
     compact_source_token: Option<u64>,
+    /// The words See more was pressed on (UTF-16 range of the checked text):
+    /// the open window keeps off them.
+    compact_words: Option<(usize, usize)>,
+    /// The words of the suggestion the open window shows, tinted in the field.
+    compact_preview: Option<(usize, usize)>,
     /// When the last suggestion-surface press was captured (local mousedown
     /// on a recorded badge, card or panel native window, or the pointer over
     /// the visible badge at an own activation). `None` means no pending
@@ -1413,6 +1434,8 @@ struct Reader {
     test_now: Option<Instant>,
     #[cfg(test)]
     test_compact_moves: Vec<(f64, f64, f64, f64)>,
+    #[cfg(test)]
+    test_compact_view: Option<String>,
 }
 
 /// Native placement inputs for the compact window: the badge anchor, the
@@ -1499,6 +1522,8 @@ impl Reader {
             compact_open: false,
             compact_source_pid: None,
             compact_source_token: None,
+            compact_words: None,
+            compact_preview: None,
             badge_press_at: None,
             badge_return_recheck_at: None,
             last_decision: None,
@@ -1533,6 +1558,8 @@ impl Reader {
             test_now: None,
             #[cfg(test)]
             test_compact_moves: Vec::new(),
+            #[cfg(test)]
+            test_compact_view: None,
         }
     }
 
@@ -2372,9 +2399,11 @@ impl Reader {
         assert!(self.app.is_some(), "headless placement must be scripted");
         let badge = self.app().and_then(|app| windows::badge_dot_rect(&app)).unwrap_or(field_frame);
         let visible = self.field.as_ref().and_then(geometry::geometry).and_then(|current| current.visible);
+        let asked = self.compact_words.and_then(|(start, end)| self.words_zone(start, end));
         let caret = self
             .field
             .as_ref()
+            .filter(|_| asked.is_none())
             .and_then(|field| {
                 let index = field.selection.map(|(location, length)| location + length)?;
                 let line = geometry::line_for_index(field, index)?;
@@ -2382,12 +2411,34 @@ impl Reader {
                 geometry::bounds_for_range(field, start, length.max(1))
             })
             .and_then(|line| caret_zone(line, visible))
+            .or(asked)
             .or_else(|| visible.map(|rect| Rect { height: 20.0, ..rect }))
             .map(|rect| (rect.x, rect.y, rect.width, rect.height))
             .unwrap_or(badge);
         let screen =
             geometry::screens().into_iter().next().unwrap_or(Rect { x: 0.0, y: 0.0, width: 1440.0, height: 900.0 });
         CompactPlacement { badge, caret, screen: (screen.x, screen.y, screen.width, screen.height) }
+    }
+
+    /// The box around the words from `start` to `end` of the checked text, over
+    /// all their lines on screen.
+    fn words_zone(&self, start: usize, end: usize) -> Option<Rect> {
+        let field = self.field.as_ref()?;
+        let (start, end) = PositionMap::new(&field.value).raw_range(start, end)?;
+        let offset = field.slice.unwrap_or(0);
+        geometry::Pass::new(field)
+            .lines(start + offset, end + offset)
+            .into_iter()
+            .filter(|rect| rect.width > 0.0 && rect.height > 0.0)
+            .reduce(|a, b| {
+                let (x, y) = (a.x.min(b.x), a.y.min(b.y));
+                Rect {
+                    x,
+                    y,
+                    width: (a.x + a.width).max(b.x + b.width) - x,
+                    height: (a.y + a.height).max(b.y + b.height) - y,
+                }
+            })
     }
 
     /// Scripted focus input for headless tests, the live accessibility read
@@ -3785,6 +3836,8 @@ impl Reader {
             return;
         }
         self.compact_open = false;
+        self.compact_words = None;
+        self.compact_preview = None;
         self.compact_source_pid = None;
         self.compact_source_token = None;
         // Closing because the person went back into the source arms the
@@ -3857,7 +3910,12 @@ impl Reader {
             CardIntent::Preview { token } => {
                 self.preview_sentence(token as usize);
             }
-            CardIntent::SeeMore { token } => self.open_compact(token),
+            CardIntent::SeeMore => self.open_compact(None),
+            CardIntent::SeeInList { token } => {
+                // First, so that the highlight the window asks for stays.
+                self.close_card("see-more");
+                self.open_compact(Some(token as usize));
+            }
         }
     }
 
@@ -4250,6 +4308,18 @@ impl Reader {
         log::info!("[gloss] as-you-type: copy fix {}", if copied { "copied" } else { "failed" });
     }
 
+    /// The tint of the sentence the open window shows. Lines drawn again,
+    /// after a scroll or a new answer, keep it.
+    fn preview_highlights(&self) -> Vec<overlay::Highlight> {
+        let Some(shown) = self.compact_preview.filter(|_| self.compact_open) else { return Vec::new() };
+        self.sentence_groups()
+            .iter()
+            .find(|group| (group.start, group.end) == shown)
+            .and_then(|group| self.sentence_overlay(group))
+            .map(|(_, highlights, _)| highlights)
+            .unwrap_or_default()
+    }
+
     /// The compact window shows another sentence: the highlight follows
     /// it in the field, as in the Windows reference.
     fn preview_sentence(&mut self, index: usize) {
@@ -4258,6 +4328,7 @@ impl Reader {
         }
         let groups = self.sentence_groups();
         let Some(group) = groups.iter().find(|group| group.fixes.contains(&index)) else { return };
+        self.compact_preview = self.compact_open.then_some((group.start, group.end));
         if let Some((frame, highlights, lines)) = self.sentence_overlay(group) {
             self.show_overlay(frame, highlights, lines);
         }
@@ -4312,14 +4383,16 @@ impl Reader {
     fn show_refusal(&mut self, index: usize) {
         log::info!("[gloss] as-you-type: compact refusal shown reason=write-refused");
         if !self.compact_open {
-            self.open_compact(0);
+            self.open_compact(None);
         }
         let failed = self.suggestions.get(index).map(|suggestion| suggestion.id.clone());
         self.refresh_compact(failed);
         self.preview_sentence(index);
     }
 
-    fn open_compact(&mut self, _token: u64) {
+    /// `asked` is the fix whose card sent the person here: the window opens
+    /// as the list on its row and keeps off its words.
+    fn open_compact(&mut self, asked: Option<usize>) {
         // A field session opens its compact window only on a verified source.
         if self.field.is_some() && self.source_check() != Some(true) {
             log::info!("[gloss] window-open-refused surface=compact reason=unverified-source");
@@ -4335,13 +4408,19 @@ impl Reader {
         // record: it becomes the pending badge press before any queued source
         // press is compared with it.
         self.adopt_native_badge_press(Instant::now());
+        let groups = self.sentence_groups();
+        let row = asked.and_then(|index| groups.iter().position(|group| group.fixes.contains(&index)));
+        self.compact_words = row.map(|row| (groups[row].start, groups[row].end));
         let placed = self.compact_placement(field_frame);
         let (badge, caret, screen) = (placed.badge, placed.caret, placed.screen);
-        let groups = self.sentence_groups();
         for effect in self.cards.compact_opened(groups.len()) {
             let _ = effect;
         }
-        let view = self.compact_model(None);
+        let view = open_on_row(self.compact_model(None), row);
+        #[cfg(test)]
+        {
+            self.test_compact_view = Some(view.clone());
+        }
         self.compact_open = true;
         COMPACT_OPEN.store(true, std::sync::atomic::Ordering::SeqCst);
         BADGE_RETURN_ARMED.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -4753,7 +4832,7 @@ impl Reader {
             (0, _) | (_, None) => self.hide_lines("nothing-visible"),
             (_, Some(window)) => {
                 let frame = underlines::to_appkit(window, geometry::main_screen_height());
-                self.show_overlay(frame, Vec::new(), lines);
+                self.show_overlay(frame, self.preview_highlights(), lines);
             }
         }
         log::debug!("[gloss] lines: {count} drawn after {requests} requests");
@@ -6274,7 +6353,7 @@ pub fn badge_click(app: &AppHandle) {
         return;
     }
     log::info!("[gloss] as-you-type: badge click dispatched reason=badge-click");
-    if !send(Event::CardIntent(CardIntent::SeeMore { token: field.token })) {
+    if !send(Event::CardIntent(CardIntent::SeeMore)) {
         crate::check::open_field(app, field);
     }
 }
@@ -6315,7 +6394,7 @@ pub fn card_undo() {
 
 /// The learner asked for the full list behind the card.
 pub fn card_see_more(token: u64) {
-    send(Event::CardIntent(CardIntent::SeeMore { token }));
+    send(Event::CardIntent(CardIntent::SeeInList { token }));
 }
 
 /// The learner asked for the corrected sentence on the clipboard after a
@@ -7771,6 +7850,8 @@ mod reader_key_window_tests {
                 compact_open: false,
                 compact_source_pid: None,
                 compact_source_token: None,
+                compact_words: None,
+                compact_preview: None,
                 badge_press_at: None,
                 badge_return_recheck_at: None,
                 last_decision: None,
@@ -7794,6 +7875,7 @@ mod reader_key_window_tests {
                 test_glances: 0,
                 test_now: None,
                 test_compact_moves: Vec::new(),
+                test_compact_view: None,
             };
             let field = TextField {
                 value: "She go to school.".into(),
@@ -7839,7 +7921,7 @@ mod reader_key_window_tests {
                     caret: (10.0, 60.0, 400.0, 15.0),
                     screen: (0.0, 0.0, 1440.0, 900.0),
                 });
-                reader.card_intent(CardIntent::SeeMore { token: 7 });
+                reader.card_intent(CardIntent::SeeMore);
                 assert!(reader.compact_open && compact_is_open());
                 assert_eq!(reader.compact_source_pid, Some(100));
                 assert_eq!(reader.compact_source_token, Some(7));
@@ -7905,6 +7987,49 @@ mod reader_key_window_tests {
         fix.reader.poll_hover(start + Duration::from_millis(300));
         assert_eq!(fix.reader.cards.open_token(), Some(0));
         word
+    }
+
+    /// See more on a card opens the whole list on the same suggestion, and the
+    /// sentence stays tinted when the lines are drawn again.
+    #[test]
+    fn see_more_opens_the_list_on_the_suggestion_of_the_card() {
+        let mut fix = Fixture::session(false);
+        let text = "She go to school. He have a dog.";
+        fix.reader.field.as_mut().unwrap().value = text.into();
+        lock(&MODEL).cache.insert(text, ai_schedule::CachedAnswer::Ready(vec![]));
+        let mut second = fix.reader.suggestions[0].clone();
+        second.id = "have-local".into();
+        (second.start, second.end) = (21, 25);
+        (second.original, second.replacement) = ("have".into(), "has".into());
+        fix.reader.suggestions.push(second);
+        fix.reader.test_sentence_frame = Some(Rect { x: 0.0, y: 0.0, width: 1440.0, height: 900.0 });
+        fix.reader.test_placement = Some(CompactPlacement {
+            badge: (10.0, 10.0, 64.0, 40.0),
+            caret: (10.0, 60.0, 400.0, 15.0),
+            screen: (0.0, 0.0, 1440.0, 900.0),
+        });
+
+        fix.reader.card_intent(CardIntent::SeeInList { token: 1 });
+        assert!(fix.reader.compact_open);
+        assert_eq!(fix.reader.last_card_hide, Some("see-more"), "the card gives way to the list");
+        let sent = |fix: &Fixture| -> serde_json::Value {
+            serde_json::from_str(fix.reader.test_compact_view.as_deref().expect("a window model")).unwrap()
+        };
+        let model = sent(&fix);
+        assert_eq!(model["open"], model["items"][1]["id"]);
+        assert_eq!(model["items"][1]["original"], "have");
+        assert_eq!(fix.reader.compact_words, Some((18, 32)), "the window keeps off the whole sentence");
+        assert!(!fix.reader.compact_model(None).contains("\"open\""), "an update never moves the reader");
+
+        assert!(fix.reader.preview_highlights().is_empty());
+        fix.reader.preview_sentence(1);
+        assert_eq!(fix.reader.preview_highlights().len(), 1, "lines drawn again keep the tint");
+        fix.reader.close_compact(CompactHideReason::Escape);
+        assert!(fix.reader.preview_highlights().is_empty());
+
+        fix.reader.card_intent(CardIntent::SeeMore);
+        assert!(sent(&fix)["open"].is_null(), "the badge opens the small window");
+        assert_eq!(fix.reader.compact_words, None);
     }
 
     #[test]
@@ -8174,7 +8299,7 @@ mod reader_key_window_tests {
             caret: (10.0, 60.0, 400.0, 15.0),
             screen: (0.0, 0.0, 1440.0, 900.0),
         });
-        fix.reader.open_compact(7);
+        fix.reader.open_compact(None);
         assert!(fix.reader.compact_open, "the badge opens the shared notice window with no fixes");
 
         assert!(fix.reader.sync_provider_pause(until + Duration::from_millis(1)));
@@ -9855,7 +9980,7 @@ mod reader_key_window_tests {
             caret: (10.0, 60.0, 400.0, 15.0),
             screen: (0.0, 0.0, 1440.0, 900.0),
         });
-        fix.reader.card_intent(CardIntent::SeeMore { token: 7 });
+        fix.reader.card_intent(CardIntent::SeeMore);
         assert!(fix.reader.compact_open, "the late SeeMore opens the compact");
         assert!(fix.reader.overlay_shown, "underlines stay while the compact is open");
         assert!(lock(&BADGE_FRAME).is_some(), "the badge stays while the compact is open");
@@ -9890,7 +10015,7 @@ mod reader_key_window_tests {
         fix.reader.test_focus_queue.push_back(Focus::Nothing);
         let (sender, receiver) = std::sync::mpsc::channel();
         sender.send(Event::Notice(100, Notice::FocusChanged, None)).expect("queue the native notice");
-        sender.send(Event::CardIntent(CardIntent::SeeMore { token: 7 })).expect("queue the late command");
+        sender.send(Event::CardIntent(CardIntent::SeeMore)).expect("queue the late command");
         fix.reader.handle(receiver.recv().expect("first queued event"));
         assert_eq!(
             fix.reader.field.as_ref().map(|field| field.token),
@@ -10295,7 +10420,7 @@ mod reader_key_window_tests {
         let _ = events::take_local_press();
         let source_at = Instant::now() - Duration::from_millis(5);
         events::note_local_press(1.0, 2.0, 555);
-        fix.reader.card_intent(CardIntent::SeeMore { token: 7 });
+        fix.reader.card_intent(CardIntent::SeeMore);
         assert!(fix.reader.compact_open, "the badge press opens the compact");
         assert!(events::take_local_press().is_none(), "the open takes the native record");
         fix.reader.source_pressed(Some(100), source_at);
@@ -10481,7 +10606,7 @@ mod reader_key_window_tests {
     fn compact_open_keeps_a_bounded_press_then_an_expired_one_clears() {
         let mut fix = Fixture::open_compact_session();
         fix.reader.badge_press_at = Some(Instant::now());
-        fix.reader.card_intent(CardIntent::SeeMore { token: 7 });
+        fix.reader.card_intent(CardIntent::SeeMore);
         assert!(fix.reader.compact_open);
         assert!(fix.reader.badge_press_at.is_some(), "the open keeps the click provenance for post-open focus reads");
         fix.reader.badge_press_at = Some(Instant::now() - BADGE_PRESS_WINDOW - Duration::from_millis(1));
