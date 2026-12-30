@@ -4,7 +4,7 @@
 import type {
   AiChoice, AiProviderView, AiSettingsView, AiTask, AiUsageOperationRow, AiUsageRow, AiUsageView,
 } from "../../src/shared/ai-settings";
-import { isPresetModel, LOCAL_PROVIDER, ownServerRetention } from "../../src/shared/ai-settings";
+import { isPresetModel, LOCAL_PROVIDER, ownServerRetention, providerKinds } from "../../src/shared/ai-settings";
 import type { DictationEditingResponse } from "../../src/shared/contracts";
 import { PROBLEM_DOT_HTML, statusLineFor, statusRowHtml, type StatusProblem } from "../../src/shared/suggestions/ui/status-line";
 import {
@@ -473,13 +473,17 @@ function renderLocalModel(provider: AiProviderView, state: AddKeyState): string 
 // The "Add your API keys" step of the first launch: the lists of the Providers
 // page under a title of its own.
 export function renderOnboarding(view: AiSettingsView, state: ProvidersState): string {
-  return `<div class="onb"><div class="steps" aria-hidden="true"><i class="on"></i><i></i><i></i></div>
+  const kinds = new Set(view.providers.filter((provider) => provider.keyAdded).flatMap(providerKinds));
+  const added = kinds.size > 0;
+  // What still does not work with the keys there are. With both kinds nothing.
+  const note = !added ? "Spelling and grammar checks work without a key.<br>A key adds Style, dictation and practice."
+    : !kinds.has("Text") ? "Style and practice need a text model."
+      : !kinds.has("Dictation") ? "Dictation needs a speech model." : "";
+  return `<div class="onb">
     <h2 class="title">Add your API keys${legendTip()}</h2><p class="sub">Keys stay on this Mac. You can change them later in Settings.</p>
     ${renderProviderLists(view.providers, state, null)}
-    <p class="sub">To dictate, hold the right Command key, speak and let go.</p>
-    <div class="popfoot onb-foot"><span></span>
-      <span class="popbtns"><button type="button" class="btn ghost" disabled>Back</button>
-      <button type="button" class="btn pri" data-action="onb-continue">Continue</button></span></div></div>`;
+    <div class="onb-foot"><p class="sub">${note}</p>
+      <button type="button" class="btn ${added ? "pri" : "ghost"}" data-action="onb-done">${added ? "Done" : "Not now"}</button></div></div>`;
 }
 
 // ------------------------------------------------------------------- Usage

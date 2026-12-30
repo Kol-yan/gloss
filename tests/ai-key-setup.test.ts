@@ -43,7 +43,7 @@ function visibleText(html: string): string {
 }
 
 describe("first-launch keys step", () => {
-  it("lists the available providers, then More providers, Back and Continue", () => {
+  it("lists the available providers, then More providers, and no steps or Back", () => {
     const html = renderOnboarding(view(), { menu: null, notes: {} });
     const text = visibleText(html).replace(/\s+/g, " ");
     expect(text).toContain("Add your API keys");
@@ -63,8 +63,8 @@ describe("first-launch keys step", () => {
     expect(html).toContain('data-action="more"');
     expect(html).not.toContain("data-group=");
     expect(text).toContain("More providers");
-    expect(html).toContain('<button type="button" class="btn ghost" disabled>Back</button>');
-    expect(html).toContain('data-action="onb-continue"');
+    expect(text).not.toMatch(/\b(Back|Continue)\b/);
+    expect(html).not.toContain('class="steps"');
     expect(html).not.toMatch(/\sstyle=/);
   });
 
@@ -81,8 +81,6 @@ describe("first-launch keys step", () => {
     expect(html).not.toContain("Key added");
     expect(html).not.toContain('aria-label="Add key: Groq"');
     expect(html).toContain('data-action="menu" data-provider="groq"');
-    expect(html).toContain('data-action="onb-continue"');
-    expect(html).not.toMatch(/data-action="onb-continue"[^>]*disabled/);
   });
 
   it("puts every other provider under More providers, the own server last under its heading", () => {
@@ -99,20 +97,33 @@ describe("first-launch keys step", () => {
     expect(text).not.toMatch(/\b(free|paid|card|connect|disconnect)\b/i);
   });
 
-  it("keeps Back unavailable on the first key setup step while Continue completes it", () => {
-    const html = renderOnboarding(view(), { menu: null, notes: {} });
-    expect(html.match(/<i class="on"><\/i>/g)).toHaveLength(1);
-    expect(html).toContain('<button type="button" class="btn ghost" disabled>Back</button>');
-    expect(html).not.toContain('data-action="onb-back"');
+  it("says what works with the keys there are, and lets the person go on in every state", () => {
+    const keys = (...ids: string[]) => {
+      const { tasks, providers } = view();
+      return { tasks, providers: providers.map((item) => ({ ...item, keyAdded: ids.includes(item.id) })) };
+    };
+    const foot = (...ids: string[]) => {
+      const html = renderOnboarding(keys(...ids), { menu: null, notes: {} });
+      const [, note, button] = /<div class="onb-foot"><p class="sub">(.*?)<\/p>\s*(<button[\s\S]*?<\/button>)<\/div>/.exec(html)!;
+      expect(button).toContain('data-action="onb-done"');
+      expect(button).not.toContain("disabled");
+      return [note.replace("<br>", " "), button.replace(/<[^>]+>/g, "")];
+    };
+    expect(foot()).toEqual(["Spelling and grammar checks work without a key. A key adds Style, dictation and practice.", "Not now"]);
+    expect(foot("groq")).toEqual(["Dictation needs a speech model.", "Done"]);
+    expect(foot("soniox")).toEqual(["Style and practice need a text model.", "Done"]);
+    expect(foot("groq", "soniox")).toEqual(["", "Done"]);
+    expect(foot("vercel")).toEqual(["", "Done"]);
+  });
 
+  it("records the screen as seen and opens Settings with its one button", () => {
     const source = readFileSync("desktop/src/ai-settings.ts", "utf8");
-    expect(source).not.toMatch(/case "onb-back"/);
-    expect(source).toMatch(/case "onb-continue": leaveStep\(\)/);
+    expect(source).toMatch(/case "onb-done": leaveStep\(\)/);
     expect(source).toMatch(/function leaveStep\(\) \{\s*markStepSeen\(\);[\s\S]*?show\("general"\)/);
     // A key already added, or a step already seen, skips it.
     expect(source).toMatch(/if \(stepSeen\(\) \|\| stepAsking\) return;/);
     expect(source).toMatch(/some\(\(provider\) => provider\.keyAdded\)\) \{ markStepSeen\(\); return; \}/);
-    // Continue never waits for a key: leaveStep makes no key call.
+    // The button never waits for a key: leaveStep makes no key call.
     const leave = source.match(/function leaveStep\(\) \{[\s\S]*?\n\}/)![0];
     expect(leave).not.toMatch(/aiApi|await/);
   });

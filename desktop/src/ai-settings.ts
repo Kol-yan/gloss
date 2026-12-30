@@ -105,8 +105,8 @@ function modelTask(): AiTask {
   return page === "dictation" ? "writing" : task;
 }
 
-// The first-launch keys step. Continue or finding an existing key records that
-// it has been seen; there is no previous desktop step to return to from here.
+// The first-launch keys screen. Its one button, or an existing key, records
+// that it has been seen.
 const STEP_SEEN = "gloss.keys-step-seen";
 let onboarding = false;
 
@@ -1164,8 +1164,8 @@ function onClick(event: Event) {
         (failure) => { loadError = errorMessage(failure); render(); });
       break;
     case "more": openProviderWindow({ from: "providers" }, target); break;
-    case "add-provider": openProviderWindow({ from: "models", kind: task === "dictation" ? "Dictation" : "Text" }, target); break;
-    case "onb-continue": leaveStep(); break;
+    case "add-provider": openProviderWindow({ from: "models", kind: modelTask() === "dictation" ? "Dictation" : "Text" }, target); break;
+    case "onb-done": leaveStep(); break;
     case "close": dismissDialog(); break;
     case "open-page": {
       const page = pageAttr ?? "";

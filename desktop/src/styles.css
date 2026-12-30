@@ -2778,31 +2778,38 @@ html:has(body.dictation-island) {
   grid-template-columns: minmax(0, 1fr);
 }
 
-.settings .ai-page .onb {
-  max-width: 42rem;
+/* One screen, one column in the middle; a low window scrolls from its top. */
+.settings.onboarding #ai-root {
+  display: grid;
+  align-content: safe center;
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 644px;
+  min-height: 100%;
   margin: 0 auto;
-  padding: 24px 8px 0;
+  padding-block: 28px;
 }
 
-.settings .ai-page .steps {
-  display: flex;
-  gap: 6px;
-  margin-bottom: 22px;
-}
-
-.settings .ai-page .steps i {
-  height: 4px;
-  flex: 1;
-  border-radius: 2px;
-  background: var(--line-soft);
-}
-
-.settings .ai-page .steps i.on {
-  background: var(--accent);
+.settings .ai-page .onb {
+  min-width: 0;
 }
 
 .settings .ai-page .onb-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
   margin-top: 22px;
+}
+
+.settings .ai-page .onb-foot .sub {
+  max-width: 27rem;
+  margin: 0;
+}
+
+.settings .ai-page .onb-foot .btn {
+  flex: none;
+  margin-left: auto;
 }
 
 /* A narrow picker puts the marks under the model name. */
