@@ -29,6 +29,7 @@ pub const LOOPBACK_HOST: &str = "127.0.0.1";
 /// public sign-in flow and no bot check.
 pub const EMBEDDED_LOCAL_MODE_ENV: &str = "GLOSSY_EMBEDDED_LOCAL_MODE";
 pub const EMBEDDED_LOCAL_SECRET_ENV: &str = "GLOSSY_EMBEDDED_LOCAL_SECRET";
+pub const BUILTIN_LLAMA_SERVER_ENV: &str = "GLOSSY_BUILTIN_LLAMA_SERVER";
 
 /// The initial launch plus at most this many automatic restarts.
 pub const MAX_AUTOMATIC_RESTARTS: u32 = 2;
@@ -488,6 +489,7 @@ impl EmbeddedEngine {
     fn spawn(&mut self, port: u16, database: &Path) -> Result<Child, EngineError> {
         let origin = loopback_origin(port);
         let mut command = Command::new(&self.paths.runtime);
+        let owns_model_runtime = self.paths.environment.iter().any(|(name, _)| name == BUILTIN_LLAMA_SERVER_ENV);
         command.env_clear();
         command.args(&self.paths.runtime_args);
         command.arg(&self.paths.server_entry);
@@ -504,9 +506,12 @@ impl EmbeddedEngine {
             .env("GLOSSY_DATABASE_PATH", database)
             .env(EMBEDDED_LOCAL_MODE_ENV, "true")
             .env(EMBEDDED_LOCAL_SECRET_ENV, &self.local_secret)
-            .stdin(Stdio::null())
+            .stdin(if owns_model_runtime { Stdio::piped() } else { Stdio::null() })
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        if owns_model_runtime {
+            command.env("GLOSSY_EMBEDDED_PARENT_PIPE", "1");
+        }
         #[cfg(target_os = "windows")]
         {
             use std::os::windows::process::CommandExt;

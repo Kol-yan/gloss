@@ -35,6 +35,14 @@ without the weights. Both listed model artifacts are licensed under Apache-2.0.
   Google's [Gemma 4 licensing information](https://ai.google.dev/gemma/docs/gemma_4_license)
   accompanies the model card.
 
+The desktop app also bundles the official llama.cpp b13368 runtime for Apple
+Silicon macOS. It includes `llama-server` and its required dynamic libraries,
+licensed under MIT. The staged runtime keeps the upstream license at
+`runtime/llama/LICENSE`; the source copy is in `licenses/llama.cpp/LICENSE`.
+The archive is pinned by SHA-256
+`615d610946ca893197d29d6fe4fced29db4a65aafc06c6883617902cdf8b066c`, matching
+the [official release attestation](https://github.com/ggml-org/llama.cpp/attestations/82175942).
+
 ## Image processing
 
 The Next.js server uses sharp (Apache-2.0) and, on supported platforms, the

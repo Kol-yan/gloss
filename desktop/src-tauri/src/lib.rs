@@ -115,13 +115,24 @@ fn engine_paths(app: &AppHandle, app_data_dir: &Path) -> Result<EnginePaths, Str
         return Err("The Node runtime is missing from the app bundle.".into());
     }
 
+    let environment = platform_engine_environment();
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    let environment = {
+        let mut environment = environment;
+        let llama_server = resources.join("runtime").join("llama").join("llama-server");
+        if let Some(llama_server) = fs::canonicalize(llama_server).ok().filter(|path| path.is_file()) {
+            environment.push((OsString::from(engine::BUILTIN_LLAMA_SERVER_ENV), llama_server.into_os_string()));
+        }
+        environment
+    };
+
     Ok(EnginePaths {
         runtime,
         runtime_args: Vec::new(),
         server_entry: server_dir.join("server.js"),
         server_dir,
         app_data_dir: app_data_dir.to_path_buf(),
-        environment: platform_engine_environment(),
+        environment,
     })
 }
 

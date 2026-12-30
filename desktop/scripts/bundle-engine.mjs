@@ -4,6 +4,7 @@ import { spawnSync } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { stageLlamaRuntime } from "./stage-llama-runtime.mjs";
 
 const nodeVersion = "v26.12.1";
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
@@ -42,10 +43,17 @@ for (const notice of ["LICENSE", "THIRD_PARTY_NOTICES.md"]) {
 }
 await cp(path.join(repoDir, "licenses", "sharp-libvips"), path.join(outputDir, "licenses", "sharp-libvips"), { recursive: true });
 await stageNodeRuntime(runtimeDir, target);
-if (target.platform === "darwin") await signMacRuntime(runtimeDir, stagedServerDir);
+const llamaServer = await stageLlamaRuntime(runtimeDir, target, {
+  archivePath: process.env.GLOSSY_LLAMA_ARCHIVE_PATH,
+});
+if (llamaServer) {
+  await copyFile(path.join(repoDir, "licenses", "llama.cpp", "LICENSE"), path.join(path.dirname(llamaServer), "LICENSE"));
+}
+if (target.platform === "darwin") await signMacRuntime(runtimeDir, stagedServerDir, llamaServer);
 await writeFile(path.join(outputDir, "engine-version.txt"), `${nodeVersion}\n${await hashTree(stagedServerDir)}\n`, "utf8");
 
-console.log(`Staged Node ${nodeVersion} and the standalone server for ${target.platform}-${target.arch}.`);
+const stagedRuntimes = llamaServer ? "Node and llama.cpp b13368" : "Node";
+console.log(`Staged ${stagedRuntimes} and the standalone server for ${target.platform}-${target.arch}.`);
 
 function resolveTarget(triple) {
   if (triple?.includes("universal-apple-darwin")) {
@@ -112,15 +120,19 @@ async function stageNodeRuntime(runtimeDir, { platform, arch }) {
   }
 }
 
-async function signMacRuntime(runtimeDir, serverDir) {
+async function signMacRuntime(runtimeDir, serverDir, llamaServer) {
   const identity = process.env.APPLE_SIGNING_IDENTITY || "Gloss Local Signing";
   const runtime = path.join(runtimeDir, "node");
   const stripped = spawnSync("strip", ["-S", "-x", runtime], { encoding: "utf8" });
   if (stripped.status !== 0) {
     throw new Error(`Could not remove debug symbols from the Node runtime: ${stripped.stderr || stripped.error?.message || "strip failed"}`);
   }
-  const nativeModules = await findNativeModules(serverDir);
-  for (const filePath of [...nativeModules, runtime]) {
+  const nativeModules = [
+    ...await findNativeModules(serverDir),
+    ...await findNativeModules(runtimeDir),
+  ];
+  const files = [...new Set([...nativeModules, runtime, ...(llamaServer ? [llamaServer] : [])])];
+  for (const filePath of files) {
     const signed = spawnSync("codesign", ["--force", "--sign", identity, "--timestamp=none", filePath], {
       encoding: "utf8",
     });
