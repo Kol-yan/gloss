@@ -11,7 +11,11 @@ speed and cost, use the [model bench](bench/README.md); all its texts were made 
 | Checking text, texts fully right | `proofread`, 200 texts | 186 | 183 (Groq) | not run |
 | Checking answers, answers judged right | `practice-output`, 60 answers | 59 | not run | 55 |
 
-[proofread-v10](results/2026-12-24-proofread-v10.md) measures the current checking prompt:
+The checking row is from 26 December: both models got all 200 texts, and for each
+of them one request timed out and counts as not right.
+
+[proofread-v10](results/2026-12-24-proofread-v10.md) measures the same checking prompt two
+days earlier, when the GPT-OSS 120B run stopped at its cost cap after 182 texts:
 clearer versions of heavy sentences, words to learn offered in a text, and the goals it
 misses.
 

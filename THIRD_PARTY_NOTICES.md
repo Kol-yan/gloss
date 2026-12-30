@@ -19,8 +19,8 @@ Versions and license identifiers above come from the installed package metadata.
 their upstream license files and notices; retain them when redistributing those
 packages or derived bundles.
 
-The container uses the official Node.js image, which includes additional upstream
-software and notices. See the Node.js distribution and image for those notices.
+The Mac app carries an official Node.js runtime. Its license, with the notices of
+the software Node.js includes, is in the app at `engine/runtime/LICENSE`.
 
 ## Image processing
 
@@ -96,21 +96,6 @@ Its license text is retained at `desktop/public/provider-logos/lobe-icons/LICENS
 These logos load from bundled local files; the app does not fetch them from a CDN.
 The selected assets include monochrome `groq.svg`, `openai.svg` and `vercel.svg`,
 and color variants for Cerebras, DeepSeek, Gemini, Meta, Mistral and OpenRouter.
-
-## Soniox brand assets
-
-Soniox publishes SVG and PNG brand assets at <https://soniox.com/brand>. Its
-brand guidance calls for rounded corners on the square icon and sufficient
-contrast. The Soniox Terms of Service at
-<https://soniox.com/policies/terms-of-service> (sections 11 and 25) retain
-Soniox's ownership of its logos and restrict copying and distribution unless
-expressly permitted in writing or by applicable law. They allow factual provider
-references subject to the brand guidelines and communicated approval
-requirements, but do not expressly address embedding the logo files in another
-app. That point remains unresolved, so the app does not bundle a Soniox logo and
-keeps its letter tile. The reviewed square icon variants are
-<https://soniox.com/images/brand/soniox-icon-white-blue.svg> and
-<https://soniox.com/images/brand/soniox-icon-blue-white.svg>.
 
 ## Historical test fixture
 

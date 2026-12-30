@@ -2,7 +2,8 @@
 
 Answers for **Privacy practices → Data usage**. The extension connects to the
 gloss for Mac app on the same computer. A developer can set another address under
-**Advanced**; the table calls either one the configured gloss server. Without the
+**Advanced**, also one on the internet (HTTPS only); everything the table sends to
+"the configured gloss server" then goes there instead of the app. Without the
 app the extension sends no request: only its own checks work, and **Add to My words**
 says that it needs the app.
 
@@ -19,7 +20,7 @@ says that it needs the app.
 | Server version | When connecting, at most once a minute | `GET /api/meta` on the configured gloss server | Service worker memory |
 | That this browser's text fields are checked by the extension | While the browser switch is on and gloss for Mac is installed | The gloss for Mac app on this computer, over native messaging. No page address or text | Not stored |
 | Address and session of the engine in gloss for Mac | When connecting | From the app to the extension, over native messaging | Service worker memory |
-| Selected text for **Check with gloss** | Only after the user chooses it | Opens a new tab at `<server>/#text=…`; the fragment is read by the gloss page and is not part of an HTTP request | The browser may retain that URL in history |
+| Selected text for **Check with gloss** | Only after the user chooses it | Opens a new tab at `<configured gloss server>/#text=…`, by default the gloss for Mac app at `http://127.0.0.1:<port>`; the fragment is read by the gloss page and is not part of an HTTP request | The browser may retain that URL in history |
 | Dismissed on-device suggestions | When the user dismisses a spelling or grammar suggestion found on this device | Local extension storage on this device, as a keyed hash of the site, the fix and up to three words before it. The words themselves and the address are not stored, and nothing is stored from a private window | The newest 2,000, until restored or the extension is removed |
 | Settings | When the user changes them | Local extension storage on this device | Until changed or the extension is removed |
 | The user's dictionary. With gloss for Mac it is one list with the app | When the user adds or removes a word, and while the user writes, to pick up words added in the app | Local extension storage, and the gloss for Mac app on the same computer (`/api/ai-settings/dictionary` on a loopback address). Never a website, another server or an AI provider | Until changed or the extension is removed, with a copy of both lists from before they were joined |

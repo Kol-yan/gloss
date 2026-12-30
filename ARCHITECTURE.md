@@ -257,8 +257,8 @@ tokens and reserves audio in 10-second blocks. The transcript cleanup role
 separately reserves its own output cap.
 
 Sessions, event cursors and audio queues live in a process-global registry so
-all Next route bundles in one Node process share them. A multi-process deployment
-needs sticky routing or a shared stream registry. Each process holds at most 72 stream sessions total and allows at
+all Next route bundles share them. The engine is one Node process, and nothing
+outside it can see a session. It holds at most 72 stream sessions total and allows at
 most eight active streams. New starts can evict cancelled, failed or
 acknowledged sessions to free a slot; an unacknowledged `Final` stays available
 until acknowledged or its ten-minute expiry. If no slot can be freed, start is
@@ -338,7 +338,7 @@ suggestions.
 a card number out of model requests (`src/shared/writing/secrets.ts`): keys of
 common services, PEM private keys, JWTs, a password in a link and Luhn-valid card
 numbers. It does not guess from words or random-looking text, so it can miss a
-secret. The website, extension and Mac app apply it before a request; the server
+secret. The editor, extension and Mac app apply it before a request; the server
 applies it again, stores no finding in sentence memory or examples, and
 `provider-request.ts` refuses a text request with one. A dictation with a finding is
 inserted unedited; a practice answer with one is refused. Dictation audio is not
@@ -350,7 +350,7 @@ checked. Stored in `learners.keep_secrets_from_ai`, changed at
 A learner chooses which languages writing checks cover. English is always on;
 `CHECK_LANGUAGES` in `src/shared/writing/check-languages.ts` lists the rest. The
 choice is one row field, `learners.check_languages`, read and changed through
-`/api/ai-settings/check-languages` by the website, the extension and the Mac
+`/api/ai-settings/check-languages` by the editor, the extension and the Mac
 app. Clients learn it from `settingsRevision`, which names the added languages
 after a `+`.
 
@@ -362,7 +362,7 @@ setting.
 
 gloss checks sentences the person wrote in English, or in a language they
 added. `checkedText` in `src/shared/writing/checked-text.ts` is the only place
-that decides this. The website, the extension, the Mac webview and the server
+that decides this. The editor, the extension, the Mac webview and the server
 call it, before any request and without a model. Rule findings, model requests,
 counts, underlines, Fix all, advice and uses of the learner's words follow it.
 
@@ -619,7 +619,7 @@ editor's normal flows: with a model connected, its sentences can be sent for
 a check after the pause; if the text matches a saved expression,
 the editor can send it and assisted ranges to `/api/expressions/writing` for
 independent-use evidence. Captured text stays in page memory, survives the
-initial sign-in, and is cleared when its authenticated learner changes. The
+start of the session, and is cleared when its learner changes. The
 extension stores its configured server origin, the writing-check toggle, host
 names where checks are disabled, and the learner's dictionary in local browser
 storage. It stores no provider credentials or page text, and these settings are not
@@ -648,7 +648,7 @@ retries after a failed generation get a new paid reservation; previous unknown
 charges remain counted. Saving the task and completing the claim is atomic.
 
 Proofreading keeps checked sentences until the learner uses
-**Forget my texts** or deletes their account. Each learner keeps the 50,000
+**Forget my texts** or removes the app's data folder. Each learner keeps the 50,000
 most recently used full answers. Older answers are compacted to keyed marks
 that remember a check without preserving its fixes. The key covers the
 normalized sentence, checking mode, prompt and schema, and the selected

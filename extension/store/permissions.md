@@ -30,7 +30,7 @@ Sets one alarm for the moment a pause of the AI checks ends, for example after t
 ## contextMenus
 
 ```text
-Adds two items to the right-click menu when text is selected: "Add to My words", which saves the selected word or short phrase to the user's gloss word list, and "Check with gloss", which opens the selected text in the editor of gloss for Mac. The items appear only for a text selection and do nothing until the user clicks one.
+Adds two items to the right-click menu when text is selected: "Add to My words", which saves the selected word or short phrase to the user's gloss word list, and "Check with gloss", which opens the selected text in a new tab: in the editor of gloss for Mac, or at the address the user entered under Advanced. The items appear only for a text selection and do nothing until the user clicks one.
 ```
 
 ## nativeMessaging
@@ -65,9 +65,11 @@ but it is there for ordinary sites:
 - **Checks on HTTP pages.** People still write on plain-HTTP sites (intranets,
   older forums, router and NAS admin pages). Dropping `http://*/*` would turn
   checks off there without telling the user, against the single purpose.
-- **gloss on this computer.** The settings accept an HTTPS
-  server, or HTTP only on `localhost`/`127.0.0.1` (`parseAppOrigin` in
-  `capture.mjs`). The extension calls a server only after
+- **gloss on this computer.** By default the extension talks only to gloss for
+  Mac on this computer. The address field under Advanced is for developers and
+  accepts any HTTPS address, or HTTP on `localhost`/`127.0.0.1`
+  (`parseAppOrigin` in `capture.mjs`). Text to check then goes to that address
+  instead of the app. The extension calls it only after
   `chrome.permissions.contains` confirms access to it.
 
 The store build therefore keeps the host permissions unchanged, and nothing

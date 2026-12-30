@@ -53,10 +53,11 @@ for no more than three sessions in a row. Up to three new words can be introduce
 in a day, reduced to one when six reviews are due or recent accuracy is below
 half after at least four answers.
 
-The stored learning engine has rungs 1–6. The generated exercise pool contains
-eight exercises, two for each served rung from 1–4: identify a shown word's
-meaning; choose a word for a meaning; fill a sentence gap; then recall the word
-from a situation. Engine rungs 5–6 use the rung-4 recall exercise. When generated
+A word has a rung from 1 to 6, and [the rung chooses the task](#which-task-a-word-gets).
+Generated exercises come in four kinds: identify a shown word's
+meaning; choose a word for a meaning; choose a word for a sentence gap; and recall
+the word from a situation. Every task of rungs 4–6, where the learner writes, is
+made from the fourth kind. When generated
 exercises are unavailable, code can use a constrained fallback task. The main
 session uses on-screen choices and text fields. The last task of a round, when it
 is an own sentence, can also be answered aloud; the speech is transcribed first.

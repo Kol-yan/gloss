@@ -27,7 +27,7 @@ const nextConfig: NextConfig = {
       ],
     }];
   },
-  // A self-contained server (.next/standalone) for the Docker image.
+  // A self-contained server (.next/standalone) for the Mac app and the Docker image.
   output: "standalone",
   // The migration runner reads db/migrations at run time from a path the
   // tracer cannot follow, so name it. Keeps `node .next/standalone/server.js`

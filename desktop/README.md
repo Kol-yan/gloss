@@ -101,7 +101,7 @@ You need macOS 13.5 or later, the Xcode command line tools
 
 6. **Dictate.** Click into a text field and tap the **right Command** key to
    start or stop, or hold it while speaking and let go to finish. macOS asks
-   for microphone access the first time.
+   for microphone access the first time; recording starts after you answer.
 
 The engine starts with a clean environment. It does not load provider
 keys from `.env.local` or the build terminal. Configure your provider in the
@@ -176,8 +176,8 @@ fields. When the extension is not connected, or has shown no sign of work for
 ten minutes, the app checks the browser itself, like any other program. It steps
 back as soon as the extension checks something or marks the focused field.
 
-Port 47931 on this computer answers only that the app runs, and tells an older
-extension that it must be updated. It gives no access.
+The extension asks port 47931 on this computer whether the app runs, for example
+before it opens the app's settings. The answer gives no access to anything.
 
 [Remove gloss](#remove-gloss) says how to delete these files.
 

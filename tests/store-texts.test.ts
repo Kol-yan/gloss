@@ -25,6 +25,13 @@ describe("store texts", () => {
     }
   });
 
+  it("say where text goes when a developer sets another address", () => {
+    const disclosure = flat("extension/store/data-disclosure.md");
+    expect(disclosure).toContain("also one on the internet (HTTPS only)");
+    expect(disclosure).toContain("Opens a new tab at `<configured gloss server>/#text=\u2026`, by default the gloss for Mac app");
+    expect(flat("extension/store/permissions.md")).toContain("in the editor of gloss for Mac, or at the address the user entered under Advanced");
+  });
+
   it("say what needs the Mac app, and which Mac", () => {
     expect(listing).toContain("need the free gloss app for Mac running on the same computer:");
     expect(listing).toContain(`macOS ${MACOS_MINIMUM} or later`);
