@@ -202,6 +202,16 @@ describe("popover markup", () => {
     );
   }
 
+  it("shows a rewritten sentence as one sentence: struck words go, bold words come", () => {
+    const text = "Our company possesses a big quantity of experience in web design.";
+    const replacement = "Our company has a lot of experience in web design.";
+    const html = render({ ...a, id: "style", source: "ai", category: "style", start: 0, end: text.length, original: text, replacement }, { text });
+    const changed = (tag: string) => [...html.matchAll(new RegExp(`<${tag}[^>]*>([^<]*)</${tag}>`, "gu"))].map((match) => match[1]);
+    expect(changed("del")).toEqual(["possesses a big quantity"]);
+    expect(changed("ins")).toEqual(["has a lot"]);
+    expect(html).toContain(`${replacement} Changes: \u201cpossesses a big quantity\u201d becomes \u201chas a lot\u201d.`);
+  });
+
   it("shows the replacement, the reason, Apply and Dismiss", () => {
     const html = render(a);
     expect(html).toContain('role="dialog"');

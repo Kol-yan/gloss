@@ -95,14 +95,14 @@ describe("kinds on the Mac data", () => {
     expect(macKind(entry("c", 2, { source: "ai", category: "style", includesModelRewrite: true }))).toBe("ai");
   });
 
-  it("gives every row exactly one kind, and the header and the badge count only the mistakes", () => {
+  it("gives every row exactly one kind, the header counts every suggestion and the badge only the mistakes", () => {
     const items = toWindowItems(model().items);
     expect(items.map(itemKind)).toEqual(["correction", "correction", "ai"]);
     const sum = kindCounters(items).reduce((total, counter) => total + counter.count, 0);
     expect(sum).toBe(items.length);
     const { host } = mount();
     expect(numbers(host)).toEqual([2, 1]);
-    expect(host.queryAll(".gs-count")[0].textContent).toBe("2");
+    expect(host.queryAll(".gs-count")[0].textContent).toBe("3");
     const badge = new El("button");
     renderMacBadge(badge as unknown as HTMLElement, { fixes: 2, hints: 1 });
     expect(badge.queryAll(".gs-badge-num")[0].textContent).toBe("2");

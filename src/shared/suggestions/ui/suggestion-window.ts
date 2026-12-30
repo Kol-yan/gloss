@@ -11,23 +11,26 @@ import {
   itemKind,
   kindCounterLabel,
   kindCounters,
-  openCounts,
   showKindCounters,
   type SuggestionKind,
 } from "../kinds";
 import { brandLogo, uiIcon, type IconName } from "./icons";
 import {
   actionButton,
+  appendChange,
   el,
+  fixedText,
   offersChange,
   renderSuggestionBody,
   suggestionActionLabel,
+  suggestionChange,
   suggestionSubject,
   viewKind,
   type SuggestionView,
 } from "./suggestion-card";
-import { kindOf, shorten } from "./card";
-import { focusedRow, listOf, nameRow, rememberPlace, returnToPlace } from "./keep-place";
+import { rowChange } from "../sentence-change";
+import { kindOf } from "./card";
+import { focusedRow, listOf, nameRow, rememberPlace, returnToPlace, revealOpenRow } from "./keep-place";
 import { HELD_BACK_MESSAGE } from "../../writing/secrets";
 import { renderStatusLine as renderProblemLine, statusLineFor } from "./status-line";
 
@@ -293,20 +296,23 @@ function emptyState(model: WindowModel, handlers: WindowHandlers, toggle: () => 
   return box;
 }
 
+/** What a closed row says aloud: the change, or the words it is about. */
+function rowText(item: WindowItem): string {
+  const fixed = typeof item.replacement === "string" || typeof item.sentenceCorrected === "string";
+  return fixed && offersChange(item) ? fixedText(item) : suggestionSubject(item);
+}
+
 function listRow(item: WindowItem, position: string, onSelect: () => void): Element {
   const kind = viewKind(item);
   const row = actionButton("gs-row", "", onSelect, {
     "data-focus": `row:${item.id}`, "data-id": item.id, "aria-expanded": "false",
-    "aria-label": `Review suggestion ${position}: ${suggestionActionLabel(item)}`,
+    "aria-label": `Review suggestion ${position}: ${suggestionActionLabel(item)}. ${rowText(item)}`,
   });
   const body = el("span", "gs-row-body");
   body.append(el("span", "gs-row-label", suggestionActionLabel(item)));
-  const subject = item.clarityRewrite ? String(item.replacement ?? "") : suggestionSubject(item);
-  const line = el("span", item.clarityRewrite ? "gs-row-text gs-rewrite-text" : "gs-row-text",
-    item.clarityRewrite ? subject : shorten(subject, 120));
-  if (subject) line.setAttribute("title", subject);
+  const line = el("span", "gs-row-text");
+  appendChange(line, rowChange(suggestionChange(item)));
   body.append(line);
-  if (item.clarityRewrite && item.reason) body.append(el("span", "gs-reason", item.reason));
   row.append(uiIcon(KIND_ICONS[kind], `gs-ic gs-kind-${kind}`), body);
   return row;
 }
@@ -342,13 +348,15 @@ export function renderSuggestionWindow(root: Element, model: WindowModel, handle
     else rerender({ view: next });
   };
   const place = rememberPlace(root);
+  const wasList = listOf(root) !== null;
   const focused = focusedRow(root);
   const page = document.createElement("div");
   page.append(header(handlers));
   const finish = (shown: string | null) => {
     show(root, [...page.children]);
     setClass(root, view);
-    returnToPlace(root, place, shown, focused);
+    if (view === "list" && !wasList) revealOpenRow(root);
+    else returnToPlace(root, place, shown, focused);
     handlers.onPreview?.(shown);
   };
   if (!items.length && view === "one") {
@@ -360,11 +368,9 @@ export function renderSuggestionWindow(root: Element, model: WindowModel, handle
   const title = el("div", "gs-titlerow");
   title.append(el("span", "gs-title", "Review suggestions"));
   if (items.length) {
-    // The number of mistakes, the same as on the badge; without a mistake the
-    // number of suggestions, as the badge then shows none.
-    const { mistakes, hints } = openCounts(items);
-    const count = el("span", "gs-count", String(mistakes || hints));
-    count.setAttribute("aria-label", mistakes ? kindCounterLabel("correction", mistakes) : `${hints} ${hints === 1 ? "suggestion" : "suggestions"}`);
+    // Every row of the list. The badge at the field counts mistakes only.
+    const count = el("span", "gs-count", String(items.length));
+    count.setAttribute("aria-label", `${items.length} ${items.length === 1 ? "suggestion" : "suggestions"}`);
     title.append(count);
   }
   if (view === "list" || items.length > 1 || model.hasExtras) {

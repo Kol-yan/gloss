@@ -325,14 +325,14 @@ describe("suggestion window kind counters", () => {
     expect(box.queryAll(".gs-kinds")).toHaveLength(0);
   });
 
-  it("never renders a zero counter, and the header counts only the mistakes", () => {
+  it("never renders a zero counter, and the header counts every row", () => {
     const items = streamItems();
     const box = root();
     drawWindow(box, { items, index: 0 });
     const numbers = counterNumbers(box);
     expect(numbers.every((value) => value > 0)).toBe(true);
     const count = box.queryAll(".gs-count")[0];
-    expect(count.textContent).toBe(String(items.filter((item) => item.kind === "correction").length));
+    expect(count.textContent).toBe(String(items.length));
     expect(numbers.reduce((sum, value) => sum + value, 0)).toBe(items.length);
   });
 

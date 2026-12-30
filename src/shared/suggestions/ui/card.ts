@@ -5,8 +5,8 @@
 // correction as the prominent control, then quiet icons, alternatives or the
 // muted reason, then the meaning-change warning.
 
+import { changePieces } from "../sentence-change";
 import {
-  changedWordsNeedSeparator,
   diffSentenceWords,
   sameWordsIgnoringPunctuation,
   whitespaceActionLabel,
@@ -208,22 +208,17 @@ function fragment(tag: string, text: string | null | undefined, className = ""):
 }
 
 export function appendDiffParts(host: Element, parts: readonly WordPart[]): void {
-  let previous: WordPart | undefined;
-  for (const part of parts) {
-    if (previous && changedWordsNeedSeparator(previous, part)) {
-      host.append(el("span", { "aria-hidden": "true", "data-diff-separator": "", text: " " }));
-    }
-    if (part.kind === "same") {
-      host.append(ownerDoc().createTextNode(part.text));
-    } else if (part.text) {
-      const change = el(part.kind === "removed" ? "del" : "ins", { text: part.text });
-      if (/^\s+$/u.test(part.text)) change.setAttribute("data-diff-space", "");
-      if (part.kind === "inserted" && /^\p{P}+$/u.test(part.text)) {
-        change.setAttribute("data-diff-punctuation", "");
-      }
+  for (const { kind, text } of changePieces(parts)) {
+    if (kind === "gap") {
+      host.append(el("span", { "aria-hidden": "true", "data-diff-separator": "", text }));
+    } else if (kind === "same") {
+      host.append(ownerDoc().createTextNode(text));
+    } else {
+      const change = el(kind === "removed" ? "del" : "ins", { text });
+      if (/^\s+$/u.test(text)) change.setAttribute("data-diff-space", "");
+      if (kind === "inserted" && /^\p{P}+$/u.test(text)) change.setAttribute("data-diff-punctuation", "");
       host.append(change);
     }
-    previous = part;
   }
 }
 

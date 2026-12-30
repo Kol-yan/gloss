@@ -13,6 +13,7 @@ import {
 } from "@/components/ui/icons";
 import type { Suggestion, SuggestionCategory, SuggestionSource } from "@/shared/contracts";
 import { STYLE_LABEL } from "@/shared/suggestions/kinds";
+import { changePieces, sentenceChange, spokenChange } from "@/shared/suggestions/sentence-change";
 import { describeChange, splitSpaces, spoken, type ChangeView } from "./change-view";
 
 // Each category differs in icon, label and colour, so Style and Expression never read as errors.
@@ -56,6 +57,30 @@ function Visible({ text }: { text: string }) {
   );
 }
 
+// A rewritten sentence, drawn like the card in other apps: what goes is struck,
+// what comes is bold, the rest is ordinary text. Only the new sentence is copied.
+export function SentenceChangeText({ original, replacement, className = "" }: { original: string; replacement: string; className?: string }) {
+  const change = sentenceChange(original, replacement);
+  const old = "select-none text-error line-through decoration-1";
+  const fresh = "font-bold text-success no-underline";
+  return (
+    <p className={`${className} whitespace-pre-wrap text-base leading-snug [overflow-wrap:anywhere]`}>
+      <span className="sr-only select-none">{spokenChange(change)}</span>
+      <span aria-hidden="true">
+        {change.whole ? (
+          <>
+            <del className={`block ${old}`}>{change.parts[0].text}</del>
+            <ins className={`mt-1 block ${fresh}`}>{change.parts[1].text}</ins>
+          </>
+        ) : changePieces(change.parts).map((piece, at) =>
+          piece.kind === "removed" ? <del key={at} className={old}>{piece.text}</del>
+            : piece.kind === "inserted" ? <ins key={at} className={fresh}>{piece.text}</ins>
+              : <span key={at} className={piece.kind === "gap" ? "select-none" : undefined}>{piece.text}</span>)}
+      </span>
+    </p>
+  );
+}
+
 // The change as one line: a label for punctuation and spacing edits, otherwise
 // the old words struck through and the new ones in bold.
 export function ChangeSummary({ suggestion, change, className = "" }: { suggestion: Suggestion; change: ChangeView; className?: string }) {
@@ -65,7 +90,7 @@ export function ChangeSummary({ suggestion, change, className = "" }: { suggesti
   ) : (
     <p className={`${className} text-base leading-snug [overflow-wrap:anywhere]`}>
       <span className="sr-only">Change </span>
-      <span className="text-ink-muted line-through decoration-1">
+      <span className="text-error line-through decoration-1">
         <Visible text={original} />
       </span>
       <span aria-hidden="true" className="mx-1.5 text-ink-muted">
@@ -75,7 +100,7 @@ export function ChangeSummary({ suggestion, change, className = "" }: { suggesti
       {replacement === "" ? (
         <span className="font-semibold italic">remove it</span>
       ) : (
-        <span className="font-semibold">
+        <span className="font-bold text-success">
           <Visible text={replacement} />
         </span>
       )}
@@ -116,7 +141,7 @@ export function SuggestionCard({
   const change = describeChange(text, suggestion);
   // Harper's message for a spacing or punctuation edit says what the label says.
   const showReason = !(change.label && suggestion.source === "local");
-  const summary = change.label ?? `${spoken(original)} to ${spoken(replacement)}`;
+  const summary = clarityRewrite ? replacement : change.label ?? `${spoken(original)} to ${spoken(replacement)}`;
   // Local spelling suggestions list every offered replacement, best first.
   const spellingCandidates =
     suggestion.source === "local" ? (suggestion.candidates ?? []).slice(0, 3) : [];
@@ -150,7 +175,7 @@ export function SuggestionCard({
         {!compact ? <SourceLabel source={suggestion.source} /> : null}
       </div>
 
-      {clarityRewrite ? <p className="mt-2 text-base font-semibold leading-snug [overflow-wrap:anywhere]">{replacement}</p>
+      {clarityRewrite ? <SentenceChangeText original={original} replacement={replacement} className="mt-2" />
         : <ChangeSummary suggestion={suggestion} change={change} className="mt-2" />}
 
       {!compact && (change.before || change.after) ? (

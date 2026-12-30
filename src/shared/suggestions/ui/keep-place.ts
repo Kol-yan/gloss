@@ -154,6 +154,38 @@ export function returnToPlace(root: Element, place: Place | null, openId: string
   control?.focus({ preventScroll: true });
 }
 
+/** How long a new list may still change its height: the Mac window is measured
+ * and resized after the page is drawn. */
+const SETTLE_MS = 1000;
+
+/** Shows a list that has just opened from its open row on, buttons included,
+ * and keeps it there until the list has its final height or the person takes
+ * over. */
+export function revealOpenRow(root: Element): void {
+  const list = listOf(root);
+  if (!list || typeof list.getBoundingClientRect !== "function") return;
+  let left = list.scrollTop;
+  const reveal = () => {
+    // Moved by anything but a new height: the person is reading already.
+    const natural = Math.min(left, Math.max(0, list.scrollHeight - list.clientHeight));
+    if (Math.abs(list.scrollTop - natural) > 1) return stop();
+    const open = rowsOf(list).find((row) => row.open);
+    if (open) holdRow(list, open.node, 0);
+    left = list.scrollTop;
+  };
+  const sizes = typeof ResizeObserver === "function" ? new ResizeObserver(reveal) : null;
+  const taken = ["wheel", "touchstart", "pointerdown", "keydown"];
+  function stop(): void {
+    clearTimeout(timer);
+    sizes?.disconnect();
+    for (const type of taken) list!.removeEventListener(type, stop);
+  }
+  const timer = setTimeout(stop, SETTLE_MS);
+  for (const type of taken) list.addEventListener(type, stop, { passive: true });
+  reveal();
+  sizes?.observe(list);
+}
+
 /** Measuring opens the list to its full height, which scrolls it to the top. */
 export function keepScroll<T>(root: Element, measure: () => T): T {
   const list = listOf(root);

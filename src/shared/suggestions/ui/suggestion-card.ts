@@ -8,13 +8,15 @@
 import { appendDiffParts, kindOf, sentenceOriginalText, sentencePreviewParts, shorten } from "./card";
 import { uiIcon, type IconName } from "./icons";
 import { STYLE_LABEL, KIND_SOURCE_LABELS, suggestionKind, type SuggestionKind } from "../kinds";
+import { rewriteParts, sentenceChange, spokenChange, type SentenceChange } from "../sentence-change";
 import {
-  diffPhraseWhitespace,
   diffSentenceWords,
   sameWordsIgnoringPunctuation,
   whitespaceActionLabel,
   type WordPart,
 } from "../sentence-groups";
+
+export { rewriteParts };
 
 export type SuggestionView = {
   id?: string;
@@ -172,95 +174,6 @@ function fragment(tag: string, value: string, short = true): Element {
   return node;
 }
 
-type WordRun = { same: number } | { removed: number; inserted: number };
-
-/** Word diff of an AI rewrite of several words: unchanged words stay plain
- * and each run of changed words becomes one struck phrase followed by one
- * bold phrase, preserving the spaces in both versions. Words are matched
- * from the end, so a repeated word ("the") keeps its place next to the words
- * it belongs to, and a single unchanged word between two changes joins them,
- * so the rewrite reads as whole phrases rather than a word-by-word strike. */
-export function rewriteParts(original: string, replacement: string): WordPart[] {
-  const a = [...original.matchAll(/\S+/gu)].reverse();
-  const b = [...replacement.matchAll(/\S+/gu)].reverse();
-  const table = Array.from({ length: a.length + 1 }, () => new Array<number>(b.length + 1).fill(0));
-  for (let i = a.length - 1; i >= 0; i -= 1) {
-    for (let j = b.length - 1; j >= 0; j -= 1) {
-      table[i][j] = a[i][0] === b[j][0] ? table[i + 1][j + 1] + 1 : Math.max(table[i + 1][j], table[i][j + 1]);
-    }
-  }
-  // Runs in reading order: the walk goes over the reversed words, so each
-  // word is put in front of what is already there.
-  const runs: WordRun[] = [];
-  const front = (kind: WordPart["kind"]) => {
-    const first = runs[0];
-    if (kind === "same") {
-      if (first && "same" in first) first.same += 1;
-      else runs.unshift({ same: 1 });
-      return;
-    }
-    const change = first && !("same" in first) ? first : { removed: 0, inserted: 0 };
-    if (change !== first) runs.unshift(change);
-    change[kind] += 1;
-  };
-  let i = 0;
-  let j = 0;
-  while (i < a.length || j < b.length) {
-    if (i < a.length && j < b.length && a[i][0] === b[j][0]) {
-      front("same");
-      i += 1;
-      j += 1;
-    } else if (j >= b.length || (i < a.length && table[i + 1][j] >= table[i][j + 1])) {
-      front("removed");
-      i += 1;
-    } else {
-      front("inserted");
-      j += 1;
-    }
-  }
-  for (let at = 1; at < runs.length - 1; at += 1) {
-    const before = runs[at - 1];
-    const run = runs[at];
-    const after = runs[at + 1];
-    if (!("same" in run) || run.same !== 1 || "same" in before || "same" in after) continue;
-    runs.splice(at - 1, 3, {
-      removed: before.removed + 1 + after.removed,
-      inserted: before.inserted + 1 + after.inserted,
-    });
-    at -= 1;
-  }
-  const parts: WordPart[] = [];
-  const append = (part: WordPart) => {
-    const last = parts[parts.length - 1];
-    if (last?.kind === part.kind) last.text += part.text;
-    else parts.push(part);
-  };
-  let originalWord = a.length - 1;
-  let replacementWord = b.length - 1;
-  let originalOffset = 0;
-  let replacementOffset = 0;
-  for (const run of runs) {
-    if (!("same" in run)) {
-      originalWord -= run.removed;
-      replacementWord -= run.inserted;
-      continue;
-    }
-    for (let count = 0; count < run.same; count += 1) {
-      const oldMatch = a[originalWord--];
-      const newMatch = b[replacementWord--];
-      diffPhraseWhitespace(
-        original.slice(originalOffset, oldMatch.index),
-        replacement.slice(replacementOffset, newMatch.index),
-      ).forEach(append);
-      append({ kind: "same", text: oldMatch[0] });
-      originalOffset = oldMatch.index + oldMatch[0].length;
-      replacementOffset = newMatch.index + newMatch[0].length;
-    }
-  }
-  diffPhraseWhitespace(original.slice(originalOffset), replacement.slice(replacementOffset)).forEach(append);
-  return parts;
-}
-
 function bare(value: string | null | undefined): string {
   return String(value ?? "").replace(/[^\p{L}\p{N}]/gu, "").toLowerCase();
 }
@@ -306,7 +219,11 @@ function sentenceContext(view: SuggestionView): { before: string; after: string 
 function fillFragment(block: Element, view: SuggestionView): void {
   const original = String(view.original ?? "");
   const replacement = String(view.replacement ?? "");
-  if (view.clarityRewrite || (viewKind(view) === "learning" && bare(original) === bare(replacement))) {
+  if (view.clarityRewrite) {
+    appendChange(block, sentenceChange(original, replacement));
+    return;
+  }
+  if (viewKind(view) === "learning" && bare(original) === bare(replacement)) {
     block.append(el("ins", "", replacement || original));
     return;
   }
@@ -326,9 +243,41 @@ function fillFragment(block: Element, view: SuggestionView): void {
   if (after) block.append(text(after));
 }
 
+/** Draws a changed sentence: marked words inside one sentence, or the old and
+ * the new sentence each on lines of their own. */
+export function appendChange(host: Element, change: SentenceChange): void {
+  if (!change.whole) {
+    appendDiffParts(host, change.parts);
+    return;
+  }
+  for (const part of change.parts) host.append(el(part.kind === "removed" ? "del" : "ins", "gs-whole", part.text));
+}
+
+/** The change of a suggestion as a row of the list shows it: the same words
+ * as in its green block, with the sentence around them when there is one. */
+export function suggestionChange(view: SuggestionView): SentenceChange {
+  const original = String(view.original ?? "");
+  const replacement = String(view.replacement ?? "");
+  const plain = (value: string): SentenceChange => ({ whole: false, parts: value ? [{ kind: "same", text: value }] : [] });
+  if (!hasFix(view) || !offersChange(view)) return plain(suggestionSubject(view));
+  if (view.clarityRewrite) return sentenceChange(original, replacement);
+  if (view.sentenceGroup) {
+    const parts = sentenceChangeParts(view);
+    return parts ? { whole: false, parts } : plain(String(view.sentenceCorrected ?? replacement));
+  }
+  const words: WordPart[] = fragmentUsesDiff(view, original, replacement) ? diffSentenceWords(original, replacement)
+    : viewKind(view) === "ai" && /\s/u.test(original.trim()) && replacement.trim() ? rewriteParts(original, replacement)
+      : [{ kind: "removed", text: original }, { kind: "inserted", text: replacement }];
+  // A word that is only added says nothing without the words beside it.
+  const { before, after } = original.trim() ? sentenceContext(view)
+    : { before: contextText(view.contextBefore, "before"), after: contextText(view.contextAfter, "after") };
+  const parts: WordPart[] = [{ kind: "same", text: before }, ...words, { kind: "same", text: after }];
+  return { whole: false, parts: parts.filter((part) => part.text) };
+}
+
 /** The plain-words description of the fix, for screen readers. */
 export function fixedText(view: SuggestionView): string {
-  if (view.clarityRewrite) return String(view.replacement ?? "");
+  if (view.clarityRewrite) return spokenChange(sentenceChange(String(view.original ?? ""), String(view.replacement ?? "")));
   const spacing = spacingLabel(view);
   if (spacing) return spacing;
   if (view.sentenceGroup) return String(view.sentenceCorrected ?? view.replacement ?? "");
@@ -368,7 +317,13 @@ export function renderFixBlock(view: SuggestionView, actions: SuggestionActions 
   else if (view.sentenceGroup) block.append(text(String(view.sentenceCorrected ?? view.replacement ?? "")));
   else fillFragment(block, view);
   wrap.append(block);
-  if (!canAccept) return wrap;
+  if (!canAccept) {
+    if (view.clarityRewrite) {
+      block.setAttribute("role", "img");
+      block.setAttribute("aria-label", fixedText(view));
+    }
+    return wrap;
+  }
   block.setAttribute("type", "button");
   block.setAttribute("data-focus", "fix");
   const checking = view.checking === true;
@@ -455,9 +410,8 @@ export function renderSuggestionBody(view: SuggestionView, actions: SuggestionAc
   return nodes;
 }
 
-/** Card links: Dismiss and See more for corrections and AI suggestions
- * (plus Add to dictionary for a spelling finding); Not now and Open in My
- * words for a word to learn. Nothing while the sentence is being checked. */
+/** Card links: Dismiss and See more (plus Add to dictionary for a spelling
+ * finding); Not now, Open in My words and See more for a word to learn. Nothing while the sentence is being checked. */
 export function renderCardLinks(view: SuggestionView, actions: SuggestionActions = {}): Element | null {
   if (view.checking === true && !hasFix(view)) return null;
   const row = el("div", "gs-links");
@@ -470,7 +424,7 @@ export function renderCardLinks(view: SuggestionView, actions: SuggestionActions
   if (learning && typeof actions.openWords === "function") {
     row.append(actionButton("gs-link", "Open in My words", () => actions.openWords?.(), { "data-focus": "words" }));
   }
-  if (!learning && typeof actions.seeMore === "function") {
+  if (typeof actions.seeMore === "function") {
     row.append(actionButton("gs-link", "See more", () => actions.seeMore?.(), { "data-focus": "seemore" }));
   }
   if (!learning && kindOf(view) === "spelling" && typeof actions.addToDictionary === "function") {

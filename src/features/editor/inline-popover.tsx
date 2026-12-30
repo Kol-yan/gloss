@@ -5,9 +5,10 @@ import { Button } from "@/components/ui/button";
 import { AlertIcon, CloseIcon } from "@/components/ui/icons";
 import { VocabularyPronunciation } from "@/components/vocabulary-pronunciation";
 import type { Suggestion } from "@/shared/contracts";
+import { isSentenceRewrite, splitSentences } from "@/shared/writing/text";
 import { describeChange, spoken } from "./change-view";
 import { placePopover, type Box } from "./popover-state";
-import { CategoryBadge, ChangeSummary } from "./suggestion-card";
+import { CategoryBadge, ChangeSummary, SentenceChangeText } from "./suggestion-card";
 
 // Below the container's `xl` width the popover is a sheet docked above the check
 // bar; the `--pop-sheet` property tells the script which of the two it is.
@@ -54,7 +55,8 @@ export function InlinePopover({
   const change = describeChange(text, suggestion);
   // Harper's message for a spacing or punctuation edit says what the label says.
   const showReason = !(change.label && suggestion.source === "local");
-  const summary = change.label ?? `${spoken(original)} to ${spoken(replacement)}`;
+  const rewrite = splitSentences(text).some((sentence) => isSentenceRewrite(suggestion, sentence));
+  const summary = rewrite ? replacement : change.label ?? `${spoken(original)} to ${spoken(replacement)}`;
 
   // Sits under the word (above it when there is no room); on narrow screens CSS
   // docks it instead and the position is not used.
@@ -143,7 +145,8 @@ export function InlinePopover({
         {`Suggestion ${index + 1} of ${count}: ${summary}`}
       </p>
 
-      <ChangeSummary suggestion={suggestion} change={change} className="mt-1" />
+      {rewrite ? <SentenceChangeText original={original} replacement={replacement} className="mt-1" />
+        : <ChangeSummary suggestion={suggestion} change={change} className="mt-1" />}
 
       {category === "expression" ? <VocabularyPronunciation text={replacement} ipa={suggestion.ipa} /> : null}
 
