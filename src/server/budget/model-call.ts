@@ -156,8 +156,11 @@ export function selectDictationCleanupRoute(
 ): RouteSelection {
   const { tier } = DICTATION_CLEANUP_ROLE;
   if (!access.apiKey || !model) {
-    return selectTextModelRoute(resolveTextRoute(access, config, tier, db),
+    const selection = selectTextModelRoute(resolveTextRoute(access, config, tier, db),
       "dictation_cleanup", access.apiKey ? "byok" : "hosted", db);
+    // A model on this Mac checks writing only.
+    if (selection.primary.provider === BUILTIN_PROVIDER) throw new ModelNotConfiguredError("model_not_selected");
+    return selection;
   }
   // A dedicated editing model can be the learner's only text connection.
   // Resolve it directly and keep the saved Writing fallback.

@@ -7,6 +7,7 @@ import { BUILTIN_MODELS, BUILTIN_PROVIDER, recommendBuiltinModels } from "@/serv
 import { hasBuiltinRuntime } from "@/server/models/builtin/availability";
 import {
   BuiltinModelError,
+  hasBuiltinModelStopped,
   reconcileBuiltinIdleMinutes,
   retryBuiltinModel,
   stopBuiltinModel,
@@ -16,18 +17,15 @@ import { ModelFolderError, modelFolderStateMessage } from "@/server/models/built
 import {
   builtinModelFolders, builtinModelMachine, builtinModelStorage, builtinModelStore,
 } from "@/server/models/builtin/store";
-import { ALL_MODEL_TASKS, choiceForTask, readModelPreferences, saveModelPreferences } from "@/server/models/settings";
-import { BuiltinModelAction, MODEL_DOWNLOAD_ERROR_MESSAGES, type ModelDownloadStatus } from "@/shared/contracts";
+import { readModelPreferences } from "@/server/models/settings";
+import {
+  chooseFoundModel, saveWriting, selectBuiltinModel, selectBuiltinModelIfAlone, writingHasNoModel, writingWithout,
+} from "@/server/models/builtin/choice";
+import { BuiltinModelAction, MODEL_DOWNLOAD_ERROR_MESSAGES, type BuiltinModelsView, type ModelDownloadStatus } from "@/shared/contracts";
 
-function selectedBuiltinModels(learnerId: string): Set<string> {
-  const preferences = readModelPreferences(learnerId);
-  const selected = new Set<string>();
-  for (const task of ALL_MODEL_TASKS) {
-    const { primary, fallback } = choiceForTask(preferences, task);
-    if (primary.provider === BUILTIN_PROVIDER) selected.add(primary.model);
-    if (fallback?.provider === BUILTIN_PROVIDER) selected.add(fallback.model);
-  }
-  return selected;
+function isSelected(learnerId: string, modelId: string): boolean {
+  const { provider, model } = readModelPreferences(learnerId).tasks.writing.primary;
+  return provider === BUILTIN_PROVIDER && model === modelId;
 }
 
 function statusWithMessage(status: ModelDownloadStatus) {
@@ -43,7 +41,7 @@ export async function GET(request: Request) {
     const support = recommendBuiltinModels(machine);
     const idleMinutes = readBuiltinIdleMinutes(support.idleMinutes);
     if (!support.supported || !hasBuiltinRuntime()) {
-      return jsonOk({ ...support, idleMinutes, supported: false, recommendedId: null, models: [] });
+      return jsonOk<BuiltinModelsView>({ idleMinutes, supported: false, recommendedId: null, models: [] });
     }
     builtinModelFolders(config.databasePath).resume();
     const store = builtinModelStore(config.databasePath);
@@ -54,7 +52,23 @@ export async function GET(request: Request) {
       return [model.id, { installed, downloadedBytes: status.bytes, medianMs: readBuiltinMedianMs(model) }];
     }));
     const recommendation = recommendBuiltinModels(machine, local);
-    const selected = selectedBuiltinModels(learnerId);
+    // Which model fits this Mac does not depend on the disk: a full or a missing
+    // one says so itself and leaves the mark where it is.
+    const { recommendedId } = recommendBuiltinModels({ ...machine, freeDiskBytes: Number.MAX_SAFE_INTEGER }, local);
+    // Files found in a folder the person chose, or a removed key: a person
+    // without any other model for Writing gets the one that is there.
+    if (writingHasNoModel(learnerId)) {
+      const order = [...BUILTIN_MODELS].sort((left, right) => Number(right.id === recommendedId) - Number(left.id === recommendedId));
+      const place = (id: string) => BUILTIN_MODELS.findIndex((model) => model.id === id);
+      const usable = order.find(({ id }) => statuses[place(id)].state === "ready");
+      const found = order.find(({ id }) => statuses[place(id)].state === "unverified");
+      if (usable) selectBuiltinModelIfAlone(usable.id);
+      else if (found) {
+        chooseFoundModel(found.id, () => store.verifiedPath(found));
+        statuses[place(found.id)] = { state: "checking", bytes: found.bytes };
+      }
+    }
+    const downloaded = BUILTIN_MODELS.filter(({ id }) => local[id].installed).map(({ id }) => id as string);
     const models = BUILTIN_MODELS.map((model, index) => ({
       ...recommendation.models[index],
       id: model.id,
@@ -64,10 +78,12 @@ export async function GET(request: Request) {
       memoryBytes: model.memoryBytes,
       license: model.license,
       task: model.task,
-      selected: selected.has(model.id),
+      selected: isSelected(learnerId, model.id),
+      ...(hasBuiltinModelStopped(model.id) ? { stopped: true } : {}),
+      ...(isSelected(learnerId, model.id) ? { afterDelete: writingWithout(learnerId, model.id, downloaded).message } : {}),
       download: statusWithMessage(statuses[index]),
     }));
-    return jsonOk({ ...recommendation, idleMinutes, models, storage: await builtinModelStorage(config.databasePath) });
+    return jsonOk<BuiltinModelsView>({ ...recommendation, recommendedId, idleMinutes, models, storage: await builtinModelStorage(config.databasePath) });
   } catch (error) {
     return errorResponse(error);
   }
@@ -113,11 +129,9 @@ export async function POST(request: Request) {
 
     if (action.action === "select") {
       if (!await store.verifiedPath(model)) {
-        return jsonError("conflict", 409, "Download this model in Models to use it.");
+        return jsonError("conflict", 409, "Download this model first.");
       }
-      const preferences = readModelPreferences(learnerId);
-      preferences.tasks.writing = { primary: { provider: BUILTIN_PROVIDER, model: model.id } };
-      saveModelPreferences(learnerId, preferences);
+      selectBuiltinModel(learnerId, model.id);
       return jsonOk({ selected: true });
     }
     if (action.action === "retry") {
@@ -136,9 +150,11 @@ export async function POST(request: Request) {
     if (action.action === "pause") {
       await store.pause(model);
     } else {
+      const stored = await builtinModelStorage(config.databasePath);
+      const after = writingWithout(learnerId, model.id, stored.downloaded.map(({ id }) => id));
       const result = await store.remove(model, {
         confirm: action.confirm,
-        isSelected: () => selectedBuiltinModels(learnerId).has(model.id),
+        isSelected: () => isSelected(learnerId, model.id),
         beforeRemove: () => stopBuiltinModel(model.id),
       }).catch((error: unknown) => error instanceof BuiltinModelError && error.reason === "busy"
         ? "busy" as const
@@ -148,9 +164,10 @@ export async function POST(request: Request) {
       if (result === "confirmation-required") {
         return jsonOk({
           confirmationRequired: true,
-          message: "AI checks that use this model will stop. Remove the model?",
+          message: after.message,
         }, 409);
       }
+      if (isSelected(learnerId, model.id)) saveWriting(learnerId, after.choice);
     }
     return jsonOk({ download: statusWithMessage(await store.status(model)) });
   } catch (error) {

@@ -62,6 +62,8 @@ import {
 import { defaultModelDirectory } from "@/server/models/builtin/folder";
 import { builtinModelFolders, builtinModelStore } from "@/server/models/builtin/store";
 import { BUILTIN_MODELS } from "@/server/models/builtin/catalog";
+import { removeProviderKey, saveProviderKey } from "@/server/models/key-store";
+import type { BuiltinModelsView } from "@/shared/contracts";
 import { defaultModelPreferences, readModelPreferences, saveModelPreferences } from "@/server/models/settings";
 
 const base = "http://127.0.0.1:43180";
@@ -279,17 +281,106 @@ describe("embedded model download route", () => {
     expect(await readdir(defaultModelDirectory(databasePath))).toHaveLength(1);
 
     const preferences = defaultModelPreferences();
-    preferences.tasks.writing.primary = { provider: "builtin", model: model.id };
+    preferences.tasks.writing = { primary: { provider: "builtin", model: model.id } };
     saveModelPreferences(learnerId, preferences);
     const command = { action: "delete", modelId: model.id };
     const warning = await POST(request(command));
     expect(warning.status).toBe(409);
-    expect(await warning.json()).toMatchObject({ confirmationRequired: true });
+    expect(await warning.json()).toMatchObject({
+      confirmationRequired: true, message: "Writing will have no AI model. Spelling and basic grammar checks still work.",
+    });
     expect(await builtinModelStore().verifiedPath(model)).toBe(installed);
     const removed = await POST(request({ ...command, confirm: true }));
     expect(await removed.json()).toEqual({ download: { state: "missing", bytes: 0 } });
     expect(await readdir(defaultModelDirectory(databasePath))).toEqual([]);
-    expect(readModelPreferences(learnerId)).toEqual(preferences);
+    expect(readModelPreferences(learnerId)).toEqual(defaultModelPreferences());
+  });
+
+  describe("the choice for Writing", () => {
+    const mac = { provider: "builtin", model: model.id };
+    const cloud = { provider: "openrouter", model: "openai/gpt-oss-120b" };
+    const view = async () => (await (await GET(request())).json()) as BuiltinModelsView;
+    const writing = (learnerId: string) => readModelPreferences(learnerId).tasks.writing;
+    const chosen = async () => (await view()).models.find((entry) => entry.selected)?.id;
+
+    // The embedded learner is one and the same in every test.
+    beforeEach(() => {
+      vi.stubEnv("GLOSSY_KEY_SECRET", "fixture-only-key-material-0123456789");
+      const learnerId = signIn();
+      removeProviderKey(learnerId, "openrouter");
+      saveModelPreferences(learnerId, defaultModelPreferences());
+    });
+
+    it("takes a downloaded model by itself for a person without any other", async () => {
+      const learnerId = signIn();
+      expect((await view()).models.some((entry) => entry.selected)).toBe(false);
+      await download();
+      // The engine does it, so the window may be closed by then.
+      await vi.waitFor(() => expect(writing(learnerId).primary).toEqual(mac));
+      expect(await chosen()).toBe(model.id);
+    });
+
+    it("reads a model found in the folder once, then takes it", async () => {
+      const learnerId = signIn();
+      const directory = defaultModelDirectory(getConfig().databasePath);
+      await mkdir(directory, { recursive: true });
+      await writeFile(join(directory, `${model.id}-${model.sha256}-${model.fileName}`), contents);
+      const [first] = await Promise.all([view(), view()]);
+      expect(first.models[0].download.state).toBe("checking");
+      await vi.waitFor(async () => expect(await chosen()).toBe(model.id));
+      expect(writing(learnerId).primary).toEqual(mac);
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it("keeps the recommendation on a full disk", async () => {
+      signIn();
+      const before = (await view()).recommendedId;
+      const free = machine.freeDiskBytes;
+      machine.freeDiskBytes = 0;
+      try {
+        const full = await view();
+        expect(full.recommendedId).toBe(before);
+        expect(full.models.every((entry) => !entry.canDownload)).toBe(true);
+      } finally { machine.freeDiskBytes = free; }
+    });
+
+    it("leaves the choice alone when there is another text model", async () => {
+      const learnerId = signIn();
+      saveProviderKey(learnerId, "openrouter", "example-openrouter-value");
+      const before = writing(learnerId);
+      await download();
+      expect(await chosen()).toBeUndefined();
+      expect(writing(learnerId)).toEqual(before);
+    });
+
+    it("keeps the fallback of a connected provider and drops one without a key", async () => {
+      const learnerId = signIn();
+      const preferences = defaultModelPreferences();
+      preferences.tasks.writing = { primary: { provider: "openrouter", model: "meta/muse-ember-1.1" }, fallback: cloud };
+      saveProviderKey(learnerId, "openrouter", "example-openrouter-value");
+      saveModelPreferences(learnerId, preferences);
+      await download();
+      expect((await POST(request({ action: "select", modelId: model.id }))).status).toBe(200);
+      expect(writing(learnerId)).toEqual({ primary: mac, fallback: cloud });
+      removeProviderKey(learnerId, "openrouter");
+      expect((await POST(request({ action: "select", modelId: model.id }))).status).toBe(200);
+      expect(writing(learnerId)).toEqual({ primary: mac });
+    });
+
+    it("names what Writing uses after the chosen model is deleted, and then uses it", async () => {
+      const learnerId = signIn();
+      saveProviderKey(learnerId, "openrouter", "example-openrouter-value");
+      await download();
+      const preferences = defaultModelPreferences();
+      preferences.tasks.writing = { primary: mac as never, fallback: cloud as never };
+      saveModelPreferences(learnerId, preferences);
+      const about = (await view()).models.find((entry) => entry.selected)!.afterDelete;
+      expect(about).toBe("Writing will use GPT-OSS 120B from OpenRouter instead.");
+      expect(await (await POST(request({ action: "delete", modelId: model.id }))).json()).toMatchObject({ message: about });
+      expect(writing(learnerId).primary).toEqual(mac);
+      expect((await POST(request({ action: "delete", modelId: model.id, confirm: true }))).status).toBe(200);
+      expect(writing(learnerId)).toEqual({ primary: cloud });
+    });
   });
 
   it("hides built-in models on unsupported Macs and the public server", async () => {

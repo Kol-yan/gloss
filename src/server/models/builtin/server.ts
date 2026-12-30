@@ -21,10 +21,10 @@ const PRESSURE_IDLE_MS = { warning: 60_000, critical: 10_000 };
 export type BuiltinMemoryPressure = "normal" | keyof typeof PRESSURE_IDLE_MS;
 
 const messages = {
-  unsupported: "This Mac cannot run built-in models.",
-  missing: "Download this model in Models to use it.",
-  failed: "The built-in model stopped. Try again in Models.",
-  busy: "Wait for the current built-in check to finish.",
+  unsupported: "This Mac cannot run this model.",
+  missing: "Download the model for Writing in Settings, Models.",
+  failed: "The model on this Mac stopped. Try again in Settings, Models.",
+  busy: "Wait for the current check to finish.",
   // The folder with the models cannot be used now; its disk may be away.
   unavailable: "gloss cannot open the folder with this model.",
 };
@@ -104,6 +104,10 @@ export class BuiltinModelServer {
       if (this.loaded.users && this.loaded.connection?.signal.aborted === false) throw new BuiltinModelError("busy");
       await this.stopLoaded(this.loaded);
     });
+  }
+
+  hasFailed(id: string): boolean {
+    return this.loaded?.model.id === id && this.loaded.failure === "failed";
   }
 
   owns(id: string, baseUrl: string | undefined, apiKey: string): boolean {
@@ -417,6 +421,10 @@ export async function withBuiltinModel<T>(
 export async function retryBuiltinModel(id: string): Promise<void> {
   const { server, model } = await runtime(id);
   await server.retry(model);
+}
+
+export function hasBuiltinModelStopped(id: string): boolean {
+  return engine.glossBuiltinServer?.hasFailed(id) ?? false;
 }
 
 export async function stopBuiltinModel(id: string): Promise<void> {

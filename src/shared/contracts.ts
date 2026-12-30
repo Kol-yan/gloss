@@ -1420,6 +1420,36 @@ export const MODEL_DOWNLOAD_ERROR_MESSAGES = {
   storage: "gloss could not access the model file. Try again.",
 } as const satisfies Record<Extract<ModelDownloadStatus, { state: "error" }>["error"], string>;
 
+export interface BuiltinModelView {
+  id: string;
+  name: string;
+  label: string;
+  bytes: number;
+  memoryBytes: number;
+  license: string;
+  task: "writing";
+  selected: boolean;
+  canDownload: boolean;
+  requiredDiskBytes: number;
+  warning?: string;
+  slowHere?: boolean;
+  // The program that runs the model ended and did not start again by itself.
+  stopped?: boolean;
+  // What happens to Writing when this model is deleted. Only while it is chosen.
+  afterDelete?: string;
+  download: ModelDownloadStatus & { message?: string };
+}
+
+// GET /api/desktop/builtin-models. "supported" is false on a Mac that cannot
+// run these models; it then shows nothing about them.
+export interface BuiltinModelsView {
+  supported: boolean;
+  recommendedId: string | null;
+  idleMinutes: BuiltinIdleMinutes;
+  models: BuiltinModelView[];
+  storage?: ModelStorage;
+}
+
 // ---------------------------------------------------------------------------
 
 export const ApiErrorCode = z.enum([
@@ -1434,6 +1464,8 @@ export const ApiErrorCode = z.enum([
   "model_not_selected",
   "provider_key_rejected",
   "model_unavailable",
+  // The model on this Mac cannot answer; the message says why.
+  "builtin_model_unavailable",
   "internal",
 ]);
 export type ApiErrorCode = z.infer<typeof ApiErrorCode>;

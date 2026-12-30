@@ -9,6 +9,7 @@ const runtime = vi.hoisted(() => ({
 }));
 
 vi.mock("next/headers", async () => (await import("./helpers/app")).nextHeadersMock);
+vi.mock("@/server/models/builtin/availability", () => ({ builtinExecutable: () => "/fixture/server", hasBuiltinRuntime: () => true }));
 vi.mock("@/server/models/builtin/server", async (importOriginal) => {
   const original = await importOriginal<typeof import("@/server/models/builtin/server")>();
   return {
@@ -33,7 +34,9 @@ import {
 } from "@/server/models/access";
 import { BUILTIN_MODELS, BUILTIN_PROVIDER } from "@/server/models/builtin/catalog";
 import { saveProviderKey } from "@/server/models/key-store";
-import { defaultModelPreferences, saveModelPreferences } from "@/server/models/settings";
+import { selectDictationCleanupRoute } from "@/server/budget/model-call";
+import { buildSettingsView, saveTaskChoice, settleChoices } from "@/server/models/screen";
+import { defaultModelPreferences, readModelPreferences, saveModelPreferences } from "@/server/models/settings";
 import { selectTextModelRoute } from "@/server/models/dispatch";
 import { fetchMock, installApp, login, requestHeaders, session, chatReply, proofreadReply } from "./helpers/app";
 
@@ -138,7 +141,7 @@ describe("saved builtin Writing proofread dispatch", () => {
     });
     expect(response.status).toBe(503);
     expect(await response.json()).toMatchObject({
-      error: { code: "model_unavailable", message: "Download this model in Models to use it." },
+      error: { code: "builtin_model_unavailable", message: "Download the model for Writing in Settings, Models." },
     });
     expect(fetchMock).not.toHaveBeenCalled();
   });
@@ -167,6 +170,31 @@ describe("saved builtin Writing proofread dispatch", () => {
     expect(refused.status).toBe(503);
     expect((await refused.json()).error.message).toBe("Disk is not connected.");
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("does not edit dictation with a model on this Mac, also with a key for speech only", () => {
+    const { learner } = createEmbeddedLocalSession({ config: getConfig() });
+    saveProviderKey(learner.id, "soniox", "fixture-speech-only-key");
+    saveModelPreferences(learner.id, preferences());
+    const access = providerAccessForLearner(learner);
+    expect(() => selectDictationCleanupRoute(access, getConfig(), getDb(), null)).toThrow(ModelNotConfiguredError);
+  });
+
+  it("keeps the model on this Mac when a key is added, and when only its fallback changes", () => {
+    const { learner } = createEmbeddedLocalSession({ config: getConfig() });
+    const primary = { provider: BUILTIN_PROVIDER, model: MODEL.id };
+    const alone = defaultModelPreferences();
+    alone.tasks.writing = { primary };
+    saveModelPreferences(learner.id, alone);
+    saveProviderKey(learner.id, "openrouter", CLOUD_KEY);
+    settleChoices(learner.id);
+    expect(buildSettingsView(learner.id).tasks.writing.selected).toEqual(primary);
+    const backup = { provider: "openrouter", model: "openai/gpt-oss-120b" };
+    saveTaskChoice(learner.id, "writing", primary, backup);
+    expect(readModelPreferences(learner.id).tasks.writing).toEqual({ primary, fallback: backup });
+    // Only its own action, which checks the file, chooses another one.
+    expect(() => saveTaskChoice(learner.id, "writing", { ...primary, model: BUILTIN_MODELS[1]!.id }, null)).toThrow();
+    expect(() => saveTaskChoice(learner.id, "practice", primary, null)).toThrow();
   });
 
   it("does not grant builtin to hosted, imported BYOK, or browser-key access", () => {

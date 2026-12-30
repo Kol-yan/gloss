@@ -225,6 +225,9 @@ the database until the person chooses another; the choice is a row in `settings`
   each step is saved first, so a move that was cut off leaves the old folder in use.
 - **Whose files.** gloss touches only names that carry a catalog model's checksum. A
   whole disk, or a folder with other files in it, gets a `gloss models` folder inside.
+- **The choice.** A downloaded model takes Writing by itself only when no other model
+  can (`choice.ts`). Deleting the chosen one passes Writing to another downloaded
+  model, the fallback, or a connected provider, and the question names which.
 - **A missing disk.** The folder is looked at before every use. While it is away
   nothing is created or downloaded, and a check goes to the fallback if one is chosen.
 

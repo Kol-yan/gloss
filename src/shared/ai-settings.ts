@@ -5,6 +5,9 @@
 export type AiTask = "dictation" | "writing" | "practice" | "answers";
 
 export const LOCAL_PROVIDER = "local";
+// A model the Mac app downloads and runs itself. It checks writing and does no
+// other task, so it is never offered for one.
+export const BUILTIN_PROVIDER = "builtin";
 // Stands in for the key of a local server that needs none; it is never sent.
 export const LOCAL_NO_KEY = "no-key-needed";
 

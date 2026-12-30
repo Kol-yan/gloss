@@ -1,3 +1,4 @@
+import { BUILTIN_PROVIDER } from "@/shared/ai-settings";
 import { MODEL_DISK_RESERVE_BYTES, type ModelArtifact } from "./download";
 
 const GIB = 1024 ** 3;
@@ -6,7 +7,7 @@ const GEMMA_ID = "gemma-4-e2b";
 const MINIMUM_MACOS = { major: 13, minor: 5 };
 const MEMORY_WARNING_FRACTION = 0.45;
 
-export const BUILTIN_PROVIDER = "builtin";
+export { BUILTIN_PROVIDER };
 
 export interface BuiltinModel extends ModelArtifact {
   name: string;

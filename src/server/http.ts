@@ -44,6 +44,7 @@ const DEFAULT_STATUS: Record<ApiErrorCode, number> = {
   model_not_selected: 503,
   provider_key_rejected: 503,
   model_unavailable: 502,
+  builtin_model_unavailable: 503,
   internal: 500,
 };
 
@@ -57,6 +58,7 @@ const MESSAGES: Record<ApiErrorCode, string> = {
   ai_disabled: AI_SWITCHED_OFF,
   ...MODEL_SETUP_ERROR_MESSAGES,
   model_unavailable: "The cloud checker is not available right now. Please try again.",
+  builtin_model_unavailable: "The model on this Mac is not available. Open Settings, Models.",
   internal: "Something went wrong on our side. Please try again.",
 };
 
@@ -124,10 +126,10 @@ export function errorResponse(error: unknown): Response {
     });
   }
   if (error instanceof BuiltinModelError) {
-    return jsonError("model_unavailable", 503, error.message);
+    return jsonError("builtin_model_unavailable", 503, error.message);
   }
   if (error instanceof ModelQuotaError && error.provider === "builtin") {
-    return jsonError("model_unavailable", 503, new BuiltinModelError("failed").message);
+    return jsonError("builtin_model_unavailable", 503, new BuiltinModelError("failed").message);
   }
   if (error instanceof RateLimitedError) {
     return jsonError("rate_limited", 429, undefined, error.retryAtMs);
@@ -167,7 +169,7 @@ export function errorResponse(error: unknown): Response {
   }
   if (error instanceof ModelHttpError) {
     if (error.providerId === "builtin" || error instanceof ModelUnavailableError && error.provider === "builtin") {
-      return jsonError("model_unavailable", 503, new BuiltinModelError("failed").message);
+      return jsonError("builtin_model_unavailable", 503, new BuiltinModelError("failed").message);
     }
     console.warn("[gloss] model provider status:", error.status);
     const code = modelSetupErrorCode(error);
@@ -182,7 +184,7 @@ export function errorResponse(error: unknown): Response {
   }
   if (error instanceof ModelOutputError) {
     if (error.providerId === "builtin") {
-      return jsonError("model_unavailable", 503, new BuiltinModelError("failed").message);
+      return jsonError("builtin_model_unavailable", 503, new BuiltinModelError("failed").message);
     }
     const reasons = new Set(["truncated", "empty_content", "envelope_not_json", "invalid_output"]);
     console.warn("[gloss] model output rejected:", reasons.has(error.reason) ? error.reason : "invalid_output");

@@ -46,6 +46,7 @@ export interface ModelFolderOptions {
   releaseModel: (id: string) => Promise<void>;
   state?: (folder: ModelFolder) => Promise<ModelFolderState>;
   freeBytes?: (directory: string) => Promise<number>;
+  onInstalled?: (model: ModelArtifact) => void;
 }
 
 const isHidden = (name: string) => name.startsWith(".");
@@ -77,6 +78,7 @@ export class ModelFolders {
     if (!store) {
       store = new ModelDownloadService(folder.path, {
         freeBytes: this.freeBytes,
+        onInstalled: this.options.onInstalled,
         ...(folder.isDefault ? {} : { ready: async () => await this.state(folder) === "ready" }),
       });
       this.stores.set(key, store);

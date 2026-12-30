@@ -19,7 +19,7 @@ export function builtinModelFolders(databasePath = getConfig().databasePath): Mo
   const all = engine.glossModelFolders ??= new Map();
   let folders = all.get(databasePath);
   if (!folders) {
-    folders = new ModelFolders({ databasePath, models: BUILTIN_MODELS, releaseModel });
+    folders = new ModelFolders({ databasePath, models: BUILTIN_MODELS, releaseModel, onInstalled });
     all.set(databasePath, folders);
   }
   return folders;
@@ -27,6 +27,13 @@ export function builtinModelFolders(databasePath = getConfig().databasePath): Mo
 
 export function builtinModelStore(databasePath = getConfig().databasePath): ModelDownloadService {
   return builtinModelFolders(databasePath).store();
+}
+
+// The download goes on after its window is closed, so the engine itself puts
+// the model to work.
+function onInstalled({ id }: { id: string }): void {
+  void import("./choice").then(({ selectBuiltinModelIfAlone }) => selectBuiltinModelIfAlone(id))
+    .catch(() => console.warn("[gloss] a downloaded model was not chosen"));
 }
 
 // A model that is answering keeps its old file until it is done.

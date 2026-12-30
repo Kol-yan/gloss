@@ -8,6 +8,7 @@ import { checkMemoryState } from "../sentence-cache/proofread-memory";
 import { buildSettingsView } from "../models/screen";
 import { listStoredKeys, readProviderKey } from "../models/key-store";
 import { getDb } from "../db/connection";
+import { BUILTIN_PROVIDER } from "@/shared/ai-settings";
 
 // `request` is given where the browser may bring its own key, so that readiness
 // is true for exactly this request.
@@ -97,6 +98,8 @@ function taskReadiness(
   // the next Mac sync. Readiness requires the actual key for the *selected*
   // provider — another provider's key does not make this task ready.
   const keyAvailable = (provider: string): boolean => {
+    // The view names a model on this Mac only where it can run. It has no key.
+    if (provider === BUILTIN_PROVIDER) return true;
     // Same suitability rule as providerAccessForLearner: presence alone is not
     // readiness — a synced but malformed/unsuitable key must not report ready.
     try { providerKey(readProviderKey(learner.id, provider, options), provider as never); return true; }

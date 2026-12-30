@@ -31,6 +31,9 @@ import type { CheckLanguage } from "@/shared/writing/check-languages";
 import { validateCustomAddress } from "./key-test";
 import { LOCAL_PROVIDER, localAddressChoices, localModelsAllowed, localRoute } from "./local-model";
 import { getConfig, type AppConfig } from "../config";
+import { isEmbeddedLocalLearner } from "../auth/embedded-local-state";
+import { hasBuiltinRuntime } from "./builtin/availability";
+import { BUILTIN_MODELS, BUILTIN_PROVIDER } from "./builtin/catalog";
 
 function hasStoredCustom(stored: readonly StoredKeyInfo[]): boolean {
   const custom = stored.find((key) => key.provider === CUSTOM_PROVIDER);
@@ -53,6 +56,15 @@ function usableKeys(learnerId: string, db: DatabaseSync, config: AppConfig = get
   const stored = listStoredKeys(learnerId, { db });
   return localRoute(stored, config) ? stored : stored.filter((key) => key.provider !== LOCAL_PROVIDER);
 }
+
+// Whether a saved choice is a model on this Mac that this learner may use here.
+// It needs no key, so no provider stands for it.
+function isBuiltinChoice(choice: AiChoice | undefined, task: AiTask, learnerId: string, db: DatabaseSync): boolean {
+  return task === "writing" && choice?.provider === BUILTIN_PROVIDER &&
+    BUILTIN_MODELS.some((model) => model.id === choice.model) &&
+    hasBuiltinRuntime() && isEmbeddedLocalLearner(learnerId, db, getConfig());
+}
+
 const CATALOG_TASK = {
   dictation: "Dictation", writing: "Writing", practice: "Practice", answers: "Practice",
 } as const satisfies Record<AiTask, (typeof MODEL_CATALOG)[number]["tasks"][number]>;
@@ -225,16 +237,17 @@ export function buildSettingsView(learnerId: string, options: KeyStoreOptions = 
     const offers = (choice: AiChoice | undefined) => choice !== undefined &&
       (models.some((model) => model.provider === choice.provider && model.model === choice.model) ||
         (choice.provider === CUSTOM_PROVIDER ? customStored : added.has(choice.provider)));
+    const primaryOffered = offers(choice.primary) || isBuiltinChoice(choice.primary, task, learnerId, db);
     tasks[task] = {
       models,
-      selected: offers(choice.primary) ? choice.primary : null,
+      selected: primaryOffered ? choice.primary : null,
       // A fallback may come from the same provider (limits are per model on
       // some providers), just never the same model twice.
-      backup: offers(choice.primary) && offers(choice.fallback) &&
+      backup: primaryOffered && offers(choice.fallback) &&
         !(choice.fallback!.provider === choice.primary.provider &&
           sameModelId(choice.fallback!, choice.primary))
         ? choice.fallback! : null,
-      fallbackModels: offers(choice.primary)
+      fallbackModels: primaryOffered
         ? models.filter((model) => !(model.provider === choice.primary.provider &&
           sameModelId(model, choice.primary)))
           .map((model) => ({ ...model, sameModel: sameModelId(model, choice.primary) }))
@@ -294,7 +307,11 @@ export function saveTaskChoice(
         : providerKinds(choice.provider).includes(task === "dictation" ? "Dictation" : "Text");
     return Boolean(apiKey && providerSupportsTask);
   };
-  if (!offered(primary)) throw new InvalidChoiceError();
+  // A model on this Mac is chosen by its own action, which checks its file. Here
+  // it only stays while its fallback changes.
+  const keepsBuiltin = previous.primary.provider === primary.provider && previous.primary.model === primary.model &&
+    isBuiltinChoice(primary, task, learnerId, db);
+  if (!keepsBuiltin && !offered(primary)) throw new InvalidChoiceError();
   if (backup && (!offered(backup) || (backup.provider === primary.provider && sameModelId(backup, primary)))) {
     throw new InvalidChoiceError();
   }
@@ -334,7 +351,7 @@ export function settleChoices(learnerId: string, options: KeyStoreOptions = {}, 
     if (task === "answers" && !offers(current.primary)) {
       delete prefs.tasks.answers;
       changed = true;
-    } else if (!offers(current.primary) && models[0]) {
+    } else if (!offers(current.primary) && !isBuiltinChoice(current.primary, task, learnerId, db) && models[0]) {
       prefs.tasks[task] = { primary: { provider: models[0].provider, model: models[0].model } };
       changed = true;
     } else if (current.fallback && (!offers(current.fallback) ||

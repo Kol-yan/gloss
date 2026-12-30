@@ -130,6 +130,8 @@ export class ModelDownloadService {
     ready?: () => Promise<boolean>;
     freeBytes?: (directory: string) => Promise<number>;
     idleTimeoutMs?: number;
+    // A download ended with a file that matches.
+    onInstalled?: (model: ModelArtifact) => void;
   } = {}) {
     this.freeBytes = options.freeBytes ?? availableModelBytes;
     this.idleTimeoutMs = options.idleTimeoutMs ?? DOWNLOAD_IDLE_MS;
@@ -386,7 +388,10 @@ export class ModelDownloadService {
       if (!await this.directoryExists()) throw new TransferError("storage");
       if (await fileStats(path)) {
         job.status = { state: "checking", bytes: model.bytes };
-        if (await this.verifyInstalled(model, path, false, transport.signal)) return;
+        if (await this.verifyInstalled(model, path, false, transport.signal)) {
+          this.options.onInstalled?.(model);
+          return;
+        }
         transport.signal.throwIfAborted();
         await rm(/*turbopackIgnore: true*/ path);
       }
@@ -405,6 +410,7 @@ export class ModelDownloadService {
       await rename(/*turbopackIgnore: true*/ partial, path);
       await this.rememberVerified(path, verified);
       this.errors.delete(path);
+      this.options.onInstalled?.(model);
     } catch (error) {
       let code = error instanceof TransferError ? error.error
         : (error as NodeJS.ErrnoException).code === "ENOSPC" ? "not-enough-space" : "storage";
