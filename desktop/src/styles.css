@@ -2939,6 +2939,20 @@ html:has(body.dictation-island) {
   white-space: nowrap;
 }
 
+/* Keeps the width of its widest number, which only takes room. */
+.settings .so-far {
+  display: inline-grid;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.settings .so-far::after {
+  content: attr(data-widest);
+  height: 0;
+  overflow: hidden;
+  visibility: hidden;
+}
+
 /* The windows about the folder have room for whole sentences. */
 .settings .st .lo-line .note {
   overflow: visible;

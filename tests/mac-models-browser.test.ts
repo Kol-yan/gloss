@@ -21,10 +21,13 @@ const failed = (error: "interrupted" | "integrity" | "storage" | "not-enough-spa
 
 const STATES: Record<string, MacSetup> = {
   missing: {},
+  "just started": at("downloading", 48_300_000),
   downloading: at("downloading"),
   "almost there": at("downloading", 3_000_000_000),
   checking: at("checking"),
+  "paused at the start": at("paused", 48_300_000),
   paused: at("paused"),
+  "interrupted at the start": failed("interrupted", 999_999_999),
   interrupted: failed("interrupted"),
   "never started": failed("interrupted", 0),
   damaged: failed("integrity", 0),
@@ -196,13 +199,13 @@ describe.runIf(await canLaunchChromium())("Models on this Mac in headless Chromi
     const { page, mac } = await open("models", { ...CLOUD, mac: {} });
     await row(page).getByRole("button", { name: "Download" }).click();
     await expectBrowser(row(page).getByRole("button", { name: "Pause" })).toBeVisible();
-    await expectBrowser(row(page)).toContainText("0 of 3 GB");
+    await expectBrowser(row(page)).toContainText("0 MB of 3 GB");
     // Only numbers move while it loads.
     mac.view.models[0].download = { state: "downloading", bytes: 1_500_000_000 };
-    await expectBrowser(row(page)).toContainText("1.5 of 3 GB");
+    await expectBrowser(row(page)).toContainText("1.5 GB of 3 GB");
     await expectBrowser(row(page, GEMMA).getByRole("button", { name: "Download" })).toBeDisabled();
     await row(page).getByRole("button", { name: "Pause" }).click();
-    await expectBrowser(row(page)).toContainText("Paused at 1.5 of 3 GB");
+    await expectBrowser(row(page)).toContainText("Paused at 1.5 GB of 3 GB");
     mac.failure = "gloss cannot reach the internet.";
     await row(page).getByRole("button", { name: "Resume" }).click();
     await expectBrowser(row(page)).toContainText("gloss cannot reach the internet");
@@ -255,12 +258,13 @@ describe.runIf(await canLaunchChromium())("Models on this Mac in headless Chromi
     await expectBrowser(dialog).toContainText("Move models to Studio SSD?");
     await expectBrowser(dialog).toContainText("1 model, 3 GB. It keeps working while gloss moves it.");
     await dialog.getByRole("button", { name: "Move" }).click();
-    await expectBrowser(dialog).toContainText("Moving to Studio SSD \u00b7 0 of 3 GB");
+    await expectBrowser(dialog).toContainText("Moving to Studio SSD \u00b7 0 MB of 3 GB");
     await dialog.getByRole("button", { name: "Cancel" }).click();
     await expectBrowser(dialog).toContainText("412 GB free");
     expect(mac.actions.map(({ action }) => action)).toEqual(["move-models", "cancel-move"]);
     // Closing the question is a no.
     await dialog.getByRole("button", { name: "Change" }).click();
+    await expectBrowser(dialog).toContainText("Move models to Studio SSD?");
     await page.keyboard.press("Escape");
     await expectBrowser(dialog).toContainText("Macintosh HD \u203a models");
     expect(mac.view.storage!.change).toBeNull();
@@ -308,6 +312,28 @@ describe.runIf(await canLaunchChromium())("Models on this Mac in headless Chromi
     mac.view = macModels({ qwen: { selected: true, ...ready() } });
     await expectBrowser(row(page)).toContainText("More thorough");
     await expectBrowser(page.locator('[data-nav="models"] .st-dot')).toHaveCount(0);
+  });
+
+  it("keeps the time left in its place while the number before it grows", async () => {
+    const { page, mac } = await open("models", { ...CLOUD, mac: at("downloading", 2_000_000) });
+    const load = (bytes: number) => { mac.view.models[0].download = { state: "downloading", bytes }; };
+    // The speed is known after four seconds of progress.
+    await page.waitForTimeout(4_200);
+    const places = new Set<string>();
+    for (const [bytes, text] of [[5_900_000, "5 MB of 3 GB"], [48_300_000, "48 MB of 3 GB"], [999_999_999, "999 MB of 3 GB"],
+      [1_000_000_000, "1.0 GB of 3 GB"], [2_040_000_000, "2.0 GB of 3 GB"], [2_900_000_000, "2.9 GB of 3 GB"]] as const) {
+      load(bytes);
+      await expectBrowser(row(page).locator(".so-far")).toHaveText(text);
+      await expectBrowser(row(page).locator(".note")).toContainText(/ \u00b7 \d+ (min|h) left$/);
+      places.add(await row(page).locator(".note").evaluate((note) => {
+        const time = document.createRange();
+        time.selectNodeContents(note.lastChild!);
+        const { left, top } = time.getBoundingClientRect();
+        return [left, top, note.getBoundingClientRect().height].map((value) => Math.round(value * 10) / 10).join(" ");
+      }));
+      expect(await cutWords(page), text).toEqual([]);
+    }
+    expect([...places]).toHaveLength(1);
   });
 
   it("goes on with the first launch while the model loads", async () => {

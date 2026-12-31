@@ -29,17 +29,27 @@ export const NO_UI: MacModelsUi = { busy: new Map(), errors: new Map(), secondsL
 export const MAC_NAME = "On this Mac";
 const NO_KEY = "No key, works offline";
 
-/** As Finder writes it: 3 GB, 3.3 GB, 412 GB. */
-export function gigabytes(bytes: number): string {
-  return `${amount(bytes)} GB`;
-}
-
-function amount(bytes: number): string {
+/** As Finder writes it: 48 MB, 3 GB, 3.3 GB, 412 GB. */
+export function fileSize(bytes: number): string {
+  if (bytes < 1e9) return megabytes(bytes);
   const value = bytes / 1e9;
-  return value >= 100 ? Math.round(value).toLocaleString("en-US") : String(Number(value.toFixed(1)));
+  return `${value >= 100 ? Math.round(value).toLocaleString("en-US") : Number(value.toFixed(1))} GB`;
 }
 
-const ofTotal = (bytes: number, total: number) => `${amount(bytes)} of ${gigabytes(total)}`;
+// Rounded down, so that no size is ever called 1000 MB.
+const megabytes = (bytes: number) => `${Math.floor(bytes / 1e6)} MB`;
+
+// A number that grows keeps its unit and its decimal, "2.0 GB", so the words
+// after it stand still.
+const soFar = (bytes: number) => bytes < 1e9 || bytes >= 1e11 ? fileSize(bytes) : `${(bytes / 1e9).toFixed(1)} GB`;
+const ofTotal = (bytes: number, total: number) => `${soFar(bytes)} of ${fileSize(total)}`;
+
+// The same words before a time: they keep the room of their widest number, so
+// the time does not move while the number grows.
+function ofTotalSteady(bytes: number, total: number): string {
+  const widest = total < 1e10 ? "888 MB" : "888.8 GB";
+  return `<span class="so-far" data-widest="${widest} of ${fileSize(total)}">${ofTotal(bytes, total)}</span>`;
+}
 
 export function timeLeft(seconds: number): string {
   const minutes = Math.max(1, Math.round(seconds / 60));
@@ -101,7 +111,7 @@ const DOWNLOAD_PROBLEMS: Record<string, string> = { integrity: "The file is dama
 
 function modelState(view: BuiltinModelsView, model: BuiltinModelView, ui: MacModelsUi, main: boolean, about: string): ModelState {
   const { download, id, name } = model;
-  const size = gigabytes(model.bytes);
+  const size = fileSize(model.bytes);
   const error = ui.errors.get(id);
   const busy = ui.busy.get(id);
   // One download at a time, and none while the models move.
@@ -119,7 +129,8 @@ function modelState(view: BuiltinModelsView, model: BuiltinModelView, ui: MacMod
   if (download.state === "downloading" || download.state === "checking") {
     const checking = download.state === "checking";
     return state(checking ? waiting("Checking the file\u2026")
-      : ofTotal(download.bytes, model.bytes) + (ui.secondsLeft === null ? "" : ` \u00b7 ${timeLeft(ui.secondsLeft)}`),
+      : ui.secondsLeft === null ? ofTotal(download.bytes, model.bytes)
+        : `${ofTotalSteady(download.bytes, model.bytes)} \u00b7 ${timeLeft(ui.secondsLeft)}`,
     button("pause-model", id, "Pause", name, false, checking || Boolean(busy)), { share: checking ? 1 : download.bytes / model.bytes });
   }
   if (isInstalled(model)) {
@@ -131,7 +142,7 @@ function modelState(view: BuiltinModelsView, model: BuiltinModelView, ui: MacMod
   const stored = download.bytes;
   const rest = stored > 0 ? { share: stored / model.bytes, paused: true } : {};
   if (!model.canDownload || (download.state === "error" && download.error === "not-enough-space")) {
-    return state(problem(`Needs ${gigabytes(model.requiredDiskBytes)} of free space`), get("Try again"), { bad: !busy, ...rest });
+    return state(problem(`Needs ${fileSize(model.requiredDiskBytes)} of free space`), get("Try again"), { bad: !busy, ...rest });
   }
   const failure = download.state === "error" ? DOWNLOAD_PROBLEMS[download.error] : undefined;
   if (failure) return state(problem(failure, download.message), get("Try again"), { bad: !busy, ...rest });
@@ -233,7 +244,7 @@ export function macPickerModels(view: BuiltinModelsView | null | undefined): Pic
   return macModelOrder(view).map((id) => view.models.find((model) => model.id === id)!).map((model) => {
     const { state } = model.download;
     const phrase = isInstalled(model) ? model.label : isDownloading(model) ? "Downloading"
-      : state === "unavailable" ? "Not available" : `Download \u00b7 ${gigabytes(model.bytes)}`;
+      : state === "unavailable" ? "Not available" : `Download \u00b7 ${fileSize(model.bytes)}`;
     return { provider: BUILTIN_PROVIDER, providerName: MAC_NAME, model: model.id, name: model.name, recommended: model.id === view.recommendedId,
       phrase, tooltip: "", preview: false, mode: null };
   });
@@ -259,7 +270,7 @@ export function macModelReady(view: BuiltinModelsView | null | undefined): boole
 }
 
 function setupState(view: BuiltinModelsView, model: BuiltinModelView, ui: MacModelsUi): ModelState {
-  const about = `${gigabytes(model.bytes)} \u00b7 ${model.warning && !isInstalled(model) ? `<em>${esc(model.warning)}</em>` : NO_KEY}`;
+  const about = `${fileSize(model.bytes)} \u00b7 ${model.warning && !isInstalled(model) ? `<em>${esc(model.warning)}</em>` : NO_KEY}`;
   const state = modelState(view, model, ui, false, "");
   const calm = !state.bad && !ui.busy.has(model.id);
   const plain = calm && (state.usable ? !model.slowHere : model.download.state === "missing");
@@ -302,7 +313,7 @@ function folderRow(storage: ModelStorage, state: StorageWindow): string {
     return storageRow(place(storage), note(problem(change.message ?? "The move did not finish.")),
       `<button type="button" class="btn" data-action="cancel-move"${off}>Cancel</button><button type="button" class="btn" data-action="move-models"${off}>Try again</button>`, folder.path);
   }
-  const about = folder.message ? problem(folder.message) : folder.freeBytes === null ? "" : `${gigabytes(folder.freeBytes)} free`;
+  const about = folder.message ? problem(folder.message) : folder.freeBytes === null ? "" : `${fileSize(folder.freeBytes)} free`;
   return storageRow(place(storage), note(about), `<button type="button" class="btn" data-action="change-folder"${off}>Change</button>`, folder.path);
 }
 
@@ -327,16 +338,16 @@ export function renderStorage(view: BuiltinModelsView, state: StorageWindow): st
     // On the same disk its name would not say what changes.
     const to = change.volumeName === folder.volumeName ? change.name : change.volumeName;
     const many = change.models !== 1;
-    return question(`Move models to ${esc(to)}?`, `${change.models} ${many ? "models" : "model"}, ${gigabytes(change.totalBytes)}. ` +
+    return question(`Move models to ${esc(to)}?`, `${change.models} ${many ? "models" : "model"}, ${fileSize(change.totalBytes)}. ` +
       `${many ? "They keep" : "It keeps"} working while gloss moves ${many ? "them" : "it"}.`, state, "move-models", "Move");
   }
   const moving = isMoving(change);
   const kept = view.models.filter((model) => isInstalled(model) || (model.download.state !== "unavailable" && model.download.bytes > 0));
   const rows = kept.map((model) => storageRow(model.name,
-    `<span class="lo-line"><span class="note">Writing \u00b7 ${isInstalled(model) ? gigabytes(model.bytes) : ofTotal(model.download.bytes, model.bytes)}</span></span>`,
+    `<span class="lo-line"><span class="note">Writing \u00b7 ${isInstalled(model) ? fileSize(model.bytes) : ofTotal(model.download.bytes, model.bytes)}</span></span>`,
     `<button type="button" class="btn" data-action="delete-model" data-model="${esc(model.id)}" aria-label="Delete ${esc(model.name)}"${moving || state.busy ? " disabled" : ""}>Delete</button>`)).join("");
   return windowOf("Model storage", `<h3 class="sec">Folder</h3><div class="card">${folderRow(storage, state)}</div>` +
     `${!folder.isDefault && !change ? `<button type="button" class="all default-folder" data-action="default-folder"${state.busy ? " disabled" : ""}>Use the default folder</button>` : ""}` +
     `${state.error ? `<p class="error" role="alert">${esc(state.error)}</p>` : ""}` +
-    `${rows ? `<h3 class="sec">Downloaded<span class="note">${gigabytes(storage.usedBytes)}</span></h3><div class="card">${rows}</div>` : ""}`);
+    `${rows ? `<h3 class="sec">Downloaded<span class="note">${fileSize(storage.usedBytes)}</span></h3><div class="card">${rows}</div>` : ""}`);
 }
