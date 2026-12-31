@@ -58,6 +58,21 @@ describe("connecting", () => {
       .toEqual(Array(2).fill("extension/0.2.0-alpha.1 (chrome)"));
   });
 
+  it("names only the product without consent, and asks before every request", async () => {
+    let shares = false;
+    const fetch = vi.fn(async (_url: string, _init?: RequestInit) => json(ME));
+    const api = createApi({
+      fetch: fetch as never, resolveOrigin: async () => ({ origin: "https://gloss.example" }) as never, randomId: () => "request-1",
+      version: VERSION, platform: "firefox", sharesVersion: async () => shares,
+    });
+    const label = () => (fetch.mock.calls.at(-1)![1]?.headers as Record<string, string>)["X-Gloss-Client"];
+    await api.listWords();
+    expect(label()).toBe("extension");
+    shares = true;
+    await api.listWords();
+    expect(label()).toBe("extension/0.2.0-alpha.1 (firefox)");
+  });
+
   it("says what to update, and notices the update within a minute", async () => {
     let answer = meta({ api: 2 });
     const { api, wait, asked } = setup(() => json(answer));

@@ -6,6 +6,7 @@ import path from "node:path";
 import { crc32, inflateRawSync } from "node:zlib";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildExtensionPackage, buildExtensionPackages, packageManifest } from "../extension/packaging/build";
+import { MANUAL_ID } from "../extension/lib/handover.mjs";
 import { writeExtensionZip } from "../extension/packaging/zip";
 import {
   buildVersion,
@@ -82,7 +83,8 @@ describe("extension store package", { timeout: 120_000 }, () => {
     // the ID from the key: the first 32 hex digits of its hash, written a to p.
     const id = createHash("sha256").update(Buffer.from(String(fixedChrome.key), "base64")).digest("hex").slice(0, 32)
       .replace(/./gu, (digit: string) => String.fromCharCode(97 + Number.parseInt(digit, 16)));
-    expect(readFileSync("desktop/src-tauri/src/browser_link/hosts.rs", "utf8")).toMatch(new RegExp(`EXTENSION_IDS[^;]+; \\d+\\] = \\[[^\\]]*"${id}"`, "u"));
+    // tests/extension-handover.test.ts compares this ID with the app's list.
+    expect(id).toBe(MANUAL_ID);
 
     expect(firefox.background).toEqual({ type: "module", scripts: ["background.js"] });
     expect(firefox.background).not.toHaveProperty("service_worker");
@@ -93,10 +95,9 @@ describe("extension store package", { timeout: 120_000 }, () => {
         data_collection_permissions: manifest.browser_specific_settings.gecko.data_collection_permissions,
       },
     });
-    expect(firefox.browser_specific_settings).toMatchObject({ gecko_android: { strict_min_version: "142.0" } });
     expect(firefox).not.toHaveProperty("key");
     expect(fixedFirefox).not.toHaveProperty("key");
-    expect(firefox.permissions).toEqual(chrome.permissions);
+    expect(firefox.permissions).toEqual((chrome.permissions as string[]).filter((permission) => permission !== "scripting"));
     expect(firefox.host_permissions).toEqual(chrome.host_permissions);
     expect(firefoxTestHarness.background).toEqual({ type: "module", scripts: ["writing-test-worker.js"] });
     expect(referencedFiles({ ...firefox, background: { scripts: ["firefox-background.js"] } }))

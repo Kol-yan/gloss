@@ -47,12 +47,15 @@ export function firefoxManifest(manifest: Manifest): Manifest {
   // only the event-page `scripts` entry that runs the same module.
   const { service_worker: _serviceWorker, ...eventPage } = background ?? {};
   copy.background = { ...eventPage, scripts: [serviceWorker] };
-  // Desktop Firefox 140 introduced the built-in data-collection consent;
-  // Firefox for Android supports the same key from 142.
+  // Only Chrome needs `scripting`: Firefox starts content scripts in open tabs by itself.
+  copy.permissions = (copy.permissions as string[]).filter((permission) => permission !== "scripting");
+  // The app would keep results of checks from private windows, which Mozilla does not allow.
+  copy.incognito = "not_allowed";
+  // Desktop Firefox 140 introduced the built-in data-collection consent. There
+  // is no `gecko_android`: nobody has tried gloss on Android.
   copy.browser_specific_settings = {
     ...settings,
     gecko: { ...gecko, strict_min_version: "140.0" },
-    gecko_android: { strict_min_version: "142.0" },
   };
   return copy;
 }

@@ -22,13 +22,22 @@ describe("Firefox package", () => {
       .toEqual({ service_worker: "background.js", type: "module" });
   });
 
-  it("declares the Android minimum that supports data-collection consent", () => {
-    const settings = firefoxManifest(manifest).browser_specific_settings as {
-      gecko: { strict_min_version: string };
-      gecko_android: { strict_min_version: string };
-    };
+  it("is for desktop Firefox with the built-in consent, where technical data is a choice", () => {
+    const settings = firefoxManifest(manifest).browser_specific_settings as { gecko: Record<string, unknown> };
+    expect(Object.keys(settings)).toEqual(["gecko"]);
     expect(settings.gecko.strict_min_version).toBe("140.0");
-    expect(settings.gecko_android.strict_min_version).toBe("142.0");
+    expect(settings.gecko.data_collection_permissions).toEqual({
+      required: ["websiteContent", "personalCommunications"], optional: ["technicalAndInteraction"],
+    });
+  });
+
+  it("stays out of private windows and asks for no permission it does not use, unlike Chrome", () => {
+    const firefox = firefoxManifest(manifest);
+    expect(firefox.incognito).toBe("not_allowed");
+    expect(firefox.permissions).toEqual(["alarms", "contextMenus", "nativeMessaging", "storage"]);
+    const chrome = packageManifest(manifest, false);
+    expect(chrome).not.toHaveProperty("incognito");
+    expect(chrome.permissions).toContain("scripting");
   });
 
   it("turns off zod's code-generation probe that Firefox reports as a blocked eval", () => {

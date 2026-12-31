@@ -3,7 +3,7 @@
   "name": "gloss",
   "version": "0.1.0",
   "version_name": "0.1.0-alpha.1",
-  "description": "Checks your English as you type in text fields on any website, and saves words you want to learn to My words.",
+  "description": "Checks English spelling, grammar and punctuation as you type. AI suggestions and saved words work with the free gloss app for Mac.",
   "permissions": [
     "alarms",
     "contextMenus",
@@ -80,6 +80,9 @@
         "required": [
           "websiteContent",
           "personalCommunications"
+        ],
+        "optional": [
+          "technicalAndInteraction"
         ]
       }
     }
