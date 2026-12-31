@@ -13,11 +13,14 @@ use std::path::{Path, PathBuf};
 /// `extension/lib/native-link.mjs`).
 pub(super) const HOST_NAME: &str = "li.gloss.desktop";
 
-/// Chromium extension IDs that may connect. The ID follows from the public key
-/// the packager writes into every build but the store's
-/// (`extension/packaging/build.ts`); a test keeps the two in step. A store
-/// listing gets its own ID: add it here before that build is published.
-const EXTENSION_IDS: [&str; 1] = ["eopbffapghhildghekakcmpejicjnfib"];
+/// The ID the Chrome Web Store gives the listing. It is known once there is a
+/// draft: write it here and in `extension/lib/handover.mjs`, and release this
+/// app before the listing is published (docs/releasing.md). Empty names nobody.
+const CHROME_STORE_ID: &str = "";
+/// Chromium extension IDs that may connect. The first follows from the public
+/// key the packager writes into every build but the store's
+/// (`extension/packaging/build.ts`). A test keeps both in step with the extension.
+const EXTENSION_IDS: [&str; 2] = ["eopbffapghhildghekakcmpejicjnfib", CHROME_STORE_ID];
 /// The Firefox add-on ID from `extension/manifest.json`. Unlike the random
 /// address Firefox gives the add-on's pages, it is the same everywhere.
 const FIREFOX_ID: &str = "{e29035ac-6fe1-400e-9267-aadecd6a5123}";
@@ -50,12 +53,16 @@ const BROWSERS: [Browser; 8] = [
     Browser { name: "Firefox", folder: "Firefox", manifests: "Mozilla/NativeMessagingHosts", firefox: true },
 ];
 
+fn extension_ids() -> impl Iterator<Item = &'static str> {
+    EXTENSION_IDS.into_iter().filter(|id| !id.is_empty())
+}
+
 /// Whether the browser started the helper for this extension.
 pub(super) fn is_gloss_extension(caller: &str) -> bool {
     caller == FIREFOX_ID
         || caller
             .strip_prefix("chrome-extension://")
-            .is_some_and(|id| EXTENSION_IDS.contains(&id.strip_suffix('/').unwrap_or(id)))
+            .is_some_and(|id| extension_ids().any(|known| known == id.strip_suffix('/').unwrap_or(id)))
 }
 
 fn manifest(firefox: bool, helper: &str) -> String {
@@ -68,7 +75,7 @@ fn manifest(firefox: bool, helper: &str) -> String {
     if firefox {
         manifest["allowed_extensions"] = serde_json::json!([FIREFOX_ID]);
     } else {
-        let origins: Vec<String> = EXTENSION_IDS.iter().map(|id| format!("chrome-extension://{id}/")).collect();
+        let origins: Vec<String> = extension_ids().map(|id| format!("chrome-extension://{id}/")).collect();
         manifest["allowed_origins"] = serde_json::json!(origins);
     }
     format!("{manifest:#}\n")
@@ -169,7 +176,8 @@ mod tests {
             let expected = if browser.firefox {
                 serde_json::json!([FIREFOX_ID])
             } else {
-                serde_json::json!(["chrome-extension://eopbffapghhildghekakcmpejicjnfib/"])
+                let ids = extension_ids().map(|id| format!("chrome-extension://{id}/"));
+                serde_json::json!(ids.collect::<Vec<_>>())
             };
             assert_eq!(*allowed, expected, "{}", browser.name);
             let files = fs::read_dir(home.path().join(browser.manifests)).expect("folder").count();
@@ -228,6 +236,8 @@ mod tests {
             ("chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/", false),
             ("eopbffapghhildghekakcmpejicjnfib", false),
             ("moz-extension://3f8a1c52-6f0e-4b7e-9d55-0c1f2a3b4d5e", false),
+            ("chrome-extension:///", false),
+            ("chrome-extension://", false),
             ("", false),
         ] {
             assert_eq!(is_gloss_extension(caller), allowed, "{caller}");
