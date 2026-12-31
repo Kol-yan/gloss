@@ -120,9 +120,20 @@ GLOSS_BUILD=12 npm run extension:zip -- --store
 Before the extension is published in the store:
 
 1. Upload the package as a draft and copy the ID the store shows.
-2. Add this ID to `EXTENSION_IDS` and release the Mac app.
-3. Publish the listing only when that version of the app is out. With an older
+2. Write this ID into `CHROME_STORE_ID` in two files: `hosts.rs` above and
+   `extension/lib/handover.mjs`. A test fails while they differ.
+3. Release the Mac app and the extension, build the store package again and
+   upload it to the draft.
+4. Publish the listing only when that version of the app is out. With an older
    app the browser refuses the store version of the extension.
+
+The ID also turns on the move from a copy installed by hand. While both copies
+are installed, only one checks the fields. The store copy takes over the sites
+without checks, pauses, dismissed suggestions, dictionary and address, reads them
+back, and then the other copy removes itself. This happens once, and only with
+a hand-installed build that has the ID too: people with an older one must update
+it first. To work on a local build beside the store copy, turn the store copy off
+in `chrome://extensions`.
 
 The Firefox add-on has the same ID everywhere, `gecko.id` in
 `extension/manifest.json`. It is in the same file of the app as `FIREFOX_ID`.
@@ -131,6 +142,12 @@ The extension asks for the `nativeMessaging` permission since it connects this
 way. The store shows its [justification](../extension/store/permissions.md) to
 the reviewer. A browser may ask people who already have the extension to accept
 the permission before it turns the update on.
+
+## Firefox Add-ons
+
+`npm run extension:source -- --verify` makes the add-on and the source archive
+Mozilla asks for ([steps and texts](../extension/store/firefox.md)). CI runs it on
+Ubuntu for every push.
 
 ## Check before you publish
 

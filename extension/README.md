@@ -28,7 +28,8 @@ Mac app: start gloss, and the extension finds it by itself in Chrome, Chromium, 
 Brave, Arc, Dia, Vivaldi and Firefox.
 
 Without the app, only the checks inside the extension work and nothing you write leaves
-the browser. **Add to My words** then says that it needs the app. If the app runs but cannot be used,
+the browser. **Add to My words** then says that it needs the app. There is no app for
+Windows, Linux or ChromeOS, so there the extension offers no way to open or download it. If the app runs but cannot be used,
 the extension says what to update.
 
 To work on the extension with gloss [run from source](../README.md#run-it-locally), set
@@ -79,7 +80,7 @@ typing, underlines, a fix, pasting, undo and **Fix all**.
 | `contextMenus` | The **Add to My words** and **Check with gloss** items. |
 | `nativeMessaging` | Lets the extension connect to gloss for Mac on this computer, and to no other program. |
 | `storage` | Your settings, your dictionary and coded marks of dismissed suggestions, on this device only. With gloss for Mac the dictionary is one list with the app. |
-| `scripting` | Starts the packaged scripts in tabs that were open before an install or update. |
+| `scripting` | Starts the packaged scripts in tabs that were open before an install or update. Not in Firefox, which does it by itself. |
 | `alarms` | Asks again when a pause of the AI checks ends. |
 | `http://*/*`, `https://*/*` host permissions | Run content scripts on web pages and reach the gloss engine on this computer, or the address set under **Advanced**. |
 | Content scripts on `http://*/*` and `https://*/*` | Find supported writing fields in matching frames and, when enabled, highlight My words. Site settings follow the top-level tab. |
@@ -115,7 +116,8 @@ exposed to web pages.
   may keep it.
 
 Firefox shows its own data notice at installation, because typed text may be sent to
-gloss for Mac and from there to your AI provider. The full list is in the [data disclosure](store/data-disclosure.md).
+gloss for Mac and from there to your AI provider. There you can also let the extension
+tell the app its version and browser. The Firefox package does not run in private windows. The full list is in the [data disclosure](store/data-disclosure.md).
 
 ## How it works
 
@@ -140,6 +142,7 @@ checks the sender, the site setting and the learner before any request.
 | `capture.mjs` | Server address rules, words for **Add to My words**, the editor capture URL. |
 | `lib/api.mjs` | Requests to the server and reading their answers. |
 | `lib/native-link.mjs` | The link to gloss for Mac: the engine's address, whose text fields these are, connecting again. |
+| `lib/handover.mjs` | Moves the settings from a copy installed by hand to the one from the Chrome Web Store. Off until the store has given an ID. |
 | `lib/router.mjs` | Background message handling, caches, pauses, toast wording. |
 | `lib/settings.mjs` | Stored settings and per-site checks. |
 | `lib/status.mjs` | Popup and settings status lines. |
@@ -165,6 +168,7 @@ The source folder is not the production package. From the repository root:
 | `npm run extension:package -- --replace-fixed-output` | Rebuilds the folder named in `GLOSS_EXTENSION_OUTPUT_DIR` and its `-firefox` sibling. A folder that is not an earlier build is never wiped. |
 | `npm run extension:zip` | Builds the Chrome ZIP and prints its path; `GLOSS_EXTENSION_ZIP_OUT` chooses it. |
 | `npm run extension:zip -- --store` | The ZIP for the Chrome Web Store, without a `key`. The store's ID must be in the Mac app first ([how to](../docs/releasing.md#the-extension-id-and-the-chrome-web-store)). |
+| `npm run extension:source` | Builds the Firefox ZIP and the source archive for Mozilla's reviewers; `GLOSS_EXTENSION_SOURCE_OUT` chooses the folder. `-- --verify` builds the ZIP again from the archive and compares every byte. |
 | `npm test` | Unit tests. |
 | `npm run test:extension:e2e` | Browser tests in Chromium with a temporary profile. They reuse `.next/standalone`; run `npm run build` to test newer app code. |
 
@@ -172,7 +176,8 @@ After a rebuild, press the reload arrow in `chrome://extensions`. Output folders
 outside the repository. The texts for the store are in `store/`.
 
 The Firefox package replaces the service worker with the event page Firefox uses. It needs
-Firefox 140, or 142 on Android: the first versions with the built-in data consent.
+desktop Firefox 140, the first version with the built-in data consent. Packages are
+bundled but not minified, so that store reviewers can read them.
 
 `tests/extension-e2e/typing-cost.spec.ts` keeps typing fast on heavy pages. It
 counts the work for one letter and one scroll step, not the time, so a slow

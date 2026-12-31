@@ -1,109 +1,23 @@
 # Store screenshots
 
-Five screenshots, each exactly **1280×800** PNG (the store also accepts
-640×400; use 1280×800). No device frames, no text overlays that promise more
-than the extension does, no other brands' pages. Every shot uses the demo page
-in this folder so the content is the same each time.
+`screenshots/` holds the pictures for both stores, each exactly 1280×800 PNG.
+Upload them in the order of their numbers. They come from the real package in
+Chromium, on the demo page in this folder, with sample answers in place of an AI
+provider. After a visible change make them again and look at each one:
 
-## Setup (once)
+```bash
+npx tsx tests/extension-store-shots.ts --out=extension/store/screenshots
+```
 
-1. Use a fresh Chrome profile (avatar menu → **Add** → continue without an
-   account), so no other extensions or bookmarks show. Language: English.
-2. Build and install the store package:
-   ```bash
-   npm run extension:zip
-   ```
-   Unzip `dist/gloss-extension-<version>.zip` to a folder, then
-   `chrome://extensions` → **Developer mode** → **Load unpacked** → that folder.
-   Pin gloss to the toolbar (puzzle icon → pin).
-3. Install and open gloss for Mac ([steps](https://gloss.li/install)). The popup
-   must say **Connected to gloss for Mac**. Shots 2, 4 and 5 need it. For shot 2
-   also add a provider key in the app, under **Settings → Providers**.
-4. Serve the demo page from the repository root:
-   ```bash
-   python3 -m http.server 8080 --directory extension/store
-   ```
-   Open `http://localhost:8080/demo.html`. (The page must be served over
-   HTTP; gloss does not run on `file://` pages.)
-5. Make the browser window 1280×800 points. On macOS:
-   ```bash
-   osascript -e 'tell application "Google Chrome" to set bounds of front window to {0, 25, 1280, 825}'
-   ```
-   Capture the window with **⌘⇧4**, **Space**, then **⌥-click** the window (no
-   shadow). On a Retina screen the file is 2560×1600; scale it to exactly
-   1280×800 in Preview (**Tools → Adjust Size**). For shot 3, where the menu is
-   outside the window, use **⌘⇧5 → Capture Selected Portion** over the window
-   area instead.
-6. Light mode, zoom 100%, bookmarks bar hidden (**⌘⇧B**).
+| File | What it shows |
+|---|---|
+| `1-spelling-and-grammar.png` | Mistakes underlined in a text field, with the card of one fix open. Works without the app |
+| `2-ai-suggestion.png` | A clearer wording from AI. Needs gloss for Mac |
+| `3-my-words.png` | Saved words marked on a page, with a meaning. Needs gloss for Mac |
+| `4-settings.png` | The settings page, connected to gloss for Mac |
 
-Model answers vary. If a shot does not show what is listed under "must be
-visible", clear the field and type the text again, or wait a minute and retry.
-AI answers use your own provider key and may cost a little.
-
-## 1. Mistakes underlined, fix card open
-
-- **Page:** `http://localhost:8080/demo.html`
-- **Type** in **Reply to the team**:
-  ```text
-  Hi all, yesterday I have went to the new office and it is more bigger than I expect. Can we meet on next Monday to discuss about the move?
-  ```
-- Wait about three seconds, then hover the underline on **have went**.
-- **Must be visible:** at least three red underlines in the textarea; the card
-  under **have went** with the fix in green, **Click to accept** and
-  **Dismiss**; the gloss icon in the toolbar. No popup open.
-
-## 2. AI suggestion in a rich text field
-
-- **Page:** same tab. Clear **Reply to the team** first (select all, delete)
-  so its underlines are gone.
-- **Type** in **Your notes**:
-  ```text
-  In my opinion I think the meeting was very very useful and we got a lot of good ideas.
-  ```
-- Wait for the AI answer, then hover a **blue** underline.
-- **Must be visible:** a blue underline (advice from AI) in the notes field and
-  its open card with the clearer sentence and **Dismiss**. If the answer has no
-  blue underline, leave this shot out; the store accepts fewer than five.
-
-## 3. Add to My words from the right-click menu
-
-- **Page:** same tab, fields empty.
-- Double-click **serendipity** in the first paragraph, right-click it, point at
-  **gloss**.
-- **Must be visible:** the word selected; the context menu open with the
-  **gloss** submenu showing **Add to My words** (highlighted) and **Check with
-  gloss**.
-
-## 4. Word saved, with a meaning
-
-- **Page:** same tab. Choose **Add to My words** from shot 3.
-- In the toast, choose **Add a meaning** and type:
-  ```text
-  a lucky discovery you were not looking for
-  ```
-  Take the shot before pressing Enter.
-- **Must be visible:** the toast **Added “serendipity” to My words.** with the
-  meaning field filled in; the selected word in the paragraph.
-- Then press Enter to save the meaning.
-
-## 5. My words highlighted on the page, popup open
-
-- **Before the shot:** add **meticulous** and **keep track of** the same way
-  as shot 4 (select, right-click, **Add to My words**, add a meaning: "very
-  careful about every detail" and "keep a record of what happens"). Reload
-  the page.
-- **Page:** `http://localhost:8080/demo.html`, fields empty.
-- Click the gloss toolbar button and turn on **Highlight My words**.
-- **Must be visible:** the popup with **Connected to gloss for Mac**,
-  the button **Turn off on localhost**, **Highlight My words** on and the line
-  **3 words from My words are marked on this page.**; behind it, serendipity, meticulous and keep track of marked in
-  the paragraph.
-
-## Optional sixth shot
-
-The settings page (popup → **Settings**) with **Check my writing on
-all sites** and the empty **Sites where checks are off** list, to show
-the controls. Not needed for review.
+No device frames, no other brands, no names of people, and nothing the extension
+does not do.
 
 ## Small promo tile
 

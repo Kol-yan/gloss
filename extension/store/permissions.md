@@ -2,9 +2,9 @@
 
 Answers for the **Privacy practices** tab of the developer dashboard. Each
 block is short enough to paste into its field. They describe the store build
-made by `npm run extension:zip`, whose manifest has the same permissions as
-`extension/manifest.json` (it only drops the Firefox-only
-`browser_specific_settings` block).
+made by `npm run extension:zip -- --store`, whose manifest has the same
+permissions as `extension/manifest.json`. The Firefox package has no
+`scripting`: Firefox starts the content scripts in open tabs by itself.
 
 Manifest entries covered:
 
@@ -24,37 +24,37 @@ The extension asks for nothing else: no `tabs`, `activeTab`,
 ## alarms
 
 ```text
-Sets one alarm for the moment a pause of the AI checks ends, for example after the AI provider's limit. The alarm wakes the extension so that open pages ask for the check again. It carries no data, and nothing runs on a schedule.
+Sets one alarm for the end of a pause in AI checks, for example after the AI provider's limit is reached, so that open pages can ask for the check again. It carries no data, and nothing runs on a regular schedule.
 ```
 
 ## contextMenus
 
 ```text
-Adds two items to the right-click menu when text is selected: "Add to My words", which saves the selected word or short phrase to the user's gloss word list, and "Check with gloss", which opens the selected text in a new tab: in the editor of gloss for Mac, or at the address the user entered under Advanced. The items appear only for a text selection and do nothing until the user clicks one.
+Adds two items to the right-click menu for selected text. "Add to My words" saves the selected word or short phrase to the user's word list in gloss for Mac. "Check with gloss" opens the selected text in the editor of gloss for Mac. Nothing happens until the user clicks an item. Without the app, both items say that they work with it.
 ```
 
 ## nativeMessaging
 
 ```text
-Connects the extension to the user's own gloss for Mac app (host name li.gloss.desktop), if it is installed on the same computer. The app then runs the AI checks with the user's own provider key. Over this channel the extension receives the local address and session of the app and tells the app that the extension is checking text in this browser, so the app does not check the same fields. No page address, page content or typed text is sent over it, and no other native program is contacted.
+Connects the extension to the user's own gloss for Mac app (host name li.gloss.desktop) if it is installed on the same computer. Over this channel the extension receives the app's local address and session, and tells the app that the extension is checking text in this browser, so the app does not check the same fields. No page address, page content or typed text is sent over this channel, and no other native program is contacted.
 ```
 
 ## scripting
 
 ```text
-Starts the extension's own packaged content scripts, the same files the manifest lists, in the HTTP and HTTPS tabs that were already open when the extension was installed or updated. Without it those tabs would have no writing checks until the user reloads them. Only files from the package are used; no code is built from strings or downloaded.
+Starts the extension's own packaged content scripts in tabs that were already open when the extension was installed or updated. Without it, those tabs would have no writing checks until the user reloads them. Only files from the package are used. No code is built from strings or downloaded.
 ```
 
 ## storage
 
 ```text
-Stores the extension's own settings on this device with chrome.storage.local: the address under Advanced, whether writing checks are on, the list of sites where the user turned checks off, the user's dictionary of words not to mark, light or dark as set in gloss for Mac, and keyed hashes of the on-device suggestions the user dismissed, so they stay dismissed after a reload. No page text, typed text or page address is stored. The dictionary stays on this computer. With gloss for Mac installed it is one list with that app, and no other server receives it.
+Keeps the extension's settings on this device: whether checks are on, the sites where the user turned them off or paused them, the user's dictionary of words not to mark, light or dark appearance, the optional server address under Advanced, and coded marks of dismissed suggestions so they stay dismissed. Page text and typed text are not stored. If gloss for Mac is installed, the dictionary is one list with that app on the same computer.
 ```
 
 ## Host permissions (`http://*/*`, `https://*/*`)
 
 ```text
-The extension's single purpose is to check English writing in text fields on the websites where the user writes, so its content script runs in matching HTTP and HTTPS frames. It checks supported fields in the top-level tab's site setting. On focus and edits it runs device-local Harper checks. After the user edits a field it sends only the sentences the user changed to gloss for Mac for proofreading; the rest of the field is sent only when the user chooses "Check all text". The extension also marks the user's saved words on a page after the user switches highlighting on in the popup, and shows a confirmation after "Add to My words". The background service worker calls the gloss for Mac app on the same computer, or an address the user enters under Advanced in settings, with the user's gloss session. Without either, it sends no request, and only the checks inside the extension work. It does not send page addresses or titles, and sends field text only for the cloud features described in the data disclosure. Checks can be turned off per site in the popup or for all sites in settings. Password fields, structured fields with autocomplete hints, read-only fields, and fields that opt out are never read.
+gloss checks English in the text fields where the user writes, and people write on any site: mail, forums, work tools, forms. The sites can't be listed in advance, and activeTab would need a click before every check, so mistakes could not be shown while typing. The content script checks supported text fields inside the browser. If the gloss for Mac app is running on the same computer, the extension sends it the sentences the user changed; the whole field is sent only when the user chooses Check all text. If the user turns on Highlight My words, saved words are looked up on that page inside the browser. Page addresses and titles are never sent. Fields for passwords, card numbers and codes, search boxes and read-only fields are skipped. The user can turn checks off for one site or for all sites.
 ```
 
 ### Why `http://*/*` stays, and why there is no separate localhost entry
@@ -83,8 +83,8 @@ Answer: **No, I am not using remote code.**
 All JavaScript the extension runs is in the package: the service worker (background.js and its ES module imports), the content scripts listed in the manifest, and the popup and options pages, which load only their own packaged scripts. The extension does not load scripts from any server, does not use eval or new Function, and does not inject code into pages from strings. The gloss server returns JSON data only (suggestions, word lists, account status), which the extension validates and renders as text.
 ```
 
-## Notes for the reviewer (optional "Additional information" or test instructions)
+## Notes for the reviewer (Test instructions)
 
 ```text
-No account is needed. On any HTTP or HTTPS page with a plain textarea, type "He go to school every day." and pause; "go" is underlined. Point at it to see the card, then click the green text to accept the fix, or Dismiss. This check runs inside the extension and needs no server. AI suggestions, "Add to My words" and "Highlight My words" need the gloss for Mac app (Apple silicon, macOS 13.5 or later, https://gloss.li/install) running on the same computer. Without it, "Add to My words" says that saving a word needs gloss for Mac.
+No account is needed. On any page with a text box, type "He go to school every day." and pause: "go" is underlined. Point at it and click the fix. This works on every system without other software. AI suggestions and My words need the free gloss for Mac app (Apple silicon, macOS 13.5+, https://gloss.li/install). Without it, these features say that they work with the app.
 ```

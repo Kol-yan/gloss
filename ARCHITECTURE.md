@@ -157,7 +157,8 @@ thing to update. A server without the route counts as compatible.
 
 Both clients send `X-Gloss-Client: desktop/0.1.0-alpha.1 (macos-arm64)` or
 `extension/0.1.0-alpha.1 (chrome)`. The server stores only the product name with
-a check; the version and platform are neither stored nor logged. A header with
+a check; the version and platform are neither stored nor logged. In Firefox
+the extension names only itself until the person allows technical data. A header with
 only the product name is still understood.
 
 New migrations are applied in one transaction, so a failure leaves the database

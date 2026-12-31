@@ -4,8 +4,9 @@ Answers for **Privacy practices → Data usage**. The extension connects to the
 gloss for Mac app on the same computer. A developer can set another address under
 **Advanced**, also one on the internet (HTTPS only); everything the table sends to
 "the configured gloss server" then goes there instead of the app. Without the
-app the extension sends no request: only its own checks work, and **Add to My words**
-says that it needs the app.
+app the text stays in the browser: only the extension's own checks work, and
+**Add to My words** says that it needs the app. On a Mac the extension asks
+`http://127.0.0.1:47931` whether the app is running; the request holds no text.
 
 ## What the extension does with data
 
@@ -16,7 +17,9 @@ says that it needs the app.
 | AI suggestion decision | When the user applies or dismisses an AI suggestion | `POST /api/suggestions/{id}` with the decision and suggestion context, not the full field text | Not stored in extension settings |
 | My words list | When highlighting or Learning needs the list | `GET /api/expressions` on the configured gloss server | Background memory for up to two minutes; saved dictionary words use the browser's local extension storage |
 | Account and connection status | When a content frame, popup, or settings page requests status | `GET /api/me` on the configured gloss server | Identity is held in service worker memory for the current work |
-| Extension version and browser family | With every request to the server, in `X-Gloss-Client`, for example `extension/0.1.0-alpha.1 (chrome)` | The configured gloss server. It stores only the word `extension` with a check | Not stored |
+| Extension version and browser family | With every request to the server, in `X-Gloss-Client`, for example `extension/0.1.0-alpha.1 (chrome)`. In Firefox only with the optional consent to technical data; without it the header is `extension` | The configured gloss server. It stores only the word `extension` with a check | Not stored |
+| Whether gloss for Mac is running | On a Mac, when the app could not be reached another way | `GET http://127.0.0.1:47931/` on this computer, without any text | Service worker memory |
+| All settings below, when the person moves from a copy installed by hand to the one from the Chrome Web Store | Once, while both copies are installed | From the old copy to the new one, inside the browser | The new copy keeps them; the old one removes itself |
 | Server version | When connecting, at most once a minute | `GET /api/meta` on the configured gloss server | Service worker memory |
 | That this browser's text fields are checked by the extension | While the browser switch is on and gloss for Mac is installed | The gloss for Mac app on this computer, over native messaging. No page address or text | Not stored |
 | Address and session of the engine in gloss for Mac | When connecting | From the app to the extension, over native messaging | Service worker memory |
@@ -66,6 +69,7 @@ matching HTTP and HTTPS frames use the top-level tab's site setting.
 | Authentication information | No | Password and one-time-code fields are skipped. The extension uses the gloss session cookie only for requests to that gloss server. |
 | Personal communications | **Yes** | Eligible field text may be an email, chat message, or comment and can be sent to the gloss server for requested checks. |
 | Location | No | The extension does not request location. |
+| Other user data (from January 2027) | No | Technical data goes only to the app on the same computer. |
 | Web history | No | Page URLs and titles are not sent to the gloss server; site settings stay on the device. |
 | User activity | No | The extension does not record keystrokes, clicks, mouse movement, or scrolling. An AI suggestion choice is sent as a decision for that suggestion. |
 | Website content | **Yes** | Eligible writing field text and words the user explicitly chooses to save. |
@@ -84,7 +88,8 @@ Privacy policy URL: `https://gloss.li/privacy`
 |---|---|
 | Field eligibility and credential exclusions | `content/field-policy.js`, `content/field-registry.js` |
 | Local-only Harper checks and failure handling | `content/writing-controller.js`, `writing-local-checker.js`, `packaging/harper-checker.ts` |
-| Connection to gloss for Mac | `lib/native-link.mjs` |
+| Connection to gloss for Mac | `lib/native-link.mjs`, `lib/open-settings.mjs` |
+| Moving to the store copy | `lib/handover.mjs` |
 | Changed sentences, AI, and Learning request timing | `content/writing-controller.js` |
 | HTTP requests, cookies, timeout, redirect, and referrer policy | `lib/api.mjs` |
 | Version check | `lib/compat.mjs`, `lib/api.mjs` |
@@ -94,5 +99,6 @@ Privacy policy URL: `https://gloss.li/privacy`
 | Dictionary, on this computer only | `lib/dictionary.mjs`, `lib/api.mjs`, `background.js` |
 | Dismissed on-device suggestions | `lib/dismissals.mjs`, `background.js` |
 
-The Firefox package also declares data-collection metadata for website content
-and personal communications. It supports desktop Firefox 140 and later.
+The Firefox package declares website content and personal communications as
+required data, and technical data as optional. It is for desktop Firefox 140 and
+later and does not run in private windows.
