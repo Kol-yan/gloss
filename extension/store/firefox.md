@@ -17,7 +17,7 @@ These checks run inside Firefox. They need no account, no key and no other app, 
 
 **More with gloss for Mac**
 
-The free Mac app adds:
+These need the free gloss app for Mac running on the same computer:
 
 - AI suggestions: mistakes that simple checks miss, and clearer ways to say it. You connect your own AI provider or a local model. Many providers charge for use.
 - My words: select a word on a page, right-click and choose Add to My words.

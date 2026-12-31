@@ -27,7 +27,7 @@ gloss checks your English while you write on the web. Type an email, a comment o
 These checks run inside your browser. They need no account, no key and no other app, and they don't send your text anywhere.
 
 MORE WITH GLOSS FOR MAC
-The free Mac app adds:
+These need the free gloss app for Mac running on the same computer:
 • AI suggestions: mistakes that simple checks miss, and clearer ways to say it. You connect your own AI provider or a local model. Many providers charge for use.
 • My words: select a word on a page, right-click and choose Add to My words.
 • Highlight My words: see your saved words marked on the page you are reading.

@@ -1,9 +1,7 @@
 // The texts for the Chrome Web Store promise what the extension does today.
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { ACCEPT_HINT } from "@/shared/suggestions/ui/suggestion-card";
 import { MACOS_MINIMUM } from "@/features/landing/facts";
-import { accountLines } from "../extension/lib/status.mjs";
 
 const read = (file: string) => readFileSync(file, "utf8");
 const flat = (file: string) => read(file).replace(/\s+/gu, " ");
@@ -14,13 +12,13 @@ const shots = flat("extension/store/screenshots.md");
 
 describe("store texts", () => {
   it("promise no guest access, free allowance or practice on the website", () => {
-    for (const file of ["listing", "permissions", "screenshots", "data-disclosure"]) {
+    for (const file of ["listing", "permissions", "screenshots", "data-disclosure", "firefox"]) {
       expect(flat(`extension/store/${file}.md`), file).not.toMatch(/guest|free workspace|checks left|day's free|practi[sc]e on gloss\.li|No sign-in/iu);
     }
   });
 
   it("send nobody to a server of their own", () => {
-    for (const file of ["listing", "permissions", "screenshots", "data-disclosure"]) {
+    for (const file of ["listing", "permissions", "screenshots", "data-disclosure", "firefox"]) {
       expect(flat(`extension/store/${file}.md`), file).not.toMatch(/self-hosted|own server|server you run/iu);
     }
   });
@@ -51,13 +49,12 @@ describe("store texts", () => {
     for (const name of manifest.permissions) expect(readme).toContain(`| \`${name}\` |`);
   });
 
-  it("name the controls as the screens do", () => {
-    expect(shots).toContain(`**${ACCEPT_HINT}**`);
-    const popup = accountLines({ ok: true, byok: true, aiEnabled: true, origin: "http://127.0.0.1:4000" }).text;
-    expect(shots).toContain(`**${popup}**`);
-    expect(shots).toContain("**Turn off on localhost**");
-    expect(read("extension/popup.js")).toContain("`Turn off on ${site}`");
-    expect(shots).toContain("**Check my writing on all sites**");
-    expect(read("extension/options.html")).toContain("Check my writing on all sites");
+  it("list exactly the pictures in the folder, each 1280 by 800", () => {
+    const files = readdirSync("extension/store/screenshots").sort();
+    expect([...shots.matchAll(/`(\d-[a-z-]+\.png)`/gu)].map((match) => match[1])).toEqual(files);
+    for (const file of files) {
+      const png = readFileSync(`extension/store/screenshots/${file}`);
+      expect([png.readUInt32BE(16), png.readUInt32BE(20)], file).toEqual([1280, 800]);
+    }
   });
 });

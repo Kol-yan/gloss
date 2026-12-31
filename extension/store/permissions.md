@@ -30,7 +30,7 @@ Sets one alarm for the end of a pause in AI checks, for example after the AI pro
 ## contextMenus
 
 ```text
-Adds two items to the right-click menu for selected text. "Add to My words" saves the selected word or short phrase to the user's word list in gloss for Mac. "Check with gloss" opens the selected text in the editor of gloss for Mac. Nothing happens until the user clicks an item. Without the app, both items say that they work with it.
+Adds two items to the right-click menu for selected text. "Add to My words" saves the selected word or short phrase to the user's word list in gloss for Mac. "Check with gloss" opens the selected text in the editor of gloss for Mac, or at the address the user entered under Advanced. Nothing happens until the user clicks an item. Without the app, both items say that they work with it.
 ```
 
 ## nativeMessaging
@@ -86,5 +86,5 @@ All JavaScript the extension runs is in the package: the service worker (backgro
 ## Notes for the reviewer (Test instructions)
 
 ```text
-No account is needed. On any page with a text box, type "He go to school every day." and pause: "go" is underlined. Point at it and click the fix. This works on every system without other software. AI suggestions and My words need the free gloss for Mac app (Apple silicon, macOS 13.5+, https://gloss.li/install). Without it, these features say that they work with the app.
+No account is needed. On any page with a text box, type "He go to school every day." and pause: "go" is underlined. Point at it and click the fix. This works on every system without other software. AI suggestions and My words need the free gloss for Mac app (Apple silicon, macOS 13.5 or later, https://gloss.li/install). Without it, these features say that they work with the app.
 ```
