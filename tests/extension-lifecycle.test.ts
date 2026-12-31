@@ -189,7 +189,7 @@ function createPopupHarness(
 ) {
   const elements = new Map<string, PopupElement>();
   for (const id of [
-    "controls-section", "site-buttons", "checks-status", "highlight", "highlight-status",
+    "controls-section", "site-buttons", "checks-status", "highlight", "highlight-status", "highlight-row",
     "account", "account-note", "open-app-row", "settings", "open-app", "get-mac",
     "browser-checks", "browser-checks-status", "version",
   ]) elements.set(id, new PopupElement());
@@ -261,6 +261,7 @@ function createPopupHarness(
     brandFragment: (value: unknown) => value,
     displayVersion: () => "gloss 0.1.0",
     followAppearance: () => undefined,
+    runsOnMac: async () => true,
   };
   runInNewContext(source, realm);
   return (async () => {

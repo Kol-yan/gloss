@@ -12,7 +12,7 @@ const out = arg("out");
 if (!out) throw new Error("missing --out=<dir>");
 const prefix = arg("prefix") ?? "options-";
 
-type State = { name: string; page?: string; status: object; words?: string[]; sites?: string[]; appearance?: string; open?: boolean; off?: boolean; type?: string; origin?: string };
+type State = { name: string; page?: string; status: object; words?: string[]; sites?: string[]; appearance?: string; open?: boolean; off?: boolean; type?: string; origin?: string; os?: string };
 const MAC = { ok: true, byok: true, aiEnabled: true, origin: "http://127.0.0.1:43180" };
 const DOWN = { ok: false, error: "app_closed" };
 const FULL = { words: ["Figma", "Kubernetes", "Vercel"], sites: ["docs.example.com"] };
@@ -24,6 +24,9 @@ const STATES: State[] = [
   { name: "other-server", status: { ok: true, aiEnabled: true, origin: "https://gloss.example" }, origin: "https://gloss.example", ...FULL },
   { name: "not-a-word", status: MAC, type: "two words", ...FULL },
   { name: "open-details", status: MAC, open: true, ...FULL },
+  { name: "not-a-mac", status: { ok: false, error: "mac_only" }, os: "win", ...FULL },
+  { name: "popup-not-a-mac", page: "popup.html", status: { ok: false, error: "mac_only" }, os: "win" },
+  { name: "popup-not-a-mac-checks-off", page: "popup.html", status: { ok: false, error: "mac_only" }, os: "win", off: true },
   { name: "popup", page: "popup.html", status: MAC },
   { name: "popup-no-app", page: "popup.html", status: { ok: false, error: "no_app" } },
   { name: "popup-no-app-checks-off", page: "popup.html", status: { ok: false, error: "no_app" }, off: true },
@@ -32,7 +35,7 @@ const STATES: State[] = [
 function stub(state: State): string {
   return `(() => { const s = ${JSON.stringify(state)}; let words = s.words || [];
     const settings = { appOrigin: s.origin || "https://gloss.li", checksEnabled: !s.off, checksOffSites: s.sites || [], checksPausedSites: {}, appearance: s.appearance || "system" };
-    window.chrome = { runtime: { id: "x", getManifest: () => ({ version: "0.1.0.12", version_name: "0.1.0-alpha.1" }), openOptionsPage: async () => {},
+    window.chrome = { runtime: { id: "x", getPlatformInfo: async () => ({ os: s.os || "mac" }), getManifest: () => ({ version: "0.1.0.12", version_name: "0.1.0-alpha.1" }), openOptionsPage: async () => {},
       sendMessage: async (m) => m.type === "status" ? s.status : m.type === "dictionary.list" ? { ok: true, words }
         : m.type === "check-languages" ? (s.status.ok ? { ok: true, languages: ["en"], available: [{ code: "en", label: "English" }, { code: "es", label: "Spanish" }] } : { ok: false })
         : { ok: true, settings, words } },

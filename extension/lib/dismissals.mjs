@@ -19,10 +19,27 @@ let writeQueue = Promise.resolve();
 
 const hex = (bytes) => Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
 
-async function read(storage) {
-  const stored = (await storage.get({ dismissedFindings: null }))?.dismissedFindings;
+function listOf(stored) {
   if (!stored || typeof stored.salt !== "string" || !/^[a-f0-9]{64}$/.test(stored.salt) || !Array.isArray(stored.hashes)) return null;
   return { salt: stored.salt, hashes: stored.hashes.filter((hash) => HASH.test(hash)) };
+}
+
+// `earlier` is the list of another copy of the extension (lib/handover.mjs). Its
+// marks were made with its own salt, so the two lists stay apart.
+async function read(storage) {
+  const stored = (await storage.get({ dismissedFindings: null }))?.dismissedFindings;
+  const own = listOf(stored);
+  return own && { ...own, earlier: listOf(stored.earlier) };
+}
+
+export function mergeDismissed(own, theirs) {
+  const mine = listOf(own);
+  const other = listOf(theirs);
+  if (!mine) return other;
+  // Asked twice: the marks of that copy are here already.
+  if (other?.salt === mine.salt) return { ...mine, hashes: [...new Set([...other.hashes, ...mine.hashes])] };
+  const earlier = other ?? listOf(own.earlier);
+  return { ...mine, ...(earlier ? { earlier } : {}) };
 }
 
 async function hasher(salt, site) {
@@ -51,7 +68,12 @@ export function writeDismissedFindings(operation, value, site, storage = extensi
       const changed = new Set(await Promise.all(items.map(hash)));
       const rest = stored.hashes.filter((entry) => !changed.has(entry));
       const hashes = operation === "remember" ? [...rest, ...changed].slice(-MAX_DISMISSED_FINDINGS) : rest;
-      await storage.set({ dismissedFindings: { salt: stored.salt, hashes } });
+      let { earlier } = stored;
+      if (earlier && operation === "forget") {
+        const before = new Set(await Promise.all(items.map(await hasher(earlier.salt, site))));
+        earlier = { ...earlier, hashes: earlier.hashes.filter((entry) => !before.has(entry)) };
+      }
+      await storage.set({ dismissedFindings: { salt: stored.salt, hashes, ...(earlier ? { earlier } : {}) } });
       return { ok: true };
     } catch {
       return { ok: false, error: "unavailable" };
@@ -69,15 +91,17 @@ export async function markDismissedFindings(text, suggestions, site, storage = e
     // A Dismiss just before a reload may still be on its way to storage.
     await writeQueue;
     const stored = await read(storage);
-    if (!stored?.hashes.length) return suggestions;
-    const known = new Set(stored.hashes);
-    const hash = await hasher(stored.salt, site);
+    const lists = await Promise.all([stored, stored?.earlier].filter((list) => list?.hashes.length)
+      .map(async (list) => ({ known: new Set(list.hashes), hash: await hasher(list.salt, site) })));
+    if (!lists.length) return suggestions;
     return await Promise.all(suggestions.map(async (suggestion) => {
       const lead = text.slice(Math.max(0, suggestion.start - LEAD_LENGTH), suggestion.start);
       // Many mistakes were filed under style before; a Dismiss from then counts.
       const before = suggestion.category === "error" ? [{ ...suggestion, lead, category: "style" }] : [];
       for (const finding of [{ ...suggestion, lead }, ...before]) {
-        if (known.has(await hash(finding))) return { ...suggestion, dismissed: true };
+        for (const { known, hash } of lists) {
+          if (known.has(await hash(finding))) return { ...suggestion, dismissed: true };
+        }
       }
       return suggestion;
     }));

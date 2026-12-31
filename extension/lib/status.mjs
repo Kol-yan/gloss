@@ -2,6 +2,9 @@
 
 import { UPDATE_MESSAGES } from "./compat.mjs";
 
+// The one line about AI and My words on Windows, Linux and ChromeOS.
+export const MAC_ONLY = "AI and My words work only with gloss for Mac.";
+
 const ACCOUNT_ERRORS = {
   ...UPDATE_MESSAGES,
   settings: "The address under Advanced in Settings is not valid.",
@@ -27,6 +30,9 @@ export function accountLines(status, checksOn = true) {
   if (status?.error === "no_app") {
     const needed = "AI and My words need gloss for Mac.";
     return { text: checksOn ? "Spelling and grammar work." : needed, note: checksOn ? needed : "", openApp: false, getMac: true };
+  }
+  if (status?.error === "mac_only") {
+    return { text: checksOn ? "Spelling and grammar work." : MAC_ONLY, note: checksOn ? MAC_ONLY : "", openApp: false, macOnly: true };
   }
   if (!status?.ok) {
     return {
@@ -90,20 +96,21 @@ export function highlightLine(state) {
 }
 
 // Model-backed editors need a dedicated adapter before gloss can edit them.
-/** @param {string | null} [editor] */
-export function checksLine(checks, editor = null) {
+/** @param {any} checks @param {string | null} [editor] @param {boolean} [mac] Whether this computer is a Mac. */
+export function checksLine(checks, editor = null, mac = true) {
   if (!checks) return "";
   if (checks.isApp) return "The gloss editor checks your writing itself.";
   if (checks.globalOff) return "Writing checks are off in this browser.";
-  if (checks.offHere) return "Writing checks are off on this site in both the extension and the Mac app.";
-  if (checks.pausedHere) return "Writing checks are paused on this site in both the extension and the Mac app. They resume automatically.";
+  if (checks.offHere) return `Writing checks are off on this site${mac ? " in both the extension and the Mac app" : ""}.`;
+  if (checks.pausedHere) return `Writing checks are paused on this site${mac ? " in both the extension and the Mac app" : ""}. They resume automatically.`;
   if (["Ace", "Monaco", "CodeMirror"].includes(editor)) return "This kind of editor is not supported yet";
   return "Text fields are checked after you pause typing.";
 }
 
 // The extension toolbar's browser-wide switch. It decides which product owns
 // text fields in this browser: the extension while on, the Mac app while off.
-export function extensionSwitchLine(enabled) {
+export function extensionSwitchLine(enabled, mac = true) {
+  if (!mac) return enabled ? "" : "Writing checks are off in this browser.";
   return enabled
     ? "The extension handles writing checks in this browser."
     : "Extension checks are off in this browser. gloss for Mac can check text if it is running.";

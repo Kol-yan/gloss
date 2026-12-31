@@ -10,7 +10,8 @@ import {
   withSiteChecks,
   writeSettingsOperation,
 } from "../extension/lib/settings.mjs";
-import { connectionProblem } from "../extension/lib/status.mjs";
+import { runsOnMac } from "../extension/lib/platform.mjs";
+import { MAC_ONLY, connectionProblem } from "../extension/lib/status.mjs";
 import { MAX_DICTIONARY_WORDS, normalizeDictionaryWord } from "../extension/lib/dictionary.mjs";
 import { STATUS_LINE_CSS, renderStatusLine, statusLineFor } from "../src/shared/suggestions/ui/status-line";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -69,13 +70,13 @@ class OptionsElement {
 type Status = { ok: boolean; error?: string; byok?: boolean; origin?: string; starting?: boolean };
 const MAC: Status = { ok: true, byok: true, origin: "http://127.0.0.1:43180" };
 
-async function createOptionsHarness(initialSites: string[] = [], initialWords: string[] = [], serverDown = false, firstStatus: Status = MAC) {
+async function createOptionsHarness(initialSites: string[] = [], initialWords: string[] = [], serverDown = false, firstStatus: Status = MAC, os = "mac") {
   let status = serverDown ? { ok: false, error: "app_closed" } : firstStatus;
   let refuseWrites = false;
   const opened: string[] = [];
   const selectors = [
     "#settings", "#controls", "#app-origin", "#status", "#use-default", "#checks-enabled", "#checks-help", "#checks-problem",
-    "#off-sites", "#add-site", "#new-site", "#sites-problem", "#connection", "#get-mac",
+    "#off-sites", "#add-site", "#new-site", "#sites-problem", "#connection", "#get-mac", "#languages",
     "#dictionary-words", "#no-dictionary-words", "#dictionary-problem", "#dictionary-help", "#add-word", "#new-word",
     "#version", "#check-languages", "#languages-status",
   ];
@@ -94,6 +95,7 @@ async function createOptionsHarness(initialSites: string[] = [], initialWords: s
   const extension = {
     runtime: {
       getManifest: () => ({ version: "0.1.0" }),
+      getPlatformInfo: async () => ({ os }),
       async sendMessage(message: { type: string; patch?: Record<string, unknown>; word?: string; languages?: string[]; target?: string }) {
         if (refuseWrites) return { ok: false, error: "unavailable" };
         if (message.type === "open") {
@@ -151,7 +153,8 @@ async function createOptionsHarness(initialSites: string[] = [], initialWords: s
     },
     setTimeout, clearTimeout,
     followAppearance: () => undefined,
-    connectionProblem, displaySite, siteFromInput, MAX_DICTIONARY_WORDS, normalizeDictionaryWord,
+    brandFragment: (text: string) => text,
+    connectionProblem, runsOnMac, MAC_ONLY, displaySite, siteFromInput, MAX_DICTIONARY_WORDS, normalizeDictionaryWord,
     STATUS_LINE_CSS, statusLineFor, renderStatusLine,
     window: { addEventListener: () => undefined },
     Option: class extends OptionsElement {
@@ -303,7 +306,7 @@ describe("the connection line", () => {
     expect(line(options).words).toContain("Connected to gloss for Mac");
     expect(line(options).children[0].attributes.get("data-severity")).toBe("good");
     expect(options.elements.get("#get-mac")!.hidden).toBe(true);
-    expect(options.elements.get("#checks-help")!.attributes.get("aria-label")).toContain("goes to gloss on this Mac");
+    expect(options.elements.get("#checks-help")!.attributes.get("aria-label")).toContain("the sentences you changed go to gloss on this Mac");
   });
 
   it("says Not connected and opens the Mac app", async () => {
@@ -315,10 +318,18 @@ describe("the connection line", () => {
     expect(options.opened).toEqual(["mac"]);
   });
 
+  it.each(["win", "linux", "cros"])("offers no app and no languages on %s", async (os) => {
+    const options = await createOptionsHarness([], [], false, { ok: false, error: "mac_only" }, os);
+    expect(line(options).children).toEqual([MAC_ONLY]);
+    expect(options.elements.get("#get-mac")!.hidden).toBe(true);
+    expect(options.elements.get("#languages")!.hidden).toBe(true);
+    expect(options.elements.get("#checks-help")!.attributes.get("aria-label")).toContain("not sent anywhere");
+  });
+
   it("never says Mac about another server", async () => {
     const options = await createOptionsHarness([], [], false, { ok: true, origin: "https://gloss.example" });
     expect(line(options).words).toContain("Connected to gloss.example");
-    expect(options.elements.get("#checks-help")!.attributes.get("aria-label")).toContain("goes to the address under Advanced");
+    expect(options.elements.get("#checks-help")!.attributes.get("aria-label")).toContain("go to the address under Advanced");
     expect(options.elements.get("#dictionary-help")!.attributes.get("aria-label")).toBe("gloss does not mark these words in this browser.");
     expect(connectionProblem({ ok: false, error: "unreachable" }, false)).toEqual({ kind: "offline" });
     expect(connectionProblem({ ok: false, error: "update_app" }, true)).toEqual({ kind: "update", target: "update_app" });

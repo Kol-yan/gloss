@@ -59,6 +59,7 @@ const SAVE_ERRORS = {
   signed_out: { text: "The word was not saved. Open gloss in this browser first, then add it again.", action: "app" },
   app_closed: { text: "The word was not saved. Open gloss for Mac, then add it again." },
   no_app: { text: "Saving a word needs gloss for Mac.", action: "get-mac" },
+  mac_only: { text: "My words works only with gloss for Mac." },
   invalid: { text: "Select a word or a short phrase to add." },
 };
 
@@ -78,9 +79,10 @@ export function saveToast(result, word) {
 }
 
 // What the page shows when "Check with gloss" has no editor to open: `error` is
-// "no_app", "app_closed" or an update message.
+// "no_app", "mac_only", "app_closed" or an update message.
 export function checkToast(error) {
   if (error === "no_app") return { tone: "info", text: "Checking a selection needs gloss for Mac.", action: "get-mac" };
+  if (error === "mac_only") return { tone: "info", text: "Check with gloss works only with gloss for Mac." };
   return { tone: "info", text: UPDATE_MESSAGES[error] ?? "Open gloss for Mac, then check the selection again." };
 }
 

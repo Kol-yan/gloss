@@ -3,6 +3,7 @@ import { accountLines, checksLine, extensionSwitchLine, highlightLine } from "./
 import { brandFragment } from "./lib/brand.mjs";
 import { displayVersion } from "./lib/compat.mjs";
 import { extensionApi } from "./lib/extension-api.mjs";
+import { runsOnMac } from "./lib/platform.mjs";
 import { followAppearance } from "./lib/theme.mjs";
 
 const ext = extensionApi.api;
@@ -11,9 +12,12 @@ const $ = (id) => document.getElementById(id);
 const browserChecks = $("browser-checks");
 const browserChecksStatus = $("browser-checks-status");
 
+const REPLACED = "The copy from the Chrome Web Store checks your text now. You can remove this one.";
+
 let tab = null;
 let page = null;
 let needsWorkspace = false;
+let mac = true;
 
 async function send(message) {
   try {
@@ -89,7 +93,7 @@ function showChecks(checks) {
   const site = displaySite(host);
   const buttons = $("site-buttons");
   buttons.replaceChildren();
-  $("checks-status").replaceChildren(brandFragment(checksLine(checks, page?.editor ?? null)));
+  $("checks-status").replaceChildren(brandFragment(checksLine(checks, page?.editor ?? null, mac)));
   if (!checks || !host || !site || checks.isApp) return;
   if (checks.on) {
     buttons.append(
@@ -115,7 +119,7 @@ function showChecks(checks) {
 
 function showBrowserChecks(enabled) {
   browserChecks.checked = enabled;
-  browserChecksStatus.textContent = extensionSwitchLine(enabled);
+  browserChecksStatus.textContent = extensionSwitchLine(enabled, mac);
 }
 
 // The browser-wide switch belongs to the browser profile, not to the page, so
@@ -157,16 +161,18 @@ function showAccount() {
   $("open-app-row").hidden = !lines.openApp && !lines.getMac;
   $("open-app").hidden = !lines.openApp;
   $("get-mac").hidden = !lines.getMac;
-  needsWorkspace = Boolean(lines.openApp || lines.getMac);
+  needsWorkspace = Boolean(lines.openApp || lines.getMac || lines.macOnly);
+  $("highlight-row").hidden = Boolean(lines.macOnly);
   $("highlight").disabled = needsWorkspace || !page?.ok;
   if (needsWorkspace) {
     $("highlight").checked = false;
     // Without the app the line above has said it already.
-    $("highlight-status").textContent = lines.getMac ? "" : "Open gloss in this browser to use My words.";
+    $("highlight-status").textContent = lines.getMac || lines.macOnly ? "" : "Open gloss in this browser to use My words.";
   }
 }
 
 async function init() {
+  mac = await runsOnMac(ext.runtime);
   await loadBrowserChecks();
   void loadAccount();
   try {
@@ -196,7 +202,7 @@ browserChecks.addEventListener("change", async () => {
     const answer = await send({ type: "settings.write", patch: { checksEnabled: on } });
     if (!answer?.ok) {
       browserChecks.checked = previous;
-      browserChecksStatus.textContent = "The setting could not be saved. Please try again.";
+      browserChecksStatus.textContent = answer?.error === "replaced" ? REPLACED : "The setting could not be saved. Please try again.";
       return;
     }
     showBrowserChecks(on);

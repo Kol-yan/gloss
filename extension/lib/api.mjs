@@ -194,8 +194,9 @@ export function readRevisions(data) {
 
 // `resolveOrigin` answers { origin } or { error }, so a missing setting or
 // permission is reported without a request. `version` and `platform` describe
-// this extension: 0.1.0-alpha.1 and chrome.
-export function createApi({ fetch, resolveOrigin, randomId, version = "", platform = "", now = () => Date.now() }) {
+// this extension: 0.1.0-alpha.1 and chrome. `sharesVersion` says whether the
+// person lets it name them to the server.
+export function createApi({ fetch, resolveOrigin, randomId, version = "", platform = "", sharesVersion = async () => true, now = () => Date.now() }) {
   const clientLabel = version ? `extension/${version}${platform ? ` (${platform})` : ""}` : "extension";
   let checkedServer = { origin: null, at: 0, error: null };
 
@@ -233,6 +234,7 @@ export function createApi({ fetch, resolveOrigin, randomId, version = "", platfo
         return { ok: false, error: "stale" };
       }
     }
+    const named = await sharesVersion().catch(() => false);
     // The asynchronous permission and site checks can yield. Recheck the
     // router generation synchronously at the last point before dispatch.
     if (typeof context?.canDispatch === "function") {
@@ -251,8 +253,8 @@ export function createApi({ fetch, resolveOrigin, randomId, version = "", platfo
     }
     // Names this extension, its version and the browser family to the learner's
     // own server. It is a header on the existing host access, not a new
-    // permission.
-    headers["X-Gloss-Client"] = clientLabel;
+    // permission. Without consent only the word "extension" goes.
+    headers["X-Gloss-Client"] = named ? clientLabel : "extension";
     // Only an engine on this computer gets the app's session token. A custom
     // non-loopback server, or a hosted request, must never see it.
     if (isLoopbackOrigin(target.origin) && isText(target.sessionToken) && target.sessionToken) {

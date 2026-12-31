@@ -24,7 +24,9 @@ import {
 } from "./lib/open-settings.mjs";
 import { markDismissedFindings, writeDismissedFindings } from "./lib/dismissals.mjs";
 import { readDictionaryWords, syncDictionary, writeDictionaryWordOperation } from "./lib/dictionary.mjs";
+import { createHandover } from "./lib/handover.mjs";
 import { createNativeLink } from "./lib/native-link.mjs";
+import { runsOnMac } from "./lib/platform.mjs";
 import { checkToast, createRouter, saveToast, selectionToast } from "./lib/router.mjs";
 import {
   DEFAULT_SETTINGS,
@@ -67,8 +69,18 @@ const macLink = createNativeLink({
   },
 });
 
+// Only while this copy and one from another place are both installed; null
+// otherwise. Tests build a pair of copies with an ID of their own.
+const handover = createHandover({
+  runtime: ext.runtime,
+  management: ext.management,
+  storage: ext.storage.local,
+  storeId: globalThis.__GLOSS_TEST_STORE_ID__ || undefined,
+});
+
 async function readStoredSettings() {
-  return readSettings(await ext.storage.local.get({ ...DEFAULT_SETTINGS, checksOffSites: [], checksPausedSites: {} }));
+  const settings = readSettings(await ext.storage.local.get({ ...DEFAULT_SETTINGS, checksOffSites: [], checksPausedSites: {} }));
+  return handover?.silent() ? { ...settings, checksEnabled: false } : settings;
 }
 
 // Only the default hosted setting and an already-loopback choice look for the
@@ -188,18 +200,27 @@ async function macAppProblem() {
   if (appOrigin !== DEFAULT_ORIGIN) return null;
   const { origin, problem } = await currentEngine();
   if (origin) return null;
+  if (!await runsOnMac(ext.runtime)) return "mac_only";
   return problem ?? (macLink.waitingForApp() ? "app_closed" : "no_app");
 }
 
 // "Sign in" and "not answering" mean one thing without the app: it is missing.
 async function appMissing(answer) {
-  return !answer?.ok && ["signed_out", "unavailable", "unreachable"].includes(answer?.error)
-    && await macAppProblem().catch(() => null) === "no_app"
-    ? { ...answer, error: "no_app" } : answer;
+  if (answer?.ok || !["signed_out", "unavailable", "unreachable"].includes(answer?.error)) return answer;
+  const problem = await macAppProblem().catch(() => null);
+  return problem === "no_app" || problem === "mac_only" ? { ...answer, error: problem } : answer;
 }
 
 async function whoIsAsking(context) {
   return appClosed(await serverApi.me(context));
+}
+
+const IN_FIREFOX = ext.runtime.getURL?.("")?.startsWith("moz-extension:") === true;
+
+// Firefox asks the person about technical data, and they can change the answer
+// at any time. Chrome has no such question.
+async function sharesVersion() {
+  return !IN_FIREFOX || (await ext.permissions.getAll()).data_collection?.includes("technicalAndInteraction") === true;
 }
 
 const serverApi = createApi({
@@ -207,7 +228,8 @@ const serverApi = createApi({
   resolveOrigin,
   randomId: () => crypto.randomUUID(),
   version: extensionVersion(ext.runtime.getManifest?.()),
-  platform: ext.runtime.getURL?.("")?.startsWith("moz-extension:") ? "firefox" : "chrome",
+  platform: IN_FIREFOX ? "firefox" : "chrome",
+  sharesVersion,
 });
 const api = { ...serverApi, me: whoIsAsking };
 // A one-shot alarm at the shortened pause end: it survives this service
@@ -313,6 +335,7 @@ async function closeLaunchTab(tab) {
 }
 
 async function openSettings(target = "settings") {
+  if (!await runsOnMac(ext.runtime)) return showOptions();
   const appUrl = { fallback: MAC_APP_WRITING_FALLBACK_URL, "writing-models": MAC_APP_WRITING_MODELS_URL, mac: MAC_APP_GENERAL_URL }[target] ?? MAC_APP_PROVIDERS_URL;
   const appWasRunning = await macAppResponding();
   let handoffTab;
@@ -337,7 +360,9 @@ async function openSettings(target = "settings") {
 }
 
 async function openApp(path) {
-  if (await macAppProblem() === "no_app") {
+  const problem = await macAppProblem();
+  if (problem === "mac_only") return showOptions();
+  if (problem === "no_app") {
     await ext.tabs.create({ url: MAC_APP_DOWNLOAD_URL });
     return;
   }
@@ -423,6 +448,11 @@ async function addSelection(info, tab) {
 }
 
 async function respond(message, sender) {
+  if (handover) {
+    // Which copy has the fields is settled before a page hears anything.
+    await handover.ready;
+    if (message?.type === "page") handover.refresh();
+  }
   if (message?.type === "local-check") {
     if (sender?.id !== ext.runtime.id) return { ok: false, error: "invalid" };
     const access = await router.authorizeLocal(sender);
@@ -508,7 +538,10 @@ async function respond(message, sender) {
   // page say that the app is missing.
   if (message?.type !== "status") return answer;
   if (answer?.error === "app_closed" && macLink.starting()) return { ...answer, starting: true };
-  return extensionPage(sender) ? appMissing(answer) : answer;
+  if (extensionPage(sender)) return appMissing(answer);
+  // The window in a page keeps "signed_out" and says why nothing can help it.
+  return answer?.error === "signed_out" && await macAppProblem().catch(() => null) === "mac_only"
+    ? { ...answer, macOnly: true } : answer;
 }
 
 function extensionPage(sender) {
@@ -548,6 +581,7 @@ async function writeSettings(message, sender) {
     return { ok: false, error: "invalid" };
   }
   const patch = message.patch;
+  if (handover?.replaced() && Object.hasOwn(patch, "checksEnabled")) return { ok: false, error: "replaced" };
   const privileged = Object.hasOwn(patch, "appOrigin") || Object.hasOwn(patch, "checksEnabled") || Object.hasOwn(patch, "checksOffSites");
   if (privileged && !extensionPage(sender)) return { ok: false, error: "invalid" };
 
@@ -593,7 +627,7 @@ async function startInOpenTabs() {
 }
 
 ext.runtime.onInstalled.addListener(createMenus);
-ext.runtime.onInstalled.addListener(() => void startInOpenTabs().catch(() => undefined));
+ext.runtime.onInstalled.addListener(() => void Promise.resolve(handover?.ready).then(startInOpenTabs).catch(() => undefined));
 ext.runtime.onStartup?.addListener(createMenus);
 ext.contextMenus.onClicked.addListener((info, tab) => {
   if (info.menuItemId === ADD_MENU_ID) void addSelection(info, tab).catch(() => undefined);

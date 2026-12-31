@@ -1,8 +1,10 @@
 import { DEFAULT_ORIGIN, originPermission, parseAppOrigin } from "./capture.mjs";
 import { DEFAULT_SETTINGS, MAX_OFF_SITES, displaySite, readSettings, siteFromInput } from "./lib/settings.mjs";
 import { MAX_DICTIONARY_WORDS, normalizeDictionaryWord } from "./lib/dictionary.mjs";
+import { brandFragment } from "./lib/brand.mjs";
 import { displayVersion } from "./lib/compat.mjs";
-import { connectionProblem } from "./lib/status.mjs";
+import { runsOnMac } from "./lib/platform.mjs";
+import { MAC_ONLY, connectionProblem } from "./lib/status.mjs";
 import { extensionApi } from "./lib/extension-api.mjs";
 import { followAppearance } from "./lib/theme.mjs";
 // The package build writes this file from the shared status line.
@@ -184,6 +186,8 @@ function showLanguages({ languages, available }, busy = false) {
 }
 
 async function loadLanguages() {
+  // Only AI checks other languages, and here nothing can bring it.
+  if (macOnly) return;
   const answer = await send({ type: "check-languages" });
   if (answer?.ok) {
     showLanguages(answer);
@@ -200,6 +204,7 @@ const RECHECK_CONNECTED_MS = 15_000;
 let shownConnection = "";
 let connected = false;
 let connectionTimer;
+let macOnly = false;
 
 function onConnectionAction(id, problem) {
   if (id === "open-gloss") void send({ type: "open", target: problem.kind === "signed_out" ? "app" : "mac" });
@@ -210,20 +215,24 @@ async function loadConnection() {
   clearTimeout(connectionTimer);
   const settings = await currentSettings().catch(() => ({ appOrigin: null }));
   // The default address and an address on this computer look for the app first.
-  const usesMac = settings.appOrigin === DEFAULT_ORIGIN || /^http:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::|$)/u.test(settings.appOrigin ?? "");
+  const mac = await runsOnMac(ext.runtime);
+  const usesMac = mac && (settings.appOrigin === DEFAULT_ORIGIN || /^http:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::|$)/u.test(settings.appOrigin ?? ""));
   const answer = await send({ type: "status" });
+  macOnly = answer?.error === "mac_only";
   const problem = connectionProblem(answer, usesMac);
-  const next = JSON.stringify([problem, usesMac]);
+  const next = JSON.stringify([problem, usesMac, macOnly]);
   // An unchanged line is left alone: focus and a screen reader stay put.
   if (next !== shownConnection) {
     shownConnection = next;
-    say($("#connection"), problem, (id) => onConnectionAction(id, problem));
-    const mac = problem.kind === "connected" ? problem.to === "mac" : usesMac;
+    if (macOnly) $("#connection").replaceChildren(brandFragment(MAC_ONLY));
+    else say($("#connection"), problem, (id) => onConnectionAction(id, problem));
+    $("#languages").hidden = macOnly;
+    const toMac = problem.kind === "connected" ? problem.to === "mac" : usesMac;
     $("#get-mac").hidden = problem.kind !== "not_connected" || !problem.canOpen;
-    help($("#checks-help"), mac
-      ? "When you pause typing, the text of that field goes to gloss on this Mac. Password fields are never checked."
-      : "When you pause typing, the text of that field goes to the address under Advanced. Password fields are never checked.");
-    help($("#dictionary-help"), mac
+    help($("#checks-help"), macOnly
+      ? "Your text is checked inside this browser and not sent anywhere. Password fields are never checked."
+      : `When you pause typing, the sentences you changed go to ${toMac ? "gloss on this Mac" : "the address under Advanced"}. Password fields are never checked.`);
+    help($("#dictionary-help"), toMac
       ? "gloss does not mark these words, on this Mac and in your browser."
       : "gloss does not mark these words in this browser.");
     const isConnected = problem.kind === "connected";
@@ -231,7 +240,7 @@ async function loadConnection() {
     if (isConnected !== connected) void Promise.all([loadLanguages(), loadDictionary()]);
     connected = isConnected;
   }
-  connectionTimer = setTimeout(() => void loadConnection(), connected ? RECHECK_CONNECTED_MS : RECHECK_MS);
+  connectionTimer = setTimeout(() => void loadConnection(), connected || macOnly ? RECHECK_CONNECTED_MS : RECHECK_MS);
 }
 
 async function loadSettings() {

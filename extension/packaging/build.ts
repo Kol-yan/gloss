@@ -38,6 +38,8 @@ export type BuildPackageOptions = {
   storeListing?: boolean;
   // The file that names the source commit; the default is VERSION in the root.
   versionFile?: string;
+  // Tests of moving to the store copy: the ID of the store copy they built.
+  testStoreId?: string;
 };
 export type BuildPackagesOptions = Omit<BuildPackageOptions, "browser" | "storeListing" | "versionFile"> & { firefoxOutputDirectory?: string };
 
@@ -177,7 +179,8 @@ export async function buildExtensionPackage(options: BuildPackageOptions = {}): 
     absWorkingDir: ROOT,
     bundle: true,
     legalComments: "none" as const,
-    minify: true,
+    // Store reviewers read this code.
+    minify: false,
     platform: "browser" as const,
     sourcemap: false,
     target: browser === "firefox" ? "firefox140" : "chrome128",
@@ -210,6 +213,7 @@ export async function buildExtensionPackage(options: BuildPackageOptions = {}): 
       ...buildOptions,
       define: {
         "globalThis.__GLOSS_TEST_RUNTIME__": options.testRuntime ? "true" : "false",
+        "globalThis.__GLOSS_TEST_STORE_ID__": JSON.stringify(options.testStoreId ?? ""),
         "globalThis.__GLOSS_EXTENSION_VERSION__": JSON.stringify(rawManifest.version_name),
       },
       plugins: [browserFsGuard, localCheckerAlias],

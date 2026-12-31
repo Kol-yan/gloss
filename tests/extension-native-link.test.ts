@@ -424,6 +424,10 @@ describe("connecting again", () => {
     expectNothingSent(status.answer);
     expect(FakePort.opened).toHaveLength(0);
     expect(asked47931()).toEqual([]);
+    expect(status.answer).toMatchObject({ error: "signed_out", macOnly: true });
+    const popup = send({ type: "status" }, { id: "gloss-extension", url: "chrome-extension://gloss-extension/popup.html" });
+    await settle();
+    expect(popup.answer).toMatchObject({ error: "mac_only" });
   });
 
   it("a browser that refuses the call leaves the extension usable", async () => {

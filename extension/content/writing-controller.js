@@ -47,6 +47,8 @@
   // How much text before a dismissed finding tells its place; the same length
   // as LEAD_LENGTH in lib/dismissals.mjs.
   const DISMISSED_LEAD_LENGTH = 80;
+  // The same words as MAC_ONLY in lib/status.mjs.
+  const MAC_ONLY_NOTE = "AI and My words work only with gloss for Mac.";
   const UNTOUCHED_NOTE = "gloss checks only what you change.";
   const CHANGES_ONLY_NOTE = "Only your changes were checked.";
   // A long session keeps the newest sentences the person wrote.
@@ -86,6 +88,8 @@
   let identity = null;
   let identityFresh = false;
   let localDesktop = false;
+  // This computer is not a Mac, so there is no gloss app to open.
+  let macOnly = false;
   // The account before a status answer that failed, until the next answer.
   let interruptedIdentity = null;
   let pointer = null;
@@ -1713,6 +1717,7 @@
     if (request !== statusRequest || enabledGeneration !== generation || !fieldStillValid(state)) return null;
     const observed = identityFrom(answer);
     localDesktop = observed !== null && answer?.localDesktop === true;
+    macOnly = answer?.macOnly === true;
     if (observed) {
       if (!sameIdentity(identity, observed)) clearPersonalState(observed);
       // The status answer carries the text epoch; a newer one drops every
@@ -1959,7 +1964,7 @@
       scanning: state.localStatus === "pending" || (identityFresh && beingChecked(state) && state.checkSession.pending(state.text, (sentence) => mayLeave(state, sentence)).length > 0),
       lastAction,
       waiting: unanswered === "waiting" && !statusLine,
-      notChecked: statusLine?.reason ?? (unanswered === "signed_out" ? G.statusLineFor?.({ kind: "signed_out" })?.reason
+      notChecked: statusLine?.reason ?? (unanswered === "signed_out" ? (macOnly ? MAC_ONLY_NOTE : G.statusLineFor?.({ kind: "signed_out" })?.reason)
         : aiWaits ? "" : unanswered === "untouched" ? UNTOUCHED_NOTE : unanswered === "changes_only" ? CHANGES_ONLY_NOTE
           : unchecked ? G.AI_OFF_NOTE : leftAlone),
       heldBack,

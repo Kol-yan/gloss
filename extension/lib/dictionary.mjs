@@ -39,7 +39,10 @@ export async function readDictionaryWords(storage = extensionApi.api?.storage?.l
 }
 
 async function readState(storage) {
-  const stored = await storage.get({ dictionaryWords: [], dictionarySync: null, dictionaryBackup: [] });
+  return stateOf(await storage.get({ dictionaryWords: [], dictionarySync: null, dictionaryBackup: [] }));
+}
+
+function stateOf(stored) {
   const sync = stored?.dictionarySync;
   return {
     words: normalizeDictionaryWords(stored?.dictionaryWords),
@@ -58,6 +61,25 @@ function applyChanges(words, changes) {
     else if (!byKey.has(dictionaryKey(word))) byKey.set(dictionaryKey(word), word);
   }
   return normalizeDictionaryWords([...byKey.values()]);
+}
+
+// Joins the stored dictionaries of two copies of the extension. A list that
+// already follows the one on the Mac stays joined to it, and what the other
+// copy adds goes there as a change made here.
+export function mergeDictionary(own, theirs) {
+  const mine = stateOf(own);
+  const other = stateOf(theirs);
+  const base = mine.id ? mine : other;
+  const added = (mine.id ? other : mine).words.map((word) => ({ word, add: true }));
+  const changes = mine.id && mine.id === other.id ? other.unsent : added;
+  const words = applyChanges(base.words, changes);
+  const changed = new Set(changes.map((change) => dictionaryKey(change.word)));
+  const backups = [...mine.backups, ...other.backups].slice(0, MAX_BACKUPS);
+  return {
+    dictionaryWords: words,
+    ...(base.id ? { dictionarySync: { id: base.id, unsent: [...base.unsent.filter((change) => !changed.has(dictionaryKey(change.word))), ...changes] } } : {}),
+    ...(backups.length > 0 ? { dictionaryBackup: backups } : {}),
+  };
 }
 
 export function writeDictionaryWordOperation(value, operation, storage = extensionApi.api?.storage?.local) {

@@ -38,6 +38,7 @@ a, .hint a { color: var(--accent-strong); }
 
 /* The one line that says whether the extension works with gloss for Mac. */
 .connection { display: flex; align-items: center; min-height: 54px; margin-top: 18px; padding: 12px 16px; border: 1px solid var(--line); border-radius: var(--radius-control); background: var(--surface); }
+.connection { font-size: 15px; font-weight: 600; }
 .connection .st-line { font-size: 15px; }
 .connection .st-text { font-weight: 600; white-space: normal; }
 .connection .st-action { order: 2; min-height: 32px; padding: 0 14px; border-radius: 24px; font-size: 14px; color: var(--on-accent); background: var(--accent); }
