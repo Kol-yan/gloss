@@ -8,7 +8,10 @@ export const metadata: Metadata = {
   description: "What the gloss website, browser extension and desktop app send, keep and never do with your text.",
 };
 
-const UPDATED = "30 December 2026";
+const UPDATED = "31 December 2026";
+// Written out, because this is a public statement; a test compares it with the provider catalog.
+const TEXT_PROVIDERS = "Groq, OpenRouter, Vercel AI Gateway, Google Gemini, Mistral AI, Meta, OpenAI, Cerebras and DeepSeek";
+const SPEECH_PROVIDERS = "ElevenLabs and Soniox";
 const ISSUES = "https://github.com/Kol-yan/gloss/issues";
 
 function Section({ id, title, children }: { id: string; title: string; children: ReactNode }) {
@@ -62,6 +65,10 @@ export default function PrivacyPage() {
           <li>AI checks go straight to the provider you set up, with your own key and only the text or audio they need. Keys
             are kept in the macOS Keychain. With a local model the text goes to the address of that model instead. When gloss runs
             the model on your Mac, the text stays there; only a fallback you set can send it to a provider.</li>
+          <li>The providers you can choose for text are {TEXT_PROVIDERS}. For dictation only, there are also{" "}
+            {SPEECH_PROVIDERS}. You can also use a local model, a server of your own, or a model that gloss runs on your Mac.
+            Only the ones you set up receive your text or audio. OpenRouter and Vercel pass it on to the service behind the
+            model you chose.</li>
           <li>Each provider has its own rules for keeping text. The window where you add its key says what the provider
             states and links to its policy. For OpenRouter you can ask for services that do not store your text; some
             may still keep text flagged as unsafe.</li>
@@ -87,8 +94,9 @@ export default function PrivacyPage() {
           <li>For AI and your words, the extension sends the sentences you changed after you pause typing, and the whole
             field only when you choose Check all text. They go to the Mac app on the same computer, or to the address you set under Advanced. Page addresses and
             titles are not sent.</li>
-          <li>Without the app the extension sends nothing: only the checks inside the browser work, and Add to My words
-            says that it needs the app.</li>
+          <li>Without the app your text stays in the browser: only the checks inside the browser work, and Add to My words
+            says that it needs the app. On a Mac the extension looks for the app at an address on your own computer
+            (127.0.0.1). That request holds none of your text.</li>
           <li><strong>Add to My words</strong> sends the word and, when available, the surrounding sentence (up to 200
             characters). The app can save both and ask an AI model for a meaning. A sentence that looks like it has a key
             or a card number is left out.</li>
@@ -100,9 +108,12 @@ export default function PrivacyPage() {
             or an address; fields with an autocomplete hint other than on or off, such as names and emails; read-only and
             disabled fields; every input that is not plain text; plain text inputs with spellcheck off; and fields with a
             data-gloss, data-gramm or data-enable-grammarly opt-out.</li>
+          <li>Firefox lets you choose whether the extension may share technical data. Only then does it tell the app its
+            version and browser.</li>
           <li>Stored on your device: the server address, whether checks are on, the sites where they are off, your dictionary
             and coded marks of dismissed suggestions, which do not contain your words. With gloss for Mac the dictionary is
-            one list with the app, and the words go to gloss on the same Mac.</li>
+            one list with the app, and the words go to gloss on the same Mac. If you move from a copy you installed by hand
+            to the one from the Chrome Web Store, the old copy hands these settings to the new one inside your browser.</li>
         </List>
       </Section>
 
@@ -116,8 +127,19 @@ export default function PrivacyPage() {
           <li>With dictation history on, the Mac app keeps the original and inserted text and the editing level until you
             delete them.</li>
           <li>Your words, their meanings and your practice progress stay until you delete them.</li>
-          <li>The app and the extension also tell the engine their version and system or browser. The engine does not save that.</li>
+          <li>The app and the extension also tell the engine their version and system or browser (in Firefox, only if you agree). The engine does not save that.</li>
         </List>
+      </Section>
+
+      <Section id="limited-use" title="Chrome Web Store user data">
+        <p>
+          The gloss browser extension&apos;s use of information received from Chrome APIs and from the pages where you write
+          adheres to the{" "}
+          <a href="https://developer.chrome.com/docs/webstore/program-policies/policies" className="font-semibold text-accent-strong underline underline-offset-3">Chrome Web Store User Data Policy</a>,
+          including the Limited Use requirements. gloss uses this information only to check your writing and to keep your
+          word list. It is not sold, not used for ads, and not used to decide on credit or lending. The people who make gloss
+          do not receive or read it.
+        </p>
       </Section>
 
       <Section id="choices" title="Your choices">
