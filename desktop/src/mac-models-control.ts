@@ -6,8 +6,8 @@ import { errorMessage } from "./bridge";
 import { macModelsAtWork, type MacModelsUi } from "./mac-models";
 
 const AT_WORK_MS = 1_000;
-// A disk can come back.
-const WAITING_MS = 3_000;
+// A disk can go and come back at any time, and nothing else tells the window.
+const DISK_MS = 3_000;
 // The first seconds of a download say little about its speed.
 const SPEED_AFTER_MS = 4_000;
 
@@ -57,8 +57,10 @@ export function createMacModels(host: MacModelsHost): MacModels {
   function schedule(): void {
     clearTimeout(timer);
     if (!view?.supported || !host.watching()) return;
-    const waits = view.storage?.folder.state !== "ready";
-    const delay = macModelsAtWork(view) ? AT_WORK_MS : waits ? WAITING_MS : null;
+    // The default folder is always there, so it is not asked about again.
+    const folder = view.storage?.folder;
+    const mayChange = !folder?.isDefault || folder.state !== "ready";
+    const delay = macModelsAtWork(view) ? AT_WORK_MS : mayChange ? DISK_MS : null;
     if (delay !== null) timer = setTimeout(() => { if (host.watching()) void load(); }, delay);
   }
 

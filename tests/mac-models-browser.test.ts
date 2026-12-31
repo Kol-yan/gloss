@@ -77,6 +77,7 @@ describe.runIf(await canLaunchChromium())("Models on this Mac in headless Chromi
     await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
   }
 
+  const asked = (page: Page) => page.evaluate(() => (window as unknown as { __asked: number }).__asked);
   const row = (page: Page, id = QWEN) => page.locator(`[data-mac-model="${id}"]`);
 
   // Left, top, width and height of everything that has to stay in its place.
@@ -312,6 +313,46 @@ describe.runIf(await canLaunchChromium())("Models on this Mac in headless Chromi
     mac.view = macModels({ qwen: { selected: true, ...ready() } });
     await expectBrowser(row(page)).toContainText("More thorough");
     await expectBrowser(page.locator('[data-nav="models"] .st-dot')).toHaveCount(0);
+  });
+
+  it("notices by itself that the disk with the models went away and came back", async () => {
+    const chosen: MacSetup = { qwen: { selected: true, ...ready() }, folder: { ...away, state: "ready", message: undefined, freeBytes: 900_000_000_000 } };
+    const { page, mac } = await open("models", { ...CLOUD, mac: chosen });
+    await expectBrowser(row(page)).toContainText("More thorough");
+    // Asking again leaves the page alone while nothing changed.
+    await row(page).evaluate((element) => { (element as HTMLElement).dataset.same = "yes"; });
+    const before = await asked(page);
+    await page.waitForFunction((count) => (window as unknown as { __asked: number }).__asked > count, before);
+    await expectBrowser(row(page)).toHaveAttribute("data-same", "yes");
+    mac.view = macModels(STATES["disk away"]);
+    await expectBrowser(row(page)).toContainText("Studio SSD is not connected");
+    await expectBrowser(page.locator('[data-nav="models"] .st-dot')).toBeVisible();
+    mac.view = macModels(chosen);
+    await expectBrowser(row(page)).toContainText("More thorough");
+    await expectBrowser(page.locator('[data-nav="models"] .st-dot')).toHaveCount(0);
+  });
+
+  it("leaves the disk alone while the window is closed, and looks once it is seen again", async () => {
+    const { page, mac } = await open("models", { ...CLOUD, mac: { qwen: { selected: true, ...ready() }, folder: { ...away, state: "ready", message: undefined } } });
+    const see = (hidden: boolean) => page.evaluate((value) => {
+      Object.defineProperty(document, "hidden", { configurable: true, get: () => value });
+      document.dispatchEvent(new Event("visibilitychange"));
+    }, hidden);
+    await see(true);
+    await page.waitForTimeout(500);
+    const closed = await asked(page);
+    await page.waitForTimeout(7_000);
+    expect(await asked(page)).toBe(closed);
+    mac.view = macModels(STATES["disk away"]);
+    await see(false);
+    await expectBrowser(row(page)).toContainText("Studio SSD is not connected", { timeout: 1_500 });
+  });
+
+  it("does not ask again and again about the default folder", async () => {
+    const { page } = await open("models", { ...CLOUD, mac: { qwen: { selected: true, ...ready() } } });
+    const before = await asked(page);
+    await page.waitForTimeout(7_000);
+    expect(await asked(page)).toBe(before);
   });
 
   it("keeps the time left in its place while the number before it grows", async () => {

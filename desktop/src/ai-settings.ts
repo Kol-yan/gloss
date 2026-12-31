@@ -107,8 +107,9 @@ const dictationSettings = dictationModels ? createDictationSettings({
 // The choice the engine last named for Writing, so that one it made itself is
 // read once and not in a circle.
 let macChoiceRead: string | null = null;
+const watchingMac = () => !document.hidden && (onboarding || (page === "models" && task === "writing") || dialog?.kind === "storage");
 const mac = createMacModels({
-  watching: () => !document.hidden && (onboarding || (page === "models" && task === "writing") || dialog?.kind === "storage"),
+  watching: watchingMac,
   changed(what) {
     markSections();
     const shown = onboarding || page === "models";
@@ -1560,6 +1561,12 @@ window.addEventListener("focus", () => {
   else if (page === "models" || onboarding) void mac.load();
   else void refreshSections();
   void invoke<Overview>("get_overview").then(hearOverview).catch(() => {});
+});
+
+// A window that was fully covered can be uncovered without becoming active, and
+// asking about the disk stops while nobody sees it.
+document.addEventListener("visibilitychange", () => {
+  if (watchingMac()) void mac.load();
 });
 
 // A `gloss://settings/<page>` link, for example the extension's Open Settings,
