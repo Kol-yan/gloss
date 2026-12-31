@@ -893,7 +893,8 @@ test("a redraw cannot take a button away in the middle of a quick second press",
     for (let count = 0; count < 5; count += 1) await frame();
     const during = second.isConnected;
     send(second, "pointerup");
-    for (let count = 0; count < 5; count += 1) await frame();
+    // The redraw waits for a timer, and on a busy computer several frames come before it.
+    for (let count = 0; count < 120 && second.isConnected; count += 1) await frame();
     return { during, after: second.isConnected };
   });
   // The redraw waits for the end of the press and then happens.

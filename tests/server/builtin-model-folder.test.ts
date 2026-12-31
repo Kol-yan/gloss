@@ -335,7 +335,7 @@ describe("the folder of the downloaded models", () => {
   it("tells a mounted disk from a folder left under its name", async () => {
     const mount = join("/Volumes", "Disk");
     expect(mountPoint(join(mount, "gloss models"))).toBe(mount);
-    expect(mountPoint(old)).toBeNull();
+    expect(mountPoint(join("/Users", "someone", "gloss models"))).toBeNull();
     const folder = { path: join(mount, "gloss models"), volumeName: "Disk", isDefault: false };
     expect(await modelFolderState(folder, async () => false)).toBe("disconnected");
     expect(await modelFolderState(folder, async () => true)).toBe("missing");
