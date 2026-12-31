@@ -17,6 +17,7 @@
     "learning:journal": "tsx scripts/learning-journal.ts",
     "extension:zip": "tsx extension/packaging/zip.ts",
     "extension:package": "tsx extension/packaging/build.ts",
+    "extension:source": "tsx extension/packaging/source.ts",
     "test:extension:e2e": "tsx scripts/extension-e2e.ts",
     "screenshots": "tsx tests/readme-shots.ts"
   },

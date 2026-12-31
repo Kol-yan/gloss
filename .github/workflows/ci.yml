@@ -108,6 +108,9 @@ jobs:
       - run: npm run build
       - name: Install Chromium and system dependencies for extension E2E
         run: npx playwright install --with-deps chromium
+      # Mozilla's reviewers build the Firefox package from its source archive.
+      - name: Build the Firefox package again from the source archive
+        run: npm run extension:source -- --verify
       - name: Extension end-to-end tests
         run: npm run test:extension:e2e
 

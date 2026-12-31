@@ -9,7 +9,7 @@ import { buildExtensionPackage } from "./build";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 
-async function collectFiles(directory: string, relative = ""): Promise<ZipEntry[]> {
+export async function collectFiles(directory: string, relative = ""): Promise<ZipEntry[]> {
   const entries: ZipEntry[] = [];
   for (const entry of (await readdir(path.join(directory, relative), { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name))) {
     const child = path.posix.join(relative, entry.name);
