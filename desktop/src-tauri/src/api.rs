@@ -1120,9 +1120,14 @@ impl Client {
     }
 
     pub async fn proofread_details(
-        &self, session: &Session, original: &str, corrected: &str, epoch: u64,
+        &self,
+        session: &Session,
+        original: &str,
+        corrected: &str,
+        epoch: u64,
     ) -> ApiResult<serde_json::Value> {
-        let response = self.http
+        let response = self
+            .http
             .post(session.url("api/proofread/details")?)
             .header(COOKIE, session.cookie()?)
             .json(&serde_json::json!({ "original": original, "corrected": corrected, "knownEpoch": epoch }))

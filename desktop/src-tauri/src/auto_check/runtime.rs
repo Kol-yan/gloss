@@ -6398,7 +6398,9 @@ pub fn card_see_more(token: u64) {
 }
 
 pub async fn card_proofread_details(state: &AppState, original: &str, corrected: &str) -> Option<serde_json::Value> {
-    if original.is_empty() || original == corrected || crate::text::utf16_len(original) > 660
+    if original.is_empty()
+        || original == corrected
+        || crate::text::utf16_len(original) > 660
         || crate::text::utf16_len(corrected) > 660
     {
         return None;
@@ -6411,8 +6413,10 @@ pub async fn card_proofread_details(state: &AppState, original: &str, corrected:
     let session = state.session()?;
     let generation = lock(&MODEL).generation();
     let allowed = || {
-        lock(&MODEL).generation() == generation && state.settings().check_as_you_type
-            && state.platform.writing_access_allowed() && state.platform.writing_target_allowed(&field)
+        lock(&MODEL).generation() == generation
+            && state.settings().check_as_you_type
+            && state.platform.writing_access_allowed()
+            && state.platform.writing_target_allowed(&field)
             && watched_text_is(field.token, &text)
             && crate::text_epoch::session_is_current(state, &session)
     };
