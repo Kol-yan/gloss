@@ -172,18 +172,17 @@ describe("the state of a check on the Mac", () => {
     mac.stop();
   });
 
-  it("offers Try again for a provider pause that has no other action", () => {
+  it("offers Try again whether or not a fallback model is configured", () => {
     const bothAsked = windowStatus({
       providerPauseUntil: Date.now() + 60_000,
       providerPauseFallbackConfigured: true,
     });
     expect(bothAsked?.action).toEqual({ id: "retry", label: "Try again" });
-    // An existing fallback action is kept, not replaced.
     const noFallback = windowStatus({
       providerPauseUntil: Date.now() + 60_000,
       providerPauseFallbackConfigured: false,
     });
-    expect(noFallback?.action).toEqual({ id: "fallback", label: "Set a fallback" });
+    expect(noFallback?.action).toEqual({ id: "retry", label: "Try again" });
   });
 
   it("offers Check with AI again after a check that failed", async () => {

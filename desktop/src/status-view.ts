@@ -59,11 +59,9 @@ export function windowStatus(view: ProblemView, nowMs: number = Date.now()): Sta
   if (!problem) return null;
   const model = statusLineFor(problem, nowMs);
   if (!model) return null;
-  // The shared pause line carries no action (or only "Set a fallback"), but
-  // on the Mac the existing status_retry action already lifts the pause and
-  // sends a real request. Offer it here, in the native glue only, whenever
-  // the pause line would otherwise leave the person nowhere to press.
-  return problem.kind === "paused" && model.action === null
+  // Keep the fallback guidance in the explanation and let a person retry
+  // a paused model from the one action in the Mac status line.
+  return problem.kind === "paused"
     ? { ...model, action: { id: "retry", label: "Try again" } }
     : model;
 }
