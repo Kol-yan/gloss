@@ -193,9 +193,12 @@ export function providerAccessForLearner(
 export function liveDictationSelection(
   learnerId: string,
   db: DatabaseSync = getDb(),
+  speechRoute: "primary" | "fallback" = "primary",
 ): LiveDictationSelection | null {
   if (fundingSource(learnerId, db) !== "byok" || !hasSavedModelPreferences(learnerId, db)) return null;
-  const choice = readModelPreferences(learnerId, db).tasks.dictation.primary;
+  const { primary, fallback } = readModelPreferences(learnerId, db).tasks.dictation;
+  const choice = speechRoute === "primary" ? primary : distinctSpeechFallback(primary, fallback);
+  if (!choice) return null;
   if (choice.provider !== "meta" && choice.provider !== "soniox" && choice.provider !== "vercel" && choice.provider !== "elevenlabs") return null;
 
   const provider = getProviderDescriptor(choice.provider);

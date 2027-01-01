@@ -240,11 +240,11 @@ export async function startSpeechStream(
   if (learnerFunding === "hosted" && !config.meta.apiKey && !config.modelMock) throw new AiDisabledError();
   if (!isAiEnabled({ db, config })) throw new AiDisabledError();
 
-  const selection: SpeechStreamProviderSelection = learnerFunding === "hosted"
-    ? { provider: "meta", model: SPEECH_STREAM_MODEL, credential: config.meta.apiKey ?? "" }
-    : liveDictationSelection(learner.id, db) ?? (() => {
-      throw new SpeechStreamHttpError("batch_transcription_required", 409);
-    })();
+  const selection = learnerFunding === "hosted"
+    ? input.speechRoute === "fallback" ? null
+      : { provider: "meta" as const, model: SPEECH_STREAM_MODEL, credential: config.meta.apiKey ?? "" }
+    : liveDictationSelection(learner.id, db, input.speechRoute);
+  if (!selection) throw new SpeechStreamHttpError("batch_transcription_required", 409);
 
   const maxDurationSeconds = input.maxDurationSeconds;
   if (!reserveRegistrySlot(registry)) throw new SpeechStreamHttpError("rate_limited", 429);

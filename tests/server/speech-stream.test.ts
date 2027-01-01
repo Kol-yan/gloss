@@ -737,6 +737,60 @@ describe("realtime speech stream bridge", () => {
     ]);
   });
 
+  // Hosted pacing stays explicitly covered by the over-paced test above; the
+  // first test below is the BYOK contrast. All calls go through the real
+  // routes + test runtime mock.
+
+  it("opens the saved live fallback when the start asks for the fallback route", async () => {
+    const byok = createByokSession({ db: db() });
+    session.cookie = byok.sessionToken;
+    await saveLivePrimaryAndFallback(byok.learner.id);
+
+    // The replay of a saved recording chooses the fallback explicitly; the
+    // default start (next test) still picks the primary. An automatic fallback
+    // when the primary refuses to open is deliberately not asserted here.
+    const response = await start({ ...startInput(), speechRoute: "fallback" });
+    expect(response.status).toBe(201);
+    const { sessionId } = await response.json();
+    expect(liveProviderCalls).toHaveLength(1);
+    expect(liveProviderCalls[0]!.selection).toMatchObject({
+      provider: "vercel",
+      model: "microsoft/mai-transcribe-2-streaming",
+    });
+    expect((await sendAudio(sessionId, 0, new Uint8Array(1024))).status).toBe(202);
+  });
+
+  it("opens the primary model when the start does not name a route", async () => {
+    const byok = createByokSession({ db: db() });
+    session.cookie = byok.sessionToken;
+    await saveLivePrimaryAndFallback(byok.learner.id);
+
+    const response = await start();
+    expect(response.status).toBe(201);
+    expect(liveProviderCalls).toHaveLength(1);
+    expect(liveProviderCalls[0]!.selection).toMatchObject({ provider: "soniox", model: "stt-rt-v6" });
+  });
+
+  it("refuses the fallback route when the saved fallback is not a live model", async () => {
+    // A batch-only fallback cannot open a live stream: the existing
+    // batch_transcription_required refusal is the contract.
+    const byok = createByokSession({ db: db() });
+    session.cookie = byok.sessionToken;
+    const { saveProviderKey } = await import("@/server/models/key-store");
+    saveProviderKey(byok.learner.id, "soniox", "soniox-batch-fallback-credential-123456789", {}, { db: db() });
+    const preferences = defaultModelPreferences();
+    preferences.tasks.dictation = {
+      primary: { provider: "soniox", model: "stt-rt-v6" },
+      fallback: { provider: "groq", model: "whisper-large-v3-turbo" },
+    };
+    saveModelPreferences(byok.learner.id, preferences, { db: db() });
+
+    const response = await start({ ...startInput(), speechRoute: "fallback" });
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ code: "batch_transcription_required" });
+    expect(liveProviderCalls).toHaveLength(0);
+  });
+
   it("extends by one 10-second reservation before sending audio beyond the first block", async () => {
     const { learner } = login();
     const response = await start(startInput({ maxDurationSeconds: 1800 }));

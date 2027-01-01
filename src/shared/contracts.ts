@@ -435,6 +435,7 @@ export const SpeechStreamStartRequest = z.object({
   recordingId: z.string().min(1).max(128).regex(/^[A-Za-z0-9._:-]+$/),
   audioEncoding: SpeechStreamAudioEncoding,
   maxDurationSeconds: SpeechStreamDuration,
+  speechRoute: z.literal("fallback").optional(),
 }).strict();
 export type SpeechStreamStartRequest = z.infer<typeof SpeechStreamStartRequest>;
 
