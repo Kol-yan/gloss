@@ -107,7 +107,12 @@ for (const [name, viewport] of [
     // Underlines of the field before stay; the input gets none of its own.
     await page.clock.fastForward(1_500);
     const search = (await page.locator("#search").boundingBox())!;
-    for (const line of await lines.all()) expect(apart(search, (await line.boundingBox())!)).toBe(true);
+    // Read at once: the field before gets its last answer about now.
+    const drawn = await lines.evaluateAll((all) => all.map((line) => {
+      const { x, y, width, height } = line.getBoundingClientRect();
+      return { x, y, width, height };
+    }));
+    for (const line of drawn) expect(apart(search, line)).toBe(true);
     await shoot(page, `extension-search-input-${name}`);
   });
 }
