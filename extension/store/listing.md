@@ -24,6 +24,8 @@ Checks English spelling, grammar and punctuation as you type. AI suggestions and
 ```text
 gloss checks your English while you write on the web. Type an email, a comment or a chat message and pause: mistakes in spelling, grammar and punctuation get a red underline. Point at one to see the fix, then click the fix to accept it, or choose Dismiss.
 
+After you install gloss, it asks you to turn on checks. Until you do, it reads nothing on any page.
+
 These checks run inside your browser. They need no account, no key and no other app, and they don't send your text anywhere.
 
 MORE WITH GLOSS FOR MAC

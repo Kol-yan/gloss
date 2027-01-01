@@ -30,7 +30,7 @@ Sets one alarm for the end of a pause in AI checks, for example after the AI pro
 ## contextMenus
 
 ```text
-Adds two items to the right-click menu for selected text. "Add to My words" saves the selected word or short phrase to the user's word list in gloss for Mac. "Check with gloss" opens the selected text in the editor of gloss for Mac, or at the address the user entered under Advanced. Nothing happens until the user clicks an item. Without the app, both items say that they work with it.
+Adds two items to the right-click menu for selected text. "Add to My words" saves the selected word or short phrase to the user's word list in gloss for Mac. "Check with gloss" opens the selected text in the editor of gloss for Mac, or at the address the user entered under Advanced. Nothing happens until the user clicks an item, and before the user has turned on checks both items only open the consent page. Without the app, both items say that they work with it.
 ```
 
 ## nativeMessaging
@@ -42,13 +42,13 @@ Connects the extension to the user's own gloss for Mac app (host name li.gloss.d
 ## scripting
 
 ```text
-Starts the extension's own packaged content scripts in tabs that were already open when the extension was installed or updated. Without it, those tabs would have no writing checks until the user reloads them. Only files from the package are used. No code is built from strings or downloaded.
+Starts the extension's own packaged content scripts in tabs that were already open when the user turns on checks after installing, or when the extension is updated. Without it, those tabs would have no writing checks until the user reloads them. Only files from the package are used. No code is built from strings or downloaded.
 ```
 
 ## storage
 
 ```text
-Keeps the extension's settings on this device: whether checks are on, the sites where the user turned them off or paused them, the user's dictionary of words not to mark, light or dark appearance, the optional server address under Advanced, and coded marks of dismissed suggestions so they stay dismissed. Page text and typed text are not stored. If gloss for Mac is installed, the dictionary is one list with that app on the same computer.
+Keeps the extension's settings on this device: whether checks are on, whether the first question was shown, the sites where the user turned them off or paused them, the user's dictionary of words not to mark, light or dark appearance, the optional server address under Advanced, and coded marks of dismissed suggestions so they stay dismissed. Page text and typed text are not stored. If gloss for Mac is installed, the dictionary is one list with that app on the same computer.
 ```
 
 ## Host permissions (`http://*/*`, `https://*/*`)
@@ -80,11 +80,11 @@ localhost-specific needs to be removed from it.
 Answer: **No, I am not using remote code.**
 
 ```text
-All JavaScript the extension runs is in the package: the service worker (background.js and its ES module imports), the content scripts listed in the manifest, and the popup and options pages, which load only their own packaged scripts. The extension does not load scripts from any server, does not use eval or new Function, and does not inject code into pages from strings. The gloss server returns JSON data only (suggestions, word lists, account status), which the extension validates and renders as text.
+All JavaScript the extension runs is in the package: the service worker (background.js and its ES module imports), the content scripts listed in the manifest, and the popup, options and consent pages, which load only their own packaged scripts. The extension does not load scripts from any server, does not use eval or new Function, and does not inject code into pages from strings. The gloss server returns JSON data only (suggestions, word lists, account status), which the extension validates and renders as text.
 ```
 
 ## Notes for the reviewer (Test instructions)
 
 ```text
-No account is needed. On any page with a text box, type "He go to school every day." and pause: "go" is underlined. Point at it and click the fix. This works on every system without other software. AI suggestions and My words need the free gloss for Mac app (Apple silicon, macOS 13.5 or later, https://gloss.li/install). Without it, these features say that they work with the app.
+No account is needed. After installation, choose Turn on checks on the page that opens; until then the extension reads nothing. If that page was closed, the toolbar menu has the same button. On any page with a text box, type "He go to school every day." and pause: "go" is underlined. Point at it and click the fix. This works on every system without other software. AI suggestions and My words need the free gloss for Mac app (Apple silicon, macOS 13.5 or later, https://gloss.li/install). Without it, these features say that they work with the app.
 ```

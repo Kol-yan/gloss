@@ -36,6 +36,18 @@ describe("store texts", () => {
     expect(permissions).toContain(`macOS ${MACOS_MINIMUM} or later`);
   });
 
+  it("tell the reviewer about the question after the installation, in the words of its buttons", () => {
+    const page = read("extension/consent.html");
+    for (const button of ["Turn on checks", "Not now"]) {
+      expect(page).toContain(`>${button}</button>`);
+      expect(flat("extension/store/data-disclosure.md")).toContain(`**${button}**`);
+    }
+    expect(read("extension/popup.html")).toContain(">Turn on checks</button>");
+    expect(permissions).toContain("After installation, choose Turn on checks on the page that opens");
+    // Firefox asks by itself, so its reviewer never sees the page.
+    expect(flat("extension/store/firefox.md")).not.toContain("choose Turn on checks");
+  });
+
   it("repeat the summary of the manifest and its length", () => {
     expect(listing).toContain(manifest.description);
     expect(listing).toContain(`${manifest.description.length} characters.`);

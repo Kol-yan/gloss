@@ -74,7 +74,7 @@ number of its version.
 
 ```text
 TESTING WITHOUT OTHER SOFTWARE
-No account is needed. On any page with a text box, type "He go to school every day." and pause: "go" is underlined. Point at it and click the fix. This check runs inside the extension.
+No account is needed. Checks are on after the installation, because the installation window of Firefox asks for consent to the data. On any page with a text box, type "He go to school every day." and pause: "go" is underlined. Point at it and click the fix. This check runs inside the extension.
 
 GLOSS FOR MAC
 AI suggestions, "Add to My words" and "Highlight My words" need the free gloss for Mac app (Apple silicon, macOS 13.5 or later, https://gloss.li/install). Without it, these features say that they work with the app. AI suggestions also need the user's own AI provider key or a local model.

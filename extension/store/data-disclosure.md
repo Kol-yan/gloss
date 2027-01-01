@@ -8,6 +8,21 @@ app the text stays in the browser: only the extension's own checks work, and
 **Add to My words** says that it needs the app. On a Mac the extension asks
 `http://127.0.0.1:47931` whether the app is running; the request holds no text.
 
+## Consent
+
+After installation the Chrome package opens its own page, `consent.html`. It says
+what the extension reads and what goes to gloss for Mac, and asks: **Turn on
+checks** or **Not now**. Before **Turn on checks** the extension reads no field,
+adds nothing to a page and sends no text. It looks for the app only while its
+settings page is open, to show whether the app is connected. **Not now**
+and a closed page leave checks off; the page does not open again by itself, and
+the toolbar menu has the same button. **Add to My words** and **Check with gloss**
+lead to the page. The answer and the switch **Check my writing on all sites** are
+one stored value. A copy that already worked before this page existed keeps its
+switch after an update.
+
+Firefox asks in its own installation window, so there the page does not open.
+
 ## What the extension does with data
 
 | Data | When | Where it goes | Kept by the extension |
@@ -19,7 +34,7 @@ app the text stays in the browser: only the extension's own checks work, and
 | Account and connection status | When a content frame, popup, or settings page requests status | `GET /api/me` on the configured gloss server | Identity is held in service worker memory for the current work |
 | Extension version and browser family | With every request to the server, in `X-Gloss-Client`, for example `extension/0.1.0-alpha.1 (chrome)`. In Firefox only with the optional consent to technical data; without it the header is `extension` | The configured gloss server. It stores only the word `extension` with a check | Not stored |
 | Whether gloss for Mac is running | On a Mac, when the app could not be reached another way | `GET http://127.0.0.1:47931/` on this computer, without any text | Service worker memory |
-| All settings below, when the person moves from a copy installed by hand to the one from the Chrome Web Store | Once, while both copies are installed | From the old copy to the new one, inside the browser | The new copy keeps them; the old one removes itself |
+| All settings below, when the person moves from a copy installed by hand to the one from the Chrome Web Store | Once, while both copies are installed and after **Turn on checks** in the new one | From the old copy to the new one, inside the browser | The new copy keeps them; the old one removes itself |
 | Server version | When connecting, at most once a minute | `GET /api/meta` on the configured gloss server | Service worker memory |
 | That this browser's text fields are checked by the extension | While the browser switch is on and gloss for Mac is installed | The gloss for Mac app on this computer, over native messaging. No page address or text | Not stored |
 | Address and session of the engine in gloss for Mac | When connecting | From the app to the extension, over native messaging | Service worker memory |
@@ -88,6 +103,7 @@ Privacy policy URL: `https://gloss.li/privacy`
 |---|---|
 | Field eligibility and credential exclusions | `content/field-policy.js`, `content/field-registry.js` |
 | Local-only Harper checks and failure handling | `content/writing-controller.js`, `writing-local-checker.js`, `packaging/harper-checker.ts` |
+| Consent before anything is read | `consent.html`, `consent.js`, `background.js` (`settleConsent`), `lib/settings.mjs` (`consentGiven`) |
 | Connection to gloss for Mac | `lib/native-link.mjs`, `lib/open-settings.mjs` |
 | Moving to the store copy | `lib/handover.mjs` |
 | Changed sentences, AI, and Learning request timing | `content/writing-controller.js` |
