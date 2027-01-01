@@ -17,10 +17,10 @@ mod conversion;
 use conversion::FRAME_SAMPLES;
 pub use conversion::{Pcm16Frame, StreamingPcm16Converter};
 
-// 30 seconds of 20 ms frames: the microphone opens at key down and its
-// frames wait here while the stream connects.
-const STREAM_QUEUE_FRAMES: usize = 1500;
 const STREAM_MAX_SECONDS: u64 = 30 * 60;
+// A 20 ms frame for the full 30 minute capture limit, so a slow connection
+// cannot fail a recording merely because startup took more than 30 seconds.
+const STREAM_QUEUE_FRAMES: usize = STREAM_MAX_SECONDS as usize * 50;
 const SILENCE_LIMIT: Duration = Duration::from_secs(120);
 const STREAM_WATCH_INTERVAL: Duration = Duration::from_millis(250);
 const VOICE_LEVEL_THRESHOLD: f32 = 0.01;
@@ -181,11 +181,8 @@ impl StreamingRecorder {
     }
 
     pub fn recv_timeout(&mut self, timeout: Duration) -> Result<StreamRead, AudioError> {
-        if let Some(error) = self.capture_error() {
-            return Err(error);
-        }
         match self.frames.recv_timeout(timeout) {
-            Ok(frame) => self.capture_error().map_or(Ok(StreamRead::Frame(frame)), Err),
+            Ok(frame) => Ok(StreamRead::Frame(frame)),
             Err(RecvTimeoutError::Timeout) => self.capture_error().map_or(Ok(StreamRead::Timeout), Err),
             Err(RecvTimeoutError::Disconnected) => {
                 self.join_worker();
@@ -560,6 +557,29 @@ mod stream_tests {
 
         let mut reader = reader(receiver, error, Arc::new(AtomicU8::new(1)));
         assert_eq!(reader.recv_timeout(Duration::ZERO), Err(AudioError::QueueOverflow));
+    }
+
+    #[test]
+    fn captured_frames_are_drained_before_a_device_error_is_returned() {
+        let (sender, receiver) = mpsc::sync_channel(2);
+        sender.try_send(frame(7)).unwrap();
+        drop(sender);
+        let mut reader = reader(receiver, Arc::new(AtomicU8::new(1)), Arc::new(AtomicU8::new(1)));
+
+        assert!(matches!(reader.recv_timeout(Duration::ZERO), Ok(StreamRead::Frame(frame)) if frame.samples[0] == 7));
+        assert_eq!(reader.recv_timeout(Duration::ZERO), Err(AudioError::DeviceError));
+    }
+
+    #[test]
+    fn queue_keeps_audio_beyond_the_old_thirty_second_limit() {
+        let (sender, _receiver) = mpsc::sync_channel(STREAM_QUEUE_FRAMES);
+        let (stop, _stop_rx) = mpsc::channel();
+        let error = Arc::new(AtomicU8::new(0));
+
+        for index in 0..=1500 {
+            assert!(enqueue_frame(frame(index as i16), &sender, &error, &stop));
+        }
+        assert_eq!(error.load(Ordering::Acquire), 0);
     }
 
     #[test]
