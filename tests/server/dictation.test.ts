@@ -197,6 +197,47 @@ describe("parseCleanup", () => {
 });
 
 describe("final dictation cleanup routing", () => {
+  it.each(["openai/gpt-oss-120b", "meta/muse-spark-1.3"])("cleans a long transcript in ordered chunks within the %s request budget", async (model) => {
+    const { learner } = login();
+    const transcript = Array.from({ length: 240 }, (_, index) =>
+      `We keep sentence ${index} intact in this note.`).join(" ");
+    const chunks: string[] = [];
+    fetchMock.mockImplementation(async (_input, init) => {
+      const body = JSON.parse(String(init?.body));
+      const user = body.messages[1].content as string;
+      const match = /Transcript:\n<<<\n([\s\S]*?)\n>>>/u.exec(user);
+      if (!match) throw new Error("The cleanup request did not include its transcript.");
+      chunks.push(match[1]);
+      return chatReply({ text: match[1] });
+    });
+
+    const cleaned = await cleanDictationFinal(
+      learner.id,
+      transcript,
+      { provider: "meta" },
+      { config: loadConfig({ ...ENV, OPENROUTER_FAST_MODEL: model }), db: db(), now: new Date(), requestId: "long-dictation" },
+    );
+
+    expect(chunks.length).toBeGreaterThan(1);
+    expect(chunks.every((chunk) => chunk.length <= 3000)).toBe(true);
+    expect(cleaned).toBe(transcript);
+  });
+
+  it("holds a secret back when it crosses a cleanup chunk boundary", async () => {
+    const { learner } = login();
+    const transcript = `${"a".repeat(2990)} 4111 1111 1111 1111`;
+
+    const cleaned = await cleanDictationFinal(
+      learner.id,
+      transcript,
+      { provider: "meta" },
+      { config: loadConfig({ ...ENV, OPENROUTER_FAST_MODEL: "openai/gpt-oss-120b" }), db: db(), now: new Date(), requestId: "boundary-card" },
+    );
+
+    expect(cleaned).toBeNull();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it("runs cleanup on the selected Writing model for hosted access", async () => {
     const { learner } = login();
     const config = loadConfig({ ...ENV, OPENROUTER_FAST_MODEL: "openai/gpt-oss-120b" });
