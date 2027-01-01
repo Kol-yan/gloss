@@ -64,6 +64,7 @@ enum Event {
         suggestions: Vec<Suggestion>,
         projection: Box<CheckProjection>,
     },
+    ForgetDismissals,
     CheckReset {
         generation: u64,
     },
@@ -154,6 +155,7 @@ impl Event {
             Self::Notice(_, notice, _) => notice.notification_name(),
             Self::Scrolled => "scroll-wheel",
             Self::CheckProjection { .. } => "check-projection",
+            Self::ForgetDismissals => "forget-dismissals",
             Self::CheckReset { .. } => "check-reset",
             Self::RetryCheck { .. } => "check-retry",
             Self::LocalCheckReported(_) => "local-check-report",
@@ -1186,8 +1188,10 @@ impl EventVerdict {
 /// Security transitions and Stop never do (the transition path clears and
 /// only re-reads after an unlock); pointer motion and scrolling read nothing.
 fn handle_needs_gate(event: &Event) -> bool {
-    !matches!(event, Event::SecurityTransition { .. } | Event::CheckReset { .. } | Event::Stop)
-        && event.needs_privacy_check()
+    !matches!(
+        event,
+        Event::SecurityTransition { .. } | Event::CheckReset { .. } | Event::ForgetDismissals | Event::Stop
+    ) && event.needs_privacy_check()
 }
 
 /// Whether the timer guard after handling an event must ask the gate: only
@@ -1802,7 +1806,7 @@ impl Reader {
     /// the surface is allowed again.
     fn security_clear(&mut self) {
         self.close_compact(CompactHideReason::Privacy);
-        self.forget_app(CompactHideReason::Privacy);
+        self.clear_app(CompactHideReason::Privacy);
         self.second_probe = None;
         self.suggestions.clear();
         self.projection = None;
@@ -1810,10 +1814,9 @@ impl Reader {
         self.layout = Layout::default();
         self.cards = CardView::default();
         // Hard privacy boundary (lock, secure prompt, denied surface):
-        // no sentence text, answer, dismissal or in-flight request
-        // survives; late worker responses are fenced by the generation.
-        lock(&MODEL).invalidate();
-        self.dismissals = Dismissals::default();
+        // no sentence text, answer, undo or in-flight request survives.
+        // Local dismissal keys carry no text and keep the person's decision.
+        self.last_decision = None;
         with_watcher(|watcher| *watcher = Watcher::default());
         self.privacy_retry.blocked(Instant::now());
         self.ownership_retry = PrivacyRetry::default();
@@ -1969,6 +1972,7 @@ impl Reader {
             } => {
                 self.project_check(token, generation, sequence, &text, local_suggestions, suggestions, *projection);
             }
+            Event::ForgetDismissals => self.dismissals = Dismissals::default(),
             Event::CheckReset { generation } => {
                 if lock(&MODEL).generation() == generation {
                     if let Some(app) = self.app() {
@@ -5474,12 +5478,16 @@ impl Reader {
     /// responses fenced, on top of the ordinary field clear; ordinary field
     /// focus and clears keep memory.
     fn forget_app(&mut self, reason: CompactHideReason) {
+        self.dismissals = Dismissals::default();
+        self.clear_app(reason);
+    }
+
+    fn clear_app(&mut self, reason: CompactHideReason) {
         self.clear_current_field(reason);
         lock(&MODEL).invalidate();
         if let Some(app) = self.app() {
             emit_check_reset(&app, lock(&MODEL).generation());
         }
-        self.dismissals = Dismissals::default();
         if let Some((_, old)) = self.observed.take()
             && let Some(app) = self.app()
         {
@@ -5709,6 +5717,7 @@ pub fn forget_cloud_work(app: &AppHandle) {
         model.generation()
     };
     emit_check_reset(app, generation);
+    send(Event::ForgetDismissals);
     crate::check::clear_forgotten_result(app, &state);
 }
 
@@ -8745,6 +8754,20 @@ mod reader_key_window_tests {
         fix.reader.test_own_key = Some(false);
         run_timers(&mut fix, &field, start + Duration::from_millis(300), Duration::from_secs(1));
         assert_eq!(fix.reader.test_local_requests.len(), 1, "the same text is checked without another edit");
+    }
+
+    #[test]
+    fn a_screen_lock_keeps_only_the_local_dismissal_keys() {
+        let mut fix = Fixture::open_compact_session();
+        let raw = fix.reader.field.as_ref().expect("source field").value.clone();
+        let suggestion = fix.reader.suggestions[0].clone();
+        assert!(fix.reader.dismiss_card(0));
+        assert!(fix.reader.dismissals.is_dismissed(&raw, &suggestion));
+        fix.reader.security_transition(true);
+        assert!(fix.reader.field.is_none());
+        assert!(fix.reader.suggestions.is_empty());
+        assert_ne!(lock(&MODEL).generation(), fix.generation);
+        assert!(fix.reader.dismissals.keep(&raw, vec![suggestion]).is_empty());
     }
 
     /// The warmup contract on the production probe path: a saved A for
