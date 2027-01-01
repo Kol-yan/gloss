@@ -59,6 +59,34 @@ describe("AI underlines stay", () => {
     });
   }
 
+  it("when the look for decisions made elsewhere gets no answer, and that look goes on", async () => {
+    let away = false;
+    const h = harness({ identity: home, geometryRects: true, handler: (message) => {
+      if (message.type === "check-memory.watch") return away ? { ok: false, error: "unavailable" } : { ok: true };
+      return message.type === "check" && !message.memoryOnly ? withFix(message, home) : undefined;
+    } });
+    const input = h.field("");
+    await h.flush();
+    h.change(input, "She go home yesterday.");
+    await h.advance(3_000);
+    const listed = () => h.panel.model?.compactItems.map((item: Message) => item.suggestion.replacement);
+    expect(listed()).toEqual(["went"]);
+    const looks = () => h.messages.filter((message) => message.type === "check-memory.watch").length;
+    away = true;
+    h.context.document.hidden = true;
+    h.fireDocument("visibilitychange");
+    h.context.document.hidden = false;
+    h.fireDocument("visibilitychange");
+    h.focus(input);
+    for (let second = 0; second < 20; second += 1) await h.advance(1_000);
+    expect(listed()).toEqual(["went"]);
+    const before = looks();
+    expect(before).toBeGreaterThan(0);
+    away = false;
+    for (let second = 0; second < 10; second += 1) await h.advance(1_000);
+    expect(looks()).toBeGreaterThan(before);
+  });
+
   it("when the app on this computer comes back at another address", async () => {
     const { h, input, shown, paid, online, offline } = await checked({ epoch: 3 });
     offline("app_closed");

@@ -89,7 +89,15 @@
         return;
       }
       if (stopped || !active) return;
-      if (!reply || reply.ok === false) { gone(); return; }
+      if (!contextValid()) { gone(); return; }
+      // gloss did not answer. The fixes are still right for this text, so they
+      // stay, and the next look comes at the usual pace.
+      if (!reply || reply.ok === false) {
+        repeatBase = null;
+        scheduledReadAt = null;
+        scheduleAt(now() + READ_MS);
+        return;
+      }
       if (Number.isSafeInteger(reply.nextReadAt)) lastNextReadAt = reply.nextReadAt;
       const hasKeys = Array.isArray(reply.keys) && reply.keys.length > 0;
       if (!watchdog) {
