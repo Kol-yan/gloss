@@ -74,14 +74,15 @@ describe("POST /api/speech/dictate", () => {
     expect(JSON.stringify(db().prepare("SELECT * FROM evidence_events").all())).not.toContain(spoken);
   });
 
-  it("returns the raw transcript when the clean-up adds a word that was not spoken", async () => {
+  it("returns the model cleanup even when it changes the transcript wording", async () => {
     login();
     fetchMock.mockResolvedValueOnce(asrReply(spoken));
     fetchMock.mockResolvedValueOnce(chatReply({ text: "So we need to move the meeting to next Friday." }));
 
     const body = DictationResponse.parse(await (await upload(makeWav({ seconds: 2 }))).json());
 
-    expect(body).toMatchObject({ text: spoken, rawText: spoken, cleaned: false, unedited: true });
+    expect(body).toMatchObject({ text: "So we need to move the meeting to next Friday.", rawText: spoken, cleaned: true });
+    expect(body.unedited).toBeUndefined();
   });
 
   it("says nothing about editing when editing is switched off", async () => {
@@ -140,55 +141,52 @@ describe("parseCleanup", () => {
     expect(parseCleanup('{"text":"We met on Monday."}', "uh we met on monday")).toBe("We met on Monday.");
   });
 
-  it("rejects removed negation, reordered names, changed numbers or names, and malformed output", () => {
-    expect(parseCleanup('{"text":"We did not meet."}', "we met")).toBeNull();
-    expect(parseCleanup('{"text":"We met twice."}', "we met")).toBeNull();
-    expect(parseCleanup('{"text":"We met met."}', "we met")).toBeNull();
-    expect(parseCleanup('{"text":"Do ship today."}', "do not ship today")).toBeNull();
-    expect(parseCleanup('{"text":"Bob told Alice."}', "Alice told Bob")).toBeNull();
-    expect(parseCleanup('{"text":"Call Alice in room 241."}', "call Alice in room 214")).toBeNull();
-    expect(parseCleanup('{"text":"Call Carol."}', "call Alice")).toBeNull();
-    expect(parseCleanup('{"text":"We lost 5 2 today."}', "We lost -5.2% today")).toBeNull();
-    expect(parseCleanup('{"text":"Send 1,200.50 for 1/2."}', "Send $1,200.50 for 1/2")).toBeNull();
-    expect(parseCleanup('{"text":"The us office opens."}', "The US office opens")).toBeNull();
+  it("does not compare edited facts and still rejects malformed or empty output", () => {
+    expect(parseCleanup('{"text":"We did not meet."}', "we met")).toBe("We did not meet.");
+    expect(parseCleanup('{"text":"Bob told Alice."}', "Alice told Bob")).toBe("Bob told Alice.");
+    expect(parseCleanup('{"text":"Call Alice in room 241."}', "call Alice in room 214"))
+      .toBe("Call Alice in room 241.");
+    expect(parseCleanup('{"text":"The us office opens."}', "The US office opens")).toBe("The us office opens.");
     expect(parseCleanup('{"text":"  "}', "we met")).toBeNull();
+    expect(parseCleanup('{"text":"..."}', "we met")).toBeNull();
     expect(parseCleanup("We met.", "we met")).toBeNull();
   });
 
-  it("removes only immediate repeated words or phrases", () => {
+  it("accepts cleanup of repeated words or phrases", () => {
     expect(parseCleanup('{"text":"I need to go now."}', "I need to I need to go now")).toBe("I need to go now.");
-    expect(parseCleanup('{"text":"Alice told Bob."}', "Alice told Alice told Bob")).toBeNull();
+    expect(parseCleanup('{"text":"Alice told Bob."}', "Alice told Alice told Bob")).toBe("Alice told Bob.");
     expect(parseCleanup('{"text":"Can you send me the link again, please?"}',
       "can you um can you send me the link again please")).toBe("Can you send me the link again, please?");
-    expect(parseCleanup('{"text":"Alice told Bob."}', "Alice told um Alice told Bob")).toBeNull();
-    expect(parseCleanup('{"text":"Do not ship today."}', "Do not um do not ship today")).toBeNull();
+    expect(parseCleanup('{"text":"Alice told Bob."}', "Alice told um Alice told Bob")).toBe("Alice told Bob.");
+    expect(parseCleanup('{"text":"Do not ship today."}', "Do not um do not ship today")).toBe("Do not ship today.");
     expect(parseCleanup(
       '{"text":"Tell him that I don\'t agree with the new plan."}',
       "tell him that i don't i don't agree with the new plan",
-    )).toBeNull();
-    expect(parseCleanup('{"text":"I do not agree."}', "I do not not agree")).toBeNull();
+    )).toBe("Tell him that I don't agree with the new plan.");
+    expect(parseCleanup('{"text":"I do not agree."}', "I do not not agree")).toBe("I do not agree.");
     expect(parseCleanup('{"text":"We met on Monday at 9:30."}', "uh we met on monday at 9:30")).toBe("We met on Monday at 9:30.");
-    expect(parseCleanup('{"text":"I know."}', "I know. um I know")).toBeNull();
+    expect(parseCleanup('{"text":"I know."}', "I know. um I know")).toBe("I know.");
   });
 
-  it("rejects ambiguous discourse-word and restart deletions", () => {
+  it("accepts cleanup of discourse words and false starts", () => {
     expect(parseCleanup(
       '{"text":"So the main problem is that the server is too slow in the evening."}',
       "so like the main problem is that er the server is too slow in the evening",
-    )).toBeNull();
+    )).toBe("So the main problem is that the server is too slow in the evening.");
     expect(parseCleanup(
       '{"text":"The thing is, we don\'t have enough time for testing."}',
       "you know the thing is we don't have enough time for testing",
-    )).toBeNull();
+    )).toBe("The thing is, we don't have enough time for testing.");
     expect(parseCleanup(
       '{"text":"I was really surprised because nobody told me about it."}',
       "i was like really surprised because nobody told me about it",
-    )).toBeNull();
+    )).toBe("I was really surprised because nobody told me about it.");
     expect(parseCleanup(
       '{"text":"I need to book a table for six people for Friday evening."}',
       "i want to i need to book a table for six people for friday evening",
-    )).toBeNull();
-    expect(parseCleanup('{"text":"The kids slept twelve hours."}', "the kids slept like uh twelve hours")).toBeNull();
+    )).toBe("I need to book a table for six people for Friday evening.");
+    expect(parseCleanup('{"text":"The kids slept twelve hours."}', "the kids slept like uh twelve hours"))
+      .toBe("The kids slept twelve hours.");
     expect(parseCleanup(
       '{"text":"The kids slept like twelve hours."}',
       "the kids slept like uh twelve hours",

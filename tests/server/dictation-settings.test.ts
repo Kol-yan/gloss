@@ -245,28 +245,29 @@ describe("dictation editing settings", () => {
     expect(payload.messages[0].content).toContain(text);
   });
 
-  it("uses the strict guard for a default mode and the basic guard for its saved prompt", async () => {
+  it("preserves the original language by default and honors a saved translation prompt", async () => {
     const { learner } = login();
-    const transcript = "she go to the office every day";
-    fetchMock.mockResolvedValueOnce(chatReply({ text: "She goes to the office every day." }));
+    const transcript = "\u043c\u0430\u0433\u0430\u0437\u0438\u043d \u043e\u0442\u043a\u0440\u043e\u0435\u0442\u0441\u044f \u0437\u0430\u0432\u0442\u0440\u0430";
+    const translation = "The shop opens tomorrow.";
+    fetchMock.mockResolvedValueOnce(chatReply({ text: translation }));
     expect(await cleanDictationFinal(learner.id, transcript, { provider: "meta" }, {
       db: db(), now: new Date(), config: getConfig(),
     })).toBeNull();
     const defaultMessages = JSON.parse(String(fetchMock.mock.calls[0][1].body)).messages;
     expect(defaultMessages[0].content).toContain("Keep the speaker's own wording");
 
-    const text = "Correct every grammar error in the transcript.";
+    const text = "Translate the transcript into English.";
     expect((await PUT(settings({ prompt: { id: "clean", text } }))).status).toBe(200);
-    fetchMock.mockResolvedValueOnce(chatReply({ text: "She goes to the office every day." }));
+    fetchMock.mockResolvedValueOnce(chatReply({ text: translation }));
     expect(await cleanDictationFinal(learner.id, transcript, { provider: "meta" }, {
       db: db(), now: new Date(), config: getConfig(),
-    })).toBe("She goes to the office every day.");
+    })).toBe(translation);
     const changedMessages = JSON.parse(String(fetchMock.mock.calls[1][1].body)).messages;
     expect(changedMessages[0].content).toContain(text);
 
     expect((await PUT(settings({ prompt: { id: "clean", text: "  \t " } }))).status).toBe(200);
     expect(storedPrompt(learner.id, "clean")).toBeUndefined();
-    fetchMock.mockResolvedValueOnce(chatReply({ text: "She goes to the office every day." }));
+    fetchMock.mockResolvedValueOnce(chatReply({ text: translation }));
     expect(await cleanDictationFinal(learner.id, transcript, { provider: "meta" }, {
       db: db(), now: new Date(), config: getConfig(),
     })).toBeNull();
