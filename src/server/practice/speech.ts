@@ -7,7 +7,8 @@ import { closeFailedCall, reserve, settle } from "../budget";
 import { getConfig, type AppConfig } from "../config";
 import { getDb, immediate } from "../db";
 import type { ServerDeps } from "../deps";
-import { ConflictError, InvalidRequestError, NotFoundError } from "../errors";
+import { InvalidRequestError } from "../errors";
+import { assertPracticeSpeechAttempt } from "./speech-attempt";
 import { newId } from "../ids";
 import { resolveProviderAccess, speechModel } from "../models/access";
 import { transcribeWithAccess } from "../models/dispatch";
@@ -31,18 +32,7 @@ export async function transcribeAttempt(
   const now = deps.now ?? new Date();
 
   // Ownership and state come first; nothing is paid for or sent before they pass.
-  const item = db.prepare(`SELECT i.ordinal, i.status, i.task_type, s.total, s.status AS session_status
-    FROM practice_session_items AS i
-    JOIN practice_sessions AS s ON s.id = i.session_id AND s.learner_id = i.learner_id
-    WHERE i.id = ? AND i.learner_id = ?`)
-    .get(attemptId, learner.id) as {
-      ordinal: number; status: string; task_type: string; total: number; session_status: string;
-    } | undefined;
-  if (!item) throw new NotFoundError();
-  if (item.task_type !== "use_in_sentence" || Number(item.ordinal) !== Number(item.total) - 1) {
-    throw new InvalidRequestError("Not the final own-sentence task");
-  }
-  if (item.status !== "issued" || item.session_status !== "ready") throw new ConflictError();
+  assertPracticeSpeechAttempt(db, learner.id, attemptId);
 
   let info;
   try {

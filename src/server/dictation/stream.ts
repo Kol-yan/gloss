@@ -25,6 +25,7 @@ import { newId } from "../ids";
 import { fundingSource, liveDictationSelection, providerAccessForLearner } from "../models/access";
 import { errorResponse } from "../http";
 import { cleanDictationFinal, editingFailed } from "./editing";
+import { assertPracticeSpeechAttempt } from "../practice/speech-attempt";
 import { saveDictationHistory } from "./history";
 import { readDictationEditing } from "./settings";
 import { isProviderKeyRejected } from "../models/speech-stream-provider";
@@ -100,6 +101,9 @@ interface StreamState {
   learnerId: string;
   textEpoch: number;
   cleanupAbort: AbortController | null;
+  // The practice exercise this stream answers, when it is not ordinary
+  // dictation. Practice finals skip cleanup, history and evidence.
+  practiceAttemptId: string | null;
   fundingSource: SpeechStreamFundingSource;
   provider: SpeechStreamProviderSelection["provider"];
   model: string;
@@ -239,6 +243,11 @@ export async function startSpeechStream(
   const learnerFunding = fundingSource(learner.id, db);
   if (learnerFunding === "hosted" && !config.meta.apiKey && !config.modelMock) throw new AiDisabledError();
   if (!isAiEnabled({ db, config })) throw new AiDisabledError();
+  // A practice answer is bound to its exercise before anything is reserved
+  // or sent, the same check the recorded upload makes.
+  if (input.practiceAttemptId) {
+    assertPracticeSpeechAttempt(db, learner.id, input.practiceAttemptId);
+  }
 
   const selection = learnerFunding === "hosted"
     ? input.speechRoute === "fallback" ? null
@@ -273,6 +282,7 @@ export async function startSpeechStream(
     learnerId: learner.id,
     textEpoch: capturedTextEpoch,
     cleanupAbort: null,
+    practiceAttemptId: input.practiceAttemptId ?? null,
     fundingSource: learnerFunding,
     provider: selection.provider,
     model: selection.model,
@@ -802,8 +812,11 @@ async function finishStream(state: StreamState, closedNormally: boolean): Promis
 async function emitFinalTranscript(state: StreamState): Promise<void> {
   if (state.pendingFinalText === null || state.status === "cancelled") return;
   const rawText = state.pendingFinalText;
+  // Deliver the original words even if the already authorized exercise
+  // changed while streaming. Answer submission checks the exercise state.
+  const practiceAttemptId = state.practiceAttemptId;
   let settings: DictationEditingResponse | undefined;
-  if (rawText && sessionStillActive(state)) {
+  if (rawText && practiceAttemptId === null && sessionStillActive(state)) {
     try {
       settings = readDictationEditing(state.learnerId, state.db);
     } catch {
@@ -874,7 +887,9 @@ async function emitFinalTranscript(state: StreamState): Promise<void> {
   };
   state.events = state.events.filter((item) => item.type !== "Partial");
   appendExistingEvent(state, finalEvent);
-  state.evidenceText = rawText;
+  // Practice delivers raw text only; with no evidence held, neither the
+  // counted-words decoration nor the deferred journal can credit it.
+  state.evidenceText = practiceAttemptId === null ? rawText : null;
   state.finalEventId = finalEvent.id;
   scheduleRetention(state);
 }
