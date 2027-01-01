@@ -6426,11 +6426,6 @@ pub fn badge_click(app: &AppHandle) {
         log::info!("[gloss] window-open-refused surface=compact reason=no-field");
         return;
     };
-    // Part of a long text cannot be corrected through the whole-field panel.
-    if field.slice.is_some() {
-        log::info!("[gloss] as-you-type: the panel does not open for part of a long text");
-        return;
-    }
     log::info!("[gloss] as-you-type: badge click dispatched reason=badge-click");
     if !send(Event::CardIntent(CardIntent::SeeMore)) {
         crate::check::open_field(app, field);
@@ -10640,6 +10635,39 @@ mod reader_key_window_tests {
         assert!(events::take_local_press().is_none());
         fix.reader.source_pressed(Some(100), Instant::now());
         assert!(!fix.reader.compact_open, "a fresh source press still closes it");
+    }
+
+    #[test]
+    fn badge_click_keeps_a_long_field_slice_on_the_compact_open_path() {
+        let source = include_str!("runtime.rs");
+        let start = source.find("pub fn badge_click(").expect("badge click entry point");
+        let rest = &source[start..];
+        let end = rest.find("\n/// Card intents from the card/compact webviews").expect("next entry point");
+        let body = &rest[..end];
+        assert!(!body.contains("field.slice.is_some()"), "badge click must not drop a long field slice");
+        assert!(body.contains("CardIntent::SeeMore"), "badge click must dispatch the compact open intent");
+    }
+
+    /// A sentence in a long field slice can still open the compact card.
+    #[test]
+    fn compact_card_opens_for_a_long_text_slice() {
+        let mut fix = Fixture::session(false);
+        let token = {
+            let field = fix.reader.field.as_mut().expect("the session has a field");
+            field.slice = Some(24_000);
+            field.token
+        };
+        *lock(&LAST_FIELD) = fix.reader.field.clone();
+        fix.reader.test_placement = Some(CompactPlacement {
+            badge: (10.0, 10.0, 64.0, 40.0),
+            caret: (10.0, 60.0, 400.0, 15.0),
+            screen: (0.0, 0.0, 1440.0, 900.0),
+        });
+
+        fix.reader.card_intent(CardIntent::SeeMore);
+
+        assert!(fix.reader.compact_open);
+        assert_eq!(fix.reader.compact_source_token, Some(token));
     }
 
     /// Compact already open, source still front, no key window: a captured
