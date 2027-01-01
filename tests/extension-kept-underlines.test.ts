@@ -151,7 +151,7 @@ describe("AI underlines stay", () => {
 
 describe("the background keeps answers and questions on their way", () => {
   it("when a site is turned off for somebody else's page", async () => {
-    const settings = readSettings({ appOrigin: home.origin });
+    const settings = readSettings({ appOrigin: home.origin, checksEnabled: true });
     let answer: (value: Message) => void = () => undefined;
     const router = createRouter({
       api: { check: vi.fn(() => new Promise<Message>((resolve) => { answer = resolve; })), me: vi.fn(async () => ({ ok: true, ...home })) },

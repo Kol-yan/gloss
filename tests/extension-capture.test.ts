@@ -173,7 +173,7 @@ describe("extension background wiring", () => {
 
   beforeEach(async () => {
     vi.resetModules();
-    get.mockReset().mockImplementation(async (defaults: Record<string, unknown>) => ({ ...defaults, appOrigin: "http://localhost:13320" }));
+    get.mockReset().mockImplementation(async (defaults: Record<string, unknown>) => ({ ...defaults, checksEnabled: true, appOrigin: "http://localhost:13320" }));
     createTab.mockReset().mockResolvedValue({});
     sendToTab.mockReset().mockResolvedValue({ ok: true });
     openOptions.mockReset().mockResolvedValue(undefined);
@@ -245,7 +245,7 @@ describe("extension background wiring", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  const noServer = () => get.mockImplementation(async (defaults: Record<string, unknown>) => ({ ...defaults }));
+  const noServer = () => get.mockImplementation(async (defaults: Record<string, unknown>) => ({ ...defaults, checksEnabled: true }));
 
   it("stays on the page and offers the Mac app when Check with gloss has nowhere to go", async () => {
     noServer();
@@ -327,7 +327,7 @@ describe("extension background wiring", () => {
     await vi.waitFor(() => expect(sendToTab).toHaveBeenCalledTimes(2));
     expect(sendToTab.mock.calls[1][1].toast.action).toBe("options");
 
-    get.mockImplementationOnce(async (defaults: Record<string, unknown>) => ({ ...defaults, appOrigin: "http://remote.example" }));
+    get.mockImplementation(async (defaults: Record<string, unknown>) => ({ ...defaults, checksEnabled: true, appOrigin: "http://remote.example" }));
     clicked({ menuItemId: ADD_MENU_ID, selectionText: "word" }, tab);
     await vi.waitFor(() => expect(sendToTab).toHaveBeenCalledTimes(4));
     expect(sendToTab.mock.calls[3][1].toast.text).toContain("address under Advanced");
@@ -360,7 +360,7 @@ describe("extension background wiring", () => {
 
   it("opens settings without navigating text when settings are invalid or unavailable", async () => {
     for (const failure of ["invalid", "unavailable"]) {
-      if (failure === "invalid") get.mockResolvedValue({ appOrigin: "http://remote.example" });
+      if (failure === "invalid") get.mockResolvedValue({ checksEnabled: true, appOrigin: "http://remote.example" });
       else get.mockRejectedValue(new Error("Storage unavailable"));
       clicked({ menuItemId: MENU_ID, selectionText: "A private sample" }, tab);
       await vi.waitFor(() => expect(openOptions).toHaveBeenCalledTimes(failure === "invalid" ? 1 : 2));

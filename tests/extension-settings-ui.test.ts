@@ -81,7 +81,7 @@ async function createOptionsHarness(initialSites: string[] = [], initialWords: s
     "#version", "#check-languages", "#languages-status",
   ];
   const elements = new Map(selectors.map((selector) => [selector, new OptionsElement()]));
-  let stored = { ...DEFAULT_SETTINGS, checksOffSites: initialSites };
+  let stored = { ...DEFAULT_SETTINGS, checksEnabled: true, checksOffSites: initialSites };
   let savedWords = [...initialWords];
   let languages = ["en"];
   const languageWrites: string[][] = [];
@@ -90,7 +90,7 @@ async function createOptionsHarness(initialSites: string[] = [], initialWords: s
   const directWrites: unknown[] = [];
   const backgroundStorage = {
     async get(defaults: Record<string, unknown>) { return { ...defaults, ...stored }; },
-    async set(value: typeof stored) { stored = value; },
+    async set(value: typeof stored) { stored = { ...stored, ...value }; },
   };
   const extension = {
     runtime: {

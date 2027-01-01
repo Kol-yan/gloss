@@ -126,7 +126,7 @@ describe("brand assets are generated from the one master mark", () => {
     const white = master.match(/id="pilcrow"[^>]*fill="(#[0-9a-f]{6})"/)?.[1];
     expect(disc).toBe("#0d7a72");
     expect(white).toBe("#fffdf8");
-    for (const file of ["public/brand-round.svg", "src/app/icon.svg", "desktop/public/brand/logo.svg", "extension/icons/brand-mark.svg"]) {
+    for (const file of ["public/brand-round.svg", "src/app/icon.svg", "desktop/public/brand/logo.svg", "extension/icons/brand-mark.svg", "extension/icons/gloss-mark.svg"]) {
       const svg = disc ? readFileSync(path.join(ROOT, file), "utf8") : "";
       expect(svg, file).not.toContain("#fffdf9");
       expect(svg, file).toContain(white);

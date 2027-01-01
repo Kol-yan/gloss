@@ -12,7 +12,7 @@
     "insertFromPaste", "insertFromDrop", "insertReplacementText"]);
   const MAX_LENGTH = 100_000;
   const MAX_PAGE_TEXTS = 20;
-  const SETTINGS = { appOrigin: "https://gloss.li", checksEnabled: true, checksOffSites: [], checksPausedSites: {} };
+  const SETTINGS = { appOrigin: "https://gloss.li", checksEnabled: false, checksOffSites: [], checksPausedSites: {} };
   const ext = globalThis.GlossExtensionApi?.api;
   let notes = new WeakMap();
   let stopped = false;
@@ -114,7 +114,7 @@
     const site = (host) => String(host).trim().toLowerCase().replace(/\.$/, "");
     const bare = (host) => site(host).replace(/^www\./, "");
     const { appOrigin, checksEnabled, checksOffSites: off, checksPausedSites: paused } = stored;
-    if (checksEnabled === false || location.origin === appOrigin) return false;
+    if (checksEnabled !== true || location.origin === appOrigin) return false;
     if (!Array.isArray(off) || off.some((host) => bare(host) === bare(location.hostname))) return false;
     return Object.entries(paused ?? {}).every(([host, until]) => site(host) !== site(location.hostname) || !(until > Date.now()));
   }

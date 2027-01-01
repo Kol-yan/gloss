@@ -290,6 +290,7 @@ export async function buildAll() {
   put("desktop/public/brand/logo.svg", roundMark({ small: true }));
   put("desktop/src-tauri/icons/icon.svg", appIconSvg({ small: false }));
   put("extension/icons/brand-mark.svg", glyphOnly());
+  put("extension/icons/gloss-mark.svg", roundMark({ small: false }));
   put("desktop/public/brand/pilcrow.svg", glyphOnly());
 
   // Mac app icon (variant A).

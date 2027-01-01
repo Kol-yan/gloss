@@ -7,6 +7,7 @@ import type { AddressInfo } from "node:net";
 import path from "node:path";
 import { createInterface, type Interface } from "node:readline";
 import { promisify } from "node:util";
+import { turnOnChecks } from "./harness";
 
 // The Mac app gives the engine session to our extension only. Here the real app
 // code and the real helper (built from desktop/src-tauri) run from an app
@@ -214,6 +215,7 @@ test.describe.serial("the Mac app and this browser", () => {
     ours = context.serviceWorkers().find((item) => new URL(item.url()).host === EXTENSION_ID)!;
     stranger = context.serviceWorkers().find((item) => item !== ours)!;
     expect(ours, "the packaged extension has its permanent ID").toBeTruthy();
+    await turnOnChecks(context, ours);
   });
 
   test.afterAll(async () => {

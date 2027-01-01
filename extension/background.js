@@ -30,10 +30,12 @@ import { runsOnMac } from "./lib/platform.mjs";
 import { checkToast, createRouter, saveToast, selectionToast } from "./lib/router.mjs";
 import {
   DEFAULT_SETTINGS,
+  consentGiven,
   normalizeSite,
   readSettings,
   writeSettingsOperation,
 } from "./lib/settings.mjs";
+import { queueStorageWrite } from "./lib/storage-queue.mjs";
 import { getHarperInitializationCount, handleLocalCheck } from "./writing-local-checker.js";
 import { extensionApi } from "./lib/extension-api.mjs";
 
@@ -125,6 +127,8 @@ function forgetEngine() {
 // seconds after typing started, leaving only the instant local underlines.
 async function getSettings(stored) {
   const settings = stored ?? await readStoredSettings();
+  // Before the first "Turn on checks" the app is not looked for either.
+  if (!settings.checksEnabled && !await consentGiven()) return settings;
   if (settings.appOrigin && engineDiscoveryAllowed(settings.appOrigin)) {
     await currentEngine();
     const fresh = Date.now() - engineCache.at < ENGINE_TTL_MS ? engineCache.origin : null;
@@ -284,6 +288,7 @@ function syncWithMac(now = false) {
   if (!now && Date.now() - dictionarySyncedAt < DICTIONARY_SYNC_MS) return Promise.resolve(false);
   dictionarySyncedAt = Date.now();
   const sync = async () => {
+    if (!await consentGiven()) return false;
     const { appOrigin } = await readStoredSettings();
     if (!engineDiscoveryAllowed(appOrigin)) return false;
     const { origin } = await currentEngine();
@@ -338,6 +343,19 @@ async function showOptions() {
   }
 }
 
+// The question of the first start. A tab that still asks it is shown again
+// rather than opened twice.
+async function showConsent() {
+  const url = ext.runtime.getURL("consent.html");
+  const [open] = await ext.runtime.getContexts?.({ contextTypes: ["TAB"], documentUrls: [url] }).catch(() => []) ?? [];
+  if (Number.isInteger(open?.tabId) && open.tabId >= 0) {
+    await ext.tabs.update(open.tabId, { active: true });
+    await ext.windows?.update(open.windowId, { focused: true });
+    return;
+  }
+  await ext.tabs.create({ url });
+}
+
 async function closeLaunchTab(tab) {
   if (!Number.isInteger(tab?.id)) return;
   try {
@@ -387,6 +405,7 @@ async function openApp(path) {
 async function openSelection(info, tab) {
   if (normalizeSelection(info.selectionText) === null) return;
   try {
+    if (!await consentGiven()) return showConsent();
     const problem = await macAppProblem();
     if (problem) {
       await notify(tab, checkToast(problem));
@@ -437,6 +456,7 @@ async function notify(tab, toast) {
 }
 
 async function addSelection(info, tab) {
+  if (!await consentGiven()) return showConsent();
   const prepared = prepareWord(info.selectionText);
   if (!prepared.ok) {
     await notify(tab, selectionToast(prepared.reason));
@@ -460,11 +480,21 @@ async function addSelection(info, tab) {
   await notify(tab, saveToast(await appMissing(appClosed(result)), prepared.text));
 }
 
+// What the extension's own pages need before the person turns checks on. Nothing
+// here carries text from a page.
+const BEFORE_CONSENT = new Set(["page", "status", "settings.write", "open", "problem-dot", "check-languages",
+  "dictionary.list", "dictionary.add", "dictionary.remove"]);
+
 async function respond(message, sender) {
   if (handover) {
     // Which copy has the fields is settled before a page hears anything.
-    await handover.ready;
+    await handover.ready();
     if (message?.type === "page") handover.refresh();
+  }
+  if (!BEFORE_CONSENT.has(message?.type) && !await consentGiven()) {
+    // Highlight My words and Add to My words, asked for by the person.
+    if (sender?.id === ext.runtime.id && ["words", "save"].includes(message?.type)) await showConsent();
+    return { ok: false, error: "checks_off" };
   }
   if (message?.type === "local-check") {
     if (sender?.id !== ext.runtime.id) return { ok: false, error: "invalid" };
@@ -564,8 +594,7 @@ function extensionPage(sender) {
   try {
     const url = new URL(sender.url);
     const popup = new URL(ext.runtime.getURL("popup.html"));
-    const options = new URL(ext.runtime.getURL("options.html"));
-    return url.origin === popup.origin && [popup.pathname, options.pathname].includes(url.pathname);
+    return url.origin === popup.origin && ["/popup.html", "/options.html", "/consent.html"].includes(url.pathname);
   } catch {
     return false;
   }
@@ -632,10 +661,16 @@ async function writeSettings(message, sender) {
 }
 
 // The browser adds content scripts only to pages opened after the
-// installation. Tabs that are already open get the same packaged scripts here;
-// without them nothing would check those pages until a reload, because the Mac
-// app leaves this browser to the extension.
-async function startInOpenTabs() {
+// installation. Once checks are on, tabs that are already open get the same
+// packaged scripts here; without them nothing would check those pages until a
+// reload, because the Mac app leaves this browser to the extension.
+let startingInTabs = null;
+function startInOpenTabs() {
+  startingInTabs ??= addToOpenTabs().catch(() => undefined).finally(() => { startingInTabs = null; });
+  return startingInTabs;
+}
+
+async function addToOpenTabs() {
   const files = ext.runtime.getManifest?.().content_scripts?.[0]?.js;
   if (!files || !ext.scripting) return;
   const tabs = await ext.tabs.query({ url: ["http://*/*", "https://*/*"] });
@@ -649,8 +684,34 @@ async function startInOpenTabs() {
   }));
 }
 
+// Whether checks may run after an installation or an update. A new copy asks
+// first, once. Firefox has asked already: its own installation window names the
+// data, and gloss needs a version that shows it (strict_min_version).
+function settleConsent(reason) {
+  return queueStorageWrite(async () => {
+    const stored = await ext.storage.local.get({ checksEnabled: null, consentAsked: false });
+    if (typeof stored.checksEnabled === "boolean") return "answered";
+    if (stored.consentAsked) return "open";
+    // A copy from before the question worked with checks on and kept no value.
+    if (reason === "update" || (IN_FIREFOX && reason === "install")) {
+      await ext.storage.local.set({ checksEnabled: true });
+      return "answered";
+    }
+    if (reason !== "install" || handover?.replaced()) return "open";
+    await ext.storage.local.set({ consentAsked: true });
+    return "ask";
+  });
+}
+
+async function started(reason) {
+  await handover?.ready();
+  const consent = await settleConsent(reason);
+  if (consent === "ask") await showConsent();
+  if (consent === "answered") await startInOpenTabs();
+}
+
 ext.runtime.onInstalled.addListener(createMenus);
-ext.runtime.onInstalled.addListener(() => void Promise.resolve(handover?.ready).then(startInOpenTabs).catch(() => undefined));
+ext.runtime.onInstalled.addListener((details) => void started(details?.reason).catch(() => undefined));
 ext.runtime.onStartup?.addListener(createMenus);
 ext.contextMenus.onClicked.addListener((info, tab) => {
   if (info.menuItemId === ADD_MENU_ID) void addSelection(info, tab).catch(() => undefined);
@@ -671,6 +732,10 @@ ext.storage.onChanged.addListener((changes, area) => {
   // Only the browser switch decides whose fields these are; site and pause changes do not.
   if (Object.hasOwn(changes ?? {}, "checksEnabled")) {
     macLink.setSwitch(changes.checksEnabled?.newValue);
+    // The first "Turn on checks": tabs from before it have no scripts yet.
+    if (changes.checksEnabled?.newValue === true && typeof changes.checksEnabled.oldValue !== "boolean") {
+      void Promise.resolve(handover?.ready()).then(startInOpenTabs);
+    }
   }
   afterSettingsChange(Object.keys(changes ?? {}));
 });

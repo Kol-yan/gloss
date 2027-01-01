@@ -6,7 +6,7 @@ import {
   displaySite,
   readSettings,
 } from "../extension/lib/settings.mjs";
-import { accountLines, checksLine, extensionSwitchLine, highlightLine } from "../extension/lib/status.mjs";
+import { REPLACED, accountLines, checksLine, extensionSwitchLine, highlightLine } from "../extension/lib/status.mjs";
 import { describe, expect, it } from "vitest";
 
 type Listener = (event?: { preventDefault?: () => void }) => unknown;
@@ -52,6 +52,7 @@ function turn(): Promise<void> {
 async function createPopupHarness(options: {
   pageAvailable?: boolean;
   initiallyEnabled?: boolean;
+  unanswered?: boolean;
   saveResults?: SaveResult[];
   deferStorageRead?: boolean;
   stalePageChecks?: boolean;
@@ -61,17 +62,19 @@ async function createPopupHarness(options: {
   for (const id of [
     "controls-section", "site-buttons", "checks-status", "highlight", "highlight-status", "highlight-row",
     "account", "account-note", "open-app-row", "settings", "open-app", "get-mac",
-    "browser-checks", "browser-checks-status", "version",
+    "browser-checks", "browser-checks-status", "version", "checks-off", "checks-off-note", "turn-on", "main",
   ]) elements.set(id, new PopupElement());
 
-  const stored = { ...DEFAULT_SETTINGS, checksEnabled: options.initiallyEnabled !== false };
+  const stored: Omit<typeof DEFAULT_SETTINGS, "checksEnabled"> & { checksEnabled: boolean | null } = {
+    ...DEFAULT_SETTINGS, checksEnabled: options.unanswered ? null : options.initiallyEnabled !== false,
+  };
   const saved: Array<{ type: string; patch?: Record<string, unknown> }> = [];
   const saveResults = [...(options.saveResults ?? [{ ok: true }])];
   let resolveRead: ((value: boolean) => void) | null = null;
   const pageChecksFor = (enabled: boolean) => enabled
     ? { on: true, offHere: false, pausedHere: false, globalOff: false, isApp: false }
     : { on: false, offHere: false, pausedHere: false, globalOff: true, isApp: false };
-  const initialPageChecks = pageChecksFor(stored.checksEnabled);
+  const initialPageChecks = pageChecksFor(stored.checksEnabled === true);
   const extension = {
     runtime: {
       getManifest: () => ({ version: "0.1.0" }),
@@ -100,7 +103,7 @@ async function createPopupHarness(options: {
         return {
           ok: true,
           host: "site.invalid",
-          checks: options.stalePageChecks ? { ...initialPageChecks } : pageChecksFor(stored.checksEnabled),
+          checks: options.stalePageChecks ? { ...initialPageChecks } : pageChecksFor(stored.checksEnabled === true),
           highlight: { on: false },
           editor: null,
         };
@@ -141,6 +144,7 @@ async function createPopupHarness(options: {
     displayVersion: () => "gloss 0.1.0",
     followAppearance: () => undefined,
     runsOnMac: async () => true,
+    REPLACED,
   };
   runInNewContext(source, realm);
   const initPromise = realm.__popupInit as Promise<void>;
@@ -173,6 +177,20 @@ describe("extension browser switch", () => {
     expect(popup.browserChecks.hidden).toBe(false);
     expect(popup.browserChecks.disabled).toBe(false);
     expect(popup.browserChecks.checked).toBe(true);
+  });
+
+  it("offers one button before the first question is answered, and turns checks on with it", async () => {
+    const popup = await createPopupHarness({ unanswered: true, saveResults: [{ ok: false }, { ok: true }] });
+    const view = () => [popup.elements.get("checks-off")?.hidden, popup.elements.get("main")?.hidden];
+    const press = () => popup.elements.get("turn-on")?.listeners.get("click")?.();
+    expect(view()).toEqual([false, true]);
+    await press();
+    expect(view()).toEqual([false, true]);
+    expect(popup.elements.get("checks-off-note")?.textContent).toBe("The setting could not be saved. Please try again.");
+    await press();
+    expect(view()).toEqual([true, false]);
+    expect(popup.browserChecks.checked).toBe(true);
+    expect(popup.saved).toEqual(Array(2).fill({ type: "settings.write", patch: { checksEnabled: true } }));
   });
 
   it("keeps the browser switch disabled until the stored setting loads", async () => {

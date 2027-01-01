@@ -10,7 +10,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { NO_MAC_APP } from "./harness";
+import { NO_MAC_APP, turnOnChecks, waitForQuestion } from "./harness";
 
 // tests/extension-package.test.ts keeps this ID and the permanent key in step.
 const MANUAL_ID = "eopbffapghhildghekakcmpejicjnfib";
@@ -69,6 +69,15 @@ test("the store copy takes the settings over and the other copy removes itself",
 
     context = await open(manual, store);
     const worker = await copyOf(context, storeId);
+    // Checks were on in the other copy, and this one still asks. Until the
+    // answer it takes nothing and the other copy goes on.
+    await waitForQuestion(context, worker);
+    expect(await stored(worker)).toEqual({ consentAsked: true });
+    const before = await context.newPage();
+    await before.goto(page);
+    await expect(before.locator("#field.gloss-extension-owned")).toBeVisible();
+    await before.close();
+    await turnOnChecks(context, worker);
     await expect.poll(() => stored(worker)).toMatchObject({ ...settings, handover: "done" });
     // The other copy is gone from the browser, not only silent.
     const probe = () => worker.evaluate((id) => (globalThis as unknown as { chrome: { runtime: { sendMessage(id: string, message: Values): Promise<unknown> } } })

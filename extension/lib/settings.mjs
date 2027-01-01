@@ -4,7 +4,11 @@ import { queueStorageWrite } from "./storage-queue.mjs";
 
 // Everything the extension stores, all in storage.local on this device:
 // - appOrigin: the learner's gloss server.
-// - checksEnabled: writing checks in text fields, on unless switched off.
+// - checksEnabled: the one switch for writing checks. Absent until the person
+//   answers the first question (consent.html) with "Turn on checks"; an absent
+//   value is off everywhere, and nothing is read or sent. "Not now" stores no
+//   answer. Later it is true or false, as the person leaves the switch.
+// - consentAsked: the first question has been shown, so it never opens again.
 // - checksOffSites: host names where the learner turned writing checks off.
 // - checksPausedSites: host names paused for a while, { host: resumeAtMs }.
 // - appearance: "light" or "dark" when gloss for Mac is set to one of them.
@@ -15,7 +19,7 @@ import { queueStorageWrite } from "./storage-queue.mjs";
 // No page text, page address or credential is ever stored.
 export const DEFAULT_SETTINGS = Object.freeze({
   appOrigin: DEFAULT_ORIGIN,
-  checksEnabled: true,
+  checksEnabled: false,
   checksOffSites: Object.freeze([]),
   checksPausedSites: Object.freeze({}),
 });
@@ -54,10 +58,15 @@ export function readSettings(stored) {
   const sites = Array.isArray(raw.checksOffSites) ? raw.checksOffSites : [];
   return {
     appOrigin: raw.appOrigin === undefined ? DEFAULT_ORIGIN : parseAppOrigin(raw.appOrigin),
-    checksEnabled: raw.checksEnabled !== false,
+    checksEnabled: raw.checksEnabled === true,
     checksOffSites: [...new Set(sites.map(normalizeSite).filter(Boolean))].slice(0, MAX_OFF_SITES),
     checksPausedSites: readPausedSites(raw),
   };
+}
+
+/** Whether the person has ever turned checks on. Before that nothing about a page is read or sent. */
+export async function consentGiven(storage = extensionApi.api?.storage?.local) {
+  return typeof (await storage.get({ checksEnabled: null })).checksEnabled === "boolean";
 }
 
 export function withSiteChecks(settings, site, off) {
@@ -171,20 +180,21 @@ export function writeSettingsOperation(
     try {
       const stored = await storage.get({ ...DEFAULT_SETTINGS, checksOffSites: [] });
       const current = readSettings(stored);
-      let settings;
+      // Only what changes is written: a switch nobody has answered stays so.
+      let change;
       if (Object.hasOwn(checked.patch, "checksOffSite")) {
         const update = withSiteChecks(current, checked.patch.checksOffSite.host, checked.patch.checksOffSite.off);
         if (!update.ok) return update;
-        settings = { ...current, checksOffSites: update.checksOffSites };
+        change = { checksOffSites: update.checksOffSites };
       } else if (Object.hasOwn(checked.patch, "checksPauseSite")) {
         const update = withSitePause(current, checked.patch.checksPauseSite.host, checked.patch.checksPauseSite.hours);
         if (!update.ok) return update;
-        settings = { ...current, checksPausedSites: update.checksPausedSites };
+        change = { checksPausedSites: update.checksPausedSites };
       } else {
-        settings = readSettings({ ...current, ...checked.patch });
+        change = checked.patch;
       }
-      await storage.set(settings);
-      return { ok: true, settings };
+      await storage.set(change);
+      return { ok: true, settings: { ...current, ...change } };
     } catch {
       return { ok: false, error: "unavailable" };
     }

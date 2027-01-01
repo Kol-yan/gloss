@@ -45,6 +45,7 @@ describe("extension site pauses", () => {
   it("reports pausedHere and turns checks back on after the pause expires", () => {
     const settings = {
       ...DEFAULT_SETTINGS,
+      checksEnabled: true,
       checksPausedSites: Object.freeze({ "docs.example": NOW + HOUR }),
     };
     const page = { host: "docs.example", origin: "https://docs.example" };

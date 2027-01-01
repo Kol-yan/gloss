@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
-import { accountLines, checksLine, extensionSwitchLine, highlightLine } from "../extension/lib/status.mjs";
+import { REPLACED, accountLines, checksLine, extensionSwitchLine, highlightLine } from "../extension/lib/status.mjs";
 import { DEFAULT_SETTINGS, MAX_OFF_SITES, displaySite, pageChecks, readSettings } from "../extension/lib/settings.mjs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -191,7 +191,7 @@ function createPopupHarness(
   for (const id of [
     "controls-section", "site-buttons", "checks-status", "highlight", "highlight-status", "highlight-row",
     "account", "account-note", "open-app-row", "settings", "open-app", "get-mac",
-    "browser-checks", "browser-checks-status", "version",
+    "browser-checks", "browser-checks-status", "version", "checks-off", "checks-off-note", "turn-on", "main",
   ]) elements.set(id, new PopupElement());
   const createdButtons: PopupButton[] = [];
   let currentChecks = {
@@ -262,6 +262,7 @@ function createPopupHarness(
     displayVersion: () => "gloss 0.1.0",
     followAppearance: () => undefined,
     runsOnMac: async () => true,
+    REPLACED,
   };
   runInNewContext(source, realm);
   return (async () => {
@@ -514,7 +515,7 @@ describe("extension lifecycle boundaries", () => {
   });
 
   it("keeps site and global controls ahead of field-specific CodeMirror status", () => {
-    const checks = pageChecks({ ...DEFAULT_SETTINGS }, {
+    const checks = pageChecks({ ...DEFAULT_SETTINGS, checksEnabled: true }, {
       host: "site.invalid",
       origin: "https://site.invalid",
     });

@@ -330,7 +330,7 @@ describe("extension message router", () => {
     id: "gloss-extension", frameId: 0, documentId: "document-1",
     url: "https://mail.example/editor", tab: { id: 1, url: "https://mail.example/editor" },
   };
-  const settings = readSettings({ appOrigin: "http://localhost:3000", checksOffSites: ["news.example"] });
+  const settings = readSettings({ appOrigin: "http://localhost:3000", checksEnabled: true, checksOffSites: ["news.example"] });
 
   function setup() {
     let clock = Date.UTC(2026, 10, 4, 12, 0, 0);
@@ -1178,9 +1178,10 @@ describe("extension settings", () => {
   });
 
   it("fails closed on a stored address that is not valid", () => {
-    expect(readSettings(undefined)).toEqual({ appOrigin: DEFAULT_SETTINGS.appOrigin, checksEnabled: true, checksOffSites: [], checksPausedSites: {} });
+    expect(readSettings(undefined)).toEqual({ appOrigin: DEFAULT_SETTINGS.appOrigin, checksEnabled: false, checksOffSites: [], checksPausedSites: {} });
     expect(readSettings({ appOrigin: "http://remote.example" }).appOrigin).toBeNull();
-    expect(readSettings({ checksEnabled: "false" }).checksEnabled).toBe(true);
+    expect(readSettings({ checksEnabled: "true" }).checksEnabled).toBe(false);
+    expect(readSettings({ checksEnabled: true }).checksEnabled).toBe(true);
     expect(readSettings({ checksEnabled: false }).checksEnabled).toBe(false);
     expect(readSettings({ checksOffSites: ["A.example.", "a.example", 4, "bad host", "[::1]"] }).checksOffSites)
       .toEqual(["a.example", "[::1]"]);
@@ -1214,7 +1215,7 @@ describe("extension settings", () => {
       async get() { return { ...stored, checksOffSites: [...stored.checksOffSites] }; },
       async set(next: typeof stored) {
         await Promise.resolve();
-        stored = { ...next, checksOffSites: [...next.checksOffSites] };
+        stored = { ...stored, ...next };
       },
     };
 
@@ -1237,7 +1238,7 @@ describe("extension settings", () => {
     let writes = 0;
     const storage = {
       async get() { return { ...stored, checksOffSites: [...stored.checksOffSites] }; },
-      async set(next: ReturnType<typeof readSettings>) { writes++; stored = next; },
+      async set(next: ReturnType<typeof readSettings>) { writes++; stored = { ...stored, ...next }; },
     };
 
     await expect(writeSettingsOperation({ checksOffSite: { host: "z.invalid", off: true } }, storage))
@@ -1251,7 +1252,7 @@ describe("extension settings", () => {
     let writes = 0;
     const storage = {
       async get() { return { ...stored, checksOffSites: [...stored.checksOffSites] }; },
-      async set(next: ReturnType<typeof readSettings>) { writes++; stored = next; },
+      async set(next: ReturnType<typeof readSettings>) { writes++; stored = { ...stored, ...next }; },
     };
 
     await expect(writeSettingsOperation({ checksOffSites: ["news.example"] }, storage))
@@ -1271,7 +1272,7 @@ describe("extension settings", () => {
       async get() { return { ...stored, checksOffSites: [...stored.checksOffSites] }; },
       async set(next: ReturnType<typeof readSettings>) {
         await Promise.resolve();
-        stored = next;
+        stored = { ...stored, ...next };
       },
     };
 
@@ -1289,7 +1290,7 @@ describe("extension settings", () => {
   });
 
   it("keeps checks off on the gloss server's own pages and when switched off", () => {
-    const settings = readSettings({ appOrigin: "https://gloss.example" });
+    const settings = readSettings({ appOrigin: "https://gloss.example", checksEnabled: true });
     expect(pageChecks(settings, { host: "gloss.example", origin: "https://gloss.example" }).on).toBe(false);
     expect(pageChecks(settings, { host: "docs.example", origin: "https://docs.example" }).on).toBe(true);
     expect(pageChecks({ ...settings, checksEnabled: false }, { host: "docs.example", origin: "https://docs.example" }))

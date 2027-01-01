@@ -13,7 +13,7 @@ type Watch = { setActive: (on: boolean) => void; handleResult: (m: unknown) => v
 const { createWatch } = (globalThis as unknown as { glossCheckMemoryWatch: { createWatch: (deps: WatchDeps) => Watch } }).glossCheckMemoryWatch;
 
 const KEY = "dismissed-key-1";
-const settings = readSettings({ appOrigin: "http://localhost:3000" });
+const settings = readSettings({ appOrigin: "http://localhost:3000", checksEnabled: true });
 
 type Actor = { timers: Map<number, { at: number; fn: () => void }>; nextId: number; stopped: boolean };
 

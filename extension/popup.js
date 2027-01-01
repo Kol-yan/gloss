@@ -1,5 +1,5 @@
 import { MAX_OFF_SITES, displaySite } from "./lib/settings.mjs";
-import { accountLines, checksLine, extensionSwitchLine, highlightLine } from "./lib/status.mjs";
+import { REPLACED, accountLines, checksLine, extensionSwitchLine, highlightLine } from "./lib/status.mjs";
 import { brandFragment } from "./lib/brand.mjs";
 import { displayVersion } from "./lib/compat.mjs";
 import { extensionApi } from "./lib/extension-api.mjs";
@@ -11,8 +11,6 @@ followAppearance();
 const $ = (id) => document.getElementById(id);
 const browserChecks = $("browser-checks");
 const browserChecksStatus = $("browser-checks-status");
-
-const REPLACED = "The copy from the Chrome Web Store checks your text now. You can remove this one.";
 
 let tab = null;
 let page = null;
@@ -124,17 +122,23 @@ function showBrowserChecks(enabled) {
 
 // The browser-wide switch belongs to the browser profile, not to the page, so
 // it stays available even when the current tab cannot run the content script.
+// Without an answer to the first question (consent.html) there is no switch
+// yet, only the button that turns checks on; then this returns false.
 async function loadBrowserChecks() {
   browserChecks.disabled = true;
-  let enabled = true;
+  let enabled = null;
   try {
-    const stored = await ext.storage.local.get({ checksEnabled: true });
-    enabled = stored?.checksEnabled !== false;
+    enabled = (await ext.storage.local.get({ checksEnabled: null }))?.checksEnabled ?? null;
   } catch {
-    enabled = true;
+    // Unknown is not "on".
   }
+  const answered = typeof enabled === "boolean";
+  $("checks-off").hidden = answered;
+  $("main").hidden = !answered;
+  if (!answered) return false;
   showBrowserChecks(enabled);
   browserChecks.disabled = false;
+  return true;
 }
 
 // There is no sign-in screen anywhere: a browser without a gloss session gets
@@ -173,7 +177,7 @@ function showAccount() {
 
 async function init() {
   mac = await runsOnMac(ext.runtime);
-  await loadBrowserChecks();
+  if (!await loadBrowserChecks()) return;
   void loadAccount();
   try {
     [tab] = await ext.tabs.query({ active: true, currentWindow: true });
@@ -193,6 +197,14 @@ async function init() {
   showAccount();
   showChecks(page.checks);
 }
+
+$("turn-on").addEventListener("click", async () => {
+  $("turn-on").disabled = true;
+  const answer = await send({ type: "settings.write", patch: { checksEnabled: true } });
+  $("turn-on").disabled = false;
+  if (answer?.ok) await init();
+  else $("checks-off-note").textContent = answer?.error === "replaced" ? REPLACED : "The setting could not be saved. Please try again.";
+});
 
 browserChecks.addEventListener("change", async () => {
   const on = browserChecks.checked;

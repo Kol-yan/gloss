@@ -1,5 +1,6 @@
-import { chromium, type BrowserContext, type Page, type Route, type Worker } from "@playwright/test";
+import { chromium, expect, type BrowserContext, type Page, type Route, type Worker } from "@playwright/test";
 import { build } from "esbuild";
+import { existsSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
@@ -95,6 +96,25 @@ const FIXTURE_HTML = `<!doctype html>
   </script>
 </body>
 </html>`;
+
+type ExtensionStorage = { chrome: { storage: { local: { get(keys: null): Promise<Record<string, unknown>> } } } };
+export const consentPages = (context: BrowserContext) => context.pages().filter((page) => page.url().endsWith("/consent.html"));
+
+/** A new copy asks before it checks anything. Waits until the question is there, or was answered in this profile before. */
+export async function waitForQuestion(context: BrowserContext, worker: Worker): Promise<void> {
+  await expect.poll(async () => {
+    const stored = await worker.evaluate(() => (globalThis as unknown as ExtensionStorage).chrome.storage.local.get(null));
+    return typeof stored.checksEnabled === "boolean" || consentPages(context).length > 0;
+  }, { timeout: HANG_MS }).toBe(true);
+}
+
+/** Presses "Turn on checks", as a person does right after the installation. */
+export async function turnOnChecks(context: BrowserContext, worker: Worker): Promise<void> {
+  await waitForQuestion(context, worker);
+  const [question] = consentPages(context);
+  if (!question) return;
+  await Promise.all([question.waitForEvent("close"), question.getByRole("button", { name: "Turn on checks" }).click()]);
+}
 
 function json(res: ServerResponse, status: number, body: unknown, origin: string): void {
   res.writeHead(status, {
@@ -415,6 +435,8 @@ export async function startHarness(options: HarnessOptions = {}): Promise<Harnes
     const worker = context.serviceWorkers()[0] ?? await context.waitForEvent("serviceworker", { timeout: HANG_MS });
     const extensionId = new URL(worker.url()).host;
     extensionOrigin = `chrome-extension://${extensionId}`;
+    // A control extension without gloss (words-of-day) has no such page.
+    if (existsSync(path.join(packagePath, "consent.html"))) await waitForQuestion(context, worker);
     await worker.evaluate(async (origin) => {
       const chromeApi = (globalThis as typeof globalThis & {
         chrome: { storage: { local: { set(value: Record<string, unknown>): Promise<void> } } };
@@ -426,6 +448,9 @@ export async function startHarness(options: HarnessOptions = {}): Promise<Harnes
         checksOffSites: [],
       });
     }, apiOrigin);
+
+    // The switch is on now, so the question of the first start closes itself.
+    await expect.poll(() => consentPages(context!).length, { timeout: HANG_MS }).toBe(0);
 
     // Prove that a fetch from the extension service worker crosses the same
     // context route used to enforce the closed network allowlist.

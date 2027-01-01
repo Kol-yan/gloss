@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>gloss</title>
+    <link rel="stylesheet" href="options.css" />
+    <link rel="stylesheet" href="consent.css" />
+    <script type="module" src="consent.js"></script>
+  </head>
+  <body>
+    <main>
+      <p class="brand-lockup"><img src="icons/gloss-mark.svg" width="28" height="28" alt="" /><span>gloss</span></p>
+      <h1>Turn on writing checks?</h1>
+      <p class="lead">gloss reads what you type on web pages to find mistakes. This can include personal messages.</p>
+
+      <section>
+        <h2>In your browser</h2>
+        <p>Spelling, grammar and punctuation are checked here. Your text is not sent anywhere.</p>
+      </section>
+
+      <section>
+        <h2>With gloss for Mac</h2>
+        <p>If the app is open on this computer, it gets:</p>
+        <ul>
+          <li>sentences you change, or a whole field when you ask</li>
+          <li>words you save, with the sentence around them</li>
+          <li>text you open with Check with gloss</li>
+          <li>your dictionary, saved words you use, and your choices on AI suggestions</li>
+        </ul>
+        <p class="after">For AI suggestions, the app sends text to the AI provider you set up. If you set another server under Advanced, all this goes there instead.</p>
+      </section>
+
+      <p class="closing">Password and card fields are skipped. You can turn checks off at any time.</p>
+      <div class="actions">
+        <button id="turn-on" type="button">Turn on checks</button>
+        <button id="not-now" type="button" class="secondary">Not now</button>
+      </div>
+      <p id="problem" class="problem" role="alert"></p>
+      <p class="privacy"><a href="https://gloss.li/privacy">Privacy policy</a></p>
+    </main>
+  </body>
+</html>

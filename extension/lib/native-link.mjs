@@ -273,23 +273,23 @@ export function createNativeLink({
     waitingForApp: () => Boolean(port) && !engine && !problem,
     // The app runs again and its engine is about to answer.
     starting: () => Boolean(port) && running === true && !engine && !problem,
-    // From storage.onChanged; a missing value is the default, on.
+    // From storage.onChanged; a missing value is an unanswered question, off.
     setSwitch(value) {
       switchVersion += 1;
-      applySwitch(value !== false);
+      applySwitch(value === true);
     },
     async loadSwitch() {
       if (typeof runtime?.getPlatformInfo !== "function") return;
       const version = switchVersion;
       let stored;
       try {
-        stored = await storage.get({ checksEnabled: true });
+        stored = await storage.get({ checksEnabled: false });
       } catch {
         // Unknown is not "on": ask again.
         setTimer(() => { if (version === switchVersion) void this.loadSwitch(); }, RETRY_MS);
         return;
       }
-      if (version === switchVersion) applySwitch(stored?.checksEnabled !== false);
+      if (version === switchVersion) applySwitch(stored?.checksEnabled === true);
     },
   };
 }

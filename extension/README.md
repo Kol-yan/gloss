@@ -23,9 +23,13 @@ build puts beside the first folder. Firefox removes it when it quits.
 
 ## Set up
 
-Spelling and grammar checks work at once. AI suggestions and My words need the
-Mac app: start gloss, and the extension finds it by itself in Chrome, Chromium, Edge,
-Brave, Arc, Dia, Vivaldi and Firefox.
+Chrome opens a page that says what gloss reads and sends. Choose **Turn on checks**:
+spelling and grammar checks then work at once, also in tabs that were already open. Until
+then gloss reads nothing. After **Not now** the same button is in the toolbar menu. Firefox
+asks in its own installation window instead.
+
+AI suggestions and My words need the Mac app: start gloss, and the extension finds it by
+itself in Chrome, Chromium, Edge, Brave, Arc, Dia, Vivaldi and Firefox.
 
 Without the app, only the checks inside the extension work and nothing you write leaves
 the browser. **Add to My words** then says that it needs the app. There is no app for
@@ -80,7 +84,7 @@ typing, underlines, a fix, pasting, undo and **Fix all**.
 | `contextMenus` | The **Add to My words** and **Check with gloss** items. |
 | `nativeMessaging` | Lets the extension connect to gloss for Mac on this computer, and to no other program. |
 | `storage` | Your settings, your dictionary and coded marks of dismissed suggestions, on this device only. With gloss for Mac the dictionary is one list with the app. |
-| `scripting` | Starts the packaged scripts in tabs that were open before an install or update. Not in Firefox, which does it by itself. |
+| `scripting` | Starts the packaged scripts in tabs that were open before checks were turned on or the extension was updated. Not in Firefox, which does it by itself. |
 | `alarms` | Asks again when a pause of the AI checks ends. |
 | `http://*/*`, `https://*/*` host permissions | Run content scripts on web pages and reach the gloss engine on this computer, or the address set under **Advanced**. |
 | Content scripts on `http://*/*` and `https://*/*` | Find supported writing fields in matching frames and, when enabled, highlight My words. Site settings follow the top-level tab. |
@@ -152,6 +156,7 @@ checks the sender, the site setting and the learner before any request.
 | `content/highlight.js` | My words overlay boxes and hover meanings. |
 | `packaging/` | Builds the shared writing API and local Harper background bundle. |
 | `popup.*`, `options.*` | Toolbar popup and settings page. |
+| `consent.*` | The question after the installation. Its answer is the browser switch, `checksEnabled`. |
 
 Content scripts cannot be ES modules, so they publish globals for later scripts. The
 package build creates `writing-shared.js`, which exposes the shared writing functions as

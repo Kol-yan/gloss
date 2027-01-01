@@ -17,7 +17,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { promisify } from "node:util";
-import { NO_MAC_APP } from "./harness";
+import { NO_MAC_APP, turnOnChecks } from "./harness";
 
 const runFile = promisify(execFile);
 
@@ -218,7 +218,7 @@ function extensionIdOf(worker: Worker): string {
 }
 
 async function launchBrowser(profilePath: string): Promise<BrowserContext> {
-  return chromium.launchPersistentContext(profilePath, {
+  const context = await chromium.launchPersistentContext(profilePath, {
     channel: "chromium",
     headless: true,
     viewport: { width: 1200, height: 900 },
@@ -228,6 +228,8 @@ async function launchBrowser(profilePath: string): Promise<BrowserContext> {
       `--load-extension=${extensionPath}`,
     ],
   });
+  await turnOnChecks(context, await waitForWorker(context));
+  return context;
 }
 
 function isAllowedUrl(raw: string): boolean {

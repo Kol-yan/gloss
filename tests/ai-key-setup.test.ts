@@ -144,7 +144,7 @@ describe("AI tab without a key", () => {
     const api = createApi({ fetch, resolveOrigin: async () => ({ origin }), randomId: () => "r" });
     return {
       fetch,
-      router: createRouter({ api, extensionId: sender.id, getSettings: async () => readSettings({ appOrigin: origin }), randomToken: () => "t" }),
+      router: createRouter({ api, extensionId: sender.id, getSettings: async () => readSettings({ appOrigin: origin, checksEnabled: true }), randomToken: () => "t" }),
     };
   }
 

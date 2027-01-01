@@ -176,18 +176,18 @@
         if (area !== "local" || !Object.hasOwn(changes ?? {}, "checksEnabled")) return;
         // A real change always wins over an older initial read still in flight.
         readVersion += 1;
-        applyEnabled(changes.checksEnabled?.newValue !== false);
+        applyEnabled(changes.checksEnabled?.newValue);
       };
       ext?.storage?.onChanged?.addListener?.(storageListener);
     }
     let stored = null;
     try {
-      stored = await ext?.storage?.local?.get?.({ checksEnabled: true });
+      stored = await ext?.storage?.local?.get?.({ checksEnabled: false });
     } catch {
       stored = null;
     }
     if (!started || version !== readVersion) return;
-    applyEnabled(stored?.checksEnabled !== false);
+    applyEnabled(stored?.checksEnabled);
   }
 
   function stop() {

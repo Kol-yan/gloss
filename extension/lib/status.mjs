@@ -5,6 +5,9 @@ import { UPDATE_MESSAGES } from "./compat.mjs";
 // The one line about AI and My words on Windows, Linux and ChromeOS.
 export const MAC_ONLY = "AI and My words work only with gloss for Mac.";
 
+// A copy installed by hand, after the one from the store took over.
+export const REPLACED = "The copy from the Chrome Web Store checks your text now. You can remove this one.";
+
 const ACCOUNT_ERRORS = {
   ...UPDATE_MESSAGES,
   settings: "The address under Advanced in Settings is not valid.",

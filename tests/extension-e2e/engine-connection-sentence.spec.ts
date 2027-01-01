@@ -6,7 +6,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { NO_MAC_APP } from "./harness";
+import { NO_MAC_APP, turnOnChecks } from "./harness";
 import { CHECKER_READY_HTML, CHECKER_READY_PATH, HANG_MS, isCheckerReadyRequest, waitForChecker, waitForWritingChecks } from "./settling";
 
 const runFile = promisify(execFile);
@@ -362,6 +362,7 @@ test.describe("sentence suggestions through the Mac app connection path", () => 
       args: [NO_MAC_APP, `--disable-extensions-except=${extensionPath}`, `--load-extension=${extensionPath}`],
     });
     try {
+      await turnOnChecks(context, context.serviceWorkers()[0] ?? await context.waitForEvent("serviceworker"));
       const page = await context.newPage();
       const cdp = await context.newCDPSession(page);
       await cdp.send("DOM.enable");

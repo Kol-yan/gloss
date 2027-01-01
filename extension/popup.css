@@ -24,6 +24,8 @@ body {
   width: 320px;
   margin: 0;
   padding: 16px 18px 18px;
+  /* Chrome gives the pages of an extension its own font on `body`. */
+  font-family: var(--font-sans);
   font-size: 14px;
   line-height: 1.45;
   background: var(--paper);

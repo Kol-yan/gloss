@@ -14,7 +14,7 @@ const me = {
   id: "gloss-extension", frameId: 0, documentId: "document-1",
   url: "https://mail.example/editor", tab: { id: 1, url: "https://mail.example/editor" },
 };
-const settings = readSettings({ appOrigin: "http://localhost:3000" });
+const settings = readSettings({ appOrigin: "http://localhost:3000", checksEnabled: true });
 
 function setup(apiMe: unknown = { ok: true, learnerId: "l1", origin: settings.appOrigin }) {
   const api = {

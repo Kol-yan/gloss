@@ -32,7 +32,7 @@ function makeSender(overrides: Record<string, unknown> = {}) {
 }
 
 function setup() {
-  let settings = readSettings({ appOrigin: ORIGIN });
+  let settings = readSettings({ appOrigin: ORIGIN, checksEnabled: true });
   let origin: string = ORIGIN;
   let learnerId = "learner-a";
   let signedOut = false;
@@ -94,8 +94,8 @@ function setup() {
 describe("extension session and context safety", () => {
   it.each([
     ["globally disabled", readSettings({ appOrigin: ORIGIN, checksEnabled: false }), makeSender()],
-    ["disabled for this site", readSettings({ appOrigin: ORIGIN, checksOffSites: ["mail.example"] }), makeSender()],
-    ["the gloss app origin", readSettings({ appOrigin: "https://mail.example" }), makeSender()],
+    ["disabled for this site", readSettings({ appOrigin: ORIGIN, checksEnabled: true, checksOffSites: ["mail.example"] }), makeSender()],
+    ["the gloss app origin", readSettings({ appOrigin: "https://mail.example", checksEnabled: true }), makeSender()],
   ])("does not start identity or check requests when checks are %s", async (_label, value, sender) => {
     const { router, api, setSettings } = setup();
     setSettings(value);
@@ -150,7 +150,7 @@ describe("extension session and context safety", () => {
   });
 
   it("blocks proofread after reset and site-off while origin permission is pending", async () => {
-    let settings = readSettings({ appOrigin: ORIGIN });
+    let settings = readSettings({ appOrigin: ORIGIN, checksEnabled: true });
     const permission = deferred<void>();
     let waitForPinnedPermission = true;
     const urls: string[] = [];
@@ -187,7 +187,7 @@ describe("extension session and context safety", () => {
   });
 
   it("does not cache a late response from an origin changed without reset", async () => {
-    let settings = readSettings({ appOrigin: ORIGIN });
+    let settings = readSettings({ appOrigin: ORIGIN, checksEnabled: true });
     let learnerId = "learner-a";
     const oldResponse = deferred<Response>();
     const urls: string[] = [];
@@ -221,7 +221,7 @@ describe("extension session and context safety", () => {
     });
     const first = router.handle({ type: "analyze", expectedIdentity: { learnerId: "learner-a", origin: ORIGIN }, text: "Same text.", fieldId: "field-1" }, makeSender());
     await vi.waitFor(() => expect(proofreadCount).toBe(1));
-    settings = readSettings({ appOrigin: "http://localhost:4000" });
+    settings = readSettings({ appOrigin: "http://localhost:4000", checksEnabled: true });
     learnerId = "learner-b";
     oldResponse.resolve(new Response(JSON.stringify({
       textHash: HASH,

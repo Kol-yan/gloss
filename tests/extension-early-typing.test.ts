@@ -233,7 +233,7 @@ function authorizedPage(options: { stored?: Stored | (() => Promise<Stored>); ad
       },
       local: { get: async (defaults: Stored) => {
         events.push("settings");
-        return { ...defaults, ...(typeof options.stored === "function" ? await options.stored() : options.stored) };
+        return { ...defaults, checksEnabled: true, ...(typeof options.stored === "function" ? await options.stored() : options.stored) };
       } },
     },
   };
@@ -349,7 +349,7 @@ describe("early typing waits for the page settings", () => {
   for (const [address, stored] of cases) {
     it(`agrees with the full checks on ${address} with ${JSON.stringify(stored).replace(String(later), "later")}`, async () => {
       const { hostname: host, origin } = new URL(address);
-      const { on } = pageChecks(readSettings(stored), { host, origin });
+      const { on } = pageChecks(readSettings({ checksEnabled: true, ...stored }), { host, origin });
       const page = authorizedPage({ stored, address });
       await page.flush();
       const field = countedField({}, page.events);

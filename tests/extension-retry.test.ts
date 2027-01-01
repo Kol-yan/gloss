@@ -3,7 +3,7 @@ import { createRouter } from "../extension/lib/router.mjs";
 import { readSettings } from "../extension/lib/settings.mjs";
 import { harness, type Message } from "./helpers/writing-controller-harness";
 
-const settings = readSettings({ appOrigin: "http://localhost:3000" });
+const settings = readSettings({ appOrigin: "http://localhost:3000", checksEnabled: true });
 const identity = { learnerId: "l1", origin: settings.appOrigin };
 const START = Date.UTC(2026, 10, 4, 12, 0, 0);
 const tab = (id: number) => ({

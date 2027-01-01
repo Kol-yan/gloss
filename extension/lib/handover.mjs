@@ -5,6 +5,10 @@
 // itself. Until that is confirmed the copy installed by hand checks the fields
 // and the store copy is silent; from then on it is the other way round.
 //
+// The store copy asks for nothing before the person has turned checks on in it:
+// an answer given to the other copy does not count here. Until then, and after
+// "Not now", the other copy goes on as before.
+//
 // The browser names the sender of every message, and each copy answers only the
 // other one. Nothing is sent anywhere else. Firefox has one ID everywhere and
 // needs none of this.
@@ -12,7 +16,7 @@
 import { DEFAULT_ORIGIN, parseAppOrigin } from "../capture.mjs";
 import { mergeDictionary, dictionaryKey } from "./dictionary.mjs";
 import { mergeDismissed } from "./dismissals.mjs";
-import { displaySite, readPausedSites, readSettings } from "./settings.mjs";
+import { consentGiven, displaySite, readPausedSites, readSettings } from "./settings.mjs";
 import { queueStorageWrite } from "./storage-queue.mjs";
 
 /** The ID of every build with the permanent key (packaging/build.ts). */
@@ -34,7 +38,8 @@ const KEYS = Object.freeze(["appOrigin", "checksEnabled", "checksOffSites", "che
 
 const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 
-/** What the store copy writes: its own values joined with the other copy's. */
+/** What the store copy writes: its own values joined with the other copy's.
+ * The switch is not among them: it is the person's answer to this copy. */
 export function mergeStored(own, theirs, now = Date.now()) {
   const mine = readSettings(own);
   const other = readSettings(theirs);
@@ -44,7 +49,6 @@ export function mergeStored(own, theirs, now = Date.now()) {
   const dismissed = mergeDismissed(own.dismissedFindings, theirs.dismissedFindings);
   return {
     appOrigin: mine.appOrigin && mine.appOrigin !== DEFAULT_ORIGIN ? mine.appOrigin : other.appOrigin ?? DEFAULT_ORIGIN,
-    checksEnabled: own.checksEnabled === undefined ? other.checksEnabled : mine.checksEnabled,
     checksOffSites: [...mine.checksOffSites, ...other.checksOffSites.filter((site) => !known.has(displaySite(site)))].sort(),
     checksPausedSites: pauses,
     ...(own.appearance === undefined && ["system", "light", "dark"].includes(theirs.appearance) ? { appearance: theirs.appearance } : {}),
@@ -99,12 +103,15 @@ export function createHandover({ runtime, management, storage, storeId = CHROME_
     side.answer(message).then(respond, () => respond({ ok: false }));
     return true;
   });
-  return { ready: side.start().catch(() => undefined), silent: side.silent, refresh: side.refresh, replaced: side.replaced };
+  const ready = () => side.ready().catch(() => undefined);
+  void ready();
+  return { ready, silent: side.silent, refresh: side.refresh, replaced: side.replaced };
 
   function storeSide() {
     // True while the other copy still has the fields.
     let silent = true;
     let moving = null;
+    let retrying = false;
 
     async function move() {
       let theirs = await ask("take");
@@ -130,10 +137,12 @@ export function createHandover({ runtime, management, storage, storeId = CHROME_
           return;
         }
       }
-      setTimer(() => void start(), RETRY_MS);
+      retrying = true;
+      setTimer(() => { retrying = false; void start(); }, RETRY_MS);
     }
 
     async function start() {
+      if (!await consentGiven(storage)) return;
       if ((await storage.get({ handover: null })).handover === "done") {
         silent = false;
         return;
@@ -143,7 +152,9 @@ export function createHandover({ runtime, management, storage, storeId = CHROME_
     }
 
     return {
-      start,
+      // Asked before every answer to a page, so the move that follows
+      // "Turn on checks" is over before a page hears that checks are on.
+      ready: async () => { if (silent && !retrying) await start(); },
       silent: () => silent,
       refresh: () => undefined,
       replaced: () => false,
@@ -163,21 +174,24 @@ export function createHandover({ runtime, management, storage, storeId = CHROME_
     async function read() {
       const stored = await storage.get([...KEYS, "replaced"]);
       const data = Object.fromEntries(KEYS.filter((key) => stored[key] !== undefined).map((key) => [key, stored[key]]));
-      if (isObject(stored.replaced)) data.checksEnabled = stored.replaced.checksEnabled !== false;
+      if (isObject(stored.replaced)) data.checksEnabled = stored.replaced.checksEnabled ?? undefined;
       return { data, mark: await markOf(data) };
     }
 
     // The browser switch of this copy does the work: pages, the marks for the
     // Mac app and the link to it all follow it already.
     const stepBack = (moved) => queueStorageWrite(async () => {
-      const stored = await storage.get({ checksEnabled: true, replaced: null });
-      replaced = { checksEnabled: (stored.replaced ?? stored).checksEnabled !== false, moved: moved || stored.replaced?.moved === true };
-      await storage.set({ replaced, checksEnabled: false });
+      const stored = await storage.get({ checksEnabled: null, replaced: null });
+      // null: nobody has turned this copy on yet, and its question stays open.
+      const own = (stored.replaced ?? stored).checksEnabled ?? null;
+      replaced = { checksEnabled: own, moved: moved || stored.replaced?.moved === true };
+      await storage.set({ replaced, ...(own === null ? {} : { checksEnabled: false }) });
     });
 
     const comeBack = () => queueStorageWrite(async () => {
       const stored = await storage.get({ replaced: null });
-      if (isObject(stored.replaced)) await storage.set({ checksEnabled: stored.replaced.checksEnabled !== false, replaced: null });
+      const own = stored.replaced?.checksEnabled ?? null;
+      if (isObject(stored.replaced)) await storage.set({ replaced: null, ...(own === null ? {} : { checksEnabled: own }) });
       replaced = null;
     });
 
@@ -198,8 +212,9 @@ export function createHandover({ runtime, management, storage, storeId = CHROME_
     }
 
     let asking = null;
+    let started = null;
     return {
-      start,
+      ready: () => (started ??= start()),
       silent: () => false,
       replaced: () => replaced !== null,
       refresh() {

@@ -122,7 +122,7 @@ describe("dictionary words in AI answers", () => {
 
 describe("sites where checks are off", () => {
   it("treats example.com and www.example.com as one site", () => {
-    const settings = readSettings({ checksOffSites: ["example.com"] });
+    const settings = readSettings({ checksEnabled: true, checksOffSites: ["example.com"] });
     expect(pageChecks(settings, { host: "www.example.com", origin: "https://www.example.com" }).on).toBe(false);
     expect(pageChecks(settings, { host: "docs.example.com", origin: "https://docs.example.com" }).on).toBe(true);
     expect(withSiteChecks(settings, "www.example.com", false)).toMatchObject({ checksOffSites: [] });
