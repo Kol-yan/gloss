@@ -20,8 +20,8 @@ const MAX_ASSISTED_RANGES = 500;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 // The background caps automatic checks however many tabs or fields are busy.
 export const MAX_CHECKS_PER_MINUTE = 12;
-// After one of these errors no check is sent for a while: the answer would
-// be the same.
+// After one of these errors the same page sends no check by itself for a while:
+// the answer would be the same. Other pages go on, and so does a "Try again".
 const PAUSE_MS = {
   signed_out: 60_000,
   settings: 30_000,
@@ -132,7 +132,10 @@ export function createRouter({
   // of sending a predictable conflicting POST.
   const decisionChains = new Map();
   const sent = [];
-  let pause = null;
+  // The provider asked to wait: that holds for every page. Any other error
+  // holds only the page that met it.
+  let providerWait = null;
+  const pagePauses = new Map();
   const notified = new Map();
   // Text epoch per identity, from /api/me or a 409 texts_forgotten. Monotonic:
   // an increase drops every cached cloud answer at once. Requests carry the
@@ -188,7 +191,7 @@ export function createRouter({
     auxiliaryPending.clear();
     contexts.clear();
     decisionChains.clear();
-    pause = null;
+    forgetPauses();
     if (clearNotices) notified.clear();
     stopWatchTimer();
     watchRegs.clear();
@@ -211,7 +214,7 @@ export function createRouter({
   function observeIdentity(identity) {
     const key = identityKey(identity);
     if (activeIdentityKey !== null && activeIdentityKey !== key) clearState(false);
-    if (pause && pause.identityKey !== key) pause = null;
+    if (providerWait && providerWait.identityKey !== key) providerWait = null;
     activeIdentityKey = key;
     return generation;
   }
@@ -664,18 +667,18 @@ export function createRouter({
     if (generation !== startedAt) return { ok: false, error: "stale", notice: null };
     if (!result?.ok) {
       if (["signed_out", "settings", "not_allowed"].includes(result?.error)) invalidateExpected(expected);
-      return fail(result?.error ?? "unavailable", expected);
+      return fail(result?.error ?? "unavailable");
     }
     if (typeof result.learnerId !== "string" || !result.learnerId.trim() || typeof result.origin !== "string") {
       invalidateExpected(expected);
-      return fail("unavailable", expected);
+      return fail("unavailable");
     }
 
     const settings = await safeSettings();
     if (generation !== startedAt) return { ok: false, error: "stale", notice: null };
     if (!settings || settings.appOrigin !== result.origin || (expected && result.origin !== expected.origin)) {
       invalidateExpected(expected);
-      return fail("settings", expected);
+      return fail("settings");
     }
     if (requirePage) {
       const page = pageContext(sender);
@@ -698,7 +701,7 @@ export function createRouter({
     // content script re-reads the epoch from this answer and drops its own.
     adoptEpoch(identity, result.textEpoch);
     observeRevisions({ ...identity, generation: nextGeneration }, result);
-    if (expected && identityKey(identity) !== identityKey(expected)) return fail("signed_out", expected);
+    if (expected && identityKey(identity) !== identityKey(expected)) return fail("signed_out");
     return { ok: true, ...result, ...identity, textEpoch: epochFor(identity), generation: nextGeneration };
   }
 
@@ -830,11 +833,11 @@ export function createRouter({
   // is invalid and sends nothing.
   function intentFailure(message, identity) {
     const epoch = epochFor(identity);
-    if (forgetting.has(identityKey(identity))) return fail("unavailable", identity);
+    if (forgetting.has(identityKey(identity))) return fail("unavailable");
     const intent = message.intent;
     if (epoch === 0 && (intent === undefined || intent.epoch === 0)) return null;
-    if (intent?.epoch !== epoch) return fail("texts_forgotten", identity, { textEpoch: epoch });
-    if (intent.kind !== "human-edit" && intent.kind !== "explicit") return fail("invalid", identity);
+    if (intent?.epoch !== epoch) return fail("texts_forgotten", { textEpoch: epoch });
+    if (intent.kind !== "human-edit" && intent.kind !== "explicit") return fail("invalid");
     return null;
   }
 
@@ -842,7 +845,7 @@ export function createRouter({
   // epoch and report it, so the content script drops its own L1 and suggestions.
   function forgotten(identity, result) {
     adoptEpoch(identity, result?.textEpoch);
-    return fail("texts_forgotten", identity, result);
+    return fail("texts_forgotten", result);
   }
 
   function notice(error) {
@@ -860,23 +863,37 @@ export function createRouter({
     return { retryAt: result.retryAt, task: result.task, fallbackConfigured: result.fallbackConfigured };
   }
 
-  function fail(error, scopedIdentity = null, result = null) {
-    const pauseIdentity = scopedIdentity ? identityKey(scopedIdentity) : activeIdentityKey;
+  function fail(error, result = null) {
     const providerPause = error === "rate_limited" ? pauseDetails(result) : null;
-    if (providerPause) {
-      const recheck = providerPause.fallbackConfigured ? PROVIDER_RECHECK_MS.fallbackConfigured : PROVIDER_RECHECK_MS.noFallback;
-      pause = { error, until: Math.min(providerPause.retryAt, now() + recheck), identityKey: pauseIdentity, providerPause };
-    }
-    else if (PAUSE_MS[error]) pause = { error, until: now() + PAUSE_MS[error], identityKey: pauseIdentity };
-    if (pause && typeof onPauseUntil === "function") {
-      try { onPauseUntil(pause.until); } catch { /* The wake-up is a backup; the page timer still drives the retry. */ }
-    }
     const provider = error === "provider_key_rejected" && typeof result?.provider === "string" && result.provider.length <= 40
       ? { provider: result.provider } : {};
     const reason = error === "builtin_model_unavailable" && typeof result?.reason === "string" && result.reason.length <= 200
       ? { reason: result.reason } : {};
     const epoch = Number.isInteger(result?.textEpoch) && result.textEpoch >= 0 ? { textEpoch: result.textEpoch } : {};
     return { ok: false, error, notice: notice(error), ...(providerPause ?? {}), ...provider, ...reason, ...epoch };
+  }
+
+  function forgetPauses() {
+    providerWait = null;
+    pagePauses.clear();
+  }
+
+  // Why this page may not check now, or null.
+  function pauseFor(page) {
+    if (providerWait && now() >= providerWait.until) providerWait = null;
+    for (const [key, { until }] of pagePauses) if (now() >= until) pagePauses.delete(key);
+    return providerWait ?? pagePauses.get(page.key) ?? null;
+  }
+
+  // A check failed: nobody asks the same question again at once.
+  function holdChecks(page, identity, error, result) {
+    const details = error === "rate_limited" ? pauseDetails(result) : null;
+    if (!details && !PAUSE_MS[error]) return;
+    const recheck = details?.fallbackConfigured ? PROVIDER_RECHECK_MS.fallbackConfigured : PROVIDER_RECHECK_MS.noFallback;
+    const until = details ? Math.min(details.retryAt, now() + recheck) : now() + PAUSE_MS[error];
+    if (details) providerWait = { error, until, identityKey: identityKey(identity), details };
+    else pagePauses.set(page.key, { error, until });
+    try { onPauseUntil(until); } catch { /* The wake-up is a backup; the page timer still drives the retry. */ }
   }
 
   function takeCloudSlot() {
@@ -901,7 +918,7 @@ export function createRouter({
     if (!isCurrent(identity) || confirmation.generation !== identity.generation) return stale();
     const access = await authorizePage(sender, identity.origin, identity);
     if (generation !== identity.generation) return stale();
-    return access.ok ? { ok: true } : fail(access.error, identity);
+    return access.ok ? { ok: true } : fail(access.error);
   }
 
   async function loadWords(force, sender, requestedIdentity) {
@@ -930,7 +947,7 @@ export function createRouter({
       if (!isCurrent(identity)) return stale();
       if (!result?.ok) {
         if (["signed_out", "settings"].includes(result?.error)) invalidateExpected(identity);
-        return fail(result?.error ?? "unavailable", identity);
+        return fail(result?.error ?? "unavailable");
       }
       const confirmation = await currentIdentity(identity, sender, false);
       if (!confirmation.ok) return confirmation;
@@ -981,7 +998,7 @@ export function createRouter({
       if (!isCurrent(identity)) return stale();
       if (!result?.ok) {
         if (["signed_out", "settings"].includes(result?.error)) invalidateExpected(identity);
-        return fail(result?.error ?? "unavailable", identity);
+        return fail(result?.error ?? "unavailable");
       }
       const confirmed = await confirmPageIdentity(identity, sender);
       if (!confirmed.ok) return confirmed;
@@ -1020,7 +1037,7 @@ export function createRouter({
     if (!identity.ok) return identity;
     const access = await authorizePage(sender, identity.origin, identity);
     if (!isCurrent(identity)) return stale();
-    if (!access.ok) return fail(access.error, identity);
+    if (!access.ok) return fail(access.error);
     const request = requestContext(identity, sender, true);
     let result;
     try { result = await api.recordOwnUse(message.documentId, wordIds, request); }
@@ -1028,7 +1045,7 @@ export function createRouter({
     if (!isCurrent(identity)) return stale();
     if (!result?.ok) {
       if (["signed_out", "settings"].includes(result?.error)) invalidateExpected(identity);
-      return fail(result?.error ?? "unavailable", identity);
+      return fail(result?.error ?? "unavailable");
     }
     const confirmed = await confirmPageIdentity(identity, sender);
     if (!confirmed.ok) return confirmed;
@@ -1100,7 +1117,7 @@ export function createRouter({
       if (cacheGenAtStart !== cacheGeneration || !isCurrent(identity)) return stale();
       const reAccess = await authorizePage(sender, identity.origin, identity);
       if (generation !== identity.generation) return stale();
-      if (!reAccess.ok) return fail(reAccess.error, identity);
+      if (!reAccess.ok) return fail(reAccess.error);
       if (cacheGenAtStart !== cacheGeneration || !isCurrent(identity)) return stale();
       const entry = answers.get(key);
       if (!entry || !canServe(entry, memoryOnly)) return stale();
@@ -1116,9 +1133,12 @@ export function createRouter({
       return answer?.ok ? finishFromEntry() : answer;
     }
     if (!memoryOnly) {
-      if (pause && now() < pause.until) return { ok: false, error: pause.error, notice: null, ...(pause.providerPause ?? {}) };
-      pause = null;
-      if (!takeCloudSlot()) return { ok: false, error: "busy", notice: null };
+      // The person pressed "Try again": that is always a real question. A server
+      // that knows of a provider's wait answers it without asking the provider.
+      const deliberate = message.retry === true && message.intent?.kind === "explicit";
+      const pause = deliberate ? null : pauseFor(page);
+      if (pause) return { ok: false, error: pause.error, notice: null, ...(pause.details ?? {}) };
+      if (!takeCloudSlot() && !deliberate) return { ok: false, error: "busy", notice: null };
     }
 
     const request = requestContext(identity, sender, true);
@@ -1143,16 +1163,18 @@ export function createRouter({
           const epoch = Number.isSafeInteger(result?.textEpoch) && result.textEpoch >= 0 ? { textEpoch: result.textEpoch } : {};
           return { ok: false, error: result?.error ?? "unavailable", ...epoch };
         }
-        return fail(result?.error ?? "unavailable", identity, result);
+        holdChecks(page, identity, result?.error, result);
+        return fail(result?.error ?? "unavailable", result);
       }
 
+      if (!memoryOnly) forgetPauses();
       const confirmation = await currentIdentity(identity, sender, true);
       if (!confirmation.ok) return confirmation;
       if (!isCurrent(identity) || confirmation.generation !== identity.generation || cacheGen !== cacheGeneration) return stale();
       const currentAccess = await authorizePage(sender, identity.origin, identity);
       if (generation !== identity.generation) return stale();
-      if (!currentAccess.ok) return fail(currentAccess.error, identity);
-      if (!HASH.test(result.textHash ?? "")) return fail("unavailable", identity);
+      if (!currentAccess.ok) return fail(currentAccess.error);
+      if (!HASH.test(result.textHash ?? "")) return fail("unavailable");
       // A versioned result produced under an older settings revision than
       // the latest /api/me is discarded, never stored.
       const latestRevision = typeof confirmation.settingsRevision === "string"
@@ -1198,7 +1220,7 @@ export function createRouter({
     if (!identity.ok) return identity;
     const access = await authorizePage(sender, identity.origin, identity);
     if (generation !== identity.generation) return stale();
-    if (!access.ok) return fail(access.error, identity);
+    if (!access.ok) return fail(access.error);
     const denied = intentFailure(message, identity);
     if (denied) return denied;
     const body = { documentId: message.documentId, text: message.text, assistedRanges };
@@ -1224,7 +1246,7 @@ export function createRouter({
       if (!result?.ok) {
         if (result?.error === "texts_forgotten") return forgotten(identity, result);
         if (["signed_out", "settings"].includes(result?.error)) invalidateExpected(identity);
-        return fail(result?.error ?? "unavailable", identity);
+        return fail(result?.error ?? "unavailable");
       }
       const confirmed = await confirmPageIdentity(identity, sender);
       if (!confirmed.ok) return confirmed;
@@ -1296,9 +1318,9 @@ export function createRouter({
       if (!isCurrent(identity) || confirmation.generation !== identity.generation) return stale();
       const finalAccess = await authorizePage(sender, identity.origin, identity);
       if (generation !== identity.generation) return stale();
-      if (!finalAccess.ok) return fail(finalAccess.error, identity);
+      if (!finalAccess.ok) return fail(finalAccess.error);
       if (finalAccess.page.key !== context.pageKey) return { ok: false, error: "invalid" };
-      if (!result?.ok) return fail(result?.error ?? "unavailable", identity);
+      if (!result?.ok) return fail(result?.error ?? "unavailable");
       if (!stillBound()) return stale();
       context.decisions.set(message.id, message.decision);
       context.answerDecisions.set(message.id, message.decision);
@@ -1343,7 +1365,7 @@ export function createRouter({
         const confirmed = await currentIdentity(identity, sender, false);
         if (confirmed.ok && isCurrent(confirmed)) forgetting.delete(key);
       }
-      return fail(result?.error ?? "unavailable", identity, result);
+      return fail(result?.error ?? "unavailable", result);
     }
     adoptEpoch(identity, result.epoch);
     forgetting.delete(key);
@@ -1369,7 +1391,7 @@ export function createRouter({
     if (!isCurrent(identity)) return stale();
     if (!result?.ok) {
       if (result?.error === "texts_forgotten") return forgotten(identity, result);
-      return fail(result?.error ?? "unavailable", identity, result);
+      return fail(result?.error ?? "unavailable", result);
     }
     adoptEpoch(identity, result.epoch);
     return { ok: true, operationId: result.operationId, epoch: epochFor(identity), status: result.status };
@@ -1429,8 +1451,8 @@ export function createRouter({
     if (!identity.ok) return identity;
     const access = await authorizePage(sender, identity.origin, identity);
     if (generation !== identity.generation) return stale();
-    if (!access.ok) return fail(access.error, identity);
-    if ((message.knownEpoch ?? 0) !== epochFor(identity)) return fail("texts_forgotten", identity, { textEpoch: epochFor(identity) });
+    if (!access.ok) return fail(access.error);
+    if ((message.knownEpoch ?? 0) !== epochFor(identity)) return fail("texts_forgotten", { textEpoch: epochFor(identity) });
     if (![...contexts.values()].some((ctx) => ctx.decisionKeys?.has(key) && ctx.pageKey === page.key && ctx.identityKey === identityKey(identity))) return { ok: false, error: "invalid" };
     const request = requestContext(identity, sender, true);
     const cacheGen = cacheGeneration;
@@ -1442,7 +1464,7 @@ export function createRouter({
     if (!result?.ok) {
       if (result?.error === "texts_forgotten") return forgotten(identity, result);
       if (["signed_out", "settings"].includes(result?.error)) invalidateExpected(identity);
-      return fail(result?.error ?? "unavailable", identity);
+      return fail(result?.error ?? "unavailable");
     }
     observeRevisions(identity, result);
     dismissedKeysByRevision.set(Math.max(knownDecisionsRevision, 0), [key]);
@@ -1470,8 +1492,8 @@ export function createRouter({
     if (!identity.ok) return identity;
     const access = await authorizePage(sender, identity.origin, identity);
     if (generation !== identity.generation) return stale();
-    if (!access.ok) return fail(access.error, identity);
-    if ((message.knownEpoch ?? 0) !== epochFor(identity)) return fail("texts_forgotten", identity, { textEpoch: epochFor(identity) });
+    if (!access.ok) return fail(access.error);
+    if ((message.knownEpoch ?? 0) !== epochFor(identity)) return fail("texts_forgotten", { textEpoch: epochFor(identity) });
     // At a positive epoch the source sentence must be one this router served
     // to this page and field under this learner, at an occurrence the served
     // batch can account for; arbitrary stale field text never goes out.
@@ -1501,7 +1523,7 @@ export function createRouter({
     if (!result?.ok) {
       if (result?.error === "texts_forgotten") return forgotten(identity, result);
       if (["signed_out", "settings"].includes(result?.error)) invalidateExpected(identity);
-      return fail(result?.error ?? "unavailable", identity);
+      return fail(result?.error ?? "unavailable");
     }
     observeRevisions(identity, result);
     return { ok: true, derived: result.derived === true, textEpoch: epochFor(identity) };

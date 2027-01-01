@@ -450,6 +450,7 @@
       wholeCheckFailed: false,
       reconnectUsed: false,
       recheckOnConnect: false,
+      retryOnConnect: false,
       settledTimers: new Set(),
       composing: null,
       pendingInput: null,
@@ -907,6 +908,9 @@
       state.explicitCheck = false;
       return;
     }
+    // One press, one question past the waits; the batches after it follow them.
+    const retry = explicit?.retry === true;
+    if (retry) explicit.retry = false;
     const intent = intentFor(explicit ? "explicit" : textEpoch > 0 ? "human-edit" : "automatic");
     const flight = { state, written: [] };
     const { written } = flight;
@@ -923,7 +927,7 @@
     try {
       answer = await sender({
         type: "check", fieldId: state.fieldId, text: batch.text, sentences: batch.sentences, expectedIdentity: expected,
-        intent,
+        intent, ...(retry ? { retry: true } : {}),
       });
     } catch {
       answer = EMPTY();
@@ -1115,15 +1119,21 @@
     reconnectDelay = RECONNECT_FIRST_MS;
     if (!state.recheckOnConnect) return;
     state.recheckOnConnect = false;
-    checkOwnSentences(state, state.wholeCheckFailed);
+    const retry = state.retryOnConnect;
+    state.retryOnConnect = false;
+    checkOwnSentences(state, state.wholeCheckFailed, retry);
   }
 
-  function checkOwnSentences(state, whole = false) {
+  function checkOwnSentences(state, whole = false, retry = false) {
+    if (retry) {
+      checkPausedUntil = 0;
+      state.providerPause = null;
+    }
     state.checkSession.retryFailed(state.text);
     state.checkError = null;
     state.wholeCheckFailed = false;
     if (textEpoch > 0) state.intentRanges = [{ start: 0, end: state.text.length }];
-    state.explicitCheck = { scope: null, whole };
+    state.explicitCheck = { scope: null, whole, retry };
     state.checkDue = Date.now();
     scheduleAutoCheck(state);
     requestRender();
@@ -1904,8 +1914,9 @@
         // A deliberate retry repeats the check that failed, no more than that.
         if (again && CONNECTION_ERRORS.has(state.checkError)) {
           state.recheckOnConnect = true;
+          state.retryOnConnect = true;
           void refreshIdentity(state);
-        } else if (again) checkOwnSentences(state, state.wholeCheckFailed);
+        } else if (again) checkOwnSentences(state, state.wholeCheckFailed, true);
         else if (account) void refreshIdentity(state);
         else if (target) void sender({ type: "open", target });
       };
