@@ -505,9 +505,8 @@ unsafe fn ownership_ancestry_owned(element: &CFRetained<AXUIElement>) -> bool {
     writing_guard::ancestry_owned(element.clone(), &mut parent, &mut meta)
 }
 
-/// Check the fallback candidates of a wrapper without any value probe. A
-/// candidate set over the cap, or one whose child metadata cannot be read, is
-/// `Unverified`; both deny rather than read an unexamined child.
+/// Check the fallback candidates of a wrapper without probing their values.
+/// If a child cannot be examined, do not read the wrapper's text.
 unsafe fn ownership_children_block(element: &CFRetained<AXUIElement>) -> writing_guard::CandidateVerdict {
     // SAFETY: children and class metadata are read on retained elements; a
     // missing class list is ordinary outside browser content.
@@ -2991,7 +2990,7 @@ mod tests {
         let candidate_scan = guard.find("ownership_children_block").expect("wrapper candidates are checked");
         assert!(root_decision < candidate_scan, "terminal roots skip candidate scanning");
         let children = fn_source(source, "unsafe fn ownership_children_block");
-        assert!(children.contains("candidates_verdict"), "the bounded candidate policy is shared");
+        assert!(children.contains("candidates_verdict"), "the candidate policy is shared");
         assert!(children.contains("dom_class_list"), "candidate ownership comes from class metadata");
         assert!(children.contains("ownership_ancestry_owned"), "a nested marker is found by bounded ancestry");
         assert!(!children.contains("AXValue"), "no candidate value is probed before the marker check");

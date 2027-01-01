@@ -22,12 +22,6 @@ pub(crate) const MARKER_CLASS: &str = "gloss-extension-owned";
 /// whole accessibility tree.
 pub(crate) const MAX_ANCESTRY: usize = 16;
 
-/// How many direct children a focused wrapper may offer as fallback
-/// candidates. Each candidate's ancestry is still bounded by
-/// [`MAX_ANCESTRY`]; the cap keeps a large native group from turning the
-/// metadata precheck into a full tree walk.
-pub(crate) const MAX_FALLBACK_CANDIDATES: usize = 32;
-
 /// Result of checking the fallback candidates of a wrapper.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CandidateVerdict {
@@ -35,15 +29,13 @@ pub(crate) enum CandidateVerdict {
     Clear,
     /// A candidate or its bounded ancestry carries the marker.
     Owned,
-    /// The candidate set is too large or a candidate could not be read, so no
+    /// A candidate could not be read, so no
     /// value may be probed beneath it.
     Unverified,
 }
 
 impl CandidateVerdict {
-    /// Whether the surface belongs to the extension. Only a marker says so: a
-    /// long list in an app like Finder is `Unverified`, which still stops the
-    /// read of its items but is nobody's field.
+    /// Whether the surface belongs to the extension. Only an exact marker says so.
     pub(crate) fn owns_surface(self) -> bool {
         self == Self::Owned
     }
@@ -54,14 +46,9 @@ impl CandidateVerdict {
     }
 }
 
-/// Check a bounded candidate set before any value probe. A set larger than
-/// [`MAX_FALLBACK_CANDIDATES`] is `Unverified` without inspecting a single
-/// candidate, so a marker beyond the budget can never let a value be read.
+/// Inspect the wrapper's direct children before any value probe.
 /// `owned` returns `None` for a candidate whose metadata could not be read.
 pub(crate) fn candidates_verdict(count: usize, mut owned: impl FnMut(usize) -> Option<bool>) -> CandidateVerdict {
-    if count > MAX_FALLBACK_CANDIDATES {
-        return CandidateVerdict::Unverified;
-    }
     for index in 0..count {
         match owned(index) {
             Some(true) => return CandidateVerdict::Owned,
@@ -308,37 +295,26 @@ mod tests {
     }
 
     #[test]
-    fn a_candidate_set_over_budget_denies_before_a_late_marker_is_seen() {
-        let mut visited = 0usize;
-        let verdict = candidates_verdict(MAX_FALLBACK_CANDIDATES + 1, |index| {
+    fn a_long_unmarked_wrapper_is_available_for_writing() {
+        let mut visited = 0;
+        let verdict = candidates_verdict(40, |_| {
             visited += 1;
-            Some(index == MAX_FALLBACK_CANDIDATES)
+            Some(false)
         });
-        assert_eq!(verdict, CandidateVerdict::Unverified, "an unverified set denies");
-        assert_eq!(visited, 0, "no candidate is inspected, so no value probe can follow");
-    }
-
-    /// Finder's file list has more items than the budget and no extension.
-    #[test]
-    fn a_long_native_list_is_not_read_and_not_called_the_extensions() {
-        let list = candidates_verdict(400, |_| Some(false));
-        assert!(list.stops_read());
-        assert!(!list.owns_surface());
-        let marked = candidates_verdict(3, |index| Some(index == 2));
-        assert!(marked.stops_read() && marked.owns_surface());
-        let plain = candidates_verdict(3, |_| Some(false));
-        assert!(!plain.stops_read() && !plain.owns_surface());
+        assert_eq!(verdict, CandidateVerdict::Clear);
+        assert_eq!(visited, 40);
     }
 
     #[test]
-    fn a_candidate_set_at_budget_finds_the_last_marker() {
-        let mut visited = 0usize;
-        let verdict = candidates_verdict(MAX_FALLBACK_CANDIDATES, |index| {
+    fn a_marker_after_the_first_32_candidates_still_blocks_the_read() {
+        let mut visited = 0;
+        let verdict = candidates_verdict(40, |index| {
             visited += 1;
-            Some(index == MAX_FALLBACK_CANDIDATES - 1)
+            Some(index == 39)
         });
-        assert_eq!(verdict, CandidateVerdict::Owned, "the last inspected candidate counts");
-        assert_eq!(visited, MAX_FALLBACK_CANDIDATES);
+        assert_eq!(verdict, CandidateVerdict::Owned);
+        assert!(verdict.stops_read());
+        assert_eq!(visited, 40);
     }
 
     #[test]
