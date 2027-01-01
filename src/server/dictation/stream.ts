@@ -411,7 +411,7 @@ export async function acceptSpeechStreamAudio(
     await failStream(state, "duration_limit");
     throw new SpeechStreamHttpError("duration_limit", 413);
   }
-  if (projectedSeconds > elapsedSeconds + MAX_REALTIME_LEAD_SECONDS) {
+  if (state.fundingSource === "hosted" && projectedSeconds > elapsedSeconds + MAX_REALTIME_LEAD_SECONDS) {
     await failStream(state, "rate_limited");
     throw new SpeechStreamHttpError("rate_limited", 429);
   }

@@ -741,6 +741,39 @@ describe("realtime speech stream bridge", () => {
   // first test below is the BYOK contrast. All calls go through the real
   // routes + test runtime mock.
 
+  it("accepts more than two seconds of prebuffered audio on the BYOK path", async () => {
+    const byok = createByokSession({ db: db() });
+    session.cookie = byok.sessionToken;
+    const { saveProviderKey } = await import("@/server/models/key-store");
+    saveProviderKey(byok.learner.id, "soniox", "soniox-prebuffer-test-credential-123456789", {}, { db: db() });
+    saveDictationChoice(byok.learner.id, "soniox", "stt-rt-v6");
+
+    const response = await start();
+    expect(response.status).toBe(201);
+    const { sessionId } = await response.json();
+    expect(liveProviderCalls).toMatchObject([{ selection: { provider: "soniox", model: "stt-rt-v6" } }]);
+
+    // mono stays at 0: eight 0.5-second frames are 4 seconds of audio with no
+    // elapsed wall time, far beyond the hosted 2-second lead. On the BYOK path
+    // every frame must still be accepted and forwarded.
+    for (let sequence = 0; sequence < 8; sequence += 1) {
+      expect((await sendAudio(sessionId, sequence, new Uint8Array(16_000))).status).toBe(202);
+    }
+    expect((await stop(sessionId, 7)).status).toBe(202);
+  });
+
+  async function saveLivePrimaryAndFallback(learnerId: string) {
+    const { saveProviderKey } = await import("@/server/models/key-store");
+    saveProviderKey(learnerId, "soniox", "soniox-fallback-test-credential-123456789", {}, { db: db() });
+    saveProviderKey(learnerId, "vercel", "vercel-fallback-test-credential-123456789", {}, { db: db() });
+    const preferences = defaultModelPreferences();
+    preferences.tasks.dictation = {
+      primary: { provider: "soniox", model: "stt-rt-v6" },
+      fallback: { provider: "vercel", model: "microsoft/mai-transcribe-2-streaming" },
+    };
+    saveModelPreferences(learnerId, preferences, { db: db() });
+  }
+
   it("opens the saved live fallback when the start asks for the fallback route", async () => {
     const byok = createByokSession({ db: db() });
     session.cookie = byok.sessionToken;
