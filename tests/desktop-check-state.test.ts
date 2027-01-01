@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Suggestion } from "../src/shared/contracts";
 import { CHECK_DETACH_EVENT, CHECK_RESET_EVENT, CHECK_RETRY_EVENT } from "../desktop/src/automatic-check";
-import { windowStatus } from "../desktop/src/status-view";
+import { windowStatus, type ProblemView } from "../desktop/src/status-view";
 import { CHECK_PAUSE_MS } from "../src/shared/writing/check-pipeline";
 import { macCheck, type AskedCheck, type ShownCheck } from "./helpers/mac-check-harness";
 
@@ -260,5 +260,12 @@ describe("the state of a check on the Mac", () => {
       notChecked: "AI checking isn't available today. Checks on this device still work.",
     });
     mac.stop();
+  });
+  it("blames the device, not AI, when the check on this Mac fails", () => {
+    const view = { problem: { kind: "local_failed" } } satisfies ProblemView;
+    expect(windowStatus(view, 0)).toMatchObject({ text: "Device checks off" });
+    expect(windowStatus(view, 0)?.reason).not.toContain("AI check");
+    const failedAi = { problem: { kind: "check_failed" } } satisfies ProblemView;
+    expect(windowStatus(failedAi, 0)?.reason).toContain("AI check");
   });
 });

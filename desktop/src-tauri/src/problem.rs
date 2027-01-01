@@ -20,6 +20,9 @@ pub enum Kind {
     MacModel,
     Offline,
     CheckFailed,
+    /// The check on this Mac itself failed; no AI was asked, so the shared
+    /// "check_failed" line (which speaks of an AI check) must not carry it.
+    LocalFailed,
     UpdateApp,
     UpdateServer,
 }
@@ -33,6 +36,7 @@ impl Kind {
             Kind::MacModel => "mac_model",
             Kind::Offline => "offline",
             Kind::CheckFailed => "check_failed",
+            Kind::LocalFailed => "local_failed",
             Kind::UpdateApp | Kind::UpdateServer => "update",
         }
     }
@@ -181,7 +185,7 @@ pub fn json() -> serde_json::Value {
             "reason": problem.reason,
         }),
         None if local_failed() => serde_json::json!({
-            "kind": Kind::CheckFailed.as_str(), "provider": null, "target": null, "reason": null,
+            "kind": Kind::LocalFailed.as_str(), "provider": null, "target": null, "reason": null,
         }),
         None => serde_json::Value::Null,
     }
@@ -265,9 +269,11 @@ mod tests {
 
     #[test]
     fn a_failed_local_check_shows_until_it_works_again() {
+        let _ = clear();
         assert!(set_local_failed(true));
         assert!(!set_local_failed(true), "the same state is no change");
         assert!(active());
+        assert_eq!(json()["kind"], "local_failed", "a device failure is not dressed as an AI failure");
         assert!(set_local_failed(false));
         assert!(!local_failed());
     }
@@ -275,7 +281,9 @@ mod tests {
     #[test]
     fn only_a_missing_key_has_no_dot() {
         assert!(!Kind::KeyMissing.needs_dot());
-        for kind in [Kind::KeyRejected, Kind::NoModel, Kind::Offline, Kind::CheckFailed, Kind::UpdateApp] {
+        for kind in
+            [Kind::KeyRejected, Kind::NoModel, Kind::Offline, Kind::CheckFailed, Kind::LocalFailed, Kind::UpdateApp]
+        {
             assert!(kind.needs_dot(), "{kind:?}");
         }
     }

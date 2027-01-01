@@ -9905,7 +9905,7 @@ mod reader_key_window_tests {
             loop_turn(&mut fix, at);
             assert_eq!(fix.reader.test_local_requests.len(), 1 + missed, "sent again");
         }
-        assert_eq!(crate::problem::json()["kind"], "check_failed");
+        assert_eq!(crate::problem::json()["kind"], "local_failed");
         assert_eq!(fix.reader.test_badge_fixes, Some(0), "the badge stands for the problem");
 
         // The page is back: it confirms, and the problem is over.

@@ -11,7 +11,7 @@ import {
 export type ProblemView = {
   /** A problem that lasts until it is fixed, as Rust reports it. */
   problem?: {
-    kind: "key_rejected" | "key_missing" | "offline" | "no_model" | "mac_model" | "check_failed" | "update";
+    kind: "key_rejected" | "key_missing" | "offline" | "no_model" | "mac_model" | "check_failed" | "local_failed" | "update";
     provider?: string | null;
     /** Which side is too old, for "update". */
     target?: string | null;
@@ -34,6 +34,10 @@ export function lastingProblem(view: ProblemView): StatusProblem | null {
       return { kind: "mac_model", reason: problem.reason ?? "" };
     case "update":
       return { kind: "update", target: problem.target ?? "update_app" };
+    // The check that failed ran on this Mac, not in AI: say that, in the
+    // shared line for a device check that is unavailable.
+    case "local_failed":
+      return { kind: "device_unavailable" };
     default:
       return { kind: problem.kind };
   }
