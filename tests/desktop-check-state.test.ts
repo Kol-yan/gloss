@@ -207,11 +207,58 @@ describe("the state of a check on the Mac", () => {
     mac.stop();
   });
 
-  it.each(["", "Thanks again."])("keeps a text with nothing for AI to do good: %j", async (text) => {
+  it("keeps an empty text good", async () => {
     const mac = macCheck();
-    await mac.field(text);
+    await mac.field("");
     await mac.advance(5000);
     expect(allGood(mac.last())).toBe(true);
+    mac.stop();
+  });
+
+  it("does not call a short text good when AI never read it", async () => {
+    const mac = macCheck();
+    await mac.field("Thanks again.");
+    await mac.advance(5000);
+    expect(mac.paid()).toHaveLength(0);
+    expect(mac.last()).toMatchObject({
+      pending: false, aiWaits: false,
+      notChecked: "Too short for an AI check.",
+    });
+    mac.stop();
+  });
+
+  it("keeps a short text good when a saved answer already covers it", async () => {
+    const mac = macCheck({ answer: ({ memoryOnly }) => memoryOnly ? { ...ready([]), unknown: [] } : undefined });
+    await mac.field("Thanks again.", { origin: "focus" });
+    await mac.advance(5000);
+    expect(mac.paid()).toHaveLength(0);
+    expect(allGood(mac.last())).toBe(true);
+    mac.stop();
+  });
+
+  it("does not call a single overlong fragment good when AI never read it", async () => {
+    const mac = macCheck();
+    const long = `${"word ".repeat(1400).trim()}.`;
+    await mac.field(long);
+    await mac.advance(5000);
+    expect(mac.paid()).toHaveLength(0);
+    expect(mac.last()).toMatchObject({
+      pending: false, aiWaits: false,
+      notChecked: "Too long for one AI check.",
+    });
+    mac.stop();
+  });
+
+  it("says AI is off, not too short, for a short text when AI is off", async () => {
+    const mac = macCheck({ answer: ({ memoryOnly }) => memoryOnly ? undefined : { status: "failed", aiOff: true } });
+    await mac.field(TEXT);
+    await mac.advance(5000);
+    await mac.field("Thanks again.");
+    await mac.advance(5000);
+    expect(mac.last()).toMatchObject({
+      pending: false, aiWaits: false,
+      notChecked: "AI checking isn't available today. Checks on this device still work.",
+    });
     mac.stop();
   });
 });

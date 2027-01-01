@@ -27,10 +27,28 @@ import {
 } from "../../src/shared/writing/check-pipeline";
 import { respectDictionary } from "../../src/shared/writing/dictionary";
 import type { SentenceRange } from "../../src/shared/writing/types";
-import { notOwnUse } from "../../src/shared/writing/checked-text";
+import { checkLanguagesFromRevision } from "../../src/shared/writing/check-languages";
+import { checkedText, notOwnUse } from "../../src/shared/writing/checked-text";
 import { splitSentences, type Sentence } from "../../src/shared/writing/text";
 import { AI_OFF_NOTE } from "../../src/shared/writing/unchecked-note";
 import { completeThirdPersonNegativePair, verifyLocalFix } from "../../src/shared/writing/local-fixes";
+
+// A sentence a model request never carries: fewer words than a model check
+// needs, or one fragment longer than a single request. Publish waits for the
+// device check of this text, so that part of the sentence is named as done.
+const TOO_SHORT_FOR_AI_NOTE = "Too short for an AI check.";
+const TOO_LONG_FOR_AI_NOTE = "Too long for one AI check.";
+
+function unreadByModelNote(text: string, session: SentenceCheckSession, revision: string | null): string | null {
+  const positions = splitSentences(text);
+  const covered = checkedText(text, checkLanguagesFromRevision(revision)).starts;
+  if (positions.some(({ start, text: sentence }) => covered.has(start) && sentence.length > CHECK_BATCH_MAX_TEXT_LENGTH)) {
+    return TOO_LONG_FOR_AI_NOTE;
+  }
+  const pending = new Set(session.pending(text).map(({ start }) => start));
+  return positions.some((position) => pending.has(position.start) && !sentenceReady(position, null, 0))
+    ? TOO_SHORT_FOR_AI_NOTE : null;
+}
 
 export const LOCAL_CHECK_EVENT = "automatic-local-check";
 export const CHECK_RESET_EVENT = "automatic-check-reset";
@@ -971,6 +989,12 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): {
       && (unanswered.some(({ start, end }) => end - start <= CHECK_BATCH_MAX_TEXT_LENGTH) || session.hasFailed(text));
     const heldBack = session.holdsBack(text);
     const aiWaits = session.waitsForPerson(text) || (unasked && !aiOff);
+    // What a model will never be sent, so "All good" would lie if AI is on.
+    // A saved answer counts as read: pending leaves answered sentences out,
+    // and a fragment over the request length can never have entered a batch.
+    // The limits themselves do not move; only the reason is named.
+    const unreadByModel = !heldBack && !aiWaits && !waitingModel && !looking
+      ? unreadByModelNote(text, session, target.settingsRevision) : null;
     const model = advice.review(
       text, session.results(text).map((result) => result.suggestion), dictionary,
     );
@@ -988,7 +1012,9 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): {
       heldBack,
       aiWaits,
       // What the person can act on, or what they chose, is said first.
-      notChecked: heldBack || aiWaits ? null : session.uncheckedNote(text) ?? (unasked && aiOff ? AI_OFF_NOTE : null),
+      notChecked: heldBack || aiWaits ? null : session.uncheckedNote(text)
+        ?? (unasked && aiOff ? AI_OFF_NOTE : null)
+        ?? (unreadByModel !== null && aiOff ? AI_OFF_NOTE : unreadByModel),
       skipped: notOwnUse(text).map(({ start, end }) => [start, end]),
       pendingRanges,
     }, nextPublishSequence());
