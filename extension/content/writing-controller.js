@@ -90,8 +90,9 @@
   let localDesktop = false;
   // This computer is not a Mac, so there is no gloss app to open.
   let macOnly = false;
-  // The account before a status answer that failed, until the next answer.
-  let interruptedIdentity = null;
+  // gloss does not answer now. The account is still the one it last named, so
+  // what is on the page stays there; nothing new is asked until it answers.
+  let connectionLost = false;
   let pointer = null;
   let pointerFrame = 0;
   let renderFrame = 0;
@@ -142,6 +143,9 @@
   function sameIdentity(a, b) {
     return identityKey(a) !== null && identityKey(a) === identityKey(b);
   }
+
+  // Whether what belongs to the account may be on the page.
+  const accountShown = () => identity !== null && (identityFresh || connectionLost);
 
   function visibleWithoutIdentity(suggestion) {
     return suggestion?.source === "local" && suggestion?.origin !== "learning";
@@ -655,17 +659,15 @@
     const rev = answer?.settingsRevision;
     if (typeof rev !== "string" || !rev) return;
     for (const state of fields.values()) state.checkSession.applySettings?.(rev);
-    if (lastSettingsRevision !== null && rev !== lastSettingsRevision) {
-      for (const state of fields.values()) {
-        state.checkSession.reset({ keepDismissals: true });
-        state.checkAnswerMeta.clear();
-        state.checkSentenceTokens.clear();
-        state.suggestionsContext.clear();
-        const locals = state.doc.suggestions.filter((item) => item.source === "local" && item.origin !== "learning");
-        state.doc = freshDoc(state, locals, true);
-      }
-    }
+    const changed = lastSettingsRevision !== null && rev !== lastSettingsRevision;
     lastSettingsRevision = rev;
+    if (!changed) return;
+    // An answer is about the text, not about the model that gave it: it stays.
+    // A sentence in a language that was taken out loses its marks by itself.
+    for (const state of fields.values()) {
+      state.checkSession.retryFailed(state.text);
+      if (fieldStillValid(state)) applySessionResults(state);
+    }
   }
 
   function dropCloudWork(sameTexts = false) {
@@ -912,7 +914,7 @@
     const retry = explicit?.retry === true;
     if (retry) explicit.retry = false;
     const intent = intentFor(explicit ? "explicit" : textEpoch > 0 ? "human-edit" : "automatic");
-    const flight = { state, written: [] };
+    const flight = { state, batch, written: [] };
     const { written } = flight;
     flights.add(flight);
     state.recheckOnConnect = false;
@@ -1000,7 +1002,7 @@
   function applySessionResults(state) {
     if (readCurrent(state)?.text !== state.text) return;
     const learner = identityKey(identity);
-    const model = state.checkSession.results(state.text, (sentence) => sentenceAuthorized(state, sentence)).map(({ suggestion, remoteId, textHash }) => {
+    const model = state.checkSession.results(state.text).map(({ suggestion, remoteId, textHash }) => {
       const meta = state.checkAnswerMeta.get(remoteId);
       const context = {
         fieldId: state.fieldId,
@@ -1032,7 +1034,7 @@
       const answer = await answerInTime(Promise.resolve(sender({ type: "local-check", fieldId: state.fieldId, text })));
       return answer?.ok && answer.text === G.normalizeText(text) && Array.isArray(answer.suggestions) ? answer.suggestions : null;
     }, () => {
-      if (!fieldStillValid(state) || !identityFresh || !identity) return;
+      if (!fieldStillValid(state) || !accountShown()) return;
       applySessionResults(state);
       requestRender();
     });
@@ -1058,7 +1060,7 @@
     return state.editedSentences.has(sentence.text) && sentenceAuthorized(state, sentence);
   }
 
-  // Whether an answer gloss already holds may be shown for this sentence.
+  // Whether the person asked for this exact sentence after the last "Forget my texts".
   function sentenceAuthorized(state, sentence) {
     if (textEpoch === 0) return true;
     const explicit = state.explicitCheck;
@@ -1604,7 +1606,7 @@
       state.localFindingsText = capturedText;
       state.localOrigins = origins;
       adoptStoredDismissals(state, remembered);
-      if (identityFresh && identity) {
+      if (accountShown()) {
         applySessionResults(state);
       } else {
         state.doc = G.editorReducer(state.doc, {
@@ -1645,18 +1647,44 @@
     return Boolean(left && right) && left.learnerId === right.learnerId && local(left) && local(right);
   }
 
-  function clearPersonalState(nextIdentity, interrupted = false) {
-    // A typed sentence keeps its place in line while the account is unknown:
-    // through a failed answer, and into the first account or back to the same
-    // one. Signing out or another account drops it.
-    const owner = identity ?? interruptedIdentity;
-    const keepEdit = interrupted
-      || (nextIdentity !== null && !identityFresh && (owner === null || sameIdentity(owner, nextIdentity)))
-      || sameLocalPerson(owner, nextIdentity);
-    interruptedIdentity = interrupted ? owner : null;
+  // gloss stopped answering. Nobody else took over, so everything stays.
+  function loseConnection(status) {
+    identityFresh = false;
+    connectionLost = identity !== null;
+    for (const state of fields.values()) state.personalStatus = status;
+  }
+
+  // The same person's app came back at another address. Its old requests get no
+  // answer any more; the sentences in them go out again.
+  function moveToAddress(nextIdentity) {
+    const key = identityKey(nextIdentity);
+    for (const entry of unsentDismissals.values()) if (entry.account === identityKey(identity)) entry.account = key;
+    identity = nextIdentity;
+    identityGeneration += 1;
+    batchEpoch += 1;
+    for (const { state, batch } of flights) {
+      state.checkSession.defer(batch);
+      state.checkDue ??= Date.now();
+    }
+    flights.clear();
+    todayWords = null;
+    todayWordsKey = null;
+    for (const state of fields.values()) {
+      state.personalKey = key;
+      state.memoryLookupKey = null;
+      state.checkSentenceTokens.clear();
+      for (const meta of state.checkAnswerMeta.values()) meta.contextToken = null;
+    }
+  }
+
+  function clearPersonalState(nextIdentity) {
+    // A typed sentence keeps its place in line until the first account is known.
+    // Signing out or another account drops it.
+    const keepEdit = nextIdentity !== null && !identityFresh && identity === null;
     identityGeneration += 1;
     identity = nextIdentity;
     identityFresh = false;
+    connectionLost = false;
     textEpoch = 0;
     todayWords = null;
     todayWordsKey = null;
@@ -1729,7 +1757,11 @@
     localDesktop = observed !== null && answer?.localDesktop === true;
     macOnly = answer?.macOnly === true;
     if (observed) {
-      if (!sameIdentity(identity, observed)) clearPersonalState(observed);
+      if (!sameIdentity(identity, observed)) {
+        if (sameLocalPerson(identity, observed)) moveToAddress(observed);
+        else clearPersonalState(observed);
+      }
+      connectionLost = false;
       // The status answer carries the text epoch; a newer one drops every
       // cloud answer and suggestion synchronously.
       observeTextEpoch(answer);
@@ -1738,13 +1770,14 @@
       state.personalStatus = "ready";
       state.personalKey = identityKey(observed);
     } else {
-      // Without a fresh identity, private caches are hidden until they can be
-      // confirmed again. Device-local checks do not depend on this request.
+      // Nothing is asked or counted until gloss answers again. Device-local
+      // checks do not depend on this request.
       if (CONNECTION_ERRORS.has(state.checkError)) state.recheckOnConnect = true;
-      if (identity || fields.size) clearPersonalState(null, answer?.error !== "signed_out");
-      identityFresh = answer?.error === "signed_out";
-      state.personalStatus = answer?.error === "signed_out" || NAMED_PROBLEMS.has(answer?.error)
-        ? answer.error : "unavailable";
+      const signedOut = answer?.error === "signed_out";
+      if (!signedOut) loseConnection(NAMED_PROBLEMS.has(answer?.error) ? answer.error : "unavailable");
+      else if (identity || fields.size) clearPersonalState(null);
+      identityFresh = signedOut;
+      if (signedOut) state.personalStatus = "signed_out";
       if (CONNECTION_ERRORS.has(state.personalStatus)) {
         state.reconnectUsed = false;
         scheduleReconnect();
@@ -1842,13 +1875,15 @@
 
   function updatePanel(state) {
     if (!state || !fieldStillValid(state)) return;
-    const all = identityFresh ? state.doc.suggestions : state.doc.suggestions.filter(visibleWithoutIdentity);
+    // Signed out, only what this device found is here, and it can be undone too.
+    const shown = identityFresh || connectionLost;
+    const all = shown ? state.doc.suggestions : state.doc.suggestions.filter(visibleWithoutIdentity);
     const counts = G.railIndicators(all, 0);
     const tab = state.activeTab;
     const suggestions = all.filter((suggestion) => G.tabForSuggestion(suggestion) === tab);
     const dismissedSuggestions = [...state.dismissedSuggestions.values()]
       .map((entry) => entry.suggestion)
-      .filter((suggestion) => (identityFresh || visibleWithoutIdentity(suggestion))
+      .filter((suggestion) => (shown || visibleWithoutIdentity(suggestion))
         && G.tabForSuggestion(suggestion) === tab
         && state.text.slice(suggestion.start, suggestion.end) === suggestion.original)
       .sort((left, right) => left.start - right.start || left.end - right.end);
@@ -1947,10 +1982,10 @@
       .map((item) => item?.id ?? item).filter((id) => typeof id === "string");
     const dismissedAll = [...state.dismissedSuggestions.values()]
       .map((entry) => entry.suggestion)
-      .filter((suggestion) => (identityFresh || visibleWithoutIdentity(suggestion))
+      .filter((suggestion) => (shown || visibleWithoutIdentity(suggestion))
         && state.text.slice(suggestion.start, suggestion.end) === suggestion.original)
       .sort((left, right) => left.start - right.start || left.end - right.end);
-    const lastAction = !identityFresh ? null : state.fixAllUndo ? { kind: "fixed", count: state.fixAllUndo.count }
+    const lastAction = !shown ? null : state.fixAllUndo ? { kind: "fixed", count: state.fixAllUndo.count }
       : state.dismissUndo ? { kind: "dismissed", count: state.dismissUndo.count } : null;
     const checksNotice = "";
     const unanswered = unansweredByAi(state);
@@ -1971,7 +2006,7 @@
       suggestions,
       dismissedSuggestions,
       dismissedAll,
-      showDismissed: identityFresh && state.showDismissed,
+      showDismissed: shown && state.showDismissed,
       scanning: state.localStatus === "pending" || (identityFresh && beingChecked(state) && state.checkSession.pending(state.text, (sentence) => mayLeave(state, sentence)).length > 0),
       lastAction,
       waiting: unanswered === "waiting" && !statusLine,
@@ -1989,8 +2024,8 @@
       problem: state.problemDot === true,
       problemLine: state.problem ?? null,
       empty: !identityFresh || statusLine || suggestions.length || dismissedSuggestions.length ? "" : empty,
-      canUndo: identityFresh && G.canUndo?.(state.doc) === true,
-      undoFixAll: identityFresh && state.fixAllUndo ? { count: state.fixAllUndo.count } : null,
+      canUndo: shown && G.canUndo?.(state.doc) === true,
+      undoFixAll: shown && state.fixAllUndo ? { count: state.fixAllUndo.count } : null,
       applying: Boolean(state.applying || state.fixingAll),
     }, {
       onStatusAction: runTabAction,
@@ -2065,7 +2100,7 @@
   // Underlines by kind: corrections, AI suggestions, words to learn, and the
   // sentences still being checked.
   function measureState(state) {
-    const visible = identityFresh ? state.doc.suggestions : state.doc.suggestions.filter(visibleWithoutIdentity);
+    const visible = accountShown() ? state.doc.suggestions : state.doc.suggestions.filter(visibleWithoutIdentity);
     // A quiet hint waits in the list and has no line.
     const suggestions = [...visible.filter((suggestion) => !suggestion.quiet), ...checkingSentences(state)];
     return Geometry.measureAll(state.field, state.snapshot, suggestions)
@@ -2168,7 +2203,7 @@
   // the controller never regroups.
   function checkRowFor(state, suggestion) {
     if (!suggestion) return null;
-    const visible = identityFresh ? state.doc.suggestions : state.doc.suggestions.filter(visibleWithoutIdentity);
+    const visible = accountShown() ? state.doc.suggestions : state.doc.suggestions.filter(visibleWithoutIdentity);
     let rows = [];
     try {
       rows = G.buildCheckRows(state.text, visible);
@@ -2180,6 +2215,12 @@
       ?? null;
   }
 
+  // Whose suggestion is this? Writing it into the field needs no connection, so
+  // while gloss does not answer the account it named last counts.
+  async function confirmAccount(state) {
+    return await refreshIdentity(state) !== null || connectionLost;
+  }
+
   async function applySentenceGroup(state, grouped) {
     if (!fieldStillValid(state) || state.applying) return false;
     const members = state.doc.suggestions.filter((item) => grouped.memberIds.includes(item.id));
@@ -2187,8 +2228,7 @@
     for (const member of members) {
       if (member.source === "ai" && !state.suggestionsContext.get(member.id)?.identityKey) return false;
     }
-    const confirmed = await refreshIdentity(state);
-    if (!confirmed || !fieldStillValid(state)) return false;
+    if (!await confirmAccount(state) || !fieldStillValid(state)) return false;
     const before = readCurrent(state);
     if (!before || before.text !== state.doc.text) return false;
     if (before.text.slice(grouped.sentenceStart, grouped.sentenceEnd) !== grouped.original) return false;
@@ -2429,7 +2469,7 @@
   }
 
   function openCard(state, suggestion, rect, { focus = false } = {}) {
-    if (!fieldStillValid(state) || (!identityFresh && !visibleWithoutIdentity(suggestion))) return;
+    if (!fieldStillValid(state) || (!accountShown() && !visibleWithoutIdentity(suggestion))) return;
     const grouped = suggestion.checking === true
       ? suggestion : markChecking(state, checkRowFor(state, suggestion)?.suggestion ?? withSentenceContext(state, suggestion));
     const cardId = grouped.sentenceGroup ? grouped.id : suggestion.id;
@@ -2685,7 +2725,7 @@
     state.refused.delete(dismissedKey);
     state.restored.add(dismissedKey);
     // A correction that is back holds the AI wording of its sentence again.
-    if (identityFresh && suggestion.source === "local") applySessionResults(state);
+    if (accountShown() && suggestion.source === "local") applySessionResults(state);
     if (suggestion.decisionKey) unsentDismissals.delete(suggestion.decisionKey);
     storeDismissal(state, "forget", dismissedKey);
     if (entry.context) state.suggestionsContext.set(id, entry.context);
@@ -2728,7 +2768,7 @@
     if (applyCard?.suggestion.id === id) closeCard();
     postDismissal(state, suggestion);
     sendDecision(state, suggestion, "rejected", context);
-    if (identityFresh && suggestion.source === "local") applySessionResults(state);
+    if (accountShown() && suggestion.source === "local") applySessionResults(state);
     requestRender();
   }
 
@@ -2742,11 +2782,10 @@
     let context = state.suggestionsContext.get(id);
     if (suggestion.source === "ai") {
       if (!context?.identityKey) return;
-      const confirmed = await refreshIdentity(state);
-      if (!confirmed || identityKey(confirmed) !== context.identityKey || !fieldStillValid(state)) return;
+      if (!await confirmAccount(state) || !fieldStillValid(state)) return;
       suggestion = state.doc.suggestions.find((item) => item.id === id);
-      if (!suggestion || suggestion.source !== "ai"
-        || state.suggestionsContext.get(id) !== context) return;
+      context = state.suggestionsContext.get(id);
+      if (suggestion?.source !== "ai" || context?.identityKey !== identityKey(identity)) return;
     }
     const before = readCurrent(state);
     if (!before || before.text !== state.doc.text
@@ -3391,7 +3430,7 @@
     statusRequest += 1;
     identityGeneration += 1;
     identity = null;
-    interruptedIdentity = null;
+    connectionLost = false;
     identityFresh = false;
     dropCheckSessions();
     stopListeners();
@@ -3421,6 +3460,7 @@
     generation += 1;
     statusRequest += 1;
     identityFresh = false;
+    connectionLost = false;
     stopListeners();
     for (const state of [...fields.values()]) {
       // Keep checkDue/checkPausedUntil: the pending ask-again (for example

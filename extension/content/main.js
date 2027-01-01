@@ -87,11 +87,15 @@
     }, delay);
   }
 
-  async function refreshChecks() {
+  // `restart` forgets everything first: another server, or the browser-wide
+  // switch. A change in the list of sites only asks whether this page is in it.
+  async function refreshChecks(restart = true) {
     const generation = ++checksGeneration;
     cancelResume();
-    pageChecks = { ...pageChecks, on: false };
-    checks.setEnabled(false, send, handlers);
+    if (restart) {
+      pageChecks = { ...pageChecks, on: false };
+      checks.setEnabled(false, send, handlers);
+    }
     const answer = await send({ type: "page", host: location.hostname, origin: location.origin });
     if (generation !== checksGeneration) return;
     pageChecks = answer.ok ? answer.checks : { ...pageChecks, on: false };
@@ -142,6 +146,14 @@
     return false;
   });
 
+  // Whether this very site was just turned off: then checks stop at once and do
+  // not wait for the answer.
+  function turnedOffHere({ checksOffSites: off, checksPausedSites: paused }) {
+    const own = location.hostname.replace(/^www\./, "");
+    return [...(Array.isArray(off?.newValue) ? off.newValue : []), ...Object.entries(paused?.newValue ?? {}).filter(([, until]) => until > Date.now()).map(([host]) => host)]
+      .some((host) => host.replace(/^www\./, "") === own);
+  }
+
   ext.storage.onChanged.addListener((changes, area) => {
     if (area !== "local") return;
     if (Object.prototype.hasOwnProperty.call(changes ?? {}, "appearance")) globalThis.glossUi?.setTheme?.(changes.appearance?.newValue);
@@ -150,9 +162,10 @@
       checks.setDictionary?.(changes.dictionaryWords?.newValue);
       checks.refreshLocalChecks();
     }
-    if (!["appOrigin", "checksEnabled", "checksOffSites", "checksPausedSites"].some((key) => Object.hasOwn(changes ?? {}, key))) return;
+    const changed = (...keys) => keys.some((key) => Object.hasOwn(changes ?? {}, key));
+    if (!changed("appOrigin", "checksEnabled", "checksOffSites", "checksPausedSites")) return;
     if (Object.prototype.hasOwnProperty.call(changes ?? {}, "appOrigin")) highlight.stop();
-    void refreshChecks();
+    void refreshChecks(changed("appOrigin", "checksEnabled") || !pageChecks.on || turnedOffHere(changes));
   });
 
   // AI answers do not know the learner's dictionary, so the page takes its words

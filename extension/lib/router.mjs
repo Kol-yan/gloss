@@ -1648,5 +1648,8 @@ export function createRouter({
     forgetWords() { wordsCache = null; },
     // New settings may fix what an earlier error reported.
     reset() { clearState(); },
+    // Sites turned off or on. Every request asks for its own site again, so
+    // answers and questions of the other pages stay.
+    sitesChanged() { forgetPauses(); },
   };
 }

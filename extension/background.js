@@ -576,6 +576,14 @@ function websiteFrame(sender) {
   }
 }
 
+const SITE_SETTINGS = ["checksOffSite", "checksOffSites", "checksPauseSite", "checksPausedSites"];
+
+// Turning a site off is no reason to forget what other pages are doing.
+function afterSettingsChange(keys) {
+  if (keys.some((key) => ["appOrigin", "checksEnabled"].includes(key))) router.reset();
+  else if (keys.some((key) => SITE_SETTINGS.includes(key))) router.sitesChanged();
+}
+
 async function writeSettings(message, sender) {
   if (sender?.id !== ext.runtime.id || !message.patch || typeof message.patch !== "object" || Array.isArray(message.patch)) {
     return { ok: false, error: "invalid" };
@@ -604,7 +612,7 @@ async function writeSettings(message, sender) {
   }
 
   const result = await writeSettingsOperation(patch);
-  if (result.ok) router.reset();
+  if (result.ok) afterSettingsChange(Object.keys(patch));
   return result;
 }
 
@@ -649,7 +657,5 @@ ext.storage.onChanged.addListener((changes, area) => {
   if (Object.hasOwn(changes ?? {}, "checksEnabled")) {
     macLink.setSwitch(changes.checksEnabled?.newValue);
   }
-  if (["appOrigin", "checksEnabled", "checksOffSites", "checksPausedSites"].some((key) => Object.hasOwn(changes ?? {}, key))) {
-    router.reset();
-  }
+  afterSettingsChange(Object.keys(changes ?? {}));
 });

@@ -353,6 +353,18 @@ describe("extension lifecycle boundaries", () => {
     expect(main.stopCount).toBe(0);
   });
 
+  it("goes on without a break when another site is turned off", async () => {
+    const main = createMainHarness();
+    main.replies[0].resolve({ ok: true, checks: onChecks });
+    await turn();
+    const before = main.enabled.length;
+    main.storageChanged({ checksOffSites: { newValue: ["another.invalid"] }, checksPausedSites: { newValue: { "third.invalid": 1 } } }, "local");
+    expect(main.pageState()?.checks?.on).toBe(true);
+    main.replies[1].resolve({ ok: true, checks: onChecks });
+    await turn();
+    expect(main.enabled.slice(before)).not.toContain(false);
+  });
+
   it.each([["no runtime", {}], ["no id", { runtime: {} }], ["no api", null]])(
     "does nothing on a page that finished loading after the extension was reloaded: %s", (_name, api) => {
     const events: string[] = [];
