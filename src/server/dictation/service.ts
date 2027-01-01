@@ -12,7 +12,7 @@ import { InvalidRequestError } from "../errors";
 import { newId } from "../ids";
 import { textEpoch } from "../privacy/text-epoch";
 import type { ModelRequestClient } from "../usage/request-telemetry";
-import { resolveProviderAccess, speechModel } from "../models/access";
+import { resolveProviderAccess, speechModel, type RecordedSpeechRoute } from "../models/access";
 import { transcribeWithAccess } from "../models/dispatch";
 import { asrCostMicros } from "../models/prices";
 import { InvalidWavError, parseWav } from "../practice/wav";
@@ -24,6 +24,7 @@ export interface DictationDeps extends ServerDeps {
   // Originating client for the model request log; "unknown" when absent.
   client?: ModelRequestClient;
   signal?: AbortSignal;
+  speechRoute?: RecordedSpeechRoute;
 }
 
 // The public response plus the raw evidence the route may journal after the
@@ -57,7 +58,7 @@ export async function dictate(
   // same upload replayed keeps the same identity; a new recording differs.
   const documentId = speechDocumentId(createHash("sha256").update(info.canonical).digest("hex"));
   const access = resolveProviderAccess(learner.id, deps.providerAccess, db);
-  const model = speechModel(access, config, db);
+  const model = speechModel(access, config, db, deps.speechRoute);
   const units = Math.ceil(info.seconds);
   // Throws for a model without a price: no cost bound, no call.
   const maxCostMicros = asrCostMicros(model, units);
@@ -75,7 +76,7 @@ export async function dictate(
   const started = performance.now();
   let result;
   try {
-    result = await transcribeWithAccess({ model, audio: info.canonical, purpose: "dictation" }, access, config, { reservation, db, now });
+    result = await transcribeWithAccess({ model, audio: info.canonical, purpose: "dictation" }, access, config, { reservation, db, now }, deps.speechRoute);
   } catch (error) {
     closeFailedCall(reservation.id, error, { db, now });
     throw error;

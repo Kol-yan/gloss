@@ -11,7 +11,7 @@ import { listStoredKeys, readProviderKey, type KeyStoreOptions } from "./key-sto
 import { validateCustomAddress } from "./key-test";
 import { isLocalKey, LOCAL_PROVIDER, storedLocalRoute } from "./local-model";
 import { FAST_MODEL_DEFAULT, FAST_PRICE_DEFAULT, MODEL_PRICES, textPrice, type TextPrice } from "./prices";
-import { hasSavedModelPreferences, readModelPreferences } from "./settings";
+import { hasSavedModelPreferences, readModelPreferences, type ModelChoice, type TaskModelChoice } from "./settings";
 import { BUILTIN_MODELS, BUILTIN_PROVIDER } from "./builtin/catalog";
 
 export type FundingSource = "hosted" | "byok";
@@ -426,9 +426,41 @@ export function hostedFastRoute(config: AppConfig): { model: string; price: Text
   return { model, price: { kind: "text", inputUsdPerMTok: priceIn, outputUsdPerMTok: priceOut } };
 }
 
-export function speechModel(access: ProviderAccess, config: AppConfig, db: DatabaseSync = getDb()): string {
+export type RecordedSpeechRoute = "primary" | "fallback";
+
+function distinctSpeechFallback(primary: ModelChoice, fallback: ModelChoice | undefined): ModelChoice | undefined {
+  return fallback?.provider === primary.provider && fallback.model === primary.model ? undefined : fallback;
+}
+
+function acceptsRecording(choice: ModelChoice | undefined): choice is ModelChoice {
+  if (!choice) return false;
+  const model = getModelDescriptor(choice.provider, choice.model);
+  return !model?.features.includes("live") || model.features.includes("after-stop");
+}
+
+export function recordedDictationChoices(
+  learnerId: string,
+  db: DatabaseSync,
+  speechRoute?: RecordedSpeechRoute,
+): TaskModelChoice {
+  const { primary, fallback } = readModelPreferences(learnerId, db).tasks.dictation;
+  const alternative = distinctSpeechFallback(primary, fallback);
+  if (speechRoute === "fallback" || (speechRoute === undefined && !acceptsRecording(primary))) {
+    if (!acceptsRecording(alternative)) throw new ModelNotConfiguredError("model_not_selected");
+    return { primary: alternative };
+  }
+  if (!acceptsRecording(primary)) throw new ModelNotConfiguredError("model_not_selected");
+  return { primary, ...(speechRoute === undefined && acceptsRecording(alternative) ? { fallback: alternative } : {}) };
+}
+
+export function speechModel(
+  access: ProviderAccess,
+  config: AppConfig,
+  db: DatabaseSync = getDb(),
+  speechRoute?: RecordedSpeechRoute,
+): string {
   if (access.learnerId && access.apiKey && !access.fromBrowser && hasSavedModelPreferences(access.learnerId, db)) {
-    const choice = readModelPreferences(access.learnerId, db).tasks.dictation.primary;
+    const { primary: choice } = recordedDictationChoices(access.learnerId, db, speechRoute);
     const provider = choice.provider;
     const descriptor = getProviderDescriptor(provider);
     const apiKey = access.connections?.[provider] ?? (access.provider === provider ? access.apiKey : undefined);
@@ -440,6 +472,7 @@ export function speechModel(access: ProviderAccess, config: AppConfig, db: Datab
     if (!apiKey) throw new ModelNotConfiguredError("missing_key");
     return choice.model;
   }
+  if (speechRoute === "fallback") throw new ModelNotConfiguredError("model_not_selected");
   return resolveSpeechAccess(access, config).model;
 }
 

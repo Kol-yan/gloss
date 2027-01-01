@@ -406,6 +406,67 @@ describe("dictation after you stop with every listed provider", () => {
     expect((await response.json()).error).toBeDefined();
     expect(fetchMock).not.toHaveBeenCalled();
   });
+
+  // The recorded route skips a live-only primary
+  // in favour of the saved after-stop fallback; with no fallback the route
+  // refuses without any model call. A live-only model id never reaches a batch
+  // endpoint, and no same-provider counterpart is substituted.
+
+  function sentText(url: unknown, init?: RequestInit): string {
+    const parts = [String(url), JSON.stringify(init?.headers ?? {})];
+    const body = init?.body;
+    if (typeof body === "string") parts.push(body);
+    else if (body instanceof FormData) {
+      for (const value of body.values()) parts.push(typeof value === "string" ? value : value.name);
+    }
+    return parts.join("\n");
+  }
+
+  function expectModelNeverSent(model: string) {
+    for (const [url, init] of fetchMock.mock.calls) {
+      expect(sentText(url, init as RequestInit)).not.toContain(model);
+    }
+  }
+
+  it("never sends a live primary model to a batch endpoint and uses the batch fallback", async () => {
+    const { saveProviderKey } = await import("@/server/models/key-store");
+    const learner = byokLearner();
+    saveProviderKey(learner.id, "soniox", SONIOX_KEY);
+    saveProviderKey(learner.id, "groq", "groq-for-recorded-fallback-fixture");
+    saveDictationChoice(
+      learner.id,
+      { provider: "soniox", model: "stt-rt-v6" },
+      { provider: "groq", model: "whisper-large-v3-turbo" },
+    );
+
+    const response = await upload(makeWav({ seconds: 2 }));
+
+    expect(response.status).toBe(200);
+    expect((await response.json()).rawText).toBe(MOCK_TRANSCRIPT);
+    expectModelNeverSent("stt-rt-v6");
+    const groqCall = fetchMock.mock.calls.find(([url]) => String(url) === TRANSCRIPTION_URLS.groq);
+    expect(groqCall).toBeDefined();
+    expect((groqCall![1].body as FormData).get("model")).toBe("whisper-large-v3-turbo");
+  });
+
+  it.each([
+    ["soniox", "stt-rt-v6", SONIOX_KEY],
+    ["elevenlabs", "scribe_v3_live", ELEVENLABS_KEY],
+    ["vercel", "microsoft/mai-transcribe-2-streaming", VERCEL_KEY],
+  ] as const)("refuses %s live model %s on the recorded route without sending its id", async (provider, model, key) => {
+    const { saveProviderKey } = await import("@/server/models/key-store");
+    const learner = byokLearner();
+    saveProviderKey(learner.id, provider, key);
+    saveDictationChoice(learner.id, { provider, model });
+
+    const response = await upload(makeWav({ seconds: 2 }));
+
+    expect(response.status).toBe(503);
+    expect((await response.json()).error).toMatchObject({ code: "model_not_selected" });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expectModelNeverSent(model);
+  });
+
   it("transcribes a Mac upload longer than 60 seconds", async () => {
     const { saveProviderKey } = await import("@/server/models/key-store");
     const learner = byokLearner();

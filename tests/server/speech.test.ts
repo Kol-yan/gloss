@@ -351,4 +351,52 @@ describe("POST /api/speech/transcribe", () => {
     expect(reservations(learner.id)).toHaveLength(0);
     vi.restoreAllMocks();
   });
+
+  // Practice recorded speech goes through batch transcription too, so the same
+  // rule as dictation applies: a live dictation model is skipped for the saved
+  // after-stop fallback, and its id never reaches a batch endpoint. The 60 s
+  // practice cap is untouched ("too long" case above still rejects 61 s).
+  it("never sends a live dictation model to the practice batch endpoint", async () => {
+    const { createByokSession } = await import("@/server/auth/byok");
+    const { saveProviderKey } = await import("@/server/models/key-store");
+    const { mockProviderFetch, MOCK_TRANSCRIPT } = await import("@/server/models/mock-provider");
+    const { defaultModelPreferences, saveModelPreferences } = await import("@/server/models/settings");
+    const { session: appSession } = await import("./helpers/app");
+    const { learner, sessionToken } = createByokSession({ db: db() });
+    appSession.cookie = sessionToken;
+    saveProviderKey(learner.id, "soniox", "soniox-practice-test-credential-123456789");
+    saveProviderKey(learner.id, "groq", "groq-practice-test-credential-123456789");
+    const preferences = defaultModelPreferences();
+    preferences.tasks.dictation = {
+      primary: { provider: "soniox", model: "stt-rt-v6" },
+      fallback: { provider: "groq", model: "whisper-large-v3-turbo" },
+    };
+    saveModelPreferences(learner.id, preferences, { db: db() });
+    fetchMock.mockImplementation((url: unknown, init?: RequestInit) =>
+      mockProviderFetch(String(url), init),
+    );
+    const { expressionId } = seedExpression(learner.id);
+    const attemptId = seedSpokenTask(learner.id, expressionId);
+
+    const response = await upload(attemptId, makeWav({ seconds: 2 }));
+
+    expect(response.status).toBe(200);
+    expect(TranscribeResponse.parse(await response.json()).text).toBe(MOCK_TRANSCRIPT);
+    for (const [url, init] of fetchMock.mock.calls) {
+      const body = (init as RequestInit | undefined)?.body;
+      const sent = [
+        String(url),
+        JSON.stringify((init as RequestInit | undefined)?.headers ?? {}),
+        typeof body === "string" ? body : "",
+        body instanceof FormData
+          ? [...body.values()].map((value) => (typeof value === "string" ? value : value.name)).join("\n")
+          : "",
+      ].join("\n");
+      expect(sent).not.toContain("stt-rt-v6");
+    }
+    const groqCall = fetchMock.mock.calls.find(([url]) =>
+      String(url) === "https://api.groq.com/openai/v1/audio/transcriptions");
+    expect(groqCall).toBeDefined();
+    expect((groqCall![1].body as FormData).get("model")).toBe("whisper-large-v3-turbo");
+  });
 });
