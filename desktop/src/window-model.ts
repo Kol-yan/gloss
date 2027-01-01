@@ -3,6 +3,7 @@
 // input. Pure functions: no DOM, no Tauri, so tests can run them on the
 // exact JSON shape Rust sends.
 import type { ProblemView } from "./status-view";
+import type { StatusLineModel } from "../../src/shared/suggestions/ui/status-line";
 import { suggestionKind, type SuggestionKind } from "../../src/shared/suggestions/kinds";
 import type { SuggestionView } from "../../src/shared/suggestions/ui/suggestion-card";
 import type { WindowItem, WindowStatus } from "../../src/shared/suggestions/ui/suggestion-window";
@@ -30,7 +31,14 @@ export type MacCompactModel = ProblemView & {
   index: number;
   total: number;
   counts?: { checks: number; ai: number; learning: number };
+  /** The row whose write the app refused through both routes; the shared
+   * window shows its Copy fix line for this row only. */
   failed?: string | null;
+  /** Why the last write did not happen, as Rust verified it: the text
+   * changed, the place is gone, the result could not be verified, or the
+   * app refused both write routes. Absent on older models, where `failed`
+   * alone keeps its Copy fix meaning. */
+  writeRefusal?: WriteRefusal | string | null;
   /** The row the person asked to see from its card: the window opens as the
    * list with this row open. Sent once, with the opening. */
   open?: string | null;
@@ -38,6 +46,71 @@ export type MacCompactModel = ProblemView & {
    * sends them back; Rust revalidates them against its own list. */
   fixAll?: string[];
 };
+
+/** Why a write did not happen, in Rust's own words (`write_back::Refusal`):
+ * `changed` the sentence itself moved, `no-source` the field could not be
+ * read again, `unverified` the result could not be verified, `app-refused`
+ * the app took neither the Accessibility write nor the clipboard paste. */
+export type WriteRefusal = "changed" | "no-source" | "unverified" | "app-refused" | "stale" | "checking";
+
+/** The refusal reason Rust sent, or null for an absent/unknown one. */
+export function writeRefusalOf(value: unknown): WriteRefusal | null {
+  return value === "changed" || value === "no-source" || value === "unverified" || value === "app-refused"
+    || value === "stale" || value === "checking"
+    ? value
+    : null;
+}
+
+/** Copy fix is offered only for a write the app itself refused and never
+ * for a stale, unreadable or unverifiable place: there the corrected
+ * sentence may no longer fit the text. An older model without the reason
+ * keeps the Copy fix its `failed` row already promised. */
+export function offersCopyFix(model: Pick<MacCompactModel, "failed" | "writeRefusal">): boolean {
+  if (!model.failed) return false;
+  const reason = writeRefusalOf(model.writeRefusal);
+  return reason === null || reason === "app-refused";
+}
+
+/** The one short line for a refusal the shared window must not answer with
+ * Copy fix. Each reason says only what was verified: `unverified` never
+ * claims nothing was written, because a part of it may already be in. */
+export function writeRefusalLine(reason: WriteRefusal | string | null | undefined): StatusLineModel | null {
+  switch (writeRefusalOf(reason)) {
+    case "changed":
+      return {
+        severity: "error",
+        text: "Text changed",
+        action: null,
+        reason: "The text changed since the check, so nothing was written.",
+        autoHideMs: null,
+      };
+    case "no-source":
+      return {
+        severity: "error",
+        text: "Place is gone",
+        action: null,
+        reason: "gloss can no longer read that text, so nothing was written.",
+        autoHideMs: null,
+      };
+    case "unverified":
+      return {
+        severity: "error",
+        text: "Couldn't verify",
+        action: null,
+        reason: "gloss could not verify the result, so it stopped.",
+        autoHideMs: null,
+      };
+    case "stale":
+      return { severity: "error", text: "That fix is no longer available.", action: null, reason: "", autoHideMs: null };
+    case "checking":
+      return { severity: "info", text: "This check is still running.", action: null, reason: "", autoHideMs: null };
+    case "app-refused":
+      return { severity: "error", text: "Text not changed", action: null,
+        reason: "gloss could not change the text here.", autoHideMs: null };
+    default:
+      return null;
+  }
+}
 
 /** The Mac counts and labels rows with the shared suggestion rules
  * (kinds.ts), the same as the extension. A row without source, category or

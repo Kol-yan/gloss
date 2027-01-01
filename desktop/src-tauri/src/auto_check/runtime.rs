@@ -507,7 +507,9 @@ fn card_json_with_pause(
 /// dismissing a visible row acts on the same sentence suggestion the compact
 /// window shows. `token` is the group's first fix index, which the card
 /// intents use. `failed` marks the suggestion whose write the app refused,
-/// for the Copy fix notice.
+/// for the Copy fix notice; `writeRefusal` carries why any refused write
+/// did not happen (see `refusal_reason`), and Copy fix is offered only
+/// for the `app-refused` case.
 #[cfg(test)]
 fn compact_json(
     suggestions: &[Suggestion],
@@ -569,6 +571,31 @@ fn compact_json_with_pause(
     if let Some(failed) = failed {
         model["failed"] = serde_json::Value::String(failed.to_owned());
     }
+    model.to_string()
+}
+
+/// The reason a refused write did not happen, in the words the window
+/// shows. `changed`: the sentence itself moved since the check.
+/// `no-source`: the field could not be read again. `unverified`: the
+/// result could not be verified (a part of a multi-span write may already
+/// be in). `app-refused`: the app took neither write route and the field
+/// still read back unchanged, the only case that offers Copy fix.
+fn refusal_reason(refusal: Refusal) -> &'static str {
+    match refusal {
+        Refusal::SentenceChanged => "changed",
+        Refusal::FieldGone => "no-source",
+        Refusal::Ambiguous | Refusal::Unverified => "unverified",
+        Refusal::AppRefused => "app-refused",
+    }
+}
+
+/// The window model with the refused write's reason attached. A model that
+/// cannot be parsed goes out unchanged, as with `open_on_row`.
+#[cfg(test)]
+fn with_write_refusal(view: String, reason: Option<&str>) -> String {
+    let Some(reason) = reason else { return view };
+    let Ok(mut model) = serde_json::from_str::<serde_json::Value>(&view) else { return view };
+    model["writeRefusal"] = serde_json::Value::String(reason.to_owned());
     model.to_string()
 }
 
@@ -3236,19 +3263,22 @@ impl Reader {
             .collect()
     }
 
-    fn compact_model(&self, failed: Option<&str>) -> String {
+    fn compact_model(&self, failed: Option<&str>, write_refusal: Option<&str>) -> String {
         let token = self.field.as_ref().map_or(0, |field| field.token);
         #[cfg(test)]
         if self.app.is_none() && self.projection.is_none() {
-            return compact_json_with_pause(
-                &self.suggestions,
-                &self.sentence_groups(),
-                0,
-                token,
-                failed,
-                self.still_checking(),
-                self.provider_pause_until_ms,
-                self.provider_pause_fallback_configured,
+            return with_write_refusal(
+                compact_json_with_pause(
+                    &self.suggestions,
+                    &self.sentence_groups(),
+                    0,
+                    token,
+                    failed,
+                    self.still_checking(),
+                    self.provider_pause_until_ms,
+                    self.provider_pause_fallback_configured,
+                ),
+                write_refusal,
             );
         }
         let rows = self.resolved_rows();
@@ -3261,6 +3291,7 @@ impl Reader {
             "total": items.len(),
             "fixAll": fix_all,
             "failed": failed,
+            "writeRefusal": write_refusal,
             "checking": self.still_checking(),
             "aiWaits": self.projection.as_ref().is_some_and(|projection| projection.ai_waits),
             "notChecked": self.projection.as_ref().and_then(|projection| projection.not_checked.as_deref()),
@@ -3943,11 +3974,12 @@ impl Reader {
     /// records it as assisted, and moves the state with the edit.
     fn accept_card(&mut self, index: usize, replacement: Option<&str>) -> bool {
         let Some(field) = self.field.clone() else {
-            self.close_card("stale-field");
+            self.show_write_refusal("no-source", None);
             return false;
         };
         let Some(pending) = self.pending_row_write(&field, index, replacement) else {
-            self.close_card("stale-fix");
+            let checking = self.resolved_rows().into_iter().any(|row| row.members.contains(&index) && row.checking());
+            self.show_write_refusal(if checking { "checking" } else { "stale" }, None);
             return false;
         };
         self.write_pending(field, pending, Some(index))
@@ -4006,30 +4038,37 @@ impl Reader {
     }
 
     fn fix_all(&mut self, field_token: u64, ids: &[String]) -> bool {
-        let Some(field) = self.field.clone().filter(|field| field.token == field_token) else { return false };
-        let Some(projection) = self.projection.as_ref() else { return false };
+        let Some(field) = self.field.clone().filter(|field| field.token == field_token) else {
+            self.show_write_refusal("no-source", None);
+            return false;
+        };
+        let Some(pending) = self.pending_fix_all(&field, ids) else {
+            self.show_write_refusal("stale", None);
+            return false;
+        };
+        self.write_pending(field, pending, None)
+    }
+
+    fn pending_fix_all(&self, field: &TextField, ids: &[String]) -> Option<accept::PendingAccept> {
+        let projection = self.projection.as_ref()?;
         let rows = self.resolved_rows();
         let mut members = Vec::new();
         for id in ids {
             if !projection.fixable_ids.contains(id) {
-                return false;
+                return None;
             }
-            let Some(row) = rows.iter().find(|row| row.row.id == *id && !row.checking()) else { return false };
-            let [index] = row.members.as_slice() else { return false };
+            let row = rows.iter().find(|row| row.row.id == *id && !row.checking())?;
+            let [index] = row.members.as_slice() else { return None };
             let suggestion = &self.suggestions[*index];
             if suggestion.source != "local" || suggestion.meaning_change || members.contains(index) {
-                return false;
+                return None;
             }
             members.push(*index);
         }
         members.sort_by_key(|index| self.suggestions[*index].start);
-        let (Some(first), Some(last)) = (members.first(), members.last()) else { return false };
+        let (first, last) = (members.first()?, members.last()?);
         let scope = (self.suggestions[*first].start, self.suggestions[*last].end);
-        let Some(pending) = accept::request_for_members(&field.value, &self.suggestions, members, scope, String::new())
-        else {
-            return false;
-        };
-        self.write_pending(field, pending, None)
+        accept::request_for_members(&field.value, &self.suggestions, members, scope, String::new())
     }
 
     fn write_pending(
@@ -4039,7 +4078,7 @@ impl Reader {
         refused_index: Option<usize>,
     ) -> bool {
         let Some(platform) = self.with_state(|state| state.platform.clone()) else {
-            self.close_card("no-platform");
+            self.show_write_refusal("no-source", None);
             return false;
         };
         let program = self.front.as_ref().map(|front| front.identity.name.clone()).unwrap_or_default();
@@ -4132,16 +4171,14 @@ impl Reader {
             }
             accept::Applied::Refused(refusal) => {
                 log::info!("[gloss] as-you-type: accepted fix refused ({refusal:?})");
+                // Every refusal now says why on the existing status place.
                 // Only an app that took neither the Accessibility write nor
-                // the clipboard paste gets the notice with Copy fix; a stale
-                // or unverified write is answered by the next check instead.
-                if matches!(refusal, Refusal::AppRefused)
-                    && let Some(index) = refused_index
-                {
-                    self.show_refusal(index);
-                } else {
-                    self.close_card("refused-write");
-                }
+                // the clipboard paste (field re-read unchanged) also gets
+                // Copy fix, and only for the one accepted fix the person
+                // asked for: Fix all refused as a whole gets the reason
+                // anchored at its first fix, with nothing to copy.
+                let copy = refused_index.filter(|_| refusal == Refusal::AppRefused);
+                self.show_write_refusal(refusal_reason(refusal), copy);
                 false
             }
         }
@@ -4384,29 +4421,46 @@ impl Reader {
             self.preview_sentence(index);
         }
         if self.compact_open {
-            self.refresh_compact(None);
+            self.refresh_compact(None, None);
         }
     }
 
     /// Re-renders the open compact window: new count, new index, and the
-    /// refusal notice with Copy fix when a write was refused.
-    fn refresh_compact(&mut self, failed: Option<String>) {
-        let view = self.compact_model(failed.as_deref());
+    /// refusal line when a write was refused.
+    fn refresh_compact(&mut self, failed: Option<String>, write_refusal: Option<&str>) {
+        let view = self.compact_model(failed.as_deref(), write_refusal);
+        #[cfg(test)]
+        {
+            self.test_compact_view = Some(view.clone());
+        }
         if let Some(app) = self.app() {
             let _ = app.emit_to("panel", "compact-view", view);
         }
     }
 
-    /// The app refused the write through both routes: the compact window
-    /// says so and offers Copy fix, as in the Windows reference.
-    fn show_refusal(&mut self, index: usize) {
-        log::info!("[gloss] as-you-type: compact refusal shown reason=write-refused");
+    /// Reuse the compact status line. Only an unchanged field whose app
+    /// refused both write routes may still offer to copy a single fix.
+    fn show_write_refusal(&mut self, reason: &'static str, copy: Option<usize>) {
+        log::info!("[gloss] as-you-type: compact refusal shown reason={reason}");
+        self.close_card("refused-write");
         if !self.compact_open {
-            self.open_compact(None);
+            self.open_compact(copy);
         }
-        let failed = self.suggestions.get(index).map(|suggestion| suggestion.id.clone());
-        self.refresh_compact(failed);
-        self.preview_sentence(index);
+        let failed = copy.and_then(|index| self.failed_row_id(index));
+        self.refresh_compact(failed, Some(reason));
+    }
+
+    /// The id the window carries for `index`'s row: the projection row id
+    /// in production, the sentence id in the test model, so the Copy fix
+    /// line lands on the row the person accepted.
+    fn failed_row_id(&self, index: usize) -> Option<String> {
+        if let Some(row) = self.resolved_rows().into_iter().find(|row| row.members.contains(&index)) {
+            return Some(row.row.id.clone());
+        }
+        if let Some(group) = self.sentence_groups().into_iter().find(|group| group.fixes.contains(&index)) {
+            return Some(format!("sentence-{}", group.start));
+        }
+        self.suggestions.get(index).map(|suggestion| suggestion.id.clone())
     }
 
     /// `asked` is the fix whose card sent the person here: the window opens
@@ -4435,7 +4489,7 @@ impl Reader {
         for effect in self.cards.compact_opened(groups.len()) {
             let _ = effect;
         }
-        let view = open_on_row(self.compact_model(None), row);
+        let view = open_on_row(self.compact_model(None, None), row);
         #[cfg(test)]
         {
             self.test_compact_view = Some(view.clone());
@@ -4525,7 +4579,7 @@ impl Reader {
             }
         }
         if self.compact_open {
-            self.refresh_compact(None);
+            self.refresh_compact(None, None);
         }
         self.sync_problem_dot();
         self.emit_badge_checking();
@@ -4678,7 +4732,7 @@ impl Reader {
             self.run_action(Action::CheckModel { token, sentences });
         }
         if self.compact_open {
-            self.refresh_compact(None);
+            self.refresh_compact(None, None);
         }
         let underlined = self.level() == Some(Level::A) && !self.marks.is_empty();
         let actions = self.lines.counted(underlined);
@@ -5176,7 +5230,7 @@ impl Reader {
             }
         }
         if self.compact_open {
-            self.refresh_compact(None);
+            self.refresh_compact(None, None);
         }
         self.refresh_pause_notices();
         self.emit_badge_checking();
@@ -5191,7 +5245,7 @@ impl Reader {
             self.open_card(token);
         }
         if self.compact_open {
-            self.refresh_compact(None);
+            self.refresh_compact(None, None);
         }
     }
 
@@ -8114,7 +8168,7 @@ mod reader_key_window_tests {
         assert_eq!(model["open"], model["items"][1]["id"]);
         assert_eq!(model["items"][1]["original"], "have");
         assert_eq!(fix.reader.compact_words, Some((18, 32)), "the window keeps off the whole sentence");
-        assert!(!fix.reader.compact_model(None).contains("\"open\""), "an update never moves the reader");
+        assert!(!fix.reader.compact_model(None, None).contains("\"open\""), "an update never moves the reader");
 
         assert!(fix.reader.preview_highlights().is_empty());
         fix.reader.preview_sentence(1);
@@ -8222,6 +8276,23 @@ mod reader_key_window_tests {
         fix.reader.poll_hover(start + Duration::from_millis(760));
         assert_eq!(fix.reader.cards.open_token(), Some(0));
         fix
+    }
+
+    #[test]
+    fn a_live_sentence_change_is_reported_without_a_write_or_copy() {
+        let mut fix = two_sentence_session();
+        fix.reader.test_placement = Some(CompactPlacement {
+            badge: (10.0, 10.0, 64.0, 40.0),
+            caret: (10.0, 60.0, 400.0, 15.0),
+            screen: (0.0, 0.0, 1440.0, 900.0),
+        });
+        fix.stub.seed_fake_text("She goes to school. I seen it.");
+        fix.reader.handle(Event::CardIntent(CardIntent::Accept { token: 0, replacement: Some("went".into()) }));
+        assert!(fix.stub.fake_writes().is_empty());
+        let view: serde_json::Value =
+            serde_json::from_str(fix.reader.test_compact_view.as_deref().expect("a visible explanation")).unwrap();
+        assert_eq!(view["writeRefusal"], "changed");
+        assert!(view["failed"].is_null());
     }
 
     /// Accept on the hover card routes through `Event::CardIntent`, writes only
@@ -9518,7 +9589,7 @@ mod reader_key_window_tests {
         let field = clicked_field(&fix);
         enter_field(&mut fix, &field, Duration::from_millis(300));
         let window = |fix: &Fixture| -> serde_json::Value {
-            serde_json::from_str(&fix.reader.compact_model(None)).expect("the window model is JSON")
+            serde_json::from_str(&fix.reader.compact_model(None, None)).expect("the window model is JSON")
         };
         // Findings are there, the whole answer of AI is not.
         answer_check(&mut fix, &field, 1, true, true);
