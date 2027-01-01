@@ -95,15 +95,25 @@ export function highlightLine(state) {
   return state.matches === 1 ? "1 word from My words is marked on this page." : `${state.matches} words from My words are marked on this page.`;
 }
 
+// Why the field with the cursor is left alone (content/field-policy.js).
+const FIELD_REFUSALS = {
+  secret: "This field is not checked. It looks like a field for a password, card or code.",
+  personal: "This field is not checked. It is for a name, address or contact.",
+  structured: "This field is not checked. It is for a search, number or date.",
+  site: "This field is not checked. The site turned writing checks off in it.",
+  small: "This field is not checked. It is too small for underlines.",
+};
+
 // Model-backed editors need a dedicated adapter before gloss can edit them.
-/** @param {any} checks @param {string | null} [editor] @param {boolean} [mac] Whether this computer is a Mac. */
-export function checksLine(checks, editor = null, mac = true) {
+/** @param {any} checks @param {string | null} [editor] @param {boolean} [mac] Whether this computer is a Mac. @param {string | null} [refused] Why the field with the cursor is not checked. */
+export function checksLine(checks, editor = null, mac = true, refused = null) {
   if (!checks) return "";
   if (checks.isApp) return "The gloss editor checks your writing itself.";
   if (checks.globalOff) return "Writing checks are off in this browser.";
   if (checks.offHere) return `Writing checks are off on this site${mac ? " in both the extension and the Mac app" : ""}.`;
   if (checks.pausedHere) return `Writing checks are paused on this site${mac ? " in both the extension and the Mac app" : ""}. They resume automatically.`;
   if (["Ace", "Monaco", "CodeMirror"].includes(editor)) return "This kind of editor is not supported yet";
+  if (Object.hasOwn(FIELD_REFUSALS, refused ?? "")) return FIELD_REFUSALS[refused];
   return "Text fields are checked after you pause typing.";
 }
 

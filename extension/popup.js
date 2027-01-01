@@ -93,7 +93,7 @@ function showChecks(checks) {
   const site = displaySite(host);
   const buttons = $("site-buttons");
   buttons.replaceChildren();
-  $("checks-status").replaceChildren(brandFragment(checksLine(checks, page?.editor ?? null, mac)));
+  $("checks-status").replaceChildren(brandFragment(checksLine(checks, page?.editor ?? null, mac, page?.refused ?? null)));
   if (!checks || !host || !site || checks.isApp) return;
   if (checks.on) {
     buttons.append(

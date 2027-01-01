@@ -100,3 +100,22 @@ describe("writing field eligibility", () => {
     }
   });
 });
+
+describe("the reason a field is left alone", () => {
+  const why = (over: Record<string, unknown>) => (policy as unknown as { refusal?(field: unknown): string | null })
+    .refusal?.({ tag: "INPUT", type: "text", attributes: {}, ...over });
+  it.each([
+    ["secret", { type: "password" }], ["secret", { attributes: { autocomplete: "cc-number" } }], ["secret", { attributes: { autocomplete: "one-time-code" } }],
+    ["secret", { tag: "TEXTAREA", labels: ["Recovery codes"] }], ["secret", { type: "password", attributes: { "data-gloss": "off" } }],
+    ["personal", { type: "email" }], ["personal", { attributes: { autocomplete: "shipping street-address" } }],
+    ["structured", { type: "number" }], ["structured", { attributes: { name: "q" } }], ["structured", { attributes: { role: "searchbox" } }],
+    ["site", { tag: "TEXTAREA", attributes: { "data-gramm": "false" } }], ["site", { attributes: { spellcheck: "false" } }],
+  ])("is %s for %j", (reason, over) => expect(why(over)).toBe(reason));
+
+  it("is not given for a checked field, and for what is no field to write in", () => {
+    for (const over of [{}, { tag: "TEXTAREA" }, { tag: "DIV", isContentEditable: true }, { tag: "BUTTON" }, { tag: "DIV", attributes: { id: "password" } },
+      { type: "checkbox" }, { type: "submit" }, { type: "password", readOnly: true }, { type: "password", disabled: true }]) {
+      expect(why(over), JSON.stringify(over)).toBeNull();
+    }
+  });
+});

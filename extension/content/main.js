@@ -128,6 +128,7 @@
         highlight: highlight.state(),
         checks: pageChecks,
         editor: checks.unsupportedEditorOnPage(),
+        refused: checks.refusedFieldOnPage?.() ?? null,
       });
       return false;
     }

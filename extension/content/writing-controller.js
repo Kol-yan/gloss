@@ -3629,6 +3629,24 @@
     resumePage();
   }
 
+  // Why the field with the cursor is not checked, for the toolbar popup. The
+  // page keeps its cursor while the popup is open. Fields in a frame of another
+  // site cannot be seen from here.
+  function refusedFieldOnPage() {
+    try {
+      let element = document.activeElement;
+      for (let inside = element; inside; inside = element.shadowRoot?.activeElement ?? element.contentDocument?.activeElement) element = inside;
+      if (!element || F.unsupportedEditorIn(element)) return null;
+      while (element.isContentEditable && element.parentElement?.isContentEditable) element = element.parentElement;
+      const refused = globalThis.glossFieldPolicy?.refusalForElement(element) ?? null;
+      if (refused) return refused;
+      const kind = globalThis.glossFieldPolicy?.fieldKindForElement(element);
+      return kind && !fieldTallEnough({ element, kind }) ? "small" : null;
+    } catch {
+      return null;
+    }
+  }
+
   function unsupportedEditorOnPage() {
     try { return F.unsupportedEditorIn(document.activeElement)?.name ?? null; } catch { return null; }
   }
@@ -3648,5 +3666,6 @@
     resumeAutoCheck,
     isEnabled: () => enabled,
     unsupportedEditorOnPage,
+    refusedFieldOnPage,
   });
 })();

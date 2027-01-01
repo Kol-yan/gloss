@@ -41,4 +41,14 @@ describe("extension account lines", () => {
     expect(accountLines({ ok: false, error: "app_closed" }).text).toBe("Not connected. Open gloss for Mac.");
     expect(accountLines({ ok: false, error: "app_closed", starting: true }).text).toBe("Reconnecting to gloss for Mac…");
   });
+
+  it("gives the reason when the field with the cursor is left alone", () => {
+    const line = (refused: string | null, checks = {}, editor: string | null = null) => checksLine({ on: true, ...checks }, editor, true, refused);
+    expect(line("secret")).toBe("This field is not checked. It looks like a field for a password, card or code.");
+    for (const reason of ["personal", "structured", "site", "small"]) expect(line(reason)).toMatch(/^This field is not checked\. /u);
+    expect(line(null)).toBe("Text fields are checked after you pause typing.");
+    // What holds for the whole page comes first.
+    expect(line("secret", { offHere: true })).toMatch(/off on this site/u);
+    expect(line("secret", {}, "Monaco")).toMatch(/editor is not supported/u);
+  });
 });

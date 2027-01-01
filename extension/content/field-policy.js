@@ -23,6 +23,7 @@
     + "address-level4 address-level3 address-level2 address-level1 country country-name postal-code transaction-currency transaction-amount "
     + "language bday bday-day bday-month bday-year sex url photo tel tel-country-code tel-national tel-area-code tel-local tel-local-prefix "
     + "tel-local-suffix tel-extension email impp").split(" "));
+  const SECRET_AUTOFILL = /^(?:cc-.*|new-password|current-password|one-time-code)$/;
   const OPT_OUT = [["data-gloss", "off"], ["data-gramm", "false"], ["data-enable-grammarly", "false"]];
 
   // A box for a search, a number, an address or a phone is not for sentences.
@@ -42,8 +43,11 @@
       : "";
   }
 
-  function autofilled(autocomplete) {
-    return (autocomplete ?? "").split(/\s+/).some((part) => AUTOFILL.has(part) || part.startsWith("cc-")) || SECRET_NAME.test(words(autocomplete));
+  // What the browser would fill in here, if anything.
+  function autofill(autocomplete) {
+    const parts = (autocomplete ?? "").split(/\s+/);
+    if (parts.some((part) => SECRET_AUTOFILL.test(part)) || SECRET_NAME.test(words(autocomplete))) return "secret";
+    return parts.some((part) => AUTOFILL.has(part)) ? "personal" : null;
   }
 
   function holdsSecret(field) {
@@ -51,15 +55,32 @@
       || (Array.isArray(field.labels) && field.labels.some((label) => SECRET_LABEL.test(words(label))));
   }
 
-  function fieldKind(field) {
+  const INPUT_REFUSALS = {
+    password: "secret", email: "personal", tel: "personal", url: "personal",
+    search: "structured", number: "structured", date: "structured", time: "structured", "datetime-local": "structured", month: "structured", week: "structured",
+  };
+
+  // Why a field that a person can write in is left alone, for the toolbar
+  // popup; null when it is checked or is no such field at all.
+  function refusal(field) {
     if (!field || field.readOnly || field.disabled || field.inSeparateEditor === true) return null;
     const attr = (name) => (typeof field.attributes?.[name] === "string" ? field.attributes[name].trim().toLowerCase() : null);
-    if (OPT_OUT.some(([name, value]) => attr(name) === value)) return null;
+    const tag = typeof field.tag === "string" ? field.tag.toUpperCase() : "";
+    const type = tag === "INPUT" ? (field.type ?? "text").toLowerCase() : "text";
+    if (tag === "INPUT" ? type !== "text" && !Object.hasOwn(INPUT_REFUSALS, type) : tag !== "TEXTAREA" && !field.isContentEditable) return null;
+    const filled = autofill(attr("autocomplete"));
+    if (type === "password" || filled === "secret" || holdsSecret(field)) return "secret";
+    if (OPT_OUT.some(([name, value]) => attr(name) === value)) return "site";
+    if (filled) return filled;
+    if (type !== "text") return INPUT_REFUSALS[type];
+    if (holdsNoProse(attr, tag)) return "structured";
+    return tag === "INPUT" && attr("spellcheck") === "false" ? "site" : null;
+  }
+
+  function fieldKind(field) {
+    if (!field || field.readOnly || field.disabled || field.inSeparateEditor === true || refusal(field)) return null;
     const tag = typeof field.tag === "string" ? field.tag.toUpperCase() : "";
     const inputType = (field.type ?? "text").toLowerCase();
-    if (autofilled(attr("autocomplete"))) return null;
-    if (holdsSecret(field) || holdsNoProse(attr, tag)) return null;
-    if (tag === "INPUT" && attr("spellcheck") === "false") return null;
     if (tag === "TEXTAREA") return "textarea";
     if (tag === "INPUT") return inputType === "text" ? "input" : null;
     return field.isContentEditable ? "editable" : null;
@@ -105,8 +126,8 @@
     return [...(element.labels ?? []), ...named].filter(Boolean).map(labelText);
   }
 
-  function fieldKindForElement(element) {
-    return fieldKind({
+  function describe(element) {
+    return {
       tag: element.tagName,
       type: element.getAttribute("type") ?? "text",
       readOnly: element.readOnly === true,
@@ -114,8 +135,11 @@
       isContentEditable: element.isContentEditable,
       attributes: attributesFor(element),
       labels: labelsFor(element),
-    });
+    };
   }
 
-  globalThis.glossFieldPolicy = Object.freeze({ fieldKind, fieldKindForElement });
+  const fieldKindForElement = (element) => fieldKind(describe(element));
+  const refusalForElement = (element) => refusal(describe(element));
+
+  globalThis.glossFieldPolicy = Object.freeze({ fieldKind, fieldKindForElement, refusal, refusalForElement });
 })();
