@@ -44,7 +44,7 @@ export function accountLines(status, checksOn = true) {
   // An own-key learner on this computer is the Mac app's engine.
   const macApp = Boolean(status.byok) && isThisComputer(status.origin);
   const text = macApp ? "Connected to gloss for Mac" : "Connected to gloss";
-  const note = status.aiEnabled ? "" : "Cloud checks are paused right now.";
+  const note = status.aiEnabled ? "" : "AI checks are off in gloss.";
   return { text, note, openApp: false };
 }
 

@@ -38,6 +38,7 @@ const ALL: StatusProblem[] = [
   { kind: "copy_failed" },
   { kind: "failed" },
   { kind: "signed_out" },
+  { kind: "ai_off" },
   { kind: "check_failed" },
   { kind: "device_unavailable" },
   { kind: "copied" },
@@ -57,7 +58,7 @@ describe("the shared status line model", () => {
 
   it("matches the approved page for the three provider states", () => {
     expect(statusLineFor({ kind: "paused", retryAtMs: NOW + 1000, fallbackConfigured: false }, NOW)).toMatchObject({
-      severity: "warn", text: "AI paused", action: { id: "fallback", label: "Set a fallback" },
+      severity: "warn", text: "AI asked to wait", action: { id: "fallback", label: "Set a fallback" },
     });
     expect(statusLineFor({ kind: "key_rejected", provider: "Groq" })).toMatchObject({
       severity: "error", text: "Groq key not working", action: { id: "update-key", label: "Update key" },
@@ -151,7 +152,7 @@ describe("the practice answer screen line", () => {
 describe("the Mac windows map their view model to the line", () => {
   it("shows a lasting problem first, then the pause", () => {
     const paused = { providerPauseUntil: NOW + 1000, providerPauseFallbackConfigured: false };
-    expect(windowStatus(paused, NOW)?.text).toBe("AI paused");
+    expect(windowStatus(paused, NOW)?.text).toBe("AI asked to wait");
     const both = { ...paused, problem: { kind: "key_rejected" as const, provider: "Groq" } };
     expect(windowStatus(both, NOW)?.text).toBe("Groq key not working");
     expect(windowStatus({ problem: { kind: "offline" as const } }, NOW)?.text).toBe("Offline");
@@ -167,8 +168,8 @@ describe("the Mac windows map their view model to the line", () => {
 
   it("gives the badge the same words, so a calm badge is not read as no mistakes", () => {
     const line = windowStatus({ providerPauseUntil: NOW + 1000, providerPauseFallbackConfigured: false }, NOW)!;
-    expect(badgeTitle(line)).toBe(`AI paused. ${line.reason}`);
-    expect(badgeAccessibleName({ mistakes: 2, hints: 0 }, line)).toBe(`Open gloss writing suggestions, 2 corrections. AI paused. ${line.reason}`);
+    expect(badgeTitle(line)).toBe(`AI asked to wait. ${line.reason}`);
+    expect(badgeAccessibleName({ mistakes: 2, hints: 0 }, line)).toBe(`Open gloss writing suggestions, 2 corrections. AI asked to wait. ${line.reason}`);
     expect([badgeTitle(), badgeAccessibleName({ mistakes: 0, hints: 0 })]).toEqual(["Open gloss writing suggestions", "Open gloss writing suggestions"]);
   });
 
@@ -218,7 +219,7 @@ describe("pause hold", () => {
 
   it("says in plain words that both models asked to wait", () => {
     const line = statusLineFor({ kind: "paused", retryAtMs: NOW + 3_600_000, fallbackConfigured: true }, NOW);
-    expect(line).toMatchObject({ severity: "warn", text: "AI paused", action: null });
+    expect(line).toMatchObject({ severity: "warn", text: "AI asked to wait", action: null });
     expect(line?.reason).toMatch(/^AI checks resume by .+ Your model and its fallback both asked to wait\. Spelling and grammar checks still work\.$/);
   });
 });

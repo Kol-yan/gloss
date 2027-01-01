@@ -49,9 +49,9 @@ const model = (extra: object, items: object[] = [item]) => ({ token: 7, items, r
 
 const windows: Array<{ name: string; model: object; result?: string; lines: string[]; empty: boolean }> = [
   { name: "window-text-not-changed", model: model({ ...paused, failed: "sentence-0" }), lines: ["Text not changed"], empty: false },
-  { name: "window-ai-paused", model: model(paused), lines: ["AI paused"], empty: false },
+  { name: "window-ai-paused", model: model(paused), lines: ["AI asked to wait"], empty: false },
   { name: "window-after-dismiss", model: model(paused), result: "dismiss", lines: [], empty: false },
-  { name: "window-empty-paused", model: model(paused, []), lines: ["AI paused"], empty: false },
+  { name: "window-empty-paused", model: model(paused, []), lines: ["AI asked to wait"], empty: false },
   { name: "window-all-good", model: model({}, []), lines: [], empty: true },
   { name: "window-empty-after-dismiss", model: model(paused), result: "empty", lines: [], empty: false },
 ];

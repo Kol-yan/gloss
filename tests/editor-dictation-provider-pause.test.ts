@@ -63,7 +63,7 @@ describe("web dictation provider pause", () => {
     expect(pauseChanges).toEqual([{ retryAt, task: "dictation", fallbackConfigured }]);
 
     const html = renderToStaticMarkup(createElement(ProviderPauseNotice, { pause: pauseChanges[0] }));
-    expect(html).toContain("AI paused");
+    expect(html).toContain("AI asked to wait");
     expect(html.includes("Set a fallback")).toBe(!fallbackConfigured);
     expect(html.includes('href="gloss://settings/models-dictation-fallback"')).toBe(!fallbackConfigured);
     expect(html.includes('aria-label="Set a fallback in Settings, Dictation tab, Fallback field"')).toBe(!fallbackConfigured);

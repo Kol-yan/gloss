@@ -259,7 +259,7 @@ describe("Accept and Dismiss keep the Mac rules", () => {
     window.show(model({ ...paused }));
     expect(host.queryAll(".st-line")).toHaveLength(1);
     expect(host.queryAll(".is-last-click")).toHaveLength(0);
-    expect(host.textContent).toContain("AI paused");
+    expect(host.textContent).toContain("AI asked to wait");
   });
 
   it("keeps the status line free of any system shortcut promise", () => {
@@ -304,7 +304,7 @@ describe("Accept and Dismiss keep the Mac rules", () => {
     expect(left.host.queryAll(".gs-empty-note")[0].textContent).toBe("Spanish isn't selected for checking.");
     const paused = mount(model({ items: [], total: 0, providerPauseUntil: Date.now() + 60_000 }));
     expect(paused.host.queryAll(".gs-allgood")).toHaveLength(0);
-    expect(paused.host.textContent).toContain("AI paused");
+    expect(paused.host.textContent).toContain("AI asked to wait");
     const choose = mount(model({ items: [], total: 0, problem: { kind: "no_model" } }));
     byText(choose.host, "button", "Choose")?.fire("click");
     expect(choose.sent).toContainEqual(["open_settings_page", { page: "models" }]);

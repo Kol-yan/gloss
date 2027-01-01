@@ -539,9 +539,10 @@ async function respond(message, sender) {
   if (message?.type !== "status") return answer;
   if (answer?.error === "app_closed" && macLink.starting()) return { ...answer, starting: true };
   if (extensionPage(sender)) return appMissing(answer);
-  // The window in a page keeps "signed_out" and says why nothing can help it.
-  return answer?.error === "signed_out" && await macAppProblem().catch(() => null) === "mac_only"
-    ? { ...answer, macOnly: true } : answer;
+  // The window in a page keeps "signed_out" and learns what is really missing.
+  if (answer?.error !== "signed_out") return answer;
+  const problem = await macAppProblem().catch(() => null);
+  return { ...answer, ...(problem === "mac_only" ? { macOnly: true } : problem === "no_app" ? { noApp: true } : {}) };
 }
 
 function extensionPage(sender) {

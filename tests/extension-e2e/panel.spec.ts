@@ -1040,8 +1040,8 @@ test("shows local checks and one plain message for server authentication and lim
   const opened: Harness[] = [];
   const closedHarnesses = new Set<Harness>();
   for (const failure of [
-    { status: 401, code: "unauthorized", expected: "Open gloss in this browser to sign in and use AI checks." },
-    { status: 429, code: "rate_limited", expected: "Offline" },
+    { status: 401, code: "unauthorized", expected: "Open gloss in this browser to use AI checks." },
+    { status: 429, code: "rate_limited", expected: "Not connected" },
   ]) {
     const instance = await startPanelHarness("diagnostic");
     harness = instance;
@@ -1232,7 +1232,7 @@ test("shows one plain message on Learning when cloud checks are switched off", a
   await openPanel(page, "#grammar");
   const dialog = page.getByRole("dialog", { name: "Writing suggestions" });
   await expect.poll(() => countProofread(false), { timeout: 30_000 }).toBeGreaterThan(0);
-  await expect(dialog).toContainText("Check didn't finish", { timeout: 15_000 });
+  await expect(dialog).toContainText("AI checks are off", { timeout: 15_000 });
   await expect(dialog).not.toContainText("RAW SERVER DETAIL");
   const calls = countProofread(false);
   await page.getByRole("button", { name: "Close writing suggestions" }).click();
@@ -1241,9 +1241,9 @@ test("shows one plain message on Learning when cloud checks are switched off", a
   await page.clock.fastForward(1500);
   expect(countProofread(false)).toBe(calls);
   expect(countRequests("/api/learning")).toBe(0);
-  await expect(dialog).toContainText("Check didn't finish");
+  await expect(dialog).toContainText("AI checks are off");
   await page.setViewportSize({ width: 390, height: 844 });
-  await expect(dialog).toContainText("Check didn't finish");
+  await expect(dialog).toContainText("AI checks are off");
   expectNoExternalRequests(instance);
 });
 

@@ -25,7 +25,7 @@ const CHECK_TIMEOUT_MS = 45_000;
 const META_TTL_MS = 60_000;
 const META_TIMEOUT_MS = 3_000;
 // Failures that say nothing about versions: no request reached a server.
-const NOT_ANSWERED = new Set(["settings", "not_allowed", "unreachable", "stale"]);
+const NOT_ANSWERED = new Set(["settings", "not_allowed", "unreachable", "slow", "stale"]);
 const CATEGORIES = new Set(["error", "style", "expression"]);
 const SOURCES = new Set(["local", "ai"]);
 const FAMILIARITIES = new Set(["new", "known_unused", "used"]);
@@ -35,6 +35,7 @@ const FAMILIARITIES = new Set(["new", "known_unused", "used"]);
 // - settings: no valid server address is saved.
 // - not_allowed: the browser has not granted access to that address.
 // - unreachable: the server did not answer.
+// - slow: the server took the check, but the answer did not come in time.
 // - signed_out: no gloss session in this browser.
 // - paused: cloud checks are off.
 // - update_extension, update_app, update_server: this extension and the server
@@ -78,7 +79,8 @@ function providerNameFromResponse(body) {
   return typeof name === "string" && name.length > 0 && name.length <= 40 ? name : null;
 }
 
-// Why the model on this Mac cannot answer. gloss writes the sentence itself.
+// Why a model on this computer cannot answer: the built-in one, or the person's
+// own model server. gloss writes the sentence itself.
 function modelReasonFromResponse(body) {
   const message = body?.error?.message;
   return typeof message === "string" && message.length > 0 && message.length <= 200 ? message : null;
@@ -275,8 +277,8 @@ export function createApi({ fetch, resolveOrigin, randomId, version = "", platfo
         body: body === undefined ? undefined : JSON.stringify(body),
         signal: AbortSignal.timeout(timeoutMs),
       });
-    } catch {
-      return { ok: false, error: "unreachable" };
+    } catch (cause) {
+      return { ok: false, error: cause?.name === "TimeoutError" && timeoutMs === CHECK_TIMEOUT_MS ? "slow" : "unreachable" };
     }
 
     let json = null;
@@ -289,7 +291,7 @@ export function createApi({ fetch, resolveOrigin, randomId, version = "", platfo
       const error = errorFromResponse(response.status, json);
       const providerPause = error === "rate_limited" ? providerPauseFromResponse(json) : null;
       const provider = error === "provider_key_rejected" ? providerNameFromResponse(json) : null;
-      const reason = error === "builtin_model_unavailable" ? modelReasonFromResponse(json) : null;
+      const reason = error === "builtin_model_unavailable" || typeof json?.error?.localProblem === "string" ? modelReasonFromResponse(json) : null;
       const epoch = Number.isSafeInteger(json?.error?.textEpoch) && json.error.textEpoch >= 0
         ? { textEpoch: json.error.textEpoch }
         : {};

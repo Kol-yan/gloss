@@ -282,6 +282,17 @@ export class SentenceCheckSession {
     return positions.some(({ text: sentence, start }) => covered.has(start) && this.failed.has(sentenceKey(sentence)));
   }
 
+  /** Whether AI left "all" or "some" of `text` unread because a line has too
+   * few words, or null when it read every line it may see. */
+  tooShort(text: string): "all" | "some" | null {
+    const positions = splitSentences(text);
+    const covered = this.covered(text, positions);
+    const seen = positions.filter(({ text: sentence, start }) => covered.has(start) && isCheckable(sentence));
+    const short = seen.filter(({ text: sentence }) => !isModelCheckable(sentence) && !this.answers.has(sentenceKey(sentence)));
+    if (short.length === 0) return null;
+    return short.length === seen.length ? "all" : "some";
+  }
+
   /** Start offsets of the sentences AI may see: prose in a chosen language
    * without a key or a card number. The whole text is searched, because a key
    * block can run across several sentences. */

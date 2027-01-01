@@ -49,6 +49,9 @@
   const DISMISSED_LEAD_LENGTH = 80;
   // The same words as MAC_ONLY in lib/status.mjs.
   const MAC_ONLY_NOTE = "AI and My words work only with gloss for Mac.";
+  const NO_APP_NOTE = "Spelling and grammar work. AI needs gloss for Mac.";
+  const TOO_SHORT_NOTE = "Too short for AI. Checked on this device only.";
+  const SHORT_LINES_NOTE = "Lines under three words were checked without AI.";
   const UNTOUCHED_NOTE = "gloss checks only what you change.";
   const CHANGES_ONLY_NOTE = "Only your changes were checked.";
   // A long session keeps the newest sentences the person wrote.
@@ -61,8 +64,22 @@
   let listening = false;
   // Codes of lib/api.mjs: the extension and its server no longer fit together.
   const UPDATE_NEEDED = new Set(["update_extension", "update_app", "update_server"]);
-  // Problems the panel names for what they are; others read as "Offline".
-  const NAMED_PROBLEMS = new Set([...UPDATE_NEEDED, "mac_unlinked", "app_closed"]);
+  // Why gloss does not answer.
+  const CONNECTION_REASONS = Object.freeze({
+    app_closed: "gloss for Mac is not open. Spelling and grammar checks still work.",
+    mac_unlinked: "This browser can't connect to gloss for Mac. Use Chrome, Edge, Brave, Arc, Dia, Vivaldi or Firefox.",
+    not_allowed: "Allow gloss to reach websites in your browser's extension settings.",
+    settings: "The address under Advanced in the extension settings is not valid.",
+    unreachable: "gloss is not answering. Check that it is running.",
+    unavailable: "gloss could not answer just now. Spelling and grammar checks still work.",
+  });
+  const NAMED_PROBLEMS = new Set([...UPDATE_NEEDED, ...Object.keys(CONNECTION_REASONS)]);
+  // Why one check did not finish, when more is known than that.
+  const CHECK_REASONS = Object.freeze({
+    slow: "The model took too long to answer. Try again, or choose a faster model in Settings.",
+    unreachable: "gloss stopped answering. Check that it is running.",
+    rate_limited: "Your AI provider keeps asking gloss to wait. Try again later.",
+  });
   // The answer did not come because the server is away or came back at another
   // address. The page looks for it again by itself.
   const CONNECTION_ERRORS = new Set(["unavailable", "settings", "stale", "app_closed"]);
@@ -90,6 +107,8 @@
   let localDesktop = false;
   // This computer is not a Mac, so there is no gloss app to open.
   let macOnly = false;
+  // There is no gloss app here yet, so there is nothing to open.
+  let noApp = false;
   // gloss does not answer now. The account is still the one it last named, so
   // what is on the page stays there; nothing new is asked until it answers.
   let connectionLost = false;
@@ -1756,6 +1775,7 @@
     const observed = identityFrom(answer);
     localDesktop = observed !== null && answer?.localDesktop === true;
     macOnly = answer?.macOnly === true;
+    noApp = answer?.noApp === true;
     if (observed) {
       if (!sameIdentity(identity, observed)) {
         if (sameLocalPerson(identity, observed)) moveToAddress(observed);
@@ -1778,7 +1798,7 @@
       else if (identity || fields.size) clearPersonalState(null);
       identityFresh = signedOut;
       if (signedOut) state.personalStatus = "signed_out";
-      if (CONNECTION_ERRORS.has(state.personalStatus)) {
+      if (LOST_CONNECTION.has(state.personalStatus)) {
         state.reconnectUsed = false;
         scheduleReconnect();
       }
@@ -1901,9 +1921,11 @@
       statusLine = action ? { ...line, action } : line;
       statusActionTarget = target;
     };
-    const offline = () => {
-      problemLine({ kind: "offline", reason: "gloss could not reach its server. Check its address in extension settings." });
-      retryIdentity = true;
+    const notConnected = (code) => {
+      const closed = code === "app_closed";
+      problemLine({ kind: "not_connected", reason: CONNECTION_REASONS[code], canOpen: closed },
+        closed ? null : { id: "retry", label: "Try again" }, closed ? "mac" : "");
+      retryIdentity = !closed;
     };
     const setupProblem = (code) => {
       if (code === "provider_key_rejected") problemLine({ kind: "key_rejected", provider: state.aiSetupProvider }, null, "settings");
@@ -1921,8 +1943,9 @@
           task: state.providerPause.task,
         }, null, "fallback");
       } else if (state.aiSetupFailure) setupProblem(state.aiSetupFailure);
-      else if (state.checkError && state.checkError !== "ai_disabled") {
-        problemLine({ kind: "check_failed" });
+      else if (state.checkError === "paused") problemLine({ kind: "ai_off" });
+      else if (state.checkError) {
+        problemLine({ kind: "check_failed", reason: state.aiSetupReason ?? CHECK_REASONS[state.checkError] });
         retryCheck = true;
       }
       return statusLine !== null;
@@ -1932,16 +1955,9 @@
     else if (UPDATE_NEEDED.has(state.personalStatus)) {
       problemLine({ kind: "update", target: state.personalStatus });
       retryIdentity = true;
-    } else if (state.personalStatus === "mac_unlinked") {
-      problemLine({ kind: "offline", reason: "This browser can't connect to gloss for Mac. Use Chrome, Edge, Brave, Arc, Dia, Vivaldi or Firefox." });
-      retryIdentity = true;
-    } else if (state.personalStatus === "app_closed") {
-      problemLine({ kind: "offline", reason: "gloss for Mac is not open. Only instant checks on this device work now. Open gloss and the AI check comes back by itself." });
-      retryIdentity = true;
-    } else if (!identityFresh && state.personalStatus === "unavailable") offline();
+    } else if (!identityFresh && CONNECTION_REASONS[state.personalStatus]) notConnected(state.personalStatus);
     else if (!identityFresh) status = "Checking your account…";
     else if (tab !== "checks" && state.personalStatus === "signed_out") problemLine({ kind: "signed_out" }, null, "sign-in");
-    else if (tab !== "checks" && state.personalStatus === "unavailable") offline();
     else aiProblem();
     const statusAction = () => {
       const [again, account, target] = [retryCheck, retryIdentity, statusActionTarget];
@@ -1987,16 +2003,16 @@
       .sort((left, right) => left.start - right.start || left.end - right.end);
     const lastAction = !shown ? null : state.fixAllUndo ? { kind: "fixed", count: state.fixAllUndo.count }
       : state.dismissUndo ? { kind: "dismissed", count: state.dismissUndo.count } : null;
-    const checksNotice = "";
     const unanswered = unansweredByAi(state);
     const settled = identityFresh && Boolean(identity) && !statusLine && unanswered !== "waiting";
     // A sentence AI could not answer for stays unchecked after the problem is over.
     const unchecked = settled && state.checkSession.hasFailed?.(state.text) === true;
-    const aiOff = state.checkError === "ai_disabled";
-    const aiWaits = settled && ((unchecked && !aiOff)
+    const aiWaits = settled && (unchecked
       || state.checkSession.waitsForPerson(state.text, (sentence) => state.editedSentences.has(sentence.text)));
     const heldBack = identityFresh && Boolean(identity) && state.checkSession.holdsBack?.(state.text) === true;
     const leftAlone = heldBack || !settled ? "" : state.checkSession.uncheckedNote?.(state.text) ?? "";
+    const short = settled ? state.checkSession.tooShort?.(state.text) ?? null : null;
+    const checksNotice = short === "some" ? SHORT_LINES_NOTE : "";
     const canCheckAll = !statusLine && !aiWaits && (unanswered === "untouched" || unanswered === "changes_only");
     panel.render({
       tab,
@@ -2010,9 +2026,9 @@
       scanning: state.localStatus === "pending" || (identityFresh && beingChecked(state) && state.checkSession.pending(state.text, (sentence) => mayLeave(state, sentence)).length > 0),
       lastAction,
       waiting: unanswered === "waiting" && !statusLine,
-      notChecked: statusLine?.reason ?? (unanswered === "signed_out" ? (macOnly ? MAC_ONLY_NOTE : G.statusLineFor?.({ kind: "signed_out" })?.reason)
+      notChecked: statusLine?.reason ?? (unanswered === "signed_out" ? (macOnly ? MAC_ONLY_NOTE : noApp ? NO_APP_NOTE : G.statusLineFor?.({ kind: "signed_out" })?.reason)
         : aiWaits ? "" : unanswered === "untouched" ? UNTOUCHED_NOTE : unanswered === "changes_only" ? CHANGES_ONLY_NOTE
-          : unchecked ? G.AI_OFF_NOTE : leftAlone),
+          : unchecked ? G.AI_OFF_NOTE : leftAlone || (short === "all" && !heldBack ? TOO_SHORT_NOTE : "")),
       heldBack,
       canCheckAll,
       aiWaits,
@@ -2077,9 +2093,9 @@
   // of the text was in the field before the person changed anything.
   function unansweredByAi(state) {
     if (state.localStatus === "pending") return "waiting";
-    if (!identityFresh) return NAMED_PROBLEMS.has(state.personalStatus) || state.personalStatus === "unavailable" ? null : "waiting";
+    if (!identityFresh) return NAMED_PROBLEMS.has(state.personalStatus) ? null : "waiting";
     if (!identity) return "signed_out";
-    if (state.checkError === "ai_disabled") return null;
+    if (state.checkError === "paused") return null;
     const open = state.checkSession.pending(state.text, (sentence) => sentenceReady(sentence, null, 0));
     if (!open.length) return null;
     if (state.checkDue !== undefined || beingChecked(state)) return "waiting";

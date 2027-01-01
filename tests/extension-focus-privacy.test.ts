@@ -163,12 +163,13 @@ describe("the window does not call unchecked text good", () => {
       expect(model.waiting, name).toBe(false);
       expect(model.statusLine, name).toBeTruthy();
     }
-    expect((await windowAfter({ identity: null })).notChecked).toContain("sign in");
+    expect((await windowAfter({ identity: null })).notChecked).toBe("Open gloss in this browser to use AI checks.");
   });
 
-  it("calls checked text good, also when a line is too short for AI", async () => {
-    for (const model of [await windowAfter({}), await windowAfter({}, "Thanks, Anna")]) {
-      expect(model.notChecked).toBe("");
+  it("calls checked text good, and says when it is too short for AI", async () => {
+    for (const [model, note] of [[await windowAfter({}), ""],
+      [await windowAfter({}, "Thanks, Anna"), "Too short for AI. Checked on this device only."]] as const) {
+      expect(model.notChecked).toBe(note);
       expect(model.aiWaits).toBe(false);
       expect(model.waiting).toBe(false);
     }
@@ -176,7 +177,7 @@ describe("the window does not call unchecked text good", () => {
 
   it("says what was left alone: AI is off, another language, nothing to read", async () => {
     for (const [model, note] of [
-      [await windowAfter({ handler: failing("ai_disabled") }), "AI checking isn't available today. Checks on this device still work."],
+      [await windowAfter({ handler: failing("paused") }), "AI checking isn't available today. Checks on this device still work."],
       [await windowAfter({}, "Hola amigo, muchas gracias por todo."), "Spanish isn't selected for checking."],
       [await windowAfter({}, "Kubernetes ingress"), "No English sentences to check yet."],
     ] as const) {

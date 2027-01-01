@@ -81,7 +81,7 @@ describe("the Mac card renders the exact Rust card-view JSON", () => {
     const view = { ...sampleCard(), providerPauseUntil: Date.now() + 60_000, providerPauseFallbackConfigured: false } as CardViewModel;
     const card = draw(view);
     expect(card.host.queryAll(".st-line").length).toBe(1);
-    expect(card.host.textContent).toContain("AI paused");
+    expect(card.host.textContent).toContain("AI asked to wait");
     const window = new El("div");
     const sent: string[] = [];
     appendWindowStatus(window as unknown as Element, view, (command, args) => { sent.push(`${command}:${String(args?.page)}`); });

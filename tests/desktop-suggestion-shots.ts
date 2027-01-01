@@ -260,13 +260,13 @@ async function main(): Promise<void> {
           await shoot("panel", "word-window");
           await show("card");
           await send(card, "card-view", JSON.stringify({ token: 0, suggestion: entry("sentence-0", 0), ...paused }));
-          check(((await card.locator(".st-line").textContent()) ?? "").includes("AI paused"), "the card of a device fix says that AI is paused");
+          check(((await card.locator(".st-line").textContent()) ?? "").includes("AI asked to wait"), "the card of a device fix says that AI is paused");
           await shoot("card", "ai-paused-card");
           await send(badge, "badge-problem", paused);
           // The native window grows for the label (windows.rs BADGE_TIP_SIZE).
           await page.locator("#scene-multi #badge").evaluate((frame) => { frame.style.width = "140px"; frame.style.height = "60px"; });
           await badge.locator("#badge").hover();
-          check(((await badge.locator(".badge-tip").textContent()) ?? "").includes("AI paused"), "the badge says it on hover");
+          check(((await badge.locator(".badge-tip").textContent()) ?? "").includes("AI asked to wait"), "the badge says it on hover");
           await shoot("scene-multi", "ai-paused-badge");
           await send(badge, "badge-problem", { problem: { kind: "key_rejected", provider: "OpenRouter" } });
           await badge.locator("#badge").hover();

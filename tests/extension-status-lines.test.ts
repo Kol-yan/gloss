@@ -15,7 +15,7 @@ describe("extension account lines", () => {
     const lines = accountLines(status);
     expect(lines.text).toBe("Connected to gloss");
     expect(lines.note).toBe("");
-    expect(accountLines({ ...status, aiEnabled: false }).note).toBe("Cloud checks are paused right now.");
+    expect(accountLines({ ...status, aiEnabled: false }).note).toBe("AI checks are off in gloss.");
   });
 
   it("says what works without the Mac app and what needs it", () => {

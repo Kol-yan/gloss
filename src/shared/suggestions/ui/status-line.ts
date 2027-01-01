@@ -36,7 +36,8 @@ export type StatusProblem =
   | { kind: "no_text_model"; canChoose: boolean; onMac?: boolean }
   | { kind: "signed_out" }
   | { kind: "update"; target: string }
-  | { kind: "check_failed" }
+  | { kind: "ai_off" }
+  | { kind: "check_failed"; reason?: string }
   | { kind: "device_unavailable" }
   | { kind: "copy_failed" }
   | { kind: "failed" }
@@ -130,11 +131,11 @@ export function statusLineFor(problem: StatusProblem, nowMs: number = Date.now()
       const until = resumeTime(problem.retryAtMs, nowMs);
       if (problem.retryAtMs !== undefined && problem.retryAtMs !== null && until === null) return null;
       const bothAsked = problem.fallbackConfigured === true;
-      const when = until ? `AI checks resume ${bothAsked ? "by" : "at"} ${until}.` : "AI checks resume soon.";
+      const when = until ? `AI checks resume by ${until}.` : "AI checks resume soon.";
       const needsFallback = problem.fallbackConfigured === false;
       return {
         severity: "warn",
-        text: "AI paused",
+        text: "AI asked to wait",
         action: needsFallback ? { id: "fallback", label: "Set a fallback" } : null,
         reason: needsFallback
           ? `${when} No fallback is set. Spelling and grammar checks still work.`
@@ -184,9 +185,9 @@ export function statusLineFor(problem: StatusProblem, nowMs: number = Date.now()
     case "signed_out":
       return {
         severity: "warn",
-        text: "Signed out",
+        text: "Not connected",
         action: { id: "open-gloss", label: "Open gloss" },
-        reason: "Open gloss in this browser to sign in and use AI checks.",
+        reason: "Open gloss in this browser to use AI checks.",
         autoHideMs: null,
       };
     case "update":
@@ -205,12 +206,20 @@ export function statusLineFor(problem: StatusProblem, nowMs: number = Date.now()
         reason: "Checks on this device are not available right now.",
         autoHideMs: null,
       };
+    case "ai_off":
+      return {
+        severity: "warn",
+        text: "AI checks are off",
+        action: null,
+        reason: "AI checking isn't available today. Checks on this device still work.",
+        autoHideMs: null,
+      };
     case "check_failed":
       return {
         severity: "warn",
         text: "Check didn't finish",
         action: { id: "retry", label: "Try again" },
-        reason: "This AI check could not finish. Try it again.",
+        reason: problem.reason ? sentence(problem.reason) : "This AI check could not finish. Try it again.",
         autoHideMs: null,
       };
     case "microphone":

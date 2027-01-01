@@ -688,7 +688,7 @@ test("shows one next step in AI and Learning when the session or server is unava
     await cdp.send("Accessibility.enable");
     await cdp.send("DOM.enable");
     await openPanel(cdp);
-    await expectStatusAndAction(cdp, "Open gloss in this browser to sign in and use AI checks.", null);
+    await expectStatusAndAction(cdp, "Open gloss in this browser to use AI checks.", null);
     await captureState(signedOutPage, "ai-signed-out");
     await cdp.detach();
     cdp = null;
@@ -708,9 +708,9 @@ test("shows one next step in AI and Learning when the session or server is unava
     await cdp.send("Accessibility.enable");
     await cdp.send("DOM.enable");
     await openPanel(cdp);
-    await expectStatusAndAction(cdp, "Offline", "Try again");
+    await expectStatusAndAction(cdp, "Not connected", "Try again");
     await expect.poll(async () => (await axNodes(cdp as CDPSession)).some((node) =>
-      node.name?.value === "Why: gloss could not reach its server. Check its address in extension settings.")).toBe(true);
+      node.name?.value === "Why: gloss is not answering. Check that it is running.")).toBe(true);
     await captureState(unreachablePage, "ai-server-address-unavailable");
     await cdp.detach();
     cdp = null;
@@ -901,7 +901,7 @@ test("offers a clearer version of a heavy sentence by itself, and says why when 
     } } });
     const paused = await open();
     await typeFixtureText(paused, "#field", "Recieve it today, please.");
-    await badgeSays("AI paused");
+    await badgeSays("AI asked to wait");
     await hoverFirstWord(paused);
     await captureState(paused, "ai-paused-card");
     await paused.mouse.move(5, 5);

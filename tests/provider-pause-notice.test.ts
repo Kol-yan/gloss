@@ -14,7 +14,7 @@ describe("provider pause notice", () => {
       pause: { retryAt: Date.now() + 60_000, task, fallbackConfigured: false } as never,
     }));
     expect(html).toContain('class="st-line is-bare"');
-    expect(html).toContain('<span class="st-text">AI paused</span>');
+    expect(html).toContain('<span class="st-text">AI asked to wait</span>');
     expect(html).not.toContain("bg-caution");
     expect(html).toContain(`href="${target}"`);
     expect(html).toContain(`aria-label="Set a fallback in Settings, ${label}"`);
@@ -23,7 +23,7 @@ describe("provider pause notice", () => {
     const configured = renderToStaticMarkup(createElement(ProviderPauseNotice, {
       pause: { retryAt: Date.now() + 60_000, task: "writing", fallbackConfigured: true },
     }));
-    expect(configured).toContain("AI paused");
+    expect(configured).toContain("AI asked to wait");
     expect(configured).not.toContain("Set a fallback");
   });
 });

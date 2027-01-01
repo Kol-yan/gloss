@@ -959,7 +959,7 @@ describe("active writing controller", () => {
     await h.flush();
     await h.advance(16);
 
-    expect(h.panel.model?.statusLine?.text).toBe("AI paused");
+    expect(h.panel.model?.statusLine?.text).toBe("AI asked to wait");
     expect(h.panel.model?.statusLine?.reason).toMatch(/no fallback is set/i);
     expect(h.panel.model?.statusLine?.action?.label).toBe("Set a fallback");
     expect(h.panel.model?.problem).toBe(true);
@@ -990,7 +990,7 @@ describe("active writing controller", () => {
     await h.flush();
     await h.advance(16);
     // The pause itself outlives the tab: the line and the dot stay until it ends.
-    expect(h.panel.model?.statusLine?.text).toBe("AI paused");
+    expect(h.panel.model?.statusLine?.text).toBe("AI asked to wait");
     expect(dots().at(-1)).toBe(true);
     // Once the pause window passes the next batch clears both.
     await h.advance(61_000);
@@ -1013,7 +1013,7 @@ describe("active writing controller", () => {
     await h.flush();
     await h.advance(16);
 
-    expect(h.panel.model?.statusLine?.text).toBe("AI paused");
+    expect(h.panel.model?.statusLine?.text).toBe("AI asked to wait");
     expect(h.panel.model?.statusLine?.reason).not.toMatch(/no fallback is set/i);
     expect(h.panel.model?.statusLine?.action).toBeNull();
   });
@@ -1035,7 +1035,7 @@ describe("active writing controller", () => {
     await h.advance(16);
     const checks = () => h.messages.filter((message) => message.type === "check").length;
     const before = checks();
-    expect(h.panel.model?.statusLine?.text).toBe("AI paused");
+    expect(h.panel.model?.statusLine?.text).toBe("AI asked to wait");
 
     fallbackSet = true;
     await h.advance(65_000);
@@ -1063,7 +1063,7 @@ describe("active writing controller", () => {
     await h.advance(16);
     const checks = () => h.messages.filter((message) => message.type === "check").length;
     const before = checks();
-    expect(h.panel.model?.statusLine?.text).toBe("AI paused");
+    expect(h.panel.model?.statusLine?.text).toBe("AI asked to wait");
     expect(h.panel.model?.statusLine?.reason).toMatch(/both asked to wait/i);
 
     // The pause is held for a short while, never for the server's whole five hours.
@@ -1136,7 +1136,7 @@ describe("active writing controller", () => {
     await h.advance(16);
 
     expect(h.messages.some((message) => message.type === "check")).toBe(true);
-    expect(h.panel.model?.statusLine?.text).toBe("AI paused");
+    expect(h.panel.model?.statusLine?.text).toBe("AI asked to wait");
     expect(h.panel.model?.statusLine?.action?.label).toBe("Set a fallback");
   });
 
@@ -1236,7 +1236,7 @@ describe("active writing controller", () => {
     signedOut.panel.tab("ai");
     await signedOut.flush();
     await signedOut.advance(16);
-    expect(signedOut.panel.model?.statusLine?.text).toBe("Signed out");
+    expect(signedOut.panel.model?.statusLine?.text).toBe("Not connected");
     expect(signedOut.panel.model?.statusLine?.action?.label).toBe("Open gloss");
     expect(signedOut.panel.model?.empty).toBe("");
     signedOut.panel.handlers.onStatusAction();
@@ -1251,9 +1251,9 @@ describe("active writing controller", () => {
     unreachable.panel.tab("ai");
     await unreachable.flush();
     await unreachable.advance(16);
-    expect(unreachable.panel.model?.statusLine?.text).toBe("Offline");
+    expect(unreachable.panel.model?.statusLine?.text).toBe("Not connected");
     expect(unreachable.panel.model?.statusLine?.action?.label).toBe("Try again");
-    expect(unreachable.panel.model?.statusLine?.reason).toMatch(/extension settings/u);
+    expect(unreachable.panel.model?.statusLine?.reason).toMatch(/Check that it is running/u);
     expect(unreachable.panel.model?.empty).toBe("");
     const statusRequests = unreachable.messages.filter((message) => message.type === "status").length;
     unreachable.panel.handlers.onStatusAction();
@@ -1305,7 +1305,7 @@ describe("active writing controller", () => {
     expect(h.panel.model?.statusLine?.text).toBe("Check didn't finish");
     await h.advance(3500);
     await h.advance(16);
-    expect(h.panel.model?.statusLine?.text).toBe("Offline");
+    expect(h.panel.model?.statusLine?.text).toBe("Not connected");
     expect(h.panel.model?.statusLine?.reason).toMatch(/gloss for Mac is not open/u);
 
     up = true;

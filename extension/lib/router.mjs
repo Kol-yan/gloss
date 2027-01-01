@@ -27,6 +27,7 @@ const PAUSE_MS = {
   settings: 30_000,
   not_allowed: 30_000,
   unreachable: 30_000,
+  slow: 30_000,
   rate_limited: 60_000,
   paused: 10 * 60_000,
   update_extension: 60_000,
@@ -94,7 +95,7 @@ export function selectionToast(reason) {
 
 const CHECK_NOTICES = {
   signed_out: "Open gloss in this browser to start.",
-  paused: "Cloud writing checks are paused right now.",
+  paused: "AI checks are off in gloss.",
   not_allowed: "Allow gloss to reach websites in your browser's extension settings.",
   texts_forgotten: "Writing checks were cleared. Check your text again to refresh them.",
   ...UPDATE_MESSAGES,
@@ -867,7 +868,7 @@ export function createRouter({
     const providerPause = error === "rate_limited" ? pauseDetails(result) : null;
     const provider = error === "provider_key_rejected" && typeof result?.provider === "string" && result.provider.length <= 40
       ? { provider: result.provider } : {};
-    const reason = error === "builtin_model_unavailable" && typeof result?.reason === "string" && result.reason.length <= 200
+    const reason = ["builtin_model_unavailable", "unavailable"].includes(error) && typeof result?.reason === "string" && result.reason.length <= 200
       ? { reason: result.reason } : {};
     const epoch = Number.isInteger(result?.textEpoch) && result.textEpoch >= 0 ? { textEpoch: result.textEpoch } : {};
     return { ok: false, error, notice: notice(error), ...(providerPause ?? {}), ...provider, ...reason, ...epoch };
