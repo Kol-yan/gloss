@@ -469,6 +469,8 @@
       // Set by the panel's deliberate retry action; the next automatic batch
       // goes out as explicit intent for the exact visible scope, once.
       explicitCheck: false,
+      // The person has left this field, and its last sentences are on their way.
+      leaving: false,
       // The failed check was a check of the whole text: "Try again" repeats that.
       wholeCheckFailed: false,
       reconnectUsed: false,
@@ -734,6 +736,30 @@
     clearManagedTimeout(state.checkTimer);
     state.checkDue = undefined;
     state.explicitCheck = false;
+    state.leaving = false;
+  }
+
+  // The person went on to something else. What they wrote last is finished now,
+  // so it goes out at once instead of waiting for a pause that never comes.
+  function leaveField(state) {
+    if (!state) return;
+    if (state.checkDue === undefined) {
+      state.intentRanges = [];
+      cancelModelCheck(state);
+      return;
+    }
+    state.leaving = true;
+    state.checkDue = Date.now();
+    scheduleAutoCheck(state);
+  }
+
+  const takesPart = (state) => state === active || state.leaving;
+
+  // A place among the running checks is free: the open field first, then the
+  // ones the person has left.
+  function scheduleNext() {
+    scheduleAutoCheck(active);
+    for (const state of [...fields.values()]) if (state !== active && state.leaving) scheduleAutoCheck(state);
   }
 
   function dropCheckSessions(preserveEdit = false, keepDismissals = preserveEdit) {
@@ -764,7 +790,9 @@
   }
 
   function scheduleAutoCheck(state, changed = false) {
-    if (!state || state !== active || !fieldStillValid(state)) return;
+    // An editor may draw the last key only after the person has left the field.
+    if (changed && state && state !== active) state.leaving = true;
+    if (!state || !takesPart(state) || !fieldStillValid(state)) return;
     if (changed) {
       state.editedAt = Date.now();
       // The caret and the sentences of a long text are looked up at rest only.
@@ -780,8 +808,8 @@
     if (flights.size >= MAX_CHECKS_IN_FLIGHT || !identityFresh || !identity || state.personalKey !== identityKey(identity)) return;
     applySessionResults(state);
     if (!state.checkSession.pending(state.text, (sentence) => mayLeave(state, sentence)).length) {
-      state.checkDue = undefined;
-      state.explicitCheck = false;
+      cancelModelCheck(state);
+      if (state !== active) state.intentRanges = [];
       return;
     }
     warmWritingModel(state);
@@ -797,7 +825,7 @@
     if (!localDesktop || state.warmingModel || Date.now() - state.warmedAt < G.WRITING_MODEL_WARM_TTL_MS) return;
     const expectedIdentity = { learnerId: identity.learnerId, origin: identity.origin };
     const knownEpoch = textEpoch;
-    const current = () => active === state && fieldStillValid(state) && identityFresh &&
+    const current = () => takesPart(state) && fieldStillValid(state) && identityFresh &&
       sameIdentity(identity, expectedIdentity) && textEpoch === knownEpoch;
     state.warmingModel = true;
     void G.waitForWritingModel(async () => {
@@ -808,7 +836,7 @@
       if (current()) {
         state.warmedAt = Date.now();
         scheduleAutoCheck(state);
-      } else if (state === active && fieldStillValid(state)) {
+      } else if (takesPart(state) && fieldStillValid(state)) {
         scheduleAutoCheck(state);
       }
     });
@@ -853,7 +881,6 @@
   async function lookUpAnswers(state, permitted, cacheOnly) {
     const batch = state.checkSession.takeMemory(state.text, (_text, _occurrence, sentence) => permitted(sentence));
     if (!batch) return;
-    const textAtSend = state.text;
     const epoch = batchEpoch;
     const expected = { learnerId: identity.learnerId, origin: identity.origin };
     const currentSession = () => batchEpoch === epoch && sameIdentity(identity, expected);
@@ -874,17 +901,15 @@
       if (!Number.isInteger(answer?.textEpoch) || answer.textEpoch === textEpoch) dropCloudWork();
       return;
     }
-    if (textEpoch > 0 && (active !== state || state.text !== textAtSend)) {
-      state.checkSession.defer(batch);
-      return;
-    }
     if (answer?.ok && responseIdentityMatches(answer, expected) && Array.isArray(answer.suggestions)) {
       const unknown = unknownIndices(answer.unknown, batch.sentences.length);
       if (!unknown) {
         state.checkSession.defer(batch);
         return;
       }
-      state.checkSession.complete(batch, answer.suggestions, answer.textHash, unknown,
+      // After a forget only sentences that are still in the field keep their answer.
+      const gone = textEpoch > 0 ? G.sentencesGone(batch, state.text) : [];
+      state.checkSession.complete(batch, answer.suggestions, answer.textHash, [...new Set([...unknown, ...gone])],
         unknownIndices(answer.outdated, batch.sentences.length) ?? []);
       const unknownSet = new Set(unknown);
       batch.sentences.forEach((text, index) => {
@@ -903,7 +928,7 @@
   }
 
   async function runAutoCheck(state) {
-    if (state.warmingModel || flights.size >= MAX_CHECKS_IN_FLIGHT || state !== active ||
+    if (state.warmingModel || flights.size >= MAX_CHECKS_IN_FLIGHT || !takesPart(state) ||
       !identityFresh || !identity || !fieldStillValid(state)) return;
     if (readCurrent(state, true)?.text !== state.text) return;
     const explicit = state.explicitCheck;
@@ -914,7 +939,7 @@
     const permitted = (sentence) => mayLeave(state, sentence);
     const ready = G.mayLeaveNow(state.text, caret, idle);
     const batch = state.checkSession.take(state.text, (_text, _occurrence, sentence) =>
-      permitted(sentence) && (explicit || ready(sentence)));
+      permitted(sentence) && (explicit || state.leaving || ready(sentence)));
     if (!batch) {
       const pause = explicit || state.editedAt === null ? null
         : G.nextPause(state.text, caret, idle, state.checkSession.pending(state.text, permitted));
@@ -925,8 +950,7 @@
       }
       // The answer on its way looks again for what is left to send.
       if (beingChecked(state)) return;
-      state.checkDue = undefined;
-      state.explicitCheck = false;
+      cancelModelCheck(state);
       return;
     }
     // One press, one question past the waits; the batches after it follow them.
@@ -961,11 +985,6 @@
       if (!Number.isInteger(answer?.textEpoch) || answer.textEpoch === textEpoch) dropCloudWork();
       return;
     }
-    if (textEpoch > 0 && active !== state) {
-      state.checkSession.defer(batch);
-      scheduleAutoCheck(active);
-      return;
-    }
     if (answer?.ok && responseIdentityMatches(answer, expected) && Array.isArray(answer.suggestions)) {
       // After a forget only sentences that are still in the field keep their
       // answer. The person may have typed on after them.
@@ -980,7 +999,8 @@
       state.reconnectUsed = false;
       state.providerPause = null;
       state.aiSetupFailure = null;
-      scheduleAutoCheck(active);
+      if (state !== active && fieldStillValid(state)) applySessionResults(state);
+      scheduleNext();
     } else {
       const error = answer?.error ?? "unavailable";
       const pause = providerPauseFromAnswer(answer);
@@ -993,13 +1013,13 @@
           state.providerPause = null;
           state.checkError = error;
         }
-        scheduleAutoCheck(active);
+        scheduleNext();
       } else if (error === "busy") {
         // This browser's own limit per minute: nothing was sent, so waiting for
         // a free place costs nothing and is not counted.
         state.checkSession.defer(batch);
-        if (active === state && state.checkDue === dueAtSend) state.checkDue = Date.now() + CHECK_PAUSE_MS;
-        scheduleAutoCheck(active);
+        if (state.checkDue === dueAtSend) state.checkDue = Date.now() + CHECK_PAUSE_MS;
+        scheduleNext();
       } else {
         state.checkSession.fail(batch);
         state.wholeCheckFailed = explicit?.whole === true;
@@ -1012,7 +1032,7 @@
         state.aiSetupFailure = setupFailureMessage(error) ? error : null;
         state.aiSetupProvider = typeof answer?.provider === "string" ? answer.provider : null;
         state.aiSetupReason = typeof answer?.reason === "string" ? answer.reason : null;
-        scheduleAutoCheck(active);
+        scheduleNext();
       }
     }
     requestRender();
@@ -1138,6 +1158,12 @@
     clearManagedTimeout(reconnectTimer);
     reconnectTimer = 0;
     reconnectDelay = RECONNECT_FIRST_MS;
+    for (const other of fields.values()) {
+      if (other === state || !CONNECTION_ERRORS.has(other.checkError)) continue;
+      other.recheckOnConnect = false;
+      other.leaving = true;
+      checkOwnSentences(other, other.wholeCheckFailed);
+    }
     if (!state.recheckOnConnect) return;
     state.recheckOnConnect = false;
     const retry = state.retryOnConnect;
@@ -1815,7 +1841,7 @@
     }
     connected(state);
     const early = adoptEarlySentences(state);
-    scheduleAutoCheck(state);
+    scheduleNext();
     if (state.focusText !== null) {
       const textAtFocus = state.focusText;
       state.focusText = null;
@@ -3094,13 +3120,12 @@
     if (!state || !fieldStillValid(state)) return;
     const looked = refresh || local || active !== state;
     if (active !== state) {
-      if (active) {
-        active.intentRanges = [];
-        cancelModelCheck(active);
-        invalidatePanelWork(active);
-      }
+      const left = active;
       closeCard();
       active = state;
+      state.leaving = false;
+      leaveField(left);
+      invalidatePanelWork(left);
       panel.setField(state.element);
     }
     const caret = F.selectionOffset(state.field, state.snapshot);
@@ -3127,11 +3152,9 @@
     if (!target || panel.isOwnNode(target) || ui.isOwnNode(target)) return;
     const unsupported = F.unsupportedEditorIn(target);
     if (unsupported) {
-      if (active) {
-        active.intentRanges = [];
-        cancelModelCheck(active);
-      }
+      const left = active;
       active = null;
+      leaveField(left);
       closeCard();
       panel.setField(null);
       ui.setNotice("writing");
@@ -3139,8 +3162,9 @@
     }
     const state = stateFor(target);
     if (!state) {
-      cancelModelCheck(active);
+      const left = active;
       active = null;
+      leaveField(left);
       panel.setField(null);
       ui.setNotice(null);
       return;
@@ -3158,8 +3182,9 @@
         const state = fields.get(next.element);
         if (state) { activate(state); return; }
       }
-      cancelModelCheck(active);
+      const left = active;
       active = null;
+      leaveField(left);
       closeCard();
       panel.setField(null);
       ui.setNotice(null);
@@ -3568,7 +3593,7 @@
   // refuses to run without a fresh identity or pending sentences.
   function resumeAutoCheck() {
     if (!enabled || document.hidden) return;
-    scheduleAutoCheck(active);
+    scheduleNext();
   }
 
   globalThis.glossWritingChecks = Object.freeze({

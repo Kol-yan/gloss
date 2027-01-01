@@ -50,21 +50,20 @@ describe("focus alone sends nothing", () => {
     });
   }
 
-  it("looks up only the sentence the person changed when they come back to the field", async () => {
+  it("sends only the sentence the person changed when they leave the field, and nothing when they come back", async () => {
     const h = harness({ handler: (message) => message.type === "check" && message.memoryOnly ? unknownAll(message) : undefined });
     const input = h.field(PREFILLED_FORM);
     await h.flush();
     h.change(input, PREFILLED_FORM.replace("never arrived", "never came"));
-    // Leaves before the typing pause ends, so no check has answered it yet.
+    // Leaves before the typing pause ends.
     h.document.activeElement = null;
     h.fire("focusout", input);
     await h.advance(10_000);
-    expect(h.messages.filter((message) => message.type === "check" && !onDevice(message))).toEqual([]);
+    const outside = () => h.messages.filter((message) => message.type === "check" && !onDevice(message));
+    expect(outside().map((message) => message.sentences)).toEqual([["My order never came."]]);
     h.focus(input);
-    await h.advance(100);
-    const lookups = h.messages.filter((message) => message.type === "check" && !onDevice(message));
-    expect(lookups).toHaveLength(1);
-    expect(lookups[0]).toMatchObject({ memoryOnly: true, sentences: ["My order never came."] });
+    await h.advance(10_000);
+    expect(outside()).toHaveLength(1);
   });
 
   it("still looks up the changed sentence when the person left while the browser's own memory was asked", async () => {

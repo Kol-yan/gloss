@@ -3143,9 +3143,10 @@ describe("memory lookup and pauses", () => {
     expect(modelChecks(h)[2].fresh).toBeUndefined();
   });
 
-  it("shows a known memory answer for a changed sentence on return, without a model call", async () => {
+  it("shows a known memory answer for a changed sentence on return, while the provider asks to wait", async () => {
     const h = harness({ handler: (message) => {
-      if (message.type !== "check" || !message.memoryOnly) return undefined;
+      if (message.type !== "check") return undefined;
+      if (!message.memoryOnly) return { ok: false, error: "rate_limited", retryAt: h.time() + 600_000, task: "writing", fallbackConfigured: false };
       return {
         ok: true, identity, textHash: "memory-hash", contextToken: "memory-token",
         suggestions: [{
@@ -3168,9 +3169,9 @@ describe("memory lookup and pauses", () => {
     expect(memoryChecks(h)[0].sentences).toEqual(["Third sentence here."]);
     expect(memoryChecks(h)[0].text).toBeUndefined();
     expect(h.panel.model?.compactItems?.map((row: Message) => row.suggestion?.replacement)).toContain("3rd");
-    await h.advance(10_000);
+    await h.advance(200_000);
     expect(memoryChecks(h)).toHaveLength(1);
-    expect(modelChecks(h)).toHaveLength(0);
+    expect(modelChecks(h)).toHaveLength(1);
   });
 
   it("a fresh controller sends nothing for a field it finds filled in and says how to check it", async () => {

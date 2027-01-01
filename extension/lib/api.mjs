@@ -18,8 +18,10 @@ export function isLoopbackOrigin(origin) {
   }
 }
 const DEFAULT_TIMEOUT_MS = 10_000;
-// A cloud check waits for a model; the editor allows it the same patience.
-const CHECK_TIMEOUT_MS = 45_000;
+// A check waits for a model, and the engine decides how long that may take: a
+// model on this computer gets 75 seconds there, and its fallback more. This
+// limit only ends a request that nobody will answer any more.
+const CHECK_TIMEOUT_MS = 180_000;
 // How long one answer of /api/meta counts. An updated app or server is noticed
 // within a minute.
 const META_TTL_MS = 60_000;

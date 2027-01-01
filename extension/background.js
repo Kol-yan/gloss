@@ -231,7 +231,20 @@ const serverApi = createApi({
   platform: IN_FIREFOX ? "firefox" : "chrome",
   sharesVersion,
 });
-const api = { ...serverApi, me: whoIsAsking };
+// The browser stops a worker that has nothing to do for 30 seconds, and with it
+// a request to a slow model. Any call to the browser counts as work.
+const KEEP_AWAKE_MS = 20_000;
+
+async function checkAwake(...args) {
+  const awake = setInterval(() => void ext.runtime.getPlatformInfo?.(), KEEP_AWAKE_MS);
+  try {
+    return await serverApi.check(...args);
+  } finally {
+    clearInterval(awake);
+  }
+}
+
+const api = { ...serverApi, check: checkAwake, me: whoIsAsking };
 // A one-shot alarm at the shortened pause end: it survives this service
 // worker stopping (about 30 s idle) and wakes the worker to nudge open
 // pages, whose own timers may be throttled. The page timer remains the
