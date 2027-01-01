@@ -159,6 +159,13 @@ impl Watcher {
         self.due_at.is_some_and(|due| now >= due)
     }
 
+    /// Leave the due check pending while a gloss window has the keyboard.
+    pub fn postpone(&mut self, at: Instant) {
+        if self.due_at.is_some() {
+            self.due_at = Some(at);
+        }
+    }
+
     /// The debounce is over: starts a check for the current text.
     pub fn take_due(&mut self, now: Instant) -> Option<Action> {
         if !self.due(now) {

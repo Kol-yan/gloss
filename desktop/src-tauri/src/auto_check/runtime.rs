@@ -2100,10 +2100,14 @@ impl Reader {
             self.refresh();
         }
         self.poll_hover(now);
-        if with_watcher(|watcher| watcher.due(now))
-            && let Some(action) = with_watcher(|watcher| watcher.take_due(now))
-        {
-            self.run_action(action);
+        if with_watcher(|watcher| watcher.due(now)) {
+            if self.own_key_now() {
+                // Keep the check pending, without marking the text checked
+                // or touching the source behind the gloss window.
+                with_watcher(|watcher| watcher.postpone(now + super::DEBOUNCE));
+            } else if let Some(action) = with_watcher(|watcher| watcher.take_due(now)) {
+                self.run_action(action);
+            }
         }
         // The model pause is a real deadline in the event loop: once the
         // local check already answered for the current text, changed
@@ -8724,6 +8728,23 @@ mod reader_key_window_tests {
         assert_eq!(fix.reader.field.as_ref().map(|field| field.token), Some(7));
         assert_eq!(fix.reader.last_compact_hide, None);
         assert_eq!(lock(&MODEL).generation(), fix.generation);
+    }
+
+    #[test]
+    fn a_local_check_due_under_our_key_resumes_for_the_same_text() {
+        let mut fix = Fixture::open_compact_session();
+        let field = fix.reader.field.clone().expect("the source is retained");
+        let start = Instant::now();
+        with_watcher(|watcher| {
+            *watcher = Watcher::default();
+            watcher.focus(Some((field.value.clone(), field.token)), start);
+        });
+        fix.reader.test_own_key = Some(true);
+        run_timers(&mut fix, &field, start, Duration::from_millis(300));
+        assert!(fix.reader.test_local_requests.is_empty(), "the source isn't read under the gloss window");
+        fix.reader.test_own_key = Some(false);
+        run_timers(&mut fix, &field, start + Duration::from_millis(300), Duration::from_secs(1));
+        assert_eq!(fix.reader.test_local_requests.len(), 1, "the same text is checked without another edit");
     }
 
     /// The warmup contract on the production probe path: a saved A for
