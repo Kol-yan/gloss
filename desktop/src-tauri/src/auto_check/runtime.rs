@@ -8315,6 +8315,39 @@ mod reader_key_window_tests {
         assert_eq!(fix.reader.last_card_hide, Some("accept-dismiss-applied"), "the applied reason is recorded");
     }
 
+    /// Accept changes one sentence in a long field and leaves both distant
+    /// sections intact.
+    #[test]
+    fn accepting_a_fix_inside_a_long_text_slice_keeps_surrounding_text() {
+        let mut fix = two_sentence_session();
+        let local = fix.reader.field.as_ref().expect("the session has a field").value.clone();
+        let prefix = "The opening section remains unchanged. ".repeat(800);
+        let suffix = "\nThe ending section remains unchanged.";
+        let offset = crate::text::utf16_len(&prefix);
+        assert!(prefix.chars().count() > 20_000);
+
+        let full = format!("{prefix}{local}{suffix}");
+        fix.stub.seed_fake_text(&full);
+        let field = fix.reader.field.as_mut().expect("the session has a field");
+        field.slice = Some(offset);
+        *lock(&LAST_FIELD) = Some(field.clone());
+
+        assert!(fix.reader.accept_card(0, None), "the long-text sentence fix should be verified");
+
+        let expected = format!("{prefix}She went to school. I seen it.{suffix}");
+        assert_eq!(fix.stub.fake_writes(), vec![expected.clone()]);
+        assert_eq!(fix.reader.field.as_ref().unwrap().value, "She went to school. I seen it.");
+        assert_eq!(fix.reader.field.as_ref().unwrap().slice, Some(offset));
+
+        let mut restored = fix.reader.field.clone().expect("the slice is retained");
+        restored.value = local.clone();
+        fix.reader.test_focus_queue.push_back(Focus::Field(restored));
+        assert!(fix.reader.undo_decision(), "Undo should use the same captured slice coordinates");
+        assert_eq!(fix.stub.fake_writes(), vec![expected, full]);
+        assert_eq!(fix.reader.field.as_ref().unwrap().value, local);
+        assert_eq!(fix.reader.field.as_ref().unwrap().slice, Some(offset));
+    }
+
     /// Dismiss on the hover card routes through `Event::CardIntent`, never
     /// writes the field, still clears the dismissed sentence and leaves the
     /// other sentence's semantic red underline and the badge count intact.

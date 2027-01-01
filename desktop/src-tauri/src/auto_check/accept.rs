@@ -215,7 +215,11 @@ fn apply_with_clipboard_fallback(
 ) -> Applied {
     crate::writing::suppress_program_write(field.token);
     let mut live = LiveField::new(platform, field, allow_clipboard_fallback);
-    match write_back::write(&mut live, &pending.request) {
+    let outcome = match field.slice {
+        Some(offset) => write_back::write_slice(&mut live, &pending.request, offset),
+        None => write_back::write(&mut live, &pending.request),
+    };
+    match outcome {
         Outcome::Written { text, spans, .. } => {
             let before = preimage(&text, &spans);
             Applied::Written { text, before, replacements: pending.replacements.clone() }
