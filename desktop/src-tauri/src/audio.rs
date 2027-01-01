@@ -59,6 +59,31 @@ pub enum StreamRead {
     End(StreamEndReason),
 }
 
+/// Speech detected for one dictation generation. Clones let EarlyAudio and
+/// the active recorder share one signal without allowing an old capture to
+/// mark a newer take as spoken.
+#[derive(Clone)]
+pub struct VoiceActivity {
+    generation: u64,
+    detected: Arc<AtomicBool>,
+}
+
+impl VoiceActivity {
+    pub fn new(generation: u64) -> Self {
+        Self { generation, detected: Arc::new(AtomicBool::new(false)) }
+    }
+
+    pub fn detected_for(&self, generation: u64) -> bool {
+        self.generation == generation && self.detected.load(Ordering::Acquire)
+    }
+
+    fn observe(&self, level: f32) {
+        if level >= VOICE_LEVEL_THRESHOLD {
+            self.detected.store(true, Ordering::Release);
+        }
+    }
+}
+
 /// Bounded streaming capture. Each frame contains 20 ms of mono PCM16 at
 /// 16 kHz, except the final frame, which may be shorter.
 pub struct StreamingRecorder {
@@ -87,19 +112,32 @@ impl StreamingRecorder {
     /// response and is enforced locally as a second boundary.
     #[cfg(test)]
     pub fn start(limit: Duration) -> Result<Self, AudioError> {
-        Self::start_inner(limit, None)
+        Self::start_inner(limit, None, VoiceActivity::new(0))
     }
 
     /// Opens the microphone on its worker thread and checks cancellation while
     /// waiting for the device to become ready.
+    #[cfg(test)]
     pub fn start_cancellable(limit: Duration, cancelled: &AtomicBool) -> Result<Self, AudioError> {
+        Self::start_cancellable_with_voice_activity(limit, cancelled, VoiceActivity::new(0))
+    }
+
+    pub fn start_cancellable_with_voice_activity(
+        limit: Duration,
+        cancelled: &AtomicBool,
+        voice_activity: VoiceActivity,
+    ) -> Result<Self, AudioError> {
         if cancelled.load(Ordering::Acquire) {
             return Err(AudioError::Cancelled);
         }
-        Self::start_inner(limit, Some(cancelled))
+        Self::start_inner(limit, Some(cancelled), voice_activity)
     }
 
-    fn start_inner(limit: Duration, cancelled: Option<&AtomicBool>) -> Result<Self, AudioError> {
+    fn start_inner(
+        limit: Duration,
+        cancelled: Option<&AtomicBool>,
+        voice_activity: VoiceActivity,
+    ) -> Result<Self, AudioError> {
         if limit.is_zero() || limit > Duration::from_secs(STREAM_MAX_SECONDS) {
             return Err(AudioError::InvalidDuration);
         }
@@ -123,6 +161,7 @@ impl StreamingRecorder {
                     worker_error,
                     worker_end_reason,
                     limit,
+                    voice_activity,
                     crate::platform::microphone_refused,
                 )
             })
@@ -233,6 +272,7 @@ fn record_stream(
     error: Arc<AtomicU8>,
     end_reason: Arc<AtomicU8>,
     limit: Duration,
+    voice_activity: VoiceActivity,
     refused: impl Fn() -> bool,
 ) {
     if refused() {
@@ -275,6 +315,7 @@ fn record_stream(
             error.clone(),
             started.clone(),
             last_voice_ms.clone(),
+            voice_activity.clone(),
         ),
         SampleFormat::I16 => build_stream::<i16>(
             &device,
@@ -285,6 +326,7 @@ fn record_stream(
             error.clone(),
             started.clone(),
             last_voice_ms.clone(),
+            voice_activity.clone(),
         ),
         SampleFormat::U16 => build_stream::<u16>(
             &device,
@@ -295,6 +337,7 @@ fn record_stream(
             error.clone(),
             started.clone(),
             last_voice_ms.clone(),
+            voice_activity.clone(),
         ),
         SampleFormat::I32 => build_stream::<i32>(
             &device,
@@ -305,6 +348,7 @@ fn record_stream(
             error.clone(),
             started.clone(),
             last_voice_ms.clone(),
+            voice_activity.clone(),
         ),
         SampleFormat::F64 => build_stream::<f64>(
             &device,
@@ -315,6 +359,7 @@ fn record_stream(
             error.clone(),
             started.clone(),
             last_voice_ms.clone(),
+            voice_activity.clone(),
         ),
         _ => Err(AudioError::Unavailable),
     };
@@ -396,6 +441,7 @@ fn build_stream<T>(
     error: Arc<AtomicU8>,
     started: Arc<Instant>,
     last_voice_ms: Arc<AtomicU64>,
+    voice_activity: VoiceActivity,
 ) -> Result<Stream, AudioError>
 where
     T: SizedSample,
@@ -423,6 +469,7 @@ where
             };
             drop(converter);
             for frame in converted {
+                voice_activity.observe(frame.level);
                 if frame.level >= VOICE_LEVEL_THRESHOLD {
                     last_voice_ms.store(started.elapsed().as_millis() as u64, Ordering::Release);
                 }
@@ -494,7 +541,17 @@ mod stream_tests {
         let (frames, _received) = mpsc::sync_channel(1);
         let (again, _) = mpsc::channel();
         let zero = || Arc::new(AtomicU8::new(0));
-        record_stream(stopped, ready, frames, again, zero(), zero(), Duration::from_secs(60), || true);
+        record_stream(
+            stopped,
+            ready,
+            frames,
+            again,
+            zero(),
+            zero(),
+            Duration::from_secs(60),
+            VoiceActivity::new(1),
+            || true,
+        );
         assert_eq!(opened.recv(), Ok(Err(AudioError::NotAllowed)));
     }
 
@@ -534,6 +591,22 @@ mod stream_tests {
             StreamingRecorder::start_cancellable(Duration::from_secs(1), &cancelled),
             Err(AudioError::Cancelled)
         ));
+    }
+
+    #[test]
+    fn early_and_active_capture_share_voice_activity_only_for_their_generation() {
+        let early = VoiceActivity::new(17);
+        let active_recorder = early.clone();
+        active_recorder.observe(VOICE_LEVEL_THRESHOLD - f32::EPSILON);
+        assert!(!early.detected_for(17));
+        active_recorder.observe(VOICE_LEVEL_THRESHOLD);
+        assert!(early.detected_for(17));
+        assert!(!early.detected_for(18));
+
+        let later_take = VoiceActivity::new(18);
+        later_take.observe(VOICE_LEVEL_THRESHOLD);
+        assert!(later_take.detected_for(18));
+        assert!(early.detected_for(17));
     }
 
     fn reader(

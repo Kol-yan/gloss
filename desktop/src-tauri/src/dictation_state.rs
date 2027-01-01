@@ -155,6 +155,38 @@ impl DictationMachine {
         }
     }
 
+    /// A chord cancels a silent hold, but speech already captured belongs to
+    /// the person. Generation fencing prevents stale audio from committing a
+    /// newer shortcut or recording.
+    pub fn chord_after_voice(&mut self, generation: u64, voice_detected: bool) -> Effect {
+        let current_generation = match self.phase {
+            Phase::Pending { generation, .. }
+            | Phase::Starting { generation, .. }
+            | Phase::Recording { generation, .. }
+            | Phase::Sending { generation } => generation,
+            Phase::Idle => return Effect::None,
+        };
+        if current_generation != generation {
+            return Effect::None;
+        }
+        if !voice_detected {
+            return self.chord();
+        }
+
+        match self.phase {
+            Phase::Pending { generation, suppressed: false, .. } => {
+                self.phase = Phase::Starting { generation, latched: false, stop_after_start: true };
+                Effect::StartAndStop { generation }
+            }
+            Phase::Pending { .. } => self.chord(),
+            Phase::Starting { latched: false, .. } | Phase::Recording { latched: false, .. } => self.stop(),
+            Phase::Sending { .. }
+            | Phase::Idle
+            | Phase::Starting { latched: true, .. }
+            | Phase::Recording { latched: true, .. } => Effect::None,
+        }
+    }
+
     pub fn hold_threshold(&mut self, generation: u64, now: Instant) -> Effect {
         match self.phase {
             Phase::Pending { generation: current, started, suppressed: false }
@@ -346,6 +378,45 @@ mod tests {
     }
 
     #[test]
+    fn voice_seen_during_pending_starts_and_stops_the_same_take() {
+        let start = Instant::now();
+        let mut machine = DictationMachine::default();
+        machine.key_down(start, false);
+        let generation = machine.status(start).generation;
+
+        assert_eq!(machine.chord_after_voice(generation, true), Effect::StartAndStop { generation });
+        assert!(machine.is_starting(generation));
+        assert!(machine.started(generation, start + Duration::from_millis(10)));
+        assert!(machine.is_sending(generation));
+    }
+
+    #[test]
+    fn a_pending_chord_without_voice_remains_suppressed() {
+        let start = Instant::now();
+        let mut machine = DictationMachine::default();
+        machine.key_down(start, false);
+        let generation = machine.status(start).generation;
+
+        assert_eq!(machine.chord_after_voice(generation, false), Effect::None);
+        assert_eq!(machine.hold_threshold(generation, start + TAP_THRESHOLD), Effect::None);
+        assert!(matches!(machine.phase(), Phase::Pending { suppressed: true, .. }));
+        assert_eq!(machine.key_up(start + TAP_THRESHOLD), Effect::None);
+        assert_eq!(machine.phase(), Phase::Idle);
+    }
+
+    #[test]
+    fn voice_does_not_revive_a_shortcut_already_suppressed_in_pending() {
+        let start = Instant::now();
+        let mut machine = DictationMachine::default();
+        machine.key_down(start, true);
+        let generation = machine.status(start).generation;
+
+        assert_eq!(machine.chord_after_voice(generation, true), Effect::None);
+        assert_eq!(machine.key_up(start + TAP_THRESHOLD), Effect::None);
+        assert_eq!(machine.phase(), Phase::Idle);
+    }
+
+    #[test]
     fn a_chord_after_hold_activation_cancels_before_delivery() {
         let start = Instant::now();
         let mut machine = DictationMachine::default();
@@ -358,6 +429,48 @@ mod tests {
         assert_eq!(machine.chord(), Effect::Cancel { generation });
         assert!(!machine.is_recording(generation));
         assert!(!machine.is_sending(generation));
+    }
+
+    #[test]
+    fn voice_seen_while_starting_stops_after_the_microphone_opens() {
+        let start = Instant::now();
+        let mut machine = DictationMachine::default();
+        machine.key_down(start, false);
+        let generation = machine.status(start).generation;
+        machine.hold_threshold(generation, start + TAP_THRESHOLD);
+
+        assert_eq!(machine.chord_after_voice(generation, true), Effect::None);
+        assert!(machine.started(generation, start + TAP_THRESHOLD + Duration::from_millis(1)));
+        assert!(machine.is_sending(generation));
+    }
+
+    #[test]
+    fn voice_seen_while_recording_commits_stop_and_keeps_sending() {
+        let start = Instant::now();
+        let mut machine = DictationMachine::default();
+        machine.key_down(start, false);
+        let generation = machine.status(start).generation;
+        machine.hold_threshold(generation, start + TAP_THRESHOLD);
+        assert!(!machine.started(generation, start + TAP_THRESHOLD + Duration::from_millis(1)));
+
+        assert_eq!(machine.chord_after_voice(generation, true), Effect::Stop { generation });
+        assert_eq!(machine.chord_after_voice(generation, true), Effect::None);
+        assert!(machine.is_sending(generation));
+    }
+
+    #[test]
+    fn voice_from_an_old_generation_cannot_stop_the_current_take() {
+        let start = Instant::now();
+        let mut machine = DictationMachine::default();
+        machine.key_down(start, false);
+        let old_generation = machine.status(start).generation;
+        machine.cancel();
+        machine.key_down(start + Duration::from_secs(1), false);
+        let current_generation = machine.status(start + Duration::from_secs(1)).generation;
+        machine.hold_threshold(current_generation, start + Duration::from_secs(2));
+
+        assert_eq!(machine.chord_after_voice(old_generation, true), Effect::None);
+        assert!(machine.is_starting(current_generation));
     }
 
     #[test]

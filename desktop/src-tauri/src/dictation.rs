@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager};
 
 use crate::api::{self, ApiError, Session, SpeechRoute, SpeechStreamSession};
-use crate::audio::{AudioError, AudioStopHandle, StreamRead, StreamingRecorder};
+use crate::audio::{AudioError, AudioStopHandle, StreamRead, StreamingRecorder, VoiceActivity};
 use crate::dictation_state::{DictationMachine, DictationStatus, Effect, Phase, TAP_THRESHOLD};
 use crate::island::{IslandAnchor, IslandMode, IslandPhase, IslandState};
 use crate::microphone_gate::{self, Answer, Start};
@@ -34,6 +34,7 @@ pub struct DictationSession {
     transport: Option<(u64, Arc<HttpStreamTransport>)>,
     delivery_target: Option<(u64, Option<DeliveryTarget>)>,
     early_audio: Option<EarlyAudio>,
+    voice: Option<VoiceActivity>,
     trace: Option<(u64, Arc<DictationTrace>)>,
     saved_take: Option<SavedTake>,
 }
@@ -56,6 +57,7 @@ struct EarlyAudio {
     pressed: Instant,
     cancel: Arc<AtomicBool>,
     opened: mpsc::Receiver<Result<StreamingRecorder, AudioError>>,
+    voice: VoiceActivity,
 }
 
 impl EarlyAudio {
@@ -63,12 +65,18 @@ impl EarlyAudio {
         let cancel = Arc::new(AtomicBool::new(false));
         let (sender, opened) = mpsc::sync_channel(1);
         let opening_cancel = cancel.clone();
+        let voice = VoiceActivity::new(generation);
+        let capture_voice = voice.clone();
         thread::spawn(move || {
             // A recorder sent after the receiver is gone is dropped here,
             // and its Drop stops the device.
-            let _ = sender.send(StreamingRecorder::start_cancellable(limit, &opening_cancel));
+            let _ = sender.send(StreamingRecorder::start_cancellable_with_voice_activity(
+                limit,
+                &opening_cancel,
+                capture_voice,
+            ));
         });
-        Self { generation, pressed, cancel, opened }
+        Self { generation, pressed, cancel, opened, voice }
     }
 
     /// Stops a microphone nobody will read. Call it without the dictation
@@ -268,9 +276,20 @@ pub fn on_release(app: &AppHandle) {
 }
 
 pub fn on_chord(app: &AppHandle) {
-    let effect = apply_to_machine(&app.state::<AppState>(), "chord", |machine| machine.chord());
+    let state = app.state::<AppState>();
+    let effect = {
+        let mut session = lock(&state.dictation);
+        let generation = session.machine.status(Instant::now()).generation;
+        let early_voice = session.early_audio.as_ref().is_some_and(|audio| audio.voice.detected_for(generation));
+        let active_voice = session.voice.as_ref().is_some_and(|voice| voice.detected_for(generation));
+        // A retry can already be sending a spoken take without a microphone.
+        let replaying = session.machine.is_sending(generation) && session.audio_stop.is_none();
+        let effect = session.machine.chord_after_voice(generation, early_voice || active_voice || replaying);
+        log::info!("{}", key_line("chord", session.machine.phase(), effect));
+        effect
+    };
     perform(app, effect);
-    drop_stale_early_audio(&app.state::<AppState>());
+    drop_stale_early_audio(&state);
 }
 
 /// The tray menu item: starts hands-free recording, or ends it.
@@ -499,6 +518,7 @@ fn start_recording(app: &AppHandle, generation: u64) {
         } else {
             session.early_audio.replace(EarlyAudio::open(generation, Instant::now(), limit))
         };
+        session.voice = session.early_audio.as_ref().map(|audio| audio.voice.clone());
         session.cancellation = Some((generation, cancellation.clone()));
         session.delivery_target = None;
         session.audio_stop = None;
@@ -905,7 +925,14 @@ fn start_capture(
             if let Some(stale) = stale {
                 stale.discard();
             }
-            (StreamingRecorder::start_cancellable(limit, cancellation)?, Instant::now())
+            let voice = VoiceActivity::new(generation);
+            {
+                let mut session = lock(&state.dictation);
+                if session.machine.is_starting(generation) {
+                    session.voice = Some(voice.clone());
+                }
+            }
+            (StreamingRecorder::start_cancellable_with_voice_activity(limit, cancellation, voice)?, Instant::now())
         }
     };
     trace_for(state, generation).step("microphone open");
@@ -1073,6 +1100,9 @@ fn finish_generation(app: &AppHandle, generation: u64, cancellation: &AtomicBool
     let trace = {
         let mut session = lock(&state.dictation);
         session.machine.finish(generation);
+        if runtime::generation_is_current(&session.machine, generation) {
+            session.voice = None;
+        }
         if session.cancellation.as_ref().is_some_and(|(current, _)| *current == generation) {
             session.cancellation = None;
         }
