@@ -58,11 +58,15 @@ impl OwnWordCache {
     }
 }
 
+/// One field's uncredited typing burst. `before` is the text at the start of
+/// the burst (the last text a settled check already accounted for); `after`
+/// is the latest observed text. Keeping the burst open across separators,
+/// deletions and repeated polls is what lets a word count once the learner
+/// has moved past it, instead of only when a letter lands inside it.
 #[derive(Debug, Clone)]
 struct ChangeObservation {
     before: String,
     after: String,
-    changed_range: (usize, usize),
     program: ProgramKind,
     event_time: UtcEventTime,
 }
@@ -129,28 +133,38 @@ pub fn observe_text_change(
 
     let before = crate::text::normalize(before);
     let after = crate::text::normalize(after);
-    let Some((inserted_start, inserted_end, inserted)) = changed_text(&before, &after) else {
-        lock(&OBSERVATIONS).remove(&token);
+    if before == after {
+        // A repeated poll of unchanged text is not an edit: it must not
+        // discard a burst that is still waiting for its settled check.
+        return;
+    }
+    let Some((_, _, inserted)) = changed_text(&before, &after) else {
         return;
     };
-    if inserted.is_empty()
-        || crate::text::utf16_len(inserted) > PASTE_THRESHOLD_UTF16
-        || !is_english_text(&after)
-        || !has_only_ascii_letters(inserted)
-    {
+    if crate::text::utf16_len(inserted) > PASTE_THRESHOLD_UTF16 {
+        // One bulk insert is a paste, never typing. Dropping the burst here
+        // moves the baseline past it, so its words can never become newly
+        // typed evidence; typing after the paste starts a fresh burst.
         lock(&OBSERVATIONS).remove(&token);
         return;
     }
-    lock(&OBSERVATIONS).insert(
-        token,
-        ChangeObservation {
-            before,
-            after,
-            changed_range: (inserted_start, inserted_end),
-            program: program_kind(program_name),
-            event_time,
-        },
-    );
+    // Separators, punctuation, deletions and non-English words typed between
+    // English words all keep the burst open: only the completion step decides
+    // what counts, from the burst start to the latest text.
+    let mut observations = lock(&OBSERVATIONS);
+    let continues = observations.get(&token).is_some_and(|pending| pending.after == before);
+    if continues {
+        let pending = observations.get_mut(&token).expect("checked above");
+        pending.after = after;
+        pending.program = program_kind(program_name);
+        pending.event_time = event_time;
+    } else {
+        // No burst yet, or the field changed in a way this poll did not see
+        // step by step: start from the text before this change, so nothing
+        // unobserved is credited as typed.
+        observations
+            .insert(token, ChangeObservation { before, after, program: program_kind(program_name), event_time });
+    }
 }
 
 /// Completes an observed typing change after the local checker has returned.
@@ -164,22 +178,32 @@ pub fn complete_local_check(
     suggestions: &[Suggestion],
     skipped: &[(usize, usize)],
 ) {
-    let Some(observation) = lock(&OBSERVATIONS).remove(&token) else { return };
-    if observation.after != text || touches_any(observation.changed_range, skipped) {
+    // A stale check answer for older text must not consume a burst that has
+    // already moved on to the next phrase: only the latest text completes it.
+    if !lock(&OBSERVATIONS).get(&token).is_some_and(|pending| pending.after == text) {
         return;
     }
     let Some(words) = cached_words(app) else {
+        // Keep the burst unadvanced until the dictionary is available, so a
+        // cold cache costs nothing that was typed.
         refresh_words(app);
         return;
     };
-    let events = events_for_change(
-        &observation.before,
-        &observation.after,
-        observation.changed_range,
+    let pending = {
+        let mut observations = lock(&OBSERVATIONS);
+        if !observations.get(&token).is_some_and(|pending| pending.after == text) {
+            return;
+        }
+        observations.remove(&token).expect("the checked observation is present")
+    };
+    let events = events_for_completed_typing(
+        &pending.before,
+        &pending.after,
         suggestions,
+        skipped,
         &words,
-        observation.program,
-        &observation.event_time,
+        pending.program,
+        &pending.event_time,
     );
     send_events(app, events);
 }
@@ -280,36 +304,46 @@ fn program_kind(name: &str) -> ProgramKind {
     }
 }
 
-fn events_for_change(
+/// Credits words that a typing burst completed. `before` is the burst start
+/// (text already accounted for), `after` the latest text a settled check ran
+/// on. A word counts when it is a whole token in `after` that the burst
+/// touched and that was not already matched at `before`. Tokens only end at
+/// a non-letter or at the end of the text, so a non-final token is complete
+/// by a space, a sign or the next phrase, and a final token is complete
+/// because this settled check is the pause after it. The paste rule is not
+/// re-checked here: it was applied to every single observed change, and a
+/// burst spans many small changes whose total may exceed the paste size.
+fn events_for_completed_typing(
     before: &str,
     after: &str,
-    changed_range: (usize, usize),
     suggestions: &[Suggestion],
+    skipped: &[(usize, usize)],
     words: &[OwnWord],
     program: ProgramKind,
     event_time: &UtcEventTime,
 ) -> Vec<WritingEvent> {
-    let Some((start, end, inserted)) = changed_text(before, after) else {
-        return Vec::new();
-    };
-    if inserted.is_empty()
-        || crate::text::utf16_len(inserted) > PASTE_THRESHOLD_UTF16
-        || (start, end) != changed_range
-        || !has_only_ascii_letters(before)
-        || !is_english_text(after)
-        || !has_only_ascii_letters(inserted)
-    {
+    if before == after || !is_english_text(after) {
         return Vec::new();
     }
+    let typed_range = changed_text(before, after).map(|(start, end, _)| (start, end)).unwrap_or((0, 0));
     let previous = matched_word_ids(before, words);
-    let current = matched_word_ids(after, words);
-    let newly_written: HashSet<String> = current.difference(&previous).cloned().collect();
+    let newly_written: HashSet<String> = matched_token_ranges(after, words)
+        .into_iter()
+        .filter(|(word_id, ranges)| {
+            !previous.contains(word_id)
+                && ranges.iter().any(|&(start, end)| {
+                    start < typed_range.1 && typed_range.0 < end && !touches_any((start, end), skipped)
+                })
+        })
+        .map(|(word_id, _)| word_id)
+        .collect();
 
     let mut mistaken = HashSet::new();
     for suggestion in suggestions {
         if suggestion.category != SuggestionCategory::Error
-            || suggestion.start >= changed_range.1
-            || changed_range.0 >= suggestion.end
+            || suggestion.start >= typed_range.1
+            || typed_range.0 >= suggestion.end
+            || touches_any((suggestion.start, suggestion.end), skipped)
             || !has_only_ascii_letters(&suggestion.replacement)
         {
             continue;
@@ -534,11 +568,11 @@ const SPANISH_STOP_WORDS: &[&str] = &["el", "la", "los", "las", "un", "una", "un
 
 /// Fails closed unless the surrounding field has distinct English evidence.
 /// Short ambiguous text and clear Spanish forms lose a learning event rather
-/// than crediting another language.
+/// than crediting another language. Words in another alphabet carry no
+/// English evidence either way: `language_tokens` drops them, so one
+/// non-English word no longer disables the English around it, while a field
+/// that is mostly that word still has too few English tokens to pass.
 fn is_english_text(text: &str) -> bool {
-    if !has_only_ascii_letters(text) {
-        return false;
-    }
     let tokens = language_tokens(text);
     if tokens.len() < 2 {
         return false;
@@ -555,8 +589,10 @@ fn is_english_text(text: &str) -> bool {
         })
         .count();
     if tokens.len() <= 3 {
-        return tokens.iter().any(|token| token != "i" && STRONG_ENGLISH_ANCHORS.contains(&token.as_str()))
-            && common == tokens.len();
+        // Two known-function-word tokens in a short text are distinct English
+        // evidence even when the remaining token is the learned word itself.
+        return common >= 2
+            && tokens.iter().any(|token| token != "i" && STRONG_ENGLISH_ANCHORS.contains(&token.as_str()));
     }
     anchors.len() >= 2 && common * 5 >= tokens.len() * 2
 }
@@ -580,10 +616,13 @@ fn has_only_ascii_letters(text: &str) -> bool {
 }
 
 fn language_tokens(text: &str) -> Vec<String> {
-    text.split(|character: char| !character.is_ascii_alphabetic() && character != '\'' && character != '’')
+    text.split(|character: char| !character.is_alphabetic() && character != '\'' && character != '’')
         .filter_map(|token| {
             let token = token.trim_matches(|character| character == '\'' || character == '’');
-            (!token.is_empty()).then(|| token.to_ascii_lowercase().replace('’', "'"))
+            // A token with any non-ASCII letter is a word in another language:
+            // it neither counts for nor against the English evidence.
+            let token = token.replace('’', "'");
+            (!token.is_empty() && token.is_ascii()).then(|| token.to_ascii_lowercase())
         })
         .collect()
 }
@@ -593,20 +632,36 @@ struct Token {
     value: String,
     start: usize,
     end: usize,
+    utf16_start: usize,
+    utf16_end: usize,
 }
 
 fn tokens(text: &str) -> Vec<Token> {
     let mut found = Vec::new();
     let mut start = None;
+    let mut utf16_end = 0;
     for (byte, character) in text.char_indices() {
-        if character.is_ascii_alphabetic() {
-            start.get_or_insert(byte);
-        } else if let Some(begin) = start.take() {
-            found.push(Token { value: text[begin..byte].to_ascii_lowercase(), start: begin, end: byte });
+        if character.is_alphabetic() {
+            start.get_or_insert((byte, utf16_end));
+        } else if let Some((begin, utf16_start)) = start.take() {
+            found.push(Token {
+                value: text[begin..byte].to_ascii_lowercase(),
+                start: begin,
+                end: byte,
+                utf16_start,
+                utf16_end,
+            });
         }
+        utf16_end += character.len_utf16();
     }
-    if let Some(begin) = start {
-        found.push(Token { value: text[begin..].to_ascii_lowercase(), start: begin, end: text.len() });
+    if let Some((begin, utf16_start)) = start {
+        found.push(Token {
+            value: text[begin..].to_ascii_lowercase(),
+            start: begin,
+            end: text.len(),
+            utf16_start,
+            utf16_end,
+        });
     }
     found
 }
@@ -708,8 +763,14 @@ fn ends_double(word: &str) -> bool {
 }
 
 fn matched_word_ids(text: &str, words: &[OwnWord]) -> HashSet<String> {
+    matched_token_ranges(text, words).into_keys().collect()
+}
+
+/// Whole-token matches as UTF-16 ranges of the full match (one range per
+/// occurrence), so completion can test word boundaries and skipped ranges.
+fn matched_token_ranges(text: &str, words: &[OwnWord]) -> HashMap<String, Vec<(usize, usize)>> {
     let actual = tokens(text);
-    let mut matches = HashSet::new();
+    let mut matches: HashMap<String, Vec<(usize, usize)>> = HashMap::new();
     for word in words {
         if !has_only_ascii_letters(&word.text) {
             continue;
@@ -737,8 +798,9 @@ fn matched_word_ids(text: &str, words: &[OwnWord]) -> HashSet<String> {
                 }
             });
             if separators_match {
-                matches.insert(word.id.clone());
-                break;
+                let start = actual[index].utf16_start;
+                let end = actual[index + target.len() - 1].utf16_end;
+                matches.entry(word.id.clone()).or_default().push((start, end));
             }
         }
     }
@@ -876,11 +938,10 @@ mod tests {
         assert!(matched_word_ids("We delaye", &words).is_empty(), "partial tokens are not evidence");
         let typed_before = "We have delaye the meeting";
         let typed_after = "We have delayed the meeting";
-        let typed_range = changed_text(typed_before, typed_after).unwrap();
-        let written = events_for_change(
+        let written = events_for_completed_typing(
             typed_before,
             typed_after,
-            (typed_range.0, typed_range.1),
+            &[],
             &[],
             &words,
             ProgramKind::Documents,
@@ -906,12 +967,11 @@ mod tests {
 
         let wrong_before = "I will reiceiv the file tomorrow";
         let wrong_after = "I will reiceive the file tomorrow";
-        let wrong_range = changed_text(wrong_before, wrong_after).unwrap();
-        let wrong = events_for_change(
+        let wrong = events_for_completed_typing(
             wrong_before,
             wrong_after,
-            (wrong_range.0, wrong_range.1),
             &[suggestion("spell", 7, 15, "reiceive", "receive")],
+            &[],
             &words,
             ProgramKind::Chat,
             &event_time,
@@ -942,6 +1002,88 @@ mod tests {
     }
 
     #[test]
+    fn completion_credits_a_word_finished_by_a_space_a_sign_the_next_phrase_or_a_pause() {
+        let words = [own_word("delay-id", "delay"), own_word("hotel-id", "hotel")];
+        let event_time = test_event_time("2026-11-19");
+        let credit = |before: &str, after: &str, word_id: &str| {
+            events_for_completed_typing(before, after, &[], &[], &words, ProgramKind::Documents, &event_time)
+                .iter()
+                .any(|event| event.word_id == word_id && event.kind == WritingEventKind::IndependentWriting)
+        };
+        assert!(credit("We have delaye", "We have delayed ", "delay-id"), "finished by the following space");
+        assert!(credit("We have booked the hote", "We have booked the hotel.", "hotel-id"), "finished by a sign");
+        assert!(
+            credit("We have delaye", "We have delayed, the meeting today", "delay-id"),
+            "finished before the next phrase"
+        );
+        assert!(credit("We have booked the hote", "We have booked the hotel", "hotel-id"), "finished by the pause");
+        assert!(credit("We have delaye", "We have delayed", "delay-id"), "a short sentence ending in the word");
+        assert!(
+            !credit("We have booked the hotel", "We have booked the hotel ", "hotel-id"),
+            "a word already matched at the burst start is not counted again"
+        );
+        assert!(
+            !credit("We have booked the hote", "We have booked the hote", "hotel-id"),
+            "a partial token is not a completed word"
+        );
+    }
+
+    #[test]
+    fn completion_ignores_a_word_inside_a_skipped_part_and_keeps_mistakes() {
+        let words = [own_word("delay-id", "delay"), own_word("receive-id", "receive")];
+        let event_time = test_event_time("2026-11-19");
+        // UTF-16 range of "delayed" in the after text.
+        let skipped = [(8, 15)];
+        assert!(
+            events_for_completed_typing(
+                "We have delaye",
+                "We have delayed ",
+                &[],
+                &skipped,
+                &words,
+                ProgramKind::Chat,
+                &event_time
+            )
+            .is_empty(),
+            "the shared core leaves this part alone"
+        );
+        let wrong = events_for_completed_typing(
+            "I will reiceiv the file tomorrow",
+            "I will reiceive the file tomorrow",
+            &[suggestion("spell", 7, 15, "reiceive", "receive")],
+            &[],
+            &words,
+            ProgramKind::Chat,
+            &event_time,
+        );
+        assert_eq!(wrong.len(), 1);
+        assert_eq!(wrong[0].word_id, "receive-id");
+        assert_eq!(wrong[0].kind, WritingEventKind::OwnWordWrong);
+    }
+
+    #[test]
+    fn completion_survives_one_non_english_word_but_not_a_foreign_field() {
+        let words = [own_word("hotel-id", "hotel")];
+        let event_time = test_event_time("2026-11-19");
+        let credit = |before: &str, after: &str| {
+            events_for_completed_typing(before, after, &[], &[], &words, ProgramKind::Documents, &event_time)
+                .iter()
+                .any(|event| event.word_id == "hotel-id")
+        };
+        assert!(credit("Ma\u{f1}ana we have booked the hote", "Ma\u{f1}ana we have booked the hotel"));
+        assert!(credit(
+            "We have booked the hote \u{43c}\u{43e}\u{442}",
+            "We have booked the hotel \u{43c}\u{43e}\u{442}"
+        ));
+        assert!(!credit("Bonjour nous avons le hote", "Bonjour nous avons le hotel"));
+        assert!(!is_english_text("bonjour, d\u{e9}lai"));
+        assert!(is_english_text("We’re booked at the hotel tomorrow"));
+        let cafe = [own_word("cafe-id", "cafe")];
+        assert!(matched_word_ids("the cafe\u{e9} is here", &cafe).is_empty());
+        assert!(!is_english_text("\u{43c}\u{43e}\u{442} \u{43c}\u{43e}\u{442}"));
+    }
+
+    #[test]
     fn a_large_paste_non_english_text_and_gloss_write_are_never_independent_writing() {
         let word = own_word("delay-id", "delay");
         let words = [word];
@@ -949,24 +1091,25 @@ mod tests {
         let pasted = "delay was pasted into this field";
         let paste = changed_text("", pasted).unwrap();
         assert!(paste.2.encode_utf16().count() > PASTE_THRESHOLD_UTF16);
+        observe_text_change(81, "", pasted, "Pages", &crate::settings::Settings::default());
+        assert!(lock(&OBSERVATIONS).get(&81).is_none(), "the paste rule lives at observation time");
         assert!(
-            events_for_change("", pasted, (paste.0, paste.1), &[], &words, ProgramKind::Other, &event_time).is_empty()
+            events_for_completed_typing("", "d\u{e9}lais", &[], &[], &words, ProgramKind::Other, &event_time)
+                .is_empty()
         );
-        assert!(events_for_change("", "délais", (0, 6), &[], &words, ProgramKind::Other, &event_time).is_empty());
 
         let hotel = [own_word("hotel-id", "hotel")];
         let spanish_before = "Vamos al hote";
         let spanish_after = "Vamos al hotel";
-        let spanish_range = changed_text(spanish_before, spanish_after).unwrap();
         assert!(
-            events_for_change(
+            events_for_completed_typing(
                 spanish_before,
                 spanish_after,
-                (spanish_range.0, spanish_range.1),
+                &[],
                 &[],
                 &hotel,
                 ProgramKind::Documents,
-                &event_time,
+                &event_time
             )
             .is_empty()
         );
@@ -974,12 +1117,11 @@ mod tests {
         let repeated_has_before = "No has reservado el hote, no has pagado";
         let repeated_has_after = "No has reservado el hotel, no has pagado";
         assert!(!is_english_text(repeated_has_after));
-        let repeated_has_range = changed_text(repeated_has_before, repeated_has_after).unwrap();
         assert!(
-            events_for_change(
+            events_for_completed_typing(
                 repeated_has_before,
                 repeated_has_after,
-                (repeated_has_range.0, repeated_has_range.1),
+                &[],
                 &[],
                 &hotel,
                 ProgramKind::Documents,
@@ -994,20 +1136,33 @@ mod tests {
             "Pages",
             &crate::settings::Settings::default(),
         );
-        assert!(lock(&OBSERVATIONS).remove(&79).is_none());
-
-        let english_before = "We have booked the hote";
-        let english_after = "We have booked the hotel";
-        let english_range = changed_text(english_before, english_after).unwrap();
-        assert_eq!(
-            events_for_change(
-                english_before,
-                english_after,
-                (english_range.0, english_range.1),
+        // The burst stays pending in memory, but completion credits nothing:
+        // the language gate, not observation, is what rejects this text.
+        let pending = lock(&OBSERVATIONS).remove(&79).expect("a small typed change is observed");
+        assert!(
+            events_for_completed_typing(
+                &pending.before,
+                &pending.after,
+                &[],
                 &[],
                 &hotel,
                 ProgramKind::Documents,
                 &event_time,
+            )
+            .is_empty()
+        );
+
+        let english_before = "We have booked the hote";
+        let english_after = "We have booked the hotel";
+        assert_eq!(
+            events_for_completed_typing(
+                english_before,
+                english_after,
+                &[],
+                &[],
+                &hotel,
+                ProgramKind::Documents,
+                &event_time
             ),
             vec![WritingEvent {
                 word_id: "hotel-id".into(),
@@ -1130,6 +1285,117 @@ mod tests {
         assert_eq!(refreshes, 1);
 
         assert!(!deliver_events(&[], TODAY, |_| panic!("an empty event list is never sent")));
+    }
+
+    #[test]
+    fn a_space_after_a_typed_word_keeps_the_pending_from_before_the_word() {
+        let words = [own_word("hotel-id", "hotel")];
+        let settings = crate::settings::Settings::default();
+        observe_text_change(9001, "We have booked the hote", "We have booked the hotel", "Pages", &settings);
+        observe_text_change(9001, "We have booked the hotel", "We have booked the hotel ", "Pages", &settings);
+        let pending = lock(&OBSERVATIONS).get(&9001).cloned().expect("the space must not discard the typed word");
+        assert_eq!(pending.before, "We have booked the hote");
+        assert_eq!(pending.after, "We have booked the hotel ");
+        let newly: HashSet<String> = matched_word_ids(&pending.after, &words)
+            .difference(&matched_word_ids(&pending.before, &words))
+            .cloned()
+            .collect();
+        assert!(newly.contains("hotel-id"), "the word completed by the space is new typed evidence");
+    }
+
+    #[test]
+    fn punctuation_and_the_next_phrase_do_not_discard_a_typed_word() {
+        let words = [own_word("delay-id", "delay")];
+        let settings = crate::settings::Settings::default();
+        observe_text_change(9002, "We have delaye", "We have delayed", "Pages", &settings);
+        observe_text_change(9002, "We have delayed", "We have delayed,", "Pages", &settings);
+        observe_text_change(9002, "We have delayed,", "We have delayed, the", "Pages", &settings);
+        observe_text_change(9002, "We have delayed, the", "We have delayed, the meeting", "Pages", &settings);
+        let pending = lock(&OBSERVATIONS).get(&9002).cloned().expect("later typing must not discard the earlier word");
+        assert_eq!(pending.before, "We have delaye");
+        let newly: HashSet<String> = matched_word_ids(&pending.after, &words)
+            .difference(&matched_word_ids(&pending.before, &words))
+            .cloned()
+            .collect();
+        assert!(newly.contains("delay-id"));
+    }
+
+    #[test]
+    fn a_typed_final_word_stays_pending_for_the_pause_that_follows() {
+        let words = [own_word("delay-id", "delay")];
+        let settings = crate::settings::Settings::default();
+        observe_text_change(9003, "We have delaye", "We have delayed", "Pages", &settings);
+        let pending = lock(&OBSERVATIONS).get(&9003).cloned().expect("a short typed sentence stays pending");
+        let newly: HashSet<String> = matched_word_ids(&pending.after, &words)
+            .difference(&matched_word_ids(&pending.before, &words))
+            .cloned()
+            .collect();
+        assert!(newly.contains("delay-id"), "the final word is complete when typing pauses, with no separator");
+    }
+
+    #[test]
+    fn one_non_english_word_in_the_field_does_not_disable_the_english_around_it() {
+        let words = [own_word("hotel-id", "hotel")];
+        let settings = crate::settings::Settings::default();
+        let before = "Ma\u{f1}ana we have booked the hote";
+        let after = "Ma\u{f1}ana we have booked the hotel";
+        observe_text_change(9004, before, after, "Pages", &settings);
+        let pending = lock(&OBSERVATIONS).get(&9004).cloned().expect("one foreign word must not clear the field");
+        assert_eq!(pending.before, before);
+        let newly: HashSet<String> = matched_word_ids(&pending.after, &words)
+            .difference(&matched_word_ids(&pending.before, &words))
+            .cloned()
+            .collect();
+        assert!(newly.contains("hotel-id"));
+    }
+
+    #[test]
+    fn a_repeated_poll_of_the_same_text_keeps_the_pending_evidence() {
+        let settings = crate::settings::Settings::default();
+        observe_text_change(9005, "We have booked the hote", "We have booked the hotel", "Pages", &settings);
+        observe_text_change(9005, "We have booked the hotel", "We have booked the hotel", "Pages", &settings);
+        let pending = lock(&OBSERVATIONS).get(&9005).cloned().expect("an unchanged re-read is not a new edit");
+        assert_eq!(pending.before, "We have booked the hote");
+        assert_eq!(pending.after, "We have booked the hotel");
+    }
+
+    #[test]
+    fn a_backspace_inside_a_typed_word_keeps_the_pending_evidence() {
+        let settings = crate::settings::Settings::default();
+        observe_text_change(9008, "We have booked the hote", "We have booked the hotel", "Pages", &settings);
+        observe_text_change(9008, "We have booked the hotel", "We have booked the hote", "Pages", &settings);
+        let pending =
+            lock(&OBSERVATIONS).get(&9008).cloned().expect("deleting a letter is still the same typing burst");
+        assert_eq!(pending.before, "We have booked the hote");
+        assert_eq!(pending.after, "We have booked the hote");
+    }
+
+    #[test]
+    fn a_paste_still_creates_no_evidence_and_later_typing_starts_after_it() {
+        let words = [own_word("delay-id", "delay"), own_word("hotel-id", "hotel")];
+        let settings = crate::settings::Settings::default();
+        let pasted = "delay was pasted into this field today";
+        assert!(crate::text::utf16_len(pasted) > PASTE_THRESHOLD_UTF16);
+        observe_text_change(9006, "", pasted, "Pages", &settings);
+        assert!(lock(&OBSERVATIONS).get(&9006).is_none(), "a bulk insert is never typed evidence");
+        let after = format!("{pasted} the hotel");
+        observe_text_change(9006, pasted, &after, "Pages", &settings);
+        let pending = lock(&OBSERVATIONS).get(&9006).cloned().expect("typing after a paste is observed again");
+        assert_eq!(pending.before, pasted, "the baseline moves past the paste");
+        let newly: HashSet<String> = matched_word_ids(&pending.after, &words)
+            .difference(&matched_word_ids(&pending.before, &words))
+            .cloned()
+            .collect();
+        assert!(newly.contains("hotel-id"));
+        assert!(!newly.contains("delay-id"), "the pasted word is never newly typed evidence");
+    }
+
+    #[test]
+    fn a_program_write_still_creates_no_evidence() {
+        let settings = crate::settings::Settings::default();
+        suppress_program_write(9007);
+        observe_text_change(9007, "", "delay", "Notes", &settings);
+        assert!(lock(&OBSERVATIONS).get(&9007).is_none());
     }
 
     #[test]
