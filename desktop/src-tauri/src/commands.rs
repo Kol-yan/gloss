@@ -151,11 +151,10 @@ pub fn dismiss_dictation_island(app: AppHandle, recording_id: u64) -> bool {
     crate::dictation::dismiss_island(&app, recording_id)
 }
 
-/// "Try again" on the pill: close it and start a new take.
+/// "Try again" on the pill: recover its take if the recording is available.
 #[tauri::command]
 pub fn retry_dictation(app: AppHandle, recording_id: u64) {
-    crate::dictation::dismiss_island(&app, recording_id);
-    crate::dictation::toggle(&app);
+    crate::dictation::retry(&app, recording_id);
 }
 
 fn save_shortcut_settings(app: &AppHandle, state: &AppState, next: Settings) -> CommandResult<()> {
@@ -445,6 +444,7 @@ pub async fn forget_texts(
         return Err("unavailable".into());
     }
     crate::auto_check::runtime::forget_cloud_work(&app);
+    crate::dictation::forget_recording(&app);
     let result = state.client.forget_texts(&session).await;
     crate::text_epoch::finish_forget(&state, &session, result.as_ref().ok().and_then(|reply| reply.epoch));
     if !crate::text_epoch::session_is_current(&state, &session) {

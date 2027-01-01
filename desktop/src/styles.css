@@ -987,6 +987,17 @@ html:has(body.dictation-island) {
   pointer-events: none;
 }
 
+/* A retained recording waits for a choice: its actions sit in the bottom
+   row itself, so Cancel never covers Try again or "?" while the pill stays
+   open. The row is measured with them (island.ts rowWidth). */
+.island-actions.in-flow {
+  position: static;
+  padding-left: 0;
+  background: transparent;
+  transform: none;
+  flex: none;
+}
+
 /* The buttons cover the right end of the row; the level meter steps aside. */
 .island-bottom:has(.island-actions[aria-hidden="false"]) .island-wave {
   visibility: hidden;

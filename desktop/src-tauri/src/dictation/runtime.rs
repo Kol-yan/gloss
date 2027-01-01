@@ -1,4 +1,4 @@
-//! Bounded audio/event pump shared by the real HTTP runtime and stub tests.
+//! Audio and event pump shared by live capture, saved recordings, and stub tests.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -23,6 +23,9 @@ const EVENT_POLL: Duration = Duration::from_millis(20);
 pub(crate) trait AudioInput {
     fn recv_timeout(&mut self, timeout: Duration) -> Result<StreamRead, AudioError>;
     fn request_stop(&self);
+    fn transport_failed(&self) {
+        self.request_stop();
+    }
 }
 
 impl AudioInput for StreamingRecorder {
@@ -33,6 +36,66 @@ impl AudioInput for StreamingRecorder {
     fn request_stop(&self) {
         self.stop();
     }
+}
+
+/// Keeps every frame locally while the live pump sends a copy over HTTP.
+pub(crate) struct RecordingInput<T> {
+    input: T,
+    samples: Vec<i16>,
+    sample_limit: usize,
+}
+
+impl<T: AudioInput> RecordingInput<T> {
+    pub(crate) fn new(input: T, duration_seconds: u32) -> Self {
+        Self { input, samples: Vec::new(), sample_limit: duration_seconds as usize * STREAM_SAMPLE_RATE as usize }
+    }
+
+    pub(crate) fn into_samples(self) -> Vec<i16> {
+        self.samples
+    }
+}
+
+impl<T: AudioInput> AudioInput for &mut RecordingInput<T> {
+    fn recv_timeout(&mut self, timeout: Duration) -> Result<StreamRead, AudioError> {
+        let mut read = self.input.recv_timeout(timeout)?;
+        if let StreamRead::Frame(frame) = &mut read {
+            frame.samples.truncate(self.sample_limit.saturating_sub(self.samples.len()));
+            self.samples.extend_from_slice(&frame.samples);
+            if self.samples.len() == self.sample_limit {
+                self.request_stop();
+            }
+        }
+        Ok(read)
+    }
+
+    fn request_stop(&self) {
+        self.input.request_stop();
+    }
+
+    fn transport_failed(&self) {
+        // The microphone can finish locally even if this provider cannot.
+    }
+}
+
+pub(crate) struct ReplayInput<'a> {
+    frames: std::slice::Chunks<'a, i16>,
+}
+
+impl<'a> ReplayInput<'a> {
+    pub(crate) fn new(samples: &'a [i16]) -> Self {
+        Self { frames: samples.chunks(320) }
+    }
+}
+
+impl AudioInput for ReplayInput<'_> {
+    fn recv_timeout(&mut self, _timeout: Duration) -> Result<StreamRead, AudioError> {
+        Ok(match self.frames.next() {
+            Some(samples) => StreamRead::Frame(Pcm16Frame { samples: samples.to_vec(), level: 0.0 }),
+            None => StreamRead::End(crate::audio::StreamEndReason::Stopped),
+        })
+    }
+
+    fn request_stop(&self) {}
 }
 
 pub(crate) trait StreamTransport: Send + Sync + 'static {
@@ -120,7 +183,7 @@ pub(crate) fn run_stream_session(
                         sink.cancelled();
                         return RuntimeOutcome::Cancelled;
                     }
-                    audio.request_stop();
+                    audio.transport_failed();
                     transport.request_cancel();
                     trace.failed(&api_error_class(&error));
                     sink.error(&error.learner_message(origin));
@@ -133,7 +196,7 @@ pub(crate) fn run_stream_session(
                         sink.cancelled();
                         return RuntimeOutcome::Cancelled;
                     }
-                    audio.request_stop();
+                    audio.transport_failed();
                     transport.request_cancel();
                     trace.failed("events_disconnected");
                     sink.error("Live dictation stopped unexpectedly. Please try again.");
@@ -230,7 +293,7 @@ pub(crate) fn run_stream_session(
                             sink.cancelled();
                             return RuntimeOutcome::Cancelled;
                         }
-                        audio.request_stop();
+                        audio.transport_failed();
                         transport.request_cancel();
                         trace.failed(&api_error_class(&error));
                         sink.error(&error.learner_message(origin));
@@ -451,14 +514,14 @@ fn handle_events(
                 });
             }
             SpeechStreamEvent::Final { .. } => {
-                audio.request_stop();
+                audio.transport_failed();
                 transport.request_cancel();
                 trace.failed("final_before_stop");
                 sink.error("Live dictation finished before the recording stopped. Please try again.");
                 return Some(RuntimeOutcome::Failed);
             }
             SpeechStreamEvent::Error { message, code, .. } => {
-                audio.request_stop();
+                audio.transport_failed();
                 transport.request_cancel();
                 // Same shape as "server:<code>": a fixed prefix and a sanitized code.
                 trace.failed(&format!("stream_error:{}", sanitize_class(&format!("{code:?}"))));
@@ -688,6 +751,75 @@ mod tests {
 
     fn events(values: Vec<SpeechStreamEvent>, next_event_id: u64) -> SpeechStreamEventsResponse {
         SpeechStreamEventsResponse { events: values, next_event_id }
+    }
+
+    #[test]
+    fn provider_error_leaves_the_microphone_open_for_the_rest_of_the_take() {
+        let stop_flag = Arc::new(AtomicBool::new(false));
+        let audio = FakeAudio {
+            steps: (1..=8).map(|sample| Ok(StreamRead::Frame(frame(&[sample])))).collect(),
+            stop_flag: stop_flag.clone(),
+        };
+        let mut recording = RecordingInput::new(audio, 300);
+        let transport = Arc::new(FakeTransport::new(
+            vec![events(
+                vec![SpeechStreamEvent::Error {
+                    id: 1,
+                    code: crate::api::SpeechStreamErrorCode::ProviderUnavailable,
+                    message: "Connection failed".into(),
+                }],
+                1,
+            )],
+            Vec::new(),
+        ));
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let mut sink = FakeSink::default();
+        let outcome = run_stream_session(
+            &mut recording,
+            transport,
+            &mut sink,
+            cancelled.clone(),
+            300,
+            "http://localhost",
+            Instant::now(),
+            &DictationTrace::new(1, Instant::now()),
+        );
+        assert_eq!(outcome, RuntimeOutcome::Failed);
+        assert!(!stop_flag.load(Ordering::Acquire), "a network error stopped capture");
+        assert_eq!(sink.delivery_count, 0);
+
+        while matches!((&mut recording).recv_timeout(Duration::ZERO).unwrap(), StreamRead::Frame(_)) {}
+        let samples = recording.into_samples();
+        assert_eq!(samples, (1..=8).collect::<Vec<_>>());
+        let replay = Arc::new(FakeTransport::new(
+            Vec::new(),
+            vec![events(
+                vec![SpeechStreamEvent::Final {
+                    id: 1,
+                    text: "Full recovered sentence.".into(),
+                    raw_text: "Full recovered sentence.".into(),
+                    cleaned: false,
+                    duration_seconds: 1.0,
+                    counted_words: Vec::new(),
+                    unedited: false,
+                }],
+                1,
+            )],
+        ));
+        let outcome = run_stream_session(
+            ReplayInput::new(&samples),
+            replay.clone(),
+            &mut sink,
+            cancelled,
+            300,
+            "http://localhost",
+            Instant::now(),
+            &DictationTrace::new(1, Instant::now()),
+        );
+        assert_eq!(outcome, RuntimeOutcome::Inserted);
+        assert_eq!(sink.delivery_count, 1);
+        let wave_bytes = samples.iter().flat_map(|sample| sample.to_le_bytes()).collect::<Vec<_>>();
+        assert_eq!(*replay.sends.lock().unwrap(), vec![(0, wave_bytes)]);
     }
 
     #[test]

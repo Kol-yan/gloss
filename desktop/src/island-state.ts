@@ -34,6 +34,13 @@ export interface IslandState {
   todayWords?: TodayWord[];
   /** Plain one-line error note; the spoken words stay in `text`. */
   errorDetail?: string;
+  /**
+   * The native side retained this generation's audio, so the words can be
+   * recognized again. Only then may the pill say they are not lost, offer
+   * Try again for any underlying error, and stay open until the person
+   * chooses Cancel or Try again.
+   */
+  recoverable?: boolean;
   countedWords?: DictationWordUse[];
   /** Editing is switched on, but the words went in as heard. */
   unedited?: boolean;
@@ -209,11 +216,26 @@ export function pillProblem(text: string): { problem: StatusProblem; page: "prov
   return { problem: { kind: "failed" }, page: null };
 }
 
-export function pillStatus(text: string): PillStatus {
+/** The kept-words sentence. It is true only while the audio is retained. */
+const WORDS_NOT_LOST = "Your words are not lost.";
+
+export function pillStatus(text: string, recoverable = false): PillStatus {
   const { problem, page } = pillProblem(text);
   const line = statusLineFor(problem);
   if (!line) throw new Error("A pill problem always has a line.");
-  return { line, page };
+  if (recoverable) {
+    // The recording is still on this Mac, so the next step is always the
+    // existing Try again, whatever made the first attempt fail. The line's
+    // own words stay; only the action and the reason change.
+    return {
+      line: { ...line, action: { id: "retry", label: "Try again" }, reason: WORDS_NOT_LOST },
+      page: null,
+    };
+  }
+  // Without retained audio the shared line's assurance would be a promise
+  // nobody keeps, so it comes out here; every other behaviour is unchanged.
+  const reason = line.reason.replace(/\s*Your words are not lost\./u, "").trim();
+  return { line: reason === line.reason ? line : { ...line, reason }, page };
 }
 
 export function pillCopiedStatus(): StatusLineModel {

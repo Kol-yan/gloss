@@ -35,12 +35,15 @@ pub fn resample(samples: &[f32], from: u32, to: u32) -> Vec<f32> {
 
 /// Largest absolute sample value; near zero means the microphone sent silence,
 /// which is what macOS delivers while microphone access is denied.
+#[cfg(test)]
 pub fn peak(samples: &[f32]) -> f32 {
     samples.iter().fold(0.0_f32, |max, sample| max.max(sample.abs()))
 }
 
-/// Encodes mono samples (-1.0 to 1.0) as 16-bit PCM WAV.
-pub fn encode_pcm16(samples: &[f32], rate: u32) -> Vec<u8> {
+/// Encodes mono samples (-1.0 to 1.0) as 16-bit PCM WAV, cut at the limit.
+/// Encodes captured mono PCM16 samples without rescaling or clipping them.
+/// Accepts the full 30-minute capture.
+pub fn encode_pcm16_samples(samples: &[i16], rate: u32) -> Vec<u8> {
     let data_len = (samples.len() * 2) as u32;
     let mut out = Vec::with_capacity(44 + data_len as usize);
     out.extend_from_slice(b"RIFF");
@@ -57,8 +60,7 @@ pub fn encode_pcm16(samples: &[f32], rate: u32) -> Vec<u8> {
     out.extend_from_slice(b"data");
     out.extend_from_slice(&data_len.to_le_bytes());
     for sample in samples {
-        let value = (sample.clamp(-1.0, 1.0) * i16::MAX as f32).round() as i16;
-        out.extend_from_slice(&value.to_le_bytes());
+        out.extend_from_slice(&sample.to_le_bytes());
     }
     out
 }
@@ -78,7 +80,7 @@ mod tests {
 
     #[test]
     fn writes_the_header_the_server_validates() {
-        let wav = encode_pcm16(&[0.0, 0.5, -0.5, 1.0], TARGET_RATE);
+        let wav = encode_pcm16_samples(&[0, 16_384, -16_384, i16::MAX], TARGET_RATE);
         assert_eq!(&wav[0..4], b"RIFF");
         assert_eq!(&wav[8..16], b"WAVEfmt ");
         assert_eq!(u16::from_le_bytes([wav[20], wav[21]]), 1, "PCM");
@@ -93,10 +95,21 @@ mod tests {
     }
 
     #[test]
-    fn preserves_audio_after_sixty_seconds() {
-        let samples = vec![0.0; TARGET_RATE as usize * 61];
-        let wav = encode_pcm16(&samples, TARGET_RATE);
+    fn pcm16_sample_encoder_preserves_each_sample_bit_for_bit() {
+        let samples = [i16::MIN, -1234, 0, 1234, i16::MAX];
+        let wav = encode_pcm16_samples(&samples, TARGET_RATE);
+        let encoded: Vec<i16> =
+            wav[44..].chunks_exact(2).map(|bytes| i16::from_le_bytes([bytes[0], bytes[1]])).collect();
+        assert_eq!(encoded, samples);
+    }
+
+    #[test]
+    fn pcm16_sample_encoder_keeps_samples_after_sixty_seconds() {
+        let samples = vec![1234_i16; TARGET_RATE as usize * 61];
+        let wav = encode_pcm16_samples(&samples, TARGET_RATE);
         assert_eq!(wav.len(), 44 + samples.len() * 2);
+        assert_eq!(i16::from_le_bytes([wav[44], wav[45]]), 1234);
+        assert_eq!(i16::from_le_bytes([wav[wav.len() - 2], wav[wav.len() - 1]]), 1234);
     }
 
     #[test]

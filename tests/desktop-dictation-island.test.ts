@@ -363,6 +363,92 @@ describe("dictation island states", () => {
     expect(island.elements.get("island-status")?.textContent).toBe("Offline");
   });
 
+  it("D.8 keeps a recoverable error open: Try again for any underlying error, Cancel shown, words stay, no auto-dismiss", async () => {
+    const island = await createIslandHarness();
+    const action = island.elements.get("island-status-action")!;
+    const why = island.elements.get("island-status-why")!;
+    const cancel = island.elements.get("island-cancel")!;
+
+    // Microphone error normally offers only "Allow". With the audio retained
+    // the same pill offers the existing Try again instead, and Cancel.
+    island.receive(islandState(50, "error", {
+      text: "Hello, this is a live dictation test for",
+      errorDetail: "Microphone permission is denied",
+      recoverable: true,
+    }));
+    expect(island.elements.get("island-transcript")?.hidden).toBe(false);
+    expect(island.elements.get("island-transcript")?.textContent).toBe("Hello, this is a live dictation test for");
+    expect(island.elements.get("island-status")?.textContent).toBe("Microphone off");
+    expect(action.hidden).toBe(false);
+    expect(action.textContent).toBe("Try again");
+    expect(why.hidden).toBe(false);
+    expect(why.getAttribute("title")).toBe("Your words are not lost.");
+    expect(cancel.hidden).toBe(false);
+    expect(island.timers.some((timer) => timer.delay === 8000)).toBe(false);
+    // Cancel sits in the row itself, so it cannot cover Try again or "?";
+    // the row width already includes the actions, measured at 140px here:
+    // 45 + 16 + 84 ("Microphone off") + 64 ("Try again" + gap) + 16 ("?" + gap)
+    // + 150 (actions + gap) + 2 + 15 = 392.
+    expect(island.elements.get("island-actions")?.classList.contains("in-flow")).toBe(true);
+    expect(island.size()).toEqual({ width: 392, height: 70 });
+    action.dispatch("click");
+    expect(island.calls).toContainEqual({ command: "retry_dictation", args: { recordingId: 50 } });
+
+    island.elements.get("island")?.dispatch("pointerenter");
+    expect(island.elements.get("island-actions")?.getAttribute("aria-hidden")).toBe("false");
+    cancel.dispatch("click");
+    expect(island.calls).toContainEqual({ command: "dismiss_dictation_island", args: { recordingId: 50 } });
+
+    // A clipboard failure normally has no action at all; recoverable still
+    // offers Try again, and the missing-model error no longer points away.
+    island.receive(islandState(51, "error", {
+      text: "words so far",
+      errorDetail: "The clipboard is not available.",
+      recoverable: true,
+    }));
+    expect(action.hidden).toBe(false);
+    expect(action.textContent).toBe("Try again");
+    expect(why.getAttribute("title")).toBe("Your words are not lost.");
+    expect(cancel.hidden).toBe(false);
+    expect(island.timers.some((timer) => timer.delay === 8000)).toBe(false);
+    island.receive(islandState(52, "error", {
+      errorDetail: "Choose a model in gloss Settings, Models.",
+      recoverable: true,
+    }));
+    expect(action.hidden).toBe(false);
+    expect(action.textContent).toBe("Try again");
+    action.dispatch("click");
+    expect(island.calls).toContainEqual({ command: "retry_dictation", args: { recordingId: 52 } });
+    expect(island.calls.some((call) => call.command === "open_settings_page")).toBe(false);
+  });
+
+  it("D.8b drops the kept-words assurance when the error is not recoverable, keeping today's retry and 8s dismissal", async () => {
+    const island = await createIslandHarness();
+    const action = island.elements.get("island-status-action")!;
+    const why = island.elements.get("island-status-why")!;
+
+    island.receive(islandState(53, "error", {
+      text: "words so far",
+      errorDetail: "Something odd happened",
+      recoverable: false,
+    }));
+    expect(island.elements.get("island-status")?.textContent).toBe("Didn't finish");
+    expect(action.hidden).toBe(false);
+    expect(action.textContent).toBe("Try again");
+    expect(why.getAttribute("title")).not.toContain("Your words are not lost");
+    expect(island.elements.get("island-cancel")?.hidden).toBe(true);
+    expect(island.elements.get("island-actions")?.classList.contains("in-flow")).toBe(false);
+    expect(island.timers.at(-1)?.delay).toBe(8000);
+
+    // The assurance is gone without the flag too, and where an error never
+    // had Try again it does not gain one.
+    island.receive(islandState(54, "error", { errorDetail: "Something odd happened" }));
+    expect(why.getAttribute("title")).not.toContain("Your words are not lost");
+    island.receive(islandState(55, "error", { errorDetail: "The clipboard is not available.", recoverable: false }));
+    expect(action.hidden).toBe(true);
+    expect(island.timers.at(-1)?.delay).toBe(8000);
+  });
+
   it("D.5c never asks the app to resize or move the window while the words come in", async () => {
     const island = await createIslandHarness();
     island.receive(islandState(6, "recording", { text: "Hello, this is a live dictation test." }));

@@ -412,6 +412,23 @@ struct SpeechStreamStartRequest {
     recording_id: String,
     audio_encoding: SpeechStreamAudioEncoding,
     max_duration_seconds: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    speech_route: Option<&'static str>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum SpeechRoute {
+    Primary,
+    Fallback,
+}
+
+impl SpeechRoute {
+    fn wire_name(self) -> &'static str {
+        match self {
+            Self::Primary => "primary",
+            Self::Fallback => "fallback",
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -1289,12 +1306,17 @@ impl Client {
     }
 
     /// `wav` must be RIFF/WAVE mono 16-bit PCM at 16 kHz (see `wav.rs`).
-    pub async fn dictate(&self, session: &Session, wav: Vec<u8>) -> ApiResult<DictationResponse> {
+    pub(crate) async fn dictate(
+        &self,
+        session: &Session,
+        wav: Vec<u8>,
+        route: SpeechRoute,
+    ) -> ApiResult<DictationResponse> {
         let part = reqwest::multipart::Part::bytes(wav)
             .file_name("dictation.wav")
             .mime_str("audio/wav")
             .map_err(|_| ApiError::BadResponse)?;
-        let form = reqwest::multipart::Form::new().part("audio", part);
+        let form = reqwest::multipart::Form::new().part("audio", part).text("speechRoute", route.wire_name());
         let response = self
             .http
             .post(session.url("api/speech/dictate")?)
@@ -1316,6 +1338,16 @@ impl Client {
         generation: u64,
         max_duration_seconds: u32,
     ) -> ApiResult<SpeechStreamSession> {
+        self.start_speech_stream_for_route(session, generation, max_duration_seconds, SpeechRoute::Primary).await
+    }
+
+    pub(crate) async fn start_speech_stream_for_route(
+        &self,
+        session: &Session,
+        generation: u64,
+        max_duration_seconds: u32,
+        route: SpeechRoute,
+    ) -> ApiResult<SpeechStreamSession> {
         if !matches!(max_duration_seconds, 300 | 900 | 1800) {
             return Err(ApiError::BadResponse);
         }
@@ -1325,6 +1357,7 @@ impl Client {
             recording_id: recording_id_text.clone(),
             audio_encoding: SpeechStreamAudioEncoding::Pcm16Khz,
             max_duration_seconds,
+            speech_route: matches!(route, SpeechRoute::Fallback).then(|| route.wire_name()),
         };
         let url = speech_stream_url(session, None, None)?;
         let request = with_stream_headers(self.http.post(url), session)?.json(&request).timeout(QUICK_TIMEOUT);

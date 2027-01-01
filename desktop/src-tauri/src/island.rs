@@ -67,6 +67,8 @@ pub struct IslandState {
     #[serde(default)]
     pub error_detail: String,
     #[serde(default)]
+    pub recoverable: bool,
+    #[serde(default)]
     pub counted_words: Vec<DictationWordUse>,
     /// The words went in as heard although editing is switched on.
     #[serde(default)]
@@ -408,6 +410,7 @@ mod tests {
             unedited: false,
             today_words: None,
             error_detail: String::new(),
+            recoverable: false,
         }
     }
 
