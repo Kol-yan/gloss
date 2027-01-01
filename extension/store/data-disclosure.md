@@ -50,9 +50,9 @@ They do not include the page URL, title, or unrelated page text. Page host and
 frame URL are used locally to apply the top-level tab's site setting and key
 field state.
 
-The extension never reads password fields, structured fields with autocomplete
-hints other than `on` or `off`, fields whose name, id, label, or placeholder
-looks like a credential or payment field, read-only or disabled fields,
+The extension never reads password fields, structured fields whose autocomplete
+hint names personal details, an address, a login, a code or a card, fields whose
+name, id, label, or placeholder names a credential or payment field, read-only or disabled fields,
 opted-out fields, single-line inputs with `spellcheck="false"`, or hidden
 keyboard sinks of Ace, Monaco, and CodeMirror. Supported text fields in
 matching HTTP and HTTPS frames use the top-level tab's site setting.

@@ -3,11 +3,26 @@
   if (globalThis.glossFieldPolicy) return;
   // A label is a few words; a longer one is a page of instructions.
   const MAX_LABEL_LENGTH = 200;
-  // In names, ids and hints the word may be glued to others ("accesstoken").
-  const SECRET_NAME = /\b(?!(?:com|by|sur|tres|over|under)pass\b)[a-z]*pass(?![a-z])|passw|passcode|passphrase|passkey|passport|pwd|token|secret|(?:api|private|ssh|gpg|pgp) ?key|ssh (?:rsa|ed25519)|mnemonic|\bseeds?\b|seed ?(?:phrase|word)|recovery|otp|2fa|one ?time|verification|cvv|cvc|card|iban|ssn|pin\b/;
+  // Glued names such as "accesstoken" count, ordinary words that only contain
+  // a piece of one do not: "postcard", "secretary", "businessname", "spin".
+  const SECRET_NAME = new RegExp([
+    /\b(?!(?:com|encom|by|sur|tres|over|under)pass\b)[a-z]*pass(?![a-z])|passw|passcode|passphrase|passkey|passport|pwd/,
+    /tokens?(?![a-z])|secrets?(?![a-z])|(?:secret|token) ?(?:key|code|value|phrase|id|input|field)|(?:api|private|ssh|gpg|pgp) ?key|ssh (?:rsa|ed25519)/,
+    /mnemonic|\bseeds?\b|seed ?(?:phrase|word)|recovery|otp(?![a-z])|\botp|2fa|one ?time|verification|cvv|cvc/,
+    /(?:credit|debit|bank|payment) ?card|card ?(?:numbers?|num|no|holder|cv[cv]|csc|pin|codes?|exp(?:iry|iration|ires)?|security|verification)(?![a-z])|\bcard ?(?:name|owner|details?|info|data|input|field|element)(?![a-z])|\bon ?card\b|^(?:(?:your|my|new|add|cc|visa|stripe) ?)?cards?(?: ?\d+)?$/,
+    /(?<!\b[ct]al)iban(?![a-z])|\biban|ssn(?![a-z])|\bssn|\bpin\b|(?:user|login|atm|sim|account|new|old|current|confirm|enter|your|my)pin\b/,
+  ].map((part) => part.source).join("|"));
   // A label is prose people read, so only whole words count in it: "Carbon
   // footprint" is not an OTP and "Card description" is not a bank card.
   const SECRET_LABEL = /\b(?:pass|passwords?|passcodes?|passphrases?|passkeys?|passport|tokens?|secrets?|(?:api|private|ssh|gpg|pgp) ?keys?|mnemonic|seeds?|recovery|otp|2fa|one ?time|verification|cvv|cvc|(?:credit|debit|bank|payment) card|card (?:number|no|details|security|verification)|cardholder|iban|ssn|social security|pin)\b/;
+  // The names a browser fills in by itself, from the HTML standard. Sites also
+  // write made-up words there only to stop the browser from offering addresses;
+  // those say nothing about the field.
+  const AUTOFILL = new Set(("name honorific-prefix given-name additional-name family-name honorific-suffix nickname username "
+    + "new-password current-password one-time-code organization-title organization street-address address-line1 address-line2 address-line3 "
+    + "address-level4 address-level3 address-level2 address-level1 country country-name postal-code transaction-currency transaction-amount "
+    + "language bday bday-day bday-month bday-year sex url photo tel tel-country-code tel-national tel-area-code tel-local tel-local-prefix "
+    + "tel-local-suffix tel-extension email impp").split(" "));
   const OPT_OUT = [["data-gloss", "off"], ["data-gramm", "false"], ["data-enable-grammarly", "false"]];
 
   // A box for a search, a number, an address or a phone is not for sentences.
@@ -27,6 +42,10 @@
       : "";
   }
 
+  function autofilled(autocomplete) {
+    return (autocomplete ?? "").split(/\s+/).some((part) => AUTOFILL.has(part) || part.startsWith("cc-")) || SECRET_NAME.test(words(autocomplete));
+  }
+
   function holdsSecret(field) {
     return ["name", "id", "aria-label", "placeholder"].some((name) => SECRET_NAME.test(words(field.attributes?.[name])))
       || (Array.isArray(field.labels) && field.labels.some((label) => SECRET_LABEL.test(words(label))));
@@ -38,8 +57,7 @@
     if (OPT_OUT.some(([name, value]) => attr(name) === value)) return null;
     const tag = typeof field.tag === "string" ? field.tag.toUpperCase() : "";
     const inputType = (field.type ?? "text").toLowerCase();
-    const autocomplete = attr("autocomplete");
-    if (autocomplete && autocomplete !== "on" && autocomplete !== "off") return null;
+    if (autofilled(attr("autocomplete"))) return null;
     if (holdsSecret(field) || holdsNoProse(attr, tag)) return null;
     if (tag === "INPUT" && attr("spellcheck") === "false") return null;
     if (tag === "TEXTAREA") return "textarea";

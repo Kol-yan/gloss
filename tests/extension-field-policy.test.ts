@@ -67,4 +67,36 @@ describe("writing field eligibility", () => {
       expect(textarea({ labels: [label] }), label).toBe("textarea");
     }
   });
+
+  it("checks a field whose name or hint only contains a piece of a secret word", () => {
+    for (const attributes of [
+      { placeholder: "Write a postcard" }, { "aria-label": "Discard or keep?" }, { placeholder: "What is on the flashcard?" },
+      { "aria-label": "Describe the cardboard box" }, { placeholder: "Notes for the secretary" }, { placeholder: "Give it a spin" },
+      { name: "postcard" }, { id: "discard-reason" }, { name: "scorecard_notes" }, { name: "businessname" }, { id: "classnotes" },
+      { name: "footprint_story" }, { id: "card-composer" }, { name: "cardDescription" }, { name: "hairpin" }, { id: "encompass" },
+    ]) expect(textarea({ attributes }), JSON.stringify(attributes)).toBe("textarea");
+  });
+
+  it("still refuses real secrets, also in glued names", () => {
+    for (const name of ["card", "creditcard", "credit_card", "card_no", "cardnumber", "cardNumber", "cardholder", "card-cvc", "cardexpiry", "cvv", "ccCvc",
+      "card_name", "name_on_card", "card-details", "mycard", "card1", "stripe-card", "userpin", "pin", "otp", "otpcode", "totp", "sms_otp", "ssn", "user_ssn", "iban", "customerIban", "clientsecret", "secretkey", "csrftoken",
+      "verificationcode", "one_time_code", "2fa", "giftcardcode", "seedphrase", "bankcard"]) {
+      expect(textarea({ attributes: { name } }), name).toBeNull();
+      expect(textarea({ attributes: { id: name } }), name).toBeNull();
+    }
+    for (const hint of ["Card number", "Credit card", "Name on card number", "CVC", "PIN", "Your secret key", "One-time code", "cardnumber", "IBAN", "API key"]) {
+      expect(textarea({ attributes: { placeholder: hint } }), hint).toBeNull();
+      expect(textarea({ attributes: { "aria-label": hint } }), hint).toBeNull();
+    }
+  });
+
+  it("does not take a made-up autofill mark for a name, an address or a card", () => {
+    for (const autocomplete of ["nope", "chrome-off", "false", "none", "disabled", "new-message", "off-please", "random-8231", ""]) {
+      expect(textarea({ attributes: { autocomplete } }), autocomplete).toBe("textarea");
+    }
+    for (const autocomplete of ["name", "given-name", "street-address", "shipping street-address", "section-blue billing postal-code", "email", "home tel",
+      "username", "username webauthn", "current-password", "new-password", "one-time-code", "cc-number", "cc-csc", "cc-made-up", "password", "creditcard", "otp", "bday"]) {
+      expect(textarea({ attributes: { autocomplete } }), autocomplete).toBeNull();
+    }
+  });
 });
