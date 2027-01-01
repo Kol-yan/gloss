@@ -2346,6 +2346,8 @@
     const groupContextToken = members.map((member) => state.suggestionsContext.get(member.id)?.contextToken).find(Boolean) ?? null;
     let next = state.doc;
     for (const member of members) {
+      // An accepted wording counts like any other accepted fix.
+      sendDecision(state, member, "accepted", state.suggestionsContext.get(member.id));
       next = G.editorReducer(next, { type: "dismiss", id: member.id });
       state.suggestionsContext.delete(member.id);
     }
