@@ -725,7 +725,11 @@ fn run_model_queue(app: &AppHandle, field: &TextField, generation: u64, raw: &st
         let (_, suggested_deadline) = clamp_provider_deadline(*retry_at_ms, Instant::now());
         let deadline = {
             let mut model = lock(&MODEL);
-            model.park_after_provider_pause(&slices, suggested_deadline);
+            // A pause from a request that left before a writing key/model
+            // change must not park the new context again.
+            if model.generation() == generation {
+                model.park_after_provider_pause(&slices, suggested_deadline);
+            }
             model.provider_pause_until().unwrap_or(suggested_deadline)
         };
         Some(ProviderStatus::Paused {
@@ -1987,11 +1991,18 @@ impl Reader {
                 }
             }
             Event::RetryCheck { release } => {
+                // `retry_after_problem` already lifted the shared pause; mirror
+                // that here so the very next notice refresh agrees.
+                self.sync_provider_pause(now);
                 if let (Some(app), Some(field)) = (self.app(), self.field.as_ref()) {
                     if release {
                         let _ = app.emit_to("settings", "automatic-check-release", field.token);
                     }
-                    let _ = app.emit_to("settings", "automatic-check-retry", field.token);
+                    let _ = app.emit_to(
+                        "settings",
+                        "automatic-check-retry",
+                        serde_json::json!({ "token": field.token, "retryProvider": !release }),
+                    );
                 }
                 self.refresh_pause_notices();
             }
@@ -5790,6 +5801,7 @@ fn canonical_auto_reason(raw: Option<&str>) -> &'static str {
         Some("typing") => "typing",
         Some("focus") => "focus",
         Some("retry") => "retry",
+        Some("user-retry") => "user-retry",
         Some("resume") => "resume",
         _ => "unknown",
     }
@@ -5861,7 +5873,7 @@ pub async fn proofread_auto_check(
     } else {
         // A retry authorizes its exact scope like a deliberate check, but
         // the fresh flag is reserved for explicit actions that request it.
-        let deliberate = fresh || reason == "retry";
+        let deliberate = fresh || matches!(reason, "retry" | "user-retry");
         crate::check::proofread_sentences_with_trigger(
             state, batch_text, sentences, current, reason, unfinished, cache_hits, deliberate, token, text,
         )
@@ -6535,6 +6547,20 @@ pub fn invalidate_model_cache() {
     send(Event::CheckReset { generation });
 }
 
+/// A successful writing-model or provider-key write (`writing_context_changed`
+/// in `commands.rs`): like [`invalidate_model_cache`], plus the provider
+/// pause is lifted, because it belonged to the old key or model. Generic
+/// invalidation (privacy boundaries, disabled programs) keeps its pause.
+pub fn invalidate_model_cache_for_writing_context() {
+    let generation = {
+        let mut model = lock(&MODEL);
+        model.invalidate();
+        model.clear_provider_pause();
+        model.generation()
+    };
+    send(Event::CheckReset { generation });
+}
+
 /// The proofread client checks this immediately before its HTTP request so a
 /// queued or manually opened proofread cannot bypass the scheduler pause.
 pub fn provider_pause_retry_at_ms() -> Option<u64> {
@@ -6550,25 +6576,49 @@ pub fn provider_pause_retry_at_ms() -> Option<u64> {
     }
 }
 
+/// The context fence a proofread request carries while it is out: the model
+/// generation and the provider-pause clear epoch. Either changes when the
+/// writing key or model changes (`invalidate_model_cache_for_writing_context`),
+/// and the epoch also changes when the person presses "Try again".
+pub fn provider_pause_fence() -> (u64, u64) {
+    let model = lock(&MODEL);
+    (model.generation(), model.provider_pause_epoch())
+}
+
 /// Record a provider pause learned by any proofread path and refresh an open
-/// card or compact window. The server-provided timestamp is safe; no provider
-/// response body crosses this boundary.
-pub fn note_provider_pause(retry_at_ms: u64, fallback_configured: Option<bool>) -> u64 {
+/// card or compact window, unless the context fence has moved since the
+/// request left (a late pause answer from the old key or model is dropped).
+/// The server-provided timestamp is safe; no provider response body crosses
+/// this boundary. Returns the pause deadline in unix ms, or None when fenced.
+pub fn note_provider_pause_at_fence(
+    retry_at_ms: u64,
+    fallback_configured: Option<bool>,
+    fence: (u64, u64),
+) -> Option<u64> {
     let (_, suggested_deadline) = clamp_provider_deadline(retry_at_ms, Instant::now());
     let deadline = {
         let mut model = lock(&MODEL);
+        if (model.generation(), model.provider_pause_epoch()) != fence {
+            return None;
+        }
         model.pause_provider_until(suggested_deadline);
         model.provider_pause_until().unwrap_or(suggested_deadline)
     };
     let until_ms = unix_deadline_for_monotonic(deadline);
     send(Event::ProviderPauseChanged { fallback_configured });
-    until_ms
+    Some(until_ms)
 }
 
 /// "Try again" on a lasting problem: forget it and check the field again.
 /// "Check with AI" does the same with `release`, for a text that waited.
+/// A provider pause is lifted first, so the retry that follows is a real
+/// request; the automatic-send limit is untouched (a deliberate retry is
+/// already exempt there, as before).
 pub fn retry_after_problem(release: bool) {
     crate::problem::clear();
+    if !release {
+        lock(&MODEL).clear_provider_pause();
+    }
     send(Event::RetryCheck { release });
 }
 

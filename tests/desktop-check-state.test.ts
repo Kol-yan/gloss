@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Suggestion } from "../src/shared/contracts";
-import { CHECK_DETACH_EVENT, CHECK_RETRY_EVENT } from "../desktop/src/automatic-check";
+import { CHECK_DETACH_EVENT, CHECK_RESET_EVENT, CHECK_RETRY_EVENT } from "../desktop/src/automatic-check";
+import { windowStatus } from "../desktop/src/status-view";
 import { CHECK_PAUSE_MS } from "../src/shared/writing/check-pipeline";
 import { macCheck, type AskedCheck, type ShownCheck } from "./helpers/mac-check-harness";
 
@@ -115,6 +116,74 @@ describe("the state of a check on the Mac", () => {
     expect(mac.paid()).toHaveLength(1);
     expect(allGood(mac.last())).toBe(true);
     mac.stop();
+  });
+
+  it("sends a real request on Try again during a provider pause", async () => {
+    let calls = 0;
+    const mac = macCheck({
+      answer: ({ at }) => (++calls === 1
+        ? { status: "deferred", retryAtMs: at + 60_000 }
+        : ready([])),
+    });
+    await mac.field(TEXT);
+    await mac.advance(5000);
+    expect(mac.paid()).toHaveLength(1);
+    await mac.emit(CHECK_RETRY_EVENT, 5);
+    await mac.advance(5000);
+    expect(mac.paid()).toHaveLength(2);
+    expect(allGood(mac.last())).toBe(true);
+    mac.stop();
+  });
+
+  it("ignores a late provider pause answer from before the Try again that superseded it", async () => {
+    let calls = 0;
+    const mac = macCheck({
+      answer: ({ at }) => (++calls === 1
+        ? { status: "deferred", retryAtMs: at + 60_000 }
+        : ready([])),
+    });
+    await mac.field(TEXT);
+    await mac.advance(1500);
+    expect(mac.paid()).toHaveLength(1);
+    // The second request is asked for while the paused answer is still out.
+    await mac.emit(CHECK_RETRY_EVENT, 5);
+    await mac.advance(10_000);
+    expect(mac.paid()).toHaveLength(2);
+    expect(allGood(mac.last())).toBe(true);
+    mac.stop();
+  });
+
+  it("does not carry a provider pause across a writing-context reset", async () => {
+    let calls = 0;
+    const mac = macCheck({
+      answer: ({ at }) => (++calls === 1
+        ? { status: "deferred", retryAtMs: at + 60_000 }
+        : ready([])),
+    });
+    await mac.field(TEXT);
+    await mac.advance(5000);
+    expect(mac.paid()).toHaveLength(1);
+    // A successful key or model change resets the check generation.
+    await mac.emit(CHECK_RESET_EVENT, 2);
+    await mac.field(TEXT, { generation: 2 });
+    await mac.advance(5000);
+    expect(mac.paid()).toHaveLength(2);
+    expect(allGood(mac.last())).toBe(true);
+    mac.stop();
+  });
+
+  it("offers Try again for a provider pause that has no other action", () => {
+    const bothAsked = windowStatus({
+      providerPauseUntil: Date.now() + 60_000,
+      providerPauseFallbackConfigured: true,
+    });
+    expect(bothAsked?.action).toEqual({ id: "retry", label: "Try again" });
+    // An existing fallback action is kept, not replaced.
+    const noFallback = windowStatus({
+      providerPauseUntil: Date.now() + 60_000,
+      providerPauseFallbackConfigured: false,
+    });
+    expect(noFallback?.action).toEqual({ id: "fallback", label: "Set a fallback" });
   });
 
   it("offers Check with AI again after a check that failed", async () => {

@@ -52,7 +52,16 @@ export function pauseProblem(view: ProblemView): StatusProblem | null {
 /** The line to show, or null. A lasting problem goes before a pause. */
 export function windowStatus(view: ProblemView, nowMs: number = Date.now()): StatusLineModel | null {
   const problem = lastingProblem(view) ?? pauseProblem(view);
-  return problem ? statusLineFor(problem, nowMs) : null;
+  if (!problem) return null;
+  const model = statusLineFor(problem, nowMs);
+  if (!model) return null;
+  // The shared pause line carries no action (or only "Set a fallback"), but
+  // on the Mac the existing status_retry action already lifts the pause and
+  // sends a real request. Offer it here, in the native glue only, whenever
+  // the pause line would otherwise leave the person nowhere to press.
+  return problem.kind === "paused" && model.action === null
+    ? { ...model, action: { id: "retry", label: "Try again" } }
+    : model;
 }
 
 /** Whether the badge carries the problem dot (any lasting problem or pause). */

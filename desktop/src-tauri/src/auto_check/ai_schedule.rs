@@ -307,6 +307,11 @@ pub struct ModelSchedule {
     /// Changes whenever a provider reports a pause, so a request already in
     /// flight cannot clear a pause learned after it was sent.
     provider_pause_revision: u64,
+    /// Bumped by every explicit clear (a writing key/model change, or the
+    /// person's "Try again"), so a pause reported by a request that left
+    /// before the clear cannot park the pause again when it lands. Mirrors
+    /// the production `ModelFence` epoch.
+    provider_pause_epoch: u64,
 }
 
 #[cfg(test)]
@@ -565,11 +570,19 @@ impl ModelSchedule {
         }
     }
 
-    /// Drop the global provider pause. Called at its expiry or on a
-    /// successful model response; the scheduler itself never clears it on a
-    /// focus/privacy transition.
+    /// Drop the global provider pause. Called at its expiry, on a
+    /// successful model response, on a writing key/model change, and on the
+    /// person's "Try again"; the scheduler itself never clears it on a
+    /// focus/privacy transition. Each clear bumps the epoch, fencing pause
+    /// answers from requests that left before it.
     pub fn clear_provider_pause(&mut self) {
         self.provider_pause_until = None;
+        self.provider_pause_epoch = self.provider_pause_epoch.wrapping_add(1);
+    }
+
+    /// The clear epoch captured immediately before a model request leaves.
+    pub fn provider_pause_epoch(&self) -> u64 {
+        self.provider_pause_epoch
     }
 
     /// The one global provider pause deadline, if any, for the notice and

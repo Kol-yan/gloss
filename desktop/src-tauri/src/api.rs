@@ -580,10 +580,12 @@ pub type ApiResult<T> = Result<T, ApiError>;
 /// Numeric accounting for one proofread dispatch, logged in full in
 /// `proofread_request_with_pause` right before the HTTP send. The caller
 /// counts; this struct carries no text.
-#[derive(Debug, Clone, Copy)]
-pub struct ProofreadMeta {
+#[derive(Clone, Copy)]
+pub struct ProofreadMeta<'a> {
     /// Why this batch goes out: typing, focus, retry, resume, panel, manual.
     pub reason: &'static str,
+    /// Embedded launch proof for the first batch after Try again only.
+    pub retry_writing: Option<&'a str>,
     /// Sentences in this attempt.
     pub sentences: usize,
     /// Characters of the sent text.
@@ -1112,7 +1114,12 @@ impl Client {
         Ok(bytes.to_vec())
     }
 
-    pub async fn proofread(&self, session: &Session, text: &str, meta: ProofreadMeta) -> ApiResult<ProofreadResponse> {
+    pub async fn proofread(
+        &self,
+        session: &Session,
+        text: &str,
+        meta: ProofreadMeta<'_>,
+    ) -> ApiResult<ProofreadResponse> {
         self.proofread_request(session, text, None, meta).await
     }
 
@@ -1160,7 +1167,7 @@ impl Client {
         session: &Session,
         text: &str,
         sentences: &[String],
-        meta: ProofreadMeta,
+        meta: ProofreadMeta<'_>,
     ) -> ApiResult<ProofreadResponse> {
         self.proofread_request(session, text, Some(sentences), meta).await
     }
@@ -1170,7 +1177,7 @@ impl Client {
         session: &Session,
         text: &str,
         sentences: Option<&[String]>,
-        meta: ProofreadMeta,
+        meta: ProofreadMeta<'_>,
     ) -> ApiResult<ProofreadResponse> {
         self.proofread_request_with_pause(
             session,
@@ -1187,12 +1194,15 @@ impl Client {
         session: &Session,
         text: &str,
         sentences: Option<&[String]>,
-        meta: ProofreadMeta,
+        meta: ProofreadMeta<'_>,
         provider_pause_until_ms: Option<u64>,
     ) -> ApiResult<ProofreadResponse> {
         // A memory-only lookup never reaches the model provider, so a model
         // pause must not stop it.
-        if !meta.memory_only {
+        let explicit_retry = meta
+            .retry_writing
+            .filter(|_| !meta.memory_only && meta.reason == "retry" && is_embedded_local_server(&session.server));
+        if !meta.memory_only && explicit_retry.is_none() {
             if let Some(retry_at_ms) = provider_pause_until_ms {
                 return Err(ApiError::ProviderPaused { retry_at_ms, fallback_configured: None });
             }
@@ -1236,6 +1246,10 @@ impl Client {
             .header(COOKIE, session.cookie()?)
             .json(&body)
             .timeout(MODEL_TIMEOUT);
+        let request = match explicit_retry {
+            Some(proof) => request.header("X-Gloss-Retry-Writing", "1").header("X-Gloss-Local-Secret", proof),
+            None => request,
+        };
         // One numeric line per real HTTP attempt, after the pause, session,
         // URL and cookie checks above and immediately before `.send()`.
         // Retries get their own line. Counts only, never text.
@@ -1256,6 +1270,10 @@ impl Client {
             );
             log::info!("[gloss] cache hits={} sent={}", meta.cache_hits, meta.sentences);
         }
+        // Captured before the request leaves: a pause it reports is recorded
+        // only if the writing key/model (and pause clears) are unchanged
+        // when the answer lands.
+        let pause_fence = crate::auto_check::runtime::provider_pause_fence();
         let response = request.send().await.map_err(|_| {
             log::info!("[gloss] proofread: HTTP status=unavailable elapsed_ms={}", started.elapsed().as_millis());
             ApiError::Network
@@ -1277,7 +1295,11 @@ impl Client {
         };
         log::info!("[gloss] proofread: HTTP status={status} elapsed_ms={}", started.elapsed().as_millis());
         if let Err(ApiError::ProviderPaused { retry_at_ms, fallback_configured }) = &result {
-            crate::auto_check::runtime::note_provider_pause(*retry_at_ms, *fallback_configured);
+            let _ = crate::auto_check::runtime::note_provider_pause_at_fence(
+                *retry_at_ms,
+                *fallback_configured,
+                pause_fence,
+            );
         }
         result
     }
@@ -2098,9 +2120,10 @@ mod tests {
         worker.join().unwrap();
     }
 
-    fn test_meta() -> ProofreadMeta {
+    fn test_meta() -> ProofreadMeta<'static> {
         ProofreadMeta {
             reason: "manual",
+            retry_writing: None,
             sentences: 1,
             chars: 12,
             unfinished: 0,

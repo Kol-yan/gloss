@@ -834,7 +834,7 @@ pub async fn ai_settings_request(
             }
             #[cfg(target_os = "macos")]
             if writing_context_changed(&method, &path, body.as_deref()) {
-                crate::auto_check::runtime::invalidate_model_cache();
+                crate::auto_check::runtime::invalidate_model_cache_for_writing_context();
             }
             if method != "GET" {
                 crate::first_run::refresh_speech(&app).await;

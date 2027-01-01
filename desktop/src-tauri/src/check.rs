@@ -569,7 +569,7 @@ async fn proofread_with_session_mode(
         log::info!("[gloss] check: ambient send held at text epoch {epoch}");
         return Err(proofread_writing_paused());
     }
-    let fresh = !memory_only && deliberate && trigger != "manual" && trigger != "retry";
+    let fresh = !memory_only && deliberate && !matches!(trigger, "manual" | "retry" | "user-retry");
     match send_proofread_request(
         state,
         &session,
@@ -613,7 +613,7 @@ async fn proofread_with_session_mode(
                 &fresh_session,
                 text,
                 sentences,
-                "retry",
+                if trigger == "user-retry" { trigger } else { "retry" },
                 unfinished,
                 cache_hits,
                 deliberate,
@@ -687,8 +687,15 @@ async fn send_proofread_request(
     // `.send()`, after every guard above and the session checks there, so
     // each line is a real HTTP attempt. Manual and panel sends count
     // sentences in the text, while automatic checks carry their own boundaries.
+    let explicit_retry = deliberate && !memory_only && trigger == "user-retry";
+    let launch_secret = if explicit_retry && crate::api::is_embedded_local_server(&session.server) {
+        lock(&state.embedded_local_secret).clone()
+    } else {
+        None
+    };
     let meta = crate::api::ProofreadMeta {
-        reason: trigger,
+        reason: if explicit_retry { "retry" } else { trigger },
+        retry_writing: launch_secret.as_deref(),
         sentences: sentences
             .map(|list| list.len())
             .unwrap_or_else(|| crate::auto_check::ai_schedule::split_sentences(text).len()),

@@ -12,12 +12,17 @@ use super::write_back::changed_span;
 use crate::api::Suggestion;
 
 /// Fences transport at the native permission/configuration boundary. A
-/// service pause survives that boundary, independently of editor text.
+/// service pause survives that boundary, independently of editor text, and
+/// is dropped only by an explicit clear: a writing key/model change, or the
+/// person's "Try again".
 #[cfg(not(test))]
 #[derive(Default)]
 pub struct ModelFence {
     generation: u64,
     provider_pause_until: Option<Instant>,
+    /// Bumped by every explicit clear, so a pause reported by a request
+    /// that left before the clear cannot park the pause again when it lands.
+    provider_pause_epoch: u64,
 }
 
 #[cfg(not(test))]
@@ -40,6 +45,11 @@ impl ModelFence {
 
     pub fn clear_provider_pause(&mut self) {
         self.provider_pause_until = None;
+        self.provider_pause_epoch = self.provider_pause_epoch.wrapping_add(1);
+    }
+
+    pub fn provider_pause_epoch(&self) -> u64 {
+        self.provider_pause_epoch
     }
 }
 

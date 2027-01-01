@@ -118,6 +118,28 @@ interface BudgetedCallContext {
 }
 
 const calls = new AsyncLocalStorage<BudgetedCallContext>();
+// One explicit retry, installed only by the verified desktop proofread route:
+// the first writing BYOK attempt that claims its reservation may go out once
+// despite a remembered provider pause. The pause itself stays in place, so
+// later automatic checks keep respecting it.
+const writingRetryPermits = new AsyncLocalStorage<{ used: boolean }>();
+
+export function withWritingRetryPermit<T>(callback: () => T): T {
+  return writingRetryPermits.run({ used: false }, callback);
+}
+
+function consumeWritingRetryPermit(context: BudgetedCallContext): boolean {
+  const permit = writingRetryPermits.getStore();
+  if (!permit || permit.used) return false;
+  if (context.dispatchKind !== "primary") return false;
+  if (context.deps.reservation.fundingSource !== "byok") return false;
+  if (context.deps.reservation.role !== "proofread") return false;
+  if (context.deps.providerCall.operation !== "chat") return false;
+  if (context.deps.providerCall.task !== "writing") return false;
+  permit.used = true;
+  return true;
+}
+
 const CHAT_MAX_TOKENS = 4096;
 const CHAT_MIN_TOKENS = 2048;
 // A refused request does no work and costs nothing. The second repeat is for
@@ -244,7 +266,9 @@ export async function sendProviderRequest(
     emit("local_limit", null, null);
     throw error;
   }
-  if (pausedUntil !== undefined) {
+  // The claim above succeeded, so an explicit retry permit may be spent on
+  // this attempt. Without one the remembered pause still refuses the send.
+  if (pausedUntil !== undefined && !consumeWritingRetryPermit(context)) {
     markFallbackEligible(context, context.deps.providerCall.provider, new Date().toISOString());
     emit("local_limit", null, retryDelaySeconds(pausedUntil));
     throw new ModelProviderPausedError(context.deps.providerCall.provider, pausedUntil);
@@ -368,7 +392,13 @@ export async function sendProviderRequest(
   return { bodyText, latencyMs };
 }
 
-function providerPauseIdentity(policy: ProviderCallPolicy): string {
+// Drops one remembered pause: the exact provider, key and model scope a
+// choice just selected. Every other pause keeps its deadline.
+export function clearProviderPause(provider: string, apiKey: string, model: string): void {
+  providerPauses.delete(providerPauseIdentity({ provider, apiKey, model }));
+}
+
+function providerPauseIdentity(policy: Pick<ProviderCallPolicy, "provider" | "apiKey" | "model">): string {
   // Groq rate limits are per model, and OpenRouter documents a Retry-After on
   // HTTP 429 only when every upstream it tried for that model returned a retry
   // hint (https://openrouter.ai/docs/api_reference/limits). Another model on
