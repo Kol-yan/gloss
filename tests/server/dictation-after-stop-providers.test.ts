@@ -406,4 +406,25 @@ describe("dictation after you stop with every listed provider", () => {
     expect((await response.json()).error).toBeDefined();
     expect(fetchMock).not.toHaveBeenCalled();
   });
+  it("transcribes a Mac upload longer than 60 seconds", async () => {
+    const { saveProviderKey } = await import("@/server/models/key-store");
+    const learner = byokLearner();
+    saveProviderKey(learner.id, "groq", "groq-long-dictation-fixture");
+    saveDictationChoice(learner.id, { provider: "groq", model: "whisper-large-v3-turbo" });
+
+    // 61 seconds at 16 kHz stays under the 3 MB upload cap, so only the
+    // duration limit stands between this upload and the provider. The limit is
+    // removed from dictation only; the practice WAV cap stays as it is.
+    const response = await upload(makeWav({ seconds: 61 }));
+
+    expect(response.status).toBe(200);
+    const body = await response.json();
+    expect(body.rawText).toBe(MOCK_TRANSCRIPT);
+    expect(body.durationSeconds).toBe(61);
+    const groqCall = fetchMock.mock.calls.find(([url]) => String(url) === TRANSCRIPTION_URLS.groq);
+    expect(groqCall).toBeDefined();
+    expect((groqCall![1].body as FormData).get("model")).toBe("whisper-large-v3-turbo");
+    expect(readDailyModelUsage(learner.id, { db: db() }).filter((row) => row.task === "dictation"))
+      .toMatchObject([{ provider: "groq", requests: 1, audioSeconds: 61 }]);
+  });
 });

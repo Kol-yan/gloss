@@ -45,7 +45,7 @@ import {
   providerKey,
 } from "../models/access";
 import { hasSavedModelPreferences, readModelPreferences } from "../models/settings";
-import { InvalidWavError, parseWav } from "../practice/wav";
+import { InvalidWavError, MAX_AUDIO_SECONDS, MAX_DICTATION_AUDIO_SECONDS, parseWav } from "../practice/wav";
 import { normalizeProviderAudioUsage, normalizeProviderUsage, reportedUsageCostMicros, type UsageRecord } from "../usage";
 import {
   logModelRequest,
@@ -129,7 +129,6 @@ const MAX_REPEATS = 2;
 const MAX_CONNECTION_REQUESTS = 3;
 const MAX_CONNECTION_CHECKS = 2;
 const ALLOWED_EFFORTS: ReadonlySet<unknown> = new Set(REASONING_EFFORTS);
-const MAX_AUDIO_SECONDS = 60;
 const MAX_RETRY_AFTER_MS = 24 * 60 * 60 * 1000;
 const MAX_PROVIDER_PAUSES = 2048;
 const providerPauses = new Map<string, number>();
@@ -668,7 +667,7 @@ async function inspectRequest(
               : (() => { throw new ProviderRequestBlockedError(); })();
   context.audioSeconds = audio.seconds;
   const units = Math.ceil(audio.seconds);
-  if (audio.seconds <= 0 || audio.seconds > MAX_AUDIO_SECONDS || units > MAX_AUDIO_SECONDS) {
+  if (audio.seconds <= 0 || units > maxReservedAudioSeconds(context.deps.reservation.role)) {
     throw new ProviderRequestBlockedError();
   }
   const maxCostMicros = policy.priceKnown === false
@@ -983,7 +982,7 @@ async function readAudio(value: FormDataEntryValue | null | undefined): Promise<
 
 function readAudioBytes(bytes: Uint8Array): AudioForm {
   try {
-    const parsed = parseWav(bytes);
+    const parsed = parseWav(bytes, true);
     if (Buffer.compare(Buffer.from(bytes), Buffer.from(parsed.canonical)) !== 0) throw new ProviderRequestBlockedError();
     return { seconds: parsed.seconds };
   } catch (error) {
@@ -1112,6 +1111,10 @@ function markFallbackEligible(context: BudgetedCallContext, provider: ModelProvi
   }, db);
 }
 
+function maxReservedAudioSeconds(role: string | undefined): number {
+  return role === "dictation_asr" ? MAX_DICTATION_AUDIO_SECONDS : MAX_AUDIO_SECONDS;
+}
+
 function validateReservation(
   row: Record<string, SQLOutputValue>,
   reservation: Reservation,
@@ -1130,7 +1133,7 @@ function validateReservation(
   if (policy.operation === "chat" && !policy.localProofread && contract.maxTokens !== outbound.units) {
     throw new ProviderRequestBlockedError();
   }
-  if (policy.operation === "asr" && (Number(row.units) < outbound.units || Number(row.units) > MAX_AUDIO_SECONDS)) {
+  if (policy.operation === "asr" && (Number(row.units) < outbound.units || Number(row.units) > maxReservedAudioSeconds(role))) {
     throw new ProviderRequestBlockedError();
   }
   if (role === "practice_output" && Number(row.max_cost_micros) > config.practiceOutputMaxCostMicros) {

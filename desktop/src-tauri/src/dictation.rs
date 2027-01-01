@@ -24,9 +24,6 @@ use crate::state::{self, AppState, lock};
 use crate::tray::{self, Activity};
 use crate::wav;
 
-// A BYOK workspace can use the legacy recognize-after-stop path, whose server
-// request accepts at most one minute of audio. Never record more and truncate.
-const BATCH_DICTATION_LIMIT: Duration = Duration::from_secs(60);
 const SILENCE: f32 = 0.002;
 
 #[derive(Default)]
@@ -86,11 +83,10 @@ impl EarlyAudio {
     }
 }
 
-/// The longest take the early microphone may record; the stream and the
-/// after-stop path enforce their own, shorter limits on the samples.
+/// Both speech paths honor the maximum chosen for the microphone.
 fn early_audio_limit(state: &AppState) -> Duration {
     let configured = u64::from(state.settings().dictation_max_duration_minutes) * 60;
-    Duration::from_secs(configured.clamp(BATCH_DICTATION_LIMIT.as_secs(), 30 * 60))
+    Duration::from_secs(configured)
 }
 
 fn early_audio_wanted(phase: Phase, generation: u64) -> bool {
@@ -574,7 +570,7 @@ fn start_worker(app: &AppHandle, generation: u64, cancellation: Arc<AtomicBool>,
             // It carries no BYOK credential and never falls back to an operator key.
             trace.step("after-stop mode");
             sink.ui.mode = IslandMode::AfterStop;
-            sink.ui.max_duration_seconds = BATCH_DICTATION_LIMIT.as_secs();
+            sink.ui.max_duration_seconds = early_audio_limit(&state).as_secs();
             sink.publish_current();
             run_batch_recording(app, &state, generation, cancellation.clone(), session, sink);
         }
@@ -652,10 +648,11 @@ fn run_batch_recording(
         finish_generation(app, generation, &cancellation);
         return;
     }
-    match start_capture(app, state, generation, &cancellation, BATCH_DICTATION_LIMIT, &mut sink) {
+    let limit = early_audio_limit(state);
+    match start_capture(app, state, generation, &cancellation, limit, &mut sink) {
         Ok((mut recorder, started)) => {
-            let mut samples = Vec::with_capacity(wav::TARGET_RATE as usize * BATCH_DICTATION_LIMIT.as_secs() as usize);
-            let sample_limit = wav::TARGET_RATE as usize * BATCH_DICTATION_LIMIT.as_secs() as usize;
+            let mut samples = Vec::new();
+            let sample_limit = wav::TARGET_RATE as usize * limit.as_secs() as usize;
             loop {
                 if cancellation.load(Ordering::Acquire) {
                     recorder.stop();

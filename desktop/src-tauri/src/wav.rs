@@ -1,9 +1,8 @@
 //! Audio in the format `/api/speech/dictate` accepts (`src/server/practice/wav.ts`):
-//! RIFF/WAVE, PCM, mono, 16-bit, 16 kHz, 0.5 to 60 seconds.
+//! RIFF/WAVE, PCM, mono, 16-bit, 16 kHz.
 
 pub const TARGET_RATE: u32 = 16_000;
 pub const MIN_SECONDS: f64 = 0.5;
-pub const MAX_SECONDS: f64 = 60.0;
 
 /// Converts mono samples to `to` Hz. Downsampling averages each output
 /// sample's source span, a simple low-pass that keeps speech intelligible;
@@ -40,10 +39,8 @@ pub fn peak(samples: &[f32]) -> f32 {
     samples.iter().fold(0.0_f32, |max, sample| max.max(sample.abs()))
 }
 
-/// Encodes mono samples (-1.0 to 1.0) as 16-bit PCM WAV, cut at the limit.
+/// Encodes mono samples (-1.0 to 1.0) as 16-bit PCM WAV.
 pub fn encode_pcm16(samples: &[f32], rate: u32) -> Vec<u8> {
-    let max_samples = (MAX_SECONDS * rate as f64) as usize;
-    let samples = &samples[..samples.len().min(max_samples)];
     let data_len = (samples.len() * 2) as u32;
     let mut out = Vec::with_capacity(44 + data_len as usize);
     out.extend_from_slice(b"RIFF");
@@ -96,11 +93,10 @@ mod tests {
     }
 
     #[test]
-    fn cuts_audio_at_sixty_seconds() {
+    fn preserves_audio_after_sixty_seconds() {
         let samples = vec![0.0; TARGET_RATE as usize * 61];
         let wav = encode_pcm16(&samples, TARGET_RATE);
-        assert_eq!(wav.len(), 44 + TARGET_RATE as usize * 60 * 2);
-        assert!(wav.len() <= 3 * 1024 * 1024);
+        assert_eq!(wav.len(), 44 + samples.len() * 2);
     }
 
     #[test]

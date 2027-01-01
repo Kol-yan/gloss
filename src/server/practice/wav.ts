@@ -8,6 +8,9 @@ export const MAX_WAV_BYTES = 3 * 1024 * 1024;
 export const MIN_AUDIO_SECONDS = 0.5;
 export const MAX_AUDIO_SECONDS = 60;
 export const ALLOWED_SAMPLE_RATES = [16_000, 24_000];
+export const MAX_DICTATION_AUDIO_SECONDS = 30 * 60;
+export const MAX_DICTATION_WAV_BYTES = 44 + 24_000 * 2 * MAX_DICTATION_AUDIO_SECONDS;
+export const MAX_DICTATION_UPLOAD_BYTES = MAX_DICTATION_WAV_BYTES + 64 * 1024;
 
 const HEADER_BYTES = 44;
 const BYTES_PER_SAMPLE = 2;
@@ -28,12 +31,11 @@ export class InvalidWavError extends Error {
   }
 }
 
-// Accepts RIFF/WAVE, PCM (format 1), mono, 16-bit, 16 or 24 kHz, 0.5 to 60
-// seconds, at most 3 MB, with one fmt chunk and one data chunk that is the
-// last thing in the file (one padding byte allowed). Throws InvalidWavError
-// otherwise.
-export function parseWav(bytes: Uint8Array): WavInfo {
-  if (bytes.byteLength > MAX_WAV_BYTES) throw new InvalidWavError("too_large");
+// Practice uses the short WAV limits. Dictation can use the full recording
+// length selected in Settings, with the same format and minimum duration.
+export function parseWav(bytes: Uint8Array, fullDictation = false): WavInfo {
+  const maxBytes = fullDictation ? MAX_DICTATION_WAV_BYTES : MAX_WAV_BYTES;
+  if (bytes.byteLength > maxBytes) throw new InvalidWavError("too_large");
   if (bytes.byteLength < HEADER_BYTES) throw new InvalidWavError("too_short");
 
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -92,7 +94,7 @@ export function parseWav(bytes: Uint8Array): WavInfo {
   const samples = Math.floor(dataBytes / BYTES_PER_SAMPLE);
   const seconds = samples / sampleRate;
   if (seconds < MIN_AUDIO_SECONDS) throw new InvalidWavError("too_short");
-  if (seconds > MAX_AUDIO_SECONDS) throw new InvalidWavError("too_long");
+  if (seconds > (fullDictation ? MAX_DICTATION_AUDIO_SECONDS : MAX_AUDIO_SECONDS)) throw new InvalidWavError("too_long");
 
   const pcm = bytes.subarray(dataStart, dataStart + samples * BYTES_PER_SAMPLE);
   return { sampleRate, seconds, bytes: bytes.byteLength, canonical: buildCanonicalWav(pcm, sampleRate) };

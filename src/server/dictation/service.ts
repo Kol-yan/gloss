@@ -47,7 +47,7 @@ export async function dictate(
 
   let info;
   try {
-    info = parseWav(audio);
+    info = parseWav(audio, true);
   } catch (error) {
     if (error instanceof InvalidWavError) throw new InvalidRequestError(error.message);
     throw error;
