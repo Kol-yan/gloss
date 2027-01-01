@@ -23,7 +23,6 @@
     return;
   }
 
-  const MAX_LOCAL_LENGTH = 6000;
   const MAX_SENTENCE_LENGTH = 6000;
   // Single-line inputs shorter than this are never checked and get no badge,
   // as in the reference product.
@@ -450,6 +449,9 @@
       localTimer: 0,
       localRun: 0,
       localRefusals: 0,
+      // The parts of a long text, and what the checker said about each.
+      localParts: [],
+      localAnswers: new Map(),
       syncTimer: 0,
       restTimer: 0,
       localFindings: [],
@@ -1507,38 +1509,10 @@
   function refreshLocalChecks() {
     if (!enabled) return;
     for (const state of fields.values()) {
-      if (fieldStillValid(state)) scheduleLocal(state);
+      if (!fieldStillValid(state)) continue;
+      state.localAnswers = new Map();
+      scheduleLocal(state);
     }
-  }
-
-  // The part of a window over a long text that the checker saw whole. A window
-  // starts and ends in the middle of a word, and half a word or half a
-  // sentence reads as a mistake the person never made.
-  const LOCAL_EDGE_LENGTH = 1_000;
-
-  function wholePart(slice, total) {
-    const length = slice.text.length;
-    const sentences = G.splitSentences(slice.text);
-    let from = 0;
-    let to = length;
-    if (slice.start > 0) {
-      const next = sentences.find((sentence) => sentence.start > 0)?.start ?? length;
-      from = next <= LOCAL_EDGE_LENGTH ? next : Math.max(0, slice.text.search(/\s/u));
-    }
-    if (slice.start + length < total) {
-      const last = sentences.findLast((sentence) => sentence.end < length)?.end ?? 0;
-      to = last >= length - LOCAL_EDGE_LENGTH ? last : length - (/\S*$/u.exec(slice.text)?.[0].length ?? 0);
-    }
-    return { start: from, end: to };
-  }
-
-  function localSlice(state, snapshot) {
-    const text = snapshot.text;
-    if (text.length <= MAX_LOCAL_LENGTH) return { start: 0, text };
-    const caret = F.selectionOffset(state.field, snapshot);
-    if (!Number.isInteger(caret)) return null;
-    const start = Math.max(0, Math.min(text.length - MAX_LOCAL_LENGTH, caret - Math.floor(MAX_LOCAL_LENGTH / 2)));
-    return { start, text: text.slice(start, start + MAX_LOCAL_LENGTH) };
   }
 
   // A worker that starts again just then, as after an update, can lose the
@@ -1573,92 +1547,155 @@
     });
   }
 
-  // The checker can need longer than that to start on a busy computer. Its
-  // answer counts whenever it comes, so asking again never throws one away.
-  async function runLocal(state, tries = LOCAL_TRIES, asked = []) {
-    if (!fieldStillValid(state)) return;
-    const snapshot = readCurrent(state, true);
-    if (!snapshot) return;
-    const slice = localSlice(state, snapshot);
-    if (!slice || !slice.text.trim()) {
+  // What the checker says about one piece of text, or null once nobody waits for
+  // it. It can need longer than that to start on a busy computer. Its answer
+  // counts whenever it comes, so asking again never throws one away.
+  async function askDevice(state, question, wanted) {
+    const asked = [];
+    for (let tries = LOCAL_TRIES; tries > 0; tries -= 1) {
+      asked.push(Promise.resolve(sender(question)));
+      const answer = await answerInTime(firstAnswer(asked));
+      if (answer !== null) return answer;
+      if (!wanted()) return null;
+    }
+    state.localStatus = "unavailable";
+    requestRender();
+    return firstAnswer(asked);
+  }
+
+  // A long text goes to the checker in parts, one question at a time, and the
+  // part with the caret goes first. Parts that did not change keep their answer.
+  const LOCAL_SHOW_MS = 1_000;
+
+  async function runLocal(state) {
+    if (!fieldStillValid(state) || !readCurrent(state, true)) return;
+    const text = state.text;
+    const parts = G.localParts(text, state.localParts);
+    state.localParts = parts.length > 1 ? parts.map((part) => part.text) : [];
+    if (!text.trim()) {
       state.localStatus = "idle";
       requestRender();
       return;
     }
     const fieldId = state.fieldId;
-    const capturedText = state.text;
     const capturedGeneration = generation;
+    // A dictionary change puts a new map here, so a late answer from before it
+    // is not taken for a new one.
+    const known = state.localAnswers;
     // A check started later, as after a dictionary change, replaces this one.
-    const run = asked.length ? state.localRun : (state.localRun += 1);
-    const outdated = () => capturedGeneration !== generation || !fieldStillValid(state)
-      || state.fieldId !== fieldId || state.localRun !== run;
-    state.localStatus = "pending";
-    requestRender();
-    const questions = [...asked, Promise.resolve(sender({ type: "local-check", fieldId, text: G.normalizeText(slice.text) }))];
-    const first = firstAnswer(questions);
-    let answer = await answerInTime(first);
-    if (outdated()) return;
-    if (answer === null) {
-      // A newer text has its own question on the way.
-      if (state.text !== capturedText) return;
-      if (tries > 1) return void runLocal(state, tries - 1, questions);
-      state.localStatus = "unavailable";
+    const run = (state.localRun += 1);
+    const running = () => capturedGeneration === generation && fieldStillValid(state)
+      && state.fieldId === fieldId && state.localRun === run;
+    const wanted = () => running() && state.text === text;
+
+    const answers = new Map(parts.length > 1 ? parts.flatMap((part) => known.has(part.text) ? [[part, known.get(part.text)]] : []) : []);
+    const caret = parts.length > 1 ? F.selectionOffset(state.field, state.snapshot) : null;
+    const open = parts.filter((part) => !answers.has(part) && part.text.trim());
+    const here = open.findIndex((part) => Number.isInteger(caret) && caret >= part.start && caret <= part.start + part.text.length);
+    if (here > 0) open.unshift(...open.splice(here, 1));
+    if (open.length) {
+      state.localStatus = "pending";
       requestRender();
-      answer = await first;
-      if (outdated() || state.text !== capturedText) return;
     }
-    if (answer?.error === "busy" && state.localRefusals < LOCAL_REFUSALS) {
-      state.localRefusals += 1;
-      // A newer text or dictionary already has its own question on the way.
-      if (!state.localTimer) state.localTimer = scheduleManaged(() => {
-        state.localTimer = 0;
-        void runLocal(state);
-      }, LOCAL_REFUSED_MS);
-      return;
+    let failed = 0;
+    let shownAt = -Infinity;
+    for (const part of open) {
+      const question = {
+        type: "local-check", fieldId, text: G.normalizeText(part.text),
+        lead: G.normalizeText(text.slice(Math.max(0, part.start - DISMISSED_LEAD_LENGTH), part.start)),
+      };
+      const answer = await askDevice(state, question, wanted);
+      const good = answer?.ok && answer.fieldId === fieldId && answer.text === question.text && Array.isArray(answer.suggestions);
+      if (good && parts.length > 1) known.set(part.text, answer.suggestions);
+      if (!running()) return;
+      if (state.text !== text) {
+        // A newer text has its own question on the way.
+        if (!state.localTimer) scheduleLocal(state);
+        return;
+      }
+      if (answer?.error === "busy" && state.localRefusals < LOCAL_REFUSALS) {
+        state.localRefusals += 1;
+        // A newer text or dictionary already has its own question on the way.
+        if (!state.localTimer) state.localTimer = scheduleManaged(() => {
+          state.localTimer = 0;
+          void runLocal(state);
+        }, LOCAL_REFUSED_MS);
+        return;
+      }
+      state.localRefusals = 0;
+      if (!good) {
+        failed += 1;
+        // One part may be too much for the checker. Two in a row: it is off.
+        if (failed > 1) break;
+        continue;
+      }
+      answers.set(part, answer.suggestions);
+      if (parts.length > 1 && Date.now() - shownAt >= LOCAL_SHOW_MS) {
+        shownAt = Date.now();
+        showLocalAnswers(state, parts, answers);
+      }
     }
-    state.localRefusals = 0;
-    const current = readCurrent(state);
-    if (!current) return;
-    state.localStatus = answer?.ok ? "ready" : "unavailable";
-    if (answer?.ok && answer.fieldId === fieldId && answer.text === G.normalizeText(slice.text)
-      && Array.isArray(answer.suggestions)) {
-      const origins = new Map();
-      const remembered = new Set();
-      const whole = wholePart(slice, capturedText.length);
-      const suggestions = answer.suggestions
+    state.localStatus = failed ? "unavailable" : "ready";
+    if (answers.size) showLocalAnswers(state, parts, answers);
+    for (const old of known.keys()) if (!state.localParts.includes(old)) known.delete(old);
+    requestRender();
+  }
+
+  // Puts the findings of the answered parts on the page. The other parts keep
+  // the underlines they have until their own answer is here.
+  function showLocalAnswers(state, parts, answers) {
+    const text = state.text;
+    if (readCurrent(state)?.text !== text) return;
+    const before = (state.localFindingsText === text ? state.localFindings : state.doc.suggestions)
+      .filter((suggestion) => suggestion.source === "local" && suggestion.origin !== "learning");
+    const origins = new Map();
+    const remembered = new Set();
+    let waiting = false;
+    const suggestions = parts.flatMap((part) => {
+      const found = answers.get(part);
+      if (!found) {
+        if (!part.text.trim()) return [];
+        waiting = true;
+        return before.filter(({ start }) => start >= part.start && start < part.start + part.text.length);
+      }
+      return found
         .filter((suggestion) => Number.isInteger(suggestion.start) && Number.isInteger(suggestion.end)
-          && suggestion.start >= whole.start && suggestion.end >= suggestion.start && suggestion.end <= whole.end)
-        .map(({ dismissed, ...suggestion }) => {
-          const completed = G.completeThirdPersonNegativePair(slice.text, suggestion);
+          && suggestion.start >= part.from && suggestion.end >= suggestion.start && suggestion.end <= part.to)
+        .map((answer) => {
+          const { dismissed, ...suggestion } = answer;
+          const completed = G.completeThirdPersonNegativePair(part.text, suggestion);
           const key = G.suggestionKey(completed);
+          const start = suggestion.start + part.start;
+          // The same words at the same place of two parts are two findings.
+          const id = part.start ? `${completed.id}-${part.start}` : completed.id;
           origins.set(key, [...(origins.get(key) ?? []), {
-            dismissed: dismissed === true,
+            answer,
             finding: {
               category: suggestion.category, original: suggestion.original, replacement: suggestion.replacement,
-              lead: slice.text.slice(Math.max(0, suggestion.start - DISMISSED_LEAD_LENGTH), suggestion.start),
+              lead: text.slice(Math.max(0, start - DISMISSED_LEAD_LENGTH), start),
             },
           }]);
-          if (dismissed === true) remembered.add(completed.id);
+          if (dismissed === true) remembered.add(id);
           return {
             ...completed,
+            id,
             source: "local",
-            start: completed.start + slice.start,
-            end: completed.end + slice.start,
+            start: completed.start + part.start,
+            end: completed.end + part.start,
           };
         });
-      if (state.text !== capturedText || current.text !== capturedText) return;
-      state.localFindings = suggestions;
-      state.localFindingsText = capturedText;
-      state.localOrigins = origins;
-      adoptStoredDismissals(state, remembered);
-      if (accountShown()) {
-        applySessionResults(state);
-      } else {
-        state.doc = G.editorReducer(state.doc, {
-          type: "receive", source: "local", forText: capturedText,
-          suggestions: G.mergeCheckSuggestions(capturedText, suggestions, [], undefined, dictionaryWords),
-        });
-      }
+    });
+    state.localFindings = suggestions;
+    state.localFindingsText = text;
+    state.localOrigins = waiting ? new Map([...state.localOrigins, ...origins]) : origins;
+    adoptStoredDismissals(state, remembered);
+    if (accountShown()) {
+      applySessionResults(state);
+    } else {
+      state.doc = G.editorReducer(state.doc, {
+        type: "receive", source: "local", forText: text,
+        suggestions: G.mergeCheckSuggestions(text, suggestions, [], undefined, dictionaryWords),
+      });
     }
     requestRender();
   }
@@ -1674,15 +1711,23 @@
     }
     state.doc = { ...state.doc, dismissed: [...new Set([...state.doc.dismissed, ...state.refused.keys()])] };
     for (const key of state.refused.keys()) {
-      if (state.localOrigins.get(key)?.some((origin) => !origin.dismissed)) storeDismissal(state, "remember", key);
+      if (state.localOrigins.get(key)?.some(({ answer }) => answer.dismissed !== true)) storeDismissal(state, "remember", key);
     }
   }
 
   // Goes to the extension itself, which needs no connection for it.
   function storeDismissal(state, operation, key) {
-    const items = (state.localOrigins.get(key) ?? []).map((origin) => origin.finding).slice(0, 100);
-    if (!items.length) return;
-    try { Promise.resolve(sender({ type: "dismissed-findings", operation, items })).catch(() => undefined); } catch { /* The page is closing. */ }
+    const dismissed = operation === "remember";
+    const origins = (state.localOrigins.get(key) ?? [])
+      .filter(({ answer }) => !dismissed || answer.dismissed !== true).slice(0, 100);
+    if (!origins.length) return;
+    const items = origins.map((origin) => origin.finding);
+    try {
+      Promise.resolve(sender({ type: "dismissed-findings", operation, items })).then((stored) => {
+        // The answer about an unchanged part is used again, with this in it.
+        if (stored?.ok) for (const { answer } of origins) answer.dismissed = dismissed;
+      }).catch(() => undefined);
+    } catch { /* The page is closing. */ }
   }
 
   // The app on this computer may answer on another port after it restarts. It is
@@ -2141,11 +2186,11 @@
 
   // Underlines by kind: corrections, AI suggestions, words to learn, and the
   // sentences still being checked.
-  function measureState(state) {
+  function measureState(state, moved) {
     const visible = accountShown() ? state.doc.suggestions : state.doc.suggestions.filter(visibleWithoutIdentity);
     // A quiet hint waits in the list and has no line.
     const suggestions = [...visible.filter((suggestion) => !suggestion.quiet), ...checkingSentences(state)];
-    return Geometry.measureAll(state.field, state.snapshot, suggestions)
+    return Geometry.measureAll(state.field, state.snapshot, suggestions, moved)
       .map((rects, index) => ({
         suggestion: suggestions[index], rects,
         kind: suggestions[index].checking ? "waiting" : G.suggestionKind(suggestions[index]),
@@ -2183,7 +2228,7 @@
         untrack(state);
         continue;
       }
-      state.marks = enabled ? measureState(state) : [];
+      state.marks = enabled ? measureState(state, moved) : [];
       // Paint the red fix over the blue sentence where they intersect.
       const paintOrder = [...state.marks].sort((a, b) => Number(a.kind === "correction") - Number(b.kind === "correction"));
       ui.setLines(state, paintOrder.flatMap((mark) => mark.rects.map((rect) => ({ rect, kind: mark.kind }))));

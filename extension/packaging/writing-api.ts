@@ -8,6 +8,7 @@ import * as checkedText from "@/shared/writing/checked-text";
 import * as uncheckedNotes from "@/shared/writing/unchecked-note";
 import * as secrets from "@/shared/writing/secrets";
 import * as localLint from "@/shared/writing/local-lint";
+import { localParts } from "@/shared/writing/local-parts";
 import * as localFixes from "@/shared/writing/local-fixes";
 import * as proseSentences from "@/shared/writing/prose-sentences";
 import { attributedTextChange } from "@/shared/writing/text-intent";
@@ -42,6 +43,7 @@ const api = Object.freeze({
   ...secrets,
   ...localLint,
   ...localFixes,
+  localParts,
   ...proseSentences,
   attributedTextChange,
   ...text,

@@ -84,8 +84,9 @@ export function writeDismissedFindings(operation, value, site, storage = extensi
 }
 
 // Marks the findings dismissed before. A failure here never hides or loses a
-// finding: the check then answers as if nothing had been dismissed.
-export async function markDismissedFindings(text, suggestions, site, storage = extensionApi.api?.storage?.local) {
+// finding: the check then answers as if nothing had been dismissed. `before` is
+// what stands before `text` in the field, when `text` is a part of a long one.
+export async function markDismissedFindings(text, suggestions, site, storage = extensionApi.api?.storage?.local, before = "") {
   if (!suggestions.length) return suggestions;
   try {
     // A Dismiss just before a reload may still be on its way to storage.
@@ -95,10 +96,10 @@ export async function markDismissedFindings(text, suggestions, site, storage = e
       .map(async (list) => ({ known: new Set(list.hashes), hash: await hasher(list.salt, site) })));
     if (!lists.length) return suggestions;
     return await Promise.all(suggestions.map(async (suggestion) => {
-      const lead = text.slice(Math.max(0, suggestion.start - LEAD_LENGTH), suggestion.start);
+      const lead = `${before}${text.slice(0, suggestion.start)}`.slice(-LEAD_LENGTH);
       // Many mistakes were filed under style before; a Dismiss from then counts.
-      const before = suggestion.category === "error" ? [{ ...suggestion, lead, category: "style" }] : [];
-      for (const finding of [{ ...suggestion, lead }, ...before]) {
+      const older = suggestion.category === "error" ? [{ ...suggestion, lead, category: "style" }] : [];
+      for (const finding of [{ ...suggestion, lead }, ...older]) {
         for (const { known, hash } of lists) {
           if (known.has(await hash(finding))) return { ...suggestion, dismissed: true };
         }

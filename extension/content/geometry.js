@@ -182,21 +182,52 @@
     mirror.replaceChildren();
   }
 
-  function measureEditable(field, snapshot, range, area) {
+  function editableBoxes(field, snapshot, range) {
     const start = snapshot.map.normalizedToRaw[range.start];
     const end = snapshot.map.normalizedToRaw[range.end];
     if (!Number.isInteger(start) || !Number.isInteger(end)) return [];
     const domRange = field.adapter.rangeFor(field.element, snapshot, start, end, { allowGaps: true });
     if (!domRange) return [];
+    return domRange.collapsed ? [domRange.getBoundingClientRect()] : [...domRange.getClientRects()];
+  }
+
+  function shownBoxes(boxes, area, collapsed) {
     const viewport = { left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight };
-    const boxes = domRange.collapsed ? [domRange.getBoundingClientRect()] : domRange.getClientRects();
     const result = [];
     for (const box of boxes) {
       const fieldRect = clip({ left: box.left, top: box.top, width: box.width, height: box.height }, area);
       const shown = fieldRect && clip(fieldRect, viewport);
-      if (shown && (shown.width > 0 || domRange.collapsed)) result.push(shown);
+      if (shown && (shown.width > 0 || collapsed)) result.push(shown);
     }
     return result;
+  }
+
+  // A long text has far more findings than the screen shows. While the page only
+  // moves, one that stood well outside keeps its place in the text: it is
+  // measured again once it comes near, or once anything else changed.
+  const NEAR = 300;
+  const farPlaces = new WeakMap();
+
+  function measureEditables(field, snapshot, ranges, area, moved) {
+    const { element } = field;
+    const origin = area.box.top - element.scrollTop * area.scaleY;
+    const look = [snapshot.version, area.box.width, area.box.height, element.scrollHeight, window.innerWidth, window.devicePixelRatio].join("|");
+    let far = farPlaces.get(element);
+    if (moved === undefined) far = { places: new Map() };
+    else if (!moved || far?.look !== look || far.rawText !== snapshot.rawText) farPlaces.set(element, far = { look, rawText: snapshot.rawText, places: new Map() });
+    return ranges.map((range) => {
+      if (!validRange(range, snapshot)) return [];
+      const key = `${range.start}:${range.end}`;
+      const place = far.places.get(key);
+      if (place && (origin + place.bottom < area.top - NEAR || origin + place.top > area.bottom + NEAR)) return [];
+      const boxes = editableBoxes(field, snapshot, range);
+      if (boxes.length) {
+        far.places.set(key, {
+          top: Math.min(...boxes.map((box) => box.top)) - origin, bottom: Math.max(...boxes.map((box) => box.bottom)) - origin,
+        });
+      }
+      return shownBoxes(boxes, area, range.end === range.start);
+    });
   }
 
   function validRange(range, snapshot) {
@@ -206,7 +237,9 @@
 
   // The rectangles of each range. The field is read and its place on the page
   // found once, however many ranges there are.
-  function measureAll(field, snapshot, ranges) {
+  // `moved`: whether the page only scrolled or changed around the field since the
+  // last time. Without it every range is measured and nothing is kept.
+  function measureAll(field, snapshot, ranges, moved = undefined) {
     const none = ranges.map(() => []);
     if (!ranges.length || !field?.element?.isConnected || !snapshot || snapshot.element !== field.element) return none;
     const current = globalThis.glossFields.snapshot(field);
@@ -215,7 +248,7 @@
     if (!area) return none;
     if (field.kind === "editable") {
       // The same text can stand in new nodes: an editor draws itself again.
-      return ranges.map((range) => validRange(range, current) ? measureEditable(field, current, range, area) : []);
+      return measureEditables(field, current, ranges, area, moved);
     }
     const valid = ranges.filter((range) => validRange(range, snapshot));
     const measured = new Map(measureField(field, snapshot, valid, area).map((rects, index) => [valid[index], rects]));

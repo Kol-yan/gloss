@@ -90,8 +90,7 @@ exposed to web pages.
 
 ## Privacy
 
-- **On this device only:** Harper checks up to 6,000 characters in the extension's
-  service worker. It makes no request, and an error there never falls back to the cloud.
+- **On this device only:** Harper checks your text in the extension's service worker. It makes no request, and an error there never falls back to the cloud.
 - **Stored on this device:** the server address, whether checks are on, the sites where
   they are off, your dictionary, and coded marks of dismissed suggestions (the site, the
   fix and the few words before it, not the words themselves). A private window leaves no
@@ -188,7 +187,7 @@ typing on a virtual clock.
 ## Limits
 
 - **Not supported:** closed shadow roots, Ace, Monaco, CodeMirror and canvas editors.
-- **Long fields:** above 6,000 characters, the part around the caret is checked. AI gets
-  at most eight sentences per request.
+- **Long fields:** above 6,000 characters, the text is checked on this device in parts,
+  the part with the caret first. AI gets at most eight sentences per request.
 - Text that a page inserts without an input event counts as the page's text, not yours.
 - The extension takes no provider key. Add the key in the Mac app.

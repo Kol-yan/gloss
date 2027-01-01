@@ -197,7 +197,8 @@ export async function typingWorkEnded(
       continue;
     }
     await passFrames(target);
-    await runFor(1_000);
+    // Longer than any pause of the extension: a long text has more than one question.
+    await runFor(3_000);
     await passFrames(target);
     const [open, messages] = await asked();
     if (open === 0 && messages === before) return;

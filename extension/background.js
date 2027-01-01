@@ -22,7 +22,7 @@ import {
   resolveSettingsTarget,
   waitForMacApp,
 } from "./lib/open-settings.mjs";
-import { markDismissedFindings, writeDismissedFindings } from "./lib/dismissals.mjs";
+import { LEAD_LENGTH, markDismissedFindings, writeDismissedFindings } from "./lib/dismissals.mjs";
 import { readDictionaryWords, syncDictionary, writeDictionaryWordOperation } from "./lib/dictionary.mjs";
 import { createHandover } from "./lib/handover.mjs";
 import { createNativeLink } from "./lib/native-link.mjs";
@@ -476,7 +476,8 @@ async function respond(message, sender) {
       const checked = await handleLocalCheck({ ...message, dictionaryWords });
       const result = checked.ok ? {
         ...checked,
-        suggestions: await markDismissedFindings(checked.text, checked.suggestions, new URL(sender.url).origin, ext.storage.local),
+        suggestions: await markDismissedFindings(checked.text, checked.suggestions, new URL(sender.url).origin, ext.storage.local,
+          typeof message.lead === "string" ? message.lead.slice(-LEAD_LENGTH) : ""),
       } : checked;
       return TEST_RUNTIME
         ? { ...result, initializationCount: getHarperInitializationCount(), workerBootId: TEST_BOOT_ID }

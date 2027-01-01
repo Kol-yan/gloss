@@ -29,8 +29,8 @@ app the text stays in the browser: only the extension's own checks work, and
 | The user's dictionary. With gloss for Mac it is one list with the app | When the user adds or removes a word, and while the user writes, to pick up words added in the app | Local extension storage, and the gloss for Mac app on the same computer (`/api/ai-settings/dictionary` on a loopback address). Never a website, another server or an AI provider | Until changed or the extension is removed, with a copy of both lists from before they were joined |
 | Frame URL and top-level site host | When the extension checks site settings or routes a field operation | Content script to service worker only; these values are not sent to the gloss server | In-memory request context only |
 
-Device-local checks run after a short pause and use at most 6,000 characters
-near the caret in longer fields. They make no network request. A local checker
+Device-local checks run after a short pause. A text over 6,000 characters is
+checked in parts. They make no network request. A local checker
 failure stays local and never falls back to a cloud route.
 
 AI proofreading sends up to eight sentences per request, and only sentences the
