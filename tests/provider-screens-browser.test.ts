@@ -169,11 +169,11 @@ describe.runIf(await canLaunchChromium())("Models and Providers in headless Chro
     expect((await names(page, ".morep")).slice(5, 7)).toEqual(["Soniox", "ElevenLabs"]);
   });
 
-  it("leads with the provider in use and moves nothing until the page is opened again", async () => {
+  it("keeps the providers in one order, whichever model is in use", async () => {
     const page = await open("models", { keys: FOUR, choose: { dictation: { primary: STREAMING } } });
     await expectBrowser(page.locator('[data-action="toggle-models"]')).toHaveText("Browse all 82");
-    expect(await groups(page)).toEqual(["Vercel AI Gateway", "OpenRouter", "Groq", "Meta"]);
-    await expectBrowser(page.locator(".mb").first().locator(".all")).toHaveText("All 34 models");
+    expect(await groups(page)).toEqual(["OpenRouter", "Groq", "Meta", "Vercel AI Gateway"]);
+    await expectBrowser(page.locator('.mb:has-text("Vercel") .all')).toHaveText("All 34 models");
     // One model in all: there is no longer list to open.
     await expectBrowser(page.locator('.mb:has-text("Meta") .all')).toHaveCount(0);
     // A model from the whole list gets a row, and keeps it when another is chosen.
@@ -192,12 +192,13 @@ describe.runIf(await canLaunchChromium())("Models and Providers in headless Chro
     await page.locator(".m", { hasText: "Whisper Large v3 Turbo" }).click();
     await expectBrowser(page.locator(".m.sel")).toContainText("Whisper Large v3 Turbo");
     await expectBrowser(cedar).toHaveCount(1);
-    expect(await groups(page)).toEqual(["Vercel AI Gateway", "OpenRouter", "Groq", "Meta"]);
+    expect(await groups(page)).toEqual(["OpenRouter", "Groq", "Meta", "Vercel AI Gateway"]);
     expect(await top()).toBe(before);
     await expectBrowser(page.locator(".all.wait")).toHaveCount(0);
     await page.locator('[data-nav="providers"]').click();
     await page.locator('[data-nav="models"]').click();
-    await expectBrowser(page.locator(".mb .mp b").first()).toHaveText("Groq");
+    await expectBrowser(page.locator(".m.sel")).toContainText("Whisper Large v3 Turbo");
+    expect(await groups(page)).toEqual(["OpenRouter", "Groq", "Meta", "Vercel AI Gateway"]);
     await expectBrowser(cedar).toHaveCount(0);
   });
 

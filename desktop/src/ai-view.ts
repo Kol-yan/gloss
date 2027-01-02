@@ -209,11 +209,10 @@ export function renderDictationModel(
     </div></section>`;
 }
 
-// What the page remembers while it stays open, so a choice never moves the
-// rows under the pointer: which provider stands first, and every model chosen
-// since, which keeps its row.
+// Cards and providers keep one place, whatever is chosen: models on this Mac
+// first, then the providers. The page also remembers every model chosen while
+// it stays open, which keeps its row.
 export interface ModelsVisit {
-  lead: string | null;
   chosen: readonly string[];
   /** The rows of the models on this Mac, from the first look at them. */
   mac?: readonly string[];
@@ -292,10 +291,9 @@ export function renderModels(
   const canAdd = view.providers.some((provider) => !provider.keyAdded);
   const full = fullList(data);
   const selectedKey = data.selected ? pickerKey(data.selected) : "";
-  const lead = page.visit ? page.visit.lead : data.selected?.provider ?? null;
   const ids = [...new Set([...providersToLoad(view.providers, task).map((provider) => provider.id),
     ...full.map((model) => model.provider), ...(data.selected ? [data.selected.provider] : [])])].filter((id) => id !== BUILTIN_PROVIDER)
-    .sort((left, right) => Number(right === lead) - Number(left === lead) || providerRank(left) - providerRank(right));
+    .sort((left, right) => providerRank(left) - providerRank(right));
   if (!ids.length && mac) {
     const order = page.visit?.mac ?? macModelOrder(mac.view);
     return `${tabs(view, task, results, canAdd, allMac)}<div class="sh"><h3 class="sec">Recommended models</h3></div>` +
@@ -320,7 +318,6 @@ export function renderModels(
     return selectedBeyondList(data, choice, providerName) ?? (data.models as PickerModel[]).find((model) => pickerKey(model) === key)!;
   };
   const macRows = mac ? page.visit?.mac ?? macModelOrder(mac.view) : [];
-  const macFirst = lead === BUILTIN_PROVIDER;
   const wanted = [...(page.visit?.chosen ?? []), ...(selectedKey ? [selectedKey] : []), ...(unsaved ? [unsaved] : [])];
   const groups = ids.map((id) => {
     const models = full.filter((model) => model.provider === id);
@@ -334,7 +331,7 @@ export function renderModels(
   });
   const macKeys = mac ? macChoices(mac.view, macRows) : [];
   const cloudKeys = groups.flatMap((group) => group.rows.map(pickerKey));
-  const shown = macFirst ? [...macKeys, ...cloudKeys] : [...cloudKeys, ...macKeys];
+  const shown = [...macKeys, ...cloudKeys];
   const tabStop = selectedKey && shown.includes(selectedKey) ? selectedKey : shown[0];
   const card = groups.map((group) => modelBlock({
     id: group.id, name: group.name, tall: group.state === "failed",
@@ -357,7 +354,7 @@ export function renderModels(
     : "";
   return `${tabs(view, task, results, canAdd, allMac)}
     <div class="sh"><h3 class="sec">Recommended models</h3>${browse}</div>
-    <div class="model-cards" id="ai-model-card" role="radiogroup" aria-label="${current.label} model">${macFirst ? macCard + cloudCard : cloudCard + macCard}</div>${mainPicker}
+    <div class="model-cards" id="ai-model-card" role="radiogroup" aria-label="${current.label} model">${macCard}${cloudCard}</div>${mainPicker}
     ${fallbackField(view, task, status, fallbackOpen, query, presetField, providerStates, failures.fallback, canAdd)}`;
 }
 

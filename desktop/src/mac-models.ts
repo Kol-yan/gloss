@@ -72,9 +72,9 @@ export function macModelsHaveProblem(view: BuiltinModelsView | null | undefined)
   return Boolean(chosen && (chosen.stopped || chosen.download.state === "error" || chosen.download.state === "unavailable"));
 }
 
-/** The order of the rows: the chosen model, then the one for this Mac. */
+/** The order of the rows: the one for this Mac first. A choice moves nothing. */
 export function macModelOrder(view: BuiltinModelsView): string[] {
-  const rank = (model: BuiltinModelView) => model.selected ? 0 : model.id === view.recommendedId ? 1 : 2;
+  const rank = (model: BuiltinModelView) => Number(model.id !== view.recommendedId);
   return [...view.models].sort((left, right) => rank(left) - rank(right)).map((model) => model.id);
 }
 

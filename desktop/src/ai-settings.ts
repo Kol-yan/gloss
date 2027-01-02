@@ -618,12 +618,12 @@ function openMainPicker(only: string | null) {
   render();
 }
 
-// The provider of the chosen model leads its page, and a chosen model keeps
-// its row, until the page is opened again: no row moves under the pointer.
+// A chosen model keeps its row until the page is opened again, so no row
+// moves under the pointer.
 function visitOf(taskId: AiTask): ModelsVisit | undefined {
   const selected = view?.tasks[taskId]?.selected ?? null;
   const key = selected ? pickerKey(selected) : null;
-  const visit = visits.get(taskId) ?? { lead: selected?.provider ?? null, chosen: [] };
+  const visit = visits.get(taskId) ?? { chosen: [] };
   const added = key && selected?.provider !== BUILTIN_PROVIDER && !visit.chosen.includes(key) ? { ...visit, chosen: [...visit.chosen, key] } : visit;
   const models = mac.view();
   const next = taskId === "writing" && !added.mac && models?.supported ? { ...added, mac: macModelOrder(models) } : added;

@@ -187,7 +187,7 @@ describe.runIf(await canLaunchChromium())("Models on this Mac in headless Chromi
   it("stands a link between the name and the models in a narrow window", async () => {
     const { page } = await open("models", { ...CLOUD, width: 640, height: 900, mac: {} });
     const blocks = await links(page);
-    expect(blocks.map((block) => block.models)).toEqual([1, 2, 2]);
+    expect(blocks.map((block) => block.models)).toEqual([2, 2, 1]);
     for (const block of blocks) {
       expect(block.aside, block.text!).toBe(0);
       // "No key, works offline" is the one more line of this Mac.
@@ -215,12 +215,12 @@ describe.runIf(await canLaunchChromium())("Models on this Mac in headless Chromi
     ]);
   });
 
-  it("keeps the order of the cards while the person stays, and puts the chosen one first after that", async () => {
+  it("keeps every card and row in its place, whatever is chosen", async () => {
     const screen = await open("models", { ...CLOUD, mac: { gemma: ready() } });
     const { page, mac } = screen;
     const names = () => page.locator(".mb .mw b").allTextContents();
     const before = await names();
-    expect(before.at(-1)).toBe("On this Mac");
+    expect(before[0]).toBe("On this Mac");
     await row(page, GEMMA).click();
     await expectBrowser(row(page, GEMMA)).toHaveAttribute("aria-checked", "true");
     expect(mac.selected()).toBe(GEMMA);
@@ -229,12 +229,14 @@ describe.runIf(await canLaunchChromium())("Models on this Mac in headless Chromi
     await page.locator('[data-nav="providers"]').click();
     await page.locator('[data-nav="models"]').click();
     await page.locator('[data-task="writing"]').click();
-    await expectBrowser(page.locator("[data-mac-model]").first()).toHaveAttribute("data-mac-model", GEMMA);
-    expect((await names())[0]).toBe("On this Mac");
+    await expectBrowser(row(page, GEMMA)).toHaveAttribute("aria-checked", "true");
+    await expectBrowser(page.locator("[data-mac-model]").first()).toHaveAttribute("data-mac-model", QWEN);
+    expect(await names()).toEqual(before);
     // Back to a provider, and the list of all models offers both kinds.
     await page.locator('.mrow[data-choice="groq|openai/gpt-oss-120b"]').click();
     await expectBrowser(page.locator('.mrow[data-choice="groq|openai/gpt-oss-120b"]')).toHaveAttribute("aria-checked", "true");
     expect(mac.selected()).toBeNull();
+    expect(await names()).toEqual(before);
     await page.locator('[data-action="toggle-models"]').click();
     await expectBrowser(page.locator(".model-list")).toContainText("Download \u00b7 3 GB");
   });
