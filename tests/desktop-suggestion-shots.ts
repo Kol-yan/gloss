@@ -169,9 +169,9 @@ async function main(): Promise<void> {
             (document.getElementById("card") as HTMLIFrameElement).style.display = "none";
           });
           await panel.evaluate((payload) => (window as unknown as { __emit: (e: string, p: unknown) => void }).__emit("compact-view", payload), JSON.parse(paused));
-          const fallbackLink = panel.locator(".st-action");
-          check(await fallbackLink.isVisible(), "the paused compact window shows Set a fallback when none is configured");
-          await fallbackLink.hover();
+          const pauseAction = panel.locator(".st-action");
+          check(await pauseAction.isVisible(), "the paused compact window shows Try again when no fallback is configured");
+          await pauseAction.hover();
           const visual = await panel.evaluate(() => {
             const link = document.querySelector<HTMLElement>(".st-action");
             const notice = document.querySelector<HTMLElement>(".st-line");
@@ -188,8 +188,8 @@ async function main(): Promise<void> {
           const visualBackground = visual.linkBackground !== clear ? visual.linkBackground
             : visual.noticeBackground !== clear ? visual.noticeBackground : "rgb(255, 255, 255)";
           const visualContrast = contrastRatio(visual.color, visualBackground);
-          console.log(`${suffix} hovered fallback link: ${visual.color} on ${visualBackground}, ${visualContrast.toFixed(2)}:1`);
-          check(visual.text === "Set a fallback", `hovered link label is visible (${visual.text})`);
+          console.log(`${suffix} hovered pause action: ${visual.color} on ${visualBackground}, ${visualContrast.toFixed(2)}:1`);
+          check(visual.text === "Try again", `hovered link label is visible (${visual.text})`);
           check(visualContrast >= 4.5, `hovered link contrast is ${visualContrast.toFixed(2)}:1 (${visual.color} on ${visualBackground})`);
           await page.screenshot({ path: join(OUT, `${PREFIX}compact-pause-hover-${suffix}.png`) });
           shots++;
@@ -206,16 +206,16 @@ async function main(): Promise<void> {
             shots++;
           }
           await panel.evaluate((payload) => (window as unknown as { __emit: (e: string, p: unknown) => void }).__emit("compact-view", payload), JSON.parse(paused));
-          await fallbackLink.click();
+          await pauseAction.click();
           await panel.waitForFunction(() => {
             const invokes = (window as unknown as { __invokes: Array<{ command: string; args?: { page?: string } }> }).__invokes;
             for (let index = 0; index < invokes.length; index++) {
               const call = invokes[index];
-              if (call.command === "open_settings_page" && call.args?.page === "models-writing-fallback") return true;
+              if (call.command === "status_retry") return true;
             }
             return false;
           });
-          check(true, "the compact fallback link opens the Writing fallback setting");
+          check(true, "the compact retry action asks native code to retry the check");
         };
         if (WORDING_ONLY) {
           const send = (frame: Frame, name: string, payload: unknown) => frame.evaluate(([event, value]) =>

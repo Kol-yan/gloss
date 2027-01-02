@@ -435,6 +435,10 @@ export const SpeechStreamStartRequest = z.object({
   recordingId: z.string().min(1).max(128).regex(/^[A-Za-z0-9._:-]+$/),
   audioEncoding: SpeechStreamAudioEncoding,
   maxDurationSeconds: SpeechStreamDuration,
+  speechRoute: z.literal("fallback").optional(),
+  // A live practice answer for this own-sentence exercise. The server
+  // re-validates ownership and state; ordinary dictation omits it.
+  practiceAttemptId: z.string().min(1).max(128).optional(),
 }).strict();
 export type SpeechStreamStartRequest = z.infer<typeof SpeechStreamStartRequest>;
 

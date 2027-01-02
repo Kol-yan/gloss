@@ -4,7 +4,7 @@ import type { Reservation } from "./index";
 import { withBudgetedCall, type ProviderCallPolicy } from "./provider-request";
 import { getConfig, type AppConfig } from "../config";
 import { isEmbeddedLocalLearner } from "../auth/embedded-local-state";
-import { resolveByokTextRoute, resolveSpeechAccess, resolveTextRoute, type ByokProvider, type ProviderAccess, type TextRoute } from "../models/access";
+import { recordedDictationChoices, resolveByokTextRoute, resolveSpeechAccess, resolveTextRoute, type ByokProvider, type ProviderAccess, type RecordedSpeechRoute, type TextRoute } from "../models/access";
 import type { MetaChatInput } from "../models/meta";
 import { metaTranscribe, type MetaTranscribeInput } from "../models/meta-asr";
 import { openRouterTranscribe } from "../models/openrouter";
@@ -324,15 +324,16 @@ export function transcribeWithAccess(
   access: ProviderAccess,
   config: AppConfig,
   budget: ModelCallReservationContext,
+  speechRoute?: RecordedSpeechRoute,
 ) {
   const task: ModelTask = "dictation";
-  const primary = selectSpeechRoute(input.model, access, task, budget, config);
   const preferences = access.learnerId && access.apiKey && !access.fromBrowser && hasSavedModelPreferences(access.learnerId, budget.db)
-    ? readModelPreferences(access.learnerId, budget.db)
+    ? recordedDictationChoices(access.learnerId, budget.db, speechRoute)
     : undefined;
-  const fallback = preferences?.tasks.dictation.fallback
-    ? selectSpeechChoice(preferences.tasks.dictation.fallback, access, true)
-    : undefined;
+  const primary = preferences
+    ? selectSpeechChoice(preferences.primary, access, false)!
+    : { ...resolveSpeechAccess(access, config), model: input.model };
+  const fallback = preferences?.fallback ? selectSpeechChoice(preferences.fallback, access, true) : undefined;
   const invoke = async (candidate: SpeechRoute, dispatchKind: "primary" | "fallback") => {
     return transcribeWithRoute(input, candidate, config, budget, {
       priceKnown: access.apiKey === undefined,
@@ -513,23 +514,6 @@ export function transcribeWithRoute(
 }
 
 const UNKNOWN_ASR_PRICE_BOUND = Object.freeze({ kind: "asr" as const, usdPerMinute: 0 });
-
-function selectSpeechRoute(
-  legacyModel: string,
-  access: ProviderAccess,
-  task: ModelTask,
-  budget: ModelCallReservationContext,
-  config: AppConfig,
-): SpeechRoute {
-  if (!access.learnerId || !access.apiKey || access.fromBrowser || !hasSavedModelPreferences(access.learnerId, budget.db)) {
-    const route = resolveSpeechAccess(access, config);
-    return { ...route, model: legacyModel };
-  }
-  const preferences = readModelPreferences(access.learnerId, budget.db);
-  const choice = selectSpeechChoice(choiceForTask(preferences, task).primary, access, false);
-  if (!choice) throw new ModelNotConfiguredError("model_not_selected");
-  return choice;
-}
 
 function selectSpeechChoice(
   choice: { provider: string; model: string } | undefined,

@@ -36,7 +36,9 @@ describe("a dictation and the microphone permission", () => {
   });
 
   it("opens no microphone on the press itself without access", () => {
-    expect(body(dictation, "pub fn on_press_with_chord(")).toContain(".filter(|_| allowed)");
+    const press = body(dictation, "pub fn on_press_with_chord(");
+    expect(press).toContain("microphone_gate::start(state.platform.microphone()) == Start::Record");
+    expect(press).toMatch(/\.filter\(\|_\| allowed && session\.saved_take\.is_none\(\)\)[\s\S]*?EarlyAudio::open/u);
   });
 
   it("ends a refused one with the line the pill knows and tells General", () => {

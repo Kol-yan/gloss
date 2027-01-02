@@ -77,7 +77,7 @@ describe("Add to dictionary on the Mac card", () => {
 });
 
 describe("the Mac card renders the exact Rust card-view JSON", () => {
-  it("says that AI is paused in the small card as in the window, with Set a fallback", () => {
+  it("says that AI is paused in the small card as in the window, with Try again", () => {
     const view = { ...sampleCard(), providerPauseUntil: Date.now() + 60_000, providerPauseFallbackConfigured: false } as CardViewModel;
     const card = draw(view);
     expect(card.host.queryAll(".st-line").length).toBe(1);
@@ -86,9 +86,9 @@ describe("the Mac card renders the exact Rust card-view JSON", () => {
     const sent: string[] = [];
     appendWindowStatus(window as unknown as Element, view, (command, args) => { sent.push(`${command}:${String(args?.page)}`); });
     const action = window.queryAll(".st-action")[0];
-    expect(action?.textContent).toBe("Set a fallback");
+    expect(action?.textContent).toBe("Try again");
     action?.listeners.get("click")?.();
-    expect(sent).toEqual(["open_settings_page:models-writing-fallback"]);
+    expect(sent).toEqual(["status_retry:undefined"]);
   });
 
   it("shows a lasting problem at the bottom of the card, never before the suggestion", () => {

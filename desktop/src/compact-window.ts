@@ -4,7 +4,7 @@
 // row, the view and the quiet Fixed / Dismissed line; whether and when the
 // window opens or closes stays with the Rust side.
 import { windowStatus } from "./status-view";
-import { appendWindowStatus } from "./window-status";
+import { appendWindowStatus, appendWriteRefusal } from "./window-status";
 import {
   renderFixAllSection,
   renderSuggestionWindow,
@@ -16,6 +16,7 @@ import {
   decisionStatus,
   fixAllIds,
   mayAccept,
+  offersCopyFix,
   selectedIndex,
   toWindowItems,
   type CardResult,
@@ -205,11 +206,14 @@ export function createCompactWindow(env: CompactEnv): CompactWindow {
       view,
       status,
       checking: model.checking || items.some((item) => item.checking === true),
-      failedId: model.failed ?? undefined,
+      // Copy fix only where the app refused a verified write; every other
+      // refusal keeps its own truthful line below and offers no copy.
+      failedId: offersCopyFix(model) ? model.failed ?? undefined : undefined,
       notChecked: windowStatus(model)?.reason ?? model.notChecked ?? undefined,
       heldBack: model.heldBack === true,
       aiWaits: model.aiWaits === true,
     }, undoable ? handlers : { ...handlers, onUndo: undefined });
+    appendWriteRefusal(env.host, model);
     appendWindowStatus(env.host, model, env.send);
     markDragRegion(env.host);
     // A row of the list has its keyboard back already.

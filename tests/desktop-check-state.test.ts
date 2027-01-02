@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Suggestion } from "../src/shared/contracts";
-import { CHECK_DETACH_EVENT, CHECK_RETRY_EVENT } from "../desktop/src/automatic-check";
+import { CHECK_DETACH_EVENT, CHECK_RESET_EVENT, CHECK_RETRY_EVENT } from "../desktop/src/automatic-check";
+import { windowStatus, type ProblemView } from "../desktop/src/status-view";
 import { CHECK_PAUSE_MS } from "../src/shared/writing/check-pipeline";
 import { macCheck, type AskedCheck, type ShownCheck } from "./helpers/mac-check-harness";
 
@@ -117,6 +118,73 @@ describe("the state of a check on the Mac", () => {
     mac.stop();
   });
 
+  it("sends a real request on Try again during a provider pause", async () => {
+    let calls = 0;
+    const mac = macCheck({
+      answer: ({ at }) => (++calls === 1
+        ? { status: "deferred", retryAtMs: at + 60_000 }
+        : ready([])),
+    });
+    await mac.field(TEXT);
+    await mac.advance(5000);
+    expect(mac.paid()).toHaveLength(1);
+    await mac.emit(CHECK_RETRY_EVENT, 5);
+    await mac.advance(5000);
+    expect(mac.paid()).toHaveLength(2);
+    expect(allGood(mac.last())).toBe(true);
+    mac.stop();
+  });
+
+  it("ignores a late provider pause answer from before the Try again that superseded it", async () => {
+    let calls = 0;
+    const mac = macCheck({
+      answer: ({ at }) => (++calls === 1
+        ? { status: "deferred", retryAtMs: at + 60_000 }
+        : ready([])),
+    });
+    await mac.field(TEXT);
+    await mac.advance(1500);
+    expect(mac.paid()).toHaveLength(1);
+    // The second request is asked for while the paused answer is still out.
+    await mac.emit(CHECK_RETRY_EVENT, 5);
+    await mac.advance(10_000);
+    expect(mac.paid()).toHaveLength(2);
+    expect(allGood(mac.last())).toBe(true);
+    mac.stop();
+  });
+
+  it("does not carry a provider pause across a writing-context reset", async () => {
+    let calls = 0;
+    const mac = macCheck({
+      answer: ({ at }) => (++calls === 1
+        ? { status: "deferred", retryAtMs: at + 60_000 }
+        : ready([])),
+    });
+    await mac.field(TEXT);
+    await mac.advance(5000);
+    expect(mac.paid()).toHaveLength(1);
+    // A successful key or model change resets the check generation.
+    await mac.emit(CHECK_RESET_EVENT, 2);
+    await mac.field(TEXT, { generation: 2 });
+    await mac.advance(5000);
+    expect(mac.paid()).toHaveLength(2);
+    expect(allGood(mac.last())).toBe(true);
+    mac.stop();
+  });
+
+  it("offers Try again whether or not a fallback model is configured", () => {
+    const bothAsked = windowStatus({
+      providerPauseUntil: Date.now() + 60_000,
+      providerPauseFallbackConfigured: true,
+    });
+    expect(bothAsked?.action).toEqual({ id: "retry", label: "Try again" });
+    const noFallback = windowStatus({
+      providerPauseUntil: Date.now() + 60_000,
+      providerPauseFallbackConfigured: false,
+    });
+    expect(noFallback?.action).toEqual({ id: "retry", label: "Try again" });
+  });
+
   it("offers Check with AI again after a check that failed", async () => {
     const mac = macCheck({ answer: ({ memoryOnly }) => memoryOnly ? undefined : { status: "failed" } });
     await mac.field(TEXT);
@@ -138,11 +206,65 @@ describe("the state of a check on the Mac", () => {
     mac.stop();
   });
 
-  it.each(["", "Thanks again."])("keeps a text with nothing for AI to do good: %j", async (text) => {
+  it("keeps an empty text good", async () => {
     const mac = macCheck();
-    await mac.field(text);
+    await mac.field("");
     await mac.advance(5000);
     expect(allGood(mac.last())).toBe(true);
     mac.stop();
+  });
+
+  it("does not call a short text good when AI never read it", async () => {
+    const mac = macCheck();
+    await mac.field("Thanks again.");
+    await mac.advance(5000);
+    expect(mac.paid()).toHaveLength(0);
+    expect(mac.last()).toMatchObject({
+      pending: false, aiWaits: false,
+      notChecked: "Too short for an AI check.",
+    });
+    mac.stop();
+  });
+
+  it("keeps a short text good when a saved answer already covers it", async () => {
+    const mac = macCheck({ answer: ({ memoryOnly }) => memoryOnly ? { ...ready([]), unknown: [] } : undefined });
+    await mac.field("Thanks again.", { origin: "focus" });
+    await mac.advance(5000);
+    expect(mac.paid()).toHaveLength(0);
+    expect(allGood(mac.last())).toBe(true);
+    mac.stop();
+  });
+
+  it("does not call a single overlong fragment good when AI never read it", async () => {
+    const mac = macCheck();
+    const long = `${"word ".repeat(1400).trim()}.`;
+    await mac.field(long);
+    await mac.advance(5000);
+    expect(mac.paid()).toHaveLength(0);
+    expect(mac.last()).toMatchObject({
+      pending: false, aiWaits: false,
+      notChecked: "Too long for one AI check.",
+    });
+    mac.stop();
+  });
+
+  it("says AI is off, not too short, for a short text when AI is off", async () => {
+    const mac = macCheck({ answer: ({ memoryOnly }) => memoryOnly ? undefined : { status: "failed", aiOff: true } });
+    await mac.field(TEXT);
+    await mac.advance(5000);
+    await mac.field("Thanks again.");
+    await mac.advance(5000);
+    expect(mac.last()).toMatchObject({
+      pending: false, aiWaits: false,
+      notChecked: "AI checking isn't available today. Checks on this device still work.",
+    });
+    mac.stop();
+  });
+  it("blames the device, not AI, when the check on this Mac fails", () => {
+    const view = { problem: { kind: "local_failed" } } satisfies ProblemView;
+    expect(windowStatus(view, 0)).toMatchObject({ text: "Device checks off" });
+    expect(windowStatus(view, 0)?.reason).not.toContain("AI check");
+    const failedAi = { problem: { kind: "check_failed" } } satisfies ProblemView;
+    expect(windowStatus(failedAi, 0)?.reason).toContain("AI check");
   });
 });

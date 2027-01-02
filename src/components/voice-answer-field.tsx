@@ -153,6 +153,7 @@ export function VoiceAnswerField({
     baseRef.current = valueRef.current;
     const liveResult = await liveStart({
       recordingId: `${attemptId}-${Date.now()}`.replace(/[^A-Za-z0-9._:-]/g, "-"),
+      practiceAttemptId: attemptId,
       signal: controller.signal,
       onPartial: (text) => {
         if (run !== runRef.current || !text.trim()) return;

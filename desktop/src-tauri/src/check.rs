@@ -569,7 +569,7 @@ async fn proofread_with_session_mode(
         log::info!("[gloss] check: ambient send held at text epoch {epoch}");
         return Err(proofread_writing_paused());
     }
-    let fresh = !memory_only && deliberate && trigger != "manual" && trigger != "retry";
+    let fresh = !memory_only && deliberate && !matches!(trigger, "manual" | "retry" | "user-retry");
     match send_proofread_request(
         state,
         &session,
@@ -613,7 +613,7 @@ async fn proofread_with_session_mode(
                 &fresh_session,
                 text,
                 sentences,
-                "retry",
+                if trigger == "user-retry" { trigger } else { "retry" },
                 unfinished,
                 cache_hits,
                 deliberate,
@@ -687,8 +687,15 @@ async fn send_proofread_request(
     // `.send()`, after every guard above and the session checks there, so
     // each line is a real HTTP attempt. Manual and panel sends count
     // sentences in the text, while automatic checks carry their own boundaries.
+    let explicit_retry = deliberate && !memory_only && trigger == "user-retry";
+    let launch_secret = if explicit_retry && crate::api::is_embedded_local_server(&session.server) {
+        lock(&state.embedded_local_secret).clone()
+    } else {
+        None
+    };
     let meta = crate::api::ProofreadMeta {
-        reason: trigger,
+        reason: if explicit_retry { "retry" } else { trigger },
+        retry_writing: launch_secret.as_deref(),
         sentences: sentences
             .map(|list| list.len())
             .unwrap_or_else(|| crate::auto_check::ai_schedule::split_sentences(text).len()),
@@ -1109,6 +1116,123 @@ fn prepare_apply(
     Ok(ApplyPlan::Ready { corrected: corrected_text(&result.text, &result.response.suggestions, chosen)? })
 }
 
+/// Converts a retained field's raw UTF-16 selection into the normalized
+/// coordinates used by proofreading. A boundary that normalization cannot
+/// map exactly is refused rather than guessed.
+fn normalized_manual_selection(field: &TextField) -> Option<(usize, usize)> {
+    if field.slice.is_some() {
+        return None;
+    }
+    let (start, length) = field.selection?;
+    if length == 0 {
+        return None;
+    }
+    let units: Vec<u16> = field.value.encode_utf16().collect();
+    let end = start.checked_add(length)?;
+    if end > units.len() {
+        return None;
+    }
+    let prefix = String::from_utf16(&units[..start]).ok()?;
+    let selected = String::from_utf16(&units[start..end]).ok()?;
+    let suffix = String::from_utf16(&units[end..]).ok()?;
+    let normalized_prefix = text::normalize(&prefix);
+    let normalized_selected = text::normalize(&selected);
+    let normalized_suffix = text::normalize(&suffix);
+    let mut joined = normalized_prefix.clone();
+    joined.push_str(&normalized_selected);
+    joined.push_str(&normalized_suffix);
+    if joined != text::normalize(&field.value) {
+        return None;
+    }
+    let normalized_start = text::utf16_len(&normalized_prefix);
+    Some((normalized_start, normalized_start + text::utf16_len(&normalized_selected)))
+}
+
+/// Builds a verified write request for the exact text captured by the
+/// manual-check shortcut. The range writer may shift this range only when it
+/// can prove the selected sentence itself is unchanged in the live field.
+fn manual_selection_pending(
+    result: &CheckResult,
+    field: &TextField,
+    chosen: &[String],
+) -> Result<Option<crate::auto_check::accept::PendingAccept>, String> {
+    if field.slice.is_some() || field.selection.is_none_or(|(_, length)| length == 0) {
+        return Ok(None);
+    }
+    let (selection_start, selection_end) =
+        normalized_manual_selection(field).ok_or("The selected text changed. Check it again.")?;
+    let selected_raw =
+        selection::selected_range(&field.value, field.selection).ok_or("The selected text changed. Check it again.")?;
+    if text::normalize(&selected_raw) != result.text || selection_end - selection_start != text::utf16_len(&result.text)
+    {
+        return Err("The selected text changed. Check it again.".into());
+    }
+
+    let indices: Vec<usize> = result
+        .response
+        .suggestions
+        .iter()
+        .enumerate()
+        .filter_map(|(index, suggestion)| chosen.contains(&suggestion.id).then_some(index))
+        .collect();
+    if indices.is_empty() {
+        return Ok(None);
+    }
+
+    let fixes: Vec<crate::auto_check::write_back::Fix> = indices
+        .iter()
+        .map(|index| {
+            let suggestion = result.response.suggestions.get(*index)?;
+            Some(crate::auto_check::write_back::Fix {
+                start: selection_start.checked_add(suggestion.start)?,
+                end: selection_start.checked_add(suggestion.end)?,
+                replacement: suggestion.replacement.clone(),
+            })
+        })
+        .collect::<Option<_>>()
+        .ok_or("These suggestions no longer match the text. Check it again.")?;
+    let full_edits: Vec<Edit<'_>> = indices
+        .iter()
+        .map(|index| {
+            let suggestion = &result.response.suggestions[*index];
+            Some(Edit {
+                start: selection_start.checked_add(suggestion.start)?,
+                end: selection_start.checked_add(suggestion.end)?,
+                original: &suggestion.original,
+                replacement: &suggestion.replacement,
+            })
+        })
+        .collect::<Option<_>>()
+        .ok_or("These suggestions no longer match the text. Check it again.")?;
+    let corrected = text::apply_edits(&text::normalize(&field.value), &full_edits)
+        .map_err(|_| "These suggestions no longer match the text. Check it again.")?;
+    let replacements = fixes.iter().map(|fix| fix.replacement.clone()).collect();
+    Ok(Some(crate::auto_check::accept::PendingAccept {
+        request: crate::auto_check::write_back::Request {
+            checked: field.value.clone(),
+            sentence: (selection_start, selection_end),
+            fixes,
+        },
+        indices,
+        corrected,
+        replacements,
+    }))
+}
+
+/// Runs the manual selection through the same range writer used by accepted
+/// Mac suggestions. Success means the host field was read back and verified.
+fn apply_manual_selection(
+    platform: &dyn crate::platform::Platform,
+    result: &CheckResult,
+    chosen: &[String],
+) -> Result<Option<crate::auto_check::accept::Applied>, String> {
+    let Source::Field { field, .. } = &result.source else { return Ok(None) };
+    let Some(pending) = manual_selection_pending(result, field, chosen)? else {
+        return Ok(None);
+    };
+    Ok(Some(crate::auto_check::accept::apply_manual_selection(platform, field, &pending)))
+}
+
 /// Pastes the corrected text over the selection in the original app and
 /// records the applied suggestions as accepted.
 pub fn apply(app: &AppHandle, chosen: Vec<String>) -> Result<(), String> {
@@ -1155,11 +1279,29 @@ pub fn apply(app: &AppHandle, chosen: Vec<String>) -> Result<(), String> {
     }
     let source = Some(result.source.clone());
 
-    // First route: write into the field itself, with no app switching at all.
-    if let Some(Source::Field { field, .. }) = &source
-        && state.platform.write_field_text(field, &corrected)
-    {
-        log::info!("[gloss] apply: wrote the text through accessibility, no app switch");
+    // Manual checks use the verified selection writer. The automatic
+    // panel covers an entire field and keeps its whole-field route.
+    let written = if result.automatic {
+        matches!(&source, Some(Source::Field { field, .. }) if state.platform.write_field_text(field, &corrected))
+    } else {
+        match apply_manual_selection(state.platform.as_ref(), &result, &chosen)? {
+            Some(crate::auto_check::accept::Applied::Written { .. }) => true,
+            Some(crate::auto_check::accept::Applied::Refused(reason)) => {
+                use crate::auto_check::write_back::Refusal;
+                let explanation = match reason {
+                    Refusal::SentenceChanged => "The selected text changed. Check it again.",
+                    Refusal::FieldGone => "Couldn't read that field. Return to it and try again.",
+                    Refusal::AppRefused => "Couldn't apply the fix here. You can copy it instead.",
+                    Refusal::Ambiguous => "Couldn't locate the selected text. Check it again.",
+                    Refusal::Unverified => "Couldn't confirm the result. Check the text in your app.",
+                };
+                return Err(explanation.into());
+            }
+            None => return Err("Couldn't verify the selection. You can copy the fix instead.".into()),
+        }
+    };
+    if written {
+        log::info!("[gloss] apply: wrote the text through accessibility");
         crate::writing::record_assisted(app, &assisted_replacements, &program_name);
         if result.automatic {
             *lock(&state.local_field_check) = None;
@@ -1497,3 +1639,7 @@ mod tests {
 #[cfg(test)]
 #[path = "check_field_tests.rs"]
 mod field_tests;
+
+#[cfg(test)]
+#[path = "check_manual_tests.rs"]
+mod manual_tests;

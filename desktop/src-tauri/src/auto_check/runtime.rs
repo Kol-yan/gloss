@@ -64,6 +64,7 @@ enum Event {
         suggestions: Vec<Suggestion>,
         projection: Box<CheckProjection>,
     },
+    ForgetDismissals,
     CheckReset {
         generation: u64,
     },
@@ -154,6 +155,7 @@ impl Event {
             Self::Notice(_, notice, _) => notice.notification_name(),
             Self::Scrolled => "scroll-wheel",
             Self::CheckProjection { .. } => "check-projection",
+            Self::ForgetDismissals => "forget-dismissals",
             Self::CheckReset { .. } => "check-reset",
             Self::RetryCheck { .. } => "check-retry",
             Self::LocalCheckReported(_) => "local-check-report",
@@ -505,7 +507,9 @@ fn card_json_with_pause(
 /// dismissing a visible row acts on the same sentence suggestion the compact
 /// window shows. `token` is the group's first fix index, which the card
 /// intents use. `failed` marks the suggestion whose write the app refused,
-/// for the Copy fix notice.
+/// for the Copy fix notice; `writeRefusal` carries why any refused write
+/// did not happen (see `refusal_reason`), and Copy fix is offered only
+/// for the `app-refused` case.
 #[cfg(test)]
 fn compact_json(
     suggestions: &[Suggestion],
@@ -567,6 +571,31 @@ fn compact_json_with_pause(
     if let Some(failed) = failed {
         model["failed"] = serde_json::Value::String(failed.to_owned());
     }
+    model.to_string()
+}
+
+/// The reason a refused write did not happen, in the words the window
+/// shows. `changed`: the sentence itself moved since the check.
+/// `no-source`: the field could not be read again. `unverified`: the
+/// result could not be verified (a part of a multi-span write may already
+/// be in). `app-refused`: the app took neither write route and the field
+/// still read back unchanged, the only case that offers Copy fix.
+fn refusal_reason(refusal: Refusal) -> &'static str {
+    match refusal {
+        Refusal::SentenceChanged => "changed",
+        Refusal::FieldGone => "no-source",
+        Refusal::Ambiguous | Refusal::Unverified => "unverified",
+        Refusal::AppRefused => "app-refused",
+    }
+}
+
+/// The window model with the refused write's reason attached. A model that
+/// cannot be parsed goes out unchanged, as with `open_on_row`.
+#[cfg(test)]
+fn with_write_refusal(view: String, reason: Option<&str>) -> String {
+    let Some(reason) = reason else { return view };
+    let Ok(mut model) = serde_json::from_str::<serde_json::Value>(&view) else { return view };
+    model["writeRefusal"] = serde_json::Value::String(reason.to_owned());
     model.to_string()
 }
 
@@ -723,7 +752,11 @@ fn run_model_queue(app: &AppHandle, field: &TextField, generation: u64, raw: &st
         let (_, suggested_deadline) = clamp_provider_deadline(*retry_at_ms, Instant::now());
         let deadline = {
             let mut model = lock(&MODEL);
-            model.park_after_provider_pause(&slices, suggested_deadline);
+            // A pause from a request that left before a writing key/model
+            // change must not park the new context again.
+            if model.generation() == generation {
+                model.park_after_provider_pause(&slices, suggested_deadline);
+            }
             model.provider_pause_until().unwrap_or(suggested_deadline)
         };
         Some(ProviderStatus::Paused {
@@ -1186,8 +1219,10 @@ impl EventVerdict {
 /// Security transitions and Stop never do (the transition path clears and
 /// only re-reads after an unlock); pointer motion and scrolling read nothing.
 fn handle_needs_gate(event: &Event) -> bool {
-    !matches!(event, Event::SecurityTransition { .. } | Event::CheckReset { .. } | Event::Stop)
-        && event.needs_privacy_check()
+    !matches!(
+        event,
+        Event::SecurityTransition { .. } | Event::CheckReset { .. } | Event::ForgetDismissals | Event::Stop
+    ) && event.needs_privacy_check()
 }
 
 /// Whether the timer guard after handling an event must ask the gate: only
@@ -1802,7 +1837,7 @@ impl Reader {
     /// the surface is allowed again.
     fn security_clear(&mut self) {
         self.close_compact(CompactHideReason::Privacy);
-        self.forget_app(CompactHideReason::Privacy);
+        self.clear_app(CompactHideReason::Privacy);
         self.second_probe = None;
         self.suggestions.clear();
         self.projection = None;
@@ -1810,10 +1845,9 @@ impl Reader {
         self.layout = Layout::default();
         self.cards = CardView::default();
         // Hard privacy boundary (lock, secure prompt, denied surface):
-        // no sentence text, answer, dismissal or in-flight request
-        // survives; late worker responses are fenced by the generation.
-        lock(&MODEL).invalidate();
-        self.dismissals = Dismissals::default();
+        // no sentence text, answer, undo or in-flight request survives.
+        // Local dismissal keys carry no text and keep the person's decision.
+        self.last_decision = None;
         with_watcher(|watcher| *watcher = Watcher::default());
         self.privacy_retry.blocked(Instant::now());
         self.ownership_retry = PrivacyRetry::default();
@@ -1969,6 +2003,7 @@ impl Reader {
             } => {
                 self.project_check(token, generation, sequence, &text, local_suggestions, suggestions, *projection);
             }
+            Event::ForgetDismissals => self.dismissals = Dismissals::default(),
             Event::CheckReset { generation } => {
                 if lock(&MODEL).generation() == generation {
                     if let Some(app) = self.app() {
@@ -1983,11 +2018,18 @@ impl Reader {
                 }
             }
             Event::RetryCheck { release } => {
+                // `retry_after_problem` already lifted the shared pause; mirror
+                // that here so the very next notice refresh agrees.
+                self.sync_provider_pause(now);
                 if let (Some(app), Some(field)) = (self.app(), self.field.as_ref()) {
                     if release {
                         let _ = app.emit_to("settings", "automatic-check-release", field.token);
                     }
-                    let _ = app.emit_to("settings", "automatic-check-retry", field.token);
+                    let _ = app.emit_to(
+                        "settings",
+                        "automatic-check-retry",
+                        serde_json::json!({ "token": field.token, "retryProvider": !release }),
+                    );
                 }
                 self.refresh_pause_notices();
             }
@@ -2100,10 +2142,14 @@ impl Reader {
             self.refresh();
         }
         self.poll_hover(now);
-        if with_watcher(|watcher| watcher.due(now))
-            && let Some(action) = with_watcher(|watcher| watcher.take_due(now))
-        {
-            self.run_action(action);
+        if with_watcher(|watcher| watcher.due(now)) {
+            if self.own_key_now() {
+                // Keep the check pending, without marking the text checked
+                // or touching the source behind the gloss window.
+                with_watcher(|watcher| watcher.postpone(now + super::DEBOUNCE));
+            } else if let Some(action) = with_watcher(|watcher| watcher.take_due(now)) {
+                self.run_action(action);
+            }
         }
         // The model pause is a real deadline in the event loop: once the
         // local check already answered for the current text, changed
@@ -3217,19 +3263,22 @@ impl Reader {
             .collect()
     }
 
-    fn compact_model(&self, failed: Option<&str>) -> String {
+    fn compact_model(&self, failed: Option<&str>, write_refusal: Option<&str>) -> String {
         let token = self.field.as_ref().map_or(0, |field| field.token);
         #[cfg(test)]
         if self.app.is_none() && self.projection.is_none() {
-            return compact_json_with_pause(
-                &self.suggestions,
-                &self.sentence_groups(),
-                0,
-                token,
-                failed,
-                self.still_checking(),
-                self.provider_pause_until_ms,
-                self.provider_pause_fallback_configured,
+            return with_write_refusal(
+                compact_json_with_pause(
+                    &self.suggestions,
+                    &self.sentence_groups(),
+                    0,
+                    token,
+                    failed,
+                    self.still_checking(),
+                    self.provider_pause_until_ms,
+                    self.provider_pause_fallback_configured,
+                ),
+                write_refusal,
             );
         }
         let rows = self.resolved_rows();
@@ -3242,6 +3291,7 @@ impl Reader {
             "total": items.len(),
             "fixAll": fix_all,
             "failed": failed,
+            "writeRefusal": write_refusal,
             "checking": self.still_checking(),
             "aiWaits": self.projection.as_ref().is_some_and(|projection| projection.ai_waits),
             "notChecked": self.projection.as_ref().and_then(|projection| projection.not_checked.as_deref()),
@@ -3924,11 +3974,12 @@ impl Reader {
     /// records it as assisted, and moves the state with the edit.
     fn accept_card(&mut self, index: usize, replacement: Option<&str>) -> bool {
         let Some(field) = self.field.clone() else {
-            self.close_card("stale-field");
+            self.show_write_refusal("no-source", None);
             return false;
         };
         let Some(pending) = self.pending_row_write(&field, index, replacement) else {
-            self.close_card("stale-fix");
+            let checking = self.resolved_rows().into_iter().any(|row| row.members.contains(&index) && row.checking());
+            self.show_write_refusal(if checking { "checking" } else { "stale" }, None);
             return false;
         };
         self.write_pending(field, pending, Some(index))
@@ -3987,30 +4038,37 @@ impl Reader {
     }
 
     fn fix_all(&mut self, field_token: u64, ids: &[String]) -> bool {
-        let Some(field) = self.field.clone().filter(|field| field.token == field_token) else { return false };
-        let Some(projection) = self.projection.as_ref() else { return false };
+        let Some(field) = self.field.clone().filter(|field| field.token == field_token) else {
+            self.show_write_refusal("no-source", None);
+            return false;
+        };
+        let Some(pending) = self.pending_fix_all(&field, ids) else {
+            self.show_write_refusal("stale", None);
+            return false;
+        };
+        self.write_pending(field, pending, None)
+    }
+
+    fn pending_fix_all(&self, field: &TextField, ids: &[String]) -> Option<accept::PendingAccept> {
+        let projection = self.projection.as_ref()?;
         let rows = self.resolved_rows();
         let mut members = Vec::new();
         for id in ids {
             if !projection.fixable_ids.contains(id) {
-                return false;
+                return None;
             }
-            let Some(row) = rows.iter().find(|row| row.row.id == *id && !row.checking()) else { return false };
-            let [index] = row.members.as_slice() else { return false };
+            let row = rows.iter().find(|row| row.row.id == *id && !row.checking())?;
+            let [index] = row.members.as_slice() else { return None };
             let suggestion = &self.suggestions[*index];
             if suggestion.source != "local" || suggestion.meaning_change || members.contains(index) {
-                return false;
+                return None;
             }
             members.push(*index);
         }
         members.sort_by_key(|index| self.suggestions[*index].start);
-        let (Some(first), Some(last)) = (members.first(), members.last()) else { return false };
+        let (first, last) = (members.first()?, members.last()?);
         let scope = (self.suggestions[*first].start, self.suggestions[*last].end);
-        let Some(pending) = accept::request_for_members(&field.value, &self.suggestions, members, scope, String::new())
-        else {
-            return false;
-        };
-        self.write_pending(field, pending, None)
+        accept::request_for_members(&field.value, &self.suggestions, members, scope, String::new())
     }
 
     fn write_pending(
@@ -4020,7 +4078,7 @@ impl Reader {
         refused_index: Option<usize>,
     ) -> bool {
         let Some(platform) = self.with_state(|state| state.platform.clone()) else {
-            self.close_card("no-platform");
+            self.show_write_refusal("no-source", None);
             return false;
         };
         let program = self.front.as_ref().map(|front| front.identity.name.clone()).unwrap_or_default();
@@ -4113,16 +4171,14 @@ impl Reader {
             }
             accept::Applied::Refused(refusal) => {
                 log::info!("[gloss] as-you-type: accepted fix refused ({refusal:?})");
+                // Every refusal now says why on the existing status place.
                 // Only an app that took neither the Accessibility write nor
-                // the clipboard paste gets the notice with Copy fix; a stale
-                // or unverified write is answered by the next check instead.
-                if matches!(refusal, Refusal::AppRefused)
-                    && let Some(index) = refused_index
-                {
-                    self.show_refusal(index);
-                } else {
-                    self.close_card("refused-write");
-                }
+                // the clipboard paste (field re-read unchanged) also gets
+                // Copy fix, and only for the one accepted fix the person
+                // asked for: Fix all refused as a whole gets the reason
+                // anchored at its first fix, with nothing to copy.
+                let copy = refused_index.filter(|_| refusal == Refusal::AppRefused);
+                self.show_write_refusal(refusal_reason(refusal), copy);
                 false
             }
         }
@@ -4365,29 +4421,46 @@ impl Reader {
             self.preview_sentence(index);
         }
         if self.compact_open {
-            self.refresh_compact(None);
+            self.refresh_compact(None, None);
         }
     }
 
     /// Re-renders the open compact window: new count, new index, and the
-    /// refusal notice with Copy fix when a write was refused.
-    fn refresh_compact(&mut self, failed: Option<String>) {
-        let view = self.compact_model(failed.as_deref());
+    /// refusal line when a write was refused.
+    fn refresh_compact(&mut self, failed: Option<String>, write_refusal: Option<&str>) {
+        let view = self.compact_model(failed.as_deref(), write_refusal);
+        #[cfg(test)]
+        {
+            self.test_compact_view = Some(view.clone());
+        }
         if let Some(app) = self.app() {
             let _ = app.emit_to("panel", "compact-view", view);
         }
     }
 
-    /// The app refused the write through both routes: the compact window
-    /// says so and offers Copy fix, as in the Windows reference.
-    fn show_refusal(&mut self, index: usize) {
-        log::info!("[gloss] as-you-type: compact refusal shown reason=write-refused");
+    /// Reuse the compact status line. Only an unchanged field whose app
+    /// refused both write routes may still offer to copy a single fix.
+    fn show_write_refusal(&mut self, reason: &'static str, copy: Option<usize>) {
+        log::info!("[gloss] as-you-type: compact refusal shown reason={reason}");
+        self.close_card("refused-write");
         if !self.compact_open {
-            self.open_compact(None);
+            self.open_compact(copy);
         }
-        let failed = self.suggestions.get(index).map(|suggestion| suggestion.id.clone());
-        self.refresh_compact(failed);
-        self.preview_sentence(index);
+        let failed = copy.and_then(|index| self.failed_row_id(index));
+        self.refresh_compact(failed, Some(reason));
+    }
+
+    /// The id the window carries for `index`'s row: the projection row id
+    /// in production, the sentence id in the test model, so the Copy fix
+    /// line lands on the row the person accepted.
+    fn failed_row_id(&self, index: usize) -> Option<String> {
+        if let Some(row) = self.resolved_rows().into_iter().find(|row| row.members.contains(&index)) {
+            return Some(row.row.id.clone());
+        }
+        if let Some(group) = self.sentence_groups().into_iter().find(|group| group.fixes.contains(&index)) {
+            return Some(format!("sentence-{}", group.start));
+        }
+        self.suggestions.get(index).map(|suggestion| suggestion.id.clone())
     }
 
     /// `asked` is the fix whose card sent the person here: the window opens
@@ -4416,7 +4489,7 @@ impl Reader {
         for effect in self.cards.compact_opened(groups.len()) {
             let _ = effect;
         }
-        let view = open_on_row(self.compact_model(None), row);
+        let view = open_on_row(self.compact_model(None, None), row);
         #[cfg(test)]
         {
             self.test_compact_view = Some(view.clone());
@@ -4506,7 +4579,7 @@ impl Reader {
             }
         }
         if self.compact_open {
-            self.refresh_compact(None);
+            self.refresh_compact(None, None);
         }
         self.sync_problem_dot();
         self.emit_badge_checking();
@@ -4659,7 +4732,7 @@ impl Reader {
             self.run_action(Action::CheckModel { token, sentences });
         }
         if self.compact_open {
-            self.refresh_compact(None);
+            self.refresh_compact(None, None);
         }
         let underlined = self.level() == Some(Level::A) && !self.marks.is_empty();
         let actions = self.lines.counted(underlined);
@@ -5157,7 +5230,7 @@ impl Reader {
             }
         }
         if self.compact_open {
-            self.refresh_compact(None);
+            self.refresh_compact(None, None);
         }
         self.refresh_pause_notices();
         self.emit_badge_checking();
@@ -5172,7 +5245,7 @@ impl Reader {
             self.open_card(token);
         }
         if self.compact_open {
-            self.refresh_compact(None);
+            self.refresh_compact(None, None);
         }
     }
 
@@ -5470,12 +5543,16 @@ impl Reader {
     /// responses fenced, on top of the ordinary field clear; ordinary field
     /// focus and clears keep memory.
     fn forget_app(&mut self, reason: CompactHideReason) {
+        self.dismissals = Dismissals::default();
+        self.clear_app(reason);
+    }
+
+    fn clear_app(&mut self, reason: CompactHideReason) {
         self.clear_current_field(reason);
         lock(&MODEL).invalidate();
         if let Some(app) = self.app() {
             emit_check_reset(&app, lock(&MODEL).generation());
         }
-        self.dismissals = Dismissals::default();
         if let Some((_, old)) = self.observed.take()
             && let Some(app) = self.app()
         {
@@ -5705,6 +5782,7 @@ pub fn forget_cloud_work(app: &AppHandle) {
         model.generation()
     };
     emit_check_reset(app, generation);
+    send(Event::ForgetDismissals);
     crate::check::clear_forgotten_result(app, &state);
 }
 
@@ -5777,6 +5855,7 @@ fn canonical_auto_reason(raw: Option<&str>) -> &'static str {
         Some("typing") => "typing",
         Some("focus") => "focus",
         Some("retry") => "retry",
+        Some("user-retry") => "user-retry",
         Some("resume") => "resume",
         _ => "unknown",
     }
@@ -5848,7 +5927,7 @@ pub async fn proofread_auto_check(
     } else {
         // A retry authorizes its exact scope like a deliberate check, but
         // the fresh flag is reserved for explicit actions that request it.
-        let deliberate = fresh || reason == "retry";
+        let deliberate = fresh || matches!(reason, "retry" | "user-retry");
         crate::check::proofread_sentences_with_trigger(
             state, batch_text, sentences, current, reason, unfinished, cache_hits, deliberate, token, text,
         )
@@ -6347,11 +6426,6 @@ pub fn badge_click(app: &AppHandle) {
         log::info!("[gloss] window-open-refused surface=compact reason=no-field");
         return;
     };
-    // Part of a long text cannot be corrected through the whole-field panel.
-    if field.slice.is_some() {
-        log::info!("[gloss] as-you-type: the panel does not open for part of a long text");
-        return;
-    }
     log::info!("[gloss] as-you-type: badge click dispatched reason=badge-click");
     if !send(Event::CardIntent(CardIntent::SeeMore)) {
         crate::check::open_field(app, field);
@@ -6522,6 +6596,20 @@ pub fn invalidate_model_cache() {
     send(Event::CheckReset { generation });
 }
 
+/// A successful writing-model or provider-key write (`writing_context_changed`
+/// in `commands.rs`): like [`invalidate_model_cache`], plus the provider
+/// pause is lifted, because it belonged to the old key or model. Generic
+/// invalidation (privacy boundaries, disabled programs) keeps its pause.
+pub fn invalidate_model_cache_for_writing_context() {
+    let generation = {
+        let mut model = lock(&MODEL);
+        model.invalidate();
+        model.clear_provider_pause();
+        model.generation()
+    };
+    send(Event::CheckReset { generation });
+}
+
 /// The proofread client checks this immediately before its HTTP request so a
 /// queued or manually opened proofread cannot bypass the scheduler pause.
 pub fn provider_pause_retry_at_ms() -> Option<u64> {
@@ -6537,25 +6625,49 @@ pub fn provider_pause_retry_at_ms() -> Option<u64> {
     }
 }
 
+/// The context fence a proofread request carries while it is out: the model
+/// generation and the provider-pause clear epoch. Either changes when the
+/// writing key or model changes (`invalidate_model_cache_for_writing_context`),
+/// and the epoch also changes when the person presses "Try again".
+pub fn provider_pause_fence() -> (u64, u64) {
+    let model = lock(&MODEL);
+    (model.generation(), model.provider_pause_epoch())
+}
+
 /// Record a provider pause learned by any proofread path and refresh an open
-/// card or compact window. The server-provided timestamp is safe; no provider
-/// response body crosses this boundary.
-pub fn note_provider_pause(retry_at_ms: u64, fallback_configured: Option<bool>) -> u64 {
+/// card or compact window, unless the context fence has moved since the
+/// request left (a late pause answer from the old key or model is dropped).
+/// The server-provided timestamp is safe; no provider response body crosses
+/// this boundary. Returns the pause deadline in unix ms, or None when fenced.
+pub fn note_provider_pause_at_fence(
+    retry_at_ms: u64,
+    fallback_configured: Option<bool>,
+    fence: (u64, u64),
+) -> Option<u64> {
     let (_, suggested_deadline) = clamp_provider_deadline(retry_at_ms, Instant::now());
     let deadline = {
         let mut model = lock(&MODEL);
+        if (model.generation(), model.provider_pause_epoch()) != fence {
+            return None;
+        }
         model.pause_provider_until(suggested_deadline);
         model.provider_pause_until().unwrap_or(suggested_deadline)
     };
     let until_ms = unix_deadline_for_monotonic(deadline);
     send(Event::ProviderPauseChanged { fallback_configured });
-    until_ms
+    Some(until_ms)
 }
 
 /// "Try again" on a lasting problem: forget it and check the field again.
 /// "Check with AI" does the same with `release`, for a text that waited.
+/// A provider pause is lifted first, so the retry that follows is a real
+/// request; the automatic-send limit is untouched (a deliberate retry is
+/// already exempt there, as before).
 pub fn retry_after_problem(release: bool) {
     crate::problem::clear();
+    if !release {
+        lock(&MODEL).clear_provider_pause();
+    }
     send(Event::RetryCheck { release });
 }
 
@@ -8051,7 +8163,7 @@ mod reader_key_window_tests {
         assert_eq!(model["open"], model["items"][1]["id"]);
         assert_eq!(model["items"][1]["original"], "have");
         assert_eq!(fix.reader.compact_words, Some((18, 32)), "the window keeps off the whole sentence");
-        assert!(!fix.reader.compact_model(None).contains("\"open\""), "an update never moves the reader");
+        assert!(!fix.reader.compact_model(None, None).contains("\"open\""), "an update never moves the reader");
 
         assert!(fix.reader.preview_highlights().is_empty());
         fix.reader.preview_sentence(1);
@@ -8161,6 +8273,23 @@ mod reader_key_window_tests {
         fix
     }
 
+    #[test]
+    fn a_live_sentence_change_is_reported_without_a_write_or_copy() {
+        let mut fix = two_sentence_session();
+        fix.reader.test_placement = Some(CompactPlacement {
+            badge: (10.0, 10.0, 64.0, 40.0),
+            caret: (10.0, 60.0, 400.0, 15.0),
+            screen: (0.0, 0.0, 1440.0, 900.0),
+        });
+        fix.stub.seed_fake_text("She goes to school. I seen it.");
+        fix.reader.handle(Event::CardIntent(CardIntent::Accept { token: 0, replacement: Some("went".into()) }));
+        assert!(fix.stub.fake_writes().is_empty());
+        let view: serde_json::Value =
+            serde_json::from_str(fix.reader.test_compact_view.as_deref().expect("a visible explanation")).unwrap();
+        assert_eq!(view["writeRefusal"], "changed");
+        assert!(view["failed"].is_null());
+    }
+
     /// Accept on the hover card routes through `Event::CardIntent`, writes only
     /// the mock field, clears the accepted sentence and leaves the other
     /// sentence's semantic red underline and the badge count intact.
@@ -8184,6 +8313,39 @@ mod reader_key_window_tests {
         assert_eq!(fix.reader.test_badge_fixes, Some(1), "the badge counts the remaining sentence");
         assert_eq!(fix.reader.cards.open_token(), None, "the card closed cleanly");
         assert_eq!(fix.reader.last_card_hide, Some("accept-dismiss-applied"), "the applied reason is recorded");
+    }
+
+    /// Accept changes one sentence in a long field and leaves both distant
+    /// sections intact.
+    #[test]
+    fn accepting_a_fix_inside_a_long_text_slice_keeps_surrounding_text() {
+        let mut fix = two_sentence_session();
+        let local = fix.reader.field.as_ref().expect("the session has a field").value.clone();
+        let prefix = "The opening section remains unchanged. ".repeat(800);
+        let suffix = "\nThe ending section remains unchanged.";
+        let offset = crate::text::utf16_len(&prefix);
+        assert!(prefix.chars().count() > 20_000);
+
+        let full = format!("{prefix}{local}{suffix}");
+        fix.stub.seed_fake_text(&full);
+        let field = fix.reader.field.as_mut().expect("the session has a field");
+        field.slice = Some(offset);
+        *lock(&LAST_FIELD) = Some(field.clone());
+
+        assert!(fix.reader.accept_card(0, None), "the long-text sentence fix should be verified");
+
+        let expected = format!("{prefix}She went to school. I seen it.{suffix}");
+        assert_eq!(fix.stub.fake_writes(), vec![expected.clone()]);
+        assert_eq!(fix.reader.field.as_ref().unwrap().value, "She went to school. I seen it.");
+        assert_eq!(fix.reader.field.as_ref().unwrap().slice, Some(offset));
+
+        let mut restored = fix.reader.field.clone().expect("the slice is retained");
+        restored.value = local.clone();
+        fix.reader.test_focus_queue.push_back(Focus::Field(restored));
+        assert!(fix.reader.undo_decision(), "Undo should use the same captured slice coordinates");
+        assert_eq!(fix.stub.fake_writes(), vec![expected, full]);
+        assert_eq!(fix.reader.field.as_ref().unwrap().value, local);
+        assert_eq!(fix.reader.field.as_ref().unwrap().slice, Some(offset));
     }
 
     /// Dismiss on the hover card routes through `Event::CardIntent`, never
@@ -8724,6 +8886,37 @@ mod reader_key_window_tests {
         assert_eq!(fix.reader.field.as_ref().map(|field| field.token), Some(7));
         assert_eq!(fix.reader.last_compact_hide, None);
         assert_eq!(lock(&MODEL).generation(), fix.generation);
+    }
+
+    #[test]
+    fn a_local_check_due_under_our_key_resumes_for_the_same_text() {
+        let mut fix = Fixture::open_compact_session();
+        let field = fix.reader.field.clone().expect("the source is retained");
+        let start = Instant::now();
+        with_watcher(|watcher| {
+            *watcher = Watcher::default();
+            watcher.focus(Some((field.value.clone(), field.token)), start);
+        });
+        fix.reader.test_own_key = Some(true);
+        run_timers(&mut fix, &field, start, Duration::from_millis(300));
+        assert!(fix.reader.test_local_requests.is_empty(), "the source isn't read under the gloss window");
+        fix.reader.test_own_key = Some(false);
+        run_timers(&mut fix, &field, start + Duration::from_millis(300), Duration::from_secs(1));
+        assert_eq!(fix.reader.test_local_requests.len(), 1, "the same text is checked without another edit");
+    }
+
+    #[test]
+    fn a_screen_lock_keeps_only_the_local_dismissal_keys() {
+        let mut fix = Fixture::open_compact_session();
+        let raw = fix.reader.field.as_ref().expect("source field").value.clone();
+        let suggestion = fix.reader.suggestions[0].clone();
+        assert!(fix.reader.dismiss_card(0));
+        assert!(fix.reader.dismissals.is_dismissed(&raw, &suggestion));
+        fix.reader.security_transition(true);
+        assert!(fix.reader.field.is_none());
+        assert!(fix.reader.suggestions.is_empty());
+        assert_ne!(lock(&MODEL).generation(), fix.generation);
+        assert!(fix.reader.dismissals.keep(&raw, vec![suggestion]).is_empty());
     }
 
     /// The warmup contract on the production probe path: a saved A for
@@ -9424,7 +9617,7 @@ mod reader_key_window_tests {
         let field = clicked_field(&fix);
         enter_field(&mut fix, &field, Duration::from_millis(300));
         let window = |fix: &Fixture| -> serde_json::Value {
-            serde_json::from_str(&fix.reader.compact_model(None)).expect("the window model is JSON")
+            serde_json::from_str(&fix.reader.compact_model(None, None)).expect("the window model is JSON")
         };
         // Findings are there, the whole answer of AI is not.
         answer_check(&mut fix, &field, 1, true, true);
@@ -9740,7 +9933,7 @@ mod reader_key_window_tests {
             loop_turn(&mut fix, at);
             assert_eq!(fix.reader.test_local_requests.len(), 1 + missed, "sent again");
         }
-        assert_eq!(crate::problem::json()["kind"], "check_failed");
+        assert_eq!(crate::problem::json()["kind"], "local_failed");
         assert_eq!(fix.reader.test_badge_fixes, Some(0), "the badge stands for the problem");
 
         // The page is back: it confirms, and the problem is over.
@@ -10475,6 +10668,39 @@ mod reader_key_window_tests {
         assert!(events::take_local_press().is_none());
         fix.reader.source_pressed(Some(100), Instant::now());
         assert!(!fix.reader.compact_open, "a fresh source press still closes it");
+    }
+
+    #[test]
+    fn badge_click_keeps_a_long_field_slice_on_the_compact_open_path() {
+        let source = include_str!("runtime.rs");
+        let start = source.find("pub fn badge_click(").expect("badge click entry point");
+        let rest = &source[start..];
+        let end = rest.find("\n/// Card intents from the card/compact webviews").expect("next entry point");
+        let body = &rest[..end];
+        assert!(!body.contains("field.slice.is_some()"), "badge click must not drop a long field slice");
+        assert!(body.contains("CardIntent::SeeMore"), "badge click must dispatch the compact open intent");
+    }
+
+    /// A sentence in a long field slice can still open the compact card.
+    #[test]
+    fn compact_card_opens_for_a_long_text_slice() {
+        let mut fix = Fixture::session(false);
+        let token = {
+            let field = fix.reader.field.as_mut().expect("the session has a field");
+            field.slice = Some(24_000);
+            field.token
+        };
+        *lock(&LAST_FIELD) = fix.reader.field.clone();
+        fix.reader.test_placement = Some(CompactPlacement {
+            badge: (10.0, 10.0, 64.0, 40.0),
+            caret: (10.0, 60.0, 400.0, 15.0),
+            screen: (0.0, 0.0, 1440.0, 900.0),
+        });
+
+        fix.reader.card_intent(CardIntent::SeeMore);
+
+        assert!(fix.reader.compact_open);
+        assert_eq!(fix.reader.compact_source_token, Some(token));
     }
 
     /// Compact already open, source still front, no key window: a captured

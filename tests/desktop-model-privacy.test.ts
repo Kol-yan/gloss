@@ -2,8 +2,8 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 // Source-wiring regression: every hard privacy boundary in the Mac reader
-// must erase the shared sentence cache (ModelSchedule::invalidate) and the
-// runtime dismissals, and a lost field must not keep textual suggestions.
+// must erase the shared sentence cache (ModelSchedule::invalidate), and a
+// lost field must drop textual suggestions. Locks can retain dismissal keys.
 // Robust function-body extraction (brace matching), no line numbers.
 
 const RUNTIME = "desktop/src-tauri/src/auto_check/runtime.rs";
@@ -55,16 +55,22 @@ describe("hard privacy boundaries erase the shared model memory", () => {
     expect(missing.indexOf("preserve_missing_focus")).toBeLessThan(missing.indexOf("clear_current_field(CompactHideReason::FocusLost)"));
   });
 
-  it("switched-off app (forget_app) invalidates and resets dismissals", () => {
+  it("explicit forget resets dismissals and clears the app", () => {
     const body = fnBody(runtime, "forget_app");
-    expect(body).toContain("invalidate()");
+    expect(body).toContain("self.clear_app(reason)");
     expect(body).toContain("Dismissals::default()");
   });
 
-  it("lock/secure surface (security_clear) invalidates and resets dismissals", () => {
+  it("lock or a secure surface clears text and fences late replies while retaining dismissal keys", () => {
     const body = fnBody(runtime, "security_clear");
-    expect(body).toContain("invalidate()");
-    expect(body).toContain("Dismissals::default()");
+    expect(body).toContain("self.clear_app(CompactHideReason::Privacy)");
+    expect(body).toContain("self.last_decision = None");
+    expect(body).not.toContain("self.forget_app(");
+    expect(body).not.toContain("Dismissals::default()");
+    const clear = fnBody(runtime, "clear_app");
+    expect(clear).toContain("self.clear_current_field(reason)");
+    expect(clear).toContain("invalidate()");
+    expect(clear).toContain("emit_check_reset");
   });
 
   it("AX field changes and detaches retire grants without inferring human input from the caret", () => {

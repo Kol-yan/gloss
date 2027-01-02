@@ -17,6 +17,9 @@ export type LiveSession = {
 
 export type LiveStarter = (options: {
   recordingId: string;
+  // The practice exercise being answered, when this stream is a practice
+  // answer rather than ordinary dictation.
+  practiceAttemptId?: string;
   onPartial: (text: string) => void;
   signal: AbortSignal;
 }) => Promise<LiveStartResult>;
@@ -47,7 +50,7 @@ function toPcm(samples: Float32Array): Uint8Array {
   return new Uint8Array(out.buffer);
 }
 
-export const startLiveStream: LiveStarter = async ({ recordingId, onPartial, signal }) => {
+export const startLiveStream: LiveStarter = async ({ recordingId, practiceAttemptId, onPartial, signal }) => {
   if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia || typeof AudioContext === "undefined") {
     return { ok: false, reason: "fallback" };
   }
@@ -55,7 +58,12 @@ export const startLiveStream: LiveStarter = async ({ recordingId, onPartial, sig
   const started = await call("/api/speech/stream", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ recordingId, audioEncoding: "PCM_16KHZ", maxDurationSeconds: MAX_SECONDS }),
+    body: JSON.stringify({
+      recordingId,
+      audioEncoding: "PCM_16KHZ",
+      maxDurationSeconds: MAX_SECONDS,
+      ...(practiceAttemptId ? { practiceAttemptId } : {}),
+    }),
     signal,
   }).catch(() => null);
   if (!started || started.status !== 201 || typeof started.body?.sessionId !== "string") return { ok: false, reason: "fallback" };

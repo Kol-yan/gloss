@@ -9,10 +9,12 @@
 //! elsewhere in the field.
 
 use std::collections::{HashSet, VecDeque};
+use std::hash::{BuildHasher, RandomState};
+use std::sync::LazyLock;
 
 use crate::api::Suggestion;
 
-use super::ai_schedule::{sentence_hash, split_sentences};
+use super::ai_schedule::split_sentences;
 use super::write_back::shift_range;
 
 /// The most dismissals remembered for one run of gloss; the oldest go first.
@@ -61,7 +63,8 @@ impl Dismissals {
             .map(|(sentence, start, _)| (sentence, start))
             .unwrap_or_default();
         let offset = suggestion.start - sentence_start.min(suggestion.start);
-        Some(sentence_hash(&format!("{sentence}\u{0}{offset}\u{0}{covered}\u{0}{}", suggestion.replacement)))
+        static KEYS: LazyLock<RandomState> = LazyLock::new(RandomState::new);
+        Some(KEYS.hash_one((sentence, offset, covered, &suggestion.replacement)))
     }
 
     /// Remembers that the person dismissed `suggestion` in `text`.

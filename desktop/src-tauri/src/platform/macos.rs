@@ -505,9 +505,8 @@ unsafe fn ownership_ancestry_owned(element: &CFRetained<AXUIElement>) -> bool {
     writing_guard::ancestry_owned(element.clone(), &mut parent, &mut meta)
 }
 
-/// Check the fallback candidates of a wrapper without any value probe. A
-/// candidate set over the cap, or one whose child metadata cannot be read, is
-/// `Unverified`; both deny rather than read an unexamined child.
+/// Check the fallback candidates of a wrapper without probing their values.
+/// If a child cannot be examined, do not read the wrapper's text.
 unsafe fn ownership_children_block(element: &CFRetained<AXUIElement>) -> writing_guard::CandidateVerdict {
     // SAFETY: children and class metadata are read on retained elements; a
     // missing class list is ordinary outside browser content.
@@ -860,17 +859,17 @@ impl Platform for MacPlatform {
 
     /// Range write for one accepted sentence fix (design 3.5): the card
     /// replaces only the shortest changed span, so neighbouring formatting
-    /// stays and undo reverts exactly this fix. Refuses sliced long-text
-    /// reads, like the whole-field path.
+    /// stays and undo reverts exactly this fix. The range writer supplies
+    /// absolute field coordinates, including for a checked slice.
     fn select_field_range(&self, field: &TextField, start: usize, length: usize) -> bool {
-        if field.slice.is_some() || extension_owns_pid(field_pid_for(field.token)) || !text_access_allowed_now() {
+        if extension_owns_pid(field_pid_for(field.token)) || !text_access_allowed_now() {
             return false;
         }
         select_range(field.token, start, length)
     }
 
     fn replace_field_selection(&self, field: &TextField, text: &str) -> bool {
-        if field.slice.is_some() || extension_owns_pid(field_pid_for(field.token)) || !text_access_allowed_now() {
+        if extension_owns_pid(field_pid_for(field.token)) || !text_access_allowed_now() {
             return false;
         }
         replace_selection(field.token, text)
@@ -2807,6 +2806,48 @@ mod tests {
     }
 
     #[test]
+    fn long_text_slice_timing_reports_cursor_and_visible_windows() {
+        use std::time::Instant;
+        use text_geometry::{READ_LIMIT, slice_bounds, utf16_slice, whole_part};
+
+        let text = "Yesterday everybody discussed recommendations. ".repeat(1_500);
+        let total = text.encode_utf16().count();
+        assert!(total > READ_LIMIT);
+        let cases = [("cursor", 30_000, 1), ("visible", 29_500, 1_200)];
+
+        for (name, start, length) in cases {
+            let mut samples = Vec::with_capacity(40);
+            for _ in 0..40 {
+                let began = Instant::now();
+                let (from, to) = slice_bounds(start, length, total);
+                let (cut, cut_from) = utf16_slice(&text, from, to).expect("long-text slice");
+                let (part, _) = whole_part(&cut, cut_from, to < total, to.saturating_sub(start + length));
+                std::hint::black_box(part);
+                samples.push(began.elapsed().as_micros());
+            }
+            samples.sort_unstable();
+            let p50 = samples[samples.len() / 2];
+            let p95 = samples[(samples.len() * 95).div_ceil(100) - 1];
+            eprintln!(
+                "m2-long-text-slice mode={name} total_utf16={total} visible_utf16={length} p50_us={p50} p95_us={p95} max_us={}",
+                samples[samples.len() - 1]
+            );
+        }
+    }
+
+    #[test]
+    fn sentence_range_writes_allow_long_field_slices_but_whole_write_stays_guarded() {
+        let source = include_str!("macos.rs");
+        let select = fn_body(source, "fn select_field_range(");
+        let replace = fn_body(source, "fn replace_field_selection(");
+        let whole = fn_body(source, "unsafe fn write_field(");
+
+        assert!(!select.contains("field.slice.is_some()"), "range selection must support a long text slice");
+        assert!(!replace.contains("field.slice.is_some()"), "range replacement must support a long text slice");
+        assert!(whole.contains("field.slice.is_some()"), "whole-field writes must still refuse partial fields");
+    }
+
+    #[test]
     fn a_slice_without_sentences_loses_only_its_cut_words() {
         use text_geometry::whole_part;
         let words = "word ".repeat(600);
@@ -2991,7 +3032,7 @@ mod tests {
         let candidate_scan = guard.find("ownership_children_block").expect("wrapper candidates are checked");
         assert!(root_decision < candidate_scan, "terminal roots skip candidate scanning");
         let children = fn_source(source, "unsafe fn ownership_children_block");
-        assert!(children.contains("candidates_verdict"), "the bounded candidate policy is shared");
+        assert!(children.contains("candidates_verdict"), "the candidate policy is shared");
         assert!(children.contains("dom_class_list"), "candidate ownership comes from class metadata");
         assert!(children.contains("ownership_ancestry_owned"), "a nested marker is found by bounded ancestry");
         assert!(!children.contains("AXValue"), "no candidate value is probed before the marker check");

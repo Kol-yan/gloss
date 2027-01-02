@@ -160,7 +160,10 @@ function rowWidth(): number {
   if (!status.hidden) {
     const action = statusAction.hidden ? 0 : statusAction.scrollWidth + PILL.rowGap;
     const why = statusWhy.hidden ? 0 : statusWhy.scrollWidth + PILL.rowGap;
-    return PILL.rowLead + PILL.statusDot + status.scrollWidth + action + why + PILL.noteSlack + PILL.rowTrail;
+    // A recoverable error keeps Cancel in the row itself, so its measured
+    // width is part of the row from the start and nothing is covered.
+    const flow = actions.classList.contains("in-flow") ? actions.scrollWidth + PILL.rowGap : 0;
+    return PILL.rowLead + PILL.statusDot + status.scrollWidth + action + why + flow + PILL.noteSlack + PILL.rowTrail;
   }
   if (recordingMeta.hidden) return PILL.minWidth;
   let width = PILL.rowLead + timerWidth() + PILL.rowGap + PILL.meter + PILL.rowTrail;
@@ -171,6 +174,9 @@ function rowWidth(): number {
 
 /** Row width with the hover buttons over its right end, or 0 without them. */
 function hoverWidth(): number {
+  // In-flow actions are already measured into the row; widening for them
+  // again on hover would only push the row against the pill's edge.
+  if (actions.classList.contains("in-flow")) return 0;
   if (!actionsShown()) return 0;
   // The timer, or the start of a note, stays readable left of the buttons;
   // the buttons' own left padding is the gap.
@@ -253,6 +259,7 @@ function render(state: IslandState) {
   statusActionKind = null;
   statusAction.hidden = true;
   statusWhy.hidden = true;
+  actions.classList.remove("in-flow");
   delete status.dataset.severity;
   // The microphone is already open while the stream connects, so the pill
   // looks the same from the key press on. After the key is released the row
@@ -319,17 +326,25 @@ function render(state: IslandState) {
       delay = 4000;
       break;
     case "error": {
-      // Nothing dictated is ever lost: the words stay visible, the plain
-      // reason goes underneath, in the row next to the app icon.
+      // The words stay visible and the plain reason goes underneath, in the
+      // row next to the app icon. When the native side retained the audio,
+      // the pill stays open: Try again and Cancel are the person's way out,
+      // with no automatic dismissal.
       const detail = (state.errorDetail ?? "").trim();
       const reason = detail.length > 0 ? detail : state.text;
-      const presentation = pillStatus(reason);
+      const recoverable = state.recoverable === true;
+      const presentation = pillStatus(reason, recoverable);
       if (state.text.trim().length > 0 && detail.length > 0) {
         setText(transcript, state.text);
         transcript.hidden = false;
       }
       showStatus(presentation.line, presentation.page);
-      delay = 8000;
+      if (recoverable) {
+        // The pill stays open until the person chooses, so Cancel takes its
+        // own place in the row instead of covering Try again and "?" on hover.
+        actions.classList.add("in-flow");
+        cancel.hidden = false;
+      } else delay = 8000;
       break;
     }
     case "cancelled":

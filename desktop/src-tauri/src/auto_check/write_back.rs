@@ -315,6 +315,49 @@ pub fn write(access: &mut dyn FieldAccess, request: &Request) -> Outcome {
         Err(refusal) => return Outcome::Refused(refusal),
     };
 
+    write_plan(access, current, plan)
+}
+
+/// Writes a checked slice at its captured field offset. Planning uses the
+/// slice's raw coordinates; the app writes and reads back the whole field.
+/// The outcome returns to slice coordinates for the current marks and Undo.
+pub fn write_slice(access: &mut dyn FieldAccess, request: &Request, offset: usize) -> Outcome {
+    let Some(current) = access.read() else { return Outcome::Refused(Refusal::FieldGone) };
+    let length = utf16_len(&request.checked);
+    let Some(end) = offset.checked_add(length) else { return Outcome::Refused(Refusal::FieldGone) };
+    if string_at(&current, offset, end).as_deref() != Some(request.checked.as_str()) {
+        return Outcome::Refused(Refusal::SentenceChanged);
+    }
+    let mut plan = match plan(request, &request.checked) {
+        Ok(plan) => plan,
+        Err(refusal) => return Outcome::Refused(refusal),
+    };
+    for span in plan.pieces.iter_mut().chain(plan.merged.iter_mut()) {
+        span.start += offset;
+        span.end += offset;
+    }
+    let outside = utf16_len(&current) - length;
+    match write_plan(access, current, plan) {
+        Outcome::Written { route, text, mut spans, selection } => {
+            let new_length = utf16_len(&text) - outside;
+            let Some(local) = string_at(&text, offset, offset + new_length) else {
+                return Outcome::Refused(Refusal::Unverified);
+            };
+            for span in &mut spans {
+                span.start -= offset;
+                span.end -= offset;
+            }
+            let selection = selection.and_then(|(start, length)| {
+                let start = start.checked_sub(offset)?;
+                (start.checked_add(length)? <= new_length).then_some((start, length))
+            });
+            Outcome::Written { route, text: local, spans, selection }
+        }
+        refused => refused,
+    }
+}
+
+fn write_plan(access: &mut dyn FieldAccess, current: String, plan: Plan) -> Outcome {
     if plan.pieces.is_empty() {
         return Outcome::Written {
             route: Route::Accessibility,
@@ -701,6 +744,31 @@ mod tests {
         }
         assert_eq!(field.text(), expected);
         assert!(calls_include(&field, "settle"));
+    }
+
+    #[test]
+    fn a_slice_verifies_full_readback_when_the_accessibility_write_is_ignored() {
+        let local = "She typed an extra X";
+        let prefix = "A longer text with an emoji \u{1f642}. ".repeat(700);
+        let suffix = " Beyond this slice.";
+        let offset = utf16_len(&prefix);
+        assert!(offset > 20_000);
+        let full = format!("{prefix}{local}{suffix}");
+        let mut field = FakeField::new(&full);
+        field.replace = ReplaceMode::ReportSuccessNoop;
+        let length = utf16_len(local);
+        let request = Request {
+            checked: local.into(),
+            sentence: (0, length),
+            fixes: vec![Fix { start: length - 1, end: length, replacement: String::new() }],
+        };
+        let outcome = write_slice(&mut field, &request, offset);
+        let Outcome::Written { route, text, .. } = outcome else { panic!("expected a verified write: {outcome:?}") };
+        assert_eq!(route, Route::Clipboard);
+        assert_eq!(text, "She typed an extra ");
+        assert_eq!(field.text(), format!("{prefix}{text}{suffix}"));
+        assert!(calls_include(&field, "paste"));
+        assert_eq!(write_slice(&mut field, &request, offset), Outcome::Refused(Refusal::SentenceChanged));
     }
 
     #[test]

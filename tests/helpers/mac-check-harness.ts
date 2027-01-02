@@ -4,7 +4,7 @@ import { LOCAL_CHECK_EVENT, startAutomaticCheck, type AutomaticCheckDeps, type C
 // The real entry of the Mac check on a clock the test moves by hand. AI answers
 // after `answerMs` on that clock, so a test sees every state in between.
 
-export type AskedCheck = { sentences: string[]; memoryOnly?: boolean; text: string; at: number };
+export type AskedCheck = { sentences: string[]; memoryOnly?: boolean; reason?: string; text: string; at: number };
 export type ShownCheck = {
   at: number; text: string; pending: boolean; aiWaits: boolean; notChecked: string | null; suggestions: Suggestion[];
 };

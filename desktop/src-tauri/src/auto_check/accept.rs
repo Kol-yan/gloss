@@ -113,11 +113,12 @@ pub fn undo_request(before: &str, after: &str) -> Option<PendingAccept> {
 pub struct LiveField<'a> {
     platform: &'a dyn Platform,
     field: TextField,
+    allow_clipboard_fallback: bool,
 }
 
 impl<'a> LiveField<'a> {
-    pub fn new(platform: &'a dyn Platform, field: &TextField) -> Self {
-        Self { platform, field: field.clone() }
+    pub fn new(platform: &'a dyn Platform, field: &TextField, allow_clipboard_fallback: bool) -> Self {
+        Self { platform, field: field.clone(), allow_clipboard_fallback }
     }
 }
 
@@ -159,7 +160,9 @@ impl FieldAccess for LiveField<'_> {
     fn paste(&mut self, text: &str) -> bool {
         // The selection was just set and read back, so the paste replaces
         // exactly the refused span; the clipboard is restored afterwards.
-        if !self.platform.writing_target_allowed(&self.field) {
+        // Manual checks must never use this global keystroke route: the panel
+        // can be open while a different app owns the foreground focus.
+        if !self.allow_clipboard_fallback || !self.platform.writing_target_allowed(&self.field) {
             return false;
         }
         crate::selection::insert(self.platform, text).is_ok()
@@ -194,9 +197,29 @@ pub fn preimage(text: &str, spans: &[write_back::Span]) -> String {
 /// Marks the program write as gloss's own (never learned as typing) and
 /// runs `pending` against the live field.
 pub fn apply(platform: &dyn Platform, field: &TextField, pending: &PendingAccept) -> Applied {
+    apply_with_clipboard_fallback(platform, field, pending, true)
+}
+
+/// Applies a manual selection through Accessibility and readback only.
+/// Its clipboard fallback would send a global keystroke to whichever app is
+/// foreground, which may no longer be the field captured by the shortcut.
+pub fn apply_manual_selection(platform: &dyn Platform, field: &TextField, pending: &PendingAccept) -> Applied {
+    apply_with_clipboard_fallback(platform, field, pending, false)
+}
+
+fn apply_with_clipboard_fallback(
+    platform: &dyn Platform,
+    field: &TextField,
+    pending: &PendingAccept,
+    allow_clipboard_fallback: bool,
+) -> Applied {
     crate::writing::suppress_program_write(field.token);
-    let mut live = LiveField::new(platform, field);
-    match write_back::write(&mut live, &pending.request) {
+    let mut live = LiveField::new(platform, field, allow_clipboard_fallback);
+    let outcome = match field.slice {
+        Some(offset) => write_back::write_slice(&mut live, &pending.request, offset),
+        None => write_back::write(&mut live, &pending.request),
+    };
+    match outcome {
         Outcome::Written { text, spans, .. } => {
             let before = preimage(&text, &spans);
             Applied::Written { text, before, replacements: pending.replacements.clone() }

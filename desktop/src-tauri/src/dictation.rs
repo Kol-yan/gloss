@@ -4,7 +4,7 @@
 mod runtime;
 #[path = "dictation/trace.rs"]
 mod trace;
-use runtime::StreamSink;
+use runtime::{AudioInput, RecordingInput, ReplayInput, RuntimeOutcome, StreamSink};
 use trace::{DictationTrace, api_error_class, audio_error_class, delivery_line, key_line};
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -14,8 +14,8 @@ use std::time::{Duration, Instant};
 
 use tauri::{AppHandle, Manager};
 
-use crate::api::{self, ApiError, Session, SpeechStreamSession};
-use crate::audio::{AudioError, AudioStopHandle, StreamingRecorder};
+use crate::api::{self, ApiError, Session, SpeechRoute, SpeechStreamSession};
+use crate::audio::{AudioError, AudioStopHandle, StreamRead, StreamingRecorder, VoiceActivity};
 use crate::dictation_state::{DictationMachine, DictationStatus, Effect, Phase, TAP_THRESHOLD};
 use crate::island::{IslandAnchor, IslandMode, IslandPhase, IslandState};
 use crate::microphone_gate::{self, Answer, Start};
@@ -24,10 +24,7 @@ use crate::state::{self, AppState, lock};
 use crate::tray::{self, Activity};
 use crate::wav;
 
-// A BYOK workspace can use the legacy recognize-after-stop path, whose server
-// request accepts at most one minute of audio. Never record more and truncate.
-const BATCH_DICTATION_LIMIT: Duration = Duration::from_secs(60);
-const SILENCE: f32 = 0.002;
+const SILENCE_PCM: u16 = 66;
 
 #[derive(Default)]
 pub struct DictationSession {
@@ -37,7 +34,19 @@ pub struct DictationSession {
     transport: Option<(u64, Arc<HttpStreamTransport>)>,
     delivery_target: Option<(u64, Option<DeliveryTarget>)>,
     early_audio: Option<EarlyAudio>,
+    voice: Option<VoiceActivity>,
     trace: Option<(u64, Arc<DictationTrace>)>,
+    saved_take: Option<SavedTake>,
+}
+
+/// A failed take stays in Mac process memory. Replaying the existing pill
+/// never reopens the microphone or captures a new destination.
+struct SavedTake {
+    ui: IslandState,
+    target: Option<DeliveryTarget>,
+    into_first_run: bool,
+    samples: Vec<i16>,
+    origin: String,
 }
 
 /// The microphone opened at key down, before the hold threshold and before
@@ -48,6 +57,7 @@ struct EarlyAudio {
     pressed: Instant,
     cancel: Arc<AtomicBool>,
     opened: mpsc::Receiver<Result<StreamingRecorder, AudioError>>,
+    voice: VoiceActivity,
 }
 
 impl EarlyAudio {
@@ -55,12 +65,18 @@ impl EarlyAudio {
         let cancel = Arc::new(AtomicBool::new(false));
         let (sender, opened) = mpsc::sync_channel(1);
         let opening_cancel = cancel.clone();
+        let voice = VoiceActivity::new(generation);
+        let capture_voice = voice.clone();
         thread::spawn(move || {
             // A recorder sent after the receiver is gone is dropped here,
             // and its Drop stops the device.
-            let _ = sender.send(StreamingRecorder::start_cancellable(limit, &opening_cancel));
+            let _ = sender.send(StreamingRecorder::start_cancellable_with_voice_activity(
+                limit,
+                &opening_cancel,
+                capture_voice,
+            ));
         });
-        Self { generation, pressed, cancel, opened }
+        Self { generation, pressed, cancel, opened, voice }
     }
 
     /// Stops a microphone nobody will read. Call it without the dictation
@@ -86,11 +102,10 @@ impl EarlyAudio {
     }
 }
 
-/// The longest take the early microphone may record; the stream and the
-/// after-stop path enforce their own, shorter limits on the samples.
+/// Both speech paths honor the maximum chosen for the microphone.
 fn early_audio_limit(state: &AppState) -> Duration {
     let configured = u64::from(state.settings().dictation_max_duration_minutes) * 60;
-    Duration::from_secs(configured.clamp(BATCH_DICTATION_LIMIT.as_secs(), 30 * 60))
+    Duration::from_secs(configured)
 }
 
 fn early_audio_wanted(phase: Phase, generation: u64) -> bool {
@@ -232,7 +247,7 @@ pub fn on_press_with_chord(app: &AppHandle, modifier_chord: bool) {
             _ => None,
         };
         let stale = generation
-            .filter(|_| allowed)
+            .filter(|_| allowed && session.saved_take.is_none())
             .and_then(|generation| session.early_audio.replace(EarlyAudio::open(generation, pressed, limit)));
         (effect, generation, stale)
     };
@@ -261,9 +276,20 @@ pub fn on_release(app: &AppHandle) {
 }
 
 pub fn on_chord(app: &AppHandle) {
-    let effect = apply_to_machine(&app.state::<AppState>(), "chord", |machine| machine.chord());
+    let state = app.state::<AppState>();
+    let effect = {
+        let mut session = lock(&state.dictation);
+        let generation = session.machine.status(Instant::now()).generation;
+        let early_voice = session.early_audio.as_ref().is_some_and(|audio| audio.voice.detected_for(generation));
+        let active_voice = session.voice.as_ref().is_some_and(|voice| voice.detected_for(generation));
+        // A retry can already be sending a spoken take without a microphone.
+        let replaying = session.machine.is_sending(generation) && session.audio_stop.is_none();
+        let effect = session.machine.chord_after_voice(generation, early_voice || active_voice || replaying);
+        log::info!("{}", key_line("chord", session.machine.phase(), effect));
+        effect
+    };
     perform(app, effect);
-    drop_stale_early_audio(&app.state::<AppState>());
+    drop_stale_early_audio(&state);
 }
 
 /// The tray menu item: starts hands-free recording, or ends it.
@@ -292,6 +318,9 @@ pub fn dismiss_island(app: &AppHandle, recording_id: u64) -> bool {
     let effect = {
         let state = app.state::<AppState>();
         let mut session = lock(&state.dictation);
+        if session.saved_take.as_ref().is_some_and(|take| take.ui.recording_id == recording_id) {
+            session.saved_take = None;
+        }
         if !dismiss_should_cancel(&session.machine, recording_id) { None } else { Some(session.machine.cancel()) }
     };
     if effect.is_some() {
@@ -301,6 +330,45 @@ pub fn dismiss_island(app: &AppHandle, recording_id: u64) -> bool {
         perform(app, effect);
     }
     crate::island::dismiss(app, recording_id)
+}
+
+#[cfg(target_os = "macos")]
+pub fn forget_recording(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let saved = lock(&state.dictation).saved_take.take();
+    if let Some(take) = saved {
+        crate::island::dismiss(app, take.ui.recording_id);
+    }
+    cancel(app);
+}
+
+pub fn retry(app: &AppHandle, recording_id: u64) {
+    let state = app.state::<AppState>();
+    let Some(ui) =
+        crate::island::view(app).filter(|ui| ui.recording_id == recording_id && ui.phase == IslandPhase::Error)
+    else {
+        return;
+    };
+    let effect = {
+        let mut session = lock(&state.dictation);
+        if session.machine.status(Instant::now()).generation != recording_id
+            || !matches!(session.machine.phase(), Phase::Idle)
+        {
+            return;
+        }
+        session.machine.toggle(Instant::now())
+    };
+    if ui.recoverable
+        && let Effect::Start { generation, .. } = effect
+    {
+        // A concurrent dismissal may have removed the take. Retrying a saved
+        // recording never becomes a fresh microphone capture in that case.
+        if !resume_saved_take(app, generation) {
+            lock(&state.dictation).machine.failed_to_start(generation);
+        }
+    } else {
+        perform(app, effect);
+    }
 }
 
 fn set_activity_for_generation(app: &AppHandle, generation: u64, activity: Activity, require_active: bool) {
@@ -353,6 +421,9 @@ fn perform(app: &AppHandle, effect: Effect) {
 
 /// Nothing shows time or "Listening" before macOS allows the microphone.
 fn start(app: &AppHandle, generation: u64) {
+    if resume_saved_take(app, generation) {
+        return;
+    }
     match microphone_gate::start(app.state::<AppState>().platform.microphone()) {
         Start::Record => start_recording(app, generation),
         Start::Refuse => refuse(app, generation),
@@ -422,6 +493,7 @@ fn initial_island(state: &AppState, generation: u64) -> IslandState {
         unedited: false,
         today_words: None,
         error_detail: String::new(),
+        recoverable: false,
     }
 }
 
@@ -446,6 +518,7 @@ fn start_recording(app: &AppHandle, generation: u64) {
         } else {
             session.early_audio.replace(EarlyAudio::open(generation, Instant::now(), limit))
         };
+        session.voice = session.early_audio.as_ref().map(|audio| audio.voice.clone());
         session.cancellation = Some((generation, cancellation.clone()));
         session.delivery_target = None;
         session.audio_stop = None;
@@ -467,6 +540,47 @@ fn start_recording(app: &AppHandle, generation: u64) {
     set_activity_for_generation(app, generation, Activity::Listening, true);
     let app = app.clone();
     thread::spawn(move || start_worker(&app, generation, cancellation, initial));
+}
+
+fn resume_saved_take(app: &AppHandle, generation: u64) -> bool {
+    let state = app.state::<AppState>();
+    let cancellation = Arc::new(AtomicBool::new(false));
+    let trace = Arc::new(DictationTrace::new(generation, Instant::now()));
+    let take = {
+        let mut session = lock(&state.dictation);
+        if !session.machine.is_starting(generation) {
+            return false;
+        }
+        let Some(take) = session.saved_take.take() else { return false };
+        session.machine.started(generation, Instant::now());
+        session.machine.stop();
+        session.delivery_target = Some((generation, take.target.clone()));
+        session.cancellation = Some((generation, cancellation.clone()));
+        session.trace = Some((generation, trace.clone()));
+        take
+    };
+    drop_stale_early_audio(&state);
+    let app = app.clone();
+    thread::spawn(move || {
+        let mut ui = take.ui;
+        ui.recording_id = generation;
+        ui.phase = IslandPhase::Processing;
+        ui.error_detail.clear();
+        ui.recoverable = false;
+        let mut sink = AppStreamSink {
+            app: app.clone(),
+            generation,
+            cancellation: cancellation.clone(),
+            target: take.target,
+            into_first_run: take.into_first_run,
+            ui,
+            trace,
+        };
+        sink.processing();
+        recover_recording(&mut sink, take.samples, take.origin);
+        finish_generation(&app, generation, &cancellation);
+    });
+    true
 }
 
 fn start_worker(app: &AppHandle, generation: u64, cancellation: Arc<AtomicBool>, mut ui: IslandState) {
@@ -541,204 +655,253 @@ fn start_worker(app: &AppHandle, generation: u64, cancellation: Arc<AtomicBool>,
     };
     sink.publish_current();
 
-    let Some(session) = tauri::async_runtime::block_on(state::working_session(&state)) else {
-        trace.failed("no_session");
-        sink.error("Can't reach gloss. Quit it and open it again.");
-        finish_generation(app, generation, &cancellation);
-        return;
-    };
-    if is_start_cancelled(&state, generation, &cancellation) {
-        finish_generation(app, generation, &cancellation);
-        return;
-    }
-
-    let requested_seconds = sink.ui.max_duration_seconds.min(u64::from(u32::MAX)) as u32;
-    let start_result =
-        tauri::async_runtime::block_on(state.client.start_speech_stream(&session, generation, requested_seconds));
-    match start_result {
-        Ok(stream) => {
-            let transport = Arc::new(HttpStreamTransport::new(state.client.clone(), session, stream.clone()));
-            if !store_transport(&state, generation, transport.clone(), &cancellation) {
-                transport.request_cancel();
-                finish_generation(app, generation, &cancellation);
-                return;
-            }
-            trace.step(&format!("stream open, limit {} s", stream.max_duration_seconds()));
-            sink.ui.max_duration_seconds = u64::from(stream.max_duration_seconds());
-            sink.ui.mode = IslandMode::Stream;
-            sink.publish_current();
-            run_stream_recording(app, &state, generation, cancellation.clone(), stream, transport, sink);
-        }
-        Err(ApiError::Server { ref code, .. }) if code == "batch_transcription_required" => {
-            // This explicit server response selects the legacy after-stop path.
-            // It carries no BYOK credential and never falls back to an operator key.
-            trace.step("after-stop mode");
-            sink.ui.mode = IslandMode::AfterStop;
-            sink.ui.max_duration_seconds = BATCH_DICTATION_LIMIT.as_secs();
-            sink.publish_current();
-            run_batch_recording(app, &state, generation, cancellation.clone(), session, sink);
-        }
+    let duration = early_audio_limit(&state);
+    let requested_seconds = duration.as_secs() as u32;
+    let origin = state.origin();
+    let (recorder, started) = match start_capture(app, &state, generation, &cancellation, duration, &mut sink) {
+        Ok(capture) => capture,
         Err(error) => {
-            if is_start_cancelled(&state, generation, &cancellation) {
-                finish_generation(app, generation, &cancellation);
-                return;
-            }
-            trace.failed(&api_error_class(&error));
-            state::forget_session_if_unauthorized(app, &error);
-            sink.error(&state.error_message(&error));
-            finish_generation(app, generation, &cancellation);
-        }
-    }
-}
-
-fn run_stream_recording(
-    app: &AppHandle,
-    state: &AppState,
-    generation: u64,
-    cancellation: Arc<AtomicBool>,
-    stream: SpeechStreamSession,
-    transport: Arc<HttpStreamTransport>,
-    mut sink: AppStreamSink,
-) {
-    if cancellation.load(Ordering::Acquire) {
-        transport.request_cancel();
-        finish_generation(app, generation, &cancellation);
-        return;
-    }
-    let trace = sink.trace.clone();
-    match start_capture(
-        app,
-        state,
-        generation,
-        &cancellation,
-        Duration::from_secs(u64::from(stream.max_duration_seconds())),
-        &mut sink,
-    ) {
-        Ok((recorder, started)) => {
-            runtime::run_stream_session(
-                recorder,
-                transport,
-                &mut sink,
-                cancellation.clone(),
-                stream.max_duration_seconds(),
-                &state.origin(),
-                started,
-                &trace,
-            );
-        }
-        Err(AudioError::Cancelled) => {
-            transport.request_cancel();
-        }
-        Err(error) => {
-            transport.request_cancel();
-            if !cancellation.load(Ordering::Acquire) {
+            if error != AudioError::Cancelled && !cancellation.load(Ordering::Acquire) {
                 sink.trace.failed(audio_error_class(&error));
                 sink.error(&runtime::audio_error_message(&error));
             }
+            finish_generation(app, generation, &cancellation);
+            return;
+        }
+    };
+
+    let mut input = RecordingInput::new(recorder, requested_seconds);
+    let mut failure = None;
+    let mut batch_session = None;
+    if let Some(session) = tauri::async_runtime::block_on(state::working_session(&state)) {
+        if cancellation.load(Ordering::Acquire) {
+            finish_generation(app, generation, &cancellation);
+            return;
+        }
+        match tauri::async_runtime::block_on(state.client.start_speech_stream(&session, generation, requested_seconds))
+        {
+            Ok(stream) => {
+                let result = run_live_attempt(&mut sink, &session, stream, &mut input, started, true);
+                match result {
+                    Ok(()) => {
+                        finish_generation(app, generation, &cancellation);
+                        return;
+                    }
+                    Err(message) => failure = Some(message),
+                }
+            }
+            Err(error) if is_batch_route(&error) => {
+                sink.trace.step("after-stop mode");
+                sink.ui.mode = IslandMode::AfterStop;
+                sink.publish_current();
+                batch_session = Some(session);
+            }
+            Err(error) => {
+                sink.trace.failed(&api_error_class(&error));
+                state::forget_session_if_unauthorized(app, &error);
+                failure = Some(state.error_message(&error));
+            }
+        }
+    } else {
+        sink.trace.failed("no_session");
+        failure = Some("Can't reach gloss. Try again in a moment.".to_owned());
+    }
+
+    // A broken connection leaves the microphone running until the person
+    // finishes. Keep the last words shown by the live provider in the pill.
+    if let Err(error) = drain_capture(&mut input, &mut sink, started)
+        && failure.is_none()
+    {
+        failure = Some(runtime::audio_error_message(&error));
+    }
+    let samples = input.into_samples();
+    if !cancellation.load(Ordering::Acquire) {
+        sink.processing();
+        if let Some(session) = batch_session
+            && failure.is_none()
+        {
+            if let Some(message) = empty_recording_reason(&samples) {
+                sink.error(message);
+                finish_generation(app, generation, &cancellation);
+                return;
+            }
+            failure = try_batch(&mut sink, &session, &samples, SpeechRoute::Primary).err();
+        }
+        if let Some(message) = failure {
+            if samples.is_empty() {
+                sink.error(&message);
+            } else {
+                recover_recording(&mut sink, samples, origin);
+            }
         }
     }
     finish_generation(app, generation, &cancellation);
 }
 
-fn run_batch_recording(
-    app: &AppHandle,
-    state: &AppState,
-    generation: u64,
-    cancellation: Arc<AtomicBool>,
-    session: Session,
-    mut sink: AppStreamSink,
-) {
-    if cancellation.load(Ordering::Acquire) {
-        finish_generation(app, generation, &cancellation);
-        return;
+fn is_batch_route(error: &ApiError) -> bool {
+    matches!(error, ApiError::Server { code, .. } if code == "batch_transcription_required")
+}
+
+fn drain_capture(
+    mut input: &mut RecordingInput<StreamingRecorder>,
+    sink: &mut AppStreamSink,
+    started: Instant,
+) -> Result<(), AudioError> {
+    while !sink.cancellation.load(Ordering::Acquire) {
+        let level = match input.recv_timeout(Duration::from_millis(20))? {
+            StreamRead::Frame(frame) => {
+                sink.trace.first_audio_frame();
+                frame.level
+            }
+            StreamRead::Timeout => 0.0,
+            StreamRead::End(_) => return Ok(()),
+        };
+        sink.audio_level(level, started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64);
     }
-    match start_capture(app, state, generation, &cancellation, BATCH_DICTATION_LIMIT, &mut sink) {
-        Ok((mut recorder, started)) => {
-            let mut samples = Vec::with_capacity(wav::TARGET_RATE as usize * BATCH_DICTATION_LIMIT.as_secs() as usize);
-            let sample_limit = wav::TARGET_RATE as usize * BATCH_DICTATION_LIMIT.as_secs() as usize;
-            loop {
-                if cancellation.load(Ordering::Acquire) {
-                    recorder.stop();
-                    finish_generation(app, generation, &cancellation);
-                    return;
-                }
-                match recorder.recv_timeout(Duration::from_millis(20)) {
-                    Ok(crate::audio::StreamRead::Frame(mut frame)) => {
-                        sink.trace.first_audio_frame();
-                        let remaining = sample_limit.saturating_sub(samples.len());
-                        if remaining == 0 {
-                            recorder.stop();
-                            continue;
-                        }
-                        frame.samples.truncate(remaining);
-                        sink.audio_level(frame.level, started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64);
-                        samples.extend(frame.samples.into_iter().map(|sample| f32::from(sample) / 32768.0));
-                        if samples.len() == sample_limit {
-                            recorder.stop();
-                        }
-                    }
-                    Ok(crate::audio::StreamRead::Timeout) => {
-                        sink.audio_level(0.0, started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64);
-                    }
-                    Ok(crate::audio::StreamRead::End(_)) => break,
-                    Err(AudioError::Cancelled) if cancellation.load(Ordering::Acquire) => {
-                        finish_generation(app, generation, &cancellation);
-                        return;
-                    }
-                    Err(error) => {
-                        sink.trace.failed(audio_error_class(&error));
-                        sink.error(&runtime::audio_error_message(&error));
-                        finish_generation(app, generation, &cancellation);
-                        return;
-                    }
-                }
-            }
-            if cancellation.load(Ordering::Acquire) {
-                finish_generation(app, generation, &cancellation);
-                return;
-            }
-            sink.processing();
-            if wav::seconds(samples.len(), wav::TARGET_RATE) < wav::MIN_SECONDS {
-                sink.trace.failed("too_short");
-                sink.error("Hold the key while you speak, then try again.");
-                finish_generation(app, generation, &cancellation);
-                return;
-            }
-            if wav::peak(&samples) < SILENCE {
-                sink.trace.failed("silence");
-                sink.error("gloss heard only silence. Check the microphone and try again.");
-                finish_generation(app, generation, &cancellation);
-                return;
-            }
-            let audio = wav::encode_pcm16(&samples, wav::TARGET_RATE);
-            let response = tauri::async_runtime::block_on(state.client.dictate(&session, audio));
-            if cancellation.load(Ordering::Acquire) {
-                finish_generation(app, generation, &cancellation);
-                return;
-            }
-            match response {
-                Ok(result) if result.text.trim().is_empty() => {
-                    sink.trace.failed("empty_final");
-                    sink.error("Nothing was recognized. Try again.");
-                }
-                Ok(result) => {
-                    sink.trace.result(&format!("after-stop transcript, {} chars", result.text.chars().count()));
-                    sink.deliver_final(&result.text, &result.counted_words, result.unedited);
-                }
-                Err(error) => {
-                    sink.trace.failed(&api_error_class(&error));
-                    state::forget_session_if_unauthorized(app, &error);
-                    sink.error(&state.error_message(&error));
-                }
-            }
+    input.request_stop();
+    Err(AudioError::Cancelled)
+}
+
+fn empty_recording_reason(samples: &[i16]) -> Option<&'static str> {
+    if wav::seconds(samples.len(), wav::TARGET_RATE) < wav::MIN_SECONDS {
+        return Some("Hold the key while you speak, then try again.");
+    }
+    if samples.iter().all(|sample| sample.unsigned_abs() < SILENCE_PCM) {
+        return Some("gloss heard only silence. Check the microphone and try again.");
+    }
+    None
+}
+
+fn try_batch(sink: &mut AppStreamSink, session: &Session, samples: &[i16], route: SpeechRoute) -> Result<(), String> {
+    let app = sink.app.clone();
+    let state = app.state::<AppState>();
+    let audio = wav::encode_pcm16_samples(samples, wav::TARGET_RATE);
+    let result = tauri::async_runtime::block_on(state.client.dictate(session, audio, route));
+    if sink.cancellation.load(Ordering::Acquire) {
+        return Ok(());
+    }
+    match result {
+        Ok(result) if result.text.trim().is_empty() => Err("Nothing was recognized. Try again.".to_owned()),
+        Ok(result) => {
+            sink.trace.result(&format!("after-stop transcript, {} chars", result.text.chars().count()));
+            sink.deliver_final(&result.text, &result.counted_words, result.unedited);
+            Ok(())
         }
-        Err(AudioError::Cancelled) => {}
         Err(error) => {
-            sink.trace.failed(audio_error_class(&error));
-            sink.error(&runtime::audio_error_message(&error));
+            sink.trace.failed(&api_error_class(&error));
+            state::forget_session_if_unauthorized(&sink.app, &error);
+            Err(state.error_message(&error))
         }
     }
-    finish_generation(app, generation, &cancellation);
+}
+
+fn run_live_attempt(
+    sink: &mut AppStreamSink,
+    session: &Session,
+    stream: SpeechStreamSession,
+    input: impl AudioInput,
+    started: Instant,
+    live_capture: bool,
+) -> Result<(), String> {
+    let app = sink.app.clone();
+    let state = app.state::<AppState>();
+    let duration = stream.max_duration_seconds();
+    let transport = Arc::new(HttpStreamTransport::new(state.client.clone(), session.clone(), stream.clone()));
+    if !store_transport(&state, sink.generation, transport.clone(), &sink.cancellation) {
+        transport.request_cancel();
+        return Ok(());
+    }
+    sink.trace.step(&format!("stream open, limit {duration} s"));
+    let trace = sink.trace.clone();
+    let cancellation = sink.cancellation.clone();
+    let mut attempt = AttemptSink { sink, error: None, live_capture };
+    let outcome = runtime::run_stream_session(
+        input,
+        transport.clone(),
+        &mut attempt,
+        cancellation,
+        duration,
+        &state.origin(),
+        started,
+        &trace,
+    );
+    if outcome == RuntimeOutcome::Failed
+        && let Some(message) = attempt.error
+    {
+        // Vacate the engine's one active stream slot before opening another.
+        let _ = tauri::async_runtime::block_on(state.client.cancel_speech_stream(session, &stream));
+        return Err(message);
+    }
+    Ok(())
+}
+
+fn recover_recording(sink: &mut AppStreamSink, samples: Vec<i16>, origin: String) {
+    let app = sink.app.clone();
+    let state = app.state::<AppState>();
+    let result = if state.origin() == origin {
+        replay_recording(sink, &samples, &origin)
+    } else {
+        Err("The gloss connection changed. Reconnect to retry this recording.".to_owned())
+    };
+    if let Err(message) = result
+        && !sink.cancellation.load(Ordering::Acquire)
+    {
+        sink.ui.recoverable = true;
+        apply_error(&mut sink.ui, &message);
+        let mut session = lock(&state.dictation);
+        if !sink.cancellation.load(Ordering::Acquire) && session.machine.is_sending(sink.generation) {
+            session.saved_take = Some(SavedTake {
+                ui: sink.ui.clone(),
+                target: sink.target.clone(),
+                into_first_run: sink.into_first_run,
+                samples,
+                origin,
+            });
+        } else {
+            return;
+        }
+        drop(session);
+        sink.error(&message);
+    }
+}
+
+fn replay_recording(sink: &mut AppStreamSink, samples: &[i16], origin: &str) -> Result<(), String> {
+    let app = sink.app.clone();
+    let state = app.state::<AppState>();
+    let Some(session) = tauri::async_runtime::block_on(state::working_session(&state)) else {
+        return Err("Can't reach gloss. Try again in a moment.".to_owned());
+    };
+    if crate::settings::origin_string(&session.server) != origin {
+        return Err("The gloss connection changed. Reconnect to retry this recording.".to_owned());
+    }
+    // A successful empty response is treated like an ASR failure. The same
+    // complete PCM is presented to the selected model and then its fallback.
+    let mut failure = String::new();
+    for route in [SpeechRoute::Primary, SpeechRoute::Fallback] {
+        if sink.cancellation.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        let start = tauri::async_runtime::block_on(state.client.start_speech_stream_for_route(
+            &session,
+            sink.generation,
+            sink.ui.max_duration_seconds as u32,
+            route,
+        ));
+        let result = match start {
+            Ok(stream) => run_live_attempt(sink, &session, stream, ReplayInput::new(samples), Instant::now(), false),
+            Err(error) if is_batch_route(&error) => try_batch(sink, &session, samples, route),
+            Err(error) => {
+                sink.trace.failed(&api_error_class(&error));
+                state::forget_session_if_unauthorized(&app, &error);
+                Err(state.error_message(&error))
+            }
+        };
+        match result {
+            Ok(()) => return Ok(()),
+            Err(message) => failure = message,
+        }
+    }
+    Err(failure)
 }
 
 fn start_capture(
@@ -762,7 +925,14 @@ fn start_capture(
             if let Some(stale) = stale {
                 stale.discard();
             }
-            (StreamingRecorder::start_cancellable(limit, cancellation)?, Instant::now())
+            let voice = VoiceActivity::new(generation);
+            {
+                let mut session = lock(&state.dictation);
+                if session.machine.is_starting(generation) {
+                    session.voice = Some(voice.clone());
+                }
+            }
+            (StreamingRecorder::start_cancellable_with_voice_activity(limit, cancellation, voice)?, Instant::now())
         }
     };
     trace_for(state, generation).step("microphone open");
@@ -912,7 +1082,9 @@ fn store_transport(
     cancellation: &AtomicBool,
 ) -> bool {
     let mut session = lock(&state.dictation);
-    if cancellation.load(Ordering::Acquire) || !session.machine.is_starting(generation) {
+    if cancellation.load(Ordering::Acquire)
+        || (!session.machine.is_recording(generation) && !session.machine.is_sending(generation))
+    {
         return false;
     }
     session.transport = Some((generation, transport));
@@ -928,6 +1100,9 @@ fn finish_generation(app: &AppHandle, generation: u64, cancellation: &AtomicBool
     let trace = {
         let mut session = lock(&state.dictation);
         session.machine.finish(generation);
+        if runtime::generation_is_current(&session.machine, generation) {
+            session.voice = None;
+        }
         if session.cancellation.as_ref().is_some_and(|(current, _)| *current == generation) {
             session.cancellation = None;
         }
@@ -994,6 +1169,49 @@ impl AppStreamSink {
             return false;
         }
         published
+    }
+}
+
+/// Network attempts do not close the pill. Only the recovery owner publishes
+/// a terminal error once all the ways to transcribe this recording are spent.
+struct AttemptSink<'a> {
+    sink: &'a mut AppStreamSink,
+    error: Option<String>,
+    live_capture: bool,
+}
+
+impl StreamSink for AttemptSink<'_> {
+    fn audio_level(&mut self, level: f32, elapsed_ms: u64) {
+        if self.live_capture {
+            self.sink.audio_level(level, elapsed_ms);
+        }
+    }
+
+    fn partial(&mut self, text: &str) {
+        if self.live_capture {
+            self.sink.partial(text);
+        }
+    }
+
+    fn processing(&mut self) {
+        self.sink.processing();
+    }
+
+    fn deliver_final(
+        &mut self,
+        text: &str,
+        counted_words: &[api::DictationWordUse],
+        unedited: bool,
+    ) -> DeliveryOutcome {
+        self.sink.deliver_final(text, counted_words, unedited)
+    }
+
+    fn error(&mut self, message: &str) {
+        self.error = Some(message.to_owned());
+    }
+
+    fn cancelled(&mut self) {
+        self.sink.cancelled();
     }
 }
 
@@ -1158,6 +1376,7 @@ mod tests {
             unedited: false,
             today_words: None,
             error_detail: String::new(),
+            recoverable: false,
         };
         apply_error(&mut ui, "Check your connection and try again.");
         assert_eq!(ui.phase, IslandPhase::Error);

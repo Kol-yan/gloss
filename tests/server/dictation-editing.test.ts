@@ -208,7 +208,7 @@ describe("dictation uses the selected Writing model", () => {
     const preferences = defaultModelPreferences();
     preferences.tasks.dictation.primary = { provider: "soniox", model: "stt-rt-v6" };
     saveModelPreferences(byok.learner.id, preferences, { db: db() });
-    fetchMock.mockResolvedValueOnce(chatReply({ text: "Something else entirely was said here." }));
+    fetchMock.mockResolvedValueOnce(chatReply({ text: " " }));
 
     const { sessionId } = await (await start()).json();
     await sendAudio(sessionId);

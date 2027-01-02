@@ -45,7 +45,7 @@ import {
   providerKey,
 } from "../models/access";
 import { hasSavedModelPreferences, readModelPreferences } from "../models/settings";
-import { InvalidWavError, parseWav } from "../practice/wav";
+import { InvalidWavError, MAX_AUDIO_SECONDS, MAX_DICTATION_AUDIO_SECONDS, parseWav } from "../practice/wav";
 import { normalizeProviderAudioUsage, normalizeProviderUsage, reportedUsageCostMicros, type UsageRecord } from "../usage";
 import {
   logModelRequest,
@@ -118,6 +118,28 @@ interface BudgetedCallContext {
 }
 
 const calls = new AsyncLocalStorage<BudgetedCallContext>();
+// One explicit retry, installed only by the verified desktop proofread route:
+// the first writing BYOK attempt that claims its reservation may go out once
+// despite a remembered provider pause. The pause itself stays in place, so
+// later automatic checks keep respecting it.
+const writingRetryPermits = new AsyncLocalStorage<{ used: boolean }>();
+
+export function withWritingRetryPermit<T>(callback: () => T): T {
+  return writingRetryPermits.run({ used: false }, callback);
+}
+
+function consumeWritingRetryPermit(context: BudgetedCallContext): boolean {
+  const permit = writingRetryPermits.getStore();
+  if (!permit || permit.used) return false;
+  if (context.dispatchKind !== "primary") return false;
+  if (context.deps.reservation.fundingSource !== "byok") return false;
+  if (context.deps.reservation.role !== "proofread") return false;
+  if (context.deps.providerCall.operation !== "chat") return false;
+  if (context.deps.providerCall.task !== "writing") return false;
+  permit.used = true;
+  return true;
+}
+
 const CHAT_MAX_TOKENS = 4096;
 const CHAT_MIN_TOKENS = 2048;
 // A refused request does no work and costs nothing. The second repeat is for
@@ -129,7 +151,6 @@ const MAX_REPEATS = 2;
 const MAX_CONNECTION_REQUESTS = 3;
 const MAX_CONNECTION_CHECKS = 2;
 const ALLOWED_EFFORTS: ReadonlySet<unknown> = new Set(REASONING_EFFORTS);
-const MAX_AUDIO_SECONDS = 60;
 const MAX_RETRY_AFTER_MS = 24 * 60 * 60 * 1000;
 const MAX_PROVIDER_PAUSES = 2048;
 const providerPauses = new Map<string, number>();
@@ -245,7 +266,9 @@ export async function sendProviderRequest(
     emit("local_limit", null, null);
     throw error;
   }
-  if (pausedUntil !== undefined) {
+  // The claim above succeeded, so an explicit retry permit may be spent on
+  // this attempt. Without one the remembered pause still refuses the send.
+  if (pausedUntil !== undefined && !consumeWritingRetryPermit(context)) {
     markFallbackEligible(context, context.deps.providerCall.provider, new Date().toISOString());
     emit("local_limit", null, retryDelaySeconds(pausedUntil));
     throw new ModelProviderPausedError(context.deps.providerCall.provider, pausedUntil);
@@ -369,7 +392,13 @@ export async function sendProviderRequest(
   return { bodyText, latencyMs };
 }
 
-function providerPauseIdentity(policy: ProviderCallPolicy): string {
+// Drops one remembered pause: the exact provider, key and model scope a
+// choice just selected. Every other pause keeps its deadline.
+export function clearProviderPause(provider: string, apiKey: string, model: string): void {
+  providerPauses.delete(providerPauseIdentity({ provider, apiKey, model }));
+}
+
+function providerPauseIdentity(policy: Pick<ProviderCallPolicy, "provider" | "apiKey" | "model">): string {
   // Groq rate limits are per model, and OpenRouter documents a Retry-After on
   // HTTP 429 only when every upstream it tried for that model returned a retry
   // hint (https://openrouter.ai/docs/api_reference/limits). Another model on
@@ -668,7 +697,7 @@ async function inspectRequest(
               : (() => { throw new ProviderRequestBlockedError(); })();
   context.audioSeconds = audio.seconds;
   const units = Math.ceil(audio.seconds);
-  if (audio.seconds <= 0 || audio.seconds > MAX_AUDIO_SECONDS || units > MAX_AUDIO_SECONDS) {
+  if (audio.seconds <= 0 || units > maxReservedAudioSeconds(context.deps.reservation.role)) {
     throw new ProviderRequestBlockedError();
   }
   const maxCostMicros = policy.priceKnown === false
@@ -983,7 +1012,7 @@ async function readAudio(value: FormDataEntryValue | null | undefined): Promise<
 
 function readAudioBytes(bytes: Uint8Array): AudioForm {
   try {
-    const parsed = parseWav(bytes);
+    const parsed = parseWav(bytes, true);
     if (Buffer.compare(Buffer.from(bytes), Buffer.from(parsed.canonical)) !== 0) throw new ProviderRequestBlockedError();
     return { seconds: parsed.seconds };
   } catch (error) {
@@ -1112,6 +1141,10 @@ function markFallbackEligible(context: BudgetedCallContext, provider: ModelProvi
   }, db);
 }
 
+function maxReservedAudioSeconds(role: string | undefined): number {
+  return role === "dictation_asr" ? MAX_DICTATION_AUDIO_SECONDS : MAX_AUDIO_SECONDS;
+}
+
 function validateReservation(
   row: Record<string, SQLOutputValue>,
   reservation: Reservation,
@@ -1130,7 +1163,7 @@ function validateReservation(
   if (policy.operation === "chat" && !policy.localProofread && contract.maxTokens !== outbound.units) {
     throw new ProviderRequestBlockedError();
   }
-  if (policy.operation === "asr" && (Number(row.units) < outbound.units || Number(row.units) > MAX_AUDIO_SECONDS)) {
+  if (policy.operation === "asr" && (Number(row.units) < outbound.units || Number(row.units) > maxReservedAudioSeconds(role))) {
     throw new ProviderRequestBlockedError();
   }
   if (role === "practice_output" && Number(row.max_cost_micros) > config.practiceOutputMaxCostMicros) {

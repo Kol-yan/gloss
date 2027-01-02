@@ -33,10 +33,16 @@ pub const EMBEDDED_LOCAL_MODE_ENV: &str = "GLOSSY_EMBEDDED_LOCAL_MODE";
 pub const EMBEDDED_LOCAL_SECRET_ENV: &str = "GLOSSY_EMBEDDED_LOCAL_SECRET";
 pub const BUILTIN_LLAMA_SERVER_ENV: &str = "GLOSSY_BUILTIN_LLAMA_SERVER";
 
-/// The initial launch plus at most this many automatic restarts.
+/// The initial launch plus at most this many automatic restarts before a
+/// failed database backup stops being retried. Other failed launches keep
+/// being tried with the growing delays of `retry_delay`.
 pub const MAX_AUTOMATIC_RESTARTS: u32 = 2;
+/// The longest pause before the next automatic launch attempt.
+const RETRY_MAX_DELAY_SECS: u64 = 60;
 pub const ENGINE_UNAVAILABLE_NOTICE: &str =
     "The local gloss engine could not start. Restart gloss; if it still will not start, reinstall the app.";
+
+const ENGINE_RETRY_NOTICE: &str = "gloss couldn't start its engine. It'll try again automatically.";
 
 /// Shown where the settings pages wait for the server.
 pub const STARTING_NOTICE: &str = "gloss is starting.";
@@ -323,6 +329,9 @@ pub struct EmbeddedEngine {
     missed_pings: u32,
     origin: Option<String>,
     restarts_used: u32,
+    /// Launches that failed in a row; a successful launch resets this to
+    /// zero, so a crash of a healthy server restarts at once.
+    consecutive_failed_launches: u32,
     launch_attempts: u32,
     local_secret: String,
     output_log: Option<EngineOutputLog>,
@@ -341,6 +350,7 @@ impl EmbeddedEngine {
             missed_pings: 0,
             origin: None,
             restarts_used: 0,
+            consecutive_failed_launches: 0,
             launch_attempts: 0,
             local_secret,
             output_log: None,
@@ -350,36 +360,46 @@ impl EmbeddedEngine {
 
     /// Performs the initial launch and returns the loopback origin after the
     /// health endpoint proves a fresh challenge with this launch's secret.
-    /// A failed attempt counts toward the restart bound; `ensure_running`
-    /// owns the automatic retries.
+    /// `ensure_running` owns retries after a failed attempt.
     pub fn start(&mut self) -> Result<String, EngineError> {
         self.stop();
         self.launch()
     }
 
-    /// Starts the engine again after it exited or stopped answering, up to
-    /// [`MAX_AUTOMATIC_RESTARTS`] times until it runs stably again.
+    /// Starts the engine again after it exited or stopped answering. A crash
+    /// of a healthy server restarts at once; after failed launches the next
+    /// attempt waits `retry_delay`, and attempts keep coming until one
+    /// succeeds or the app quits. A newer database is never retried, and a
+    /// failed backup keeps its own bound of [`MAX_AUTOMATIC_RESTARTS`].
     pub fn ensure_running(&mut self) -> Result<(), EngineError> {
         if self.answers() {
             return Ok(());
         }
         // A server that hangs still holds the port and the database.
         self.stop();
+        if self.process.is_closing() {
+            return Err(EngineError::Closing);
+        }
         // A newer database stays newer: another launch would only repeat it.
         if self.data_notice == Some(NEWER_DATABASE_NOTICE) {
             return Err(EngineError::NewerDatabase);
         }
-        if self.restarts_used >= MAX_AUTOMATIC_RESTARTS {
+        let backup_failed = self.data_notice == Some(BACKUP_FAILED_NOTICE);
+        if backup_failed && self.restarts_used >= MAX_AUTOMATIC_RESTARTS {
             return Err(EngineError::RestartLimit);
         }
-        self.restarts_used += 1;
+        let unsuccessful_attempts = self.consecutive_failed_launches.max(self.restarts_used);
+        if !backup_failed && unsuccessful_attempts > 0 {
+            wait_for_retry_slot(&self.process, retry_delay(unsuccessful_attempts))?;
+        }
+        self.restarts_used = self.restarts_used.saturating_add(1);
         self.launch().map(|_| ())
     }
 
     /// What to tell the person while the engine is down. It stays plain and
     /// never includes a path or a process error.
     pub fn notice(&self) -> &'static str {
-        self.data_notice.unwrap_or(ENGINE_UNAVAILABLE_NOTICE)
+        self.data_notice.unwrap_or(ENGINE_RETRY_NOTICE)
     }
 
     /// The part of [`Self::notice`] that is about the saved data.
@@ -455,6 +475,19 @@ impl EmbeddedEngine {
     }
 
     fn launch(&mut self) -> Result<String, EngineError> {
+        match self.launch_inner() {
+            Ok(origin) => {
+                self.consecutive_failed_launches = 0;
+                Ok(origin)
+            }
+            Err(error) => {
+                self.consecutive_failed_launches = self.consecutive_failed_launches.saturating_add(1);
+                Err(error)
+            }
+        }
+    }
+
+    fn launch_inner(&mut self) -> Result<String, EngineError> {
         self.launch_attempts += 1;
         let port = select_port(self.options.preferred_port)?;
         let database = self.prepare_database()?;
@@ -641,6 +674,30 @@ fn wait_until_healthy(
     }
 }
 
+/// Pause before the next launch after this many failed launches in a row:
+/// 1, 2, 4, 8, ... seconds, never more than [`RETRY_MAX_DELAY_SECS`].
+fn retry_delay(consecutive_failed_launches: u32) -> Duration {
+    let shift = consecutive_failed_launches.saturating_sub(1).min(6);
+    Duration::from_secs((1u64 << shift).min(RETRY_MAX_DELAY_SECS))
+}
+
+/// Waits out one retry pause on a monotonic deadline, checking every
+/// [`EXIT_POLL_INTERVAL`] whether the app is quitting, so leaving gloss is
+/// never held up by a long pause and no launch starts after it.
+fn wait_for_retry_slot(process: &EngineProcess, delay: Duration) -> Result<(), EngineError> {
+    let deadline = Instant::now() + delay;
+    loop {
+        if process.is_closing() {
+            return Err(EngineError::Closing);
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Ok(());
+        }
+        thread::sleep(remaining.min(EXIT_POLL_INTERVAL));
+    }
+}
+
 fn health_proof_matches(body: &[u8], challenge: &str, secret: &str) -> bool {
     let Ok(value) = serde_json::from_slice::<serde_json::Value>(body) else { return false };
     if value.get("ok").and_then(serde_json::Value::as_bool) != Some(true) {
@@ -767,8 +824,7 @@ pub enum MonitorOutcome {
 }
 
 /// One iteration of the production monitor: restart a dead or hanging engine
-/// within the retry bound, otherwise deliver the plain notice through
-/// `notify`. The app's background loop calls this every few seconds; `offline`
+/// and deliver a plain notice through `notify` if it still cannot start. The app's background loop calls this every few seconds; `offline`
 /// runs before a restart, while the server does not answer.
 pub fn monitor_once(
     engine: &mut EmbeddedEngine,
@@ -942,15 +998,23 @@ mod tests {
     }
 
     #[test]
-    fn startup_failures_stay_within_the_retry_bound() {
+    fn startup_failures_keep_trying_with_growing_delays() {
+        assert_eq!(retry_delay(1), Duration::from_secs(1));
+        assert_eq!(retry_delay(2), Duration::from_secs(2));
+        assert_eq!(retry_delay(3), Duration::from_secs(4));
+        assert_eq!(retry_delay(4), Duration::from_secs(8));
+        assert_eq!(retry_delay(6), Duration::from_secs(32));
+        assert_eq!(retry_delay(7), Duration::from_secs(RETRY_MAX_DELAY_SECS));
+        assert_eq!(retry_delay(100), Duration::from_secs(RETRY_MAX_DELAY_SECS));
         let (mut engine, root) = test_engine("failing_server_stub", &[(FAIL_ENV, "1")], 0);
         assert!(engine.start().is_err());
         for _ in 0..MAX_AUTOMATIC_RESTARTS {
             assert!(engine.ensure_running().is_err());
         }
         assert_eq!(engine.launch_attempts(), 1 + MAX_AUTOMATIC_RESTARTS);
-        assert!(matches!(engine.ensure_running(), Err(EngineError::RestartLimit)));
-        assert_eq!(engine.launch_attempts(), 1 + MAX_AUTOMATIC_RESTARTS);
+        // Past the old bound launching continues instead of stopping for good.
+        assert!(engine.ensure_running().is_err());
+        assert_eq!(engine.launch_attempts(), 2 + MAX_AUTOMATIC_RESTARTS);
         let _ = fs::remove_dir_all(root);
     }
 
@@ -997,7 +1061,7 @@ mod tests {
     }
 
     #[test]
-    fn monitor_delivers_the_plain_notice_once_retries_are_spent() {
+    fn monitor_delivers_the_plain_notice_when_a_launch_fails_past_the_bound() {
         let (mut engine, root) = test_engine("failing_server_stub", &[(FAIL_ENV, "1")], 0);
         assert!(engine.start().is_err());
         for _ in 0..MAX_AUTOMATIC_RESTARTS {
@@ -1008,7 +1072,63 @@ mod tests {
             MonitorOutcome::NoticeDelivered => {}
             _ => panic!("the shared monitor entry point delivers the notice after the restart bound"),
         }
-        assert_eq!(notices, vec![ENGINE_UNAVAILABLE_NOTICE.to_owned()]);
+        assert_eq!(notices, vec![ENGINE_RETRY_NOTICE.to_owned()]);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn engine_keeps_trying_after_the_restart_bound_with_growing_delays() {
+        let (mut engine, root) = test_engine("failing_server_stub", &[(FAIL_ENV, "1")], 0);
+        assert!(engine.start().is_err(), "the failing stub does not become ready");
+        // The first automatic retry waits about a second, the next about two:
+        // both launch, and the gaps between launches grow instead of spinning.
+        let first_retry = Instant::now();
+        assert!(engine.ensure_running().is_err());
+        let first_gap = first_retry.elapsed();
+        let second_retry = Instant::now();
+        assert!(engine.ensure_running().is_err());
+        let second_gap = second_retry.elapsed();
+        assert_eq!(engine.launch_attempts(), 1 + MAX_AUTOMATIC_RESTARTS);
+        // Past the old bound the engine must try again (about four seconds
+        // later), not stop for good, and the failed launch is reported.
+        let third_retry = Instant::now();
+        let mut notices: Vec<String> = Vec::new();
+        match monitor_once(&mut engine, &mut || {}, &mut |notice| notices.push(notice.to_owned())) {
+            MonitorOutcome::NoticeDelivered => {}
+            _ => panic!("the monitor keeps trying and reports the failed launch"),
+        }
+        let third_gap = third_retry.elapsed();
+        assert_eq!(engine.launch_attempts(), 2 + MAX_AUTOMATIC_RESTARTS, "one more launch past the old restart bound");
+        assert_eq!(notices, vec![ENGINE_RETRY_NOTICE.to_owned()]);
+        assert!(first_gap >= Duration::from_millis(800), "first retry waits: {first_gap:?}");
+        assert!(second_gap > first_gap + Duration::from_millis(500), "delays grow: {first_gap:?} then {second_gap:?}");
+        assert!(
+            third_gap > second_gap + Duration::from_secs(1),
+            "delays keep growing: {second_gap:?} then {third_gap:?}"
+        );
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn quitting_during_the_retry_wait_starts_no_new_launch() {
+        let (mut engine, root) = test_engine("failing_server_stub", &[(FAIL_ENV, "1")], 0);
+        assert!(engine.start().is_err());
+        for _ in 0..MAX_AUTOMATIC_RESTARTS {
+            assert!(engine.ensure_running().is_err());
+        }
+        assert_eq!(engine.launch_attempts(), 1 + MAX_AUTOMATIC_RESTARTS);
+        let process = Arc::clone(&engine.process);
+        let waiting = thread::spawn(move || {
+            let outcome = monitor_once(&mut engine, &mut || {}, &mut |_| {});
+            (matches!(outcome, MonitorOutcome::Closing), engine.launch_attempts())
+        });
+        thread::sleep(Duration::from_millis(300));
+        let quitting = Instant::now();
+        shutdown_for_exit(&process);
+        let (closing, attempts) = waiting.join().expect("the waiting monitor ends");
+        assert!(closing, "quitting ends the retry wait as Closing");
+        assert!(quitting.elapsed() < Duration::from_secs(2), "quit is not held by the wait: {:?}", quitting.elapsed());
+        assert_eq!(attempts, 1 + MAX_AUTOMATIC_RESTARTS, "no launch starts after quit");
         let _ = fs::remove_dir_all(root);
     }
 
@@ -1454,8 +1574,8 @@ mod production_path_tests {
     use std::time::{Duration, Instant};
 
     use super::{
-        ENGINE_UNAVAILABLE_NOTICE, EmbeddedEngine, EngineError, EngineOptions, EnginePaths, MAX_AUTOMATIC_RESTARTS,
-        monitor_once, shutdown_for_exit,
+        EmbeddedEngine, EngineError, EngineOptions, EnginePaths, MAX_AUTOMATIC_RESTARTS, monitor_once,
+        shutdown_for_exit,
     };
 
     struct Response {
@@ -2090,7 +2210,7 @@ mod production_path_tests {
     }
 
     #[test]
-    fn production_kill_delivers_bounded_retries_and_plain_notice() {
+    fn production_kill_delivers_retries_past_the_old_bound() {
         let Some((node, server_dir)) = production_layout() else { return };
         let (mut engine, root) = production_engine(&node, &server_dir, "monitor");
         let origin = engine.start().expect("the real standalone server becomes ready");
@@ -2121,21 +2241,20 @@ mod production_path_tests {
         assert!(notices.is_empty(), "no notice while a restart succeeds");
         assert!(engine.is_running(), "the twice-restarted child is alive");
 
-        // Crash #3 after readiness: the bound (initial launch plus
-        // `MAX_AUTOMATIC_RESTARTS` restarts) is spent, so the same monitor
-        // entry point delivers the exact plain notice through the production
-        // sink instead of restarting.
+        // Crash #3 after readiness: past the old bound (initial launch plus
+        // `MAX_AUTOMATIC_RESTARTS` restarts) the same monitor entry point
+        // launches again instead of stopping for good; the plain notice is
+        // delivered when a launch itself fails (see the stub tests above).
         engine.kill_child_uncleanly_for_test();
         wait_until_down(&mut engine, origin_port(&origin));
-        match monitor_once(&mut engine, &mut || {}, &mut |notice| notices.push(notice.to_owned())) {
-            super::MonitorOutcome::NoticeDelivered => {}
-            _ => panic!("the monitor notices the crash after the restart bound"),
-        }
-        assert_eq!(engine.launch_attempts(), 1 + MAX_AUTOMATIC_RESTARTS, "retries stay bounded");
-        assert_eq!(notices.len(), 1, "exactly one notice through the production sink");
-        assert_eq!(notices[0], ENGINE_UNAVAILABLE_NOTICE, "the notice stays plain and actionable");
-        assert!(notice_contains_way_forward(&notices[0]));
-        assert!(matches!(engine.ensure_running(), Err(EngineError::RestartLimit)), "the bound holds");
+        let third = monitor_once(&mut engine, &mut || {}, &mut |notice| notices.push(notice.to_owned()));
+        let _origin = match third {
+            super::MonitorOutcome::Recovered(origin) => origin,
+            _ => panic!("the monitor keeps trying past the old bound"),
+        };
+        assert!(notices.is_empty(), "no notice while a restart succeeds");
+        assert!(engine.is_running(), "the again-restarted child is alive");
+        assert_eq!(engine.launch_attempts(), 2 + MAX_AUTOMATIC_RESTARTS, "one launch past the old bound");
 
         // Reap whatever the monitor left behind; the exit path is shared.
         shutdown_for_exit(&engine.process);
@@ -2207,9 +2326,5 @@ mod production_path_tests {
             .expect("run Node");
         assert_eq!(String::from_utf8_lossy(&check.stdout).trim(), "ok 1");
         let _ = fs::remove_dir_all(root);
-    }
-
-    fn notice_contains_way_forward(notice: &str) -> bool {
-        notice.contains("Restart gloss") && notice.contains("reinstall the app")
     }
 }

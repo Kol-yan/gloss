@@ -4,10 +4,12 @@ import { z } from "zod";
 import { isScreenProvider } from "./screen-providers";
 import { LOCAL_NO_KEY, LOCAL_PROVIDER, type AiKeyResult, type AiTask } from "@/shared/ai-settings";
 import { isConnectionKey } from "@/shared/provider-key";
+import { embeddedProviderKeyChannelAuthorized } from "../auth/embedded-provider-key-channel";
 import type { Learner } from "../auth/sessions";
 import { closeFailedCall, reserve, settle } from "../budget";
 import { claimSpeechStreamDispatch, recordSpeechStreamUsage, SPEECH_STREAM_ROLE } from "../budget/speech-stream";
 import {
+  clearProviderPause,
   KEY_CHECK_SPEECH_MAX_COST_MICROS, KEY_CHECK_TEXT_MAX_COST_MICROS, MODEL_CHECK_MAX_COST_MICROS, withBudgetedCall,
   type ProviderCallPolicy,
 } from "../budget/provider-request";
@@ -120,11 +122,29 @@ export function handleGetUsage(learner: Learner, options: HandlerOptions = {}): 
 export async function handleSaveChoice(request: Request, learner: Learner, options: HandlerOptions = {}): Promise<Response> {
   let body: z.infer<typeof ChoiceRequest>;
   try { body = ChoiceRequest.parse(await readBoundedJson(request)); } catch (error) { return requestBodyErrorResponse(error); }
+  const db = options.db ?? getDb();
+  const previousWriting = body.task === "writing" && embeddedProviderKeyChannelAuthorized(request)
+    ? choiceForTask(readModelPreferences(learner.id, db), "writing") : undefined;
   try {
     saveTaskChoice(learner.id, body.task, body.primary, body.backup, options);
   } catch (error) {
     if (error instanceof InvalidChoiceError) return jsonError("invalid_request", 400, "Pick a model from a provider whose key is added.");
     throw error;
+  }
+  // A new writing model on a saved key starts unpaused; only the pair that
+  // actually changed is cleared, and no other pause moves.
+  if (previousWriting) {
+    const samePair = (saved: { provider: string; model: string } | undefined, next: { provider: string; model: string } | null) =>
+      saved?.provider === next?.provider && saved?.model === next?.model;
+    const changed = [
+      samePair(previousWriting.primary, body.primary) ? undefined : body.primary,
+      samePair(previousWriting.fallback, body.backup) ? undefined : body.backup ?? undefined,
+    ];
+    for (const choice of changed) {
+      if (!choice) continue;
+      const key = readProviderKey(learner.id, choice.provider, { ...options, db });
+      if (key) clearProviderPause(choice.provider, key, choice.model);
+    }
   }
   // Keep the save response small; provider catalogs continue loading separately.
   return jsonOk(buildSettingsView(learner.id, options));

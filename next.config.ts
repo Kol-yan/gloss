@@ -1,4 +1,5 @@
 import type { NextConfig } from "next";
+import { MAX_DICTATION_UPLOAD_BYTES } from "./src/server/practice/wav";
 
 const nextConfig: NextConfig = {
   headers() {
@@ -37,7 +38,11 @@ const nextConfig: NextConfig = {
   },
   // With this cache on, a restarted `next dev` (16.4.5) reloads every page in an
   // endless loop. Compiling again on start takes a second or two.
-  experimental: { turbopackFileSystemCacheForDev: false },
+  experimental: {
+    turbopackFileSystemCacheForDev: false,
+    // Keep the origin checks in Proxy while delivering the complete WAV to the route.
+    proxyClientMaxBodySize: MAX_DICTATION_UPLOAD_BYTES,
+  },
   cacheComponents: true,
   partialPrefetching: true,
   turbopack: {

@@ -27,10 +27,28 @@ import {
 } from "../../src/shared/writing/check-pipeline";
 import { respectDictionary } from "../../src/shared/writing/dictionary";
 import type { SentenceRange } from "../../src/shared/writing/types";
-import { notOwnUse } from "../../src/shared/writing/checked-text";
+import { checkLanguagesFromRevision } from "../../src/shared/writing/check-languages";
+import { checkedText, notOwnUse } from "../../src/shared/writing/checked-text";
 import { splitSentences, type Sentence } from "../../src/shared/writing/text";
 import { AI_OFF_NOTE } from "../../src/shared/writing/unchecked-note";
 import { completeThirdPersonNegativePair, verifyLocalFix } from "../../src/shared/writing/local-fixes";
+
+// A sentence a model request never carries: fewer words than a model check
+// needs, or one fragment longer than a single request. Publish waits for the
+// device check of this text, so that part of the sentence is named as done.
+const TOO_SHORT_FOR_AI_NOTE = "Too short for an AI check.";
+const TOO_LONG_FOR_AI_NOTE = "Too long for one AI check.";
+
+function unreadByModelNote(text: string, session: SentenceCheckSession, revision: string | null): string | null {
+  const positions = splitSentences(text);
+  const covered = checkedText(text, checkLanguagesFromRevision(revision)).starts;
+  if (positions.some(({ start, text: sentence }) => covered.has(start) && sentence.length > CHECK_BATCH_MAX_TEXT_LENGTH)) {
+    return TOO_LONG_FOR_AI_NOTE;
+  }
+  const pending = new Set(session.pending(text).map(({ start }) => start));
+  return positions.some((position) => pending.has(position.start) && !sentenceReady(position, null, 0))
+    ? TOO_SHORT_FOR_AI_NOTE : null;
+}
 
 export const LOCAL_CHECK_EVENT = "automatic-local-check";
 export const CHECK_RESET_EVENT = "automatic-check-reset";
@@ -691,6 +709,7 @@ type Scope = {
   caret: number | null;
   timer: unknown;
   modelReason: ModelRequestReason;
+  retryProvider: boolean;
   // Memory lookups on their way: nothing is known about the text until then.
   lookups: number;
   cacheCounted: boolean;
@@ -741,6 +760,10 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): {
   const dismissedFixes = new Set<string>();
   let generation = -1;
   let pausedUntil = 0;
+  // Bumped whenever the provider pause is applied or cleared, so an answer
+  // that left before a "Try again", a generation reset or a successful
+  // answer cannot park (or lift) a newer pause when it finally lands.
+  let pauseEpoch = 0;
   // Paid requests on their way, over all fields.
   let flying = 0;
   let scope: Scope | null = null;
@@ -932,6 +955,7 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): {
       caret: null,
       timer: null,
       modelReason: "focus",
+      retryProvider: false,
       lookups: 0,
       cacheCounted: false,
       epoch: previous?.epoch ?? 0,
@@ -965,6 +989,12 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): {
       && (unanswered.some(({ start, end }) => end - start <= CHECK_BATCH_MAX_TEXT_LENGTH) || session.hasFailed(text));
     const heldBack = session.holdsBack(text);
     const aiWaits = session.waitsForPerson(text) || (unasked && !aiOff);
+    // What a model will never be sent, so "All good" would lie if AI is on.
+    // A saved answer counts as read: pending leaves answered sentences out,
+    // and a fragment over the request length can never have entered a batch.
+    // The limits themselves do not move; only the reason is named.
+    const unreadByModel = !heldBack && !aiWaits && !waitingModel && !looking
+      ? unreadByModelNote(text, session, target.settingsRevision) : null;
     const model = advice.review(
       text, session.results(text).map((result) => result.suggestion), dictionary,
     );
@@ -982,7 +1012,9 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): {
       heldBack,
       aiWaits,
       // What the person can act on, or what they chose, is said first.
-      notChecked: heldBack || aiWaits ? null : session.uncheckedNote(text) ?? (unasked && aiOff ? AI_OFF_NOTE : null),
+      notChecked: heldBack || aiWaits ? null : session.uncheckedNote(text)
+        ?? (unasked && aiOff ? AI_OFF_NOTE : null)
+        ?? (unreadByModel !== null && aiOff ? AI_OFF_NOTE : unreadByModel),
       skipped: notOwnUse(text).map(({ start, end }) => [start, end]),
       pendingRanges,
     }, nextPublishSequence());
@@ -992,7 +1024,10 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): {
 
   async function askModel(target: Scope, text: string, batch: CheckBatch, cacheHits: number): Promise<ProofreadOutcome> {
     // knownEpoch travels on every batch; explicit retry authorizes its
-    // exact scope by reason and never sends `fresh`.
+    // exact scope by reason and never sends `fresh`. Only the first
+    // batch of a Try again may ask the engine to retry a paused provider.
+    const reason = target.retryProvider && target.modelReason === "retry" ? "user-retry" : target.modelReason;
+    target.retryProvider = false;
     try {
       const answer = await call("proofread_auto_check", {
         token: target.token,
@@ -1003,7 +1038,7 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): {
         // Numeric accounting only: the cause and how many of this text's
         // sentences were already answered in memory. The unfinished mark
         // under the cursor is computed by Rust from the captured field.
-        reason: target.modelReason,
+        reason,
         cacheHits,
         knownEpoch: target.epoch,
         // Another pause now ends the automatic retries: the reader then says
@@ -1141,13 +1176,14 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): {
   async function ask(target: Scope, text: string, batch: CheckBatch, cacheHits: number): Promise<void> {
     const flight: Flight = { written: [] };
     const sentEpoch = target.epoch;
+    const sentPauseEpoch = pauseEpoch;
     flying += 1;
     target.flights.add(flight);
     const outcome = await askModel(target, text, batch, cacheHits);
     flying -= 1;
     target.flights.delete(flight);
     if (disposed) return;
-    const deferred = target.generation === generation && settle(target, text, batch, outcome, sentEpoch, flight.written);
+    const deferred = target.generation === generation && settle(target, text, batch, outcome, sentEpoch, flight.written, sentPauseEpoch);
     // Another field may have waited for the free place.
     if (scope && scope !== target) scheduleModel(scope);
     // A deferred check has its own timer, or none when nothing is asked again.
@@ -1157,13 +1193,20 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): {
 
   /** Takes in one answer. True when the check was put off instead of answered. */
   function settle(
-    target: Scope, text: string, batch: CheckBatch, outcome: ProofreadOutcome, sentEpoch: number, written: readonly LateWrite[],
+    target: Scope, text: string, batch: CheckBatch, outcome: ProofreadOutcome, sentEpoch: number, written: readonly LateWrite[], sentPauseEpoch: number,
   ): boolean {
     if (outcome.status === "ready") {
       aiOff = false;
       if (sentEpoch !== target.epoch || (sentEpoch > 0 && (scope !== target || !target.attached))) {
         session.defer(batch);
         return false;
+      }
+      // A successful answer proves the provider is back, but only lifts a
+      // pause that was already known when this request left. A pause learned
+      // after it left has a newer epoch and stays.
+      if (sentPauseEpoch === pauseEpoch) {
+        pausedUntil = 0;
+        pauseEpoch += 1;
       }
       noteRevisions(target, outcome);
       // After a forget only sentences that are still in the field keep
@@ -1175,8 +1218,18 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): {
     }
     if (outcome.status === "deferred") {
       let mayRetry = false;
+      if (outcome.retryAtMs !== undefined && sentPauseEpoch !== pauseEpoch) {
+        // This pause was reported by a request that left before the pause
+        // was cleared (a "Try again" or a context change). Release the
+        // batch without parking again, and let whatever the clear armed
+        // send now.
+        session.defer(batch);
+        if (scope?.dueAt !== null && scope?.dueAt !== undefined) scheduleModel(scope);
+        return true;
+      }
       if (outcome.retryAtMs !== undefined) {
         pausedUntil = Math.max(pausedUntil, outcome.retryAtMs);
+        pauseEpoch += 1;
         mayRetry = session.deferForRetry(batch, outcome.retryAtMs, timers.now());
       } else {
         session.defer(batch);
@@ -1240,6 +1293,12 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): {
     checker.forget();
     memoryLookups.clear();
     dismissedFixes.clear();
+    // A generation reset is a context boundary: a pause learned under the
+    // old key or model must not hold this session, and answers already out
+    // under it are fenced by the epoch bump. Rust re-teaches a pause that
+    // still applies at its gate, without any request leaving.
+    pausedUntil = 0;
+    pauseEpoch += 1;
     generation = next;
   }
 
@@ -1312,6 +1371,7 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): {
     const ticket = target.ticket;
     target.caret = request.caret ?? null;
     if (textChanged) {
+      target.retryProvider = false;
       target.text = request.text;
       target.locals = null;
       target.verified.clear();
@@ -1368,6 +1428,7 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): {
     stopTimer(target);
     stopDecisionsTimer(target);
     target.attached = false;
+    target.retryProvider = false;
   }
 
   // A dismissed (or restored) correction decides whether the AI wording of
@@ -1395,14 +1456,22 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): {
     listenSafely(CHECK_RELEASE_EVENT, (token) => {
       if (scope?.attached && scope.token === token && scope.text !== null) session.letThrough(scope.text);
     }),
-    listenSafely(CHECK_RETRY_EVENT, (token) => {
-      if (scope?.attached && scope.token === token && scope.text !== null) {
+    listenSafely(CHECK_RETRY_EVENT, (payload) => {
+      const intent = typeof payload === "object" && payload !== null
+        ? payload as { token?: number; retryProvider?: boolean } : { token: payload, retryProvider: false };
+      if (scope?.attached && scope.token === intent.token && scope.text !== null) {
+        scope.retryProvider = intent.retryProvider === true;
         // A deliberate retry of this exact scope: it re-authorizes the
         // scope's sentences and sends only the unanswered ones immediately,
         // without `fresh` and without the unfinished-sentence hold. The
         // reader enforces its own epoch and authorization again.
         session.retryFailed(scope.text);
         adoptAuthorized(scope, authorizedOccurrences(scope.text));
+        // "Try again" is a deliberate, real request: lift the provider
+        // pause here (Rust lifts its own copy before asking us) and fence
+        // pause answers from requests that left before the press.
+        pausedUntil = 0;
+        pauseEpoch += 1;
         scope.modelReason = "retry";
         scope.dueAt = timers.now();
         scheduleModel(scope);
